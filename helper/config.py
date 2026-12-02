@@ -23,6 +23,7 @@ DEFAULTS = {
     "steam_userdata": None,      # null: found automatically (Steam's install folder from the registry + \userdata)
     "token": None,
     "port": 8766,
+    "site_url": "https://ballxpit.alldonesites.com/",  # opened (with a one-time pairing code) by a double-click
     "backup_dir": None,          # null: data/backups in this repository (git-ignored); backups\ next to the .exe
     "cloud_check": True,         # refuse to write until Steam Auto-Cloud holds the current save; turn off only
                                  # if Steam Cloud is off for BALL x PIT (the cache then never updates)
@@ -90,7 +91,8 @@ def _ask(prompt, default):
 
 
 def setup(path=CONFIG_PATH, answers=None):
-    """Interactive: mode, find paths, make a token, write the config. `answers` (dict) skips the questions."""
+    """Interactive: mode, find paths, make a token, write the config. `answers` (dict) skips the questions; with
+    `auto` (the double-click first start) the token is not printed: the web app gets it through a pairing link."""
     cfg = load(path)
     answers = answers or {}
     # Native Windows Python: the game is almost surely on this PC. WSL: a second PC usually reaches the game PC over
@@ -123,6 +125,8 @@ def setup(path=CONFIG_PATH, answers=None):
         cfg["token"] = new_token()
     save(cfg, path)
     print(f"\nWrote {path}")
+    if answers.get("auto"):
+        return cfg
     print(f"Token (paste it into the web app once): {cfg['token']}")
     if FROZEN:
         print("To start the helper, double-click ballxpit-helper.exe (the first start does this for you).")

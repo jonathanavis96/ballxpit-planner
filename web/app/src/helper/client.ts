@@ -43,12 +43,41 @@ export interface Helper {
   screenshot(id: string): Promise<string>;
   backups(): Promise<Backup[]>;
   restore(id: string, relaunch: boolean): Promise<string>;
+  /** The game's own character art, read by the helper from the install on its PC: character type -> object URL of a
+   *  PNG. Empty when the game is not on that PC or its files hold nothing readable; nothing is stored or uploaded. */
+  characterArt(): Promise<Record<string, string>>;
 }
 
 export const HELPER_URL = 'http://127.0.0.1:8766';
 
 export class HelperError extends Error {
   constructor(msg: string, readonly code: 'offline' | 'token' | 'origin' | 'busy' | 'unreachable' | 'other', readonly job?: string) { super(msg); }
+}
+
+/** The helper's address on this PC: the default port, or the one a pairing link named. */
+export const helperBase = (port?: number | null) => (port && port !== 8766 ? `http://127.0.0.1:${port}` : HELPER_URL);
+
+/** `#pair=<code>[&port=<n>]`, the link the helper opens on a double-click; null for any other fragment. */
+export function readPairLink(hash: string): { code: string; port: number | null } | null {
+  const m = /^#\/?pair=([A-Za-z0-9_-]{8,128})(?:&port=(\d{2,5}))?$/.exec(hash);
+  if (!m) return null;
+  const port = m[2] ? Number(m[2]) : null;
+  return { code: m[1], port: port && port > 0 && port < 65536 ? port : null };
+}
+
+/** Swap a one-time pairing code for the helper's token (POST /api/pair). The code works once, for a few minutes. */
+export async function pairHelper(code: string, base = HELPER_URL): Promise<string> {
+  let r: Response;
+  try {
+    r = await fetch(`${base}/api/pair`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }) });
+  } catch {
+    throw new HelperError('The helper is not answering on this PC. Is its window still open?', 'offline');
+  }
+  const body = (await r.json().catch(() => ({}))) as { token?: string; error?: string };
+  if (r.ok && body.token) return body.token;
+  if (r.status === 401) throw new HelperError('That link from the helper was already used or has expired. Press O in the helper window to open a fresh one.', 'token');
+  if (r.status === 403) throw new HelperError(`The helper does not accept requests from this page (${body.error ?? r.status}).`, 'origin');
+  throw new HelperError(`The helper said: ${body.error ?? `answer ${r.status}`}`, 'other');
 }
 
 export function realHelper(token: string, base = HELPER_URL): Helper {
@@ -81,6 +110,17 @@ export function realHelper(token: string, base = HELPER_URL): Helper {
     screenshot: async (id) => URL.createObjectURL(await (await req(`/api/job/${encodeURIComponent(id)}/screenshot`)).blob()),
     backups: () => json('/api/backups'),
     restore: async (id, relaunch) => (await post<{ job: string }>('/api/restore', { id, relaunch })).job,
+    characterArt: async () => {
+      const m = await json<{ available: boolean; characters: Record<string, unknown> }>('/api/art/characters');
+      const types = Object.keys(m.characters ?? {}).filter((t) => /^k[A-Za-z0-9]{1,40}$/.test(t));
+      const got = await Promise.all(types.map(async (t) => {
+        try {
+          const b = await (await req(`/api/art/character/${t}.png`)).blob();
+          return b.type === 'image/png' ? [t, URL.createObjectURL(b)] as const : null;
+        } catch { return null; }
+      }));
+      return Object.fromEntries(got.filter((x) => x !== null));
+    },
   };
 }
 
@@ -140,5 +180,6 @@ export function mockHelper(bytes: () => Uint8Array | null): Helper {
     backups: async () => backups,
     restore: async (bid) => start('restore', [['Close the game normally', 'Balls.exe closed'], [`Put backup ${bid} back`, '3 files copied, hashes match'],
       ['Start the game', 'game started; Continue clicked']]),
+    characterArt: async () => ({}), // the demo has no game install: the page keeps its own portraits
   };
 }

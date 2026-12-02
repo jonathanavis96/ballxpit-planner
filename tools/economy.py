@@ -42,8 +42,14 @@ to s_h every T_h (draw d_h = s_h / T_h):
   - split (only for the per-source report; the total does not depend on it): every take empties what has grown
     since the previous take by anyone, so with independent timers each harvester's share is proportional to how
     often it takes (1 / T_h), capped at its draw, the excess going to the others (water-filling).
-  - stock when a harvest starts: a tile nobody drains is full (capacity); a drained one holds on average what grows
-    in half the gap between takes, g / (2 sum 1/T_h), at most its capacity.
+  - stock when a harvest starts: a drained tile (sum d_h >= g) holds what grew since the last take (sampled: the
+    phase of the take cycle; the reach model: g / (2 sum 1/T_h)), at most its capacity. Any other tile grows at the
+    net rate g - sum d_h from the previous harvest on: min(cap, (g - sum d_h) / harvests_per_hour) (PR #7, F1; until
+    then it was assumed full, so a tile a weak harvester half drains counted its regrowth twice: Single Family Home
+    wheat 24 + 13 per hour of 25).
+  - a harvest's take from a drained tile is not extra (PR #7, F2): the harvesters would have taken it, so the burst
+    drops it and the tile yields g in all. Its bounces still count for the path (an emptied forest or boulder is
+    passed through).
 
 Harvest burst. With harvest_model 'sim' (the default since 2 December) the harvest is simulated by
 tools/harvest_sim.py through evaluate()'s `harvest` callback: what the launched workers really bounce on, collect,
@@ -93,6 +99,10 @@ DEFAULT_OPTS = {
     "site_min_bp": 0,             # build first: every build site needs min(this, points left) per simulated harvest
     "site_penalty": 500.0,        # ... gold equivalents per hour off per site, x the share of that it misses
     "unlock_site_weight": 5.0,    # a scaffold that unlocks a character: ALL its points in one harvest, penalty x this
+    "dead_min_bounces": 0.25,     # resource-tile rule (tile_rule): a wheat field, forest or boulder no harvester in
+    #                               range drains must get at least this many harvest bounces (wheat: touches) on
+    #                               average, and one the town has a harvester for must be in a harvester's range ...
+    "dead_penalty": 200.0,        # ... gold equivalents per hour off per tile out of range + x the bounce share missed
 }
 # --goal: the value key a goal multiplies by goal_weight (balanced: the derived values as they are). build: build
 # points (scaffolds and upgrades in progress), stone: stone (e.g. the 70-stone Iron Fortress), gold: gold (the other
@@ -281,6 +291,7 @@ def evaluate(M, active, reached, built, V=None, detail=False, harvest=None):
     boost = [(k, h) for k, h in active if src[k][1] == "regrow"]
     per_src = {} if detail else None
     per_tile = [] if detail else None
+    drained = []
     for t in M["tiles"]:
         if not built >> t & 1:
             continue
@@ -305,18 +316,24 @@ def evaluate(M, active, reached, built, V=None, detail=False, harvest=None):
                         takers.append((k, d, f))
         y = draw if draw < g else g
         hourly[res] += y
+        if draw >= g:  # drained: a harvest take is what the harvesters would have taken (F2), not extra
+            drained.append(t)
+        # F1: a tile its harvesters do not drain grows at g - draw from the previous harvest on, at most to cap
+        top = min(cap, (g - draw) / hph) if draw < g and hph > 0 else cap
         if sim:
-            stock_params[t] = (cap, g, freq if draw >= g else 0.0)
+            stock_params[t] = (top, g, freq if draw >= g else 0.0)
             stock = 0.0
         elif reached >> t & 1:
-            stock = cap if draw < g else min(cap, g / (2.0 * freq))
-            burst[res] += stock
+            stock = top if draw < g else min(cap, g / (2.0 * freq))
+            if draw < g:
+                burst[res] += stock
         else:
             stock = 0.0
         if detail:
             for k, share in _split(takers, y).items():
                 per_src[k] = per_src.get(k, 0.0) + share
             per_tile.append({"i": t, "res": res, "regrow_h": g, "draw_h": draw, "freq_h": freq, "yield_h": y, "cap": cap,
+                             "stock_cap": top,
                              "boost": bonus * w, "reached": bool(reached >> t & 1), "stock": stock,
                              "takers": [k for k, _, _ in takers]})
     xp_h = gold_h = stat = 0.0
@@ -346,6 +363,11 @@ def evaluate(M, active, reached, built, V=None, detail=False, harvest=None):
             hv = harvest(stock_params)
             for r, u in hv["collected"].items():
                 burst[r] += u
+            took = hv.get("took")
+            if took:
+                for t in drained:
+                    if took[t]:
+                        burst[bm[t]["tile"][0]] -= took[t]
             burst["kGold"] += hv["gold"]
             bp_h += hv["bp"] * hph
     else:
@@ -383,6 +405,86 @@ def site_shortfall(M, built, hv):
                 short += M["site_w"][i] * (req - got) / req
                 n += 1
     return short, n
+
+
+DEAD_RES = ("kWheat", "kWood", "kStone")
+
+
+def tile_rule(M, active, built, hv, reached=0):
+    """The resource-tile rule (2 Dec 20:45, checked against the yields: PR #7) for every wheat field, forest
+    and boulder built in this stage:
+      - range: when the stage has a harvester of the tile's resource (a staffed Farm / Lumberyard / Stone Mine, a
+        house whose ability harvests it, weight > 0), the tile must be in range of one: in range a harvester takes
+        from it every few minutes, so it yields its whole regrowth; bounced only, it sits full between harvests and
+        yields at most cap x harvests per hour (wheat l2: 13 of 20-25 per hour, forest l2: 9.4 of 13.3);
+      - bounce: unless the harvesters in its range drain it (their draw >= its regrowth), the simulated harvest hv
+        must bounce on it (wheat: touch it) at least dead_min_bounces times on average; without a simulated harvest
+        (the reach model) it must border the harvest area (`reached`). A drained tile needs no bounce: the harvest
+        would only take what the harvester takes anyway.
+    active: [(k, hitmask)] as evaluate(). Returns [(t, range_ok, needs_bounce, bounces or None, share)] for every such
+    tile, share = 1 if out of range + the share of dead_min_bounces it misses when it needs a bounce (0: it is fine)."""
+    thr = M["opts"]["dead_min_bounces"]
+    bm, src = M["b"], M["src"]
+    harv = []
+    have = set()
+    for k, h in active:
+        if src[k][1] in ("ws", "house"):
+            hres, _, secs, hw = bm[src[k][0]]["harv"]
+            if hw > 0 and secs:
+                harv.append((k, h))
+                have.add(hres)
+    boost = [(k, h) for k, h in active if src[k][1] == "regrow"]
+    out = []
+    for t in M["tiles"]:
+        if not built >> t & 1:
+            continue
+        res, tts0, _ = bm[t]["tile"]
+        if res not in DEAD_RES:
+            continue
+        bonus = w = 0.0
+        for k, h in boost:
+            if h >> t & 1:
+                bres, bb, bw = bm[src[k][0]]["boost"]
+                if bres == res and bw > 0 and bb * bw > bonus * w:
+                    bonus, w = bb, bw
+        g = _regrow_per_h(tts0, bonus, w)
+        draw = 0.0
+        inr = False
+        for k, h in harv:
+            if h >> t & 1:
+                hres, s, secs, hw = bm[src[k][0]]["harv"]
+                if hres == res:
+                    inr = True
+                    draw += hw * s * 3600.0 / secs
+        range_ok = inr or res not in have
+        need = draw < g
+        share = 0.0 if range_ok else 1.0
+        b = None
+        if hv is not None:
+            b = hv["bounces"][t]
+            if need and b < thr:
+                share += (thr - b) / thr
+        elif need and not reached >> t & 1:
+            share += 1.0
+        out.append((t, range_ok, need, b, share))
+    return out
+
+
+def dead_tiles(M, active, built, hv, reached=0):
+    """The tiles that break tile_rule: [(tile index, share)] (share: 1 per tile out of its harvesters' range + the
+    share of the bounces it misses)."""
+    return [(t, sh) for t, _, _, _, sh in tile_rule(M, active, built, hv, reached) if sh > 0]
+
+
+def dead_penalty(M, active, built, hv, reached=0):
+    """dead_penalty x the summed shares of dead_tiles (0 when dead_penalty is 0)."""
+    w = M["opts"]["dead_penalty"]
+    if not w:
+        return 0.0
+    s = 0.0
+    for _, share in dead_tiles(M, active, built, hv, reached):
+        s += share
+    return w * s
 
 
 def _split(takers, y):

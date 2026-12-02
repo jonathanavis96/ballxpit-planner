@@ -139,7 +139,7 @@ export function fullLaunch(town: Town, launch: Launch): Launch {
   return { x: launch.x, aim: [launch.aim[0], launch.aim[1]], order: [...order] };
 }
 
-const uniform = (rnd: Rng, a: number, b: number): number => a + (b - a) * rnd.random();
+const uniform = (rnd: Rng, a: number, b: number): number => rnd.uniform(a, b);
 
 /** The game clamps the harvest aim to 20-160 degrees (0 = right, 90 = up): layout.AIM_MIN_DEG / AIM_MAX_DEG. */
 export const AIM_MIN_DEG = 20.0;
@@ -161,9 +161,7 @@ export function launchMove(rnd: Rng, launch: Launch, xr: [number, number]): Laun
     a = radians(uniform(rnd, AIM_MIN_DEG, AIM_MAX_DEG));
   } else {
     if (order.length < 2) return null;
-    const i = Math.floor(rnd.random() * order.length);
-    let j = Math.floor(rnd.random() * (order.length - 1));
-    if (j >= i) j++;
+    const [i, j] = rnd.sample2(order.length); // Python: i, j = rnd.sample(range(len(order)), 2)
     order = order.slice();
     [order[i], order[j]] = [order[j], order[i]];
   }
@@ -179,7 +177,7 @@ export function stockModel(ctx: ScoreCtx, L: Bld[], tiles: Set<number>, buildAll
   for (const p of r.economy.per_tile ?? []) {
     if (buildAll === false && L[p.i].planned) continue;
     const drained = p.draw_h >= p.regrow_h && p.freq_h;
-    out.push([p.i, p.cap as number, p.regrow_h, drained ? p.freq_h : 0.0]);
+    out.push([p.i, p.stock_cap, p.regrow_h, drained ? p.freq_h : 0.0]);
   }
   return out;
 }

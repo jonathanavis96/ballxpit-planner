@@ -36,6 +36,24 @@ describe("Python behaviour the simulator relies on", () => {
   });
 });
 
+describe("stock sampling", () => {
+  it("a fractional stock cap is rounded stochastically, its mean kept (harvest_sim.sample_stock, Codex P2 on PR #7)", () => {
+    // Villa wheat at 25/h under a home drawing 24/h regrows 0.535 units between harvests (1.87/h): truncating gave 0
+    const frac = (25.0 - 24.0) / 1.87;
+    const model: hs.StockParams = [[5, frac, 25.0, 0.0], [6, 3.0, 10.0, 0.0], [7, 9.0, 40.0, 20.0]];
+    const draws = new hs.StockDraws(0);
+    const held = Array.from({ length: 64 }, (_, k) => draws.held(model, k, new Int32Array(9)));
+    // the same 64 draws harvest_sim.py's selftest makes
+    expect(held.map((h) => h[5]).join("")).toBe("0100110001010010101101110110110011101100010001010101110101001101");
+    expect(held.every((h) => h[6] === 3)).toBe(true);
+    held.forEach((h, k) => {
+      const s = hs.sampleStock(model, new hs.PyRandom(k + 1));
+      for (const [i] of model) expect(h[i]).toBe(Math.max(0, Math.trunc(s.get(i)!)));
+    });
+    expect([...hs.sampleStock(model)]).toEqual([[5, 1], [6, 3], [7, 1]]);
+  });
+});
+
 describe("harvest simulator", () => {
   const L = townFromSave(town);
   const tiles = ownedTiles(town);

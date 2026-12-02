@@ -170,3 +170,13 @@ describe('the goal', () => {
     expect(evaluate.mock.lastCall?.[2]).toMatchObject({ goal: 'resources' });
   });
 });
+
+describe('setPlayMode', () => {
+  it('Manual always resets the aim to hand aim, even after Fully automated (PR #16 review)', () => {
+    S.setPlayMode('auto');
+    expect(S.aimMode.value).toBe('scripted');
+    S.setPlayMode('manual');
+    expect(S.playMode.value).toBe('manual');
+    expect(S.aimMode.value).toBe('human');
+  });
+});

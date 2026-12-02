@@ -392,13 +392,21 @@ export function bestLaunch(S: Loaded, layout: Layout, o: ScoreOpts): BestLaunchR
 export interface SearchArgs {
   start: Layout;
   planned: PlannedBuilding[];
-  opts: ScoreOpts & { seed: number; seconds: number; startFromEdits?: boolean };
+  /** iters: a fixed budget of trial moves instead of seconds (phase 2, the planned buildings, gets a third of it); the
+   *  same seed then gives the same result on every engine and machine (scripts/engine-check.mjs compares the two). */
+  opts: ScoreOpts & { seed: number; seconds: number; iters?: number; startFromEdits?: boolean };
+  /** Wall-clock ends (Date.now() ms) set by the page: the main search, and the planned-building search after it. The
+   *  search stops on them, so worker start-up and set-up come out of the budget instead of adding to it. */
+  endAt?: number;
+  planEndAt?: number;
 }
 
+/** A Date.now() time on this thread's performance.now() clock (the engine's). */
+const onEngineClock = (epochMs: number) => performance.now() + (epochMs - Date.now());
+
 /** planner.optimise_job for one seed: layout.py --seconds S [--plan T --plan-seconds max(5, S/3)] [--no-reserve]
- *  [--start-from the edits]. */
-export function searchOne(S: Loaded, a: SearchArgs, onProgress: (p: { iters: number; best: number; current: number; elapsedMs: number; phase?: number }) => void,
-  signal: { aborted: boolean }): SearchRun {
+ *  [--start-from the edits]: the search options both engines take (web/engine's search, engine-rs's WebAssembly one). */
+export function searchOptions(S: Loaded, a: SearchArgs) {
   const o = a.opts;
   const secs = Math.max(5, Math.min(3600, o.seconds));
   const plan = (o.planned ?? []).filter((t) => t in S.gd.buildings);
@@ -407,9 +415,21 @@ export function searchOne(S: Loaded, a: SearchArgs, onProgress: (p: { iters: num
     const { L } = buildLayout(S, a.start, a.planned, o.scaffold ?? []);
     startFrom = { final: L.map((b) => ({ id: b.id, pos: [b.x, b.y, b.rot] as [number, number, number], planned: b.planned })) };
   }
+  const budget = o.iters && o.iters > 0
+    ? { iters: Math.round(o.iters), planIters: Math.max(1, Math.round(o.iters / 3)) }
+    : { seconds: secs, planSeconds: Math.max(5, Math.round(secs / 3)) };
+  return { ...engineOpts(S, o), seed: o.seed, ...budget, planned: plan, noReserve: !!o.noReserve, startFrom };
+}
+
+export function searchOne(S: Loaded, a: SearchArgs, onProgress: (p: { iters: number; best: number; current: number; elapsedMs: number; phase?: number }) => void,
+  signal: { aborted: boolean }): SearchRun {
+  // with the page's end times, the aim report (about a second of sensitivity runs) is left out: one search per seed
+  // runs here and only the best one's result is used, and the app works out the aim itself (aimView)
+  const timed = a.endAt !== undefined;
   return engineSearch(S.gd, S.town, null, {
-    ...engineOpts(S, o), seed: o.seed, seconds: secs, planned: plan, planSeconds: Math.max(5, Math.round(secs / 3)),
-    noReserve: !!o.noReserve, startFrom, signal,
+    ...searchOptions(S, a), signal,
+    ...(timed ? { deadline: onEngineClock(a.endAt!), aimReport: false } : {}),
+    ...(a.planEndAt !== undefined ? { planDeadline: onEngineClock(a.planEndAt) } : {}),
   }, onProgress);
 }
 

@@ -10,6 +10,7 @@ import { Characters } from './screens/Characters';
 import { Harvest } from './screens/Harvest';
 import { Glyph, UIIcon } from './components/Icon';
 import { SOURCE_URL } from './lib/links';
+import { CrtToggle } from './components/CrtToggle';
 
 const ROUTE_ICON: Record<string, string> = {
   town: 'map', optimise: 'bolt', apply: 'download', upgrades: 'steps', characters: 'info', harvest: 'harvest',
@@ -36,27 +37,30 @@ export function App() {
     <div class="shell">
       <a class="skip" href="#main">Skip to the sheet</a>
       <header class="masthead">
-        <a class="wordmark" href="#/start" aria-label="Town Planner for BALL x PIT, start">
-          <Glyph name="ball" size={22} />
-          <span class="wm-main">Town Planner</span>
-          <span class="wm-sub">for BALL x PIT · fan made</span>
+        <a class="wordmark" href="#/start" aria-label="BALL x PIT Planner, fan made: start">
+          <Glyph name="ball" size={26} />
+          <span class="wm-text">
+            <span class="wm-main">BALL x PIT Planner</span>
+            <span class="wm-sub">fan made</span>
+          </span>
         </a>
         {loaded ? (
           <nav class="sheets" aria-label="Sheets">
             {ROUTES.map((x) => (
               <a key={x.id} href={`#/${x.id}`} class={screen === x.id ? 'sheet is-current' : 'sheet'} aria-current={screen === x.id ? 'page' : undefined}>
-                <UIIcon name={ROUTE_ICON[x.id]} /> {x.label}
+                <UIIcon name={ROUTE_ICON[x.id]} size={18} /><span class="sheet-label">{x.label}</span>
               </a>
             ))}
           </nav>
-        ) : <span class="sheets-empty" />}
+        ) : null}
         <div class="mast-tools">
           {t ? (
             <button type="button" class="save-chip" onClick={() => go('start')} title="Load another save, or switch between Manual and Fully automated">
-              <span>Day {t.cur_day}</span><span class="dot" /><span>{t.num_harvests} harvests</span><span class="dot" />
+              <span>Your town</span><span class="dot" /><span>Day {t.cur_day}</span><span class="dot" />
               <span class={helperStatus.value ? 'is-on' : ''}>{helperStatus.value ? 'Helper on' : playMode.value === 'auto' ? 'Helper off' : 'Manual'}</span>
             </button>
           ) : null}
+          <CrtToggle />
         </div>
       </header>
 
@@ -71,7 +75,7 @@ export function App() {
       </main>
 
       <footer class="colophon">
-        <p>Unofficial fan tool. Not affiliated with the developers of BALL x PIT. Every icon and picture here is drawn for this site; none is the game's.</p>
+        <p>Unofficial fan tool. Not affiliated with the developers of BALL x PIT. Every icon and picture here is drawn for this site; only with your helper connected do character pictures come from your own copy of the game.</p>
         <p>Your save stays on this computer: nothing is uploaded. Engine: {engine.name}. <a href={SOURCE_URL} rel="noopener">Source code</a></p>
       </footer>
     </div>

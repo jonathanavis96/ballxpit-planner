@@ -8,3 +8,8 @@
   Cache-Control: public, max-age=0, must-revalidate, no-transform
 /index.html
   Cache-Control: public, max-age=0, must-revalidate, no-transform
+# The helper, copied in by `npm run fetch-helper`: a direct download, never shown as a page.
+/download/ballxpit-helper.exe
+  Content-Type: application/vnd.microsoft.portable-executable
+  Content-Disposition: attachment; filename="ballxpit-helper.exe"
+  Cache-Control: public, max-age=300, must-revalidate

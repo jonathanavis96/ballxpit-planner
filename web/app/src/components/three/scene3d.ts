@@ -5,7 +5,7 @@ import {
   DodecahedronGeometry, Float32BufferAttribute, Group, HemisphereLight, InstancedMesh, Line, LineBasicMaterial, LineSegments,
   LineDashedMaterial, Mesh, MeshBasicMaterial, MeshStandardMaterial, NearestFilter, Object3D, PerspectiveCamera,
   PlaneGeometry, QuadraticBezierCurve3, Scene, SphereGeometry, SRGBColorSpace, TubeGeometry, Vector2, Vector3, WebGLRenderer,
-  Raycaster, PCFShadowMap, Fog, RingGeometry, DoubleSide,
+  Raycaster, PCFShadowMap, Fog, RingGeometry, DoubleSide, type Material,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { BuildingView, Cell, MapInfo } from '../../engine';
@@ -195,11 +195,14 @@ export function createScene(el: HTMLElement, onSelect?: (id: number | null) => v
   const scene = new Scene();
   scene.fog = new Fog(0x0e0a07, 30, 70);
   const camera = new PerspectiveCamera(38, 1, 0.1, 200);
+  /** draw on the next frame: the camera, the scene or the size changed (an idle scene is not redrawn every frame) */
+  let dirty = true;
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
   controls.maxPolarAngle = Math.PI * 0.46;
   controls.minDistance = 6;
   controls.maxDistance = 60;
+  controls.addEventListener('change', () => { dirty = true; });
 
   scene.add(new HemisphereLight(0xffe6b8, 0x1a120b, 0.9));
   scene.add(new AmbientLight(0x3a2c20, 0.6));
@@ -283,6 +286,7 @@ export function createScene(el: HTMLElement, onSelect?: (id: number | null) => v
     const k = list.map((b) => `${b.id}:${b.x},${b.y},${b.rot},${b.state},${b.planned ? 1 : 0}`).join('|');
     if (k === builtKey[which]) return;
     builtKey[which] = k;
+    grp.traverse((o) => { (o.userData.hiMat as Material | undefined)?.dispose(); });
     grp.clear();
     meshes[which].clear();
     for (const b of list) {
@@ -307,8 +311,14 @@ export function createScene(el: HTMLElement, onSelect?: (id: number | null) => v
           if (o.userData.res && st != null) o.visible = st > 0.001 ? true : false;
           if (hi !== !!o.userData.hi) {
             o.userData.hi = hi;
-            o.material = hi ? o.material.clone() : (o.userData.baseMat ?? o.material);
-            if (hi) { o.userData.baseMat = o.userData.baseMat ?? o.material; (o.material as MeshStandardMaterial).emissive = new Color(0x6a4a10); }
+            // one lit copy per mesh, made once: cloning on every change leaked a material per update
+            const base = (o.userData.baseMat ??= o.material) as MeshStandardMaterial;
+            if (hi && !o.userData.hiMat) {
+              const m = base.clone();
+              m.emissive = new Color(0x6a4a10);
+              o.userData.hiMat = m;
+            }
+            o.material = hi ? o.userData.hiMat : base;
           }
         }
       });
@@ -317,9 +327,20 @@ export function createScene(el: HTMLElement, onSelect?: (id: number | null) => v
     }
   }
 
+  /** Empty an overlay group and free what its objects made (overlays are rebuilt on every change of the layers). */
+  function clearOverlay(grp: Group) {
+    grp.traverse((o) => {
+      const m = o as Mesh;
+      if (m.geometry && m.geometry !== ballGeo && m.geometry !== box) m.geometry.dispose();
+      const mat = m.material as Material | Material[] | undefined;
+      if (Array.isArray(mat)) mat.forEach((x) => x.dispose()); else mat?.dispose();
+    });
+    grp.clear();
+  }
+
   function overlays(which: 'A' | 'B', layers: Layers | undefined) {
     const grp = which === 'A' ? overlayA : overlayB;
-    grp.clear();
+    clearOverlay(grp);
     if (!layers) return;
     for (const gh of layers.ghosts ?? []) {
       const lg = new BufferGeometry();
@@ -428,6 +449,7 @@ export function createScene(el: HTMLElement, onSelect?: (id: number | null) => v
     renderer.setSize(w, h, false);
     camera.aspect = w / Math.max(1, h);
     camera.updateProjectionMatrix();
+    dirty = true;
   }
   const ro = new ResizeObserver(resize);
   ro.observe(el);
@@ -435,7 +457,9 @@ export function createScene(el: HTMLElement, onSelect?: (id: number | null) => v
   function frame() {
     if (disposed) return;
     raf = requestAnimationFrame(frame);
-    controls.update();
+    // controls.update() is true while the camera still moves (damping after a drag)
+    if (!controls.update() && !dirty) return;
+    dirty = false;
     renderer.getSize(size);
     const cmp = props?.compare;
     if (cmp) {
@@ -461,6 +485,7 @@ export function createScene(el: HTMLElement, onSelect?: (id: number | null) => v
   return {
     update(p: Scene3DProps) {
       props = p;
+      dirty = true;
       if (p.map !== mapRef) { mapRef = p.map; buildWorld(p.map); builtKey = { A: '', B: '' }; }
       syncBuildings('A', p.buildings);
       applyLayers('A', p.layers, p.selected);
@@ -470,10 +495,10 @@ export function createScene(el: HTMLElement, onSelect?: (id: number | null) => v
         applyLayers('B', p.compare.layers, p.selected);
         overlays('B', p.compare.layers);
       } else {
-        groupB.clear(); overlayB.clear(); meshes.B.clear(); builtKey.B = '';
+        groupB.clear(); clearOverlay(overlayB); meshes.B.clear(); builtKey.B = '';
       }
     },
-    resetView() { if (mapRef) buildWorld(mapRef); },
+    resetView() { if (mapRef) buildWorld(mapRef); dirty = true; },
     dispose() {
       disposed = true;
       cancelAnimationFrame(raf);

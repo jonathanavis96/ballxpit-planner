@@ -1,7 +1,10 @@
-"""python3 -m helper [--setup] [selftest | status | backups] [--config PATH] [--port N]
+"""python3 -m helper [--setup] [selftest | status | backups] [--config PATH] [--port N] [--open] [--window]
 
   python3 -m helper --setup     ask where the game runs, find the save folder and Steam, make a token
   python3 -m helper             start the service on 127.0.0.1:8766 (prints the token)
+  python3 -m helper --open --window
+                                what a double-click on ballxpit-helper.exe does: start the service, open the web app
+                                already connected (one-time code in the link) and show a small status window
   python3 -m helper selftest    run the fake-game-PC tests (never touches a real game)
   python3 -m helper status      print /api/status once and exit (read-only)
   python3 -m helper backups     list the backups and exit
@@ -23,6 +26,9 @@ def main(argv=None):
     ap.add_argument("--config", default=config.CONFIG_PATH)
     ap.add_argument("--port", type=int)
     ap.add_argument("--new-token", action="store_true", help="with --setup: replace the token")
+    ap.add_argument("--open", action="store_true", help="open the web app already connected (one-time pairing code)")
+    ap.add_argument("--window", action="store_true", help="show a small status window instead of the request log")
+    ap.add_argument("--site", help="the web app to open (default: site_url in the config)")
     args = ap.parse_args(argv)
 
     if args.cmd == "selftest":
@@ -52,8 +58,21 @@ def main(argv=None):
         return 0
 
     from .server import make_server
+    from .window import StatusWindow, ask_running, open_site
     port = args.port or cfg.get("port") or 8766
-    srv = make_server(game, cfg["token"], port)
+    site = args.site or cfg.get("site_url") or config.DEFAULTS["site_url"]
+    try:
+        srv = make_server(game, cfg["token"], port, quiet=args.window)
+    except OSError:
+        # the port is taken: if it is this helper, already running, just open the web app again through it
+        code = ask_running(port, cfg["token"])
+        if code and args.open:
+            open_site(site, code, port)
+            print("The helper is already running: opened the web app again.")
+            return 0
+        print(f"Port {port} is in use" + (" by the helper already running." if code else
+              f" by another program: set another \"port\" in {args.config}."), file=sys.stderr)
+        return 0 if code else 3
 
     def warm():  # find the save folder and Steam cache now, so the page's first /api/status is quick
         try:
@@ -63,11 +82,20 @@ def main(argv=None):
             print(f"warning: {e}", file=sys.stderr)
     import threading
     threading.Thread(target=warm, daemon=True).start()
+    if args.window:
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            return StatusWindow(game, srv, cfg, port, site).run(open_first=args.open)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+    if args.open:
+        open_site(site, srv.pairing.new_code(), port)
     print(f"BALL x PIT helper {VERSION}, {cfg['mode']} mode"
           + (f" (game PC: ssh {cfg.get('ssh_host')})" if cfg["mode"] == "remote" else ""))
     print(f"Listening on http://127.0.0.1:{port}  (this PC only)")
     print(f"Token: {cfg['token']}")
-    print("Paste the token into the web app once. Stop with Ctrl+C.")
+    print("Paste the token into the web app once (or start with --open to open it connected). Stop with Ctrl+C.")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
@@ -95,6 +123,14 @@ def serve_fake(args):
     srv = make_server(game, cfg["token"], port)
     print(f"FAKE game PC in {tmp} (nothing real is touched)")
     print(f"Listening on http://127.0.0.1:{port}  token: {cfg['token']}")
+    if args.site or args.open:  # a pretend double-click: a one-time link to the web app, connected
+        from .server import PAIR_TTL
+        from .window import open_site, site_link
+        site = args.site or config.DEFAULTS["site_url"]
+        code = srv.pairing.new_code()
+        print(f"Pairing link (one use, {PAIR_TTL} s): {site_link(site, code, port)}", flush=True)
+        if args.open:
+            open_site(site, code, port)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

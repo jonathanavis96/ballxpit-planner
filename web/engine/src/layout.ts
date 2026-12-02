@@ -46,7 +46,7 @@ export function screenOf(ctx: ScoreCtx, z = 2.0): { runs: number[]; z: number; c
   return runs >= 6 ? { runs: screenSet(runs), z, cal: 30 } : null;
 }
 
-const POINTS = new Set(["v_production", "v_xp", "v_bp", "v_structure", "v_wheat_penalty"]);
+const POINTS = new Set(["v_production", "v_xp", "v_bp", "v_structure", "v_wheat_penalty", "v_dead_penalty"]);
 const LABEL = new Map(LABELS);
 
 function summary(L: Bld[], r: Rel | null): HarvestSummary | null {
@@ -59,7 +59,7 @@ function summary(L: Bld[], r: Rel | null): HarvestSummary | null {
   const buildings = L.map((b, i) => ({ id: b.id, type: b.type, bounces: hv.bounces[i], took: hv.took[i], bp: hv.bp_by[i], res: res(b) }))
     .filter((x) => x.bounces || x.took || x.bp);
   return { collected: { ...hv.collected }, gold: hv.gold, bp: hv.bp, runs: hv.runs, buildings,
-    wheatUntouched: (r.metrics.wheat_untouched as number) ?? 0 };
+    wheatUntouched: (r.metrics.wheat_untouched as number) ?? 0, deadTiles: (r.metrics.dead as number[]) ?? [] };
 }
 
 /** ScoreResult of a layout of Bld (layout.total_score with its metric tables; both aim modes when simulated). */
@@ -355,11 +355,12 @@ export function search(gd: GameData, town: Town, start: Layout | null, opts: Sea
   let best: Bld[];
   let res: AnnealResult | null = null;
   let launchBest = launch;
-  if (!opts.iters && !(opts.seconds && opts.seconds > 0)) {
+  if (!opts.iters && !(opts.seconds && opts.seconds > 0) && opts.deadline === undefined) {
     best = L0.map((b) => ({ ...b }));
   } else {
     res = anneal(gd, L0, tiles, base, mk, { seed: opts.seed, iters: opts.iters || undefined,
-      seconds: opts.iters ? undefined : opts.seconds, signal: opts.signal, tune: tuneOf(launch), screen: screenOf(ctx, opts.screenZ) },
+      seconds: opts.iters ? undefined : opts.seconds, deadline: opts.iters ? undefined : opts.deadline, signal: opts.signal,
+      tune: tuneOf(launch), screen: screenOf(ctx, opts.screenZ) },
     onProgress && ((p) => onProgress({ iters: p.iters, best: p.best, current: p.current, elapsedMs: p.elapsedMs, phase: 1, harvests: p.harvests, changed: p.changed })));
     best = res.layout;
     launchBest = res.launch ?? launch;
@@ -379,7 +380,8 @@ export function search(gd: GameData, town: Town, start: Layout | null, opts: Sea
     const ids = best.filter((b) => b.planned).map((b) => b.id);
     if (ids.length) { // (layout.py stops with an error when nothing is planned; skipped here)
       const r2 = anneal(gd, best, tiles, base, mk, { seed: opts.seed + 99, movable: ids,
-        iters: opts.planIters, seconds: opts.planIters ? undefined : (opts.planSeconds ?? 30), signal: opts.signal,
+        iters: opts.planIters, seconds: opts.planIters ? undefined : (opts.planSeconds ?? 30),
+        deadline: opts.planIters ? undefined : opts.planDeadline, signal: opts.signal,
         tune: tuneOf(launchBest), screen: screenOf(ctx, opts.screenZ) },
       onProgress && ((p) => onProgress({ iters: p.iters, best: p.best, current: p.current, elapsedMs: p.elapsedMs, phase: 2, harvests: p.harvests, changed: p.changed })));
       best = r2.layout;

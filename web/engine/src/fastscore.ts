@@ -17,7 +17,7 @@
  */
 import type { Launch } from "../types.js";
 import type { Values } from "./economy.js";
-import { type Model, type PreparedValues, evaluate, prepareValues, sitePenalty } from "./economy.js";
+import { type Model, type PreparedValues, deadPenalty, evaluate, prepareValues, sitePenalty } from "./economy.js";
 import { andInto, nwords, setBit, clearBit } from "./bits.js";
 import { TILE } from "./decode.js";
 import { type Bld, bounces, firstHit, footprint, inRange, rangeWorld, roles, tkey, tx, ty } from "./geometry.js";
@@ -456,9 +456,13 @@ export class FastScore implements Scorer {
     const { value, info } = evaluate(this.M, ks, ks.length, this.hk, reached, built, this.V, false, false,
       this.sh ? (p) => this.sh![st].evaluate(this.launch, p, subset)
         : harvestFn(this.ctx, this.L, this.tilesSet, built, this.launch));
-    return (value as number) - wheatPenalty(this.ctx, this.L, built, info?.harvest ?? null)
-      - sitePenalty(this.M, built, (info?.harvest as { bp_by: number[] } | null | undefined) ?? null)
-      + structureValue(entry ? 1 : 0, reach ? 1 : 0, first ? 1 : 0, row0, walls, empty, this.laneW[st], this.sim);
+    const hv = (info?.harvest as { bp_by: number[]; bounces: number[] } | null | undefined) ?? null;
+    const sv = structureValue(entry ? 1 : 0, reach ? 1 : 0, first ? 1 : 0, row0, walls, empty, this.laneW[st], this.sim);
+    // the same operations in the same order as relations(): value = val + sv - pen
+    let pen = wheatPenalty(this.ctx, this.L, built, hv);
+    pen += sitePenalty(this.M, built, hv);
+    pen += deadPenalty(this.M, ks, ks.length, this.hk, built, hv, reached);
+    return (value as number) + sv - pen;
   }
 
   setLaunch(l: Launch): void {

@@ -102,7 +102,7 @@ describe("contract entry points", () => {
   it("score() of the save's layout: total, metric rows, a second stage only with planned buildings", () => {
     const r = score(G, town, layoutOf(town), { launch });
     expect(r.moved).toEqual([]);
-    expect(r.metrics.find((m) => m.key === "wheat_h")?.value).toBeCloseTo(140.8, 0);
+    expect(r.metrics.find((m) => m.key === "wheat_h")?.value).toBeCloseTo(140.0, 0); // 140.8 before PR #7 F1/F2 (a half-drained tile counted twice)
     expect(r.scores!.human).toBe(r.total);
     expect(r.scores!.scripted).not.toBe(r.total);
     expect(r.harvest!.stage1!.buildings.length).toBeGreaterThan(0);

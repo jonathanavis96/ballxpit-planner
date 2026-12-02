@@ -309,6 +309,8 @@ export interface HarvestSummary {
   /** Only buildings with a bounce, a take or build points. */
   buildings: HarvestBuilding[];
   wheatUntouched: number;
+  /** Ids of dead resource tiles: wheat, wood or stone the harvest barely touches and no harvester has in range. */
+  deadTiles: number[];
 }
 
 /** layout.launch_exact: the launch at full precision for the helper. */
@@ -365,6 +367,14 @@ export interface SearchOpts extends ScoreOpts {
   tuneLaunch?: boolean;
   /** Add the aim report (landmark, sensitivity; about 0.5 s) to the result (default true). */
   aimReport?: boolean;
+  /**
+   * Wall-clock end of the main search, on the engine's clock (performance.now() ms): it stops there whatever
+   * `seconds` says, and its cooling schedule runs from its own start to this time. The web app sets it so a search
+   * ends on its budget however long the set-up before it took.
+   */
+  deadline?: number;
+  /** The same for the stage-2 search that places planned buildings. */
+  planDeadline?: number;
 }
 
 export interface SearchProgress {

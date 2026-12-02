@@ -46,6 +46,11 @@ export interface AnnealOpts {
   /** Set `aborted` to stop a search the user cancelled (the result is the best found so far). */
   signal?: { aborted: boolean };
   /**
+   * Stop at this time on the engine's clock (now(), ms) instead of after `seconds`: the cooling schedule then runs from
+   * the search's start to the deadline. With `iters` too, whichever comes first.
+   */
+  deadline?: number;
+  /**
    * Tune the launch too (layout.py with the simulated harvest): the start launch (worker order filled in), its x range,
    * and the move generator (src/sim.ts launchMove). Each trial first draws whether it moves the launch instead of a
    * building.
@@ -119,7 +124,7 @@ export function anneal(gd: GameData, start: Bld[], tiles: Set<number>, base: Bld
   makeScorer: (L: Bld[]) => Scorer, opts: AnnealOpts, onProgress?: (p: AnnealProgress) => void): AnnealResult {
   const t0 = opts.t0 ?? 30.0;
   const t1 = opts.t1 ?? 0.3;
-  if (opts.iters === undefined && opts.seconds === undefined) throw new Error("anneal: give iters, seconds or both");
+  if (opts.iters === undefined && opts.seconds === undefined && opts.deadline === undefined) throw new Error("anneal: give iters, seconds or a deadline");
   const cur = start.map((b) => ({ ...b }));
   const scorer = makeScorer(cur);
   const rnd = new Rng(opts.seed);
@@ -223,6 +228,8 @@ export function anneal(gd: GameData, start: Bld[], tiles: Set<number>, base: Bld
   let bestS = curS;
   let bestL = launch;
   const tStart = now();
+  // a deadline fixes the time left now, so everything set up above counts against it
+  const seconds = opts.deadline !== undefined ? Math.max(0, (opts.deadline - tStart) / 1000) : opts.seconds;
   const every = opts.progressMs ?? 250;
   let lastReport = 0;
   let i = 0;
@@ -234,9 +241,9 @@ export function anneal(gd: GameData, start: Bld[], tiles: Set<number>, base: Bld
       if (i >= opts.iters) break;
       frac = i / opts.iters;
     }
-    if (opts.seconds !== undefined) {
-      if (el > opts.seconds * 1000) break;
-      frac = Math.max(frac, el / (opts.seconds * 1000));
+    if (seconds !== undefined) {
+      if (el > seconds * 1000 || (opts.deadline !== undefined && el >= seconds * 1000)) break;
+      frac = Math.max(frac, seconds > 0 ? el / (seconds * 1000) : 1);
     }
     if (opts.signal?.aborted) break;
     if (onProgress && el - lastReport >= every) {

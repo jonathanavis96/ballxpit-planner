@@ -65,8 +65,8 @@ export function SearchLive({ p, h, running, aim, map }: { p: SearchProgress | nu
         <div class="meter is-live" role="progressbar" aria-label="Time used" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(pct)}>
           <span style={{ transform: `scaleX(${pct / 100})` }} />
         </div>
-        <span class="live-time-text">{p ? `${Math.round(p.elapsedMs / 1000)} of ${Math.round(p.budgetMs / 1000)} s` : 'Starting the searches…'}
-          {p?.phase === 2 ? ' · placing planned buildings' : left != null && running ? ` · ${left} s left` : ''}</span>
+        <span class="live-time-text">{p ? `${(p.elapsedMs / 1000).toFixed(1)} s of ${Math.round(p.budgetMs / 1000)} s` : 'Starting the searches…'}
+          {!running ? '' : p?.finishing ? ' · scoring the best layout' : p && !(p.iters > 0) ? ' · starting the searches' : p?.phase === 2 ? ' · placing planned buildings' : left != null ? ` · ${left} s left` : ''}</span>
       </div>
 
       <div class="live-best">

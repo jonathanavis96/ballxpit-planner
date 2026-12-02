@@ -763,7 +763,9 @@ export class StockDraws {
     const u = this.draws(k, params.length);
     let j = 0;
     for (const [i, cap, g, f] of params) {
-      const v = !f ? cap : Math.min(cap, Math.trunc((g * u[j++]) / f));
+      let v: number;
+      if (!f) v = Math.trunc(cap) === cap ? cap : Math.trunc(cap + u[j++]);
+      else v = Math.min(cap, Math.trunc((g * u[j++]) / f));
       out[i] = Math.max(0, Math.trunc(v));
     }
     return out;
@@ -1261,11 +1263,14 @@ export function aimLaunches(launch: LaunchXY, runs: number, aim: "human" | "scri
 /** economy.evaluate's stock parameters per resource tile, in its tile order: [index, cap, regrowth/h, takes/h or 0]. */
 export type StockParams = [number, number, number, number][];
 
-/** harvest_sim.sample_stock: units each tile holds at a harvest start (rnd null: the mean phase). */
+/**
+ * harvest_sim.sample_stock: units each tile holds at a harvest start (rnd null: the mean phase). A fractional stock cap
+ * c of an undrained tile is rounded stochastically, trunc(c + u), so its mean over runs stays c.
+ */
 export function sampleStock(model: StockParams, rnd: PyRandom | null = null): Map<number, number> {
   const out = new Map<number, number>();
   for (const [i, cap, g, f] of model) {
-    if (!f) out.set(i, cap);
+    if (!f) out.set(i, Math.trunc(cap) === cap ? cap : Math.trunc(cap + (rnd === null ? 0.5 : rnd.random())));
     else {
       const u = rnd === null ? 0.5 : rnd.random();
       out.set(i, Math.min(cap, Math.trunc((g * u) / f)));

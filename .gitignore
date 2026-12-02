@@ -25,3 +25,5 @@ web/engine/*.js
 web/engine/*.d.ts
 web/engine/src/*.js
 web/engine/src/*.d.ts
+# the helper .exe copied in by `npm run fetch-helper` for the site to serve
+web/app/public/download/

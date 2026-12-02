@@ -13,7 +13,7 @@ import { DEFAULT_LAUNCH, TILE } from "./decode.js";
 import {
   type EconInfo, type EconOpts, type Model, type SrcKind, type Values, type ValuesWhy, buildModel, deriveValues,
   evaluate, needsBp, prepareValues, ratesPerHour, RES, RES_NAME,
-  sitePenalty, siteShortfall,
+  deadPenalty, deadTiles, sitePenalty, siteShortfall,
 } from "./economy.js";
 import {
   type Bld, bounces, cellsOf, exposed, firstHit, footprint, inRange, occupancy, ownedTiles, placeFree, playfield, roles,
@@ -361,6 +361,14 @@ export function relations(ctx: ScoreCtx, layout: Bld[], tiles: Set<number>, buil
       m.v_site_penalty = pyRoundTo(-sp, 3);
       pen += sp;
     }
+    if (M.opts.dead_penalty) {
+      const dead = deadTiles(M, ks, ks.length, hk, bmask, hv, reached);
+      const dp = deadPenalty(M, ks, ks.length, hk, bmask, hv, reached);
+      m.dead_tiles = dead.length;
+      m.dead = dead.map(([t]) => layout[t].id);
+      m.v_dead_penalty = pyRoundTo(-dp, 3);
+      pen += dp;
+    }
     m.value = val + sv - pen;
   }
   const out: Rel = { reach, metrics: m, economy: info!, model: M, active };
@@ -470,6 +478,7 @@ export const LABELS: [string, string][] = [
   ["wall_exposed", "Bouncing resource tiles with a side on the harvest area"],
   ["n_walls", "... out of"],
   ["empty_in_field", "Empty tiles inside the harvest area"],
+  ["dead_tiles", "Resource tiles breaking the rule (out of their harvester's range, or not drained and bounced below the threshold)"],
   ["field_cells", "Harvest-area cells (wheat + empty, reachable from row 0)"],
 ];
 

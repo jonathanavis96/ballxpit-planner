@@ -1,5 +1,5 @@
 ---
-name: Town Planner for BALL x PIT
+name: BALL x PIT Planner
 description: The town at the bottom of a dug pit. Warm earth, wheat-gold actions, ember for change, our own pixel icons, a map and a 3D model of the same town.
 colors:
   pit-0: "#0e0a07"
@@ -53,7 +53,7 @@ rounded:
 spacing: { 1: "4px", 2: "8px", 3: "12px", 4: "16px", 5: "24px", 6: "36px", 7: "56px" }
 ---
 
-# Design System: Town Planner for BALL x PIT
+# Design System: BALL x PIT Planner
 
 ## Overview
 

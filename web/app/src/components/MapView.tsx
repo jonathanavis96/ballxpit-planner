@@ -1,8 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import type { ComponentChildren } from 'preact';
+import { createPortal } from 'preact/compat';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { BuildingView, Cell, Layout, MapInfo, Relations, Rot } from '../engine';
 import { bdef } from '../lib/appdata';
+import { pinRadius, placePins, renderedPxPerTile, type Pin } from '../lib/pins';
 import { fitsAt } from '../lib/placement';
-import { bbox, cellsAt, centre, farPoint, key, roleColour, viewBox, type AimGuide, type Layers, type Pose } from '../lib/scene';
+import { bbox, cellsAt, centre, farPoint, key, roleColour, viewBox, type AimGuide, type Callout, type Layers, type Pose } from '../lib/scene';
 import { BuildingIcon } from './Icon';
 
 export interface Overlays { reach: boolean; aura: boolean; launch: boolean; covered: boolean }
@@ -76,7 +79,7 @@ function fitName(name: string, w: number, room: number): { lines: string[]; size
 
 const ROLE_LABEL: Record<string, string> = {
   resource: 'resource tile', workstation: 'workstation', house: 'house', aura: 'house with an aura',
-  wall: 'building', scaffold: 'scaffold',
+  wall: 'building', scaffold: 'building under construction',
 };
 
 function poseTransform(p: Pose | undefined, c: [number, number]): string | undefined {
@@ -94,7 +97,8 @@ export function MapView(p: SceneProps) {
   const L = p.layers ?? {};
   const svgRef = useRef<SVGSVGElement>(null);
   const [drag, setDrag] = useState<{ id: number; dx: number; dy: number; x: number; y: number; rot: Rot; moved: boolean } | null>(null);
-  const [hover, setHover] = useState<{ id: number; px: number; py: number } | null>(null);
+  // the card under the pointer; `at` is where the building stood, so a card never outlives a move (undo, a drop)
+  const [hover, setHover] = useState<{ id: number; px: number; py: number; at: string } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   const owned = useMemo(() => new Set(map.tiles.map(([x, y]) => key(x, y))), [map]);
@@ -159,6 +163,23 @@ export function MapView(p: SceneProps) {
     addEventListener('keydown', k, true);
     return () => removeEventListener('keydown', k, true);
   }, [drag]);
+  // the hover card never sticks: it goes on a scroll anywhere, Escape, the window losing focus or the tab hiding
+  useEffect(() => {
+    if (!hover) return;
+    const clear = () => setHover(null);
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') clear(); };
+    const hidden = () => { if (document.visibilityState === 'hidden') clear(); };
+    addEventListener('scroll', clear, { capture: true, passive: true });
+    addEventListener('keydown', esc);
+    addEventListener('blur', clear);
+    document.addEventListener('visibilitychange', hidden);
+    return () => {
+      removeEventListener('scroll', clear, { capture: true } as EventListenerOptions);
+      removeEventListener('keydown', esc);
+      removeEventListener('blur', clear);
+      document.removeEventListener('visibilitychange', hidden);
+    };
+  }, [hover != null]);
   useEffect(() => { if (notice) { const t = setTimeout(() => setNotice(null), 5000); return () => clearTimeout(t); } }, [notice]);
 
   const tryPlace = (b: BuildingView, x: number, y: number, rot: Rot) => {
@@ -189,7 +210,15 @@ export function MapView(p: SceneProps) {
   });
   const landEdge = useMemo(() => outline(map.tiles, X, Y), [map, view, M]);
 
-  const hoverB = hover ? byId.get(hover.id) : undefined;
+  const spot = (b: BuildingView) => `${b.x},${b.y},${b.rot}`;
+  const hovered = hover ? byId.get(hover.id) : undefined;
+  const hoverB = hovered && spot(hovered) === hover!.at ? hovered : undefined;
+  // a mouse or pen shows the card; a finger selects (the side panel shows the card) and never leaves one behind
+  const pointHover = (b: BuildingView) => (e: PointerEvent) => {
+    if (e.pointerType === 'touch') { setHover(null); return; }
+    if (!drag) setHover({ id: b.id, px: e.clientX, py: e.clientY, at: spot(b) });
+  };
+  const leave = (id: number) => () => setHover((h) => (h && h.id === id ? null : h));
   const inRangeOf = (id: number) => {
     const r = rel?.ranges.find((q) => q.id === id);
     if (!r || !r.reach.length) return null;
@@ -199,9 +228,27 @@ export function MapView(p: SceneProps) {
   };
 
   const ballR = p.compact ? 0.2 : 0.17;
+  // the pins keep a readable size on screen however small the map is drawn
+  const [pxPerTile, setPxPerTile] = useState<number | null>(null);
+  const hasPins = !!L.callouts?.length;
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!hasPins || !svg || typeof ResizeObserver === 'undefined') return;
+    // the drawn scale, not the box width: a height-capped map is drawn smaller than its box is wide
+    const measure = () => setPxPerTile(renderedPxPerTile(svg.getBoundingClientRect(), vw, vh));
+    const ro = new ResizeObserver(measure);
+    ro.observe(svg);
+    measure();
+    return () => ro.disconnect();
+  }, [hasPins, vw, vh]);
+  const pinR = pinRadius(pxPerTile);
+  const pins = useMemo(() => placePins(L.callouts ?? [], p.buildings, pinR, view), [L.callouts, p.buildings, pinR, view]);
+  // the launch marker (or the aiming guide's stand) sits on the x axis: the tile numbers under it make way
+  const markX = !p.compact ? (L.guide ? L.guide.stand[0] : L.launchX ?? map.launch?.x) : undefined;
 
   return (
-    <div class={`map${p.compact ? ' is-compact' : ''}`} onPointerMove={onMoveEvt} onPointerUp={onUp} onPointerLeave={() => setHover(null)}>
+    <div class={`map${p.compact ? ' is-compact' : ''}`} onPointerMove={onMoveEvt} onPointerUp={onUp} onPointerLeave={() => setHover(null)}
+      onPointerCancel={() => setHover(null)}>
       <svg ref={svgRef} viewBox={`0 0 ${vw} ${vh}`} role="group" aria-label={p.label} class={drag ? 'is-dragging' : ''}>
         <defs>
           <pattern id={`${uid}pt-rock`} width="0.5" height="0.5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
@@ -246,7 +293,8 @@ export function MapView(p: SceneProps) {
         {!p.compact ? (
           <g class="coords" aria-hidden="true">
             {Array.from({ length: view.x1 - view.x0 }, (_, i) => (
-              <text key={`tx${i}`} x={X(view.x0 + i) + 0.5} y={Y(view.y0) + 0.55}>{view.x0 + i}</text>
+              markX != null && Math.abs(view.x0 + i + 0.5 - markX) < 0.85 ? null
+                : <text key={`tx${i}`} x={X(view.x0 + i) + 0.5} y={Y(view.y0) + 0.55}>{view.x0 + i}</text>
             ))}
             {Array.from({ length: view.y1 - view.y0 }, (_, i) => (
               <text key={`ty${i}`} x={X(view.x0) - 0.22} y={Y(view.y0 + i) - 0.38} class="y">{view.y0 + i}</text>
@@ -292,12 +340,11 @@ export function MapView(p: SceneProps) {
             const iconX = sideName ? X(lb.cx) - (iconSize + 0.1 + sideName.lines[0].length * 0.48 * sideName.size) / 2 : X(lb.cx) - iconSize / 2;
             return (
               <g key={b.id} class={cls} tabIndex={p.onSelect ? 0 : -1} role={p.onSelect ? 'button' : undefined}
-                aria-label={`${b.name}, level ${b.lvl + 1}${b.state === 'kScaffold' ? ', scaffold' : ''}, at ${b.x},${b.y}`}
+                aria-label={`${b.name}, level ${b.lvl + 1}${b.state === 'kScaffold' ? ', under construction' : ''}, at ${b.x},${b.y}`}
                 transform={poseTransform(pose, cs)} style={pose?.opacity != null ? { opacity: pose.opacity } : undefined}
                 filter={pose && pose.lift > 0.01 ? `url(#${uid}lift-hi)` : `url(#${uid}lift)`}
                 onPointerDown={onDown(b) as never} onKeyDown={onKey(b) as never}
-                onPointerEnter={(e: PointerEvent) => setHover({ id: b.id, px: e.clientX, py: e.clientY })}
-                onPointerMove={(e: PointerEvent) => !drag && setHover({ id: b.id, px: e.clientX, py: e.clientY })}
+                onPointerEnter={pointHover(b) as never} onPointerMove={pointHover(b) as never} onPointerLeave={leave(b.id)}
                 onFocus={() => p.onSelect?.(b.id)}>
                 <path d={fillPath(b.cells, X, Y)} style={{ fill, opacity: stock != null ? 0.35 + 0.65 * Math.max(0, Math.min(1, stock)) : undefined }} class="cell" />
                 {pat ? <path d={fillPath(b.cells, X, Y)} fill={pat} class="tex" style={stock != null ? { opacity: 0.3 + 0.7 * Math.max(0, Math.min(1, stock)) } : undefined} /> : null}
@@ -386,18 +433,24 @@ export function MapView(p: SceneProps) {
           <text key={i} x={X(q.x)} y={Y(q.y) - q.age * 0.9} class="pop" style={{ opacity: Math.max(0, 1 - q.age), fill: q.c }}>{q.text}</text>
         ))}
 
-        {(L.callouts ?? []).map((c) => {
-          const tw = c.text.length * 0.2 + 0.5;
-          const bx = Math.min(Math.max(X(c.x) - tw / 2, 0.1), vw - tw - 0.1);
-          const by = Y(c.y) - 1.25;
-          return (
-            <g key={c.id} class={`callout-pin tone-${c.tone ?? 'up'}`}>
-              <line x1={X(c.x)} y1={Y(c.y)} x2={X(c.x)} y2={by + 0.55} />
-              <rect x={bx} y={by} width={tw} height="0.56" rx="0.08" />
-              <text x={bx + tw / 2} y={by + 0.39}>{c.text}</text>
-            </g>
-          );
-        })}
+        {/* the biggest gains: a numbered pin on each building, the words in the key under the map (PinKey) */}
+        {pins.length ? (
+          <g class="gain-pins" aria-hidden="true">
+            {/* a pin crowded off its own building points back at it: a thin line to a dot on the building's centre */}
+            {pins.map((q) => (q.leader ? (
+              <g key={`l${q.n}`} class={`pin-leader tone-${q.tone}`}>
+                <line x1={X(q.x)} y1={Y(q.y)} x2={X(q.leader.x)} y2={Y(q.leader.y)} style={{ strokeWidth: `${pinR * 0.14}px` }} />
+                <circle cx={X(q.leader.x)} cy={Y(q.leader.y)} r={pinR * 0.28} style={{ strokeWidth: `${pinR * 0.08}px` }} />
+              </g>
+            ) : null))}
+            {pins.map((q) => (
+              <g key={q.n} class={`gain-pin tone-${q.tone}`} transform={`translate(${X(q.x)} ${Y(q.y)})`}>
+                <circle r={pinR} />
+                <text y={pinR * 0.4} style={{ fontSize: `${pinR * 1.25}px` }}>{q.n}</text>
+              </g>
+            ))}
+          </g>
+        ) : null}
 
         {!L.guide && (L.launchX != null || map.launch) ? (() => {
           const lx = L.launchX ?? map.launch.x;
@@ -412,25 +465,49 @@ export function MapView(p: SceneProps) {
       </svg>
 
       {hoverB && !drag && p.onSelect ? (
-        <div class="hovercard" style={{ left: `${hover!.px}px`, top: `${hover!.py}px` }} role="tooltip">
+        <HoverCard px={hover!.px} py={hover!.py}>
           <BuildingCard b={hoverB} inRange={inRangeOf(hoverB.id)} />
-        </div>
+        </HoverCard>
       ) : null}
       {notice ? <p class="map-notice" role="status">{notice}</p> : null}
     </div>
   );
 }
 
+/** A building's card: a small icon beside its name and level, then its short facts. The hover card and the Town
+ *  sheet's Selected panel both show it. */
 export function BuildingCard({ b, inRange }: { b: BuildingView; inRange: string | null }) {
+  const kind = b.planned ? 'planned building' : b.state === 'kScaffold' ? 'under construction' : b.state === 'kUpgrading' ? 'upgrading' : ROLE_LABEL[b.role];
   return (
     <div class="card-body">
-      <p class="card-title"><BuildingIcon type={b.type} size={22} /> <span>{b.name}</span></p>
-      <p class="card-meta">
-        Level {b.lvl + 1} {b.planned ? 'planned building' : b.state === 'kScaffold' ? 'scaffold' : b.state === 'kUpgrading' ? 'upgrading' : ROLE_LABEL[b.role]},
-        {' '}at {b.x},{b.y}{b.rot ? `, turned ${b.rot * 90}°` : ''}
-      </p>
-      {b.card.map((t, i) => <p key={i} class="card-text">{t}</p>)}
+      <div class="card-head">
+        <span class="card-icon"><BuildingIcon type={b.type} size={32} /></span>
+        <div class="card-id">
+          <p class="card-title">{b.name}</p>
+          <p class="card-meta">Level {b.lvl + 1} {kind} · at {b.x},{b.y}{b.rot ? `, turned ${b.rot * 90}°` : ''}</p>
+        </div>
+      </div>
+      {b.card.length ? <ul class="card-facts">{b.card.map((t, i) => <li key={i}>{t}</li>)}</ul> : null}
       {inRange ? <p class="card-range"><b>In range now:</b> {inRange}</p> : null}
+    </div>
+  );
+}
+
+/** The words for the numbered pins on the proposal map: one line per pin, readable at any width. */
+export function PinKey({ callouts, buildings }: { callouts: Callout[]; buildings: BuildingView[] }) {
+  const pins: Pin[] = placePins(callouts, buildings);
+  if (!pins.length) return null;
+  return (
+    <div class="pin-key">
+      <p class="pin-key-title">Biggest gains</p>
+      <ol>
+        {pins.map((q) => (
+          <li key={q.id} class={`tone-${q.tone}`}>
+            <span class="pin-n" aria-hidden="true">{q.n}</span>
+            <span><b>{q.text}</b>{q.where ? <span class="pin-where"> · {q.where}</span> : null}</span>
+          </li>
+        ))}
+      </ol>
     </div>
   );
 }
@@ -482,16 +559,49 @@ function GuideLayer({ g, view, X, Y, compact, target }: {
       </g>
       {!compact ? lbl(cur[0], cur[1], 'cursor here', 'is-cursor', cur[1] > view.y1 - 1.5 ? 1.3 : -0.55) : null}
       {!compact ? (() => {
+        // under the x axis, beside the figure on the side away from the aim: off the buildings and the tile numbers
         const text = `stand at x ${sx.toFixed(2)}`, tw = text.length * 0.19 + 0.4;
         const right = Math.cos((g.angleDeg * Math.PI) / 180) < 0;
-        const bx = right ? X(sx) + 0.5 : X(sx) - 0.5 - tw;
+        const bx = right ? X(sx) + 0.45 : X(sx) - 0.45 - tw;
+        const ty = Math.max(Y(sy) - 0.26, Y(view.y0) + 0.66);
         return (
           <g class="guide-tag is-stand">
-            <rect x={bx} y={Y(sy) - 0.55} width={tw} height="0.52" rx="0.08" />
-            <text x={bx + tw / 2} y={Y(sy) - 0.2}>{text}</text>
+            <rect x={bx} y={ty} width={tw} height="0.52" rx="0.08" />
+            <text x={bx + tw / 2} y={ty + 0.35}>{text}</text>
           </g>
         );
       })() : null}
     </g>
+  );
+}
+
+/** The card under the pointer, placed against the viewport (clientX/clientY): 14 px to the lower right of the pointer,
+ * flipped to the other side where it would run off the screen, and kept inside it. It is rendered into <body>, so no
+ * ancestor with a transform or filter (the sheet's rise-in, the CRT look) becomes its containing block and moves it. */
+export const HOVER_GAP = 14;
+export function hoverCardPos(px: number, py: number, w: number, h: number, vw: number, vh: number): { left: number; top: number } {
+  const place = (p: number, size: number, room: number) => {
+    let v = p + HOVER_GAP;
+    if (v + size > room - 4) v = p - HOVER_GAP - size;
+    return Math.max(4, Math.min(v, room - 4 - size));
+  };
+  return { left: place(px, w, vw), top: place(py, h, vh) };
+}
+
+function HoverCard(p: { px: number; py: number; children: ComponentChildren }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    setPos(hoverCardPos(p.px, p.py, el.offsetWidth, el.offsetHeight, document.documentElement.clientWidth, window.innerHeight));
+  }, [p.px, p.py, p.children]);
+  if (typeof document === 'undefined') return null;
+  return createPortal(
+    <div ref={ref} class="hovercard" role="tooltip"
+      style={pos ? { left: `${pos.left}px`, top: `${pos.top}px` } : { left: `${p.px + HOVER_GAP}px`, top: `${p.py + HOVER_GAP}px`, visibility: 'hidden' }}>
+      {p.children}
+    </div>,
+    document.body,
   );
 }

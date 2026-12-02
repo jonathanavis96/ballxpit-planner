@@ -8,24 +8,30 @@ Python 3 with nothing else to install. The API is `docs/contracts.md` section 2.
 
 ## Set up the helper (one PC, Windows)
 
-You need this if the game and the web app are on the same Windows PC. It takes a few minutes, once.
+You need this if the game and the web app are on the same Windows PC. Nothing to type, nothing to copy.
 
-1. **Download** `ballxpit-helper.exe` from the project's
-   [latest release](https://github.com/jonathanavis96/ballxpit-planner/releases/latest) and put it in a folder of its
-   own, for example `Documents\ballxpit-helper`. Its settings (`config.json`), backups and job logs go next to it.
-2. **Start it** by double-clicking it. Windows SmartScreen may warn about an unknown publisher (the program is not
-   code-signed): click "More info", then "Run anyway". The first time, it asks one question: press **Enter** (the
-   game is on this PC). It finds your save folder and Steam by itself and shows what it found.
-3. **Copy the token.** The window shows a line like `Token: 3vX0...`. Copy that text.
-4. **Connect the web app.** On the start screen, under "Fully automated", paste the token and click Connect. It is
-   remembered in your browser, so you only do this once.
+1. **Download** it with the "Download the helper" button on the web app's start screen (or straight from
+   [ballxpit.alldonesites.com/download/ballxpit-helper.exe](https://ballxpit.alldonesites.com/download/ballxpit-helper.exe)) and put it in
+   a folder of its own, for example `Documents\ballxpit-helper`. Its settings (`config.json`), backups and job logs go
+   next to it.
+2. **Double-click it.** Windows SmartScreen may warn about an unknown publisher (the program is not code-signed):
+   click "More info", then "Run anyway". It finds your save folder and Steam by itself, opens the web app in your
+   browser **already connected**, and shows a small status window: where the save is, whether the game is running,
+   whether the page is connected, and the job in progress.
 
-Leave the black window open while you use the web app; close it when you are done. Next time just double-click the
-program again.
+Leave the small window open while you use the web app; close it (or press **Q**) when you are done. Next time just
+double-click the program again. In the window, **O** opens the web app again (connected) and **T** shows the token,
+in case you want to paste it by hand. Double-clicking while it already runs also just opens the web app again.
+
+How the page gets connected without a token to copy: the helper opens
+`https://ballxpit.alldonesites.com/#pair=<one-time code>`. The code is in the link's fragment, which the browser never
+sends to any server, and the page swaps it at once for the token (`POST /api/pair` to the helper on 127.0.0.1) and
+clears it from the address bar. A code works once, for 5 minutes, and only from the web app's own address; the
+token itself never appears in a link or a log.
 
 **From source instead** (any OS with Python 3.10+, no packages needed): download or clone the repository and run
-`py -m helper --setup` then `py -m helper` from its folder (`python3` on Linux; `helper\start-helper.bat` does both
-on Windows). Keep the whole folder: the helper uses the `tools` and `data` folders next to it.
+`py -m helper --setup` then `py -m helper --open --window` from its folder (`python3` on Linux;
+`helper\start-helper.bat` does both on Windows). Keep the whole folder: the helper uses the `tools` and `data` folders next to it.
 
 What it will do when you press "Send to game": close the game the normal way, wait for Steam to finish saving to
 the cloud, copy your whole save folder to `backups\<date-time>`, write the new layout, start the game through
@@ -34,7 +40,7 @@ Steam and press Continue. Every step is shown in the web app. If anything looks 
 If it says "Steam has not synced": wait a minute after closing the game and try again. If you have Steam Cloud
 turned off for BALL x PIT, open `config.json` in Notepad and change `"cloud_check": true` to `false`.
 
-## Set up the helper (two PCs)
+## Set up the helper (two PCs, advanced)
 
 If you plan on one PC and play on another, run the helper (from source) on the PC with the browser and let it
 reach the game PC over ssh:
@@ -43,17 +49,22 @@ reach the game PC over ssh:
    your account, so `ssh <game-pc> powershell -c "echo ok"` works without a password from the planning PC.
 2. On the planning PC, run `python3 -m helper --setup`, answer `remote`, and give the game PC's ssh host name
    (an entry in `~/.ssh/config` or `user@address`). You can also set `BALLXPIT_SSH_HOST` instead.
-3. Start it with `python3 -m helper` and paste the token into the web app as above.
+3. Start it with `python3 -m helper --open --window` (opens the web app connected) or `python3 -m helper` and paste
+   the token it prints into the web app under "Paste a token instead".
 
 ## Commands
 
     python3 -m helper --setup     ask where the game runs, find the save folder and Steam, make a token
     python3 -m helper             start the service on 127.0.0.1:8766 (prints the token)
+    python3 -m helper --open --window
+                                  what a double-click on the .exe does: start the service, open the web app
+                                  connected (one-time pairing code) and show the small status window
     python3 -m helper selftest    the fake-game-PC tests (never touches a real game)
     python3 -m helper status      print the status once (read-only)
     python3 -m helper backups     list the backups
     python3 -m helper fake        serve a pretend game PC (a copy of the save in a temp folder, token
-                                  `fake-token` or $HELPER_TOKEN): try the API or build the web app without a game
+                                  `fake-token` or $HELPER_TOKEN): try the API or build the web app without a game;
+                                  with --site URL it prints a one-time pairing link for that copy of the web app
 
 On Windows use `py -m helper` (or `python -m helper`).
 
@@ -112,7 +123,12 @@ One job at a time: a second apply or restore while one runs gets `409`.
 
 ## Security
 
-- Binds `127.0.0.1` only. Every request needs `X-Helper-Token`; otherwise `401`.
+- Binds `127.0.0.1` only (exclusively on Windows, so a second start cannot bind beside it). Every request needs
+  `X-Helper-Token`; otherwise `401`. The one exception is `POST /api/pair { code }`, which swaps a one-time pairing
+  code (made by the helper when it opens the web app, good once for 5 minutes, all thrown away after 20 wrong codes)
+  for the token; it needs an allowed `Origin`, so only the web app's own page can use it. A second start of the
+  helper gets a code from the running one with a handshake (`/api/hello`, `/api/pair/new`) in which each side proves
+  it knows the token (HMAC) without sending it, so a program squatting on the port learns nothing.
 - CORS: only `https://ballxpit.alldonesites.com`, `http://localhost:*` and `http://127.0.0.1:*`. Preflights
   (which browsers send without custom headers, so without the token) are answered for those origins only, with
   `Access-Control-Allow-Private-Network: true`. Any request from another origin gets `403`, token or not.
@@ -239,6 +255,13 @@ that fails part way sets it with `restored_files` listing the files already repl
 
     $ curl -s -H "X-Helper-Token: $T" -o shot.png -w '%{http_code} %{content_type} %{size_download}\n' http://127.0.0.1:8799/api/job/20261202-115431-apply-e1c728/screenshot
     200 image/png 73
+
+`GET /api/art/characters` and `GET /api/art/character/<type>.png` (the game's own character pictures, for the
+Characters screen; `helper/gameart.py`): read on request from the install on this PC
+(`<Steam library>\steamapps\common\BALLxPIT\Balls_Data\*.assets` and the `.resS` files next to them, found through
+Steam's `libraryfolders.vdf`, or `game_dir` in `config.json`), opened read-only, kept in memory only, behind the same
+token and origin checks. Remote mode and a missing install answer `{"available": false, "reason": ...}`; a character
+without a readable sprite answers 404, and the page draws its own portrait instead.
 
 `GET /api/backups` (newest first; `files` are the save folder's files; `verified`: has `SHA1SUMS.txt`):
 

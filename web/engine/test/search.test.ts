@@ -20,6 +20,18 @@ describe("seeded PRNG", () => {
     const seen = new Set(Array.from({ length: 500 }, () => r.randint(-4, 4)));
     expect([...seen].sort((p, q) => p - q)).toEqual([-4, -3, -2, -1, 0, 1, 2, 3, 4]);
   });
+
+  it("draws exactly as Python's random.Random(seed)", () => {
+    // python3: r = random.Random(1); [r.getrandbits(32), r.random(), r.randint(-4, 4), r.choice([1..7]),
+    // r.uniform(-6, 6), *r.sample(range(7), 2), *r.sample(range(30), 2), r.randint(0, 1000000)];
+    // random.Random(5000000000).random(); random.Random(0).random()
+    const r = new Rng(1);
+    expect([r.nextU32(), r.random(), r.randint(-4, 4), r.choice([1, 2, 3, 4, 5, 6, 7]), r.uniform(-6, 6), ...r.sample2(7),
+      ...r.sample2(30), r.randint(0, 1000000)])
+      .toEqual([577090037, 0.5692038748222122, -3, 3, -4.584975555947267, 6, 3, 15, 20, 398055]);
+    expect(new Rng(5000000000).random()).toBe(0.08666010167354754);
+    expect(new Rng(0).random()).toBe(0.8444218515250481);
+  });
 });
 
 describe("annealing search driver (scorer-independent)", () => {

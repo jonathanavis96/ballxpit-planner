@@ -1,0 +1,53 @@
+/* The start page's opening animation (components/Intro.tsx): the town from above in a framed slab, a caption over
+   its top left, running counts and a pause button under it. */
+.intro {
+  margin: 0; min-width: 0; display: flex; flex-direction: column;
+  background: #120d09; border: 1px solid var(--seam); border-radius: 10px; box-shadow: var(--shadow-1); overflow: hidden;
+}
+.intro-stage { position: relative; min-height: 220px; }
+.intro.is-loading .intro-stage { aspect-ratio: 4 / 3; background: var(--dirt); opacity: 0.4; }
+.intro .map { pointer-events: none; }
+.intro .map svg { display: block; width: 100%; height: auto; max-height: 62vh; }
+
+.intro-cap {
+  position: absolute; left: 10px; top: 10px; right: 10px; max-width: 30ch;
+  display: flex; flex-direction: column; gap: 2px; padding: 8px 12px 9px;
+  background: rgba(14, 10, 7, 0.86); border: 1px solid var(--seam); border-radius: 6px;
+  color: var(--bone); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+}
+.intro-cap b { font: 700 var(--t-l) / 1.15 var(--f-display); letter-spacing: 0.01em; }
+.intro-sub { font-size: var(--t-s); color: var(--bone-2); line-height: 1.35; }
+.intro-step {
+  align-self: flex-start; font: 700 var(--t-xs) / 1 var(--f-label); text-transform: uppercase; letter-spacing: 0.08em;
+  padding: 3px 6px; border-radius: 3px; background: var(--pit-3); color: var(--bone-2);
+}
+.scene-1 .intro-step { background: var(--ember); color: var(--gold-ink); }
+.scene-2 .intro-step, .scene-3 .intro-step { background: var(--gold); color: var(--gold-ink); }
+
+.intro-foot {
+  display: flex; align-items: center; gap: var(--s3); padding: 6px 8px 6px 14px;
+  border-top: 1px solid var(--seam); background: var(--pit-1); min-height: 52px;
+}
+.intro-counts, .intro-compare {
+  display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; flex: 1; min-width: 0;
+  font: 500 var(--t-s) / 1.2 var(--f-label); color: var(--bone-2);
+}
+.intro-counts > span, .intro-compare > span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.intro-counts b, .intro-compare b { font: 700 var(--t-m) / 1 var(--f-label); color: var(--bone); font-variant-numeric: tabular-nums; }
+.intro-compare b.up { color: var(--ok); }
+.intro-dots { display: flex; gap: 6px; }
+.intro-dots i { width: 8px; height: 8px; background: var(--seam-2); clip-path: polygon(2px 0, 6px 0, 8px 2px, 8px 6px, 6px 8px, 2px 8px, 0 6px, 0 2px); }
+.intro-dots i.is-on { background: var(--gold); }
+.intro-btn {
+  display: inline-grid; place-items: center; width: 44px; height: 44px; flex: none; cursor: pointer;
+  color: var(--bone-2); background: var(--pit-2); border: 1px solid var(--seam); border-radius: 6px;
+}
+.intro-btn:hover { color: var(--bone); border-color: var(--seam-2); }
+.intro-btn:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+
+@media (max-width: 560px) {
+  .intro-cap { position: static; max-width: none; border: 0; border-bottom: 1px solid var(--seam); border-radius: 0; box-shadow: none; }
+  .intro-cap b { font-size: var(--t-m); }
+  .intro-stage { min-height: 0; display: flex; flex-direction: column-reverse; }
+  .intro-dots { display: none; }
+}

@@ -2,7 +2,7 @@
 import { batch, computed, effect, signal } from '@preact/signals';
 import { engine } from './engine';
 import type { AimMode, EconInfo, Evaluation, LaunchExact, Layout, MapInfo, PlannedBuilding, Plan, PlayerGoal, SearchOpts, SearchProgress, SearchResult, Town, WorldLaunch } from './engine';
-import { mockHelper, realHelper, type Helper, type HelperStatus } from './helper/client';
+import { helperBase, mockHelper, pairHelper, readPairLink, realHelper, type Helper, type HelperStatus } from './helper/client';
 
 export type Route = 'start' | 'town' | 'optimise' | 'apply' | 'upgrades' | 'characters' | 'harvest';
 export const ROUTES: { id: Route; label: string }[] = [
@@ -36,6 +36,11 @@ effect(() => { localStorage.setItem('playMode', playMode.value); });
 /** Which aim the score and the search assume: a person aiming by eye, or the helper aiming exactly. */
 export const aimMode = signal<AimMode>(stored('aimMode', ['human', 'scripted'] as const, 'human'));
 effect(() => { localStorage.setItem('aimMode', aimMode.value); });
+/** Switch play mode and the aim it implies together: Manual aims by hand, Fully automated lets the helper aim. */
+export function setPlayMode(mode: 'manual' | 'auto'): void {
+  playMode.value = mode;
+  aimMode.value = mode === 'auto' ? 'scripted' : 'human';
+}
 export const reducedMotion = signal(matchMedia('(prefers-reduced-motion: reduce)').matches);
 matchMedia('(prefers-reduced-motion: reduce)').addEventListener?.('change', (e) => { reducedMotion.value = e.matches; });
 
@@ -274,13 +279,21 @@ export function currentPlan(): Plan {
 
 // ---- helper ----
 const params = new URLSearchParams(location.search);
+// A double-click on the helper opens this page at #pair=<one-time code>: take the code and clear it from the address
+// bar (and from history) before anything else, then swap it for the token below.
+const pairLink = readPairLink(location.hash);
+if (pairLink) history.replaceState(null, '', `${location.pathname}${location.search}#/start`);
+const storedPort = Number(localStorage.getItem('helperPort')) || null;
+export const helperPort = signal<number | null>(pairLink ? pairLink.port : storedPort);
 export const helperToken = signal<string>(params.get('helper') === 'demo' ? 'demo' : localStorage.getItem('helperToken') ?? '');
 export const helperStatus = signal<HelperStatus | null>(null);
 export const helperError = signal<string | null>(null);
+/** true while a pairing link from the helper is being swapped for its token */
+export const helperPairing = signal(false);
 export const helper = computed<Helper | null>(() => {
   const t = helperToken.value.trim();
   if (!t) return null;
-  return t === 'demo' ? mockHelper(() => original.value) : realHelper(t);
+  return t === 'demo' ? mockHelper(() => original.value) : realHelper(t, helperBase(helperPort.value));
 });
 export async function connectHelper(token: string) {
   helperToken.value = token.trim();
@@ -300,11 +313,36 @@ export async function refreshHelper() {
 }
 export function forgetHelper() {
   localStorage.removeItem('helperToken');
+  localStorage.removeItem('helperPort');
   helperToken.value = '';
+  helperPort.value = null;
   helperStatus.value = null;
   helperError.value = null;
 }
-if (helperToken.value) void refreshHelper();
+/** Connect with a pairing link's one-time code: no token to copy. Switches to Fully automated. */
+export async function pairWithHelper(code: string, port: number | null) {
+  helperPairing.value = true;
+  helperError.value = null;
+  try {
+    const token = await pairHelper(code, helperBase(port));
+    batch(() => { helperPort.value = port; playMode.value = 'auto'; aimMode.value = 'scripted'; });
+    if (port) localStorage.setItem('helperPort', String(port)); else localStorage.removeItem('helperPort');
+    await connectHelper(token);
+  } catch (e) {
+    // an old link (from history, say): the token this browser already has may still work
+    const why = (e as Error).message;
+    helperPort.value = storedPort;
+    if (helperToken.value) {
+      await refreshHelper();
+      if (helperStatus.value) return;
+    }
+    helperError.value = why;
+  } finally {
+    helperPairing.value = false;
+  }
+}
+if (pairLink) void pairWithHelper(pairLink.code, pairLink.port);
+else if (helperToken.value) void refreshHelper();
 
 export const goldPerRun = signal<number | null>(null);
 export const fightWeight = signal(0.3);

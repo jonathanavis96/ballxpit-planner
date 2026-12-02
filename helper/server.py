@@ -3,12 +3,16 @@ import hmac
 import json
 import os
 import re
+import secrets
 import sys
+import threading
+import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
 from . import VERSION
+from .gameart import CharacterArt
 from .host import HostError
 from .jobs import Busy, save_layout
 
@@ -16,10 +20,92 @@ ALLOWED_ORIGINS = {"https://ballxpit.alldonesites.com"}
 LOCAL_ORIGIN = re.compile(r"^http://(localhost|127\.0\.0\.1)(:\d{1,5})?$")
 MAX_BODY = 2 * 1024 * 1024
 JOB_PATH = re.compile(r"^/api/job/([0-9A-Za-z_-]+)(/screenshot)?$")
+ART_PATH = re.compile(r"^/api/art/character/(k[A-Za-z0-9]{1,40})\.png$")
+
+
+PAIR_TTL = 300        # seconds a pairing code stays good: long enough for a browser to start
+PAIR_MAX_FAILS = 20   # wrong codes before every open code is thrown away
+HELLO_TTL = 60        # seconds a handshake nonce stays good
+
+
+def prove(token, role, challenge):
+    """HMAC-SHA256 of `role|challenge` keyed with the token: shows the token is known without sending it."""
+    import hashlib
+    return hmac.new((token or "").encode(), f"{role}|{challenge}".encode(), hashlib.sha256).hexdigest()
 
 
 def origin_allowed(origin):
     return origin in ALLOWED_ORIGINS or bool(LOCAL_ORIGIN.match(origin or ""))
+
+
+class Pairing:
+    """One-time codes that let the page fetch the token, so the helper can open the site already connected.
+
+    The helper opens `<site>#pair=<code>`: the code rides in the URL fragment, which the browser never sends to the
+    site, and the page swaps it at once for the token (POST /api/pair) and clears the fragment. A code works once,
+    for PAIR_TTL seconds, and only from an allowed origin; the long-lived token never appears in a URL or a log.
+    """
+
+    def __init__(self, clock=time.monotonic):
+        self.clock = clock
+        self.codes = {}
+        self.nonces = {}  # handshake nonces given out by /api/hello, single use, HELLO_TTL seconds
+        self.fails = 0
+        self.lock = threading.Lock()
+
+    # A second start of the helper asks the running one for a code. It must not send the token to whatever holds
+    # the port, so both sides prove they know it without sending it: /api/hello answers HMAC(token, "helper|" + the
+    # caller's challenge) and a nonce; /api/pair/new wants HMAC(token, "client|" + that nonce).
+    def hello(self, token, challenge):
+        nonce = secrets.token_urlsafe(18)
+        with self.lock:
+            now = self.clock()
+            self.nonces = {n: t for n, t in self.nonces.items() if t > now}
+            if len(self.nonces) > 64:
+                self.nonces.clear()
+            self.nonces[nonce] = now + HELLO_TTL
+        return {"nonce": nonce, "proof": prove(token, "helper", challenge)}
+
+    def check_client(self, token, nonce, proof):
+        with self.lock:
+            t = self.nonces.pop(nonce or "", None)
+        return bool(t and t > self.clock() and hmac.compare_digest(prove(token, "client", nonce), proof or ""))
+
+    def new_code(self):
+        code = secrets.token_urlsafe(18)
+        with self.lock:
+            now = self.clock()
+            self.codes = {c: t for c, t in self.codes.items() if t > now}
+            self.codes[code] = now + PAIR_TTL
+        return code
+
+    def redeem(self, code):
+        with self.lock:
+            now = self.clock()
+            for c, t in list(self.codes.items()):
+                if hmac.compare_digest(c.encode(), (code or "").encode()):
+                    del self.codes[c]
+                    return t > now
+            self.fails += 1
+            if self.fails >= PAIR_MAX_FAILS:  # someone is guessing: nothing open is worth keeping
+                self.codes.clear()
+                self.fails = 0
+            return False
+
+
+class Activity:
+    """What the status window shows about the page: when it last asked something, and from where."""
+
+    def __init__(self):
+        self.last_seen = None    # time.time() of the last request with the right token
+        self.origin = None
+        self.paired = 0          # pairing codes redeemed since start
+        self.last_error = None
+
+    def seen(self, origin):
+        self.last_seen = time.time()
+        if origin:
+            self.origin = origin
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -27,6 +113,9 @@ class Handler(BaseHTTPRequestHandler):
     game = None    # set by make_server
     token = None
     quiet = False
+    pairing = None
+    activity = None
+    art = None     # the game's character art from the install on this PC (gameart.py)
 
     # --- plumbing
     def log_message(self, fmt, *args):
@@ -71,7 +160,28 @@ class Handler(BaseHTTPRequestHandler):
         if not hmac.compare_digest(given.encode(), (self.token or "").encode()) or not self.token:
             self.error(401, "missing or wrong X-Helper-Token")
             return False
+        if origin:  # a page in a browser (a second start of the helper sends no Origin)
+            self.activity.seen(origin)
         return True
+
+    def pair(self):
+        """POST /api/pair { code }: swap a one-time code for the token. Needs an allowed Origin (a browser page) and
+        the loopback Host, but no token: getting the token is the point."""
+        origin = self.headers.get("Origin")
+        if not origin or not origin_allowed(origin):
+            return self.error(403, "origin not allowed")
+        host = (self.headers.get("Host") or "").rsplit(":", 1)[0]
+        if host not in ("127.0.0.1", "localhost"):
+            return self.error(403, "host not allowed")
+        try:
+            code = str(self.body_json().get("code") or "")
+        except (ValueError, json.JSONDecodeError) as e:
+            return self.error(400, f"bad JSON body: {e}")
+        if not code or not self.pairing.redeem(code):
+            return self.error(401, "pairing code expired or already used")
+        self.activity.paired += 1
+        self.activity.seen(origin)
+        return self.send(200, {"token": self.token, "version": VERSION})
 
     def body_json(self):
         n = int(self.headers.get("Content-Length") or 0)
@@ -116,6 +226,14 @@ class Handler(BaseHTTPRequestHandler):
                                   "X-Save-Sha1": hashlib.sha1(data).hexdigest()})
             if path == "/api/backups":
                 return self.send(200, g.backups())
+            if path == "/api/art/characters":
+                return self.send(200, self.art.manifest())
+            m = ART_PATH.match(path)
+            if m:
+                img = self.art.png(m.group(1))
+                if img is None:
+                    return self.error(404, "no art for this character in the game's files")
+                return self.send(200, img, "image/png")
             m = JOB_PATH.match(path)
             if m:
                 job = g.job(m.group(1))
@@ -135,10 +253,32 @@ class Handler(BaseHTTPRequestHandler):
             traceback.print_exc()
             return self.error(500, str(e))
 
+    def handshake(self, path):
+        """/api/hello and /api/pair/new: for another start of the helper on this PC, never for a page."""
+        host = (self.headers.get("Host") or "").rsplit(":", 1)[0]
+        if self.headers.get("Origin") or host not in ("127.0.0.1", "localhost") or not self.token:
+            return self.error(403, "not for pages")
+        try:
+            body = self.body_json()
+        except (ValueError, json.JSONDecodeError) as e:
+            return self.error(400, f"bad JSON body: {e}")
+        if path == "/api/hello":
+            challenge = str(body.get("challenge") or "")
+            if not 16 <= len(challenge) <= 128:
+                return self.error(400, "challenge must be 16 to 128 characters")
+            return self.send(200, self.pairing.hello(self.token, challenge))
+        if not self.pairing.check_client(self.token, str(body.get("nonce") or ""), str(body.get("proof") or "")):
+            return self.error(401, "handshake failed")
+        return self.send(200, {"code": self.pairing.new_code()})
+
     def do_POST(self):
+        path = urlparse(self.path).path
+        if path == "/api/pair":
+            return self.pair()
+        if path in ("/api/hello", "/api/pair/new"):
+            return self.handshake(path)
         if not self.gate():
             return
-        path = urlparse(self.path).path
         g = self.game
         try:
             body = self.body_json()
@@ -169,8 +309,25 @@ class Handler(BaseHTTPRequestHandler):
             return self.error(500, str(e))
 
 
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    # SO_REUSEADDR on Windows lets a second program bind a port already in use, so a second helper would start
+    # beside the first one; ask for the port to ourselves there instead, so the second start sees it is taken.
+    allow_reuse_address = os.name != "nt"
+
+    def server_bind(self):
+        if os.name == "nt":
+            import socket
+            self.socket.setsockopt(socket.SOL_SOCKET, getattr(socket, "SO_EXCLUSIVEADDRUSE", -5), 1)
+        super().server_bind()
+
+
 def make_server(game, token, port=8766, quiet=False):
-    handler = type("BoundHandler", (Handler,), {"game": game, "token": token, "quiet": quiet})
-    srv = ThreadingHTTPServer(("127.0.0.1", port), handler)
-    srv.daemon_threads = True
+    """The service; `srv.pairing` makes one-time codes for the site link, `srv.activity` says what the page did."""
+    pairing, activity = Pairing(), Activity()
+    handler = type("BoundHandler", (Handler,), {"game": game, "token": token, "quiet": quiet,
+                                                "pairing": pairing, "activity": activity,
+                                                "art": CharacterArt(game)})
+    srv = Server(("127.0.0.1", port), handler)
+    srv.pairing, srv.activity = pairing, activity
     return srv

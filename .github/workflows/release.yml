@@ -37,6 +37,35 @@ jobs:
           $d = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\h"; Copy-Item $exe $d
           "local" | & "$d\ballxpit-helper.exe" --setup | Out-String | Write-Host
           if (-not (Test-Path "$d\config.json")) { throw "setup wrote no config.json next to the exe" }
+          # serve, then pair the way the web app does after a double-click: a fresh one-time code (got through the
+          # second-start handshake, which never sends the token), swapped for the token with the site's Origin, and
+          # refused when used again
+          $cfg = Get-Content "$d\config.json" | ConvertFrom-Json
+          function Prove($role, $c) {
+            $h = [System.Security.Cryptography.HMACSHA256]::new([Text.Encoding]::UTF8.GetBytes($cfg.token))
+            -join ($h.ComputeHash([Text.Encoding]::UTF8.GetBytes("$role|$c")) | ForEach-Object { $_.ToString("x2") })
+          }
+          $p = Start-Process "$d\ballxpit-helper.exe" -ArgumentList "serve","--port","8767" -PassThru -WindowStyle Hidden
+          try {
+            $challenge = [guid]::NewGuid().ToString("N")
+            $hello = $null
+            for ($i = 0; $i -lt 30 -and -not $hello; $i++) {
+              Start-Sleep 1
+              try { $hello = Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8767/api/hello -ContentType application/json -Body (@{ challenge = $challenge } | ConvertTo-Json) } catch {}
+            }
+            if (-not $hello) { throw "the helper did not answer on 127.0.0.1:8767" }
+            if ($hello.proof -ne (Prove "helper" $challenge)) { throw "the helper's handshake proof is wrong" }
+            $c = Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8767/api/pair/new -ContentType application/json -Body (@{ nonce = $hello.nonce; proof = (Prove "client" $hello.nonce) } | ConvertTo-Json)
+            $site = @{ Origin = "https://ballxpit.alldonesites.com" }
+            $body = @{ code = $c.code } | ConvertTo-Json
+            $r = Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8767/api/pair -Headers $site -ContentType application/json -Body $body
+            if ($r.token -ne $cfg.token) { throw "pairing did not return the token" }
+            $again = try { Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8767/api/pair -Headers $site -ContentType application/json -Body $body; 200 } catch { [int]$_.Exception.Response.StatusCode }
+            if ($again -ne 401) { throw "a used pairing code was not refused (answer $again)" }
+            Write-Host "pairing: ok"
+          } finally {
+            Stop-Process -Name ballxpit-helper -Force -ErrorAction SilentlyContinue
+          }
           (Get-FileHash $exe -Algorithm SHA256).Hash | Set-Content dist\ballxpit-helper.exe.sha256
       - uses: actions/upload-artifact@v4
         with:
@@ -49,5 +78,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Helper $TAG" --notes "ballxpit-helper.exe for Windows: the optional helper for the Town Planner's Fully automated mode. See helper/README.md. The SHA-256 is in ballxpit-helper.exe.sha256."
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Helper $TAG" --notes "ballxpit-helper.exe for Windows: the optional helper for the BALL x PIT Planner's Fully automated mode. See helper/README.md. The SHA-256 is in ballxpit-helper.exe.sha256."
           gh release upload "$TAG" dist/ballxpit-helper.exe dist/ballxpit-helper.exe.sha256 --clobber

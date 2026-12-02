@@ -1,0 +1,52 @@
+/* The CRT switch and the CRT look. Off by default (lib/crt.ts puts .crt on <html>). The look is two fixed layers over
+   the page that never take a click: scanlines with a faint RGB mask, and the curved glass (dark rounded corners, a
+   vignette and a soft highlight). Flicker only runs when the reader allows motion. */
+
+.crt-toggle {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 44px; min-width: 44px; padding: 0 12px;
+  font: 600 var(--t-s) / 1 var(--f-label); color: var(--bone-2); cursor: pointer;
+  background: var(--pit-2); border: 1px solid var(--seam); border-radius: 999px;
+}
+.crt-toggle:hover { color: var(--bone); border-color: var(--seam-2); }
+.crt-toggle:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.crt-toggle.is-on { color: var(--gold-ink); background: var(--gold); border-color: var(--gold); }
+.crt-state { font-weight: 500; opacity: 0.75; text-transform: uppercase; font-size: var(--t-xs); }
+@media (max-width: 560px) { .crt-state { display: none; } .crt-toggle { padding: 0 10px; } }
+
+html.crt body::before,
+html.crt body::after {
+  content: ''; position: fixed; inset: 0; pointer-events: none; z-index: 2147483000;
+}
+/* scanlines (every 3 px) over a faint red, green and blue column mask */
+html.crt body::before {
+  background:
+    repeating-linear-gradient(180deg, rgba(0, 0, 0, 0) 0, rgba(0, 0, 0, 0) 1px, rgba(0, 0, 0, 0.28) 2px, rgba(0, 0, 0, 0.28) 3px),
+    repeating-linear-gradient(90deg, rgba(255, 60, 40, 0.035) 0 1px, rgba(60, 255, 90, 0.025) 1px 2px, rgba(70, 110, 255, 0.035) 2px 3px);
+  mix-blend-mode: multiply;
+}
+/* the curved glass: rounded dark corners, a vignette, and a soft highlight towards the top left */
+html.crt body::after {
+  border-radius: 28px / 22px;
+  box-shadow: 0 0 0 24px #050302, inset 0 0 90px 18px rgba(0, 0, 0, 0.72), inset 0 0 18px 4px rgba(0, 0, 0, 0.8);
+  background:
+    radial-gradient(120% 90% at 30% 18%, rgba(255, 236, 190, 0.06), rgba(255, 236, 190, 0) 45%),
+    radial-gradient(ellipse at center, rgba(0, 0, 0, 0) 62%, rgba(0, 0, 0, 0.38) 100%);
+  /* the tube's slightly richer picture, applied by the glass to what lies under it. Never a `filter` on the page
+     itself: that would make it the containing block of every `position: fixed` element (the map's hover card), and
+     those would then slide with the scroll (scripts/crt-fixed-check.mjs checks this). */
+  -webkit-backdrop-filter: saturate(1.08) contrast(1.04);
+  backdrop-filter: saturate(1.08) contrast(1.04);
+}
+/* a warm phosphor glow on lettering */
+html.crt h1, html.crt h2, html.crt .wm-main { text-shadow: 0 0 6px rgba(255, 211, 107, 0.28); }
+
+@media (prefers-reduced-motion: no-preference) {
+  html.crt body::before { animation: crt-flicker 0.12s steps(2) infinite; }
+  @keyframes crt-flicker { 50% { opacity: 0.92; } }
+}
+@media (prefers-reduced-motion: reduce) {
+  html.crt body::before { animation: none; }
+}
+@media (max-width: 560px) {
+  html.crt body::after { border-radius: 18px / 14px; box-shadow: 0 0 0 10px #050302, inset 0 0 50px 10px rgba(0, 0, 0, 0.7); }
+}

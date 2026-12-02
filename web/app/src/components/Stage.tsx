@@ -29,9 +29,13 @@ export function Town3D(p: SceneProps & { compare?: { buildings: BuildingView[]; 
     return () => { live = false; handle.current?.dispose(); handle.current = null; };
   }, []);
 
+  // only when what it draws changed: a parent re-rendering for other reasons (the live search stats) rebuilt the
+  // scene's overlays on every render, which kept the page busy for longer than the search itself
+  const focusKey = p.layers?.focus?.join(',') ?? '';
   useEffect(() => {
     handle.current?.update({ map: p.map, buildings: p.buildings, layers: p.layers, selected: p.selected, compare: p.compare, reducedMotion: reducedMotion.value });
-  });
+  }, [state, p.map, p.buildings, p.layers && Object.keys(p.layers).length === 1 && p.layers.focus ? focusKey : p.layers, p.selected,
+    p.compare?.buildings, p.compare?.layers, p.compare?.split, reducedMotion.value]);
 
   return (
     <div class="town3d" role="img" aria-label={`${p.label} (3D model; the Map view has the same buildings and is keyboard friendly)`}>

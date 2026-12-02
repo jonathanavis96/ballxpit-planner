@@ -82,7 +82,10 @@ WorkerHarvestResource 0x180482540, BuildingInst.Harvest)
   - Gold Mine (staffed): Random.Range(1, bonus + 1) gold + Gold Digger level, for the mine's first 100 bounces.
   - Haunted House (ability active): the worker's speed x (1 + bonus %), for the house's first N bounces (2/3/4).
   - Monastery (ability active): clock + bonus / 100 s, first 100 bounces.
-  - Iron Fortress (kBrickHouse, ability active): + bonus build points to every scaffold or upgrade in its range.
+  - Iron Fortress (kBrickHouse, ability active): + bonus build points to every other scaffold or upgrade in its range
+    on every bounce, no bounce limit (the branch never reads NumBouncesThisHarvest, unlike the Monastery's and the
+    Haunted House's); bonus = InfoStatBonusAmt[UpgradeLvl], the house's level = housing tier - 1
+    (BaseGridMgr.OnHousingBuilt), +1 with an upgraded Captain's Quarters in range (not modelled). Checked 2 Dec.
   - Pass-through upgrades (Woodpecker, Stonepiercer): the tile is harvested and the worker does not bounce.
 """
 import argparse
@@ -674,7 +677,10 @@ class StockDraws:
         j = 0
         for i, (cap, g, f) in params.items():
             if not f:
-                v = cap
+                v = int(cap)
+                if v != cap:  # fractional regrowth since the last harvest: stochastic rounding (sample_stock)
+                    v = int(cap + u[j])
+                    j += 1
             else:
                 v = min(cap, int(g * u[j] / f))
                 j += 1
@@ -698,7 +704,8 @@ def run_py(P, lx, ax, ay, seed=0, trace=False, seen=None, log=None):
     (bounces, took, bp, gold, wall_bounces, duration, ends, paths). seen: a list that receives [ray cells, pickup
     cells, shapes] as bit sets (Python ints) of what the harvest read (see run_seen). log: a list that receives
     ('launch', t, worker, speed), ('hit', t, worker, shape), ('at', t, worker, shape, x, y) (every bounce, walls
-    included, with the position after it) and ('complete', t, shape) events (tests, pocket check)."""
+    included, with the position after it), ('complete', t, shape) and ('fort', t, worker, fortress, target, points)
+    (build points an Iron Fortress bounce gave a site in its range) events (tests, pocket check, fortress_check)."""
     n = P.n
     s_ray = s_pick = s_shape = 0
     gx0, gy0, gw, gh, grid, ovl = P.gx0, P.gy0, P.gw, P.gh, P.grid, P.ov
@@ -936,6 +943,8 @@ def run_py(P, lx, ax, ay, seed=0, trace=False, seen=None, log=None):
                                             add = a_ if a_ < need[j] else need[j]
                                             need[j] -= add
                                             bp[j] += add
+                                            if log is not None:
+                                                log.append(("fort", t, wi, s, j, add))
                                             if need[j] <= 0:
                                                 complete(j)
                         bounces[s] += 1
@@ -1483,6 +1492,20 @@ def selftest(verbose=True):
         say(la == aim_launches(ln, 12, mode, seed=0) and max(map(abs, offs)) <= deg and max(map(abs, dxs)) <= xs
             and abs(sum(offs)) < 1e-6 and abs(sum(dxs)) < 1e-6 and max(offs) > 0.8 * deg,
             f"{mode} aim: 12 stratified launches within +-{deg} degrees and +-{xs:.2f} units, symmetric, repeatable")
+    # Codex P2 on PR #7: Villa-boosted wheat (25/h) under a Single Family Home drawing 24/h regrows 0.535 units
+    # between harvests (1.87/h). That fractional stock cap was truncated to 0 in every run, so the tile never held
+    # anything; it is rounded stochastically now, so the mean over the ensemble's runs stays 0.535.
+    frac = (25.0 - 24.0) / 1.87
+    sm_ = {5: (frac, 25.0, 0.0), 6: (3.0, 10.0, 0.0), 7: (9.0, 40.0, 20.0)}
+    dr = StockDraws(0)
+    hl = [dr.held(sm_, k, [0] * 9) for k in range(64)]
+    ss = [sample_stock(sm_, random.Random(k + 1)) for k in range(64)]
+    mean5 = sum(h[5] for h in hl) / 64
+    say(abs(mean5 - frac) < 0.1 and {h[5] for h in hl} == {0, 1} and all(h[6] == 3 for h in hl)
+        and all(hl[k][i] == max(0, int(ss[k][i])) for k in range(64) for i in sm_)
+        and sample_stock(sm_) == {5: 1, 6: 3.0, 7: 1},
+        f"fractional stock cap {frac:.3f}: 64 sampled harvests hold {mean5:.3f} on average (0 or 1, not always 0); "
+        "an integral cap is kept; StockDraws == sample_stock")
     # data/save.json follows the live game, so the checks against what was seen use pinned copies: the morning
     # (harvest 3) town in data/fixtures/save-2dec-morning.json and the 12:35 town with the launch it recorded
     # (data/launch-1235.json; launch_params() reads the live raw save, which moves on).
@@ -1715,18 +1738,22 @@ def stock_model(L, tiles, stage_mask=None):
         if stage_mask is not None and not stage_mask >> i & 1:
             continue
         drained = p["draw_h"] >= p["regrow_h"] and p.get("freq_h")
-        out[i] = (p["cap"], p["regrow_h"], p["freq_h"] if drained else 0.0)
+        out[i] = (p["stock_cap"], p["regrow_h"], p["freq_h"] if drained else 0.0)
     return out
 
 
 def sample_stock(model, rnd=None):
-    """{index: units} at a harvest start. A tile no idle harvester drains is full. A drained one was last emptied a
-    uniform random fraction u of the gap between takes ago and holds floor(regrowth x u x gap) units, at most its
-    capacity (rnd None: u = 1/2, the mean phase)."""
+    """{index: units} at a harvest start. A tile no idle harvester drains holds its stock cap: full, or what it
+    regrew since the previous harvest. That regrowth can be fractional (Villa wheat at 25/h under a home drawing 24/h:
+    0.535 units at 1.87 harvests/h), so a fractional cap c is rounded stochastically, floor(c + u) with u uniform in
+    [0, 1): c's integer part, plus one with probability c's fraction, so the mean over runs stays c (truncating it gave
+    0 in every run). A drained tile was last emptied a uniform random fraction u of the gap between takes ago and holds
+    floor(regrowth x u x gap) units, at most its capacity. Each random tile takes the next rnd.random() in model
+    order (rnd None: u = 1/2, the mean phase)."""
     out = {}
     for i, (cap, g, f) in model.items():
         if not f:
-            out[i] = cap
+            out[i] = cap if int(cap) == cap else int(cap + (0.5 if rnd is None else rnd.random()))
         else:
             u = 0.5 if rnd is None else rnd.random()
             out[i] = min(cap, int(g * u / f))

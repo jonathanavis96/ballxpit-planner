@@ -1,4 +1,4 @@
-# Town Planner for BALL x PIT
+# BALL x PIT Planner
 
 An unofficial fan tool for [BALL x PIT](https://store.steampowered.com/app/2062430/): open your save, see your town
 (New Ballbylon) on a map or in 3D, let the planner search for a better layout, follow the moves step by step, and put
@@ -55,11 +55,13 @@ a full copy of the save folder before every write (its "Restore" button puts one
 Optional; only for the Fully automated mode. It answers only on `127.0.0.1`, only to the planner's page, and only
 with its token. Details, settings and the API: [helper/README.md](helper/README.md).
 
-- **One PC (game and browser on the same Windows PC):** download `ballxpit-helper.exe` from the
-  [latest release](https://github.com/jonathanavis96/ballxpit-planner/releases/latest), double-click it, press
-  Enter at the one question, and paste the token it prints into the start screen. Or run it from source with
-  Python 3.10+: `py -m helper --setup` then `py -m helper`.
-- **Two PCs (plan on one, play on the other):** run the helper from source on the PC with the browser in `remote`
+- **One PC (game and browser on the same Windows PC):** download `ballxpit-helper.exe` with the button on the start
+  screen (or straight from
+  [ballxpit.alldonesites.com/download/ballxpit-helper.exe](https://ballxpit.alldonesites.com/download/ballxpit-helper.exe)) and
+  double-click it. No questions: it finds the save itself, opens the planner already connected (a one-time code in
+  the link, never the token) and shows a small status window. Or run it from source with Python 3.10+:
+  `py -m helper --setup` then `py -m helper --open --window`.
+- **Two PCs (plan on one, play on the other, advanced):** run the helper from source on the PC with the browser in `remote`
   mode; it reaches the game PC over ssh (Windows OpenSSH Server, key login). `ssh_host` goes in
   `helper/config.json` or `BALLXPIT_SSH_HOST`.
 
@@ -86,7 +88,8 @@ regenerate them after a game update, from your own copy of the game, follow
     npm test               # typecheck + engine and app tests
     npm run build -w app   # static site in web/app/dist/
 
-The site is a static build served by Cloudflare Workers (`web/app/cloudflare.config.ts`; `npx cf deploy ./dist` from `web/app` after a build). Layout: `web/engine` (the planner's
+The site is a static build served by Cloudflare Workers (`web/app/cloudflare.config.ts`; from `web/app`: `npm run fetch-helper` to copy the helper `.exe` from the latest
+release into `public/download/`, then `npm run build` and `npx cf deploy ./dist`). Layout: `web/engine` (the planner's
 engine in TypeScript: save reader and writer, scoring, harvest simulator, search), `web/app` (the Preact app),
 `helper/` (the local helper, Python standard library only), `tools/` (the Python originals the engine was ported
 from, the save writer the helper uses, and the data extraction), `docs/contracts.md` (the shapes shared by all three).

@@ -52,26 +52,55 @@ export function characterRows(town: Town): CharRow[] {
 }
 
 export interface Suggestion { row: CharRow; reason: string }
+/** One row of the ranked list: why this character is where it is, in a player's words. */
+export interface Ranked extends Suggestion { rank: number; tier: 'aura' | 'house' | 'unlock' | 'unbuilt' | 'done' }
 
-/** Whom to play next: a house aura that helps other houses comes first while it is off, then the house ability
- *  closest to switching on, then the nearest harvest upgrade. */
-export function suggestNext(rows: CharRow[], ev: Evaluation | null, town: Town): Suggestion | null {
+const xp = (n: number) => n.toLocaleString('en-GB');
+/** "brings a harvest upgrade", "switches on the Villa ability", "brings a harvest upgrade and switches on ..." */
+const verb = (what: string) => (what.startsWith('switches') ? what : `brings ${what}`);
+
+/** Every character, best next unlock first: a house aura that helps other houses while it is off, then a house
+ *  ability closest to switching on, then the nearest harvest upgrade or stronger ability, then characters whose house
+ *  is not built yet (only their harvest upgrades count today), then those with nothing left to unlock.
+ *  Within a group the one closest to its unlock (least XP) comes first. */
+export function rankCharacters(rows: CharRow[], ev: Evaluation | null, town: Town): Ranked[] {
   const houseIds = new Map(town.buildings.map((b) => [b.type, b.id]));
   const auraReach = (type: string) => ev?.relations.ranges.find((r) => r.id === houseIds.get(type) && r.kind === 'aura')?.reach.length ?? 0;
   const builtHouse = (r: CharRow) => !!r.house && houseIds.has(r.house);
-  const aura = rows.filter((r) => builtHouse(r) && !r.abilityOn && bdef(r.house!)?.aura === 'house' && r.next)
-    .sort((a, b) => a.next!.xpLeft - b.next!.xpLeft)[0];
-  if (aura) {
-    const n = auraReach(aura.house!);
-    const bonus = bdef(aura.house!)?.bonusAmt[0] ?? 20;
-    return { row: aura, reason: `${aura.next!.xpLeft.toLocaleString('en-GB')} XP to level ${aura.next!.shown} switches on the ${aura.houseName}: +${bonus}% XP for the ${n} houses in its range, so every later level comes faster.` };
-  }
-  const house = rows.filter((r) => builtHouse(r) && !r.abilityOn && r.next).sort((a, b) => a.next!.xpLeft - b.next!.xpLeft)[0];
-  if (house) {
-    return { row: house, reason: `${house.next!.xpLeft.toLocaleString('en-GB')} XP to level ${house.next!.shown}, which ${house.next!.what}.` };
-  }
-  const any = rows.filter((r) => r.next).sort((a, b) => a.next!.xpLeft - b.next!.xpLeft)[0];
-  return any ? { row: any, reason: `${any.next!.xpLeft.toLocaleString('en-GB')} XP to level ${any.next!.shown}, which brings ${any.next!.what}.` } : null;
+  const out: (Omit<Ranked, 'rank'> & { key: number })[] = rows.map((r) => {
+    const n = r.next;
+    if (!n) return { row: r, tier: 'done', key: 0, reason: 'Nothing left to unlock: more levels only raise stats.' };
+    const left = `${xp(n.xpLeft)} XP to level ${n.shown}`;
+    if (builtHouse(r) && !r.abilityOn) {
+      // ranked by the XP to the ability itself; a harvest upgrade on the way is said too
+      const at = AD.houseAbilityLvls[0];
+      const toAbility = xpBetween(r.c, at);
+      const aura = bdef(r.house!)?.aura === 'house';
+      const what = aura
+        ? `switches on the ${r.houseName}: +${bdef(r.house!)?.bonusAmt[0] ?? 20}% XP for the ${auraReach(r.house!)} ${auraReach(r.house!) === 1 ? 'house' : 'houses'} in its range, so every later level comes faster`
+        : `switches on the ${r.houseName} ability`;
+      const reason = n.storedLvl === at
+        ? `${left} ${aura ? what : verb(n.what)}.`
+        : `${left} ${verb(n.what)}, and ${xp(toAbility)} XP to level ${at + 1} ${what}.`;
+      return { row: r, tier: aura ? 'aura' : 'house', key: toAbility, reason };
+    }
+    if (r.house && !builtHouse(r) && !r.abilityOn) {
+      const up = n.what.includes('harvest upgrade');
+      return up
+        ? { row: r, tier: 'unlock', key: n.xpLeft, reason: `${left} brings a harvest upgrade. Build the ${r.houseName} to make its ability count too.` }
+        : { row: r, tier: 'unbuilt', key: n.xpLeft, reason: `${left} ${verb(n.what)}, but only once the ${r.houseName} is built.` };
+    }
+    return { row: r, tier: 'unlock', key: n.xpLeft, reason: `${left} ${verb(n.what)}.` };
+  });
+  const order = { aura: 0, house: 1, unlock: 2, unbuilt: 3, done: 4 } as const;
+  out.sort((a, b) => order[a.tier] - order[b.tier] || a.key - b.key || a.row.c.name.localeCompare(b.row.c.name));
+  return out.map(({ key: _k, ...x }, i) => ({ ...x, rank: i + 1 }));
+}
+
+/** Whom to play next: the top of rankCharacters, or null when nobody has anything left to unlock. */
+export function suggestNext(rows: CharRow[], ev: Evaluation | null, town: Town): Suggestion | null {
+  const top = rankCharacters(rows, ev, town)[0];
+  return top && top.tier !== 'done' ? { row: top.row, reason: top.reason } : null;
 }
 
 export interface BlueprintGroup { biome: string; key: string; completed: boolean; missing: string[]; owned: string[] }

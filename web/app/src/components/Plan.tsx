@@ -8,7 +8,7 @@ import { centre, type Callout, type Layers } from '../lib/scene';
 import { frameAt, groupOf, type StepGroup } from '../lib/steps';
 import { reducedMotion, selected, view } from '../state';
 import { ResIcon, UIIcon } from './Icon';
-import { MapView, type Overlays } from './MapView';
+import { MapView, PinKey, type Overlays } from './MapView';
 import { Scene, Town3D } from './Stage';
 
 // ---------------------------------------------------------------- a play/pause clock
@@ -177,6 +177,7 @@ export function BeforeAfter({ map, before, after, beforeRel, afterRel, overlays,
   const afterLayers: Layers = { callouts };
   const three = view.value === '3d';
   return (
+    <>
     <div class={`compare${three ? ' is-3d' : ''}`} ref={box}
       onPointerDown={(e) => { if ((e.target as HTMLElement).closest('.compare-handle, .compare-zone')) { drag.current = true; (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); fromPointer(e as unknown as PointerEvent); } }}
       onPointerMove={(e) => { if (drag.current) fromPointer(e as unknown as PointerEvent); }}
@@ -203,6 +204,8 @@ export function BeforeAfter({ map, before, after, beforeRel, afterRel, overlays,
         aria-label={`Wipe between ${labels[0]} (left) and ${labels[1]} (right)`}
         onInput={(e) => setSplit(Number((e.currentTarget as HTMLInputElement).value) / 100)} />
     </div>
+    {!three && callouts?.length ? <PinKey callouts={callouts} buildings={after} /> : null}
+    </>
   );
 }
 

@@ -109,6 +109,8 @@ export interface HarvestSummary {
   /** buildings with a bounce, a take or build points */
   buildings: HarvestBuilding[];
   wheatUntouched: number;
+  /** ids of dead resource tiles (no harvest bounces, no harvester in range): the search avoids them */
+  deadTiles: number[];
 }
 
 /** The simulated-harvest side of an evaluation (only with web/engine). */
@@ -315,6 +317,22 @@ export interface SearchProgress {
   changed?: number[];
   /** 1 while searching the layout, 2 while placing planned buildings */
   phase?: number;
+  /** true once every search has stopped and the best layout is being scored for the result */
+  finishing?: boolean;
+}
+
+/** Where a search's wall time went (web/engine in Web Workers), measured on the page. */
+export interface SearchTiming {
+  /** the time asked for (main search, plus the planned-building search when there is one) */
+  budgetMs: number;
+  /** from the click to the result */
+  elapsedMs: number;
+  /** until every search worker was ready (0 when they were started earlier, on opening Optimise) */
+  startupMs: number;
+  /** until the last search worker answered */
+  searchMs: number;
+  /** scoring the best layout for the result, after the searches */
+  finishMs: number;
 }
 export interface SearchResult {
   layout: Layout; planned: PlannedBuilding[];
@@ -323,7 +341,10 @@ export interface SearchResult {
   /** web/engine: the best search's launch, its exact form and the aim report (landmark, sensitivity) */
   launch?: WorldLaunch; launchExact?: LaunchExact; aim?: AimReport | null;
   /** the best score of each search (one per seed / Web Worker) */
-  searches?: { seed: number; best: number; iters: number }[];
+  /** engine: 'rust' (engine-rs in WebAssembly) or 'ts' (web/engine); note: why a search fell back to web/engine */
+  searches?: { seed: number; best: number; iters: number; engine?: 'rust' | 'ts'; note?: string }[];
+  /** where the wall time went (web/engine only) */
+  timing?: SearchTiming;
 }
 
 export interface Change { id: number; type: string; from: [number, number, number]; to: [number, number, number] }
@@ -356,4 +377,6 @@ export interface AppEngine {
   aimView(layout: Layout, planned: PlannedBuilding[], opts: ScoreOpts): Promise<AimViewResult>;
   /** The best launch x, angle and worker order for the layout as it stands (layout.py --launch-only; a few seconds). */
   bestLaunch(layout: Layout, opts: ScoreOpts): Promise<BestLaunchResult>;
+  /** Start the search workers ahead of a search (opening Optimise), so the search's budget is all search. */
+  warm?(): void;
 }

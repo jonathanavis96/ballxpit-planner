@@ -9,6 +9,8 @@ import '@fontsource/barlow-semi-condensed/600.css';
 import '@fontsource/barlow-semi-condensed/700.css';
 import './styles/tokens.css';
 import './styles/app.css';
+import './styles/crt.css';
+import './styles/intro.css';
 import { App } from './app';
 
 render(<App />, document.getElementById('app')!);

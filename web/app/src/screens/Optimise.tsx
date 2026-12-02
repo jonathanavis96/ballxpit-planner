@@ -153,7 +153,8 @@ export function Optimise() {
   const [runAim, setRunAim] = useState(aimMode.value);
   const prop = proposal.value;
   // leaving the sheet stops its search: nothing else could stop it, and its result would land on whatever is loaded next
-  useEffect(() => stopSearch, []);
+  // the search workers start now, so a search's whole budget is spent searching
+  useEffect(() => { engine.warm?.(); return stopSearch; }, []);
 
   const run = async () => {
     setError(null); setProgress(null);
@@ -247,7 +248,8 @@ export function Optimise() {
       <header class="proposal-head">
         <div class="proposal-title">
           <h1>{better > 0.05 ? <>A better town: <span class="up">{signedScore(better)}</span> {pe.econ ? 'gold equivalents an hour' : 'points'}</> : 'Nothing better turned up this time'}</h1>
-          <p class="muted">Compared with your save. {searched ? `Searched for ${searched === 'human' ? 'aiming by hand' : 'the helper aiming'}.` : ''} {num(prop.iters)} trial moves.</p>
+          <p class="muted">Compared with your save. {searched ? `Searched for ${searched === 'human' ? 'aiming by hand' : 'the helper aiming'}.` : ''} {num(prop.iters)} trial moves
+            {prop.timing ? ` in ${(prop.timing.elapsedMs / 1000).toFixed(1)} s (asked for ${Math.round(prop.timing.budgetMs / 1000)} s)` : ''}.</p>
           {propLi ? <p class="muted">Launch it was scored at: tile x {propLi.x_tile.toFixed(2)}, aim {propLi.angle_deg.toFixed(1)}°{propLi.order.length ? `, ${propLi.order.length} workers in a set order` : ''}. Using it puts it in the town editor with this launch; Undo there brings your layout back.</p> : null}
         </div>
         <div class="row">

@@ -17,6 +17,8 @@ from .config import DEFAULTS, ROOT
 from .fakehost import ACCOUNT, FakeHost, fake_sha
 from .host import TMP_SUFFIX
 from .jobs import Busy, Game, cloud_sha, parse_vdf, save_layout
+from . import server as servermod
+from . import window as windowmod
 from .server import make_server
 
 SAVE_FILES = ("meta1.yankai", "meta1_backup.yankai", "saveslotinfo.balls")
@@ -411,6 +413,153 @@ class HttpTests(Base):
         self.assertEqual(self.req("GET", "/api/job/nope")[0], 404)
         self.assertEqual(self.req("POST", "/api/restore", {"id": "../../etc"})[0], 400)
         self.assertEqual(self.req("POST", "/api/check", {"plan": {"final": [{"id": "x"}]}})[2]["ok"], False)
+
+    def pair(self, code, origin="https://ballxpit.alldonesites.com"):
+        return self.req("POST", "/api/pair", {"code": code}, token=None, origin=origin)
+
+    def test_pair_once(self):
+        code = self.srv.pairing.new_code()
+        st, h, r = self.pair(code)
+        self.assertEqual((st, r["token"]), (200, "t0k3n"))
+        self.assertEqual(h.get("Access-Control-Allow-Origin"), "https://ballxpit.alldonesites.com")
+        self.assertEqual(self.pair(code)[0], 401)  # one use only
+        self.assertEqual(self.srv.activity.paired, 1)
+        self.assertIsNotNone(self.srv.activity.last_seen)
+
+    def test_pair_refused(self):
+        code = self.srv.pairing.new_code()
+        self.assertEqual(self.pair("not-a-code")[0], 401)
+        self.assertEqual(self.pair("")[0], 401)
+        self.assertEqual(self.pair(code, origin="https://evil.example")[0], 403)    # another site
+        self.assertEqual(self.pair(code, origin=None)[0], 403)                       # no Origin: not a page
+        # the refused tries did not use the code up
+        self.assertEqual(self.pair(code)[0], 200)
+        self.assertEqual(self.fake.events, [])
+
+    def test_pair_expires_and_guessing_clears(self):
+        now = [1000.0]
+        p = servermod.Pairing(clock=lambda: now[0])
+        c = p.new_code()
+        now[0] += servermod.PAIR_TTL + 1
+        self.assertFalse(p.redeem(c))
+        c = p.new_code()
+        for _ in range(servermod.PAIR_MAX_FAILS):
+            p.redeem("guess")
+        self.assertFalse(p.redeem(c))   # thrown away after too many wrong codes
+
+    def test_second_start_handshake(self):
+        # the right token: a code that pairs
+        code = windowmod.ask_running(self.port, "t0k3n")
+        self.assertEqual(self.pair(code)[2]["token"], "t0k3n")
+        # a wrong token: the listener's proof does not match, nothing more is sent
+        self.assertIsNone(windowmod.ask_running(self.port, "wrong"))
+        # no proof, a made-up nonce, a reused nonce: refused
+        self.assertEqual(self.req("POST", "/api/pair/new", {}, token=None)[0], 401)
+        st, _, h = self.req("POST", "/api/hello", {"challenge": "c" * 20}, token=None)
+        self.assertEqual(st, 200)
+        self.assertEqual(h["proof"], servermod.prove("t0k3n", "helper", "c" * 20))
+        bad = {"nonce": h["nonce"], "proof": servermod.prove("wrong", "client", h["nonce"])}
+        self.assertEqual(self.req("POST", "/api/pair/new", bad, token=None)[0], 401)
+        good = {"nonce": h["nonce"], "proof": servermod.prove("t0k3n", "client", h["nonce"])}
+        self.assertEqual(self.req("POST", "/api/pair/new", good, token=None)[0], 401)  # the bad try used it up
+        # pages cannot use the handshake
+        self.assertEqual(self.req("POST", "/api/hello", {"challenge": "c" * 20}, token=None,
+                                  origin="https://ballxpit.alldonesites.com")[0], 403)
+        self.assertEqual(self.req("POST", "/api/hello", {"challenge": "short"}, token=None)[0], 400)
+
+    def test_second_start_against_a_squatter(self):
+        # something else holds the port and answers anything: the token must never reach it
+        import http.server
+        seen = []
+
+        class Squat(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                seen.append((self.path, dict(self.headers), self.rfile.read(n)))
+                body = json.dumps({"nonce": "n" * 20, "proof": "0" * 64, "code": "x" * 20}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+        sq = http.server.HTTPServer(("127.0.0.1", 0), Squat)
+        threading.Thread(target=sq.serve_forever, daemon=True).start()
+        try:
+            self.assertIsNone(windowmod.ask_running(sq.server_address[1], "t0k3n"))
+        finally:
+            sq.shutdown()
+            sq.server_close()
+        self.assertEqual([p for p, _, _ in seen], ["/api/hello"])
+        for _, h, b in seen:
+            self.assertNotIn(b"t0k3n", b)
+            self.assertNotIn("t0k3n", json.dumps(h))
+
+    def test_preflight_pair(self):
+        code, h, _ = self.req("OPTIONS", "/api/pair", token=None, origin="https://ballxpit.alldonesites.com")
+        self.assertEqual(code, 204)
+        self.assertIn("Content-Type", h.get("Access-Control-Allow-Headers"))
+
+    def test_port_taken(self):
+        with self.assertRaises(OSError):
+            make_server(self.game, "other", port=self.port, quiet=True)
+
+    def test_status_window(self):
+        import io
+        opened = []
+        w = windowmod.StatusWindow(self.game, self.srv, self.cfg, self.port, "https://example.test/app#/town",
+                                   opener=lambda u: opened.append(u) or True, out=io.StringIO())
+        w.poll()
+        w.open_planner()
+        self.assertEqual(len(opened), 1)
+        self.assertTrue(opened[0].startswith("https://example.test/app#pair="))
+        self.assertIn(f"&port={self.port}", opened[0])
+        code = opened[0].split("#pair=")[1].split("&")[0]
+        text = "\n".join(w.lines())
+        self.assertIn("Game      running", text)
+        self.assertIn("waiting for the page", text)
+        self.assertNotIn("t0k3n", text)              # the token shows only when asked for
+        self.assertEqual(self.pair(code)[0], 200)
+        self.assertIn("connected, last asked", "\n".join(w.lines()))
+        w.show_token = True
+        self.assertIn("t0k3n", "\n".join(w.lines()))
+        self.assertIn("T  hide the token", "\n".join(w.lines()))
+        job = self.apply()
+        self.assertRegex(w.job_line(job["id"]), r"^writing the new layout, \d+ done: ")
+        self.assertEqual(w.job_line(None), "none")
+
+
+class LinkTests(unittest.TestCase):
+    def test_site_link(self):
+        self.assertEqual(windowmod.site_link("https://x.test/", "abc"), "https://x.test/#pair=abc")
+        self.assertEqual(windowmod.site_link("https://x.test/#/town", "abc", 9000), "https://x.test/#pair=abc&port=9000")
+
+    def test_setup_auto_asks_nothing(self):
+        import builtins
+        import contextlib
+        import io
+        from . import config as configmod
+        tmp = tempfile.mkdtemp(prefix="bxp-setup-")
+        path = os.path.join(tmp, "config.json")
+        real_input, builtins.input = builtins.input, lambda *a: self.fail("setup asked a question")
+        orig_make_host = configmod.make_host
+        src = find_save_src()
+        configmod.make_host = lambda cfg: FakeHost(src, root=os.path.join(tmp, "pc"))
+        try:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                cfg = configmod.setup(path, {"mode": "local", "auto": True})
+        finally:
+            builtins.input = real_input
+            configmod.make_host = orig_make_host
+            shutil.rmtree(tmp, ignore_errors=True)
+        self.assertEqual(cfg["mode"], "local")
+        self.assertTrue(cfg["token"])
+        self.assertNotIn(cfg["token"], out.getvalue())
+
+
+from .gameart_test import GameArtTests  # noqa: E402,F401  (the art reader, on a Unity file built in the test)
 
 
 def main(argv=None):

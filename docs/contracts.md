@@ -145,6 +145,18 @@ changed). Shapes as returned, with real examples in `helper/README.md`:
 - Errors are `{ error }` with 401 (token), 403 (origin or host), 404, 409, 400, 502 (game PC unreachable).
 - `python3 -m helper fake` serves a pretend game PC (token `fake-token`) for developing the app without a game.
 
+Additions for the one-click helper (2 December, `site-helper`; optional for the app, nothing above changed):
+
+- A double-click on `ballxpit-helper.exe` opens `<site>#pair=<code>` (`&port=<n>` when not 8766). The page reads the
+  fragment, clears it (`history.replaceState`) and calls `POST /api/pair { code }` without a token: `200 { token,
+  version }`, or `401` (code unknown, used or older than 5 minutes), `403` (no or foreign `Origin`). A code works
+  once; the page then uses the token as before and stores it.
+- `POST /api/hello { challenge }` then `POST /api/pair/new { nonce, proof }`: how a second start of the helper gets
+  a fresh code from the one already running, without sending the token to whatever holds the port. `hello` answers
+  `{ nonce, proof: HMAC-SHA256(token, "helper|" + challenge) }`; the caller checks it, then sends
+  `proof: HMAC-SHA256(token, "client|" + nonce)` and gets `{ code }` (`401` otherwise; a nonce works once, for 60 s).
+  Both refuse any request with an `Origin` (`403`): they are not for pages.
+
 ## 3. Web app (`web/app/`)
 
 - Works with **no helper**: the user drops in `meta1.yankai`, edits and optimises in the browser, and downloads the new

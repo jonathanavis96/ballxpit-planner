@@ -13,7 +13,10 @@ The planner as a static web app: `engine/` (TypeScript engine, no DOM) and `app/
   token `demo` (or `?helper=demo`) runs an in-page mock with the same answers, labelled as a demo on screen.
 - `app/src/data/appdata.json` is built from `data/*.json` by `python3 app/scripts/build-appdata.py`;
   `engine/data/gamedata.json` by `python3 ../tools/build_web_data.py` (see `tools/README.md`).
-- `app/src/lib/links.ts`: the source and helper-download links (change them in a fork).
+- `app/src/lib/links.ts`: the source and helper-download links (change them in a fork). The site serves the helper
+  `.exe` itself from `/download/`; `npm run fetch-helper -w app` copies it from the latest release (checks its SHA-256).
+- A double-click on the helper opens the site at `#pair=<one-time code>`; `app/src/state.ts` swaps it for the token
+  (`POST /api/pair`) and clears it from the address bar.
 - `app/scripts/shots.mjs`, `ui-shots.mjs`: Playwright screenshots against a local build, with your own save in
   `data/raw/save/meta1.yankai`.
 - Design notes: `app/DESIGN.md`.

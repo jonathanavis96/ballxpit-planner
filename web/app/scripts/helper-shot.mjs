@@ -24,8 +24,9 @@ for (const [theme, width, key] of [['light', 1440, 'ArrowUp'], ['dark', 800, 'Ar
   await page.goto(`${base}/#/start`);
   await page.evaluate(() => localStorage.removeItem('helperToken'));
   await page.reload();
+  await page.click('summary:has-text("Paste a token")');
   await page.fill('input[type=text]', token);
-  await page.click('text=Connect helper');
+  await page.click('button:has-text("Connect")');
   await page.waitForSelector('text=Load the save from the game');
   await page.screenshot({ path: join(root, `docs/web/start-helper-${theme}-${width}.png`), fullPage: true });
   await page.click('text=Load the save from the game');

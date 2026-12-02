@@ -1,58 +1,14 @@
 import { useState } from 'preact/hooks';
 import {
-  aimMode, connectHelper, forgetHelper, go, helper, helperError, helperStatus, helperToken, loadError, loadSave, loading, map,
-  playMode, reducedMotion, town,
+  connectHelper, forgetHelper, go, helper, helperError, helperPairing, helperStatus, helperToken, loadError, loadSave, loading, map,
+  playMode, setPlayMode, town,
 } from '../state';
-import { BuildingIcon, Glyph, UIIcon } from '../components/Icon';
+import { Glyph, UIIcon } from '../components/Icon';
 import { when } from './Apply';
+import { Intro } from '../components/Intro';
 import { HELPER_DOCS_URL, HELPER_EXE_URL } from '../lib/links';
 
 const SAVE_PATH = '%USERPROFILE%\\AppData\\LocalLow\\Kenny Sun\\BALL x PIT\\meta1.yankai';
-
-/** The pit in cross-section: stepped earth walls, a little town on the floor, one worker bouncing through it. */
-function PitArt() {
-  const town: [string, number, number, string][] = [
-    ['kWheatField', 112, 216, '#cfa53d'], ['kForest', 150, 216, '#4f8d46'], ['kVeteranHut', 196, 206, '#3f9096'],
-    ['kIdleFarm', 246, 210, '#bb7639'], ['kHauntedHouse', 292, 206, '#7e62b0'], ['kBoulder', 338, 216, '#8d887f'],
-  ];
-  const path = 'M226 262 L300 214 L340 236 L262 196 L170 228 L120 206 L204 160 L322 190 L250 248 L226 262';
-  return (
-    <svg class="pit-art" viewBox="0 0 480 300" aria-hidden="true" shape-rendering="crispEdges">
-      <defs>
-        <linearGradient id="pa-light" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stop-color="#ffd98a" stop-opacity="0.22" />
-          <stop offset="1" stop-color="#ffd98a" stop-opacity="0" />
-        </linearGradient>
-      </defs>
-      {/* strata, stepping inwards as the pit goes down */}
-      <path d="M0 40 H120 V64 H104 V96 H88 V140 H72 V200 H64 V300 H0Z" fill="#2a2017" />
-      <path d="M480 40 H360 V64 H376 V96 H392 V140 H408 V200 H416 V300 H480Z" fill="#2a2017" />
-      <path d="M0 40 H120 V52 H0Z M360 40 H480 V52 H360Z" fill="#54412f" />
-      <path d="M0 120 H80 V128 H0Z M400 120 H480 V128 H400Z M0 210 H68 V216 H0Z M412 210 H480 V216 H412Z" fill="#3a2c20" />
-      <path d="M0 160 H72 V164 H0Z M408 160 H480 V164 H408Z" fill="#201811" />
-      <path d="M120 40 L360 40 L416 300 L64 300Z" fill="url(#pa-light)" shape-rendering="auto" />
-      {/* floor */}
-      <path d="M64 236 H416 V300 H64Z" fill="#3d2c1d" />
-      <path d="M64 236 H416 V240 H64Z" fill="#57412c" />
-      {Array.from({ length: 11 }, (_, i) => <rect key={i} x={76 + i * 32} y={252 + (i % 3) * 12} width="6" height="4" fill="#4a3624" />)}
-      {town.map(([t, x, y, c]) => (
-        <g key={t}>
-          <rect x={x - 4} y={y + 4} width="40" height={236 - y - 4} fill={c} />
-          <rect x={x - 4} y={y + 4} width="40" height="3" fill="#ffffff" opacity="0.18" />
-          <rect x={x - 4} y={232} width="40" height="4" fill="#000" opacity="0.25" />
-          <BuildingIcon type={t} x={x + 4} y={y + 10} size={24} />
-        </g>
-      ))}
-      {/* the worker's path, and the worker */}
-      <path d={path} fill="none" stroke="#ffe08a" stroke-width="2" stroke-dasharray="4 5" opacity="0.55" shape-rendering="auto" />
-      <circle r="6" fill="#f1e6cc" shape-rendering="auto" cx="0" cy="0" transform={reducedMotion.value ? 'translate(300 214)' : undefined}>
-        {!reducedMotion.value ? <animateMotion dur="5.5s" repeatCount="indefinite" {...({ path } as Record<string, string>)} /> : null}
-      </circle>
-      {/* the launch spot */}
-      <path d="M226 270 l8 12 h-16z" fill="#e9b84b" />
-    </svg>
-  );
-}
 
 export function Start() {
   const [over, setOver] = useState(false);
@@ -62,7 +18,8 @@ export function Start() {
 
   const readFile = async (f: File | undefined | null) => {
     if (!f) return;
-    playMode.value = 'manual';
+    // A save opened from any picker is Manual: hand aim, never the helper's scripted aim.
+    setPlayMode('manual');
     await loadSave(new Uint8Array(await f.arrayBuffer()), f.name);
   };
   const fromGame = async () => {
@@ -72,7 +29,7 @@ export function Start() {
     try { await loadSave(await h.save(), 'meta1.yankai'); } catch (e) { loadError.value = (e as Error).message; } finally { setBusy(false); }
   };
   const t = town.value;
-  const pick = (mode: 'manual' | 'auto') => { playMode.value = mode; aimMode.value = mode === 'auto' ? 'scripted' : 'human'; };
+  const pick = setPlayMode;
 
   return (
     <div class="start">
@@ -80,16 +37,26 @@ export function Start() {
         <div class="hero-copy">
           <h1>Plan a better town at the bottom of your pit</h1>
           <p class="lede">
-            Open your BALL x PIT save and see New Ballbylon as it stands, on a map or in 3D. The planner searches for a
-            better layout, plays the moves one by one, replays a harvest before and after, and puts the new layout back
-            into your game.
+            Load your save and see New Ballbylon as it stands. The planner finds a layout that harvests more, shows every
+            move, replays the harvest before and after, and puts the new layout back into your game.
           </p>
+          <div class="hero-cta">
+            {t && map.value ? (
+              <button type="button" class="btn btn-primary btn-l" onClick={() => go('town')}>Back to your town (day {t.cur_day})</button>
+            ) : (
+              <label class="btn btn-primary btn-l hero-open">
+                <input type="file" accept=".yankai,application/octet-stream" class="visually-hidden"
+                  onChange={(e) => void readFile((e.currentTarget as HTMLInputElement).files?.[0])} />
+                <Glyph name="scroll" size={18} /> {loading.value ? 'Reading the save…' : 'Open your save'}
+              </label>
+            )}
+            <button type="button" class="btn btn-l" onClick={() => { pick('auto'); document.getElementById('m2-h')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); }}>
+              <UIIcon name="bolt" /> Get the helper
+            </button>
+          </div>
           <p class="privacy"><UIIcon name="check" /> <span><b>Nothing is uploaded.</b> Your save is read in this browser and stays on your computer.</span></p>
-          {t && map.value ? (
-            <p><button type="button" class="btn btn-primary" onClick={() => go('town')}>Back to your town (day {t.cur_day})</button></p>
-          ) : null}
         </div>
-        <PitArt />
+        <Intro />
       </section>
 
       <section class="modes" aria-labelledby="modes-h">
@@ -129,8 +96,8 @@ export function Start() {
             <div><h3 id="m2-h">Fully automated</h3><p class="mode-sub">With the helper on your gaming PC</p></div>
           </header>
           <ol class="mode-steps">
-            <li>Start the helper on the PC with the game.</li>
-            <li>Paste the token it prints.</li>
+            <li>Download the helper on the PC with the game and double-click it.</li>
+            <li>It opens this page already connected: nothing to copy or type.</li>
             <li>It reads the save, backs it up, writes the new layout and restarts the game.</li>
             <li>It aims the harvest exactly, so plans can count on one precise shot.</li>
           </ol>
@@ -142,22 +109,40 @@ export function Start() {
                 <button type="button" class="btn btn-quiet" onClick={(e) => { e.stopPropagation(); forgetHelper(); }}>Disconnect</button>
               </div>
             </div>
+          ) : helperPairing.value ? (
+            <p class="helper-pairing" role="status">Connecting to the helper on this PC…</p>
           ) : (
-            <form class="row helper-form" onSubmit={(e) => { e.preventDefault(); pick('auto'); void connectHelper(token); }}>
-              <label class="field">
-                <span class="field-label">Helper token</span>
-                <input type="text" value={token} spellcheck={false} autocomplete="off" placeholder="paste the token here"
-                  onInput={(e) => setToken((e.currentTarget as HTMLInputElement).value)} />
-              </label>
-              <button type="submit" class="btn" disabled={!token.trim()}>Connect</button>
-            </form>
+            <div class="helper-get">
+              <a class="btn btn-primary btn-l" href={HELPER_EXE_URL} download="ballxpit-helper.exe" onClick={(e) => { e.stopPropagation(); pick('auto'); }}>
+                <UIIcon name="download" /> Download the helper (.exe, Windows)
+              </a>
+              <details class="fold-inline helper-manual" onClick={(e) => e.stopPropagation()}>
+                <summary>Paste a token instead, or play on another PC</summary>
+                <form class="row helper-form" onSubmit={(e) => { e.preventDefault(); pick('auto'); void connectHelper(token); }}>
+                  <label class="field">
+                    <span class="field-label">Helper token</span>
+                    <input type="text" value={token} spellcheck={false} autocomplete="off" placeholder="paste the token here"
+                      onInput={(e) => setToken((e.currentTarget as HTMLInputElement).value)} />
+                  </label>
+                  <button type="submit" class="btn" disabled={!token.trim()}>Connect</button>
+                </form>
+                <p class="hint">Press T in the helper window to show its token. If you plan on one PC and play on another,
+                  the helper reaches the game PC over ssh: see <a href={HELPER_DOCS_URL} rel="noopener">the two-PC setup</a>.</p>
+              </details>
+            </div>
           )}
           {helperError.value ? <p class="error" role="alert">{helperError.value}</p> : null}
-          <p class="hint">
-            The helper listens only on this PC (127.0.0.1), refuses any page without its token, backs up before every write,
-            and never writes while a harvest or run is going. <a href={HELPER_EXE_URL} onClick={(e) => e.stopPropagation()}>Download the helper for Windows</a>{' '}
-            (<a href={HELPER_DOCS_URL} rel="noopener" onClick={(e) => e.stopPropagation()}>how to set it up</a>), or type <code>demo</code> as the token to try the screens without it.
-          </p>
+          <details class="fold-inline helper-manual more-info" onClick={(e) => e.stopPropagation()}>
+            <summary>More info</summary>
+            <p class="hint">Double-click the helper when it has downloaded. It finds your save by itself, opens this page
+              connected, and shows a small window while it runs. Windows may warn about an unknown publisher: choose
+              More info, then Run anyway.</p>
+            <p class="hint">
+              The helper listens only on this PC (127.0.0.1), refuses any page without its token, backs up before every write,
+              and never writes while a harvest or run is going (<a href={HELPER_DOCS_URL} rel="noopener">how it works</a>).
+              Type <code>demo</code> as the token to try the screens without it.
+            </p>
+          </details>
         </article>
       </section>
 
@@ -166,7 +151,7 @@ export function Start() {
         <dl class="sheet-index">
           <div><dt><UIIcon name="map" /> Town</dt><dd>Every building at its true size and turn, on a map or in 3D, with what it reaches and a live score.</dd></div>
           <div><dt><UIIcon name="bolt" /> Optimise</dt><dd>Searches for a better layout, then shows it before and after, step by step, and as a replayed harvest.</dd></div>
-          <div><dt><UIIcon name="harvest" /> Harvest</dt><dd>Where to stand and aim, a worker order, and a construction harvest for scaffolds.</dd></div>
+          <div><dt><UIIcon name="harvest" /> Harvest</dt><dd>Where to stand and aim, a worker order, and a harvest that finishes buildings under construction.</dd></div>
           <div><dt><UIIcon name="steps" /> Upgrades</dt><dd>Every upgrade path, and an order to buy them in.</dd></div>
           <div><dt><UIIcon name="info" /> Characters</dt><dd>Levels, the next unlock for each, whom to play next, and blueprints still to find.</dd></div>
           <div><dt><UIIcon name="download" /> Apply</dt><dd>Download the new save with your original as a backup, or send it with the helper.</dd></div>
