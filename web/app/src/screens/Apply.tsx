@@ -5,6 +5,7 @@ import { HelperError, type Backup, type CheckResult, type Job } from '../helper/
 import { currentPlan, evaluation, fileName, go, helper, helperStatus, layout, loadAppliedSave, loadSave, map, original, originalSha1, planned, refreshHelper, tuned } from '../state';
 import { LaunchPanel, launchInfoOf } from '../components/Launch';
 import { failureNote } from '../lib/jobOutcome';
+import { score as fmtScore } from '../lib/format';
 
 const SAVE_DIR = '%USERPROFILE%\\AppData\\LocalLow\\Kenny Sun\\BALL x PIT';
 
@@ -75,7 +76,7 @@ export function Apply() {
                   ))}
                 </tbody>
               </table>
-              {ev ? <p class="muted">Layout score {ev.score.total} (the save: {ev.save.total}).</p> : null}
+              {ev ? <p class="muted">Layout score {fmtScore(ev.score.total)} (the save: {fmtScore(ev.save.total)}).</p> : null}
             </>
           )
         ) : (
