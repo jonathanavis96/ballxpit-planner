@@ -1,0 +1,359 @@
+// Shapes from docs/contracts.md section 1 (the engine), plus the view the app draws. The adapter
+// (./adapter.ts) and the future TypeScript-engine binding (web/engine) both return these.
+
+export type Rot = 0 | 1 | 2 | 3;
+export type Res = 'kGold' | 'kWheat' | 'kWood' | 'kStone';
+export type Cost = Partial<Record<Res, number>>;
+export type Cell = [number, number];
+
+export interface Pos { x: number; y: number; rot: Rot }
+/** buildingId -> bottom-left tile and clockwise rotation, as decode_save.py reports it. */
+export type Layout = Record<number, Pos>;
+
+/** A building the player means to build: placed on the map but not in the save. */
+export interface PlannedBuilding extends Pos { id: number; type: string }
+
+export interface Plan {
+  final: { id: number; pos: [number, number, number]; planned?: boolean; type?: string }[];
+  /** the launch to harvest from when it is not the save's own (layout.py plan keys; the save writer ignores them) */
+  launch?: { x_world: number; aim: [number, number]; order?: string[] };
+  launch_exact?: LaunchExact;
+  /** who staffs each planned Gold Mine (building id -> char type) */
+  staff?: Record<number, string>;
+}
+
+export interface ScoreOpts {
+  scaffold?: number[];
+  planned?: string[];
+  extraChunks?: [number, number][];
+  noReserve?: boolean;
+  /** economy model (tools/economy.py): value abilities this many levels away, discounted; 0 = only active ones */
+  lookaheadLevels?: number;
+  harvestsPerHour?: number;
+  /** value overrides per unit: kGold, kWheat, kWood, kStone, xp, bp, stat */
+  values?: Record<string, number>;
+  // ---- simulated harvest (web/engine src/harvest.ts; ignored by the Python adapter) ----
+  /** Which aim the score assumes: 'human' (default: a player aiming by eye, +-6 degrees, +-half a tile) or
+   *  'scripted' (the helper aims exactly: +-0.5 degrees). Both scores are always reported (Evaluation.sim.scores). */
+  aim?: AimMode;
+  /** The launch to score, in WORLD units (x_world, aim vector, optional worker order); default the save's last launch.
+   *  Pass a search result's `sim.launch` to score a proposal at the launch it was found with. */
+  launch?: WorldLaunch;
+  /** Gold equivalents per hour off per wheat field no simulated harvest touches (layout.py --wheat-touch; default 0). */
+  wheatTouch?: number;
+  /** Who works a planned Gold Mine, by type: { kGoldMine: 'kRecaller' } (default: the idle character whose absence
+   *  costs the harvest least). */
+  staffTypes?: Record<string, string>;
+  /** Simulated harvests per evaluation (default 12). */
+  harvestRuns?: number;
+  /** Who works each planned Gold Mine, by building id (a search result's evaluation.sim.staff); wins over staffTypes. */
+  staff?: Record<number, string>;
+  /** What the player picked before the search (layout.py --goal): 'build' (construction first, the default: build
+   *  points x4, every build site must get 8 points per harvest), 'mixed' (the derived values; every site reached),
+   *  'resources' (resources first: gold and stone x4; every site reached). */
+  goal?: PlayerGoal;
+  /** harvestView only: also return the traced harvest's timeline (traced.events, stock, need, speed) for the replay,
+   *  with the tiles holding what the save records ('save') or the economy model's mean ('model'). */
+  replayStock?: 'save' | 'model';
+}
+
+export type PlayerGoal = 'build' | 'mixed' | 'resources';
+
+export type AimMode = 'human' | 'scripted';
+
+/** A launch in world units (1 tile = 1.125; tile column c has its centre at x = c x 1.125; y up from the lift). */
+export interface WorldLaunch { x: number; aim: [number, number]; order?: string[] }
+
+/** The launch at full precision, for the helper (layout.launch_exact). */
+export interface LaunchExact {
+  x_world: number; aim: [number, number];
+  /** degrees from +x, counterclockwise, y up */
+  angle_deg: number; player_y_world: number; order: string[];
+}
+/** The launch as a player sets it (rounded; layout.launch_info). */
+export interface LaunchInfo { x_world: number; x_tile: number; aim: [number, number]; angle_deg: number; order: string[] }
+
+/** How to aim by eye and what an aim error costs (layout.aim_report). */
+export interface AimReport {
+  landmark: { stand: string; target: string; angle_deg: number; window_deg: [number, number]; then: string[] };
+  /** the instruction for a person: "Stand at x ..., Aim ... degrees ... first touches ..." */
+  text: string;
+  /** [degrees off (-8..+8), value of one harvest in gold equivalents] with the aim turned by that much */
+  offset_value: [number, number][];
+  /** [human spread +- degrees (2, 4, 6, 8), mean value of one harvest] */
+  spread_value: [number, number][];
+  /** layout.py's "## Aim" section as markdown */
+  markdown: string;
+}
+
+/** One building's share of the simulated harvest (means per harvest). */
+export interface HarvestBuilding {
+  id: number; type: string;
+  /** bounces on it (wheat fields: pickup touches) */
+  bounces: number;
+  /** units taken from it (resource tiles) */
+  took: number;
+  /** build points it got (scaffolds, upgrades) */
+  bp: number;
+  res: string | null;
+}
+/** The simulated harvest of one stage as the score used it (means over its launches). */
+export interface HarvestSummary {
+  /** units per harvest by resource (kWheat, kWood, kStone, kGem) */
+  collected: Record<string, number>;
+  /** Gold Mine gold per harvest */
+  gold: number;
+  /** build points per harvest */
+  bp: number;
+  runs: number;
+  /** buildings with a bounce, a take or build points */
+  buildings: HarvestBuilding[];
+  wheatUntouched: number;
+}
+
+/** The simulated-harvest side of an evaluation (only with web/engine). */
+export interface SimInfo {
+  /** the aim mode score.total is in */
+  aimMode: AimMode;
+  /** this layout's total in both aim modes (scores[aimMode] === score.total) */
+  scores: { human: number; scripted: number };
+  /** the save's own layout in both aim modes (save.total === saveScores[aimMode]) */
+  saveScores: { human: number; scripted: number };
+  /** the launch scored, worker order filled in (world units) */
+  launch: WorldLaunch;
+  launchExact: LaunchExact;
+  launchInfo: LaunchInfo;
+  /** the simulated harvest now (stage 1) and with planned buildings built (stage 2, null without any) */
+  harvest: { stage1: HarvestSummary | null; stage2: HarvestSummary | null };
+  /** who staffs each planned Gold Mine (building id -> char type) */
+  staff: Record<number, string>;
+}
+
+/** A simulated worker's path. Points in MAP units, like MapInfo.launch.x (tile column c spans [c, c + 1]): x and y
+ *  are world / 1.125 + 0.5; t in seconds. */
+export interface WorkerPath {
+  char: string;
+  points: [number, number, number][];
+  bounces: number;
+  end: 'returned' | 'clock';
+  took: Record<string, number>;
+}
+
+/** 64 independent simulated harvests (layout.harvest_check, seed 7). */
+export interface HarvestCheck {
+  /** units per harvest by resource name (wheat, wood, stone, crystal) */
+  collected: Record<string, number>;
+  bp: number;
+  gold: number;
+  /** per building id */
+  bounces: Record<number, number>;
+  took: Record<number, number>;
+  /** share of the runs each resource tile, scaffold or effect building was bounced on, by "Name#id" */
+  hit: Record<string, number>;
+  unreached_wheat: string[];
+  planned: string[];
+  runs: number;
+}
+
+/** What the harvest overlays draw for one layout. */
+export interface HarvestViewResult {
+  launch: WorldLaunch;
+  /** map units, like WorkerPath points */
+  launchFrom: [number, number];
+  /** one traced harvest at exactly that launch (tiles holding what the idle model leaves on average) */
+  paths: WorkerPath[];
+  traced: { buildings: { id: number; type: string; bounces: number; took: number; bp: number }[];
+    collected: Record<string, number>; gold: number; wallBounces: number; clockStart: number; duration: number;
+    /** with opts.replayStock: [t, worker, building id or 'wall' / 'bottom', kind (0 bounce, 1 take, 2 build points,
+     *  3 gold), amount (speed after a bounce)] in time order */
+    events?: [number, number, number | 'wall' | 'bottom', 0 | 1 | 2 | 3, number][];
+    /** with opts.replayStock: by building id, units held at launch, capacity and resource; build points still needed */
+    stock?: Record<number, { held: number; cap: number; res: string }>; need?: Record<number, number>;
+    /** with opts.replayStock: each worker's speed at launch (world units / s) */
+    speed?: number[]; stockFrom?: 'model' | 'save' };
+  /** the score's own harvest (its launches in the aim mode), now and with planned buildings built */
+  mean: { stage1: HarvestSummary | null; stage2: HarvestSummary | null };
+  /** 64 independent harvests in each aim mode: per-building bounces, hit shares, gold per harvest */
+  check: { human: HarvestCheck; scripted: HarvestCheck };
+}
+
+/** Both aim scores, the exact launch, the landmark instruction and the sensitivity tables. */
+export interface AimViewResult {
+  aimMode: AimMode;
+  scores: { human: number; scripted: number };
+  launch: WorldLaunch;
+  launchExact: LaunchExact;
+  launchInfo: LaunchInfo;
+  aim: AimReport;
+}
+
+/** layout.py --launch-only: the best launch for the layout as it stands (no moves). */
+export interface BestLaunchResult {
+  aimMode: AimMode;
+  asSaved: LaunchInfo;
+  best: LaunchInfo;
+  launch: WorldLaunch;
+  launchExact: LaunchExact;
+  /** gold equivalents of one harvest */
+  valuePerHarvest: { asSaved: number; best: number };
+  checkAsSaved: HarvestCheck;
+  checkBest: HarvestCheck;
+  aim: AimReport;
+}
+
+/** How the economy model values each unit, and why (economy.derive_values). Null with the older weighted score. */
+export interface EconInfo {
+  values: Record<string, number>;
+  rows: { res: string; need: number; have: number; short: number; share: number; income_h: number; value: number }[];
+  opts: { lookahead_levels: number | null; harvests_per_hour: number | null };
+}
+
+export interface Metric {
+  key: string;
+  label: string;
+  value: number | string;
+  points: number;
+  /** app view: rate (per hour), part (of the value), structure (layout shape), scored (older weighted score),
+   *  reference (reported, not scored) */
+  group?: 'rate' | 'part' | 'structure' | 'scored' | 'reference';
+  /** gold equivalents per unit, for rate rows */
+  unitValue?: number | null;
+}
+export interface ScoreResult { total: number; metrics: Metric[] }
+
+/** The decoded save: the same shape as data/save.json (tools/decode_save.py). Only what the app reads is typed. */
+export interface Town {
+  cur_day: number;
+  num_harvests: number;
+  resources: Record<string, number>;
+  total_resources_ever: Record<string, number>;
+  char_worker_order: string[];
+  char_unlock_order: string[];
+  stats: Record<string, number>;
+  chunks: { cx: number; cy: number; purchased: boolean }[];
+  buildings: SaveBuilding[];
+  chars: SaveChar[];
+  blueprints: { type: string; name: string | null; has: boolean; seen_in_build_menu: boolean }[];
+  level_data: { level: string; DidComplete?: boolean }[];
+}
+export interface SaveBuilding {
+  id: number; type: string; name: string; x: number; y: number; rotation: number;
+  upgrade_lvl: number; upgrade_pts: number; state: string; scaffold_bounces_needed: number;
+  worker_char: string | null; cells: Cell[];
+}
+export interface SaveChar {
+  type: string; name: string; unlocked: boolean; lvl: number; cur_xp: number; state: string;
+  worker_building_id: number | null; worker_building_type: string | null; num_battles?: number | null;
+  harvest_upgrades: Record<string, number>;
+}
+
+// ---- what the map draws ----
+
+export type Role = 'resource' | 'workstation' | 'house' | 'aura' | 'wall' | 'scaffold';
+
+export interface Footprint { cells: Cell[]; w: number; h: number }
+export interface TypeDef { name: string; cat: string | null; fp: Footprint[]; roles: Record<string, unknown> }
+
+/** One building as drawn: position, footprint cells, role, level, state and its card text. */
+export interface BuildingView {
+  id: number; type: string; name: string; x: number; y: number; rot: Rot; w: number; h: number;
+  lvl: number; state: string; planned: boolean; role: Role; cells: Cell[]; card: string[];
+}
+
+/** Everything about the town that does not change while editing. */
+export interface MapInfo {
+  grid: [number, number];
+  tiles: Cell[];
+  chunks: { cx: number; cy: number; owned: boolean }[];
+  launch: { x: number; aim: [number, number] };
+  defs: Record<string, TypeDef>;
+  plannable: { type: string; name: string; cat: string | null }[];
+  buildings: BuildingView[];
+}
+
+export interface RangeBox {
+  id: number; kind: 'harvest' | 'regrow' | 'aura'; sub: string | null;
+  box: [number, number, number, number]; reach: number[]; centre: [number, number];
+}
+export interface Ray { from: [number, number]; to: [number, number]; hit: number | string | null; path: Cell[]; alt?: boolean }
+
+/** Contract `Relations`: what the overlays draw. */
+export interface Relations {
+  ranges: RangeBox[];
+  rays: Ray[];
+  /** resource buildings no harvester reaches */
+  uncovered: number[];
+  moved: number[];
+  problems: string[];
+}
+
+/** Score of one layout, with the save's own numbers alongside for the comparison table. */
+export interface Evaluation {
+  score: ScoreResult;
+  save: ScoreResult;
+  /** layout.py info values (first hit, launch x ...), not scored */
+  info: { key: string; label: string; now: unknown; save: unknown }[];
+  relations: Relations;
+  buildings: BuildingView[];
+  valid: boolean;
+  /** true when the score is the economy model's value per hour */
+  econ: boolean;
+  /** the simulated harvest: both aim scores, the launch, per-building bounces and gold (web/engine only) */
+  sim?: SimInfo;
+}
+
+export interface SearchOpts extends ScoreOpts { seed: number; seconds?: number; iters?: number; startFromEdits?: boolean; jobs?: number }
+export interface SearchProgress {
+  iters: number; best: number; current: number; elapsedMs: number; budgetMs: number;
+  /** searches running side by side (Web Workers, or layout.py processes through the adapter) */
+  searches?: number; lines?: string[];
+  /** logical cores the browser reports (the searches run one per core, less one) */
+  cores?: number;
+  /** single harvests simulated so far, all searches together (scripted aim: about one per layout; by hand: a spread) */
+  harvests?: number;
+  /** building ids the best layout so far has moved or turned from the save */
+  changed?: number[];
+  /** 1 while searching the layout, 2 while placing planned buildings */
+  phase?: number;
+}
+export interface SearchResult {
+  layout: Layout; planned: PlannedBuilding[];
+  /** scored at the launch the search found (evaluation.sim.launch) */
+  evaluation: Evaluation; iters: number; movesPerSec: number;
+  /** web/engine: the best search's launch, its exact form and the aim report (landmark, sensitivity) */
+  launch?: WorldLaunch; launchExact?: LaunchExact; aim?: AimReport | null;
+  /** the best score of each search (one per seed / Web Worker) */
+  searches?: { seed: number; best: number; iters: number }[];
+}
+
+export interface Change { id: number; type: string; from: [number, number, number]; to: [number, number, number] }
+export interface WriteResult { bytes: Uint8Array; changes: Change[] }
+export interface PlanCheck { ok: boolean; changes: Change[]; refused?: string }
+
+export type UpgradeState = 'afford' | 'short' | 'busy' | 'max' | 'none';
+export interface UpgradeRow {
+  id: number; type: string; name: string; level: number; maxLevel: number; state: UpgradeState;
+  cost: Cost; shortBy: Cost; nextEffect: string;
+}
+
+export class PlanRefused extends Error {}
+
+/** The engine as the app uses it: async, so the HTTP adapter and Web Workers fit the same shape. */
+export interface AppEngine {
+  readonly name: string;
+  load(bytes: Uint8Array): Promise<{ town: Town; map: MapInfo; econ: EconInfo | null }>;
+  econ(opts: ScoreOpts): Promise<EconInfo | null>;
+  evaluate(layout: Layout, planned: PlannedBuilding[], opts: ScoreOpts): Promise<Evaluation>;
+  search(start: Layout, planned: PlannedBuilding[], opts: SearchOpts,
+         onProgress: (p: SearchProgress) => void, signal: AbortSignal): Promise<SearchResult>;
+  writeSave(original: Uint8Array, plan: Plan): Promise<WriteResult>;
+  checkPlan(original: Uint8Array, plan: Plan): Promise<PlanCheck>;
+  upgrades(town: Town): Promise<UpgradeRow[]>;
+  /** Worker paths of one traced harvest, per-building bounces and gold per harvest (both aim modes). buildAll: with the
+   *  planned buildings built. Needs web/engine (the Python adapter rejects it). */
+  harvestView(layout: Layout, planned: PlannedBuilding[], opts: ScoreOpts, buildAll?: boolean): Promise<HarvestViewResult>;
+  /** Both aim scores, launch_exact, the landmark instruction and the sensitivity tables (about 0.5 s). */
+  aimView(layout: Layout, planned: PlannedBuilding[], opts: ScoreOpts): Promise<AimViewResult>;
+  /** The best launch x, angle and worker order for the layout as it stands (layout.py --launch-only; a few seconds). */
+  bestLaunch(layout: Layout, opts: ScoreOpts): Promise<BestLaunchResult>;
+}

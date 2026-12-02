@@ -1,0 +1,497 @@
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import type { BuildingView, Cell, Layout, MapInfo, Relations, Rot } from '../engine';
+import { bdef } from '../lib/appdata';
+import { fitsAt } from '../lib/placement';
+import { bbox, cellsAt, centre, farPoint, key, roleColour, viewBox, type AimGuide, type Layers, type Pose } from '../lib/scene';
+import { BuildingIcon } from './Icon';
+
+export interface Overlays { reach: boolean; aura: boolean; launch: boolean; covered: boolean }
+
+export interface SceneProps {
+  map: MapInfo;
+  buildings: BuildingView[];
+  relations?: Relations | null;
+  overlays: Overlays;
+  layers?: Layers;
+  whole?: boolean;
+  selected?: number | null;
+  onSelect?: (id: number | null) => void;
+  /** editable when given: called with a building's new position */
+  onMove?: (id: number, pos: { x: number; y: number; rot: Rot }) => void;
+  onDragPreview?: (layout: Layout | null) => void;
+  layout?: Layout;
+  label: string;
+  /** smaller lettering, no coordinates (side-by-side replays, phone) */
+  compact?: boolean;
+}
+
+/** Outline of a set of cells as SVG path segments along edges not shared with another cell of the set. */
+function outline(cells: Cell[], X: (x: number) => number, Y: (y: number) => number): string {
+  const set = new Set(cells.map(([x, y]) => key(x, y)));
+  let d = '';
+  for (const [x, y] of cells) {
+    if (!set.has(key(x, y - 1))) d += `M${X(x)} ${Y(y)}H${X(x + 1)}`;
+    if (!set.has(key(x, y + 1))) d += `M${X(x)} ${Y(y + 1)}H${X(x + 1)}`;
+    if (!set.has(key(x - 1, y))) d += `M${X(x)} ${Y(y)}V${Y(y + 1)}`;
+    if (!set.has(key(x + 1, y))) d += `M${X(x + 1)} ${Y(y)}V${Y(y + 1)}`;
+  }
+  return d;
+}
+
+/** One filled path for a set of cells (union of unit squares). */
+function fillPath(cells: Cell[], X: (x: number) => number, Y: (y: number) => number): string {
+  return cells.map(([x, y]) => `M${X(x)} ${Y(y + 1)}h1v1h-1z`).join('');
+}
+
+/** Largest solid rectangle of a building's cells (irregular footprints): where its icon and name go. */
+function labelBox(cells: Cell[]): { cx: number; cy: number; w: number; h: number } {
+  const set = new Set(cells.map(([x, y]) => key(x, y)));
+  const [x0, y0, x1e, y1e] = bbox(cells);
+  const x1 = x1e - 1, y1 = y1e - 1;
+  let best = { cx: (x0 + x1 + 1) / 2, cy: (y0 + y1 + 1) / 2, w: 1, h: 1, score: -1 };
+  for (let ax = x0; ax <= x1; ax++) for (let ay = y0; ay <= y1; ay++) {
+    for (let bx = ax; bx <= x1; bx++) for (let by = ay; by <= y1; by++) {
+      let solid = true;
+      for (let x = ax; x <= bx && solid; x++) for (let y = ay; y <= by; y++) if (!set.has(key(x, y))) { solid = false; break; }
+      if (!solid) continue;
+      const w = bx - ax + 1, h = by - ay + 1;
+      const score = w * h * 10 + w;
+      if (score > best.score) best = { cx: (ax + bx + 1) / 2, cy: (ay + by + 1) / 2, w, h, score };
+    }
+  }
+  return best;
+}
+
+/** The name, fitted into the room left under the icon: one line, two lines, or nothing (the card has it). */
+function fitName(name: string, w: number, room: number): { lines: string[]; size: number } | null {
+  const per = 0.48;
+  const fits = (lines: string[], size: number) => Math.max(...lines.map((l) => l.length)) * per * size <= w - 0.18;
+  const words = name.split(' ');
+  const two = words.length > 1 ? [words.slice(0, Math.ceil(words.length / 2)).join(' '), words.slice(Math.ceil(words.length / 2)).join(' ')] : null;
+  for (const size of [0.34, 0.3, 0.26]) if (room >= size * 1.1 && fits([name], size)) return { lines: [name], size };
+  if (two) for (const size of [0.3, 0.26, 0.23]) if (room >= size * 2.2 && fits(two, size)) return { lines: two, size };
+  for (const size of [0.23, 0.2]) if (room >= size * 1.1 && fits([name], size)) return { lines: [name], size };
+  return null;
+}
+
+const ROLE_LABEL: Record<string, string> = {
+  resource: 'resource tile', workstation: 'workstation', house: 'house', aura: 'house with an aura',
+  wall: 'building', scaffold: 'scaffold',
+};
+
+function poseTransform(p: Pose | undefined, c: [number, number]): string | undefined {
+  if (!p || (!p.dx && !p.dy && !p.angle && !p.lift)) return undefined;
+  const s = 1 + 0.1 * p.lift;
+  return `translate(${p.dx} ${-p.dy}) rotate(${p.angle} ${c[0]} ${c[1]}) translate(${c[0]} ${c[1]}) scale(${s}) translate(${-c[0]} ${-c[1]})`;
+}
+
+let mapSeq = 0;
+
+export function MapView(p: SceneProps) {
+  const { map } = p;
+  // ids unique to this map: url(#id) resolves to the first match in the page, and a hidden map's defs draw nothing
+  const uid = useMemo(() => `m${++mapSeq}-`, []);
+  const L = p.layers ?? {};
+  const svgRef = useRef<SVGSVGElement>(null);
+  const [drag, setDrag] = useState<{ id: number; dx: number; dy: number; x: number; y: number; rot: Rot; moved: boolean } | null>(null);
+  const [hover, setHover] = useState<{ id: number; px: number; py: number } | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const owned = useMemo(() => new Set(map.tiles.map(([x, y]) => key(x, y))), [map]);
+  const view = useMemo(() => viewBox(map, p.whole), [map, p.whole]);
+  const M = p.compact ? 0.35 : 1.05;
+  const X = (x: number) => x - view.x0 + M;
+  const Y = (y: number) => view.y1 - y + 0.3;
+  const vw = view.x1 - view.x0 + M + 0.35, vh = view.y1 - view.y0 + 0.3 + (p.compact ? 0.9 : 1.25);
+
+  const byId = useMemo(() => new Map(p.buildings.map((b) => [b.id, b])), [p.buildings]);
+
+  // owned land only, never over another building (planned ones included: lib/placement)
+  const fits = (id: number, cells: Cell[]) => fitsAt(id, cells, p.buildings, owned);
+
+  useEffect(() => {
+    if (!p.onDragPreview || !p.layout) return;
+    if (!drag || !drag.moved) { p.onDragPreview(null); return; }
+    const b = byId.get(drag.id);
+    if (!b || !fits(drag.id, cellsAt(map, b, drag.x, drag.y, drag.rot))) { p.onDragPreview(null); return; }
+    p.onDragPreview({ ...p.layout, [drag.id]: { x: drag.x, y: drag.y, rot: drag.rot } });
+  }, [drag?.x, drag?.y, drag?.rot, drag?.moved]);
+
+  const toTile = (e: PointerEvent): [number, number] => {
+    const svg = svgRef.current!;
+    const pt = svg.createSVGPoint();
+    pt.x = e.clientX; pt.y = e.clientY;
+    const q = pt.matrixTransform(svg.getScreenCTM()!.inverse());
+    return [Math.floor(q.x - M + view.x0), Math.floor(view.y1 + 0.3 - q.y)];
+  };
+
+  const editable = !!p.onMove;
+  const onDown = (b: BuildingView) => (e: PointerEvent) => {
+    p.onSelect?.(b.id);
+    if (!editable) return;
+    const [tx, ty] = toTile(e);
+    (e.currentTarget as Element).setPointerCapture(e.pointerId);
+    setDrag({ id: b.id, dx: tx - b.x, dy: ty - b.y, x: b.x, y: b.y, rot: b.rot, moved: false });
+    e.preventDefault();
+  };
+  const onMoveEvt = (e: PointerEvent) => {
+    if (!drag) return;
+    const [tx, ty] = toTile(e);
+    const x = tx - drag.dx, y = ty - drag.dy;
+    if (x !== drag.x || y !== drag.y) setDrag({ ...drag, x, y, moved: true });
+  };
+  const onUp = () => {
+    if (!drag) return;
+    const b = byId.get(drag.id);
+    if (b && drag.moved) {
+      if (fits(drag.id, cellsAt(map, b, drag.x, drag.y, drag.rot))) p.onMove!(drag.id, { x: drag.x, y: drag.y, rot: drag.rot });
+      else setNotice(`${b.name} can't go there: it would overlap another building or leave your land. It went back.`);
+    }
+    setDrag(null);
+  };
+
+  useEffect(() => {
+    if (!drag) return;
+    const k = (e: KeyboardEvent) => {
+      if (e.key === 'r' || e.key === 'R') { setDrag({ ...drag, rot: ((drag.rot + 1) % 4) as Rot, moved: true }); e.preventDefault(); e.stopPropagation(); }
+      if (e.key === 'Escape') setDrag(null);
+    };
+    addEventListener('keydown', k, true);
+    return () => removeEventListener('keydown', k, true);
+  }, [drag]);
+  useEffect(() => { if (notice) { const t = setTimeout(() => setNotice(null), 5000); return () => clearTimeout(t); } }, [notice]);
+
+  const tryPlace = (b: BuildingView, x: number, y: number, rot: Rot) => {
+    if (fits(b.id, cellsAt(map, b, x, y, rot))) p.onMove!(b.id, { x, y, rot });
+    else setNotice(`No room to move ${b.name} there.`);
+  };
+  const onKey = (b: BuildingView) => (e: KeyboardEvent) => {
+    if (e.key === 'Enter' || e.key === ' ') { p.onSelect?.(b.id); e.preventDefault(); return; }
+    if (!editable) return;
+    const step: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
+    if (step[e.key]) { p.onSelect?.(b.id); tryPlace(b, b.x + step[e.key][0], b.y + step[e.key][1], b.rot); e.preventDefault(); }
+  };
+
+  const rel = p.relations;
+  const covered = new Set<number>();
+  rel?.ranges.forEach((r) => { if (r.kind === 'harvest') r.reach.forEach((i) => covered.add(i)); });
+  const showRange = (kind: string) => (kind === 'harvest' ? p.overlays.reach : p.overlays.aura);
+  const ranges = (rel?.ranges ?? []).filter((r) => showRange(r.kind) || r.id === p.selected);
+  const focus = new Set(L.focus ?? []);
+
+  const drawn = p.buildings.map((b) => (drag && drag.id === b.id ? { ...b, x: drag.x, y: drag.y, rot: drag.rot, cells: cellsAt(map, b, drag.x, drag.y, drag.rot) } : b));
+  // lifted buildings go last so they pass over the others
+  const order = [...drawn].sort((a, b) => (L.poses?.get(a.id)?.lift ?? 0) - (L.poses?.get(b.id)?.lift ?? 0) || (a.id === drag?.id ? 1 : 0) - (b.id === drag?.id ? 1 : 0));
+
+  const chunks = map.chunks.filter((c) => {
+    const x0 = c.cx * 8, y0 = c.cy * 6;
+    return x0 < view.x1 && x0 + 8 > view.x0 && y0 < view.y1 && y0 + 6 > view.y0;
+  });
+  const landEdge = useMemo(() => outline(map.tiles, X, Y), [map, view, M]);
+
+  const hoverB = hover ? byId.get(hover.id) : undefined;
+  const inRangeOf = (id: number) => {
+    const r = rel?.ranges.find((q) => q.id === id);
+    if (!r || !r.reach.length) return null;
+    const names = new Map<string, number>();
+    r.reach.forEach((i) => { const n = byId.get(i)?.name; if (n) names.set(n, (names.get(n) ?? 0) + 1); });
+    return [...names].map(([n, c]) => (c > 1 ? `${n} ×${c}` : n)).join(', ');
+  };
+
+  const ballR = p.compact ? 0.2 : 0.17;
+
+  return (
+    <div class={`map${p.compact ? ' is-compact' : ''}`} onPointerMove={onMoveEvt} onPointerUp={onUp} onPointerLeave={() => setHover(null)}>
+      <svg ref={svgRef} viewBox={`0 0 ${vw} ${vh}`} role="group" aria-label={p.label} class={drag ? 'is-dragging' : ''}>
+        <defs>
+          <pattern id={`${uid}pt-rock`} width="0.5" height="0.5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+            <rect width="0.5" height="0.5" fill="var(--rock)" />
+            <line x1="0" y1="0" x2="0" y2="0.5" stroke="var(--rock-line)" stroke-width="0.12" />
+          </pattern>
+          <pattern id={`${uid}pt-wheat`} width="0.25" height="1" patternUnits="userSpaceOnUse">
+            <rect width="0.08" height="1" fill="rgba(80,50,0,0.22)" />
+          </pattern>
+          <pattern id={`${uid}pt-forest`} width="0.5" height="0.5" patternUnits="userSpaceOnUse">
+            <circle cx="0.13" cy="0.15" r="0.1" fill="rgba(10,40,10,0.35)" /><circle cx="0.38" cy="0.4" r="0.08" fill="rgba(200,255,170,0.12)" />
+          </pattern>
+          <pattern id={`${uid}pt-stone`} width="0.6" height="0.6" patternUnits="userSpaceOnUse">
+            <rect x="0.05" y="0.08" width="0.14" height="0.1" fill="rgba(0,0,0,0.25)" /><rect x="0.35" y="0.36" width="0.12" height="0.09" fill="rgba(255,255,255,0.14)" />
+          </pattern>
+          <pattern id={`${uid}pt-scaffold`} width="0.36" height="0.36" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)">
+            <line x1="0" y1="0" x2="0" y2="0.36" stroke="rgba(255,220,160,0.45)" stroke-width="0.07" />
+          </pattern>
+          <filter id={`${uid}lift`} x="-20%" y="-20%" width="140%" height="160%">
+            <feDropShadow dx="0" dy="0.12" stdDeviation="0.08" flood-color="#000" flood-opacity="0.65" />
+          </filter>
+          <filter id={`${uid}lift-hi`} x="-30%" y="-30%" width="160%" height="180%">
+            <feDropShadow dx="0.1" dy="0.5" stdDeviation="0.22" flood-color="#000" flood-opacity="0.7" />
+          </filter>
+          <marker id={`${uid}arrowhead`} viewBox="0 0 10 10" refX="6" refY="5" markerWidth="4" markerHeight="4" orient="auto-start-reverse">
+            <path d="M0 0L10 5L0 10z" fill="var(--ember)" />
+          </marker>
+        </defs>
+
+        {/* the pit: rock everywhere, dirt where the town is */}
+        <rect x="0" y="0" width={vw} height={vh} fill={`url(#${uid}pt-rock)`} />
+        {chunks.filter((c) => c.owned).map((c) => (
+          <rect key={`c${c.cx},${c.cy}`} x={X(Math.max(c.cx * 8, view.x0))} y={Y(Math.min(c.cy * 6 + 6, view.y1))}
+            width={Math.min(c.cx * 8 + 8, view.x1) - Math.max(c.cx * 8, view.x0)} height={Math.min(c.cy * 6 + 6, view.y1) - Math.max(c.cy * 6, view.y0)}
+            class="land" />
+        ))}
+        <g class="grid" aria-hidden="true">
+          {map.tiles.map(([x, y]) => <rect key={key(x, y)} x={X(x) + 0.03} y={Y(y + 1) + 0.03} width="0.94" height="0.94" class="tile" />)}
+        </g>
+        <path d={landEdge} class="land-edge" />
+
+        {!p.compact ? (
+          <g class="coords" aria-hidden="true">
+            {Array.from({ length: view.x1 - view.x0 }, (_, i) => (
+              <text key={`tx${i}`} x={X(view.x0 + i) + 0.5} y={Y(view.y0) + 0.55}>{view.x0 + i}</text>
+            ))}
+            {Array.from({ length: view.y1 - view.y0 }, (_, i) => (
+              <text key={`ty${i}`} x={X(view.x0) - 0.22} y={Y(view.y0 + i) - 0.38} class="y">{view.y0 + i}</text>
+            ))}
+          </g>
+        ) : null}
+
+        <g class="ranges">
+          {ranges.map((r) => (
+            <rect key={`r${r.id}`} x={X(r.box[0])} y={Y(r.box[3])} width={r.box[2] - r.box[0]} height={r.box[3] - r.box[1]}
+              class={`range range-${r.kind}${r.id === p.selected ? ' is-selected' : ''}`} />
+          ))}
+        </g>
+
+        <g class="ghosts" aria-hidden="true">
+          {(L.ghosts ?? []).map((g) => <path key={`${g.kind}${g.id}`} d={outline(g.cells, X, Y)} class={`ghost ghost-${g.kind}`} />)}
+          {(L.ghosts ?? []).filter((g) => g.kind !== 'was').map((g) => <path key={`f${g.id}`} d={fillPath(g.cells, X, Y)} class={`ghost-fill ghost-${g.kind}`} />)}
+        </g>
+
+        <g class="buildings">
+          {order.map((b) => {
+            const pose = L.poses?.get(b.id);
+            const lb = labelBox(b.cells);
+            const d = bdef(b.type);
+            const c = centre(b.cells);
+            const cs: [number, number] = [X(c[0]), Y(c[1])];
+            const dragging = drag?.id === b.id;
+            const bad = dragging && drag!.moved && !fits(b.id, b.cells);
+            const stock = L.stock?.get(b.id);
+            const built = L.built?.get(b.id);
+            const empty = stock != null && stock <= 0;
+            const iconSize = Math.min(0.82, lb.h * 0.62, lb.w * 0.62) * (p.compact ? 1.1 : 1);
+            const iconTop = Y(lb.cy) - (lb.h >= 1.6 || lb.w >= 2 ? iconSize * 0.75 : iconSize / 2);
+            const roomUnder = (lb.h - (iconSize + 0.12)) + (lb.h < 1.6 && lb.w >= 2 ? 0 : 0);
+            const name = p.compact || lb.w * lb.h < 2 ? null : fitName(b.name, lb.w, lb.h >= 1.6 ? lb.h / 2 - iconSize * 0.25 : Math.max(0, roomUnder - 0.08));
+            const sideName = !p.compact && !name && lb.w >= 2.5 && lb.h < 1.6 ? fitName(b.name, lb.w - iconSize - 0.15, lb.h) : null;
+            const cls = ['bld', `role-${b.role}`, b.planned ? 'is-planned' : '', b.state === 'kUpgrading' ? 'is-upgrading' : '',
+              p.selected === b.id ? 'is-selected' : '', focus.has(b.id) ? 'is-focus' : '', dragging ? 'is-dragging' : '', bad ? 'is-bad' : '',
+              empty ? 'is-empty' : '', pose && pose.lift > 0.01 ? 'is-lifted' : '',
+              p.overlays.covered && b.role === 'resource' && rel && !covered.has(b.id) && !b.planned ? 'is-uncovered' : ''].join(' ');
+            const fill = roleColour(b, d?.resource);
+            const pat = b.role === 'resource' ? (d?.resource === 'kWheat' ? `url(#${uid}pt-wheat)` : d?.resource === 'kWood' ? `url(#${uid}pt-forest)` : `url(#${uid}pt-stone)`) : null;
+            const iconX = sideName ? X(lb.cx) - (iconSize + 0.1 + sideName.lines[0].length * 0.48 * sideName.size) / 2 : X(lb.cx) - iconSize / 2;
+            return (
+              <g key={b.id} class={cls} tabIndex={p.onSelect ? 0 : -1} role={p.onSelect ? 'button' : undefined}
+                aria-label={`${b.name}, level ${b.lvl + 1}${b.state === 'kScaffold' ? ', scaffold' : ''}, at ${b.x},${b.y}`}
+                transform={poseTransform(pose, cs)} style={pose?.opacity != null ? { opacity: pose.opacity } : undefined}
+                filter={pose && pose.lift > 0.01 ? `url(#${uid}lift-hi)` : `url(#${uid}lift)`}
+                onPointerDown={onDown(b) as never} onKeyDown={onKey(b) as never}
+                onPointerEnter={(e: PointerEvent) => setHover({ id: b.id, px: e.clientX, py: e.clientY })}
+                onPointerMove={(e: PointerEvent) => !drag && setHover({ id: b.id, px: e.clientX, py: e.clientY })}
+                onFocus={() => p.onSelect?.(b.id)}>
+                <path d={fillPath(b.cells, X, Y)} style={{ fill, opacity: stock != null ? 0.35 + 0.65 * Math.max(0, Math.min(1, stock)) : undefined }} class="cell" />
+                {pat ? <path d={fillPath(b.cells, X, Y)} fill={pat} class="tex" style={stock != null ? { opacity: 0.3 + 0.7 * Math.max(0, Math.min(1, stock)) } : undefined} /> : null}
+                {(b.state === 'kScaffold' || b.role === 'scaffold') ? <path d={fillPath(b.cells, X, Y)} fill={`url(#${uid}pt-scaffold)`} /> : null}
+                <path d={outline(b.cells, X, Y)} class="edge" />
+                {built != null ? (() => {
+                  const [x0, y0, x1] = bbox(b.cells);
+                  return <g class="build-bar"><rect x={X(x0) + 0.12} y={Y(y0) - 0.24} width={x1 - x0 - 0.24} height="0.12" class="bb-track" /><rect x={X(x0) + 0.12} y={Y(y0) - 0.24} width={(x1 - x0 - 0.24) * Math.min(1, built)} height="0.12" class="bb-fill" /></g>;
+                })() : null}
+                <BuildingIcon type={b.type} x={iconX} y={iconTop} size={iconSize} />
+                {name ? name.lines.map((l, i) => (
+                  <text key={i} x={X(lb.cx)} y={iconTop + iconSize + 0.08 + name.size * 0.82 + i * name.size * 1.02} style={{ fontSize: `${name.size}px` }} class="name">{l}</text>
+                )) : null}
+                {sideName ? <text x={iconX + iconSize + 0.1} y={Y(lb.cy) + sideName.size * 0.33} style={{ fontSize: `${sideName.size}px` }} class="name name-side">{sideName.lines[0]}</text> : null}
+                {d && d.maxLevel > 1 && !b.planned && b.state !== 'kScaffold' && !p.compact ? (() => {
+                  const [, , x1, y1] = bbox(b.cells);
+                  return <g class="lvl-pip"><rect x={X(x1) - 0.42} y={Y(y1) + 0.06} width="0.36" height="0.3" /><text x={X(x1) - 0.24} y={Y(y1) + 0.29}>{b.lvl + 1}</text></g>;
+                })() : null}
+              </g>
+            );
+          })}
+        </g>
+
+        {/* reach lines from the selected building */}
+        {p.selected != null && rel ? (
+          <g class="reach-lines" aria-hidden="true">
+            {(rel.ranges.find((r) => r.id === p.selected)?.reach ?? []).map((t) => {
+              const sb = byId.get(p.selected!), tb = byId.get(t);
+              if (!sb || !tb) return null;
+              const [ax, ay] = centre(sb.cells), [bx, by] = centre(tb.cells);
+              return <line key={t} x1={X(ax)} y1={Y(ay)} x2={X(bx)} y2={Y(by)} />;
+            })}
+          </g>
+        ) : null}
+
+        {p.overlays.launch && rel && !L.aim && !L.guide ? (
+          <g class="rays" aria-hidden="true">
+            {rel.rays.map((r, i) => (
+              <g key={i} class={r.alt ? 'ray alt' : 'ray'}>
+                <line x1={X(r.from[0])} y1={Y(r.from[1])} x2={X(r.to[0])} y2={Y(r.to[1])} />
+                <circle cx={X(r.to[0])} cy={Y(r.to[1])} r="0.14" />
+              </g>
+            ))}
+          </g>
+        ) : null}
+
+        {L.aim ? (
+          <g class="aim" aria-hidden="true">
+            {L.aim.window ? (() => {
+              const [fx, fy] = L.aim.from;
+              const len = Math.hypot(L.aim.to[0] - fx, L.aim.to[1] - fy);
+              const a0 = (L.aim.angleDeg + L.aim.window[0]) * Math.PI / 180, a1 = (L.aim.angleDeg + L.aim.window[1]) * Math.PI / 180;
+              return <path d={`M${X(fx)} ${Y(fy)}L${X(fx + Math.cos(a0) * len)} ${Y(fy + Math.sin(a0) * len)}L${X(fx + Math.cos(a1) * len)} ${Y(fy + Math.sin(a1) * len)}Z`} class="aim-fan" />;
+            })() : null}
+            <line x1={X(L.aim.from[0])} y1={Y(L.aim.from[1])} x2={X(L.aim.to[0])} y2={Y(L.aim.to[1])} class="aim-line" />
+            <circle cx={X(L.aim.to[0])} cy={Y(L.aim.to[1])} r="0.16" class="aim-hit" />
+          </g>
+        ) : null}
+
+        {L.guide ? <GuideLayer g={L.guide} view={view} X={X} Y={Y} compact={!!p.compact} target={L.guide.hitId != null ? byId.get(L.guide.hitId) : undefined} /> : null}
+
+        {(L.trails ?? []).length ? (
+          <g class="trails" aria-hidden="true">
+            {L.trails!.map((t, i) => <polyline key={i} points={t.pts.map(([x, y]) => `${X(x)},${Y(y)}`).join(' ')} stroke={t.c} />)}
+          </g>
+        ) : null}
+
+        {L.arrow ? (() => {
+          const [ax, ay] = L.arrow.from, [bx, by] = L.arrow.to;
+          const mx = (X(ax) + X(bx)) / 2, my = (Y(ay) + Y(by)) / 2;
+          const dx = X(bx) - X(ax), dy = Y(by) - Y(ay);
+          const len = Math.hypot(dx, dy) || 1;
+          const bend = Math.min(2.2, len * 0.25);
+          const qx = mx - (dy / len) * bend, qy = my + (dx / len) * bend;
+          return (
+            <g class="move-arrow" aria-hidden="true">
+              <path d={`M${X(ax)} ${Y(ay)}Q${qx} ${qy} ${X(bx)} ${Y(by)}`} marker-end={`url(#${uid}arrowhead)`} />
+              <circle cx={X(ax)} cy={Y(ay)} r="0.13" />
+            </g>
+          );
+        })() : null}
+
+        {(L.balls ?? []).map((b, i) => <circle key={i} cx={X(b.x)} cy={Y(b.y)} r={b.r ?? ballR} fill={b.c} class="ball" />)}
+
+        {(L.pops ?? []).map((q, i) => (
+          <text key={i} x={X(q.x)} y={Y(q.y) - q.age * 0.9} class="pop" style={{ opacity: Math.max(0, 1 - q.age), fill: q.c }}>{q.text}</text>
+        ))}
+
+        {(L.callouts ?? []).map((c) => {
+          const tw = c.text.length * 0.2 + 0.5;
+          const bx = Math.min(Math.max(X(c.x) - tw / 2, 0.1), vw - tw - 0.1);
+          const by = Y(c.y) - 1.25;
+          return (
+            <g key={c.id} class={`callout-pin tone-${c.tone ?? 'up'}`}>
+              <line x1={X(c.x)} y1={Y(c.y)} x2={X(c.x)} y2={by + 0.55} />
+              <rect x={bx} y={by} width={tw} height="0.56" rx="0.08" />
+              <text x={bx + tw / 2} y={by + 0.39}>{c.text}</text>
+            </g>
+          );
+        })}
+
+        {!L.guide && (L.launchX != null || map.launch) ? (() => {
+          const lx = L.launchX ?? map.launch.x;
+          const y = Y(view.y0) + (p.compact ? 0.15 : 0.62);
+          return (
+            <g class="launcher" aria-hidden="true">
+              <path d={`M${X(lx)} ${y - 0.12}l0.28 0.42h-0.56z`} />
+              {!p.compact ? <text x={X(lx)} y={y + 0.62}>launch</text> : null}
+            </g>
+          );
+        })() : null}
+      </svg>
+
+      {hoverB && !drag && p.onSelect ? (
+        <div class="hovercard" style={{ left: `${hover!.px}px`, top: `${hover!.py}px` }} role="tooltip">
+          <BuildingCard b={hoverB} inRange={inRangeOf(hoverB.id)} />
+        </div>
+      ) : null}
+      {notice ? <p class="map-notice" role="status">{notice}</p> : null}
+    </div>
+  );
+}
+
+export function BuildingCard({ b, inRange }: { b: BuildingView; inRange: string | null }) {
+  return (
+    <div class="card-body">
+      <p class="card-title"><BuildingIcon type={b.type} size={22} /> <span>{b.name}</span></p>
+      <p class="card-meta">
+        Level {b.lvl + 1} {b.planned ? 'planned building' : b.state === 'kScaffold' ? 'scaffold' : b.state === 'kUpgrading' ? 'upgrading' : ROLE_LABEL[b.role]},
+        {' '}at {b.x},{b.y}{b.rot ? `, turned ${b.rot * 90}°` : ''}
+      </p>
+      {b.card.map((t, i) => <p key={i} class="card-text">{t}</p>)}
+      {inRange ? <p class="card-range"><b>In range now:</b> {inRange}</p> : null}
+    </div>
+  );
+}
+
+export const roleLabel = ROLE_LABEL;
+
+const WEDGE_MAX = 15;
+
+/** The aiming guide on the map: where to stand, the aim line, where to put the cursor (as far along the aim as the
+ *  map shows, so a hand error moves the line least), where the preview line first touches, and the faint wedge of
+ *  aims that still first touch the same face. */
+function GuideLayer({ g, view, X, Y, compact, target }: {
+  g: AimGuide; view: { x0: number; x1: number; y0: number; y1: number }; X: (x: number) => number; Y: (y: number) => number;
+  compact: boolean; target?: BuildingView;
+}) {
+  const [sx, sy] = g.stand;
+  const box = { x0: view.x0, x1: view.x1, y0: Math.max(view.y0, sy), y1: view.y1 };
+  const cur = farPoint(g.stand, g.angleDeg, box);
+  const len = Math.hypot(cur[0] - sx, cur[1] - sy);
+  const ray = (d: number) => { const a = ((g.angleDeg + d) * Math.PI) / 180; return [sx + Math.cos(a) * len, sy + Math.sin(a) * len] as const; };
+  const w = g.window ? [Math.max(-WEDGE_MAX, g.window[0]), Math.min(WEDGE_MAX, g.window[1])] : null;
+  const hit = g.hit;
+  const lbl = (x: number, y: number, text: string, cls: string, dy = -0.42) => {
+    const tw = text.length * 0.19 + 0.4;
+    const bx = Math.min(Math.max(X(x) - tw / 2, X(view.x0) + 0.05), X(view.x1) - tw - 0.05);
+    return (
+      <g class={`guide-tag ${cls}`}>
+        <rect x={bx} y={Y(y) + dy - 0.4} width={tw} height="0.52" rx="0.08" />
+        <text x={bx + tw / 2} y={Y(y) + dy - 0.05}>{text}</text>
+      </g>
+    );
+  };
+  return (
+    <g class="guide" aria-hidden="true">
+      {w ? (() => {
+        const a = ray(w[0]), b = ray(w[1]);
+        return <path class="guide-wedge" d={`M${X(sx)} ${Y(sy)}L${X(a[0])} ${Y(a[1])}L${X(b[0])} ${Y(b[1])}Z`} />;
+      })() : null}
+      {target ? <path class="guide-target-bld" d={outline(target.cells, X, Y)} /> : null}
+      <line class="guide-line" x1={X(sx)} y1={Y(sy)} x2={X(cur[0])} y2={Y(cur[1])} />
+      {hit ? <line class="guide-line is-lit" x1={X(sx)} y1={Y(sy)} x2={X(hit[0])} y2={Y(hit[1])} /> : null}
+      {hit ? <circle class="guide-hit" cx={X(hit[0])} cy={Y(hit[1])} r="0.2" /> : null}
+      <g class="guide-cursor" transform={`translate(${X(cur[0])} ${Y(cur[1])})`}>
+        <circle r="0.42" /><circle r="0.12" class="dot" />
+        <path d="M-0.7 0h0.4M0.3 0h0.4M0 -0.7v0.4M0 0.3v0.4" />
+      </g>
+      <g class="guide-stand" transform={`translate(${X(sx)} ${Y(sy)})`}>
+        <path d="M0 -0.05l0.32 0.5h-0.64z" /><circle cy="-0.32" r="0.17" />
+      </g>
+      {!compact ? lbl(cur[0], cur[1], 'cursor here', 'is-cursor', cur[1] > view.y1 - 1.5 ? 1.3 : -0.55) : null}
+      {!compact ? (() => {
+        const text = `stand at x ${sx.toFixed(2)}`, tw = text.length * 0.19 + 0.4;
+        const right = Math.cos((g.angleDeg * Math.PI) / 180) < 0;
+        const bx = right ? X(sx) + 0.5 : X(sx) - 0.5 - tw;
+        return (
+          <g class="guide-tag is-stand">
+            <rect x={bx} y={Y(sy) - 0.55} width={tw} height="0.52" rx="0.08" />
+            <text x={bx + tw / 2} y={Y(sy) - 0.2}>{text}</text>
+          </g>
+        );
+      })() : null}
+    </g>
+  );
+}

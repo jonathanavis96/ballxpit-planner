@@ -1,0 +1,82 @@
+import type { ComponentChildren } from 'preact';
+import { useEffect, useRef, useState } from 'preact/hooks';
+import type { BuildingView } from '../engine';
+import type { Layers } from '../lib/scene';
+import { reducedMotion, view } from '../state';
+import { MapView, type SceneProps } from './MapView';
+import { UIIcon } from './Icon';
+import type { SceneHandle } from './three/scene3d';
+
+/** The 3D view: three.js loads the first time it is opened (its own chunk). */
+export function Town3D(p: SceneProps & { compare?: { buildings: BuildingView[]; layers?: Layers; split: number } | null }) {
+  const host = useRef<HTMLDivElement>(null);
+  const handle = useRef<SceneHandle | null>(null);
+  const [state, setState] = useState<'loading' | 'ready' | 'failed'>('loading');
+  const sel = useRef(p.onSelect);
+  sel.current = p.onSelect;
+
+  useEffect(() => {
+    let live = true;
+    import('./three/scene3d').then((m) => {
+      if (!live || !host.current) return;
+      try {
+        handle.current = m.createScene(host.current, (id) => sel.current?.(id));
+        setState('ready');
+      } catch {
+        setState('failed');
+      }
+    }).catch(() => setState('failed'));
+    return () => { live = false; handle.current?.dispose(); handle.current = null; };
+  }, []);
+
+  useEffect(() => {
+    handle.current?.update({ map: p.map, buildings: p.buildings, layers: p.layers, selected: p.selected, compare: p.compare, reducedMotion: reducedMotion.value });
+  });
+
+  return (
+    <div class="town3d" role="img" aria-label={`${p.label} (3D model; the Map view has the same buildings and is keyboard friendly)`}>
+      <div class="town3d-host" ref={host} />
+      {state === 'loading' ? <p class="town3d-note">Building the 3D model…</p> : null}
+      {state === 'failed' ? <p class="town3d-note">This browser could not start 3D (WebGL). The Map view shows the same town.</p> : null}
+      {state === 'ready' ? (
+        <div class="town3d-tools">
+          <span class="hint">Drag to turn, scroll or pinch to zoom, right-drag to pan.</span>
+          <button type="button" class="btn btn-quiet btn-s" onClick={() => handle.current?.resetView()}>Reset view</button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** Map or 3D, by the shared view setting. */
+export function Scene(p: SceneProps & { compare?: { buildings: BuildingView[]; layers?: Layers; split: number } | null; forceMap?: boolean }) {
+  if (view.value === '3d' && !p.forceMap) return <Town3D {...p} />;
+  return <MapView {...p} />;
+}
+
+export function ViewToggle() {
+  return (
+    <div class="seg view-toggle" role="radiogroup" aria-label="How to show the town">
+      <button type="button" role="radio" aria-checked={view.value === 'map'} class={view.value === 'map' ? 'is-on' : ''} onClick={() => { view.value = 'map'; }}>
+        <UIIcon name="map" /> Map
+      </button>
+      <button type="button" role="radio" aria-checked={view.value === '3d'} class={view.value === '3d' ? 'is-on' : ''} onClick={() => { view.value = '3d'; }}>
+        <UIIcon name="cube" /> 3D
+      </button>
+    </div>
+  );
+}
+
+/** The framed stage every town sheet uses: a toolbar row, then the scene, then whatever goes under it. */
+export function Stage({ tools, children, foot, label }: { tools?: ComponentChildren; children: ComponentChildren; foot?: ComponentChildren; label: string }) {
+  return (
+    <section class="stage" aria-label={label}>
+      <div class="stage-bar">
+        <ViewToggle />
+        <div class="stage-tools">{tools}</div>
+      </div>
+      <div class="stage-body">{children}</div>
+      {foot ? <div class="stage-foot">{foot}</div> : null}
+    </section>
+  );
+}

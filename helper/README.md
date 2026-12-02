@@ -1,0 +1,284 @@
+# The BALL x PIT helper
+
+A small program that runs on your PC next to the web app. A website cannot touch files on your disk or close and
+start a game, so the helper does those few things for it: read the save, back it up, write a new town layout into
+it, and close and restart the game. It only answers this PC (`127.0.0.1`), and only a page that knows its token.
+
+Python 3 with nothing else to install. The API is `docs/contracts.md` section 2.
+
+## Set up the helper (one PC, Windows)
+
+You need this if the game and the web app are on the same Windows PC. It takes a few minutes, once.
+
+1. **Download** `ballxpit-helper.exe` from the project's
+   [latest release](https://github.com/jonathanavis96/ballxpit-planner/releases/latest) and put it in a folder of its
+   own, for example `Documents\ballxpit-helper`. Its settings (`config.json`), backups and job logs go next to it.
+2. **Start it** by double-clicking it. Windows SmartScreen may warn about an unknown publisher (the program is not
+   code-signed): click "More info", then "Run anyway". The first time, it asks one question: press **Enter** (the
+   game is on this PC). It finds your save folder and Steam by itself and shows what it found.
+3. **Copy the token.** The window shows a line like `Token: 3vX0...`. Copy that text.
+4. **Connect the web app.** On the start screen, under "Fully automated", paste the token and click Connect. It is
+   remembered in your browser, so you only do this once.
+
+Leave the black window open while you use the web app; close it when you are done. Next time just double-click the
+program again.
+
+**From source instead** (any OS with Python 3.10+, no packages needed): download or clone the repository and run
+`py -m helper --setup` then `py -m helper` from its folder (`python3` on Linux; `helper\start-helper.bat` does both
+on Windows). Keep the whole folder: the helper uses the `tools` and `data` folders next to it.
+
+What it will do when you press "Send to game": close the game the normal way, wait for Steam to finish saving to
+the cloud, copy your whole save folder to `backups\<date-time>`, write the new layout, start the game through
+Steam and press Continue. Every step is shown in the web app. If anything looks wrong, "Restore" puts the copy back.
+
+If it says "Steam has not synced": wait a minute after closing the game and try again. If you have Steam Cloud
+turned off for BALL x PIT, open `config.json` in Notepad and change `"cloud_check": true` to `false`.
+
+## Set up the helper (two PCs)
+
+If you plan on one PC and play on another, run the helper (from source) on the PC with the browser and let it
+reach the game PC over ssh:
+
+1. On the game PC, enable Windows' **OpenSSH Server** (Settings, Optional features) and set up key login for
+   your account, so `ssh <game-pc> powershell -c "echo ok"` works without a password from the planning PC.
+2. On the planning PC, run `python3 -m helper --setup`, answer `remote`, and give the game PC's ssh host name
+   (an entry in `~/.ssh/config` or `user@address`). You can also set `BALLXPIT_SSH_HOST` instead.
+3. Start it with `python3 -m helper` and paste the token into the web app as above.
+
+## Commands
+
+    python3 -m helper --setup     ask where the game runs, find the save folder and Steam, make a token
+    python3 -m helper             start the service on 127.0.0.1:8766 (prints the token)
+    python3 -m helper selftest    the fake-game-PC tests (never touches a real game)
+    python3 -m helper status      print the status once (read-only)
+    python3 -m helper backups     list the backups
+    python3 -m helper fake        serve a pretend game PC (a copy of the save in a temp folder, token
+                                  `fake-token` or $HELPER_TOKEN): try the API or build the web app without a game
+
+On Windows use `py -m helper` (or `python -m helper`).
+
+## The two setups
+
+`helper/config.json` (git-ignored; `config.example.json` shows every key):
+
+| key | |
+|---|---|
+| `mode` | `local`: the game is on this PC (native Windows Python, or WSL on that PC reaching `/mnt/c`). `remote`: the game is on `ssh_host` |
+| `ssh_host` | remote only: the game PC's ssh host (`null`: use `$BALLXPIT_SSH_HOST`) |
+| `remote_work_dir` | remote only: scratch files and game-side backups, `%USERPROFILE%\<this>` (default `ballxpit-helper`) |
+| `save_dir`, `steam_userdata` | `null` = found automatically (`%USERPROFILE%\AppData\LocalLow\Kenny Sun\BALL x PIT`; Steam's folder from the registry + `\userdata`); set a path to override |
+| `token` | made by `--setup`; `--setup --new-token` replaces it |
+| `backup_dir` | `null` = `data/backups` in this repo (`backups` next to the .exe) |
+| `cloud_check` | `true`: refuse to write until Steam Auto-Cloud holds the current save (see `notes/save-writing.md`) |
+| `cloud_wait`, `quit_timeout`, `launch_timeout`, `menu_timeout`, `gone_timeout`, `confirm_wait` | seconds |
+| `menu` | override parts of the main-menu detector (`host.MENU_DEFAULT`: row heights, thresholds, `click_at`) |
+
+`helper/host.py` puts both setups behind one interface (`LocalHost`, `RemoteHost`; `FakeHost` for tests):
+
+- **local**: PowerShell runs directly in the user's session (`powershell.exe -EncodedCommand`), files with Python.
+- **remote**: PowerShell over `ssh <ssh_host>`; files are read through PowerShell and uploaded with `scp`, only
+  under `%USERPROFILE%`. Anything on the desktop (close the game, launch it, screenshot, click, read the menu) runs
+  as the one-off interactive scheduled task `BallxpitHelper` (`/it`, `conhost.exe --headless`, deleted after each
+  use, also when it fails). Scratch files only in `%USERPROFILE%\<remote_work_dir>`. Backups go to
+  `<remote_work_dir>\save-backups\<TS>` on the game PC and `data/backups/<TS>` here.
+
+## What apply does
+
+`POST /api/apply` (`helper/jobs.py`) runs these checks in this order:
+
+0. quit the game normally (`CloseMainWindow`, as tested on 2 December) if it runs;
+1. refuse while `Balls` runs;
+2. refuse unless Steam's `remotecache.vdf` (the one for the account in the save folder's `steam_autocloud.vdf`)
+   has the sha1 of the current `meta1.yankai`, waiting up to `cloud_wait` seconds for Steam's exit sync;
+3. back up the whole save folder (both machines in remote mode) and compare every hash; `SHA1SUMS.txt`,
+   `plan.json` and `note.txt` go with it;
+4. build the new save from that copy with `tools/save_layout.py` (which verifies it; a refusal stops here);
+5. check again: game closed, `meta1.yankai` unchanged since the backup;
+6. upload `meta1.bxp-tmp`, compare its sha1 (on a mismatch: remove it, stop), `File.Replace` it over
+   `meta1.yankai`, compare again. `meta1_backup.yankai` is left as the game wrote it;
+7. with `relaunch` (default): `steam://rungameid/2062430`, wait for the main menu (six pale text rows at fixed
+   heights, measured on `shots/launch1.png`, checked against 160 town and dialog screenshots: only the menu
+   matches), click Continue (the middle of the window, 48% down), wait for the menu to leave, then confirm:
+   `Player.log` shows `BuildingMgr:OnSaveLoaded` and no `SaveMgr:LoadMeta*` error, and the save read back has the
+   planned positions. A screenshot is kept with the job.
+
+The page sends only a plan; the helper never accepts save bytes. Nothing is written unless every check passes.
+`POST /api/restore`: quit, refuse while running, check the backup's files
+against its `SHA1SUMS.txt` (and against the game PC's copy), snapshot the current folder as
+`<TS>-pre-restore`, put `meta1.yankai`, `meta1_backup.yankai` and `saveslotinfo.balls` back (temp file, hash,
+rename) stamped with the current time so Steam uploads them, check every hash, relaunch.
+
+One job at a time: a second apply or restore while one runs gets `409`.
+
+## Security
+
+- Binds `127.0.0.1` only. Every request needs `X-Helper-Token`; otherwise `401`.
+- CORS: only `https://ballxpit.alldonesites.com`, `http://localhost:*` and `http://127.0.0.1:*`. Preflights
+  (which browsers send without custom headers, so without the token) are answered for those origins only, with
+  `Access-Control-Allow-Private-Network: true`. Any request from another origin gets `403`, token or not.
+- The `Host` header must be `127.0.0.1` or `localhost` (no DNS rebinding).
+
+## API, with real output
+
+Run against `python3 -m helper fake --port 8799` (a copy of the save in a temp folder, the fake game "running"),
+2 December. `T=fake-token`. Long hashes and paths are as printed.
+
+No token:
+
+    $ curl -s http://127.0.0.1:8799/api/status
+    {"error": "missing or wrong X-Helper-Token"}
+
+`GET /api/status`:
+
+    $ curl -s -H "X-Helper-Token: $T" http://127.0.0.1:8799/api/status
+    {"version": "0.1.0", "mode": "fake", "game_running": true, "save_path": "/tmp/bxp-fake-lkw01h69/pc/Users/player/AppData/LocalLow/Kenny Sun/BALL x PIT/meta1.yankai", "save_mtime": 1796203124, "save_sha1": "f39f80dea73979a423e4de64e27fae16878c6f71", "cloud_synced": true, "backups": 0, "job": null}
+
+CORS preflight from the hosted site, and from anywhere else:
+
+    $ curl -s -i -X OPTIONS -H "Origin: https://ballxpit.alldonesites.com" -H "Access-Control-Request-Method: POST" -H "Access-Control-Request-Headers: x-helper-token, content-type" -H "Access-Control-Request-Private-Network: true" http://127.0.0.1:8799/api/apply
+    HTTP/1.0 204 No Content
+    Server: ballxpit-helper/0.1.0 Python/3.12.3
+    Date: Wed, 02 Dec 2026 09:54:21 GMT
+    Access-Control-Allow-Origin: https://ballxpit.alldonesites.com
+    Vary: Origin
+    Access-Control-Expose-Headers: X-Save-Sha1
+    Access-Control-Allow-Methods: GET, POST, OPTIONS
+    Access-Control-Allow-Headers: Content-Type, X-Helper-Token
+    Access-Control-Allow-Private-Network: true
+    Access-Control-Max-Age: 600
+    Content-Length: 0
+
+    $ curl -s -i -X OPTIONS -H "Origin: https://evil.example" http://127.0.0.1:8799/api/apply
+    HTTP/1.0 403 Forbidden
+    Server: ballxpit-helper/0.1.0 Python/3.12.3
+    Date: Wed, 02 Dec 2026 09:54:21 GMT
+    Content-Length: 0
+
+    $ curl -s -H "X-Helper-Token: $T" -H "Origin: https://evil.example" http://127.0.0.1:8799/api/status
+    {"error": "origin not allowed"}
+
+`GET /api/save` (fresh from disk; `X-Save-Sha1` is the file's sha1):
+
+    $ curl -s -H "X-Helper-Token: $T" -o meta1.yankai -D - http://127.0.0.1:8799/api/save
+    HTTP/1.0 200 OK
+    Server: ballxpit-helper/0.1.0 Python/3.12.3
+    Date: Wed, 02 Dec 2026 09:54:21 GMT
+    Content-Type: application/octet-stream
+    Content-Length: 312841
+    Cache-Control: no-store
+    Content-Disposition: attachment; filename="meta1.yankai"
+    X-Save-Sha1: f39f80dea73979a423e4de64e27fae16878c6f71
+
+`POST /api/check` (`tools/save_layout.py check` on a fresh copy; writes nothing):
+
+    $ curl -s -H "X-Helper-Token: $T" -H "Content-Type: application/json" -d '{"plan": {"final": [{"id": 5, "pos": [8, 2, 1]}]}}' http://127.0.0.1:8799/api/check
+    {"ok": true, "save_sha1": "f39f80dea73979a423e4de64e27fae16878c6f71", "n_buildings": 36, "moved": [{"id": 5, "type": "kBoulder", "from": [17, 6, 0], "to": [8, 2, 1]}]}
+
+    $ curl -s -H "X-Helper-Token: $T" -H "Content-Type: application/json" -d '{"plan": {"final": [{"id": 5, "pos": [0, 0, 0]}]}}' http://127.0.0.1:8799/api/check
+    {"ok": false, "refused": "building 5 (kBoulder) at 0,0 r0: cell (0, 0) is not on a purchased chunk", "save_sha1": "f39f80dea73979a423e4de64e27fae16878c6f71"}
+
+`POST /api/apply`, then a second one while the first runs:
+
+    $ curl -s -H "X-Helper-Token: $T" -H "Content-Type: application/json" -d '{"plan": {"final": [{"id": 5, "pos": [8, 2, 1]}]}, "relaunch": true}' http://127.0.0.1:8799/api/apply
+    {"job": "20261202-115431-apply-e1c728"}
+
+    $ curl -s -H "X-Helper-Token: $T" -H "Content-Type: application/json" -d '{"plan": {"final": [{"id": 5, "pos": [8, 2, 1]}]}}' http://127.0.0.1:8799/api/apply
+    {"error": "another job is running", "job": "20261202-115431-apply-e1c728"}
+
+    $ curl -s -H "X-Helper-Token: $T" -H "Content-Type: application/json" -d '{"save": "AAAA"}' http://127.0.0.1:8799/api/apply
+    {"error": "body needs a plan"}
+
+`GET /api/job/<id>` (poll until `status` is `done` or `failed`; `log` shortened here, `result` in full):
+
+    $ curl -s -H "X-Helper-Token: $T" http://127.0.0.1:8799/api/job/20261202-115431-apply-e1c728
+    {
+        "id": "20261202-115431-apply-e1c728",
+        "kind": "apply",
+        "status": "done",
+        "steps": [
+            {"name": "quit the game", "ok": true, "detail": "closed close-sent=1 after=2"},
+            {"name": "game closed", "ok": true, "detail": "Balls is not running"},
+            {"name": "Steam Auto-Cloud in sync", "ok": true, "detail": "meta1.yankai f39f80dea73979a423e4de64e27fae16878c6f71 = cloud cache"},
+            {"name": "back up the save folder", "ok": true, "detail": "5 files, hashes match: /tmp/bxp-fake-lkw01h69/backups/20261202-115431"},
+            {"name": "build the new save", "ok": true, "detail": "1 of 36 buildings move; verified by tools/save_layout.py; new sha1 c92b8ad24b24891af5b72a24cbc698c940608b6d"},
+            {"name": "re-check before replacing", "ok": true, "detail": "game closed, meta1.yankai unchanged since the backup"},
+            {"name": "write the save", "ok": true, "detail": "meta1.yankai is now c92b8ad24b24891af5b72a24cbc698c940608b6d (was f39f80dea73979a423e4de64e27fae16878c6f71); meta1_backup.yankai left as the game wrote it; backup 20261202-115431"},
+            {"name": "launch the game", "ok": true, "detail": "started after=3"},
+            {"name": "main menu", "ok": true, "detail": "seen after 7 s"},
+            {"name": "click Continue", "ok": true, "detail": "clicked at [1280, 695]; menu gone after 4 s"},
+            {"name": "town loaded", "ok": true, "detail": "Player.log shows the save loaded, no load error; save read back has the planned positions; screenshot kept"}
+        ],
+        "log": [
+            "11:54:31 ok   quit the game: closed close-sent=1 after=2",
+            "...",
+            "11:54:31 uploaded meta1.bxp-tmp sha1 c92b8ad24b24891af5b72a24cbc698c940608b6d",
+            "...",
+            "11:54:31 Steam cloud cache for meta1.yankai: c92b8ad24b24891af5b72a24cbc698c940608b6d (matches the save on disk; Steam uploads at launch and exit)"
+        ],
+        "result": {
+            "moves_planned": 1,
+            "backup": "20261202-115431",
+            "moved": [{"id": 5, "type": "kBoulder", "from": [17, 6, 0], "to": [8, 2, 1]}],
+            "old_sha1": "f39f80dea73979a423e4de64e27fae16878c6f71",
+            "new_sha1": "c92b8ad24b24891af5b72a24cbc698c940608b6d",
+            "written": true,
+            "menu": {"menu_after": 7, "clicked": true, "gone_after": 4, "window": [0, 0, 2560, 1440], "click": [1280, 695]},
+            "save_sha1_after_load": "c92b8ad24b24891af5b72a24cbc698c940608b6d"
+        },
+        "created": 1796205271.2789516,
+        "finished": 1796205271.9239926,
+        "screenshot": true
+    }
+
+A failed job has `"status": "failed"` and the failing step last with `"ok": false`; `result.written` says whether
+the save was replaced (it can be `true` when only the relaunch failed). `result.save_changed` says whether the job
+replaced any save file, for either kind of job: a restore sets it (and `restored`) before it relaunches, and a restore
+that fails part way sets it with `restored_files` listing the files already replaced.
+
+`GET /api/job/<id>/screenshot` (the screen after Continue; the fake one is 4x3 pixels):
+
+    $ curl -s -H "X-Helper-Token: $T" -o shot.png -w '%{http_code} %{content_type} %{size_download}\n' http://127.0.0.1:8799/api/job/20261202-115431-apply-e1c728/screenshot
+    200 image/png 73
+
+`GET /api/backups` (newest first; `files` are the save folder's files; `verified`: has `SHA1SUMS.txt`):
+
+    $ curl -s -H "X-Helper-Token: $T" http://127.0.0.1:8799/api/backups
+    [
+        {
+            "id": "20261202-115431",
+            "time": "2026-12-02T11:54:31",
+            "files": ["Player.log", "meta1.yankai", "meta1_backup.yankai", "saveslotinfo.balls", "steam_autocloud.vdf"],
+            "note": "before writing a layout (1 buildings moved), job 20261202-115431-apply-e1c728",
+            "verified": true
+        }
+    ]
+
+`POST /api/restore` (`relaunch` defaults to true):
+
+    $ curl -s -H "X-Helper-Token: $T" -H "Content-Type: application/json" -d '{"id": "20261202-115431"}' http://127.0.0.1:8799/api/restore
+    {"job": "20261202-115442-restore-8b2e8f"}
+
+    $ curl -s -H "X-Helper-Token: $T" http://127.0.0.1:8799/api/job/20261202-115442-restore-8b2e8f
+    steps: quit the game (closed close-sent=1 after=2) / game closed / check the backup ("meta1.yankai
+    f39f80dea739, meta1_backup.yankai 6caf0bced8c0, saveslotinfo.balls 134a55f7d3cd (match SHA1SUMS.txt)") /
+    snapshot the current save ("5 files, hashes match: .../backups/20261202-115442-pre-restore") / restore
+    ("restored 20261202-115431: 3 files, hashes match, stamped now so Steam uploads them") / launch the game /
+    main menu / click Continue / town loaded; "status": "done",
+    "result": {"pre_restore_backup": "20261202-115442-pre-restore", "restored": "20261202-115431", ...,
+               "save_sha1_after_load": "f39f80dea73979a423e4de64e27fae16878c6f71"}
+
+    $ curl -s -H "X-Helper-Token: $T" -d '{"id": "../../etc"}' http://127.0.0.1:8799/api/restore
+    {"error": "no backup '../../etc'"}
+
+## Tests
+
+`python3 -m helper selftest`: 55 tests against `FakeHost` (a temporary folder with a copy of the real save and a
+`remotecache.vdf` in Steam's format; a simulated game, Steam sync and menu). Apply and restore run twice, with and
+without a game-PC backup copy. Failure cases: the game will not close, Steam out of sync (and syncing after a
+wait), two Steam accounts, a corrupted upload, a writer refusal, the game started or the save changed during the
+write, no main menu, a load error in `Player.log`, the game falling back to `meta1_backup.yankai`, a tampered
+backup, bad plans and bad backup ids, a second job while one runs. HTTP: token, CORS for allowed and other
+origins, loopback bind, every endpoint.
+
+The selftest runs against a simulated game PC. The packaged one-PC `.exe` is built by the release workflow; its
+first live run against a real game is still to be reported, so keep the backup it makes.

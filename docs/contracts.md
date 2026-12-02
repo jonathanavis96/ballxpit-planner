@@ -1,0 +1,155 @@
+# Contracts between the engine, the web app and the helper
+
+Three pieces are built in parallel (steps 1-3 of the web plan). This file is the agreement between them. Change it
+only together with every side that uses it, and say so in your report.
+
+## 1. Engine (`web/engine/`, TypeScript, no runtime dependencies)
+
+Entry point `web/engine/index.ts` exports these names. Types live in `web/engine/types.ts`. Shapes follow the Python
+tools they port, so JSON from either side is interchangeable.
+
+```ts
+loadGameData(json: unknown): GameData                       // web/engine/data/gamedata.json
+readSave(bytes: Uint8Array): Town                           // same shape as data/save.json (decode_save.py)
+layoutOf(town: Town): Layout                                 // the save's own positions
+validate(gd: GameData, town: Town, layout: Layout): Problem[] // overlaps, off-land cells, bad rotations
+score(gd: GameData, town: Town, layout: Layout, opts?: ScoreOpts): ScoreResult
+relations(gd: GameData, town: Town, layout: Layout, opts?: ScoreOpts): Relations
+search(gd: GameData, town: Town, start: Layout, opts: SearchOpts,
+       onProgress?: (p: SearchProgress) => void): SearchResult   // runs inside a Web Worker; no early stop
+writeSave(original: Uint8Array, plan: Plan): WriteResult        // byte-identical to tools/save_layout.py write
+checkPlan(original: Uint8Array, plan: Plan): PlanCheck          // save_layout.py check
+upgrades(gd: GameData, town: Town): UpgradeRow[]                // upgrades_available.classify() + next-level effect
+```
+
+- `Layout`: `{ [buildingId: number]: { x: number; y: number; rot: 0|1|2|3 } }` (bottom-left tile, rotation clockwise
+  as `decode_save.py` reports it).
+- `Plan`: `{ final: { id: number; pos: [x, y, rot]; planned?: boolean }[] }`, the `final` list of
+  `data/layout-moves*.json`. Buildings not listed keep their position.
+- `ScoreOpts`: `{ scaffold?: number[]; planned?: string[]; extraChunks?: [number, number][]; noReserve?: boolean;
+  lookaheadLevels?: number; harvestsPerHour?: number; values?: { [key: string]: number } }`
+  (the `--scaffold`, `--plan`, `--extra-chunk`, `--no-reserve`, `--lookahead`, `--harvests-per-hour`, `--value`
+  options of `layout.py`; the last three added 2 Dec with `tools/economy.py`, all optional).
+- `ScoreResult`: `{ total: number; metrics: { key: string; label: string; value: number | string; points: number }[] }`
+  with the same keys as `layout.py --report`. Since `tools/economy.py` (2 Dec) `total` is the town's value in gold
+  equivalents per hour, and the metrics include `wheat_h`, `wood_h`, `stone_h`, `gold_h` (resources per hour,
+  idle harvesters + harvests), `xp_h`, `bp_h`, `value` and its parts `v_production`, `v_xp`, `v_bp`, `v_structure`.
+  The engine ports `economy.evaluate` and `economy.build_model` as they are (plain data, no Python-only tricks).
+  The engine also returns `stage1` / `stage2` (layout.py's full metric dicts, stage 2 with planned buildings built,
+  or null) and `moved` (ids); `points` is the row's share of `total` for the `v_*` rows, else 0.
+- `Relations`: everything the overlays draw: per building its role, range square, the tiles it covers, the houses or
+  stat buildings in its aura, the launch line points and the first building hit, uncovered resource tiles.
+- **Harvest simulation (2 Dec, `tools/harvest_sim.py`, `tools/harvest_core.c`).** Since this change the harvest is
+  simulated, not guessed from reach. `ScoreOpts` gains optional `harvestModel: 'sim' | 'reach'` (default `'sim'`),
+  `harvestRuns` (default 8), `launch: { x: number; aim: [number, number]; order?: string[] }` (default: the save's
+  `LastHarvestX`, `LastHarvestAim` and `CharWorkerOrder`) and `staff: { [buildingId: number]: string }` (who works
+  a planned Gold Mine). `economy.evaluate(M, active, reached, built, V, detail, harvest)` takes a `harvest`
+  callback: `harvest(stockParams) -> { collected: {res: units}, bp: number, gold: number }`, where
+  `stockParams = { [tileIndex]: [capacity, regrowthPerHour, takesPerHourIfDrained or 0] }` comes out of evaluate's
+  tile loop. In `'sim'` mode `reached`, `bp_per_harvest` and the Iron Fortress constant are not used and the
+  structural terms are 0 (only the move cost stays). New metric keys: `harvest` (`{wheat, wood, stone, gold,
+  build_pts}` per harvest) and `launch_used`; `Relations.harvest` holds the per-building mean bounces (`bounces`,
+  wheat fields: pickup touches), `took` and `bp_by` for overlays. The search state includes the launch (x, angle)
+  and the worker order; `SearchResult` gains `launch`. Port `harvest_sim.pack` + `run_py` (the reference loop;
+  `harvest_core.c` is the same loop in C and must stay bit-identical), `jitter_launches`, `sample_stock`,
+  `ensemble_stock`. Optional `ScoreOpts.wheatTouch` (default 0): that many gold equivalents per hour off a stage's
+  value for each built wheat field whose mean harvest `bounces` is 0 (never touched); new metric keys
+  `wheat_untouched` and `v_wheat_penalty`. It is applied outside `economy.evaluate`, in layout.py's score, in the
+  full and the incremental score alike.
+  **Aim modes (2 Dec).** `ScoreOpts.aim: 'human' | 'scripted'` (default `'human'` in the web app;
+  `'scripted'` when the helper is connected and aims for the player). Every evaluation simulates `harvestRuns`
+  (now 12) launches spread around the launch being scored by `harvest_sim.aim_launches(launch, runs, spec, seed=0,
+  stratified=true)`: angle offsets at the mid-points of equal strata (uniform +-deg, or normal with sd deg) and x
+  offsets in seeded shuffled strata. Specs (`harvest_sim.AIM_MODES`): human `{deg: 6, x: 0.5625, dist: 'uniform'}`
+  (overridable: `aimDeg`, `aimXTiles`, `aimDist`), scripted `{deg: 0.5, x: 0.1}`. Resource values are always derived
+  under the default human aim, so both modes share one value scale. Every result reports both: `scores: {human,
+  scripted}` and `aim_mode` (the one searched); `launch_exact: {x_world, aim, angle_deg, player_y_world, order}` at
+  full precision for the helper (angle: degrees from the +x axis, counterclockwise; y up; tile = 1.125 units; the
+  player stands at (x_world, player_y_world)); `aim: {landmark: {stand, target, angle_deg, window_deg, then}, text,
+  offset_value: [[deg, value per harvest]...], spread_value: [[deg, value]...]}`. The game itself remembers the
+  launch: MetaSaveData.LastHarvestX and LastHarvestAim are written at each launch and restored on the next.
+  Determinism: seeds are fixed (0 in the search, 7 in the independent check); gold rolls use
+  splitmix64, not `Math.random`.
+  **In web/engine (2 Dec, part 3).** `src/harvest.ts` and `src/sim.ts` implement all of this bit for bit
+  (`tools/parity_check.py harvest score aim`). Two Python details are part of the contract: launch angles use
+  fdlibm `sin`/`cos`/`atan2` on both sides (`tools/fdlibm.py`, `src/fdlibm.ts`), and the aim spread and sampled
+  stock use CPython's Mersenne Twister (`PyRandom`). `ScoreOpts` also takes `saveLaunch` (the save's own launch:
+  values are derived there, whatever `launch` is scored), `staffTypes` (`--staff TYPE=CHAR`) and `harvestRuns`;
+  `launch` carries an optional `order`. `ScoreResult` gains `aimMode`, `scores: {human, scripted}`, `launch` and
+  `harvest: {stage1, stage2}` (per building: `{id, type, bounces, took, bp, res}`, plus `collected`, `gold`, `bp`,
+  `runs`, `wheatUntouched`). `SearchResult` gains `launch`, `launchExact`, `aim` (the aim report) and `staff`;
+  `SearchOpts` gains `tuneLaunch` and `aimReport`. New entry points: `harvestView` (one traced harvest at the exact
+  launch with worker paths, the score's per-building means, and `harvest_check` in both aim modes), `aimView` (both
+  scores, `launch_exact`, `launch_info`, the aim report) and `launchOnly` (layout.py `--launch-only`).
+  Planned buildings (`ScoreOpts.planned`) are now placed first, as layout.py's `build_start` does (ids 2000 + k,
+  before reserved houses; types with no room get ids 2100 + k after the main search).
+- `SearchOpts`: `{ seed: number; seconds?: number; iters?: number; startFromEdits?: boolean } & ScoreOpts`.
+  `SearchProgress`: `{ iters: number; best: number; current: number; elapsedMs: number }`.
+  `SearchResult`: `{ layout: Layout; score: ScoreResult; iters: number; movesPerSec: number; launch?: Launch }`, plus `planned`
+  (`{ id, type, x, y, rot }[]`: reserved house blueprints and `ScoreOpts.planned` types where the search put them).
+  `SearchOpts` may also carry `planSeconds` / `planIters` (the planned-building phase) and `signal` (cancel).
+  `ScoreOpts` may also carry `startFrom` (a Plan: layout.py `--start-from`) and `launch`.
+- `WriteResult`: `{ bytes: Uint8Array; changes: { id: number; type: string; from: [x, y, rot]; to: [x, y, rot] }[] }`;
+  it throws a `PlanRefused` error with the same reasons as the Python writer.
+- `UpgradeRow`: `{ id; type; name; level; maxLevel; state: 'afford'|'short'|'busy'|'max'|'none'; cost; shortBy;
+  nextEffect: string }`.
+
+## 2. Helper (`helper/`, Python 3 stdlib only, runs on the user's PC)
+
+A small local HTTP service that does what a website cannot: read and write the save on disk, back it up, close and
+start the game. It serves the same JSON to the hosted site and to a locally served copy of the web app.
+
+- Binds `127.0.0.1:8766` only. Every request must carry `X-Helper-Token: <token>`; the token is printed when the
+  helper starts and kept in its config, and the user pastes it into the web app once (stored in the browser). Without
+  it the helper answers 401, so no other website can drive the game.
+- CORS: allow the origins `https://ballxpit.alldonesites.com` and `http://localhost:*` / `http://127.0.0.1:*`; answer
+  preflights including `Access-Control-Allow-Private-Network: true` (Chrome's private network access).
+- Config file `helper/config.json` (git-ignored; `helper/config.example.json` committed):
+  `{ "mode": "local" | "remote", "ssh_host": null, "remote_work_dir": "ballxpit-helper", "save_dir": null, "steam_userdata": null, "token": "..." }`.
+  `local`: the game runs on this PC (Windows Python, or WSL reaching `/mnt/c`). `remote`: the game PC is reached with
+  `ssh ssh_host` (or `$BALLXPIT_SSH_HOST`): a scheduled task `/it` for anything on the desktop, scratch files only in
+  `%USERPROFILE%\<remote_work_dir>`, every task deleted after use.
+
+Endpoints (JSON unless noted; long actions return `{ "job": id }` and are polled):
+
+| Method and path | Does |
+|---|---|
+| `GET /api/status` | `{ version, mode, game_running, save_path, save_mtime, cloud_synced, backups: n }` |
+| `GET /api/save` | the current `meta1.yankai` bytes (`application/octet-stream`), fresh from disk |
+| `POST /api/check` `{ plan }` | runs `save_layout.py check` on a fresh copy; returns the change list or the refusal |
+| `POST /api/apply` `{ plan, relaunch: true }` | job: quit the game normally, wait for Steam Auto-Cloud to match, back up the whole save folder, write with `save_layout.py`, verify, relaunch, click Continue, confirm the town loaded |
+| `GET /api/job/<id>` | `{ status: running|done|failed, steps: [{ name, ok, detail }], log: [...] }` |
+| `GET /api/backups` | `[{ id, time, files, note }]` |
+| `POST /api/restore` `{ id }` | job: quit the game, put that backup back, relaunch |
+
+The helper never accepts save bytes from the page: it builds the new save itself from a fresh copy with
+`tools/save_layout.py`, so a bug in the browser cannot write a broken file.
+
+Additions made when the helper was built (2 December, `web-helper`; all optional for the app, nothing above
+changed). Shapes as returned, with real examples in `helper/README.md`:
+
+- `GET /api/status` also returns `save_sha1` and `job` (the id of a running job, or `null`).
+  `cloud_synced` is `null` when the cloud check is turned off in the config.
+- `GET /api/save` sends the header `X-Save-Sha1` (exposed to CORS).
+- `POST /api/check` returns `{ ok: true, save_sha1, n_buildings, moved: [{ id, type, from: [x, y, rot],
+  to: [x, y, rot] }] }` or `{ ok: false, refused: "<why>", save_sha1? }`.
+- `POST /api/apply` and `POST /api/restore` answer `202 { job }`; `409 { error, job }` while another job runs;
+  `400 { error }` for a bad plan or an unknown backup id. `POST /api/restore` takes `{ id, relaunch?: true }`.
+- `GET /api/job/<id>` also returns `id`, `kind` (`apply`|`restore`), `result` (`backup`, `moved`, `old_sha1`,
+  `new_sha1`, `written`, `menu`, `save_sha1_after_load`; restore: `restored`, `pre_restore_backup`), `created`,
+  `finished` (epoch seconds) and `screenshot` (bool). A failed job has its failing step last with `ok: false`;
+  `result.written` tells whether the save was already replaced.
+- `GET /api/job/<id>/screenshot`: the PNG taken after Continue (or when the menu never showed).
+- `GET /api/backups`: newest first; `time` is ISO local time, `files` the list of save-folder file names, plus
+  `verified` (the backup has `SHA1SUMS.txt`).
+- Errors are `{ error }` with 401 (token), 403 (origin or host), 404, 409, 400, 502 (game PC unreachable).
+- `python3 -m helper fake` serves a pretend game PC (token `fake-token`) for developing the app without a game.
+
+## 3. Web app (`web/app/`)
+
+- Works with **no helper**: the user drops in `meta1.yankai`, edits and optimises in the browser, and downloads the new
+  save plus their original as a backup, with plain instructions.
+- When the helper answers `/api/status` with a valid token, the app shows Refresh from game, Send to game and Restore,
+  and uses the helper's jobs instead of the download.
+- Until `web/engine` lands, the app may read data through an adapter over the existing `tools/planner.py` JSON API;
+  the adapter implements the engine interface above, so the switch is one import.

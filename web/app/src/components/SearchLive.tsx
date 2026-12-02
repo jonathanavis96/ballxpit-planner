@@ -1,0 +1,102 @@
+// What the optimiser is doing, live: time budget, layouts tried and harvests simulated (with rates over the last few
+// seconds), cores in use, the best score and how it climbed, and which buildings the current best has moved. Every
+// number comes from the engine's own progress reports (web/engine anneal -> worker -> local.ts); none is estimated.
+import type { AimMode, MapInfo, SearchProgress } from '../engine';
+import { num, score } from '../lib/format';
+import { BuildingIcon } from './Icon';
+
+export interface Sample { t: number; iters: number; harvests: number; best: number }
+
+/** Change per second over the last `win` ms of samples. */
+function rate(h: Sample[], f: (s: Sample) => number, win = 2500): number | null {
+  if (h.length < 2) return null;
+  const last = h[h.length - 1];
+  let i = h.length - 2;
+  while (i > 0 && last.t - h[i].t < win) i--;
+  const a = h[i];
+  const dt = (last.t - a.t) / 1000;
+  return dt > 0.2 ? (f(last) - f(a)) / dt : null;
+}
+
+const perSec = (v: number | null) => (v == null ? '…' : v >= 1000 ? `${num(Math.round(v))}/s` : `${v.toFixed(v >= 10 ? 0 : 1)}/s`);
+
+function Spark({ h, budgetMs }: { h: Sample[]; budgetMs: number }) {
+  const pts = h.filter((s) => isFinite(s.best));
+  if (pts.length < 2) return <svg class="live-spark" viewBox="0 0 220 48" aria-hidden="true" />;
+  const lo = Math.min(...pts.map((s) => s.best)), hi = Math.max(...pts.map((s) => s.best));
+  const x = (t: number) => (t / Math.max(1, budgetMs)) * 216 + 2;
+  const y = (v: number) => 44 - ((v - lo) / Math.max(1e-9, hi - lo)) * 40;
+  let d = `M${x(pts[0].t)} ${y(pts[0].best)}`;
+  for (let i = 1; i < pts.length; i++) d += `H${x(pts[i].t)}V${y(pts[i].best)}`;
+  const end = pts[pts.length - 1];
+  return (
+    <svg class="live-spark" viewBox="0 0 220 48" role="img" aria-label={`Best score from ${score(lo)} to ${score(hi)} so far`}>
+      <path d={`${d}V46H${x(pts[0].t)}Z`} class="live-spark-fill" />
+      <path d={d} class="live-spark-line" />
+      <circle cx={x(end.t)} cy={y(end.best)} r="3" class="live-spark-dot" />
+    </svg>
+  );
+}
+
+export function SearchLive({ p, h, running, aim, map }: { p: SearchProgress | null; h: Sample[]; running: boolean; aim: AimMode; map: MapInfo }) {
+  const pct = p ? Math.min(100, (p.elapsedMs / p.budgetMs) * 100) : 0;
+  const lay = rate(h, (s) => s.iters), hv = rate(h, (s) => s.harvests);
+  const perLayout = p && p.iters > 0 && p.harvests != null ? p.harvests / p.iters : null;
+  const first = h.find((s) => isFinite(s.best));
+  const climb = p && first && isFinite(p.best) ? p.best - first.best : null;
+  const names = new Map<string, { type: string; n: number }>();
+  for (const id of p?.changed ?? []) {
+    const b = map.buildings.find((q) => q.id === id);
+    if (!b) continue;
+    const e = names.get(b.name) ?? { type: b.type, n: 0 };
+    e.n++; names.set(b.name, e);
+  }
+  const left = p ? Math.max(0, Math.ceil((p.budgetMs - p.elapsedMs) / 1000)) : null;
+  return (
+    <div class={`live${running ? ' is-running' : ''}`}>
+      <div class="live-aim">
+        <span class="chip">{aim === 'scripted' ? 'Helper aims' : 'Aiming by hand'}</span>
+        <span class="muted">
+          {aim === 'scripted' ? 'each layout is scored on one exact harvest' : 'each layout is scored on a spread of hand-aimed harvests'}
+        </span>
+      </div>
+
+      <div class="live-time">
+        <div class="meter is-live" role="progressbar" aria-label="Time used" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(pct)}>
+          <span style={{ transform: `scaleX(${pct / 100})` }} />
+        </div>
+        <span class="live-time-text">{p ? `${Math.round(p.elapsedMs / 1000)} of ${Math.round(p.budgetMs / 1000)} s` : 'Starting the searches…'}
+          {p?.phase === 2 ? ' · placing planned buildings' : left != null && running ? ` · ${left} s left` : ''}</span>
+      </div>
+
+      <div class="live-best">
+        <div>
+          <span class="stat-label">Best so far</span>
+          <b class="live-big">{p && isFinite(p.best) ? score(p.best) : '…'}</b>
+          <span class="muted">{climb != null ? `up ${score(climb)} since the first report` : 'the search\'s own score'}</span>
+        </div>
+        <Spark h={h} budgetMs={p?.budgetMs ?? 1} />
+      </div>
+
+      <dl class="live-grid">
+        <div><dt>Layouts tried</dt><dd><b>{p ? num(p.iters) : '…'}</b><span>{perSec(lay)}</span></dd></div>
+        <div><dt>Harvests simulated</dt><dd><b>{p?.harvests != null ? num(p.harvests) : '…'}</b><span>{perSec(hv)}</span></dd></div>
+        <div><dt>Cores in use</dt><dd><b>{p?.searches ?? '…'}</b><span>{p?.cores ? `of ${p.cores}, one search each` : ''}</span></dd></div>
+        <div><dt>Harvests per layout</dt><dd><b>{perLayout != null ? perLayout.toFixed(perLayout >= 10 ? 0 : 1) : '…'}</b><span>{aim === 'scripted' ? 'exact aim' : 'aim spread'}</span></dd></div>
+      </dl>
+
+      <div class="live-changed">
+        <span class="stat-label">The best so far moves {p?.changed ? `${p.changed.length} building${p.changed.length === 1 ? '' : 's'}` : '…'}</span>
+        {names.size ? (
+          <ul class="live-chips">
+            {[...names].slice(0, 12).map(([n, e]) => (
+              <li key={n}><BuildingIcon type={e.type} size={16} /> {n}{e.n > 1 ? ` ×${e.n}` : ''}</li>
+            ))}
+            {names.size > 12 ? <li class="muted">+{names.size - 12} more</li> : null}
+          </ul>
+        ) : <p class="muted">{p ? 'Nothing moved yet.' : ''}</p>}
+        <p class="hint">They glow on the map as the best layout changes.</p>
+      </div>
+    </div>
+  );
+}

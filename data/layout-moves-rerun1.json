@@ -1,0 +1,409 @@
+{
+ "save": "data/save.json",
+ "score": 2480,
+ "launch_x_world": 19.125,
+ "launch_aim": [
+  0.8917531967163086,
+  0.4525221884250641
+ ],
+ "rotation_note": "r_presses = clockwise R presses from the building's rotation at that step (save Rotation counts clockwise 0..3; direction of R in game not yet confirmed)",
+ "moves": [],
+ "final": [
+  {
+   "id": 0,
+   "name": "Wheat Field",
+   "type": "kWheatField",
+   "pos": [
+    16,
+    4,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 1,
+   "name": "Forest",
+   "type": "kForest",
+   "pos": [
+    14,
+    2,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 2,
+   "name": "Sheriff's Office",
+   "type": "kSheriffOffice",
+   "pos": [
+    19,
+    8,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 5,
+   "name": "Boulder",
+   "type": "kBoulder",
+   "pos": [
+    17,
+    6,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 6,
+   "name": "Forest",
+   "type": "kForest",
+   "pos": [
+    14,
+    4,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 7,
+   "name": "Forest",
+   "type": "kForest",
+   "pos": [
+    14,
+    0,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 8,
+   "name": "Boulder",
+   "type": "kBoulder",
+   "pos": [
+    11,
+    0,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 9,
+   "name": "Boneyard Trophy",
+   "type": "kGraveyardIdol",
+   "pos": [
+    10,
+    5,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 10,
+   "name": "Haunted House",
+   "type": "kHauntedHouse",
+   "pos": [
+    22,
+    2,
+    2
+   ],
+   "planned": false
+  },
+  {
+   "id": 11,
+   "name": "Barracks",
+   "type": "kBarracks",
+   "pos": [
+    18,
+    6,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 12,
+   "name": "Gunsmith",
+   "type": "kGunsmith",
+   "pos": [
+    22,
+    8,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 13,
+   "name": "Clinic",
+   "type": "kClinic",
+   "pos": [
+    8,
+    0,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 14,
+   "name": "Shoemaker",
+   "type": "kShoemaker",
+   "pos": [
+    10,
+    3,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 15,
+   "name": "Schoolhouse",
+   "type": "kSchoolhouse",
+   "pos": [
+    20,
+    10,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 16,
+   "name": "Wheat Field",
+   "type": "kWheatField",
+   "pos": [
+    21,
+    5,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 17,
+   "name": "Consulate",
+   "type": "kConsulate",
+   "pos": [
+    22,
+    0,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 18,
+   "name": "Wheat Field",
+   "type": "kWheatField",
+   "pos": [
+    20,
+    1,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 19,
+   "name": "Boulder",
+   "type": "kBoulder",
+   "pos": [
+    16,
+    6,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 20,
+   "name": "Boulder",
+   "type": "kBoulder",
+   "pos": [
+    21,
+    0,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 21,
+   "name": "Boulder",
+   "type": "kBoulder",
+   "pos": [
+    20,
+    0,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 22,
+   "name": "Veteran's Hut",
+   "type": "kVeteranHut",
+   "pos": [
+    20,
+    5,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 23,
+   "name": "Cozy Home",
+   "type": "kCozyHome",
+   "pos": [
+    16,
+    7,
+    3
+   ],
+   "planned": false
+  },
+  {
+   "id": 24,
+   "name": "Farm",
+   "type": "kIdleFarm",
+   "pos": [
+    18,
+    2,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 25,
+   "name": "Wheat Field",
+   "type": "kWheatField",
+   "pos": [
+    18,
+    4,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 26,
+   "name": "Alchemist",
+   "type": "kAlchemist",
+   "pos": [
+    11,
+    4,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 27,
+   "name": "Snowy Trophy",
+   "type": "kBattlefieldIdol",
+   "pos": [
+    21,
+    8,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 28,
+   "name": "Villa",
+   "type": "kVilla",
+   "pos": [
+    21,
+    3,
+    2
+   ],
+   "planned": false
+  },
+  {
+   "id": 29,
+   "name": "Lumberyard",
+   "type": "kIdleLumberyard",
+   "pos": [
+    12,
+    2,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 30,
+   "name": "Forest",
+   "type": "kForest",
+   "pos": [
+    10,
+    1,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 31,
+   "name": "Wheat Field",
+   "type": "kWheatField",
+   "pos": [
+    16,
+    0,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 32,
+   "name": "Wheat Field",
+   "type": "kWheatField",
+   "pos": [
+    18,
+    0,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 33,
+   "name": "Wheelwright",
+   "type": "kWheelwright",
+   "pos": [
+    8,
+    3,
+    1
+   ],
+   "planned": false
+  },
+  {
+   "id": 34,
+   "name": "Single Family Home",
+   "type": "kSingleFamilyHome",
+   "pos": [
+    16,
+    2,
+    3
+   ],
+   "planned": false
+  },
+  {
+   "id": 35,
+   "name": "Boulder",
+   "type": "kBoulder",
+   "pos": [
+    12,
+    1,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 36,
+   "name": "Desert Trophy",
+   "type": "kDesertIdol",
+   "pos": [
+    13,
+    0,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 37,
+   "name": "Mausoleum",
+   "type": "kMausoleum",
+   "pos": [
+    17,
+    9,
+    0
+   ],
+   "planned": false
+  }
+ ]
+}

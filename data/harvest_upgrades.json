@@ -1,0 +1,128 @@
+{
+ "kStamina": {
+  "type_id": 0,
+  "name": "Stamina",
+  "in_game": false,
+  "dlc_version": 0
+ },
+ "kFasterWheat": {
+  "type_id": 1,
+  "name": "Wheat Harvester",
+  "in_game": true,
+  "dlc_version": 0
+ },
+ "kFasterWood": {
+  "type_id": 2,
+  "name": "Forester",
+  "in_game": true,
+  "dlc_version": 0
+ },
+ "kFasterStone": {
+  "type_id": 3,
+  "name": "Demolitionist",
+  "in_game": true,
+  "dlc_version": 0
+ },
+ "kWheatRange": {
+  "type_id": 4,
+  "name": "Long Sickle",
+  "in_game": true,
+  "dlc_version": 0
+ },
+ "kPierceWood": {
+  "type_id": 5,
+  "name": "Woodpecker",
+  "in_game": true,
+  "dlc_version": 0
+ },
+ "kPierceStone": {
+  "type_id": 6,
+  "name": "Stonepiercer",
+  "in_game": true,
+  "dlc_version": 0
+ },
+ "kPierceBuildings": {
+  "type_id": 7,
+  "name": "Door Kicker",
+  "in_game": false,
+  "dlc_version": 0
+ },
+ "kExtraHarvestLength": {
+  "type_id": 8,
+  "name": "Time Keeper",
+  "in_game": true,
+  "dlc_version": 0
+ },
+ "kHarvestSpeed": {
+  "type_id": 9,
+  "name": "Sprinter",
+  "in_game": true,
+  "dlc_version": 0
+ },
+ "kWheatTime": {
+  "type_id": 10,
+  "name": "Wheat Master",
+  "in_game": true,
+  "dlc_version": 0
+ },
+ "kWoodTime": {
+  "type_id": 11,
+  "name": "Wood Master",
+  "in_game": true,
+  "dlc_version": 0
+ },
+ "kStoneTime": {
+  "type_id": 12,
+  "name": "Stone Master",
+  "in_game": true,
+  "dlc_version": 0
+ },
+ "kMoreBuildPts": {
+  "type_id": 13,
+  "name": "Builder",
+  "in_game": true,
+  "dlc_version": 0
+ },
+ "kFarmSpeed": {
+  "type_id": 14,
+  "name": "Farmer",
+  "in_game": true,
+  "dlc_version": 0
+ },
+ "kLumberyardSpeed": {
+  "type_id": 15,
+  "name": "Lumberjack",
+  "in_game": true,
+  "dlc_version": 0
+ },
+ "kStoneMineSpeed": {
+  "type_id": 16,
+  "name": "Stone Miner",
+  "in_game": true,
+  "dlc_version": 0
+ },
+ "kExtraGoldMined": {
+  "type_id": 17,
+  "name": "Gold Digger",
+  "in_game": true,
+  "dlc_version": 0
+ },
+ "kCantDestroyCrystal": {
+  "type_id": 18,
+  "name": "Crystal Whisperer",
+  "in_game": true,
+  "dlc_version": 1
+ },
+ "kFasterCrystal": {
+  "type_id": 19,
+  "name": "Crystal Splitter",
+  "in_game": true,
+  "dlc_version": 1
+ },
+ "kExtraCrystalMined": {
+  "type_id": 20,
+  "name": "Crystal Cracker",
+  "in_game": true,
+  "dlc_version": 1
+ }
+}

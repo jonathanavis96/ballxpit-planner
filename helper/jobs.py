@@ -1,0 +1,587 @@
+"""What the helper does to the game: status, check, apply (write a layout), restore, backups.
+
+`apply` is scripts/br-write-layout.sh in Python, with the same checks in the same order (see notes/save-writing.md):
+  0. quit the game normally (CloseMainWindow) if it runs;
+  1. refuse while the game process (Balls) runs: it saves on its own and would overwrite the edit;
+  2. refuse unless Steam Auto-Cloud holds the current local save (remotecache.vdf sha1 == meta1.yankai sha1),
+     waiting up to cloud_wait seconds for Steam's exit sync;
+  3. back up the whole save folder (on the game PC for remote mode, and in data/backups/<TS>/ here) and compare
+     every hash, plus SHA1SUMS.txt and the plan;
+  4. build the new meta1.yankai from that fresh copy with tools/save_layout.py (which verifies it);
+  5. check again that the game is closed and meta1.yankai has not changed since the backup;
+  6. upload as meta1.bxp-tmp, compare its sha1, rename it over meta1.yankai, compare again;
+  7. relaunch through steam://rungameid/2062430, wait for the main menu, click Continue, and confirm the town
+     loaded: the menu left, Player.log shows the save loaded without a load error, and the save read back has
+     the planned positions. A screenshot is kept with the job.
+`restore` is scripts/br-restore-save.sh: quit, refuse while running, check the backup's hashes, snapshot the
+current folder, put meta1.yankai, meta1_backup.yankai and saveslotinfo.balls back stamped with the current time
+(so Steam uploads them rather than pulling the cloud copy), check every hash, relaunch.
+"""
+import datetime
+import json
+import os
+import re
+import secrets
+import sys
+import threading
+import time
+import traceback
+
+from . import APP_ID
+from .config import HOME_DIR, ROOT, backup_dir, menu_opts
+from .host import HostError, sha1_bytes, wait_until
+
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+import save_layout  # noqa: E402
+
+JOBS_DIR = os.path.join(HOME_DIR, "jobs")  # job logs and screenshots (next to the .exe when packaged)
+RESTORE_FILES = ("meta1.yankai", "meta1_backup.yankai", "saveslotinfo.balls")
+HELPER_FILES = {"SHA1SUMS.txt", "plan.json", "note.txt", "meta1.new.yankai"}  # written by the helper, not the game
+ID_RE = re.compile(r"^[0-9A-Za-z_-]+$")
+LOAD_ERROR_MARKERS = ("SaveMgr:LoadMetaAtPath", "SaveMgr:LoadMetaInSlot", "SaveMgr:LoadMeta(")
+
+
+class Refused(Exception):
+    pass
+
+
+class Busy(Exception):
+    pass
+
+
+# ------------------------------------------------------------------------------------------------ Steam cloud
+
+def parse_vdf(text):
+    """Valve KeyValues text -> nested dict (enough for remotecache.vdf and steam_autocloud.vdf)."""
+    toks = re.findall(r'"((?:[^"\\]|\\.)*)"|([{}])', text)
+    pos = 0
+
+    def block():
+        nonlocal pos
+        out = {}
+        while pos < len(toks):
+            s, brace = toks[pos]
+            pos += 1
+            if brace == "}":
+                return out
+            key = s
+            if pos >= len(toks):
+                break
+            s2, b2 = toks[pos]
+            pos += 1
+            out[key] = block() if b2 == "{" else s2
+        return out
+
+    return block()
+
+
+def cloud_sha(cache_text, name="meta1.yankai"):
+    """sha1 Steam last synced for the save file `name`, from remotecache.vdf text."""
+    d = parse_vdf(cache_text)
+    for app in d.values():
+        if isinstance(app, dict):
+            for k, v in app.items():
+                if isinstance(v, dict) and k.replace("\\", "/").lower().endswith("/" + name.lower()):
+                    return (v.get("sha") or "").lower() or None
+    return None
+
+
+# ------------------------------------------------------------------------------------------------ jobs
+
+class Job:
+    def __init__(self, kind, params=None, jobs_dir=JOBS_DIR):
+        self.id = datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + f"-{kind}-{secrets.token_hex(3)}"
+        self.kind = kind
+        self.params = params or {}
+        self.status = "running"
+        self.steps = []
+        self.log_lines = []
+        self.result = {}
+        self.created = time.time()
+        self.finished = None
+        self.dir = os.path.join(jobs_dir, self.id)
+        self.thread = None
+        os.makedirs(self.dir, exist_ok=True)
+        self.lock = threading.Lock()
+        self.save()
+
+    def to_json(self):
+        with self.lock:
+            return {"id": self.id, "kind": self.kind, "status": self.status, "steps": list(self.steps),
+                    "log": list(self.log_lines), "result": dict(self.result), "created": self.created,
+                    "finished": self.finished,
+                    "screenshot": os.path.exists(os.path.join(self.dir, "screenshot.png"))}
+
+    def save(self):
+        d = self.to_json()
+        tmp = os.path.join(self.dir, "job.json.tmp")
+        with open(tmp, "w") as f:
+            json.dump(d, f, indent=1)
+        os.replace(tmp, os.path.join(self.dir, "job.json"))
+
+    def log(self, msg):
+        with self.lock:
+            self.log_lines.append(f"{datetime.datetime.now().strftime('%H:%M:%S')} {msg}")
+        self.save()
+
+    def ok(self, name, detail=""):
+        with self.lock:
+            self.steps.append({"name": name, "ok": True, "detail": detail})
+        self.log(f"ok   {name}: {detail}")
+
+    def fail(self, name, detail):
+        with self.lock:
+            self.steps.append({"name": name, "ok": False, "detail": detail})
+        self.log(f"FAIL {name}: {detail}")
+        raise Refused(f"{name}: {detail}")
+
+    def keep_screenshot(self, png):
+        with open(os.path.join(self.dir, "screenshot.png"), "wb") as f:
+            f.write(png)
+        self.save()
+
+    def end(self, status):
+        with self.lock:
+            self.status = status
+            self.finished = time.time()
+        self.save()
+
+
+def load_job(job_id, jobs_dir=JOBS_DIR):
+    if not ID_RE.match(job_id or ""):
+        return None
+    p = os.path.join(jobs_dir, job_id, "job.json")
+    if os.path.exists(p):
+        with open(p) as f:
+            return json.load(f)
+    return None
+
+
+# ------------------------------------------------------------------------------------------------ the game
+
+def validate_plan(plan):
+    """The page sends only a plan, never save bytes. Returns (target, types) or raises save_layout.SaveError."""
+    if not isinstance(plan, dict):
+        raise save_layout.SaveError("plan must be a JSON object")
+    rows = plan.get("final") if "final" in plan else plan.get("moves")
+    if not isinstance(rows, list):
+        raise save_layout.SaveError("plan needs a 'final' list (or 'moves')")
+    for e in rows:
+        if not isinstance(e, dict) or not isinstance(e.get("id"), int) or isinstance(e.get("id"), bool):
+            raise save_layout.SaveError(f"bad plan entry {str(e)[:80]}: needs an integer id")
+        pos = e.get("pos" if "final" in plan else "to")
+        if not (isinstance(pos, list) and len(pos) == 3 and all(isinstance(v, int) and not isinstance(v, bool)
+                                                                for v in pos)):
+            raise save_layout.SaveError(f"bad position for building {e['id']}: {pos!r} (want [x, y, rot] integers)")
+    return save_layout.load_plan(plan)
+
+
+class Game:
+    def __init__(self, cfg, host, sleep=time.sleep, jobs_dir=JOBS_DIR):
+        self.cfg = cfg
+        self.host = host
+        self.sleep = sleep
+        self.jobs_dir = jobs_dir
+        self.backup_dir = backup_dir(cfg)
+        self._save_dir = cfg.get("save_dir")
+        self._userdata = cfg.get("steam_userdata")
+        self.game_lock = threading.Lock()
+        self.jobs = {}
+        self.current = None
+
+    # paths
+    def save_dir(self):
+        if not self._save_dir:
+            self._save_dir = self.host.find_save_dir()
+        if not self._save_dir:
+            raise HostError("save folder not found; set save_dir in helper/config.json")
+        return self._save_dir
+
+    def save_path(self):
+        return self.host.join(self.save_dir(), "meta1.yankai")
+
+    def userdata(self):
+        if not self._userdata:
+            self._userdata = self.host.find_steam_userdata()
+        return self._userdata
+
+    def cache_paths(self):
+        """The remotecache.vdf to trust: the one of the account in the save folder's steam_autocloud.vdf."""
+        if not self.cfg.get("cloud_check", True):
+            return []
+        if getattr(self, "_caches", None):  # found once per run: each lookup is an ssh round trip in remote mode
+            return self._caches
+        self._caches = self._find_caches()
+        return self._caches
+
+    def _find_caches(self):
+        ud = self.userdata()
+        caches = self.host.find_remotecaches(ud) if ud else []
+        acc = None
+        auto = self.host.join(self.save_dir(), "steam_autocloud.vdf")
+        if self.host.exists(auto):
+            acc = parse_vdf(self.host.read_file(auto).decode("utf-8", "replace")).get("steam_autocloud.vdf", {}) \
+                .get("accountid")
+        if acc:
+            mine = [c for c in caches if self.host.path.basename(self.host.path.dirname(self.host.path.dirname(c)))
+                    == acc]
+            if mine:
+                return mine
+        return caches
+
+    # read-only
+    def status(self):
+        from . import VERSION
+        save_dir = self.save_dir()
+        caches = self.cache_paths()
+        snap = self.host.snapshot(save_dir, caches)
+        save = snap.get("save") or {}
+        synced = None
+        if self.cfg.get("cloud_check", True):
+            texts = [t for t in (snap.get("caches") or {}).values() if t]
+            synced = bool(len(texts) == 1 and save.get("sha1") and cloud_sha(texts[0]) == save.get("sha1"))
+        return {"version": VERSION, "mode": self.host.mode, "game_running": bool(snap.get("running")),
+                "save_path": self.save_path(), "save_mtime": save.get("mtime"), "save_sha1": save.get("sha1"),
+                "cloud_synced": synced, "backups": len(self.backups()),
+                "job": self.current.id if self.current and self.current.status == "running" else None}
+
+    def read_save(self):
+        return self.host.read_file(self.save_path())
+
+    def check(self, plan):
+        try:
+            target, types = validate_plan(plan)
+        except save_layout.SaveError as e:
+            return {"ok": False, "refused": str(e)}
+        data = self.read_save()
+        try:
+            _, rep = save_layout.build(data, target, types)
+        except save_layout.SaveError as e:
+            return {"ok": False, "refused": str(e), "save_sha1": sha1_bytes(data)}
+        return {"ok": True, "save_sha1": sha1_bytes(data), "n_buildings": rep["n_buildings"],
+                "moved": [{"id": b, "type": t, "from": list(a), "to": list(z)} for b, t, a, z in rep["moved"]]}
+
+    def backups(self):
+        out = []
+        if not os.path.isdir(self.backup_dir):
+            return out
+        for name in sorted(os.listdir(self.backup_dir), reverse=True):
+            d = os.path.join(self.backup_dir, name)
+            if not (os.path.isdir(d) and ID_RE.match(name) and os.path.isfile(os.path.join(d, "meta1.yankai"))):
+                continue
+            m = re.match(r"^(\d{8}-\d{6})", name)
+            if m:
+                t = datetime.datetime.strptime(m.group(1), "%Y%m%d-%H%M%S")
+            else:
+                t = datetime.datetime.fromtimestamp(os.path.getmtime(d))
+            note = ""
+            if os.path.exists(os.path.join(d, "note.txt")):
+                note = open(os.path.join(d, "note.txt")).read().strip()
+            elif name.endswith("-pre-restore"):
+                note = "the save before a restore"
+            elif os.path.exists(os.path.join(d, "plan.json")):
+                note = "before writing a layout (scripts/br-write-layout.sh)"
+            files = sorted(f for f in os.listdir(d) if os.path.isfile(os.path.join(d, f)) and f not in HELPER_FILES)
+            out.append({"id": name, "time": t.isoformat(timespec="seconds"), "files": files, "note": note,
+                        "verified": os.path.exists(os.path.join(d, "SHA1SUMS.txt"))})
+        out.sort(key=lambda b: b["time"], reverse=True)
+        return out
+
+    # jobs
+    def start(self, kind, fn, params):
+        if not self.game_lock.acquire(blocking=False):
+            raise Busy(self.current.id if self.current else "?")
+        try:
+            job = Job(kind, params, self.jobs_dir)
+        except Exception:
+            self.game_lock.release()
+            raise
+        self.jobs[job.id] = job
+        self.current = job
+
+        def run():
+            try:
+                fn(job)
+                job.end("done" if all(s["ok"] for s in job.steps) else "failed")
+            except Refused:
+                job.end("failed")
+            except Exception as e:  # anything unexpected is a failure with its traceback in the log
+                job.log("ERROR " + "".join(traceback.format_exception_only(type(e), e)).strip())
+                with job.lock:
+                    job.steps.append({"name": "unexpected error", "ok": False, "detail": str(e)})
+                job.log(traceback.format_exc())
+                job.end("failed")
+            finally:
+                self.game_lock.release()
+
+        t = threading.Thread(target=run, name=f"job-{job.id}", daemon=True)
+        job.thread = t
+        t.start()
+        return job
+
+    def job(self, job_id):
+        j = self.jobs.get(job_id)
+        return j.to_json() if j else load_job(job_id, self.jobs_dir)
+
+    def start_apply(self, plan, relaunch=True):
+        target, types = validate_plan(plan)  # bad plans are rejected before anything is touched
+        return self.start("apply", lambda job: self.run_apply(job, plan, target, types, relaunch),
+                          {"relaunch": relaunch})
+
+    def start_restore(self, backup_id, relaunch=True):
+        if not ID_RE.match(backup_id or "") or not os.path.isfile(os.path.join(self.backup_dir, backup_id,
+                                                                                 "meta1.yankai")):
+            raise save_layout.SaveError(f"no backup {backup_id!r}")
+        return self.start("restore", lambda job: self.run_restore(job, backup_id, relaunch),
+                          {"id": backup_id, "relaunch": relaunch})
+
+    # steps shared by apply and restore
+    def step_quit(self, job):
+        h = self.host
+        if not h.game_running():
+            job.ok("quit the game", "not running")
+            return False
+        ok, detail = h.quit_game(self.cfg["quit_timeout"])
+        if not ok:
+            job.fail("quit the game", f"the game did not close ({detail}); close it yourself and try again")
+        job.ok("quit the game", detail)
+        return True
+
+    def step_closed(self, job, name="game closed"):
+        if self.host.game_running():
+            job.fail(name, "BALL x PIT (Balls) is running; quit it first")
+        job.ok(name, "Balls is not running")
+
+    def step_cloud(self, job):
+        """Wait until Steam's cache holds the current save. Returns the save's sha1."""
+        h = self.host
+        meta = self.save_path()
+        if not self.cfg.get("cloud_check", True):
+            sha = h.sha1(meta)
+            job.ok("Steam Auto-Cloud in sync", f"check turned off in config (cloud_check false); save sha1 {sha}")
+            return sha
+        caches = self.cache_paths()
+        if len(caches) != 1:
+            job.fail("Steam Auto-Cloud in sync", f"expected one remotecache.vdf for app {APP_ID}, found "
+                                                 f"{len(caches)}: {caches}")
+        state = {}
+
+        def synced():
+            state["local"] = h.sha1(meta)
+            state["cloud"] = cloud_sha(h.read_file(caches[0]).decode("utf-8", "replace"))
+            return state["local"] and state["local"] == state["cloud"]
+
+        t0 = time.monotonic()
+        if not synced():
+            job.log(f"waiting up to {self.cfg['cloud_wait']} s for Steam to sync (save {state['local']}, "
+                    f"cloud {state['cloud']})")
+            wait_until(synced, self.cfg["cloud_wait"], every=3, sleep=self.sleep)
+        if state["local"] != state["cloud"]:
+            job.fail("Steam Auto-Cloud in sync",
+                     f"Steam has not synced the current meta1.yankai (save {state['local']}, cloud cache "
+                     f"{state['cloud']}): game still running, sync not finished, or cloud off for the game")
+        job.ok("Steam Auto-Cloud in sync", f"meta1.yankai {state['local']} = cloud cache"
+                                           + (f" (after {int(time.monotonic() - t0)} s)" if time.monotonic() - t0 > 1
+                                              else ""))
+        return state["local"]
+
+    def new_backup_id(self, suffix=""):
+        base = datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + suffix
+        bid, n = base, 2
+        while os.path.exists(os.path.join(self.backup_dir, bid)):
+            bid, n = f"{base}-{n}", n + 1
+        return bid
+
+    def step_backup(self, job, bid, name="back up the save folder"):
+        """Whole save folder -> game-PC copy (remote) and data/backups/<bid>/, every hash compared.
+        Returns {file: sha1}."""
+        h = self.host
+        src = self.save_dir()
+        local = os.path.join(self.backup_dir, bid)
+        os.makedirs(local, exist_ok=False)
+        root = h.game_backup_root()
+        if root:
+            h.makedirs(root)
+            want = h.copy_files(src, h.join(root, bid))
+            read_from = h.join(root, bid)
+            where = f"{h.join(root, bid)} on the game PC and {local}"
+        else:
+            want = h.hashes(src)
+            read_from = src
+            where = local
+        if "meta1.yankai" not in want:
+            job.fail(name, f"no meta1.yankai in {src}")
+        for fname, sha in want.items():
+            data = h.read_file(h.join(read_from, fname))
+            with open(os.path.join(local, fname), "wb") as f:
+                f.write(data)
+            with open(os.path.join(local, fname), "rb") as f:
+                got = sha1_bytes(f.read())
+            if got != sha:
+                job.fail(name, f"backup copy of {fname} differs (game PC {sha}, here {got})")
+        with open(os.path.join(local, "SHA1SUMS.txt"), "w", newline="\n") as f:
+            f.writelines(f"{k} {v}\n" for k, v in want.items())
+        job.ok(name, f"{len(want)} files, hashes match: {where}")
+        return want
+
+    def step_relaunch(self, job, expect=None):
+        """Launch through Steam, click Continue, confirm the town loaded. expect: {id: (x, y, rot)} or None."""
+        h = self.host
+        ok, detail = h.launch_game(self.cfg["launch_timeout"])
+        if not ok:
+            job.fail("launch the game", f"{detail}: Steam did not start BALL x PIT")
+        job.ok("launch the game", detail)
+        opts = {"menu": menu_opts(self.cfg), "menu_timeout": self.cfg["menu_timeout"],
+                "gone_timeout": self.cfg["gone_timeout"], "settle_ms": 1500, "after_ms": 3000, "click": True}
+        res = h.menu_continue(opts)
+        shot = res.pop("screenshot", None)
+        if shot:
+            job.keep_screenshot(shot)
+        job.result["menu"] = res
+        if res.get("menu_after") is None:
+            job.fail("main menu", f"not seen within {self.cfg['menu_timeout']} s; nothing clicked. Look at the PC: "
+                                  "Steam may be asking about a cloud conflict (choose the local copy). Screenshot "
+                                  "kept with the job")
+        job.ok("main menu", f"seen after {res['menu_after']} s")
+        if not res.get("clicked"):
+            job.fail("click Continue", "the menu went away before the click")
+        if res.get("gone_after") is None:
+            job.fail("click Continue", f"clicked at {res.get('click')} but the menu is still showing")
+        job.ok("click Continue", f"clicked at {res.get('click')}; menu gone after {res['gone_after']} s")
+        self.sleep(self.cfg["confirm_wait"])
+        # Player.log is new each launch: it shows the save loading, and any error while reading meta1.yankai
+        logp = h.join(self.save_dir(), "Player.log")
+        text = h.read_file(logp).decode("utf-8", "replace") if h.exists(logp) else ""
+        bad = [ln for ln in text.splitlines() if any(m in ln for m in LOAD_ERROR_MARKERS)]
+        if bad:
+            job.fail("town loaded", f"Player.log shows an error while loading the save ({bad[0].strip()}): the game "
+                                    "may have loaded meta1_backup.yankai. Restore the backup if the town looks wrong")
+        if "OnSaveLoaded" not in text:
+            job.fail("town loaded", "Player.log does not show the save loading (BuildingMgr:OnSaveLoaded)")
+        data = self.read_save()
+        cur = save_layout.current_layout(save_layout.parse(data))
+        if expect is not None:
+            wrong = {k: (cur.get(k), v) for k, v in expect.items() if cur.get(k) != v}
+            if wrong:
+                job.fail("town loaded", f"the save read back has other positions for {len(wrong)} buildings "
+                                        f"(first: {list(wrong.items())[:3]}): the game may have loaded the backup")
+        job.result["save_sha1_after_load"] = sha1_bytes(data)
+        job.ok("town loaded", "Player.log shows the save loaded, no load error; save read back"
+                              + (" has the planned positions" if expect is not None else "")
+                              + ("; screenshot kept" if shot else ""))
+        caches = self.cache_paths()
+        if len(caches) == 1:
+            cs = cloud_sha(h.read_file(caches[0]).decode("utf-8", "replace"))
+            job.log(f"Steam cloud cache for meta1.yankai: {cs} ({'matches' if cs == sha1_bytes(data) else 'differs from'}"
+                    f" the save on disk; Steam uploads at launch and exit)")
+
+    # apply
+    def run_apply(self, job, plan, target, types, relaunch):
+        h = self.host
+        meta = self.save_path()
+        job.result["moves_planned"] = len(target)
+        self.step_quit(job)
+        self.step_closed(job)                                                   # 1
+        local_sha = self.step_cloud(job)                                        # 2
+        bid = self.new_backup_id()
+        hashes = self.step_backup(job, bid)                                     # 3
+        local = os.path.join(self.backup_dir, bid)
+        job.result["backup"] = bid
+        if hashes.get("meta1.yankai") != local_sha:
+            job.fail("back up the save folder", "meta1.yankai changed during the backup")
+        with open(os.path.join(local, "meta1.yankai"), "rb") as f:             # 4
+            data = f.read()
+        try:
+            new, rep = save_layout.build(data, target, types)
+        except save_layout.SaveError as e:
+            job.fail("build the new save", f"tools/save_layout.py refused the plan: {e}")
+        with open(os.path.join(local, "meta1.new.yankai"), "wb") as f:
+            f.write(new)
+        with open(os.path.join(local, "plan.json"), "w") as f:
+            json.dump(plan, f)
+        with open(os.path.join(local, "note.txt"), "w") as f:
+            f.write(f"before writing a layout ({len(rep['moved'])} buildings moved), job {job.id}\n")
+        new_sha = sha1_bytes(new)
+        job.result.update({"moved": [{"id": b, "type": t, "from": list(a), "to": list(z)}
+                                     for b, t, a, z in rep["moved"]], "old_sha1": local_sha, "new_sha1": new_sha})
+        job.ok("build the new save", f"{len(rep['moved'])} of {rep['n_buildings']} buildings move; verified by "
+                                     f"tools/save_layout.py; new sha1 {new_sha}")
+        if h.game_running():                                                    # 5
+            job.fail("re-check before replacing", f"the game was started meanwhile; nothing replaced (backup {bid})")
+        if h.sha1(meta) != local_sha:
+            job.fail("re-check before replacing", "meta1.yankai changed since the backup; nothing replaced")
+        job.ok("re-check before replacing", "game closed, meta1.yankai unchanged since the backup")
+        try:                                                                    # 6
+            h.write_file_atomic(meta, new, log=job.log)
+        except HostError as e:
+            msg = str(e)
+            if "after the rename" in msg:
+                job.result["save_changed"] = True                               # replaced, but not as expected
+                msg += f": restore backup {bid}"
+            job.fail("write the save", msg)
+        job.result["written"] = True
+        job.result["save_changed"] = True
+        job.ok("write the save", f"meta1.yankai is now {new_sha} (was {local_sha}); meta1_backup.yankai left as "
+                                 f"the game wrote it; backup {bid}")
+        if relaunch:                                                            # 7
+            self.step_relaunch(job, expect=save_layout.current_layout(save_layout.parse(new)))
+
+    # restore
+    def run_restore(self, job, bid, relaunch):
+        h = self.host
+        local = os.path.join(self.backup_dir, bid)
+        self.step_quit(job)
+        self.step_closed(job)
+        want = {}
+        for f in RESTORE_FILES:
+            p = os.path.join(local, f)
+            if os.path.isfile(p):
+                with open(p, "rb") as fh:
+                    want[f] = sha1_bytes(fh.read())
+        sums = os.path.join(local, "SHA1SUMS.txt")
+        if os.path.exists(sums):
+            listed = dict(ln.split()[:2] for ln in open(sums) if len(ln.split()) >= 2)
+            for f, sha in want.items():
+                if listed.get(f) != sha:
+                    job.fail("check the backup", f"{f} in {local} is {sha}, SHA1SUMS.txt says {listed.get(f)}")
+        root = h.game_backup_root()
+        if root and h.exists(h.join(root, bid)):
+            there = h.hashes(h.join(root, bid))
+            for f, sha in want.items():
+                if there.get(f) != sha:
+                    job.fail("check the backup", f"{f} on the game PC ({there.get(f)}) differs from {local} ({sha})")
+        job.ok("check the backup", ", ".join(f"{f} {s[:12]}" for f, s in want.items())
+               + (" (match SHA1SUMS.txt)" if os.path.exists(sums) else ""))
+        snap = self.new_backup_id("-pre-restore")
+        self.step_backup(job, snap, name="snapshot the current save")
+        job.result["pre_restore_backup"] = snap
+        with open(os.path.join(self.backup_dir, snap, "note.txt"), "w") as f:
+            f.write(f"the save before restoring {bid}, job {job.id}\n")
+        if h.game_running():
+            job.fail("restore", "the game was started meanwhile; nothing restored")
+        save_dir = self.save_dir()
+        # which save files this job has replaced so far: a restore that fails part way has changed the save
+        job.result["restored_files"] = done = []
+        for f in want:
+            with open(os.path.join(local, f), "rb") as fh:
+                data = fh.read()
+            try:
+                h.write_file_atomic(h.join(save_dir, f), data, log=job.log)
+            except HostError as e:
+                if "after the rename" in str(e):
+                    done.append(f)
+                job.result["save_changed"] = bool(done)
+                job.fail("restore", f"{f}: {e}. The save before the restore is in backup {snap}")
+            done.append(f)
+            job.result["save_changed"] = True
+            try:
+                h.touch_now(h.join(save_dir, f))
+            except HostError as e:
+                job.fail("restore", f"{f}: {e}. The save before the restore is in backup {snap}")
+        got = {f: h.sha1(h.join(save_dir, f)) for f in want}
+        if got != want:
+            job.fail("restore", f"hashes after the restore differ: {got} vs {want}")
+        job.result["restored"] = bid
+        job.ok("restore", f"restored {bid}: {len(want)} files, hashes match, stamped now so Steam uploads them")
+        if relaunch:
+            self.step_relaunch(job)

@@ -1,0 +1,79 @@
+import { useEffect } from 'preact/hooks';
+import { engine } from './engine';
+import { canRedo, canUndo, go, helperStatus, map, playMode, redo, route, ROUTES, town, undo } from './state';
+import { Start } from './screens/Start';
+import { TownScreen } from './screens/Town';
+import { Optimise } from './screens/Optimise';
+import { Apply } from './screens/Apply';
+import { Upgrades } from './screens/Upgrades';
+import { Characters } from './screens/Characters';
+import { Harvest } from './screens/Harvest';
+import { Glyph, UIIcon } from './components/Icon';
+import { SOURCE_URL } from './lib/links';
+
+const ROUTE_ICON: Record<string, string> = {
+  town: 'map', optimise: 'bolt', apply: 'download', upgrades: 'steps', characters: 'info', harvest: 'harvest',
+};
+
+export function App() {
+  const r = route.value;
+  const loaded = !!map.value;
+  const screen = !loaded || r === 'start' ? 'start' : r;
+
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement;
+      if (t.closest('input, textarea, select')) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) { if (canUndo.value) undo(); e.preventDefault(); }
+      if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'y' || (e.shiftKey && e.key.toLowerCase() === 'z'))) { if (canRedo.value) redo(); e.preventDefault(); }
+    };
+    addEventListener('keydown', k);
+    return () => removeEventListener('keydown', k);
+  }, []);
+
+  const t = town.value;
+  return (
+    <div class="shell">
+      <a class="skip" href="#main">Skip to the sheet</a>
+      <header class="masthead">
+        <a class="wordmark" href="#/start" aria-label="Town Planner for BALL x PIT, start">
+          <Glyph name="ball" size={22} />
+          <span class="wm-main">Town Planner</span>
+          <span class="wm-sub">for BALL x PIT · fan made</span>
+        </a>
+        {loaded ? (
+          <nav class="sheets" aria-label="Sheets">
+            {ROUTES.map((x) => (
+              <a key={x.id} href={`#/${x.id}`} class={screen === x.id ? 'sheet is-current' : 'sheet'} aria-current={screen === x.id ? 'page' : undefined}>
+                <UIIcon name={ROUTE_ICON[x.id]} /> {x.label}
+              </a>
+            ))}
+          </nav>
+        ) : <span class="sheets-empty" />}
+        <div class="mast-tools">
+          {t ? (
+            <button type="button" class="save-chip" onClick={() => go('start')} title="Load another save, or switch between Manual and Fully automated">
+              <span>Day {t.cur_day}</span><span class="dot" /><span>{t.num_harvests} harvests</span><span class="dot" />
+              <span class={helperStatus.value ? 'is-on' : ''}>{helperStatus.value ? 'Helper on' : playMode.value === 'auto' ? 'Helper off' : 'Manual'}</span>
+            </button>
+          ) : null}
+        </div>
+      </header>
+
+      <main class={`screen screen-${screen}`} id="main">
+        {screen === 'start' && <Start />}
+        {screen === 'town' && <TownScreen />}
+        {screen === 'optimise' && <Optimise />}
+        {screen === 'apply' && <Apply />}
+        {screen === 'upgrades' && <Upgrades />}
+        {screen === 'characters' && <Characters />}
+        {screen === 'harvest' && <Harvest />}
+      </main>
+
+      <footer class="colophon">
+        <p>Unofficial fan tool. Not affiliated with the developers of BALL x PIT. Every icon and picture here is drawn for this site; none is the game's.</p>
+        <p>Your save stays on this computer: nothing is uploaded. Engine: {engine.name}. <a href={SOURCE_URL} rel="noopener">Source code</a></p>
+      </footer>
+    </div>
+  );
+}

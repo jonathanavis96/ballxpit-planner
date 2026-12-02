@@ -1,0 +1,16 @@
+{
+  "name": "ballxpit-web",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "engine",
+    "app"
+  ],
+  "scripts": {
+    "dev": "npm run dev -w app",
+    "build": "npm run build --workspaces --if-present",
+    "preview": "npm run preview -w app",
+    "shots": "npm run shots -w app",
+    "test": "npm run typecheck --workspaces --if-present && npm test --workspaces --if-present"
+  }
+}

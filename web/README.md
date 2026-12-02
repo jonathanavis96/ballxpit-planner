@@ -1,0 +1,21 @@
+# web/
+
+The planner as a static web app: `engine/` (TypeScript engine, no DOM) and `app/` (Preact UI).
+
+    npm ci
+    npm run dev            # Vite dev server on http://localhost:5173
+    npm test               # typecheck + tests of both
+    npm run build -w app   # static build into app/dist/
+
+- `app/src/engine/` runs `@ballxpit/engine` in Web Workers (`local.ts`, one worker per search seed); the page never
+  talks to a server.
+- `app/src/helper/client.ts` talks to the optional helper on `127.0.0.1:8766` (`docs/contracts.md` section 2). The
+  token `demo` (or `?helper=demo`) runs an in-page mock with the same answers, labelled as a demo on screen.
+- `app/src/data/appdata.json` is built from `data/*.json` by `python3 app/scripts/build-appdata.py`;
+  `engine/data/gamedata.json` by `python3 ../tools/build_web_data.py` (see `tools/README.md`).
+- `app/src/lib/links.ts`: the source and helper-download links (change them in a fork).
+- `app/scripts/shots.mjs`, `ui-shots.mjs`: Playwright screenshots against a local build, with your own save in
+  `data/raw/save/meta1.yankai`.
+- Design notes: `app/DESIGN.md`.
+
+The build makes no external requests at runtime except to the helper on localhost; the fonts are bundled.

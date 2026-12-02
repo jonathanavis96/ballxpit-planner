@@ -1,0 +1,49 @@
+// Port of tools/upgrades_available.classify() plus each row's next-level effect: contract `upgrades()`.
+import type { Cost, Town, UpgradeRow, UpgradeState } from '../engine/types';
+import { bdef, RES, STAT_NAME } from './appdata';
+
+export function nextEffect(type: string, storedLvl: number): string {
+  const d = bdef(type);
+  if (!d) return '';
+  const next = storedLvl + 1;
+  if (next >= d.maxLevel) return '';
+  if (d.statBonus) return `+${d.bonusAmt[next]} ${STAT_NAME[d.statBonus] ?? d.statBonus} for every character (now +${d.bonusAmt[storedLvl]})`;
+  if (d.statScaling) return `${STAT_NAME[d.statScaling] ?? d.statScaling} scaling grade up one step`;
+  if (d.workstation && d.harvestKind === 'workstation') {
+    const t0 = (d.taskSecs[storedLvl] ?? 0) / 60, t1 = (d.taskSecs[next] ?? 0) / 60;
+    return `Up to ${d.strength[next]} per tile every ${t1} min (now ${d.strength[storedLvl]} every ${t0} min)`;
+  }
+  if (d.resource) {
+    const t0 = (d.taskSecs[storedLvl] ?? 0) / 60, t1 = (d.taskSecs[next] ?? 0) / 60;
+    return `Holds ${d.capacity[next]} (now ${d.capacity[storedLvl]}), regrows 1 every ${t1} min (now ${t0})`;
+  }
+  const card = d.cards[next]?.[d.cards[next].length - 1];
+  if (card) return card;
+  // Data without the game's wording (tools/strip_game_text.py): say what the ability number becomes.
+  const b0 = d.bonusAmt[storedLvl], b1 = d.bonusAmt[next];
+  return b1 != null && b1 !== b0 ? `Ability ${b1} (now ${b0 ?? 0})` : '';
+}
+
+export function upgradeRows(town: Town): UpgradeRow[] {
+  const have = town.resources;
+  return town.buildings.map((b): UpgradeRow => {
+    const d = bdef(b.type);
+    const lvl = b.upgrade_lvl;
+    const maxLevel = d?.maxLevel ?? 1;
+    const base = { id: b.id, type: b.type, name: b.name, level: lvl + 1, maxLevel, cost: {} as Cost, shortBy: {} as Cost,
+      nextEffect: nextEffect(b.type, lvl) };
+    let state: UpgradeState;
+    if (b.state !== 'kNormal') state = 'busy';
+    else if (maxLevel <= 1) state = 'none';
+    else if (lvl + 1 >= maxLevel) state = 'max';
+    else {
+      base.cost = d!.upgradeCost[lvl] ?? {};
+      for (const r of RES) {
+        const need = base.cost[r] ?? 0;
+        if (need > (have[r] ?? 0)) base.shortBy[r] = need - (have[r] ?? 0);
+      }
+      state = Object.keys(base.shortBy).length ? 'short' : 'afford';
+    }
+    return { ...base, state };
+  });
+}

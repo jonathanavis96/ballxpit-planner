@@ -1,0 +1,5391 @@
+{
+ "kWheelwright": {
+  "lvl0": {
+   "stat_icon": "<icon kSpeed>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl0_upg": {
+   "stat_icon": "<icon kSpeed>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl1": {
+   "stat_icon": "<icon kSpeed>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl1_upg": {
+   "stat_icon": "<icon kSpeed>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl2": {
+   "stat_icon": "<icon kSpeed>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl2_upg": {
+   "stat_icon": "<icon kSpeed>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl3": {
+   "stat_icon": "<icon kSpeed>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl3_upg": {
+   "stat_icon": "<icon kSpeed>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl4": {
+   "stat_icon": "<icon kSpeed>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl4_upg": {
+   "stat_icon": "<icon kSpeed>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl5": {
+   "stat_icon": "<icon kSpeed>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl5_upg": {
+   "stat_icon": "<icon kSpeed>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  }
+ },
+ "kMilitaryAcademy": {
+  "lvl0": {
+   "stat_icon": "<icon kStrength>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl0_upg": {
+   "stat_icon": "<icon kStrength>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl1": {
+   "stat_icon": "<icon kStrength>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl1_upg": {
+   "stat_icon": "<icon kStrength>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl2": {
+   "stat_icon": "<icon kStrength>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl2_upg": {
+   "stat_icon": "<icon kStrength>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl3": {
+   "stat_icon": "<icon kStrength>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl3_upg": {
+   "stat_icon": "<icon kStrength>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl4": {
+   "stat_icon": "<icon kStrength>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl4_upg": {
+   "stat_icon": "<icon kStrength>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl5": {
+   "stat_icon": "<icon kStrength>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl5_upg": {
+   "stat_icon": "<icon kStrength>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  }
+ },
+ "kAlchemist": {
+  "lvl0": {
+   "stat_icon": "<icon kEndurance>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl0_upg": {
+   "stat_icon": "<icon kEndurance>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl1": {
+   "stat_icon": "<icon kEndurance>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl1_upg": {
+   "stat_icon": "<icon kEndurance>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl2": {
+   "stat_icon": "<icon kEndurance>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl2_upg": {
+   "stat_icon": "<icon kEndurance>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl3": {
+   "stat_icon": "<icon kEndurance>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl3_upg": {
+   "stat_icon": "<icon kEndurance>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl4": {
+   "stat_icon": "<icon kEndurance>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl4_upg": {
+   "stat_icon": "<icon kEndurance>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl5": {
+   "stat_icon": "<icon kEndurance>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl5_upg": {
+   "stat_icon": "<icon kEndurance>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  }
+ },
+ "kConsulate": {
+  "lvl0": {
+   "bonus": "1",
+   "icon": "<icon kLeadership>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2",
+   "icon": "<icon kLeadership>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3",
+   "icon": "<icon kLeadership>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4",
+   "icon": "<icon kLeadership>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5",
+   "icon": "<icon kLeadership>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6",
+   "icon": "<icon kLeadership>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kAbbey": {
+  "lvl0": {
+   "bonus": "5"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "10"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "15"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "20"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "25"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "30"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kUniversity": {
+  "lvl0": {
+   "stat_icon": "<icon kIntelligence>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl0_upg": {
+   "stat_icon": "<icon kIntelligence>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl1": {
+   "stat_icon": "<icon kIntelligence>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl1_upg": {
+   "stat_icon": "<icon kIntelligence>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl2": {
+   "stat_icon": "<icon kIntelligence>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl2_upg": {
+   "stat_icon": "<icon kIntelligence>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl3": {
+   "stat_icon": "<icon kIntelligence>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl3_upg": {
+   "stat_icon": "<icon kIntelligence>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl4": {
+   "stat_icon": "<icon kIntelligence>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl4_upg": {
+   "stat_icon": "<icon kIntelligence>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl5": {
+   "stat_icon": "<icon kIntelligence>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl5_upg": {
+   "stat_icon": "<icon kIntelligence>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  }
+ },
+ "kArcheryRange": {
+  "lvl0": {
+   "stat_icon": "<icon kDexterity>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl0_upg": {
+   "stat_icon": "<icon kDexterity>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl1": {
+   "stat_icon": "<icon kDexterity>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl1_upg": {
+   "stat_icon": "<icon kDexterity>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl2": {
+   "stat_icon": "<icon kDexterity>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl2_upg": {
+   "stat_icon": "<icon kDexterity>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl3": {
+   "stat_icon": "<icon kDexterity>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl3_upg": {
+   "stat_icon": "<icon kDexterity>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl4": {
+   "stat_icon": "<icon kDexterity>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl4_upg": {
+   "stat_icon": "<icon kDexterity>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl5": {
+   "stat_icon": "<icon kDexterity>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl5_upg": {
+   "stat_icon": "<icon kDexterity>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  }
+ },
+ "kHome": {
+  "lvl0": {
+   "bonus": "1"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kFarm": {
+  "lvl0": {
+   "bonus": "2",
+   "capacity": "100",
+   "time": "10",
+   "num": "1"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "3",
+   "capacity": "100",
+   "time": "10",
+   "num": "2"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "4",
+   "capacity": "100",
+   "time": "10",
+   "num": "3"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "5",
+   "capacity": "100",
+   "time": "10",
+   "num": "4"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "6",
+   "capacity": "100",
+   "time": "10",
+   "num": "5"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "7",
+   "capacity": "100",
+   "time": "10",
+   "num": "6"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kWheatField": {
+  "lvl0": {
+   "bonus": "1"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kLumberyard": {
+  "lvl0": {
+   "bonus": "2",
+   "capacity": "100",
+   "time": "10",
+   "num": "1"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "3",
+   "capacity": "100",
+   "time": "10",
+   "num": "2"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "4",
+   "capacity": "100",
+   "time": "10",
+   "num": "3"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "5",
+   "capacity": "100",
+   "time": "10",
+   "num": "4"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "6",
+   "capacity": "100",
+   "time": "10",
+   "num": "5"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "7",
+   "capacity": "100",
+   "time": "10",
+   "num": "6"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kForest": {
+  "lvl0": {
+   "bonus": "1"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kStoneMine": {
+  "lvl0": {
+   "bonus": "2",
+   "capacity": "100",
+   "time": "10",
+   "num": "1"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "3",
+   "capacity": "100",
+   "time": "10",
+   "num": "2"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "4",
+   "capacity": "100",
+   "time": "10",
+   "num": "3"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "5",
+   "capacity": "100",
+   "time": "10",
+   "num": "4"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "6",
+   "capacity": "100",
+   "time": "10",
+   "num": "5"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "7",
+   "capacity": "100",
+   "time": "10",
+   "num": "6"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kSchoolhouse": {
+  "lvl0": {
+   "bonus": "1",
+   "icon": "<icon kIntelligence>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2",
+   "icon": "<icon kIntelligence>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3",
+   "icon": "<icon kIntelligence>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4",
+   "icon": "<icon kIntelligence>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5",
+   "icon": "<icon kIntelligence>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6",
+   "icon": "<icon kIntelligence>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kDiplomacyHall": {
+  "lvl0": {
+   "stat_icon": "<icon kLeadership>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl0_upg": {
+   "stat_icon": "<icon kLeadership>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl1": {
+   "stat_icon": "<icon kLeadership>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl1_upg": {
+   "stat_icon": "<icon kLeadership>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl2": {
+   "stat_icon": "<icon kLeadership>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl2_upg": {
+   "stat_icon": "<icon kLeadership>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl3": {
+   "stat_icon": "<icon kLeadership>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl3_upg": {
+   "stat_icon": "<icon kLeadership>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl4": {
+   "stat_icon": "<icon kLeadership>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl4_upg": {
+   "stat_icon": "<icon kLeadership>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl5": {
+   "stat_icon": "<icon kLeadership>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  },
+  "lvl5_upg": {
+   "stat_icon": "<icon kLeadership>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804acac6 (BuildingInfo::ApplyDescParams+0xb66)"
+  }
+ },
+ "kAerodrome": {
+  "lvl0": {
+   "bonus": "1"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kShoemaker": {
+  "lvl0": {
+   "bonus": "1",
+   "icon": "<icon kSpeed>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2",
+   "icon": "<icon kSpeed>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3",
+   "icon": "<icon kSpeed>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4",
+   "icon": "<icon kSpeed>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5",
+   "icon": "<icon kSpeed>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6",
+   "icon": "<icon kSpeed>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kGunsmith": {
+  "lvl0": {
+   "bonus": "1",
+   "icon": "<icon kDexterity>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2",
+   "icon": "<icon kDexterity>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3",
+   "icon": "<icon kDexterity>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4",
+   "icon": "<icon kDexterity>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5",
+   "icon": "<icon kDexterity>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6",
+   "icon": "<icon kDexterity>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kBarracks": {
+  "lvl0": {
+   "bonus": "1",
+   "icon": "<icon kStrength>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2",
+   "icon": "<icon kStrength>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3",
+   "icon": "<icon kStrength>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4",
+   "icon": "<icon kStrength>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5",
+   "icon": "<icon kStrength>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6",
+   "icon": "<icon kStrength>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kClinic": {
+  "lvl0": {
+   "bonus": "1",
+   "icon": "<icon kEndurance>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2",
+   "icon": "<icon kEndurance>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3",
+   "icon": "<icon kEndurance>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4",
+   "icon": "<icon kEndurance>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5",
+   "icon": "<icon kEndurance>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6",
+   "icon": "<icon kEndurance>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kMarket": {
+  "lvl0": {
+   "bonus": "1"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kJeweler": {
+  "lvl0": {
+   "bonus": "2"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "3"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "4"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "5"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "6"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "7"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kNecromancer": {
+  "lvl0": {
+   "bonus": "25"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "50"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "75"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "100"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "125"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "150"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kMasseuse": {
+  "lvl0": {
+   "bonus": "1"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kBagMaker": {
+  "lvl0": {
+   "bonus": "1"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kCarpenter": {
+  "lvl0": {
+   "bonus": "1"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kGoldMine": {
+  "lvl0": {
+   "bonus": "2",
+   "limit": "100"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "3",
+   "limit": "100"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "4",
+   "limit": "100"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "5",
+   "limit": "100"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "6",
+   "limit": "100"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "7",
+   "limit": "100"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kBank": {
+  "lvl0": {
+   "bonus": "5"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "10"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "15"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "20"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "25"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "30"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kGranary": {
+  "lvl0": {
+   "bonus": "1",
+   "capacity": "25"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2",
+   "capacity": "50"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3",
+   "capacity": "75"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4",
+   "capacity": "100"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5",
+   "capacity": "125"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6",
+   "capacity": "150"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kWoodShed": {
+  "lvl0": {
+   "bonus": "1",
+   "capacity": "15"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2",
+   "capacity": "30"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3",
+   "capacity": "45"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4",
+   "capacity": "60"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5",
+   "capacity": "75"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6",
+   "capacity": "90"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kStoneStorage": {
+  "lvl0": {
+   "bonus": "1",
+   "capacity": "5"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2",
+   "capacity": "10"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3",
+   "capacity": "15"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4",
+   "capacity": "20"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5",
+   "capacity": "25"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6",
+   "capacity": "30"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kIdleManagement": {
+  "lvl0": {
+   "bonus": "50"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "40"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "30"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "20"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "10"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "0"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kFertilizer": {
+  "lvl0": {
+   "bonus": "1",
+   "num": "2"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2",
+   "num": "3"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3",
+   "num": "4"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4",
+   "num": "5"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5",
+   "num": "6"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6",
+   "num": "7"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kRefinery": {
+  "lvl0": {
+   "bonus": "10"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "10"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "10"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "10"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "10"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "10"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kEnduranceStatue": {
+  "lvl0": {
+   "bonus": "1",
+   "icon": "<icon kEndurance>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2",
+   "icon": "<icon kEndurance>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3",
+   "icon": "<icon kEndurance>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4",
+   "icon": "<icon kEndurance>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5",
+   "icon": "<icon kEndurance>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6",
+   "icon": "<icon kEndurance>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kStrengthStatue": {
+  "lvl0": {
+   "bonus": "1",
+   "icon": "<icon kStrength>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2",
+   "icon": "<icon kStrength>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3",
+   "icon": "<icon kStrength>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4",
+   "icon": "<icon kStrength>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5",
+   "icon": "<icon kStrength>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6",
+   "icon": "<icon kStrength>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kLeadershipStatue": {
+  "lvl0": {
+   "bonus": "1",
+   "icon": "<icon kLeadership>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2",
+   "icon": "<icon kLeadership>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3",
+   "icon": "<icon kLeadership>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4",
+   "icon": "<icon kLeadership>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5",
+   "icon": "<icon kLeadership>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6",
+   "icon": "<icon kLeadership>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kSpeedStatue": {
+  "lvl0": {
+   "bonus": "1",
+   "icon": "<icon kSpeed>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2",
+   "icon": "<icon kSpeed>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3",
+   "icon": "<icon kSpeed>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4",
+   "icon": "<icon kSpeed>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5",
+   "icon": "<icon kSpeed>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6",
+   "icon": "<icon kSpeed>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kDexterityStatue": {
+  "lvl0": {
+   "bonus": "1",
+   "icon": "<icon kDexterity>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2",
+   "icon": "<icon kDexterity>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3",
+   "icon": "<icon kDexterity>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4",
+   "icon": "<icon kDexterity>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5",
+   "icon": "<icon kDexterity>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6",
+   "icon": "<icon kDexterity>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kIntelligenceStatue": {
+  "lvl0": {
+   "bonus": "1",
+   "icon": "<icon kIntelligence>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2",
+   "icon": "<icon kIntelligence>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3",
+   "icon": "<icon kIntelligence>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4",
+   "icon": "<icon kIntelligence>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5",
+   "icon": "<icon kIntelligence>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6",
+   "icon": "<icon kIntelligence>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kBoulder": {
+  "lvl0": {
+   "bonus": "1"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kGraveyardIdol": {
+  "lvl0": {
+   "bonus": "5",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "5",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "5",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "5",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "5",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kBattlefieldIdol": {
+  "lvl0": {
+   "bonus": "5",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "5",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "5",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "5",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "5",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kSavannaIdol": {
+  "lvl0": {
+   "bonus": "5",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "5",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "5",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "5",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "5",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kHellIdol": {
+  "lvl0": {
+   "bonus": "1",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "1",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "1",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "1",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "1",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "1",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kHeavenIdol": {
+  "lvl0": {
+   "bonus": "5",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "5",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "5",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "5",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "5",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kIdleLauncher": {
+  "lvl0": {
+   "bonus": "1",
+   "capacity": "100",
+   "time": "10",
+   "harvest_length": "10"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2",
+   "capacity": "100",
+   "time": "9",
+   "harvest_length": "15"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3",
+   "capacity": "100",
+   "time": "8",
+   "harvest_length": "20"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4",
+   "capacity": "100",
+   "time": "7",
+   "harvest_length": "25"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5",
+   "capacity": "100",
+   "time": "6",
+   "harvest_length": "30"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6",
+   "capacity": "100",
+   "time": "5",
+   "harvest_length": "35"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kGemsmith": {
+  "lvl0": {
+   "bonus": "1"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kAntiqueShop": {
+  "lvl0": {
+   "bonus": "1"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kGatherersHut": {
+  "lvl0": {
+   "bonus": "3",
+   "capacity": "1",
+   "time": "10",
+   "num": "1"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "6",
+   "capacity": "2",
+   "time": "10",
+   "num": "2"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "9",
+   "capacity": "3",
+   "time": "10",
+   "num": "3"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "12",
+   "capacity": "4",
+   "time": "10",
+   "num": "4"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "15",
+   "capacity": "5",
+   "time": "10",
+   "num": "5"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "18",
+   "capacity": "6",
+   "time": "10",
+   "num": "6"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kTreeFertilizer": {
+  "lvl0": {
+   "bonus": "1",
+   "num": "2"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2",
+   "num": "3"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3",
+   "num": "4"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4",
+   "num": "5"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5",
+   "num": "6"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6",
+   "num": "7"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kStonePile": {
+  "lvl0": {
+   "bonus": "1",
+   "num": "2"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2",
+   "num": "3"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3",
+   "num": "4"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4",
+   "num": "5"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5",
+   "num": "6"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6",
+   "num": "7"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kBabyWorkerCross": {
+  "lvl0": {
+   "bonus": "5",
+   "num": "2"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "10",
+   "num": "4"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "15",
+   "num": "6"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "20",
+   "num": "8"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "25",
+   "num": "10"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "30",
+   "num": "12"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kBabyWorkerX": {
+  "lvl0": {
+   "bonus": "5",
+   "num": "2"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "10",
+   "num": "4"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "15",
+   "num": "6"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "20",
+   "num": "8"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "25",
+   "num": "10"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "30",
+   "num": "12"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kHatchery": {
+  "lvl0": {
+   "bonus": "1",
+   "num": "2"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2",
+   "num": "3"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3",
+   "num": "4"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4",
+   "num": "5"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5",
+   "num": "6"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6",
+   "num": "7"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kBeastMaster": {
+  "lvl0": {
+   "bonus": "2"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "3"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "4"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "5"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "6"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "7"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kPetLab": {
+  "lvl0": {
+   "bonus": "1"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kWatchTower": {
+  "lvl0": {
+   "bonus": "2"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "3"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "4"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "5"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "6"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "7"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kCobbler": {
+  "lvl0": {
+   "bonus": "10"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "20"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "30"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "40"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "50"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "60"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kStoneRoad": {
+  "lvl0": {
+   "bonus": "50"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "50"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "50"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "50"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "50"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "50"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kShroomIdol": {
+  "lvl0": {
+   "bonus": "1",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kDesertIdol": {
+  "lvl0": {
+   "bonus": "1",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kMatchMaker": {
+  "lvl0": {
+   "bonus": "1"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kMagnetFactory": {
+  "lvl0": {
+   "bonus": "0.5"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "1.0"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "1.5"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "2.0"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "2.5"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "3.0"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kCandleMaker": {
+  "lvl0": {
+   "bonus": "2"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "3"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "4"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "5"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "6"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "7"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kGamblersDen": {
+  "lvl0": {
+   "bonus": "2"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "3"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "4"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "5"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "6"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "7"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kCasino": {
+  "lvl0": {
+   "bonus": "20"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "40"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "60"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "80"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "100"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "120"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kWishingWell": {
+  "lvl0": {
+   "bonus": "4"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "5"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "6"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "7"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "8"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "9"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kEvolutionChamber": {
+  "lvl0": {
+   "bonus": "1"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "1"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "1"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "1"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "1"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "1"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kRelicCollector": {
+  "lvl0": {
+   "bonus": "1"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "1"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "1"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "1"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "1"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "1"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kAnimalDoctor": {
+  "lvl0": {
+   "bonus": "1"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "1"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "1"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "1"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "1"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "1"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kMeditationTent": {
+  "lvl0": {
+   "bonus": "1"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kIdleFarm": {
+  "lvl0": {
+   "bonus": "1",
+   "capacity": "100",
+   "time": "6",
+   "num": "1"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2",
+   "capacity": "100",
+   "time": "5",
+   "num": "2"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3",
+   "capacity": "100",
+   "time": "4",
+   "num": "3"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4",
+   "capacity": "100",
+   "time": "3",
+   "num": "4"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5",
+   "capacity": "100",
+   "time": "2",
+   "num": "5"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6",
+   "capacity": "100",
+   "time": "1",
+   "num": "6"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kIdleLumberyard": {
+  "lvl0": {
+   "bonus": "1",
+   "capacity": "100",
+   "time": "9",
+   "num": "1"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2",
+   "capacity": "100",
+   "time": "8",
+   "num": "2"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3",
+   "capacity": "100",
+   "time": "7",
+   "num": "3"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4",
+   "capacity": "100",
+   "time": "6",
+   "num": "4"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5",
+   "capacity": "100",
+   "time": "5",
+   "num": "5"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6",
+   "capacity": "100",
+   "time": "4",
+   "num": "6"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kIdleStoneMine": {
+  "lvl0": {
+   "bonus": "1",
+   "capacity": "100",
+   "time": "10",
+   "num": "1"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2",
+   "capacity": "100",
+   "time": "9",
+   "num": "2"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3",
+   "capacity": "100",
+   "time": "8",
+   "num": "3"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4",
+   "capacity": "100",
+   "time": "7",
+   "num": "4"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5",
+   "capacity": "100",
+   "time": "6",
+   "num": "5"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6",
+   "capacity": "100",
+   "time": "5",
+   "num": "6"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kWarRoom": {
+  "lvl0": {
+   "bonus": "1",
+   "capacity": "1",
+   "time": "10",
+   "num": "1"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2",
+   "capacity": "2",
+   "time": "10",
+   "num": "2"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3",
+   "capacity": "3",
+   "time": "10",
+   "num": "3"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4",
+   "capacity": "4",
+   "time": "10",
+   "num": "4"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5",
+   "capacity": "5",
+   "time": "10",
+   "num": "5"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6",
+   "capacity": "6",
+   "time": "10",
+   "num": "6"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kRocketSilo": {
+  "lvl0": {
+   "bonus": "1"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kHauntedHouse": {
+  "lvl0": {
+   "bonus": "25",
+   "num": "2"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "30",
+   "num": "3"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "35",
+   "num": "4"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "40",
+   "num": "5"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "45",
+   "num": "6"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "50",
+   "num": "7"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kSheriffOffice": {
+  "lvl0": {
+   "bonus": "10"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "9"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "8"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "7"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "6"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "5"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kVeteranHut": {
+  "lvl0": {
+   "bonus": "20"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "25"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "30"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "35"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "40"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "45"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kMansion": {
+  "lvl0": {
+   "bonus": "1"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kHovel": {
+  "lvl0": {
+   "bonus": "1"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kCozyHome": {
+  "lvl0": {
+   "bonus": "1"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kVilla": {
+  "lvl0": {
+   "bonus": "25"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "35"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "45"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "55"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "65"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "75"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kMausoleum": {
+  "lvl0": {
+   "bonus": "50"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "75"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "100"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "125"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "150"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "175"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kBrickHouse": {
+  "lvl0": {
+   "bonus": "2"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "3"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "4"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "5"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "6"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "7"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kCaptainQuarters": {
+  "lvl0": {
+   "bonus": "1"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kCampground": {
+  "lvl0": {
+   "bonus": "25"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "35"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "45"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "55"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "65"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "75"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kSingleFamilyHome": {
+  "lvl0": {
+   "bonus": "1"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kRockyHill": {
+  "lvl0": {
+   "bonus": "25"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "35"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "45"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "55"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "65"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "75"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kMonastery": {
+  "lvl0": {
+   "bonus": "0.05"
+  },
+  "lvl0_upg": {
+   "bonus": "0.05"
+  },
+  "lvl1": {
+   "bonus": "0.06"
+  },
+  "lvl1_upg": {
+   "bonus": "0.06"
+  },
+  "lvl2": {
+   "bonus": "0.07"
+  },
+  "lvl2_upg": {
+   "bonus": "0.07"
+  },
+  "lvl3": {
+   "bonus": "0.08"
+  },
+  "lvl3_upg": {
+   "bonus": "0.08"
+  },
+  "lvl4": {
+   "bonus": "0.09"
+  },
+  "lvl4_upg": {
+   "bonus": "0.09"
+  },
+  "lvl5": {
+   "bonus": "0.10"
+  },
+  "lvl5_upg": {
+   "bonus": "0.10"
+  }
+ },
+ "kLab": {
+  "lvl0": {
+   "bonus": "100"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "150"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "200"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "250"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "300"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "350"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kDenseWheat": {
+  "lvl0": {
+   "bonus": "1"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kGrandTree": {
+  "lvl0": {
+   "bonus": "1"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kGraniteSlab": {
+  "lvl0": {
+   "bonus": "1"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kMoonIdol": {
+  "lvl0": {
+   "bonus": "1",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "1",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "1",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "1",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "1",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "1",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kStoneDomain": {
+  "lvl0": {
+   "bonus": "1",
+   "icon": "<icon kEndurance>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2",
+   "icon": "<icon kEndurance>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3",
+   "icon": "<icon kEndurance>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4",
+   "icon": "<icon kEndurance>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5",
+   "icon": "<icon kEndurance>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6",
+   "icon": "<icon kEndurance>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kHiddenTemple": {
+  "lvl0": {
+   "bonus": "1",
+   "icon": "<icon kDexterity>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2",
+   "icon": "<icon kDexterity>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3",
+   "icon": "<icon kDexterity>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4",
+   "icon": "<icon kDexterity>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5",
+   "icon": "<icon kDexterity>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6",
+   "icon": "<icon kDexterity>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kUnstableTower": {
+  "lvl0": {
+   "bonus": "1",
+   "icon": "<icon kStrength>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2",
+   "icon": "<icon kStrength>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3",
+   "icon": "<icon kStrength>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4",
+   "icon": "<icon kStrength>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5",
+   "icon": "<icon kStrength>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6",
+   "icon": "<icon kStrength>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kFalconryHut": {
+  "lvl0": {
+   "bonus": "1",
+   "icon": "<icon kSpeed>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2",
+   "icon": "<icon kSpeed>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3",
+   "icon": "<icon kSpeed>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4",
+   "icon": "<icon kSpeed>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5",
+   "icon": "<icon kSpeed>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6",
+   "icon": "<icon kSpeed>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kPartyHouse": {
+  "lvl0": {
+   "bonus": "1",
+   "icon": "<icon kLeadership>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2",
+   "icon": "<icon kLeadership>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3",
+   "icon": "<icon kLeadership>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4",
+   "icon": "<icon kLeadership>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5",
+   "icon": "<icon kLeadership>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6",
+   "icon": "<icon kLeadership>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kLogCabin": {
+  "lvl0": {
+   "bonus": "1",
+   "icon": "<icon kIntelligence>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2",
+   "icon": "<icon kIntelligence>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3",
+   "icon": "<icon kIntelligence>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4",
+   "icon": "<icon kIntelligence>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5",
+   "icon": "<icon kIntelligence>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6",
+   "icon": "<icon kIntelligence>",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac9fb (BuildingInfo::ApplyDescParams+0xa9b)"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kExorcist": {
+  "lvl0": {
+   "bonus": "2"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "3"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "4"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "5"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "6"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "7"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kGuildHall": {
+  "lvl0": {
+   "bonus": "1",
+   "capacity": "1",
+   "time": "10",
+   "num": "1"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2",
+   "capacity": "2",
+   "time": "10",
+   "num": "2"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3",
+   "capacity": "3",
+   "time": "10",
+   "num": "3"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4",
+   "capacity": "4",
+   "time": "10",
+   "num": "4"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5",
+   "capacity": "5",
+   "time": "10",
+   "num": "5"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6",
+   "capacity": "6",
+   "time": "10",
+   "num": "6"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kAdventurersGuild": {
+  "lvl0": {
+   "bonus": "1"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kFloatingFortress": {
+  "lvl0": {
+   "bonus": "5",
+   "total": "5"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "10",
+   "total": "10"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "15",
+   "total": "15"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "20",
+   "total": "20"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "25",
+   "total": "25"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "30",
+   "total": "30"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kFloatingFortress2": {
+  "lvl0": {
+   "bonus": "5",
+   "total": "5"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "10",
+   "total": "10"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "15",
+   "total": "15"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "20",
+   "total": "20"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "25",
+   "total": "25"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "30",
+   "total": "30"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kFloatingFortress3": {
+  "lvl0": {
+   "bonus": "5",
+   "total": "5"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "10",
+   "total": "10"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "15",
+   "total": "15"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "20",
+   "total": "20"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "25",
+   "total": "25"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "30",
+   "total": "30"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kFloatingFortress4": {
+  "lvl0": {
+   "bonus": "5"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "10"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "15"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "20"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "25"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "30"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kSewersIdol": {
+  "lvl0": {
+   "bonus": "5",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "5",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "5",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "5",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "5",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kAlleysIdol": {
+  "lvl0": {
+   "bonus": "5",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "5",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "5",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "5",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "5",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kCastleIdol": {
+  "lvl0": {
+   "bonus": "1",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "1",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "1",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "1",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "1",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "1",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kSpireIdol": {
+  "lvl0": {
+   "bonus": "2",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "2",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "2",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "2",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "2",
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x180311bf6 (?)"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kFurnace": {
+  "lvl0": {
+   "bonus": "4"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "5"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "6"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "7"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "8"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "9"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kFissionChamber": {
+  "lvl0": {
+   "bonus": "6"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "7"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "8"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "9"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "10"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "11"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kCrystalMonolith": {
+  "lvl0": {
+   "bonus": "1"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kGuardHouse": {
+  "lvl0": {
+   "bonus": "2"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "3"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "4"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "5"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "6"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "7"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kUnwalledGarden": {
+  "lvl0": {
+   "bonus": "25"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "35"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "45"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "55"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "65"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "75"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kDisheveledStudio": {
+  "lvl0": {
+   "bonus": "6"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "8"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "10"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "12"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "14"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "16"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kCrystalCavern": {
+  "lvl0": {
+   "bonus": "30%",
+   "limit": "100"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "40%",
+   "limit": "100"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "50%",
+   "limit": "100"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "60%",
+   "limit": "100"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "70%",
+   "limit": "100"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "80%",
+   "limit": "100"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kGlassHouse": {
+  "lvl0": {
+   "bonus": "10"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "20"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "30"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "40"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "50"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "60"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kChiseledDwelling": {
+  "lvl0": {
+   "bonus": "1"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "2"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "3"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "4"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "5"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "6"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kSoupKitchen": {
+  "lvl0": {
+   "bonus": "40",
+   "limit": "100"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "50",
+   "limit": "100"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "60",
+   "limit": "100"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "70",
+   "limit": "100"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "80",
+   "limit": "100"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "90",
+   "limit": "100"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kStaffsQuarters": {
+  "lvl0": {
+   "bonus": "25"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "50"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "75"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "100"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "125"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "150"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "kCopperCottage": {
+  "lvl0": {
+   "bonus": "6"
+  },
+  "lvl0_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl1": {
+   "bonus": "8"
+  },
+  "lvl1_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl2": {
+   "bonus": "10"
+  },
+  "lvl2_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl3": {
+   "bonus": "12"
+  },
+  "lvl3_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl4": {
+   "bonus": "14"
+  },
+  "lvl4_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  },
+  "lvl5": {
+   "bonus": "16"
+  },
+  "lvl5_upg": {
+   "_error": "Invalid memory read (UC_ERR_READ_UNMAPPED) at 0x1804ac18b (BuildingInfo::ApplyDescParams+0x22b)"
+  }
+ },
+ "_notes": [
+  "level_completion_bonus_is_save_dependent"
+ ]
+}

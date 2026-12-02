@@ -1,0 +1,746 @@
+"""Where the game runs: one interface, two setups.
+
+LocalHost   the game is on this PC. Native Windows Python, or WSL on that PC reaching /mnt/c. PowerShell runs
+            directly in the user's session, so desktop actions (close, launch, click, screenshot) just run.
+RemoteHost  the game is on another Windows PC reached with `ssh HOST` (remote shell PowerShell). A plain ssh
+            command runs in session 0 and cannot see the desktop, so desktop actions run as a one-off
+            interactive scheduled task (`/it`, started with `conhost.exe --headless`), deleted after use.
+            Scratch files live only in %USERPROFILE%\\<remote_work_dir> (default ballxpit-helper).
+
+Paths are the host's own: Windows paths for RemoteHost and native Windows Python, /mnt/c/... under WSL.
+"""
+import base64
+import hashlib
+import json
+import ntpath
+import os
+import posixpath
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+from . import APP_ID
+
+GAME_PROCESS = "Balls"
+SAVE_SUBDIR = r"AppData\LocalLow\Kenny Sun\BALL x PIT"
+TASK_NAME = "BallxpitHelper"  # the one scheduled task RemoteHost ever creates; deleted after each use
+DEFAULT_WORK_DIR = "ballxpit-helper"  # RemoteHost scratch and game-side backups: %USERPROFILE%\\<this>
+TMP_SUFFIX = ".bxp-tmp"  # a file being written: uploaded under this name, checked, then renamed over the real one
+
+# Main menu of BALL x PIT, measured on a 2560x1440 game window (shots/launch1.png, 2 December): six pale text
+# rows (Continue, Save Slots, Risen Ballbylon, Settings, Credits, Quit) centred on x = 0.5, at these heights as
+# a fraction of the window. The menu shows when every row has bright pixels and the gaps between them none.
+# Checked against 160 screenshots of the town, menus and dialogs: only the main menu matches.
+MENU_DEFAULT = {
+    "rows": [0.4833, 0.55, 0.6222, 0.6931, 0.7583, 0.8306],
+    "row_half": 0.012, "gap_half": 0.006, "x": [0.41, 0.59],
+    "row_min": 0.03, "gap_max": 0.005,
+    "click_at": [0.5, 0.4833],
+}
+
+
+class HostError(Exception):
+    pass
+
+
+def psq(s):
+    """A PowerShell single-quoted string literal."""
+    return "'" + str(s).replace("'", "''") + "'"
+
+
+def sha1_bytes(data):
+    return hashlib.sha1(data).hexdigest()
+
+
+PS_PRELUDE = "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'\n"
+PS_FUNCS = r"""
+function BxpOpen($p) { [IO.File]::Open($p, 'Open', 'Read', 'ReadWrite,Delete') }
+function BxpSha1($p) { $fs = BxpOpen $p; try { $s = [Security.Cryptography.SHA1]::Create(); -join ($s.ComputeHash($fs) | ForEach-Object { $_.ToString('x2') }) } finally { $fs.Close() } }
+function BxpEpoch($t) { [int64](($t.ToUniversalTime() - [datetime]'1970-01-01').TotalSeconds) }
+function BxpRunning { [bool](Get-Process -Name Balls -ErrorAction SilentlyContinue) }
+"""
+
+# Desktop scripts (run in the user's session). C# for the pixel work: a PowerShell loop over pixels is too slow.
+PS_DESKTOP_TYPES = r"""
+Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+if (-not ('BxpDesk' -as [type])) {
+Add-Type -ReferencedAssemblies System.Drawing,System.Windows.Forms -TypeDefinition @"
+using System; using System.Drawing; using System.Drawing.Imaging; using System.Runtime.InteropServices;
+public class BxpDesk {
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, UIntPtr e);
+  public static Bitmap Grab(int x, int y, int w, int h) {
+    var b = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+    using (var g = Graphics.FromImage(b)) g.CopyFromScreen(x, y, 0, 0, new Size(w, h));
+    return b;
+  }
+  public static double Frac(Bitmap b, double fx0, double fy0, double fx1, double fy1) {
+    int x0 = (int)(fx0 * b.Width), x1 = (int)(fx1 * b.Width), y0 = (int)(fy0 * b.Height), y1 = (int)(fy1 * b.Height);
+    var d = b.LockBits(new Rectangle(0, 0, b.Width, b.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+    try {
+      int n = 0, t = 0; byte[] row = new byte[d.Stride];
+      for (int y = Math.Max(0, y0); y < Math.Min(y1, b.Height); y += 2) {
+        Marshal.Copy(new IntPtr(d.Scan0.ToInt64() + (long)y * d.Stride), row, 0, d.Stride);
+        for (int x = Math.Max(0, x0); x < Math.Min(x1, b.Width); x += 2) {
+          int i = x * 4; t++;
+          if (row[i + 2] > 180 && row[i + 1] > 120 && row[i] > 120) n++;
+        }
+      }
+      return t == 0 ? 0 : (double)n / t;
+    } finally { b.UnlockBits(d); }
+  }
+  public static bool IsMenu(Bitmap b, double[] rows, double rh, double gh, double xl, double xr, double rmin, double gmax) {
+    for (int i = 0; i < rows.Length; i++) if (Frac(b, xl, rows[i] - rh, xr, rows[i] + rh) < rmin) return false;
+    for (int i = 0; i + 1 < rows.Length; i++) { double m = (rows[i] + rows[i + 1]) / 2; if (Frac(b, xl, m - gh, xr, m + gh) > gmax) return false; }
+    return true;
+  }
+  public static void Click(int x, int y) {
+    SetCursorPos(x, y); System.Threading.Thread.Sleep(300);
+    mouse_event(2, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(80); mouse_event(4, 0, 0, 0, UIntPtr.Zero);
+  }
+}
+"@
+}
+[void][BxpDesk]::SetProcessDPIAware()
+function BxpWin {
+  $p = Get-Process -Name Balls -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+  if (-not $p) { return $null }
+  $r = New-Object BxpDesk+RECT
+  if (-not [BxpDesk]::GetWindowRect($p.MainWindowHandle, [ref]$r)) { return $null }
+  if ($r.R -le $r.L -or $r.B -le $r.T) { return $null }
+  @{ h = $p.MainWindowHandle; x = $r.L; y = $r.T; w = $r.R - $r.L; ht = $r.B - $r.T }
+}
+function BxpGrab($w) {
+  if ($w) { [BxpDesk]::Grab($w.x, $w.y, $w.w, $w.ht) }
+  else { $s = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; [BxpDesk]::Grab($s.X, $s.Y, $s.Width, $s.Height) }
+}
+"""
+
+PS_QUIT = r"""
+$p = @(Get-Process -Name Balls -ErrorAction SilentlyContinue)
+if ($p.Count -eq 0) { 'not-running'; return }
+$sent = 0; foreach ($x in $p) { if ($x.CloseMainWindow()) { $sent++ } }
+$t = 0; while ((Get-Process -Name Balls -ErrorAction SilentlyContinue) -and $t -lt __TIMEOUT__) { Start-Sleep 1; $t++ }
+if (Get-Process -Name Balls -ErrorAction SilentlyContinue) { "still-running close-sent=$sent waited=$t" } else { "closed close-sent=$sent after=$t" }
+"""
+
+PS_LAUNCH = r"""
+Start-Process explorer.exe 'steam://rungameid/__APP__'
+$t = 0; while (-not (Get-Process -Name Balls -ErrorAction SilentlyContinue) -and $t -lt __TIMEOUT__) { Start-Sleep 1; $t++ }
+if (Get-Process -Name Balls -ErrorAction SilentlyContinue) { "started after=$t" } else { "no-process waited=$t" }
+"""
+
+PS_MENU = r"""
+$cfg = ConvertFrom-Json __CFG__
+$m = $cfg.menu
+function IsMenu($w) { $b = BxpGrab $w; try { [BxpDesk]::IsMenu($b, [double[]]$m.rows, $m.row_half, $m.gap_half, $m.x[0], $m.x[1], $m.row_min, $m.gap_max) } finally { $b.Dispose() } }
+$res = @{ menu_after = $null; clicked = $false; gone_after = $null; window = $null; click = $null }
+$t0 = Get-Date
+while (((Get-Date) - $t0).TotalSeconds -lt $cfg.menu_timeout) {
+  $w = BxpWin
+  if ($w -and (IsMenu $w)) { $res.menu_after = [int]((Get-Date) - $t0).TotalSeconds; break }
+  Start-Sleep -Milliseconds 1000
+}
+if ($res.menu_after -ne $null -and $cfg.click) {
+  Start-Sleep -Milliseconds $cfg.settle_ms
+  $w = BxpWin
+  if ($w -and (IsMenu $w)) {
+    [void][BxpDesk]::SetForegroundWindow($w.h); Start-Sleep -Milliseconds 300
+    $cx = $w.x + [int]($m.click_at[0] * $w.w); $cy = $w.y + [int]($m.click_at[1] * $w.ht)
+    [BxpDesk]::Click($cx, $cy); $res.clicked = $true; $res.click = @($cx, $cy)
+    $t1 = Get-Date; $gone = 0
+    while (((Get-Date) - $t1).TotalSeconds -lt $cfg.gone_timeout) {
+      Start-Sleep -Milliseconds 1000
+      $w = BxpWin
+      if ($w -and -not (IsMenu $w)) { $gone++; if ($gone -ge 3) { $res.gone_after = [int]((Get-Date) - $t1).TotalSeconds; break } } else { $gone = 0 }
+    }
+    if ($res.gone_after -ne $null) { Start-Sleep -Milliseconds $cfg.after_ms }
+  }
+}
+$w = BxpWin
+if ($w) { $res.window = @($w.x, $w.y, $w.w, $w.ht) }
+$b = BxpGrab $w; $b.Save($cfg.shot, [System.Drawing.Imaging.ImageFormat]::Png); $b.Dispose()
+$res | ConvertTo-Json -Compress
+"""
+
+PS_SHOT = r"""
+$w = BxpWin
+$b = BxpGrab $w; $b.Save(__OUT__, [System.Drawing.Imaging.ImageFormat]::Png); $b.Dispose()
+if ($w) { 'window' } else { 'screen' }
+"""
+
+PS_CLICK = r"""
+$w = BxpWin
+if (-not $w) { 'no-window'; return }
+[void][BxpDesk]::SetForegroundWindow($w.h); Start-Sleep -Milliseconds 200
+[BxpDesk]::Click($w.x + __X__, $w.y + __Y__); 'clicked'
+"""
+
+
+def _sub(script, **kw):
+    for k, v in kw.items():
+        script = script.replace(f"__{k.upper()}__", str(v))
+    return script
+
+
+def _clixml_text(err):
+    """Plain text from PowerShell's CLIXML error stream (what -EncodedCommand prints on stderr)."""
+    if "#< CLIXML" not in err:
+        return err.strip()
+    import re
+    parts = re.findall(r'<S S="Error">(.*?)</S>', err, re.S)
+    return "".join(parts).replace("_x000D__x000A_", "\n").strip() or err.strip()
+
+
+def encode_ps(script):
+    wrapped = (PS_PRELUDE + PS_FUNCS + "try {\n" + script +
+               "\n} catch { [Console]::Error.WriteLine('BXP-ERROR: ' + $_.Exception.Message); exit 1 }")
+    return base64.b64encode(wrapped.encode("utf-16-le")).decode("ascii")
+
+
+class Host:
+    """Common interface. Subclasses supply the primitives; composite steps live here."""
+
+    mode = "?"
+    path = ntpath
+
+    def join(self, *parts):
+        return self.path.join(*parts)
+
+    # --- files on the game PC
+    def read_file(self, p):
+        raise NotImplementedError
+
+    def write_file(self, p, data):
+        raise NotImplementedError
+
+    def sha1(self, p):
+        raise NotImplementedError
+
+    def hashes(self, d):
+        """{name: sha1} for the files (not folders) in d."""
+        raise NotImplementedError
+
+    def list_dir(self, d):
+        """[{name, size, mtime}] for the files in d, sorted by name."""
+        raise NotImplementedError
+
+    def exists(self, p):
+        raise NotImplementedError
+
+    def remove(self, p):
+        raise NotImplementedError
+
+    def replace(self, src, dst):
+        """Atomic rename of src over dst (File.Replace / os.replace)."""
+        raise NotImplementedError
+
+    def touch_now(self, p):
+        raise NotImplementedError
+
+    def makedirs(self, p):
+        raise NotImplementedError
+
+    def copy_files(self, src, dst):
+        """Copy every file of folder src into a new folder dst on the game PC. Returns hashes(dst)."""
+        raise NotImplementedError
+
+    # --- discovery
+    def find_save_dir(self):
+        raise NotImplementedError
+
+    def find_steam_userdata(self):
+        raise NotImplementedError
+
+    def find_remotecaches(self, userdata):
+        """Paths of <userdata>/*/<APP_ID>/remotecache.vdf."""
+        raise NotImplementedError
+
+    def game_backup_root(self):
+        """Folder on the game PC for its copy of each backup, or None when the helper's own copy is on it."""
+        return None
+
+    # --- the game
+    def game_running(self):
+        raise NotImplementedError
+
+    def quit_game(self, timeout=60):
+        """Close the game window normally (CloseMainWindow) and wait for the process to end. (ok, detail)."""
+        raise NotImplementedError
+
+    def launch_game(self, timeout=120):
+        """steam://rungameid/APP_ID; wait for the process. (ok, detail)."""
+        raise NotImplementedError
+
+    def menu_continue(self, opts):
+        """Wait for the main menu, click Continue, wait for the menu to go. dict + 'screenshot' (PNG bytes)."""
+        raise NotImplementedError
+
+    def screenshot(self):
+        raise NotImplementedError
+
+    def click(self, x, y):
+        """Click at (x, y) pixels inside the game window."""
+        raise NotImplementedError
+
+    # --- one-call state for /api/status
+    def snapshot(self, save_dir, cache_paths):
+        """{running, save: {exists, size, mtime, sha1}, caches: {path: text or None}}."""
+        out = {"running": self.game_running(), "save": {"exists": False}, "caches": {}}
+        meta = self.join(save_dir, "meta1.yankai") if save_dir else None
+        if meta and self.exists(meta):
+            st = {e["name"]: e for e in self.list_dir(save_dir)}.get("meta1.yankai", {})
+            out["save"] = {"exists": True, "size": st.get("size"), "mtime": st.get("mtime"), "sha1": self.sha1(meta)}
+        for c in cache_paths:
+            out["caches"][c] = self.read_file(c).decode("utf-8", "replace") if self.exists(c) else None
+        return out
+
+    # --- composite
+    def write_file_atomic(self, p, data, log=None):
+        """Upload as <name>.bxp-tmp (meta1.bxp-tmp for the save), compare sha1, rename over p, compare again.
+        Raises HostError; on an upload mismatch the temp file is removed and p is untouched."""
+        log = log or (lambda m: None)
+        name = self.path.basename(p)
+        tmp = self.join(self.path.dirname(p), (name.split(".")[0] if name == "meta1.yankai" else name) + TMP_SUFFIX)
+        want = sha1_bytes(data)
+        self.write_file(tmp, data)
+        got = self.sha1(tmp)
+        log(f"uploaded {self.path.basename(tmp)} sha1 {got}")
+        if got != want:
+            try:
+                self.remove(tmp)
+            except Exception:
+                pass
+            raise HostError(f"upload hash mismatch for {name} (sent {want}, got {got}); temp file removed, "
+                            f"{name} untouched")
+        self.replace(tmp, p)
+        final = self.sha1(p)
+        if final != want:
+            raise HostError(f"after the rename {name} is {final}, expected {want}")
+        return want
+
+
+# ------------------------------------------------------------------------------------------------ native files
+
+class NativeFiles:
+    """File primitives with Python's own file functions (LocalHost, FakeHost)."""
+
+    def read_file(self, p):
+        with open(p, "rb") as f:
+            return f.read()
+
+    def write_file(self, p, data):
+        with open(p, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+
+    def sha1(self, p):
+        if not os.path.isfile(p):
+            return None
+        h = hashlib.sha1()
+        with open(p, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        return h.hexdigest()
+
+    def hashes(self, d):
+        return {e["name"]: self.sha1(os.path.join(d, e["name"])) for e in self.list_dir(d)}
+
+    def list_dir(self, d):
+        out = []
+        for name in sorted(os.listdir(d)):
+            p = os.path.join(d, name)
+            if os.path.isfile(p):
+                st = os.stat(p)
+                out.append({"name": name, "size": st.st_size, "mtime": int(st.st_mtime)})
+        return out
+
+    def exists(self, p):
+        return os.path.exists(p)
+
+    def remove(self, p):
+        os.remove(p)
+
+    def replace(self, src, dst):
+        os.replace(src, dst)
+
+    def touch_now(self, p):
+        os.utime(p, None)
+
+    def makedirs(self, p):
+        os.makedirs(p, exist_ok=True)
+
+    def copy_files(self, src, dst):
+        os.makedirs(dst, exist_ok=False)
+        for e in self.list_dir(src):
+            shutil.copy2(os.path.join(src, e["name"]), os.path.join(dst, e["name"]))
+        return self.hashes(dst)
+
+
+# ------------------------------------------------------------------------------------------------ local
+
+def is_wsl():
+    try:
+        return "microsoft" in open("/proc/version").read().lower()
+    except OSError:
+        return False
+
+
+class LocalHost(NativeFiles, Host):
+    """The game on this PC: native Windows Python, or WSL reaching /mnt/c."""
+
+    mode = "local"
+
+    def __init__(self):
+        if os.name == "nt":
+            self.kind, self.path = "windows", ntpath
+        elif is_wsl():
+            self.kind, self.path = "wsl", posixpath
+        else:
+            raise HostError("local mode needs Windows (native Python or WSL); this is " + sys.platform)
+        self._ps_exe = None
+
+    # PowerShell
+    def ps_exe(self):
+        if self._ps_exe:
+            return self._ps_exe
+        for c in ("powershell.exe", "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"):
+            if shutil.which(c) or os.path.exists(c):
+                self._ps_exe = c
+                return c
+        raise HostError("powershell.exe not found")
+
+    def run_ps(self, script, timeout=120):
+        kw = {"creationflags": 0x08000000} if os.name == "nt" else {}  # CREATE_NO_WINDOW: no console flash
+        try:
+            r = subprocess.run([self.ps_exe(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                                "-EncodedCommand", encode_ps(script)], capture_output=True, timeout=timeout,
+                               stdin=subprocess.DEVNULL, **kw)
+        except subprocess.TimeoutExpired:
+            raise HostError(f"PowerShell timed out after {timeout} s")
+        out = r.stdout.decode("utf-8", "replace").replace("\r", "")
+        if r.returncode != 0:
+            raise HostError(_clixml_text(r.stderr.decode("utf-8", "replace")) or f"PowerShell exit {r.returncode}")
+        return out
+
+    def run_desktop_ps(self, script, timeout=300):
+        return self.run_ps(PS_DESKTOP_TYPES + script, timeout=timeout)
+
+    def to_win(self, p):
+        if self.kind == "windows":
+            return p
+        return subprocess.run(["wslpath", "-w", p], capture_output=True, text=True, check=True).stdout.strip()
+
+    def from_win(self, p):
+        if self.kind == "windows" or not p:
+            return p
+        return subprocess.run(["wslpath", "-u", p], capture_output=True, text=True, check=True).stdout.strip()
+
+    def scratch(self):
+        if self.kind == "windows":
+            d = os.path.join(tempfile.gettempdir(), "ballxpit-helper")
+        else:
+            d = os.path.join(self.from_win(self.run_ps("$env:TEMP").strip()), "ballxpit-helper")
+        os.makedirs(d, exist_ok=True)
+        return d
+
+    # discovery
+    def find_save_dir(self):
+        prof = os.environ.get("USERPROFILE") if self.kind == "windows" else self.from_win(
+            self.run_ps("$env:USERPROFILE").strip())
+        if not prof:
+            return None
+        d = self.join(prof, *SAVE_SUBDIR.split("\\"))
+        return d if os.path.isdir(d) else None
+
+    def find_steam_userdata(self):
+        out = self.run_ps("(Get-ItemProperty HKCU:\\Software\\Valve\\Steam -ErrorAction SilentlyContinue).SteamPath")
+        steam = out.strip().replace("/", "\\") or r"C:\Program Files (x86)\Steam"
+        d = self.from_win(steam + "\\userdata")
+        return d if os.path.isdir(d) else None
+
+    def find_remotecaches(self, userdata):
+        out = []
+        if userdata and os.path.isdir(userdata):
+            for acc in sorted(os.listdir(userdata)):
+                p = self.join(userdata, acc, str(APP_ID), "remotecache.vdf")
+                if os.path.isfile(p):
+                    out.append(p)
+        return out
+
+    # game
+    def game_running(self):
+        return self.run_ps("BxpRunning").strip() == "True"
+
+    def quit_game(self, timeout=60):
+        out = self.run_desktop_ps(_sub(PS_QUIT, timeout=int(timeout)), timeout=timeout + 60).strip()
+        return out.startswith(("closed", "not-running")), out
+
+    def launch_game(self, timeout=120):
+        out = self.run_desktop_ps(_sub(PS_LAUNCH, app=APP_ID, timeout=int(timeout)), timeout=timeout + 60).strip()
+        return out.startswith("started"), out
+
+    def menu_continue(self, opts):
+        shot = os.path.join(self.scratch(), "menu.png")
+        cfg = dict(opts, shot=self.to_win(shot))
+        out = self.run_desktop_ps(_sub(PS_MENU, cfg=psq(json.dumps(cfg))),
+                                  timeout=opts["menu_timeout"] + opts["gone_timeout"] + 120)
+        res = json.loads(out.strip().splitlines()[-1])
+        if os.path.exists(shot):
+            res["screenshot"] = self.read_file(shot)
+            os.remove(shot)
+        return res
+
+    def screenshot(self):
+        shot = os.path.join(self.scratch(), "shot.png")
+        self.run_desktop_ps(_sub(PS_SHOT, out=psq(self.to_win(shot))), timeout=60)
+        data = self.read_file(shot)
+        os.remove(shot)
+        return data
+
+    def click(self, x, y):
+        return self.run_desktop_ps(_sub(PS_CLICK, x=int(x), y=int(y)), timeout=60).strip()
+
+
+# ------------------------------------------------------------------------------------------------ remote
+
+class RemoteHost(Host):
+    """The game on another Windows PC reached with `ssh HOST` (an OpenSSH server on the game PC, key login)."""
+
+    mode = "remote"
+    path = ntpath
+
+    def __init__(self, ssh_host, work_dir_name=DEFAULT_WORK_DIR):
+        if not ssh_host:
+            raise HostError("remote mode needs ssh_host in helper/config.json (or BALLXPIT_SSH_HOST)")
+        if not work_dir_name or any(c in work_dir_name for c in "\\/:'\"%$`"):
+            raise HostError(f"remote_work_dir must be a plain folder name, not {work_dir_name!r}")
+        self.ssh_host = ssh_host
+        self.work_name = work_dir_name
+        self._profile = None
+
+    def _ssh(self, args, timeout, input_bytes=None):
+        try:
+            return subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", self.ssh_host] + args,
+                                  capture_output=True, timeout=timeout,
+                                  input=input_bytes, stdin=None if input_bytes is not None else subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            raise HostError(f"ssh {self.ssh_host} timed out after {timeout} s")
+
+    def run_ps(self, script, timeout=120):
+        r = self._ssh(["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", encode_ps(script)], timeout)
+        out = r.stdout.decode("utf-8", "replace").replace("\r", "")
+        if r.returncode != 0:
+            err = _clixml_text(r.stderr.decode("utf-8", "replace"))
+            raise HostError(err or f"ssh {self.ssh_host}: exit {r.returncode}")
+        return out
+
+    def profile(self):
+        if not self._profile:
+            self._profile = self.run_ps("$env:USERPROFILE").strip()
+            if not self._profile:
+                raise HostError("could not read %USERPROFILE% on " + self.ssh_host)
+        return self._profile
+
+    def work_dir(self):
+        return self.join(self.profile(), self.work_name)
+
+    def _rel_home(self, p):
+        prof = self.profile().rstrip("\\") + "\\"
+        if not p.lower().startswith(prof.lower()):
+            raise HostError(f"refusing to write outside {prof}: {p}")
+        return p[len(prof):].replace("\\", "/")
+
+    def _scp_to(self, local, remote_path):
+        try:
+            r = subprocess.run(["scp", "-q", "-o", "BatchMode=yes", local,
+                                f"{self.ssh_host}:{self._rel_home(remote_path)}"],
+                               capture_output=True, timeout=300, stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            raise HostError("scp timed out")
+        if r.returncode != 0:
+            raise HostError("scp failed: " + r.stderr.decode("utf-8", "replace").strip())
+
+    # desktop: one-off interactive scheduled task, deleted after use
+    def run_desktop_ps(self, script, timeout=300):
+        body = PS_PRELUDE + PS_FUNCS + PS_DESKTOP_TYPES + script
+        task_ps = (
+            "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'\n"
+            f"$o = Join-Path $env:USERPROFILE '{self.work_name}\\bxp-task.out'; $d = Join-Path $env:USERPROFILE "
+            f"'{self.work_name}\\bxp-task.done'\n"
+            "try { & {\n" + body + "\n} *>&1 | Out-String -Width 4096 | Set-Content -Encoding UTF8 $o }\n"
+            "catch { ('BXP-ERROR: ' + $_.Exception.Message) | Set-Content -Encoding UTF8 $o }\n"
+            "finally { Set-Content $d ok }\n")
+        fd, tmp = tempfile.mkstemp(suffix=".ps1")
+        with os.fdopen(fd, "wb") as f:
+            f.write(b"\xef\xbb\xbf" + task_ps.encode("utf-8"))
+        try:
+            self.run_ps(f"New-Item -ItemType Directory -Force (Join-Path $env:USERPROFILE '{self.work_name}') | Out-Null")
+            self._scp_to(tmp, self.join(self.work_dir(), "bxp-task.ps1"))
+        finally:
+            os.remove(tmp)
+        runner = _sub(r"""
+$w = Join-Path $env:USERPROFILE '__WORK__'; $out = Join-Path $w 'bxp-task.out'; $done = Join-Path $w 'bxp-task.done'
+Remove-Item $out, $done -ErrorAction SilentlyContinue
+schtasks /create /tn __TASK__ /tr "conhost.exe --headless powershell -NoProfile -ExecutionPolicy Bypass -File %USERPROFILE%\__WORK__\bxp-task.ps1" /sc once /st 23:59 /it /f | Out-Null
+try {
+  schtasks /run /tn __TASK__ | Out-Null
+  $t = 0; while (-not (Test-Path $done) -and $t -lt __TIMEOUT__) { Start-Sleep 1; $t++ }
+} finally { schtasks /delete /tn __TASK__ /f | Out-Null }
+if (-not (Test-Path $done)) { 'BXP-TIMEOUT' } elseif (Test-Path $out) { [IO.File]::ReadAllText($out) }
+Remove-Item (Join-Path $w 'bxp-task.ps1'), $out, $done -ErrorAction SilentlyContinue
+""", task=TASK_NAME, timeout=int(timeout), work=self.work_name)
+        try:
+            out = self.run_ps(runner, timeout=timeout + 60)
+        except HostError:
+            try:  # never leave the task behind
+                self.run_ps(f"schtasks /delete /tn {TASK_NAME} /f | Out-Null", timeout=60)
+            except HostError:
+                pass
+            raise
+        out = out.lstrip("\ufeff").strip()
+        if out.startswith("BXP-TIMEOUT"):
+            raise HostError(f"desktop task did not finish within {timeout} s")
+        if out.startswith("BXP-ERROR"):
+            raise HostError(out)
+        return out
+
+    # files
+    def read_file(self, p):
+        out = self.run_ps(f"$fs = BxpOpen {psq(p)}; try {{ $ms = New-Object IO.MemoryStream; $fs.CopyTo($ms); "
+                          f"[Convert]::ToBase64String($ms.ToArray()) }} finally {{ $fs.Close() }}", timeout=300)
+        return base64.b64decode("".join(out.split()))
+
+    def write_file(self, p, data):
+        fd, tmp = tempfile.mkstemp()
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        try:
+            self._scp_to(tmp, p)
+        finally:
+            os.remove(tmp)
+
+    def sha1(self, p):
+        out = self.run_ps(f"if (Test-Path -LiteralPath {psq(p)} -PathType Leaf) {{ BxpSha1 {psq(p)} }}").strip()
+        return out or None
+
+    def hashes(self, d):
+        out = self.run_ps(f"$h = [ordered]@{{}}; Get-ChildItem -LiteralPath {psq(d)} -File | Sort-Object Name | "
+                          "ForEach-Object { $h[$_.Name] = BxpSha1 $_.FullName }; $h | ConvertTo-Json -Compress")
+        return json.loads(out.strip() or "{}")
+
+    def list_dir(self, d):
+        out = self.run_ps(f"ConvertTo-Json -Compress -InputObject @(Get-ChildItem -LiteralPath {psq(d)} -File | "
+                          "Sort-Object Name | ForEach-Object { [ordered]@{ name = $_.Name; size = $_.Length; "
+                          "mtime = BxpEpoch $_.LastWriteTime } })")
+        return json.loads(out.strip() or "[]")
+
+    def exists(self, p):
+        return self.run_ps(f"Test-Path -LiteralPath {psq(p)}").strip() == "True"
+
+    def remove(self, p):
+        self.run_ps(f"Remove-Item -LiteralPath {psq(p)}")
+
+    def replace(self, src, dst):
+        self.run_ps(f"if (Test-Path -LiteralPath {psq(dst)}) {{ [IO.File]::Replace({psq(src)}, {psq(dst)}, $null) }} "
+                    f"else {{ [IO.File]::Move({psq(src)}, {psq(dst)}) }}")
+
+    def touch_now(self, p):
+        self.run_ps(f"(Get-Item -LiteralPath {psq(p)}).LastWriteTime = Get-Date")
+
+    def makedirs(self, p):
+        self._rel_home(p)
+        self.run_ps(f"New-Item -ItemType Directory -Force {psq(p)} | Out-Null")
+
+    def copy_files(self, src, dst):
+        self._rel_home(dst)
+        self.run_ps(f"if (Test-Path -LiteralPath {psq(dst)}) {{ throw ('exists: ' + {psq(dst)}) }}; "
+                    f"New-Item -ItemType Directory {psq(dst)} | Out-Null; "
+                    f"Get-ChildItem -LiteralPath {psq(src)} -File | ForEach-Object {{ "
+                    f"Copy-Item -LiteralPath $_.FullName -Destination {psq(dst)} }}")
+        return self.hashes(dst)
+
+    # discovery
+    def find_save_dir(self):
+        d = self.join(self.profile(), SAVE_SUBDIR)
+        return d if self.exists(d) else None
+
+    def find_steam_userdata(self):
+        out = self.run_ps("(Get-ItemProperty HKCU:\\Software\\Valve\\Steam -ErrorAction SilentlyContinue).SteamPath")
+        steam = out.strip().replace("/", "\\") or r"C:\Program Files (x86)\Steam"
+        d = self.join(steam, "userdata")
+        return d if self.exists(d) else None
+
+    def find_remotecaches(self, userdata):
+        if not userdata:
+            return []
+        out = self.run_ps(f"Get-ChildItem -Path (Join-Path {psq(userdata)} '*\\{APP_ID}\\remotecache.vdf') "
+                          "-ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }")
+        return [ln.strip() for ln in out.splitlines() if ln.strip()]
+
+    def game_backup_root(self):
+        return self.join(self.work_dir(), "save-backups")
+
+    # game
+    def game_running(self):
+        return self.run_ps("BxpRunning").strip() == "True"
+
+    def quit_game(self, timeout=60):
+        out = self.run_desktop_ps(_sub(PS_QUIT, timeout=int(timeout)), timeout=timeout + 60).strip()
+        return out.startswith(("closed", "not-running")), out
+
+    def launch_game(self, timeout=120):
+        out = self.run_desktop_ps(_sub(PS_LAUNCH, app=APP_ID, timeout=int(timeout)), timeout=timeout + 60).strip()
+        return out.startswith("started"), out
+
+    def menu_continue(self, opts):
+        shot = self.join(self.work_dir(), "bxp-menu.png")
+        cfg = dict(opts, shot=shot)
+        out = self.run_desktop_ps(_sub(PS_MENU, cfg=psq(json.dumps(cfg))),
+                                  timeout=opts["menu_timeout"] + opts["gone_timeout"] + 120)
+        res = json.loads(out.strip().splitlines()[-1])
+        if self.exists(shot):
+            res["screenshot"] = self.read_file(shot)
+            self.remove(shot)
+        return res
+
+    def screenshot(self):
+        shot = self.join(self.work_dir(), "bxp-shot.png")
+        self.run_desktop_ps(_sub(PS_SHOT, out=psq(shot)), timeout=60)
+        data = self.read_file(shot)
+        self.remove(shot)
+        return data
+
+    def click(self, x, y):
+        return self.run_desktop_ps(_sub(PS_CLICK, x=int(x), y=int(y)), timeout=60)
+
+    def snapshot(self, save_dir, cache_paths):
+        """Everything /api/status needs in one ssh round trip."""
+        caches = "@(" + ",".join(psq(c) for c in cache_paths) + ")"
+        meta = self.join(save_dir, "meta1.yankai") if save_dir else ""
+        out = self.run_ps(f"""
+$r = [ordered]@{{ running = (BxpRunning); save = [ordered]@{{ exists = $false }}; caches = [ordered]@{{}} }}
+$m = {psq(meta)}
+if ($m -and (Test-Path -LiteralPath $m -PathType Leaf)) {{ $i = Get-Item -LiteralPath $m
+  $r.save = [ordered]@{{ exists = $true; size = $i.Length; mtime = (BxpEpoch $i.LastWriteTime); sha1 = (BxpSha1 $m) }} }}
+foreach ($c in {caches}) {{ if (Test-Path -LiteralPath $c) {{ $r.caches[$c] = [IO.File]::ReadAllText($c) }} else {{ $r.caches[$c] = $null }} }}
+$r | ConvertTo-Json -Compress -Depth 4
+""")
+        return json.loads(out.strip())
+
+
+def wait_until(fn, timeout, every=3.0, sleep=time.sleep):
+    """Call fn() until it returns a truthy value or timeout seconds pass; return the last value."""
+    t0 = time.monotonic()
+    while True:
+        v = fn()
+        if v or time.monotonic() - t0 >= timeout:
+            return v
+        sleep(every)

@@ -1,0 +1,18 @@
+{
+  "mode": "local",
+  "ssh_host": null,
+  "remote_work_dir": "ballxpit-helper",
+  "save_dir": null,
+  "steam_userdata": null,
+  "token": "made-by-python3-m-helper---setup",
+  "port": 8766,
+  "backup_dir": null,
+  "cloud_check": true,
+  "cloud_wait": 180,
+  "quit_timeout": 60,
+  "launch_timeout": 120,
+  "menu_timeout": 180,
+  "gone_timeout": 90,
+  "confirm_wait": 20,
+  "menu": null
+}

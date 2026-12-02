@@ -1,0 +1,192 @@
+// Harvest replay on the engine: engine.harvestView (one traced harvest with its timeline, plus 64 independent
+// harvests per aim mode) and engine.aimView (both aim scores, the landmark instruction, the sensitivity tables).
+// replayFrame works out the picture at any moment: where every worker is, its trail, what each tile still holds,
+// scaffolds filling, coins popping, and the running totals.
+import { engine } from '../engine';
+import type { AimViewResult, BuildingView, HarvestCheck, HarvestViewResult, Layout, PlannedBuilding, ScoreOpts, Town } from '../engine';
+import { centre, WORKER_COLOURS, type AimGuide, type Ball, type Layers, type Pop, type Trail } from './scene';
+
+/** A worker path point: x, y (map units), t (s), what it bounced on (building id, 'wall', 'bottom', or null for the
+ *  launch and the end), speed after the bounce (world units / s). */
+export type PathPoint = [number, number, number, number | 'wall' | 'bottom' | null, number | null];
+
+export interface Replay {
+  launchX: number;
+  duration: number;
+  workers: { char: string; name: string; speed: number; end: 'returned' | 'clock'; path: PathPoint[] }[];
+  /** takes, build points and coins in time order: [t, worker, building id, kind, amount] */
+  events: [number, number, number, 'take' | 'bp' | 'gold', number][];
+  stock: Record<number, { held: number; cap: number; res: string }>;
+  need: Record<number, number>;
+  stockFrom: 'save' | 'model';
+  totals: { collected: Record<string, number>; gold: number; bp: number };
+}
+
+export interface HarvestBundle { view: HarvestViewResult; aim: AimViewResult; replay: Replay }
+
+const KIND = ['take', 'take', 'bp', 'gold'] as const;
+
+/** The engine's traced harvest as the replay draws it: each path point tagged with what it hit and the speed after. */
+export function toReplay(v: HarvestViewResult, town: Town | null): Replay {
+  const t = v.traced;
+  const ev = t.events ?? [];
+  const names = new Map((town?.chars ?? []).map((c) => [c.type, c.name]));
+  const hits = v.paths.map(() => [] as [number, number | 'wall' | 'bottom', number][]);
+  for (const [te, w, s, kind, a] of ev) if (kind === 0 && hits[w]) hits[w].push([te, s, a]);
+  const workers = v.paths.map((p, w) => {
+    const hs = hits[w];
+    let j = 0;
+    const path: PathPoint[] = p.points.map(([x, y, tt], i) => {
+      if (i > 0 && j < hs.length && Math.abs(hs[j][0] - tt) < 1e-9) { const h = hs[j++]; return [x, y, tt, h[1], h[2]]; }
+      return [x, y, tt, null, null];
+    });
+    return { char: p.char, name: names.get(p.char) ?? p.char, speed: t.speed?.[w] ?? 5, end: p.end, path };
+  });
+  let bp = 0;
+  const events: Replay['events'] = [];
+  for (const [te, w, s, kind, a] of ev) {
+    if (kind === 0 || typeof s !== 'number') continue;
+    events.push([te, w, s, KIND[kind], a]);
+    if (kind === 2) bp += a;
+  }
+  return {
+    launchX: v.launchFrom[0], duration: t.duration, workers, events, stock: t.stock ?? {}, need: t.need ?? {},
+    stockFrom: t.stockFrom ?? 'model', totals: { collected: t.collected, gold: t.gold, bp },
+  };
+}
+
+/** Harvests cached per loaded save: every load gives a new Town, and a newer save with the same positions still has
+ *  other stock, construction, upgrades and launch, so it never reuses another save's harvest. */
+const caches = new WeakMap<Town, Map<string, Promise<HarvestBundle>>>();
+const noSave = new Map<string, Promise<HarvestBundle>>();
+function cacheFor(town: Town | null): Map<string, Promise<HarvestBundle>> {
+  if (!town) return noSave;
+  let c = caches.get(town);
+  if (!c) caches.set(town, (c = new Map()));
+  return c;
+}
+
+/** One traced harvest of a layout with what the tiles hold in the save, and its aim report (cached per save). */
+export function harvestFor(layout: Layout, planned: PlannedBuilding[], opts: ScoreOpts, town: Town | null): Promise<HarvestBundle> {
+  const cache = cacheFor(town);
+  const k = JSON.stringify([layout, planned, opts.scaffold ?? [], opts.launch ?? null, opts.staff ?? null, opts.aim ?? 'human', opts.lookaheadLevels ?? 0, opts.values ?? {}]);
+  let p = cache.get(k);
+  if (!p) {
+    p = Promise.all([engine.harvestView(layout, planned, { ...opts, replayStock: 'save' }), engine.aimView(layout, planned, opts)])
+      .then(([view, aim]) => ({ view, aim, replay: toReplay(view, town) }));
+    p.catch(() => cache.delete(k));
+    cache.set(k, p);
+  }
+  return p;
+}
+
+export interface ReplayFrame {
+  layers: Layers;
+  /** units taken so far, per resource, plus gold and build points */
+  got: Record<string, number>;
+  bounces: number;
+  speed: number;
+  left: number;
+  out: number;
+}
+
+/** The picture at time t (seconds since the first launch). */
+export function replayFrame(rep: Replay, t: number, buildings: BuildingView[], trailLen = 40): ReplayFrame {
+  const balls: Ball[] = [];
+  const trails: Trail[] = [];
+  let bounces = 0, speedSum = 0, out = 0;
+  rep.workers.forEach((w, k) => {
+    const pts = w.path;
+    if (!pts.length || t < pts[0][2]) return;
+    const c = WORKER_COLOURS[k % WORKER_COLOURS.length];
+    let i = 0;
+    while (i + 1 < pts.length && pts[i + 1][2] <= t) i++;
+    for (let j = 1; j <= i; j++) if (pts[j][3] != null) bounces++;
+    const ended = i >= pts.length - 1;
+    let x: number, y: number;
+    if (ended) {
+      if (w.end === 'returned') return;
+      [x, y] = [pts[pts.length - 1][0], pts[pts.length - 1][1]];
+    } else {
+      const a = pts[i], b = pts[i + 1];
+      const f = b[2] > a[2] ? (t - a[2]) / (b[2] - a[2]) : 1;
+      x = a[0] + (b[0] - a[0]) * f;
+      y = a[1] + (b[1] - a[1]) * f;
+    }
+    out++;
+    let sp = w.speed;
+    for (let j = i; j >= 1; j--) if (pts[j][4] != null) { sp = pts[j][4]!; break; }
+    speedSum += sp;
+    balls.push({ x, y, c });
+    const tr: [number, number][] = pts.slice(Math.max(0, i - trailLen + 1), i + 1).map((p) => [p[0], p[1]]);
+    tr.push([x, y]);
+    trails.push({ pts: tr, c });
+  });
+
+  const held = new Map<number, number>(Object.entries(rep.stock).map(([id, v]) => [Number(id), v.held]));
+  const added = new Map<number, number>();
+  const got: Record<string, number> = {};
+  const pops: Pop[] = [];
+  const bc = new Map(buildings.map((b) => [b.id, centre(b.cells)]));
+  for (const [te, , id, kind, amt] of rep.events) {
+    if (te > t) break;
+    if (kind === 'take') {
+      held.set(id, Math.max(0, (held.get(id) ?? 0) - amt));
+      const r = rep.stock[id]?.res ?? 'kStone';
+      got[r] = (got[r] ?? 0) + amt;
+    } else if (kind === 'bp') {
+      added.set(id, (added.get(id) ?? 0) + amt);
+      got.bp = (got.bp ?? 0) + amt;
+    } else {
+      got.kGold = (got.kGold ?? 0) + amt;
+    }
+    const age = (t - te) / 1.1;
+    if (age < 1) {
+      const c = bc.get(id);
+      if (c) pops.push({ x: c[0], y: c[1] + 0.3, text: `+${amt}`, age, c: kind === 'gold' ? '#ffd54f' : kind === 'bp' ? '#ffdca0' : '#f1e6cc' });
+    }
+  }
+  const stock = new Map<number, number>();
+  for (const [id, h] of held) {
+    const s = rep.stock[id];
+    stock.set(id, h / Math.max(1, s?.cap ?? h, s?.held ?? 0));
+  }
+  const built = new Map<number, number>();
+  for (const [id, need] of Object.entries(rep.need)) built.set(Number(id), (added.get(Number(id)) ?? 0) / Math.max(1, need));
+
+  // worker speed in world units per second; the map counts in tiles (1 tile = 1.125 world units)
+  return {
+    layers: { balls, trails, stock, built, pops, launchX: rep.launchX },
+    got, bounces, speed: out ? speedSum / out : 0, left: Math.max(0, rep.duration - t), out,
+  };
+}
+
+/** The game's aim preview for the exact launch: from the launch spot to the first thing the first worker hits, and
+ *  the angle window that still first touches the same face. */
+export function aimLine(rep: Replay, aim: AimViewResult | null) {
+  const p = rep.workers[0]?.path;
+  if (!p || p.length < 2) return null;
+  const w = aim?.aim.landmark.window_deg;
+  return { from: [p[0][0], p[0][1]] as [number, number], to: [p[1][0], p[1][1]] as [number, number],
+    angleDeg: aim?.launchExact.angle_deg ?? Math.atan2(p[1][1] - p[0][1], p[1][0] - p[0][0]) * 180 / Math.PI,
+    window: w ? [w[0], w[1]] as [number, number] : undefined };
+}
+
+export type { HarvestCheck };
+
+/** The aiming guide for a layout: the exact launch, the first touch of the preview line (the first worker's first
+ *  bounce of the traced harvest, which starts at exactly that launch), and the landmark window. */
+export function aimGuide(b: HarvestBundle): AimGuide | null {
+  const p = b.replay.workers[0]?.path;
+  if (!p || !p.length) return null;
+  const lm = b.aim.aim.landmark;
+  const first = p.find((q, i) => i > 0 && q[3] != null);
+  const hitId = first && typeof first[3] === 'number' ? first[3] : null;
+  const strip = (s: string) => s.replace(/ #\d+/g, '');
+  return {
+    stand: [p[0][0], p[0][1]], angleDeg: b.aim.launchExact.angle_deg,
+    hit: first ? [first[0], first[1]] : null, hitId,
+    window: lm.window_deg ? [lm.window_deg[0], lm.window_deg[1]] : null,
+    target: strip(lm.target), standText: strip(lm.stand),
+  };
+}

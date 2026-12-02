@@ -1,0 +1,198 @@
+import { useState } from 'preact/hooks';
+import type { Evaluation, Metric } from '../engine';
+import { num, score, signedScore } from '../lib/format';
+import { econ, scoring } from '../state';
+
+function fmt(v: unknown, digits = 2): string {
+  if (typeof v === 'number') return Number.isInteger(v) ? num(v) : Math.abs(v) >= 100 ? v.toFixed(1) : v.toFixed(digits);
+  if (typeof v === 'string') return v.replace(/#\d+$/, '');
+  if (v == null) return '–';
+  return String(v);
+}
+
+const RATE_LABEL: Record<string, string> = {
+  wheat_h: 'Wheat', wood_h: 'Wood', stone_h: 'Stone', gold_h: 'Gold', xp_h: 'Bonus XP', bp_h: 'Build points',
+};
+
+export function ScoreBlock({ ev, drag, label }: { ev: Evaluation | null; drag?: Evaluation | null; label?: string }) {
+  const now = drag ?? ev;
+  const total = now?.score.total;
+  const save = ev?.save.total;
+  const diff = total != null && save != null ? total - save : 0;
+  const isEcon = !!ev?.econ;
+  const rates = (now?.score.metrics ?? []).filter((m) => m.group === 'rate');
+  const saveRates = new Map((ev?.save.metrics ?? []).map((m) => [m.key, m]));
+  return (
+    <section class="scoreblock-wrap" aria-live="polite">
+      <div class="scoreblock">
+        <div class="sb-cell sb-main">
+          <span class="sb-label">{drag ? 'If you drop it here' : label ?? (isEcon ? 'Town value per hour' : 'Layout score')}</span>
+          <span class="sb-value">{total != null ? score(total) : '…'}</span>
+          {isEcon ? <span class="sb-unit">gold equivalents</span> : null}
+        </div>
+        <div class="sb-cell">
+          <span class="sb-label">The save</span>
+          <span class="sb-num">{save != null ? score(save) : '…'}</span>
+        </div>
+        <div class={`sb-cell ${diff > 0.05 ? 'is-up' : diff < -0.05 ? 'is-down' : ''}`}>
+          <span class="sb-label">Change</span>
+          <span class="sb-num">{Math.abs(diff) >= 0.05 ? signedScore(diff) : 'none'}</span>
+        </div>
+      </div>
+      {rates.length ? (
+        <dl class="rates" aria-label="Resources per hour of play">
+          {rates.map((m) => {
+            const was = saveRates.get(m.key)?.value as number | undefined;
+            const v = m.value as number;
+            const d = was != null ? v - was : 0;
+            return (
+              <div key={m.key} class={Math.abs(d) >= 0.05 ? (d > 0 ? 'is-up' : 'is-down') : ''}>
+                <dt>{RATE_LABEL[m.key] ?? m.key}<span class="per"> / h</span></dt>
+                <dd>{fmt(v, 1)}{Math.abs(d) >= 0.05 ? <span class="rate-d"> {d > 0 ? '+' : '−'}{fmt(Math.abs(d), 1)}</span> : null}</dd>
+              </div>
+            );
+          })}
+        </dl>
+      ) : null}
+    </section>
+  );
+}
+
+function Rows({ rows, save, other, valueCol }: { rows: Metric[]; save: Map<string, Metric>; other: Map<string, Metric> | null; valueCol?: boolean }) {
+  return (
+    <>
+      {rows.map((m) => {
+        const row = other?.get(m.key) ?? m;
+        const s = save.get(m.key);
+        const changed = s && fmt(row.value) !== fmt(s.value);
+        return (
+          <tr key={m.key} class={changed ? 'is-changed' : ''}>
+            <th scope="row">{m.label}{valueCol && m.unitValue != null ? <span class="muted"> (×{fmt(m.unitValue, 3)})</span> : null}</th>
+            <td class="n">{fmt(s?.value)}</td>
+            <td class="n">{fmt(row.value)}</td>
+            <td class="n">{m.group === 'reference' ? '' : fmt(row.points)}</td>
+          </tr>
+        );
+      })}
+    </>
+  );
+}
+
+/** The objective table: the same rows and values as `python3 tools/layout.py --report`. */
+export function MetricTable({ ev, compare }: { ev: Evaluation | null; compare?: Evaluation | null }) {
+  if (!ev) return <p class="muted">Scoring…</p>;
+  const save = new Map(ev.save.metrics.map((m) => [m.key, m]));
+  const other = compare ? new Map(compare.score.metrics.map((m) => [m.key, m])) : null;
+  const by = (g: Metric['group']) => ev.score.metrics.filter((m) => m.group === g);
+  const head = (
+    <thead>
+      <tr><th scope="col">{ev.econ ? 'Per hour of play' : 'Objective'}</th><th scope="col" class="n">Save</th><th scope="col" class="n">{compare ? 'Proposal' : 'Now'}</th><th scope="col" class="n">{ev.econ ? 'Gold eq.' : 'Points'}</th></tr>
+    </thead>
+  );
+  return (
+    <div class="table-wrap">
+      {ev.econ ? (
+        <>
+          <table class="metrics">
+            {head}
+            <tbody>
+              <tr class="group"><th colSpan={4}>Resources (the value per unit in brackets)</th></tr>
+              <Rows rows={by('rate')} save={save} other={other} valueCol />
+              <tr class="group"><th colSpan={4}>Where the value comes from</th></tr>
+              <Rows rows={by('part')} save={save} other={other} />
+              <tr class="group"><th colSpan={4}>Layout shape, inside the value above</th></tr>
+              <Rows rows={by('structure')} save={save} other={other} />
+            </tbody>
+            <tfoot>
+              <tr><th scope="row">Town value per hour</th><td class="n">{score(ev.save.total)}</td><td class="n">{score((compare ?? ev).score.total)}</td><td class="n" /></tr>
+            </tfoot>
+          </table>
+          <table class="metrics info">
+            <caption>Reported, not scored</caption>
+            <tbody><Rows rows={by('reference')} save={save} other={other} /></tbody>
+          </table>
+        </>
+      ) : (
+        <table class="metrics">
+          {head}
+          <tbody><Rows rows={by('scored')} save={save} other={other} /></tbody>
+          <tfoot>
+            <tr><th scope="row">Total</th><td class="n">{score(ev.save.total)}</td><td class="n">{score((compare ?? ev).score.total)}</td><td class="n" /></tr>
+          </tfoot>
+        </table>
+      )}
+      <table class="metrics info">
+        <caption>For reference</caption>
+        <tbody>
+          {ev.info.map((i) => (
+            <tr key={i.key}><th scope="row">{i.label}</th><td class="n">{fmt(i.save)}</td><td class="n">{fmt(i.now)}</td><td class="n" /></tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+const VALUE_KEYS: [string, string][] = [
+  ['kWheat', 'Wheat'], ['kWood', 'Wood'], ['kStone', 'Stone'], ['xp', 'XP point'], ['bp', 'Build point'], ['stat', 'Stat point'],
+];
+
+/** How the economy score counts: lookahead, harvests per hour, and what each unit is worth in gold. */
+export function ScoringPanel() {
+  const e = econ.value;
+  const sc = scoring.value;
+  const [open, setOpen] = useState(false);
+  if (!e) return null;
+  const set = (patch: Partial<typeof sc>) => { scoring.value = { ...sc, ...patch }; };
+  const setValue = (k: string, v: string) => {
+    const values = { ...sc.values };
+    if (v === '' || isNaN(Number(v))) delete values[k]; else values[k] = Number(v);
+    set({ values });
+  };
+  const derived = (k: string) => e.rows.find((r) => r.res === k);
+  return (
+    <section class="tb-section scoring" aria-labelledby="sc-h">
+      <h2 id="sc-h" class="tb-h">How the score counts</h2>
+      <div class="row">
+        <label class="field small">
+          <span>Abilities not on yet</span>
+          <select value={String(sc.lookaheadLevels)} onChange={(ev) => set({ lookaheadLevels: Number((ev.currentTarget as HTMLSelectElement).value) })}>
+            <option value="0">Count only abilities that are on</option>
+            <option value="1">Count those 1 level away, at half</option>
+            <option value="2">Count those up to 2 levels away</option>
+            <option value="3">Count those up to 3 levels away</option>
+          </select>
+        </label>
+        <label class="field small">
+          <span>Harvests per hour of play</span>
+          <input type="number" min={0} step={0.1} value={sc.harvestsPerHour ?? e.opts.harvests_per_hour ?? 0.5}
+            onInput={(ev) => { const v = (ev.currentTarget as HTMLInputElement).value; set({ harvestsPerHour: v === '' ? null : Number(v) }); }} />
+        </label>
+      </div>
+      <p class="hint">A house ability counts once its character reaches the level that turns it on. Counting abilities a level or two away (at half per level) keeps room for them, for example the Veteran's Hut before The Embedded reaches level 4.</p>
+      <button type="button" class="linkish" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? 'Hide' : 'Show'} what each unit is worth</button>
+      {open ? (
+        <>
+          <table class="metrics values">
+            <thead><tr><th scope="col">One unit of</th><th scope="col" class="n">Worth (gold)</th><th scope="col">Why</th></tr></thead>
+            <tbody>
+              {VALUE_KEYS.map(([k, label]) => {
+                const d = derived(k);
+                return (
+                  <tr key={k}>
+                    <th scope="row">{label}</th>
+                    <td class="n"><input type="number" step="any" min={0} class="inline-num" aria-label={`${label} value in gold`}
+                      value={sc.values[k] ?? Number((e.values[k] ?? 0).toFixed(3))} onChange={(ev) => setValue(k, (ev.currentTarget as HTMLInputElement).value)} /></td>
+                    <td class="muted">{d ? `${num(d.income_h)} per hour coming in; your next upgrades need ${num(d.need)}, you hold ${num(d.have)}` : 'a judgement default'}{sc.values[k] != null ? ' (your value)' : ''}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          <p class="hint">Gold is worth 1. A resource is worth more the longer your income takes to earn it and the more of your next upgrades it is short for. Clear a box to go back to the worked-out value.</p>
+          {Object.keys(sc.values).length ? <button type="button" class="btn btn-quiet" onClick={() => set({ values: {} })}>Use the worked-out values</button> : null}
+        </>
+      ) : null}
+    </section>
+  );
+}

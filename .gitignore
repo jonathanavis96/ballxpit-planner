@@ -1,0 +1,27 @@
+node_modules/
+dist/
+.wrangler/
+.cloudflare/
+__pycache__/
+*.pyc
+build/
+# your own save and anything decoded from it
+*.yankai
+data/raw/
+data/save*.json
+data/backups/
+data/town-map.*
+# written by tools/extract_gamedata.py from your game install; holds the game's own text
+data/loc_en.json
+# the helper's settings (with its token), job logs and backups
+helper/config.json
+helper/config.json.tmp
+helper/jobs/
+backups/
+jobs/
+config.json
+!helper/config.example.json
+web/engine/*.js
+web/engine/*.d.ts
+web/engine/src/*.js
+web/engine/src/*.d.ts

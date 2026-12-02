@@ -1,0 +1,53 @@
+name: helper release
+# Builds ballxpit-helper.exe on Windows and attaches it to a GitHub release.
+# Push a tag (git tag v0.1.0 && git push origin v0.1.0) or run it by hand with a tag name.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to create or update (for example v0.1.0)"
+        required: true
+permissions:
+  contents: write
+jobs:
+  exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: build
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "pyinstaller==6.*"
+          pyinstaller --noconfirm --clean --distpath dist --workpath build packaging/helper.spec
+      - name: smoke test
+        shell: pwsh
+        run: |
+          $exe = "dist\ballxpit-helper.exe"
+          & $exe --help | Out-String | Write-Host
+          if ($LASTEXITCODE -ne 0) { throw "--help failed" }
+          # status without a config must say so and exit 2, not crash
+          & $exe status 2>&1 | Out-String | Write-Host
+          if ($LASTEXITCODE -ne 2) { throw "status without config: exit $LASTEXITCODE" }
+          # setup in a scratch folder (answers: local), then status against an empty fake profile
+          $d = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\h"; Copy-Item $exe $d
+          "local" | & "$d\ballxpit-helper.exe" --setup | Out-String | Write-Host
+          if (-not (Test-Path "$d\config.json")) { throw "setup wrote no config.json next to the exe" }
+          (Get-FileHash $exe -Algorithm SHA256).Hash | Set-Content dist\ballxpit-helper.exe.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ballxpit-helper
+          path: dist/ballxpit-helper.exe*
+          retention-days: 7
+      - name: release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Helper $TAG" --notes "ballxpit-helper.exe for Windows: the optional helper for the Town Planner's Fully automated mode. See helper/README.md. The SHA-256 is in ballxpit-helper.exe.sha256."
+          gh release upload "$TAG" dist/ballxpit-helper.exe dist/ballxpit-helper.exe.sha256 --clobber
