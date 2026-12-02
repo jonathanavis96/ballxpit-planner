@@ -13,6 +13,7 @@ HELPER_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT = getattr(sys, "_MEIPASS", None) or os.path.dirname(HELPER_DIR)
 HOME_DIR = os.path.dirname(os.path.abspath(sys.executable)) if FROZEN else HELPER_DIR
 CONFIG_PATH = os.path.join(HOME_DIR, "config.json")
+CMD = "ballxpit-helper.exe" if FROZEN else "python3 -m helper"  # how the user starts it, for messages
 
 DEFAULTS = {
     "mode": "local",             # "local": the game is on this PC; "remote": on ssh_host
@@ -123,5 +124,8 @@ def setup(path=CONFIG_PATH, answers=None):
     save(cfg, path)
     print(f"\nWrote {path}")
     print(f"Token (paste it into the web app once): {cfg['token']}")
-    print("Start the helper with:  python3 -m helper   (on Windows: py -m helper)")
+    if FROZEN:
+        print("To start the helper, double-click ballxpit-helper.exe (the first start does this for you).")
+    else:
+        print("Start the helper with:  python3 -m helper   (on Windows: py -m helper)")
     return cfg

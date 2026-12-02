@@ -13,7 +13,7 @@ computer and never uploaded.
 ## What it does
 
 - **Town**: every building at its true size and rotation, what each one reaches, and a live score as you drag.
-- **Optimise**: pick a goal (build first, mixed, or a resource), and the planner searches for a better layout in
+- **Optimise**: pick a goal (construction first, mixed, or resources first), and the planner searches for a better layout in
   several Web Workers at once, with live stats. It then plays the moves one by one and replays a harvest before
   and after.
 - **Harvest**: where to stand and what the aim line must touch, the worker order, and a construction harvest for

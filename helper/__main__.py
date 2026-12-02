@@ -16,7 +16,7 @@ from . import VERSION, config
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="python3 -m helper", description=__doc__,
+    ap = argparse.ArgumentParser(prog=config.CMD, description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("cmd", nargs="?", default="serve", choices=["serve", "selftest", "status", "backups", "fake"])
     ap.add_argument("--setup", action="store_true", help="write helper/config.json")
@@ -36,11 +36,11 @@ def main(argv=None):
 
     import os
     if not os.path.exists(args.config):
-        print(f"No {args.config} yet: run  python3 -m helper --setup  first.", file=sys.stderr)
+        print(f"No {args.config} yet: run  {config.CMD} --setup  first.", file=sys.stderr)
         return 2
     cfg = config.load(args.config)
     if not cfg.get("token"):
-        print("The config has no token: run  python3 -m helper --setup", file=sys.stderr)
+        print(f"The config has no token: run  {config.CMD} --setup", file=sys.stderr)
         return 2
     from .jobs import Game
     game = Game(cfg, config.make_host(cfg))

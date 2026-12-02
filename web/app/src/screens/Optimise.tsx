@@ -188,7 +188,7 @@ export function Optimise() {
   const seq = useMemo<{ value: { ok: boolean; steps: MoveStep[]; error?: string } | null; error: string | null }>(() => {
     if (!prop) return { value: null, error: null };
     try { return { value: { ok: true, steps: sequence(m, m.buildings, prop.layout) }, error: null }; } catch (e) {
-      console.error('No move order found for this proposal:', (e as Error).message);
+      console.warn('No move order found for this proposal (shown on screen):', (e as Error).message);
       return { value: { ok: false, steps: overlapOrder(m, m.buildings, prop.layout),
         error: 'No order the game can follow was found: the town has no free spot to park a building that is in the way. These moves are shown in the order that overlaps least; some land on a building that has not moved yet.' }, error: null };
     }
