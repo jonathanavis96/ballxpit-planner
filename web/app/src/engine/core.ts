@@ -81,22 +81,31 @@ function typeDef(gd: GameData, t: string): TypeDef & { range: unknown; build_cos
 
 /** Plain labels for the description numbers, for data without the game's wording (tools/strip_game_text.py). */
 const PARAM_LABEL: Record<string, string> = {
-  bonus: 'Bonus', capacity: 'Holds', time: 'Timer (s)', num: 'Amount', limit: 'Limit', total: 'Total',
+  bonus: 'Bonus', capacity: 'Holds', time: 'Timer', num: 'Amount', limit: 'Limit', total: 'Total',
   harvest_length: 'Harvest length',
 };
 
+/** A description number with the unit the game's own template gives it (BuildingDef.units): "5 min", "25%". */
+function withUnit(v: string, unit: string | undefined): string {
+  if (!unit) return v;
+  return unit === '%' ? `${v}%` : `${v} ${unit}`;
+}
+
 /**
  * The building's card text at its level: data/buildings.json desc + upgrade_desc with that level's numbers when the
- * data has them, otherwise one line of the level's numbers ("Bonus 5 · Holds 100").
+ * data has them, otherwise one line of the level's numbers with their units ("Bonus 2 · Timer 5 min"). A timer whose
+ * unit the game does not state is left out rather than guessed.
  */
-function cardText(gd: GameData, t: string, lvl: number): string[] {
-  const lv = gd.buildings[t].levels ?? [];
+export function cardText(gd: GameData, t: string, lvl: number): string[] {
+  const d = gd.buildings[t];
+  const lv = d.levels ?? [];
   const row = lv[Math.min(Math.max(lvl, 0), lv.length - 1)];
   if (!row) return [];
   if (row.text.length) return [...row.text];
+  const units = d.units ?? {};
   const nums = Object.entries(row.params ?? {})
-    .filter(([k, v]) => PARAM_LABEL[k] && v !== null && v !== '' && v !== '?')
-    .map(([k, v]) => `${PARAM_LABEL[k]} ${v}`);
+    .filter(([k, v]) => PARAM_LABEL[k] && v !== null && v !== '' && v !== '?' && (k !== 'time' || units.time))
+    .map(([k, v]) => `${PARAM_LABEL[k]} ${withUnit(v, units[k])}`);
   return nums.length ? [nums.join(' · ')] : [];
 }
 

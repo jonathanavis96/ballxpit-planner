@@ -45,6 +45,8 @@ export interface BuildingDef {
   /** The ability text template (data/buildings.json upgrade_desc), shown in the economy report. */
   upgrade_desc: string | null;
   houses_char: string | null;
+  /** The unit each description number has in the game's own templates ({time: "min"}); absent = no unit stated. */
+  units?: Record<string, "min" | "s" | "h" | "%" | "tiles">;
   /** Per stored level: the description numbers and the card text with them filled in. */
   levels: { params: Record<string, string>; text: string[] }[];
 }

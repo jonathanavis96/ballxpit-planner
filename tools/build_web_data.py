@@ -17,13 +17,15 @@ Per building (key = enum name, e.g. "kIdleFarm"):
   upgrade_cost (per-level table or null), can_upgrade (bool, per-level list or null), upgrade_pts (build points
   per level), task_secs (TaskTgtSecs), capacity (GetResourceCapacity), bonus_amt (InstStatBonusAmt), bounce_limit
   (GetBabyWorkerBounceLimit: how many worker bounces a Gold Mine / house effect counts), upgrade_desc
-  (the ability template, for economy reports), max_per_town, houses_char, in_game, levels: [{params: {...}, text: [...]}] (description numbers
-  per stored level and the filled card text).
+  (the ability template, for economy reports), max_per_town, houses_char, in_game, units ({param: "min" | "s" | "h" | "%" | "tiles"}, the unit
+  each description number has in the game's own templates), levels: [{params: {...}, text: [...]}] (description
+  numbers per stored level and the filled card text; a house's params.time is its first-tier harvest timer in minutes).
 Per character: name, in_game, house, harvest_upgrade_levels (stored levels), dlc.
 """
 import argparse
 import json
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -57,6 +59,26 @@ def num_or_list(v):
     return v if isinstance(v, (int, float, list)) else None
 
 
+# The unit word that follows a number in the game's description templates ("every {[time]} minutes").
+UNIT_WORDS = {"%": "%", "minutes": "min", "minute": "min", "seconds": "s", "second": "s", "hours": "h", "hour": "h",
+              "tiles": "tiles", "tile": "tiles"}
+
+
+def param_units(rec):
+    """{param: unit} for the description numbers whose template states a unit, e.g. {"time": "min", "bonus": "%"}.
+
+    A unit is not the game's prose, so it survives tools/strip_game_text.py and the card can still say "Timer 5 min".
+    A param written with two different units in its templates gets none."""
+    tpl = [rec.get("desc"), rec.get("build_desc"), rec.get("upgrade_desc"), *(rec.get("extra_loc") or {}).values()]
+    found = {}
+    for s in tpl:
+        for m in re.finditer(r"\{\[(\w+)\]\}\s*(%|[A-Za-z]+)?", str(s or "")):
+            u = UNIT_WORDS.get((m.group(2) or "").lower())
+            if u:
+                found.setdefault(m.group(1), set()).add(u)
+    return {k: next(iter(v)) for k, v in sorted(found.items()) if len(v) == 1}
+
+
 def building(t, rec, dp_all):
     nat = rec.get("native") or {}
     dp = rec.get("desc_params") or dp_all.get(t) or {}
@@ -66,9 +88,18 @@ def building(t, rec, dp_all):
     if isinstance(cbu, list):  # resource upgrades: levels up to the first one that cannot be upgraded
         top = next((i for i, ok in enumerate(cbu) if ok is not True), len(cbu) - 1)
         lv = [i for i in range(top + 1)]
+    units = param_units(rec)
+    # A house's harvest timer comes from its TaskTgtSecs, not the description numbers (it levels with the character):
+    # the first tier, as web/app/scripts/build-appdata.py writes it into the card.
+    task = nat.get("TaskTgtSecs")
+    house_min = (f"{task[0] / 60:g}" if rec.get("cat") == "kHousing" and units.get("time") == "min"
+                 and isinstance(task, list) and task and isinstance(task[0], (int, float)) and task[0] > 0 else None)
     levels = []
     for i in lv:
-        levels.append({"params": clean_params(dp.get(f"lvl{i}")), "text": cards.card_text(t, i)})
+        params = clean_params(dp.get(f"lvl{i}"))
+        if house_min and "time" not in params:
+            params["time"] = house_min
+        levels.append({"params": params, "text": cards.card_text(t, i)})
     return {
         "name": rec.get("name"),
         "cat": rec.get("cat"),
@@ -97,6 +128,7 @@ def building(t, rec, dp_all):
         "upgrade_desc": rec.get("upgrade_desc"),
         "max_per_town": nat.get("MaxBuildingInst"),
         "houses_char": rec.get("houses_char"),
+        "units": units,
         "levels": levels,
     }
 

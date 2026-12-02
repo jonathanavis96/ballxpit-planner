@@ -28,6 +28,12 @@ describe("game-data bundle", () => {
   it("keeps the level numbers (with or without the wording)", () => {
     expect(G.buildings.kIdleFarm.levels[1].params.time).toBe("5");
   });
+
+  it("keeps each number's unit from the game's templates (minutes for harvest timers)", () => {
+    for (const t of ["kIdleFarm", "kIdleLumberyard", "kIdleStoneMine", "kCozyHome"]) expect(G.buildings[t].units?.time, t).toBe("min");
+    expect(G.buildings.kCozyHome.levels[0].params.time).toBe("9");
+    expect(G.buildings.kFarm.units?.time).toBeUndefined();
+  });
 });
 
 describe("upgrades", () => {

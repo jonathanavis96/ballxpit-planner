@@ -12,7 +12,9 @@ What it changes, in place under --root (default: this repository):
   data/characters.json       flavor, gameplay, housing_upgrade_text removed
   data/harvest_upgrades.json desc removed
   web/engine/data/gamedata.json   ability_text -> role keywords, upgrade_desc removed, level text kept only where the
-                                  planner wrote it from numbers ("Stat bonus: +5 Speed"), harvest upgrade desc removed
+                                  planner wrote it from numbers ("Stat bonus: +5 Speed"), harvest upgrade desc removed;
+                                  level params and each building's units ({"time": "min"}) kept, so the card can
+                                  still say "Timer 5 min"
   web/app/src/data/appdata.json   the same for cards, characters and harvest upgrades
   data/loc_en.json           deleted
 
