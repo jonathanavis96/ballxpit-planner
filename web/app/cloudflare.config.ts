@@ -3,8 +3,10 @@
 //   npm run build && npx cf deploy ./dist
 // A plain object rather than defineConfig() from "cf/config", so the app needs no extra dependency.
 export default {
-  name: 'ballxpit-planner',
-  compatibilityDate: '2026-12-01',
-  domains: ['ballxpit.alldonesites.com'],
-  workersDev: true,
+  worker: {
+    name: 'ballxpit-planner',
+    compatibilityDate: '2026-12-01',
+    domains: ['ballxpit.alldonesites.com'],
+    workersDev: true,
+  },
 };
