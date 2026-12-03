@@ -45,7 +45,7 @@ export function ScoreBlock({ ev, drag, label }: { ev: Evaluation | null; drag?: 
         <div class="rules-broken" role="note">
           <span class="rules-head">Layout rules not met</span>
           <ul>{rules.map((r) => <li key={r.key}>{r.text}</li>)}</ul>
-          <span class="rules-why">The search counts these against a layout; they are not taken off the value above.</span>
+          <span class="rules-why">You can still use this layout. These cost it in the search's ranking, but are not taken off the value above. <a href="#/optimise">Search for a better layout</a>: it tries to fix them.</span>
         </div>
       ) : null}
       {rates.length ? (

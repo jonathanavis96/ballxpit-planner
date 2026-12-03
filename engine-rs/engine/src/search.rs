@@ -133,6 +133,9 @@ pub struct AnnealProgress {
     pub harvests: u64,
     /// ids of the buildings the best layout so far has moved or turned from the save
     pub changed: Vec<i64>,
+    /// the best layout so far and its launch, when it changed since the last report that carried one (the first report
+    /// carries the start). A caller that stops the search from outside keeps it (the website's Stop).
+    pub found: Option<(Vec<Bld>, Option<Launch>)>,
 }
 
 pub struct AnnealResult {
@@ -407,6 +410,7 @@ pub fn anneal<'s>(
     let t_start = now_ms();
     let every = opts.progress_ms;
     let mut last_report = 0.0;
+    let mut sent_best = f64::NAN; // best_s of the last report that carried the layout
     let mut i: u64 = 0;
     let mut temp = t0;
     loop {
@@ -437,7 +441,9 @@ pub fn anneal<'s>(
                 temperature: temp,
                 harvests: sim_count() - h0,
                 changed: changed_of(&best),
+                found: (best_s != sent_best).then(|| (best.clone(), best_l.clone())),
             });
+            sent_best = best_s;
         }
         temp = t0 * (t1 / t0).powf(frac);
         i += 1;
@@ -777,6 +783,7 @@ pub fn anneal<'s>(
         temperature: temp,
         harvests: sim_count() - h0,
         changed: changed_of(&best),
+        found: (best_s != sent_best).then(|| (best.clone(), best_l.clone())),
     });
     AnnealResult {
         layout: best,

@@ -1,5 +1,6 @@
 import { signal } from '@preact/signals';
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useComputed } from '@preact/signals';
+import { useEffect, useMemo, useState } from 'preact/hooks';
 import { engine } from '../engine';
 import type { Evaluation, PlayerGoal, SearchProgress } from '../engine';
 import { MetricTable } from '../components/Score';
@@ -10,14 +11,16 @@ import { AimGuideSteps, AimPanel, AimSwitch, GuideLegend, HarvestReplayView, tow
 import { Scene, SimWait, Stage } from '../components/Stage';
 import { BuildingIcon, UIIcon } from '../components/Icon';
 import { bdef } from '../lib/appdata';
-import { num, plural, ruleCount, score, signedScore, townOf } from '../lib/format';
+import { num, plural, ruleCount, score, signedScore, townOf, when } from '../lib/format';
 import { aimGuide, harvestFor, type HarvestBundle } from '../lib/replay';
 import { useAsync } from '../lib/useAsync';
-import { overlapOrder, sequence, type MoveStep } from '../lib/sequence';
+import type { MoveStep } from '../lib/sequence';
+import { moveOrder, type MoveOrder } from '../lib/moveOrder';
+import { forgetFound } from '../lib/foundStore';
 import { groupSteps } from '../lib/steps';
 import {
-  acceptProposal, aimMode, econ, evaluation, go, goal, map, noReserve, proposal, proposalLaunch, reducedMotion, runSearch, saveLayout, scaffold, scoreOpts,
-  optimiseTab, scoring, searchScoreOpts, selected, simFps, stopSearch, town,
+  acceptProposal, aimMode, econ, evaluation, go, goal, keptFound, map, noReserve, proposal, proposalLaunch, reducedMotion, runSearch, saveLayout, scaffold, scoreOpts,
+  optimiseTab, scoring, searching, searchScoreOpts, selected, showKeptFound, simFps, stopSearch, town,
 } from '../state';
 import { launchInfoOf } from '../components/Launch';
 import { BuildingPicker } from '../components/BuildingPicker';
@@ -150,17 +153,54 @@ function belowMasthead(el: Element) {
   scrollTo({ top: Math.max(0, scrollY + el.getBoundingClientRect().top - under - 12), behavior: reducedMotion.value ? 'auto' : 'smooth' });
 }
 
+/** What the running (or last) search reports, four times a second: read only by the two parts that show it, so a report
+ *  does not render the whole sheet. */
+const progress = signal<SearchProgress | null>(null);
+const hist = signal<Sample[]>([]);
+
+function LiveSearch({ running, aim }: { running: boolean; aim: typeof aimMode.value }) {
+  const p = progress.value;
+  const [stopAsked, setStopAsked] = useState(false);
+  useEffect(() => { if (!running) setStopAsked(false); }, [running]);
+  const stopping = running && (stopAsked || !!p?.stopping);
+  return (
+    <section class="panel" aria-labelledby="prog-h">
+      <header class="panel-head">
+        <h2 id="prog-h">{running ? <><span class="live-dot" aria-hidden="true" />{stopping ? 'Stopping' : 'Searching'}</> : 'Last search'}</h2>
+        {running ? <button type="button" class="btn btn-s stop-search" disabled={stopping}
+          onClick={() => { setStopAsked(true); stopSearch(); }}>{stopping ? 'Stopping…' : 'Stop'}</button> : null}
+      </header>
+      <SearchLive p={p} h={hist.value} running={running} aim={aim} map={map.value!} />
+      <p class="hint">A search runs its whole time unless you stop it. Stop keeps the best layout found so far. More time usually finds a slightly better layout.</p>
+    </section>
+  );
+}
+
+function SearchScene({ running }: { running: boolean }) {
+  const m = map.value!;
+  const ev = evaluation.value;
+  const focusKey = useComputed(() => progress.value?.changed?.join(',') ?? '');
+  const layers = useMemo(() => (running && focusKey.value ? { focus: focusKey.value.split(',').map(Number) } : undefined), [running, focusKey.value]);
+  return (
+    <Scene map={m} buildings={ev?.buildings ?? m.buildings} relations={ev?.relations} overlays={overlays.value} whole={wholeMap.value}
+      layers={layers}
+      selected={selected.value} onSelect={(id) => { selected.value = id; }} label="Your layout as it stands" />
+  );
+}
+
 export function Optimise() {
   const m = map.value!;
   const ev = evaluation.value;
-  const [running, setRunning] = useState(false);
-  const [progress, setProgress] = useState<SearchProgress | null>(null);
+  const running = searching.value;
+  // the last search's stats belong to the save it ran on
+  useEffect(() => { if (!searching.value) { progress.value = null; hist.value = []; } }, [m]);
   const [error, setError] = useState<string | null>(null);
   const [active, setActive] = useState(0);
-  const hist = useRef<Sample[]>([]);
   const [runAim, setRunAim] = useState(aimMode.value);
+  const [showing, setShowing] = useState(false);
   const prop = proposal.value;
-  // leaving the sheet stops its search: nothing else could stop it, and its result would land on whatever is loaded next
+  // leaving the sheet stops its search, keeping the best layout found (the proposal when the player comes back); a
+  // proposal's move order is worked out in a worker, ended with the sheet
   // the search workers start now, so a search's whole budget is spent searching
   useEffect(() => { engine.warm?.(); return stopSearch; }, []);
 
@@ -168,11 +208,11 @@ export function Optimise() {
     // where the keyboard was when the search started: the form's Search button, or (the demo) its Next button
     const from = document.activeElement;
     const fromForm = !!from && (from.classList.contains('search-go') || !!from.closest('.side form'));
-    setError(null); setProgress(null);
-    hist.current = [];
+    setError(null);
+    progress.value = null;
+    hist.value = [];
     setRunAim(aimMode.value);
     proposal.value = null;
-    setRunning(true);
     // the live stats sit above the form, and the keyboard goes to their Stop button (the Search button it was on is now
     // disabled). The page stays where the player has it; only on a phone, when the stats are wholly off screen, are they
     // brought into view (scripts/demo-scroll-check.mjs holds a desktop page still)
@@ -192,7 +232,10 @@ export function Optimise() {
       const res = await runSearch({
         ...searchScoreOpts(), seed: seed.value, seconds: seconds.value, startFromEdits: fromEdits.value,
         planned: plannedTypes.value, noReserve: noReserve.value,
-      }, (q) => { hist.current = [...hist.current, { t: q.elapsedMs, iters: q.iters, harvests: q.harvests ?? 0, best: q.best }]; setProgress(q); });
+      }, (q) => {
+        hist.value = [...hist.value, { t: q.elapsedMs, iters: q.iters, harvests: q.harvests ?? 0, best: q.best }];
+        progress.value = q;
+      });
       if (res) {
         tab.value = 'compare';
         setActive(0);
@@ -210,7 +253,6 @@ export function Optimise() {
     } catch (e) {
       if ((e as Error).name !== 'AbortError') setError((e as Error).message);
     } finally {
-      setRunning(false);
       // stopped (no result): the keyboard goes back to the Search button, as the Stop button it was on is gone
       setTimeout(() => {
         if (!proposal.value && (document.activeElement === document.body || !document.activeElement)) {
@@ -227,15 +269,16 @@ export function Optimise() {
   };
 
   // the move order the game can follow, from the save to the proposal
-  const seq = useMemo<{ value: { ok: boolean; steps: MoveStep[]; error?: string } | null; error: string | null }>(() => {
-    if (!prop) return { value: null, error: null };
-    try { return { value: { ok: true, steps: sequence(m, m.buildings, prop.layout) }, error: null }; } catch (e) {
-      console.warn('No move order found for this proposal (shown on screen):', (e as Error).message);
-      return { value: { ok: false, steps: overlapOrder(m, m.buildings, prop.layout),
-        error: 'No order the game can follow was found: the town has no free spot to park a building that is in the way. These moves are shown in the order that overlaps least; some land on a building that has not moved yet.' }, error: null };
-    }
+  const [order, setOrder] = useState<{ for: unknown; value: MoveOrder } | null>(null);
+  useEffect(() => {
+    if (!prop) { setOrder(null); return; }
+    let live = true;
+    const o = moveOrder(m, m.buildings, prop.layout);
+    o.done.then((value) => { if (live) setOrder({ for: prop, value }); }).catch((e) => console.warn(e));
+    return () => { live = false; o.stop(); };
   }, [prop, m]);
-  const steps = seq.value?.steps ?? [];
+  const seq = { value: order && order.for === prop ? order.value : null };
+  const steps: MoveStep[] = useMemo(() => seq.value?.steps ?? [], [seq.value]);
   const groups = useMemo(() => groupSteps(m, steps), [m, steps]);
 
   // one traced harvest each, both aim scores and the aim report
@@ -271,32 +314,35 @@ export function Optimise() {
 
 
   if (!prop) {
-    const live = (
-      <section class="panel" aria-labelledby="prog-h">
-        <header class="panel-head">
-          <h2 id="prog-h">{running ? <><span class="live-dot" aria-hidden="true" />Searching</> : 'Last search'}</h2>
-          {running ? <button type="button" class="btn btn-s stop-search" onClick={stopSearch}>Stop</button> : null}
-        </header>
-        <SearchLive p={progress} h={hist.current} running={running} aim={runAim} map={m} />
-        <p class="hint">A search runs its whole time unless you stop it, and a stopped search keeps nothing. More time usually finds a slightly better layout.</p>
-      </section>
-    );
+    const live = <LiveSearch running={running} aim={runAim} />;
+    const kept = running ? null : keptFound.value;
     return (
       <div class="workspace">
         <Stage label="Your town" tools={<OverlayToggles />} foot={<Legend />}>
-          <Scene map={m} buildings={ev?.buildings ?? m.buildings} relations={ev?.relations} overlays={overlays.value} whole={wholeMap.value}
-            layers={running && progress?.changed ? { focus: progress.changed } : undefined}
-            selected={selected.value} onSelect={(id) => { selected.value = id; }} label="Your layout as it stands" />
+          <SearchScene running={running} />
         </Stage>
         <aside class="side">
           {/* a running search's live stats come first, where the Search button was: below the form they were off screen */}
           {running ? live : null}
+          {kept ? (
+            <section class="panel kept-found" aria-labelledby="kept-h">
+              <header class="panel-head"><h2 id="kept-h">A layout your last search found</h2></header>
+              <p>The search of {when(kept.at / 1000)}{kept.ended ? '' : ' (cut short)'} found a layout for this save that is not in use.</p>
+              <div class="row">
+                <button type="button" class="btn btn-primary" disabled={showing} onClick={() => {
+                  setShowing(true);
+                  showKeptFound(kept).catch((e) => setError((e as Error).message)).finally(() => setShowing(false));
+                }}>{showing ? 'Scoring it…' : 'Show it'}</button>
+                <button type="button" class="btn" disabled={showing} onClick={forgetFound}>Forget it</button>
+              </div>
+            </section>
+          ) : null}
           <section class="panel" aria-labelledby="opt-h">
             <header class="panel-head"><h2 id="opt-h">Search for a better layout</h2></header>
             <SearchForm running={running} run={run} />
             {error ? <p class="error" role="alert">{error}</p> : null}
           </section>
-          {!running && progress ? live : null}
+          {!running && hist.value.length ? live : null}
         </aside>
       </div>
     );
@@ -320,6 +366,7 @@ export function Optimise() {
     <div class="proposal-view">
       <header class="proposal-head">
         <div class="proposal-title">
+          {prop.stopped ? <p class="muted">Stopped early: the best layout found until then.</p> : null}
           <h1 tabIndex={-1}>{better <= 0.05 ? 'Nothing better turned up this time'
             : gain > 0.05 ? <>A better town: <span class="up">{signedScore(gain)}</span> {pe.econ ? 'gold equivalents an hour' : 'points'}</>
             : fixed > 0 ? <>A better layout: {plural(fixed, 'layout rule problem')} fixed</> : 'A better layout'}</h1>
@@ -345,7 +392,7 @@ export function Optimise() {
         </div>
         <div class="row">
           <button type="button" class="btn btn-primary btn-l" onClick={accept}><UIIcon name="check" /> Use this layout</button>
-          <button type="button" class="btn" onClick={() => { proposal.value = null; }}>Discard</button>
+          <button type="button" class="btn" onClick={() => { forgetFound(); proposal.value = null; }}>Discard</button>
         </div>
       </header>
       <StatStrip before={before} after={pe} moves={pe.relations.moved.length} steps={groups.length || pe.relations.moved.length} aim={aimMode.value}

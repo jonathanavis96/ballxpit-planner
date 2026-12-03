@@ -513,9 +513,25 @@ pub struct SearchOpts {
     pub iters: Option<u64>,
     pub plan_seconds: Option<f64>,
     pub plan_iters: Option<u64>,
+    /// The whole call's time (s): set-up, the main search and the checks after it end on it. The time the checks take
+    /// is measured on the current layout before the search and left over at the end; `seconds` then only says there is
+    /// a search to run. None (layout.py's way): `seconds` is the anneal's own time and everything else adds to it.
+    pub wall_seconds: Option<f64>,
+    /// The same end for the planned-building search after it (wall_seconds is then the main search's).
+    pub plan_wall_seconds: Option<f64>,
     pub tune_launch: bool,
     pub aim_report: bool,
     pub abort: Option<Arc<std::sync::atomic::AtomicBool>>,
+}
+
+/// With wall_seconds: the share of the time left that the search itself always gets, however slow the checks are.
+pub const WALL_MIN_SEARCH: f64 = 0.5;
+/// With wall_seconds: how much longer than the current layout's checks the best layout's may take.
+pub const WALL_CHECK_SLACK: f64 = 1.3;
+
+/// The anneal's seconds when `left` s remain and the checks after it need about `check` s.
+pub fn anneal_seconds(left: f64, check: f64) -> f64 {
+    (left - check * WALL_CHECK_SLACK).max(left * WALL_MIN_SEARCH).max(0.05)
 }
 
 /// layout.search's harvest counters: simulated runs asked for / reused over the main search's evaluations.
@@ -537,6 +553,18 @@ pub struct SearchProgress {
     pub harvests: u64,
     /// ids of the buildings the best layout so far has moved or turned from the save
     pub changed: Vec<i64>,
+    /// the best layout so far, when it changed since the last report that carried one (AnnealProgress.found)
+    pub found: Option<Found>,
+    /// how the current layout ranks (keep.rs Assess::rank), with wall_seconds only (it is checked before the search)
+    pub current_rank: Option<(usize, usize, f64)>,
+}
+
+/// A layout the search has found so far: what a caller that stops the search keeps.
+#[derive(Clone, Debug)]
+pub struct Found {
+    pub layout: Vec<Bld>,
+    pub launch: Launch,
+    pub staff: BTreeMap<i64, String>,
 }
 
 pub struct SearchRun {
@@ -560,7 +588,16 @@ pub fn search(
     log: &mut dyn FnMut(String),
 ) -> Result<SearchRun, String> {
     let so = &opts.score;
+    let call_t0 = crate::search::now_ms();
+    let elapsed_s = || (crate::search::now_ms() - call_t0) / 1000.0;
     let ctx = ctx_for(gd.clone(), town.clone(), so);
+    let found_of = |f: &Option<(Vec<Bld>, Option<Launch>)>, dflt: &Launch| {
+        f.as_ref().map(|(l, ln)| Found {
+            layout: l.clone(),
+            launch: full_launch(&ctx.town, ln.as_ref().unwrap_or(dflt)),
+            staff: ctx.staff.borrow().iter().map(|(k, v)| (*k, v.clone())).collect(),
+        })
+    };
     let st = build_start(&ctx, &so.start_opts())?;
     let base = st.base;
     let tiles = st.tiles;
@@ -610,9 +647,28 @@ pub fn search(
     let mut main_score = f64::NAN;
     let mut harvest: Option<HarvestCounts> = None;
     let mut screened: Option<u64> = None;
+    let mut cur_assess: Option<crate::keep::Assess> = None;
+    let mut score_s = 0.0;
+    let mut last = SearchProgress { iters: 0, best: f64::NAN, current: f64::NAN, elapsed_ms: 0.0, phase: 1, harvests: 0, changed: vec![], found: None, current_rank: None };
     if opts.iters.unwrap_or(0) == 0 && opts.seconds.unwrap_or(0.0).partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
         best = l0.clone();
     } else {
+        // with a wall time: the checks after the search, timed on the current layout (they are needed anyway), come out
+        // of it
+        let mut seconds = opts.seconds;
+        if let Some(wall) = opts.wall_seconds {
+            let t = crate::search::now_ms();
+            if sim {
+                cur_assess = Some(crate::keep::assess(&ctx, &current, &tiles, &base, &ctx.launch));
+            }
+            let ts = crate::search::now_ms();
+            let _ = score_blds(&ctx, &current, &tiles, &base, &ctx.launch, true);
+            let now = crate::search::now_ms();
+            score_s = (now - ts) / 1000.0;
+            // with planned buildings to place, the score comes after their own search
+            let check_s = if plan { (ts - t) / 1000.0 } else { (now - t) / 1000.0 };
+            seconds = Some(anneal_seconds(wall - elapsed_s(), check_s));
+        }
         let res = anneal(
             &gd,
             &l0,
@@ -622,7 +678,7 @@ pub fn search(
             AnnealOpts {
                 seed: opts.seed,
                 iters: opts.iters.filter(|x| *x > 0),
-                seconds: if opts.iters.unwrap_or(0) > 0 { None } else { opts.seconds },
+                seconds: if opts.iters.unwrap_or(0) > 0 { None } else { seconds },
                 abort: opts.abort.clone(),
                 tune: tune_of(&launch),
                 screen: screen_of(&ctx, so.screen_z),
@@ -630,7 +686,7 @@ pub fn search(
                 ..Default::default()
             },
             &mut |p: &AnnealProgress| {
-                on_progress(&SearchProgress {
+                last = SearchProgress {
                     iters: p.iters,
                     best: p.best,
                     current: p.current,
@@ -638,9 +694,16 @@ pub fn search(
                     phase: 1,
                     harvests: p.harvests,
                     changed: p.changed.clone(),
-                })
+                    found: found_of(&p.found, &launch),
+                    current_rank: cur_assess.as_ref().map(|a| a.rank()),
+                };
+                on_progress(&last);
             },
         );
+        // the search is over; what is left is checking its best layout (assess, score): say so
+        last.found = None;
+        last.phase = 3;
+        on_progress(&last);
         harvest = res.harvest.map(|h| HarvestCounts { runs: h.runs, reused: h.reused, evals: h.evals });
         screened = Some(res.screened);
         best = res.layout;
@@ -653,7 +716,10 @@ pub fn search(
     // the current layout is always a candidate (keep.rs): a search never walks away from a layout that passes
     let mut kept: Option<(crate::keep::Assess, crate::keep::Assess)> = None;
     if sim && (iters > 0 || ms > 0.0) {
-        let ca = crate::keep::assess(&ctx, &current, &tiles, &base, &ctx.launch);
+        let ca = match cur_assess.take() {
+            Some(a) => a,
+            None => crate::keep::assess(&ctx, &current, &tiles, &base, &ctx.launch),
+        };
         let ba = crate::keep::assess(&ctx, &best, &tiles, &base, &launch_best);
         if crate::keep::keep_current(&ca, &ba) {
             log(format!(
@@ -690,7 +756,13 @@ pub fn search(
                     seed: opts.seed.wrapping_add(99),
                     movable: Some(ids),
                     iters: opts.plan_iters.filter(|x| *x > 0),
-                    seconds: if opts.plan_iters.unwrap_or(0) > 0 { None } else { Some(opts.plan_seconds.unwrap_or(30.0)) },
+                    seconds: if opts.plan_iters.unwrap_or(0) > 0 {
+                        None
+                    } else if let Some(w) = opts.plan_wall_seconds {
+                        Some(anneal_seconds(w - elapsed_s(), score_s))
+                    } else {
+                        Some(opts.plan_seconds.unwrap_or(30.0))
+                    },
                     abort: opts.abort.clone(),
                     tune: tune_of(&launch_best),
                     screen: screen_of(&ctx, so.screen_z),
@@ -706,6 +778,8 @@ pub fn search(
                         phase: 2,
                         harvests: p.harvests,
                         changed: p.changed.clone(),
+                        found: found_of(&p.found, &launch_best),
+                        current_rank: None,
                     })
                 },
             );

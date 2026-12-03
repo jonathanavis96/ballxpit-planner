@@ -4,7 +4,9 @@
 //   - one worker per search seed (seed, seed + 1, ...; layout.py run_searches): the best result is scored again by
 //     the service worker at the launch and Gold Mine staff that search found. A search runs synchronously inside its
 //     worker, so it cannot read a message until it ends: Stop terminates the search workers (a SharedArrayBuffer flag
-//     would need cross-origin isolation, which a file folder or plain static server does not give)
+//     would need cross-origin isolation, which a file folder or plain static server does not give). Every search sends
+//     its best layout so far with its progress, so a stopped search still has a result (types.ts KEEP_BEST), and so
+//     does one whose workers are not back OVERDUE after its time
 //   - writeSave / checkPlan / upgrades run on the page (fast, no scoring; the writer loads the engine on first use)
 // Numbers are layout.py's: tools/parity_check.py checks engine-rs against the Python tools bit for bit.
 
@@ -14,7 +16,8 @@ import type {
   PlannedBuilding, Rot, ScoreOpts, SearchOpts, SearchProgress, SearchResult, Town, UpgradeRow, WriteResult,
   BuyNextProgress, BuyNextRequest, BuyNextView,
 } from './types';
-import { PlanRefused } from './types';
+import type { FoundLayout } from './types';
+import { KEEP_BEST, PlanRefused } from './types';
 import { upgradeRows } from '../lib/upgrades';
 import { signal } from '@preact/signals';
 
@@ -115,11 +118,13 @@ async function call<T>(op: string, args: unknown[]): Promise<T> {
   return (await service()).call<T>(op, args).done;
 }
 
-/** Searches side by side: one per seed, at most the cores the browser reports less one (1..8). */
-function defaultJobs(): number {
-  const n = (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 2;
-  return Math.max(1, Math.min(8, n - 1));
+/** Searches side by side, one per seed: every core the browser reports but one, which the page keeps. (Up to 4 Dec it
+ *  stopped at 8: a 16-thread PC searched on half its cores.) */
+export const MAX_JOBS = 32;
+export function parallelJobs(cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency : 0): number {
+  return Math.max(1, Math.min(MAX_JOBS, (cores || 2) - 1));
 }
+const defaultJobs = () => parallelJobs();
 
 /** Workers Buy next runs its tasks on: the cores the browser reports less one (1..12). */
 function buyJobs(): number {
@@ -127,8 +132,21 @@ function buyJobs(): number {
   return Math.max(1, Math.min(12, n - 1));
 }
 
-/** Left at the end of a search's budget for scoring the best layout on the service worker and posting it back. */
+/** Left at the end of a search's budget for scoring the best layout on the service worker and posting it back: at least
+ *  this, more on a machine or town where scoring the editor's layout took longer (finishMs). */
 const FINISH_MS = 400;
+/** How long the service worker's last score of a layout took (its own time, not the wait for the calls before it). */
+let lastEvaluateMs = 0;
+const finishMs = (budgetMs: number) => Math.min(Math.max(FINISH_MS, lastEvaluateMs * 1.5), budgetMs * 0.2);
+/** Search workers still running this long after the search's time are ended, and the best layout found is used. */
+/** After a search is cut short: no further layout it found is checked once this has gone by. */
+const ASSESS_MS = 2500;
+/** A check that is not back by then (a worker that cannot start, a PC far too slow) is left out. */
+const CHECK_MAX_MS = 15_000;
+const overdueMs = (budgetMs: number) => Math.max(5000, budgetMs * 0.1);
+
+/** searches running (a stopped one starts warm workers again only when no other search has taken the pool) */
+let running = 0;
 
 /** A search worker with the game data and the save loaded (or loading). Kept between searches (`pool`): started when
  *  Optimise opens (engine.warm), reused after a search that ran to its end; Stop terminates the ones in use. */
@@ -192,7 +210,11 @@ export const engine: AppEngine = {
 
   econ: (opts: ScoreOpts) => call<EconInfo | null>('econ', [opts]),
 
-  evaluate: (layout: Layout, planned: PlannedBuilding[], opts: ScoreOpts) => call<Evaluation>('evaluate', [layout, planned, opts]),
+  async evaluate(layout: Layout, planned: PlannedBuilding[], opts: ScoreOpts) {
+    const r = await call<Evaluation & { ms?: number }>('evaluate', [layout, planned, opts]);
+    if (typeof r.ms === 'number') lastEvaluateMs = r.ms;
+    return r;
+  },
 
   async search(start, planned, opts: SearchOpts, onProgress: (p: SearchProgress) => void, signal: AbortSignal) {
     if (!bytesNow) throw new Error('No save loaded yet.');
@@ -208,41 +230,128 @@ export const engine: AppEngine = {
     // Every search stops on the clock, not after its own `seconds`: worker start-up and set-up come out of the budget,
     // and FINISH_MS is left for scoring the best layout, so the result lands on the budget (search-deadline.test.ts).
     const epoch0 = Date.now();
-    const endAt = epoch0 + (plan ? seconds * 1000 : budgetMs - FINISH_MS);
-    const planEndAt = plan ? epoch0 + budgetMs - FINISH_MS : undefined;
+    const finish = finishMs(budgetMs);
+    const endAt = epoch0 + (plan ? seconds * 1000 : budgetMs - finish);
+    const planEndAt = plan ? epoch0 + budgetMs - finish : undefined;
+    running++;
     const used = takeSearchers(jobs);
-    type P = { iters: number; best: number; current: number; phase?: number; harvests?: number; changed?: number[] };
+    type P = { iters: number; best: number; current: number; phase?: number; harvests?: number; changed?: number[]; found?: Omit<FoundLayout, 'total'>; currentRank?: [number, number, number] };
     // per seed: the latest report, plus what phase 1 ended on (phase 2 counts from zero again)
     const prog = new Map<number, P & { off: { iters: number; harvests: number } }>();
-    let done = 0;
-    let startupMs = 0, searchMs = 0;
+    // per seed: the best layout it has reported so far (a later phase's replaces an earlier one's)
+    const found = new Map<number, FoundLayout & { phase: number }>();
+    const results = new Map<number, SearchReply>();
+    let startupMs = 0, searchMs = 0, stopping = false;
+    /** what the searches started from: the first layout any of them reports */
+    let startFound: FoundLayout | null = null;
+    /** how it ranks, once a search has checked it (each does before it starts) */
+    let startRank: [number, number, number] | null = null;
+    /** The layouts found so far, best first: each finished search's result, else the last layout it reported. */
+    const foundList = (): (FoundLayout & { phase: number })[] => {
+      const c: (FoundLayout & { phase: number })[] = [...found.entries()].filter(([sd]) => !results.has(sd)).map(([, f]) => f);
+      for (const r of results.values()) c.push({ layout: r.layout, planned: r.planned, launch: r.launch, staff: r.staff, total: r.total, phase: plan ? 2 : 1 });
+      const last = Math.max(0, ...c.map((f) => f.phase));
+      return c.filter((f) => f.phase === last).sort((a, b) => b.total - a.total);
+    };
+    const bestFound = (): FoundLayout | null => {
+      const top = foundList()[0];
+      if (!top) return null;
+      const { phase: _phase, ...f } = top;
+      return f;
+    };
     // reports go to the page at most four times a second, from the page's own clock: the live stats show the real
     // time against the budget (start-up and finishing included), and a busy page is not flooded with renders
     const report = () => {
       const all = [...prog.values()];
       const top = all.length ? all.reduce((a, b) => (b.best > a.best ? b : a)) : null;
+      // phase 3 (checking) shows once every search has left its own searching
+      const phases = all.map((p) => p.phase ?? 1);
+      const running = phases.filter((q) => q !== 3);
       onProgress({
         iters: all.reduce((n, p) => n + p.off.iters + p.iters, 0), best: top?.best ?? NaN,
         current: all.length ? Math.max(...all.map((p) => p.current)) : NaN, elapsedMs: performance.now() - t0, budgetMs, searches: jobs,
         cores: typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || jobs : jobs,
         harvests: all.reduce((n, p) => n + p.off.harvests + (p.harvests ?? 0), 0),
-        changed: top?.changed ?? [], phase: all.length ? Math.max(...all.map((p) => p.phase ?? 1)) : 1,
-        finishing: done === jobs,
+        changed: top?.changed ?? [], phase: !all.length ? 1 : running.length || all.length < jobs ? Math.max(1, ...running) : 3,
+        finishing: results.size === jobs, stopping, found: bestFound(),
         lines: [...prog.entries()].map(([sd, p]) => `[seed ${sd}] iter ${p.off.iters + p.iters} best ${p.best.toFixed(1)}${p.phase === 2 ? ' (placing planned buildings)' : ''}`),
       });
     };
     const ticker = setInterval(report, 250);
-    // Stop: terminate every search worker (each is busy in its synchronous search loop) and settle at once
+    const endWorkers = () => { for (const s of used) s.w.terminate(); };
+    const keep = () => signal.aborted && signal.reason === KEEP_BEST;
+    // Stop: terminate every search worker (each is busy in its synchronous search loop) and settle at once; with
+    // KEEP_BEST the best layout found so far is scored first (about as long as scoring the town once)
     let onAbort: () => void = () => undefined;
     const aborted = new Promise<never>((_, rej) => {
       onAbort = () => {
-        for (const s of used) s.w.terminate();
+        endWorkers();
+        if (keep()) stopping = true;
         rej(stopped());
       };
     });
     aborted.catch(() => undefined);
     signal.addEventListener('abort', onAbort, { once: true });
+    let overdue: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<'late'>((res) => {
+      if (!(opts.iters && opts.iters > 0)) overdue = setTimeout(() => res('late'), budgetMs + overdueMs(budgetMs)); // a fixed number of moves runs in full
+    });
     let reusable = false;
+    const scored = async (f: FoundLayout, cut?: Promise<never>) => {
+      const plannedOut: PlannedBuilding[] = f.planned.map((p) => ({ ...p, rot: (((p.rot % 4) + 4) % 4) as Rot }));
+      const ev = engine.evaluate({ ...start, ...f.layout }, plannedOut, { ...opts, launch: f.launch ?? opts.launch, staff: f.staff ?? opts.staff });
+      ev.catch(() => undefined);
+      return { plannedOut, evaluation: await (cut ? Promise.race([ev, cut]) : ev) };
+    };
+    /** The best layout found that a full search's own checks would offer (build first, unlock first, the check score),
+     *  scored; the layout the searches started from when they would offer none. Those checks are skipped when a search is
+     *  cut short. Each candidate is checked on a worker of its own while it is scored, so this takes about one score. */
+    const offered = async (list: (FoundLayout & { phase: number })[]) => {
+      const s0 = startFound;
+      // while the planned buildings are placed, the layout under them has had the full search's checks already (and
+      // they are what the player asked for): nothing to check
+      if (list[0].phase === 2) return { f: list[0], ...(await scored(list[0])) };
+      const above = (a: number[], b: number[]) => { const i = a.findIndex((v, k) => v !== b[k]); return i >= 0 && a[i] < b[i]; };
+      const checker = newSearcher();
+      try {
+        const rank = async (f: FoundLayout) => {
+          await checker.ready;
+          return checker.w.call<[number, number, number]>('assess', [{ ...start, ...f.layout }, f.planned,
+            { ...opts, launch: f.launch ?? opts.launch, staff: f.staff ?? opts.staff }]).done;
+        };
+        const t = performance.now();
+        for (const f of list) {
+          const ev = scored(f);
+          ev.catch(() => undefined);
+          // each search reports how its start ranks before it finds anything; without that there is nothing to compare with
+          const r0 = s0 ? startRank : null;
+          if (!r0) return { f, ...(await ev) };
+          // a check that fails, or takes far too long, loses nothing: the layout is offered as it is
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const r = await Promise.race([rank(f), new Promise<null>((res) => { timer = setTimeout(() => res(null), CHECK_MAX_MS); })])
+            .catch((e: unknown) => { console.warn('The check of the layout found failed:', (e as Error).message); return null; })
+            .finally(() => clearTimeout(timer));
+          if (!r || above(r, r0)) return { f, ...(await ev) };
+          if (performance.now() - t > ASSESS_MS) break;
+        }
+        const f = s0 ?? list[0];
+        return { f, ...(await scored(f)) };
+      } finally { checker.w.terminate(); }
+    };
+    const itersNow = () => [...prog.values()].reduce((n, p) => n + p.off.iters + p.iters, 0);
+    /** The result of a search that did not run to its end: the best layout found so far, scored. */
+    const early = async (wasStopped: boolean): Promise<SearchResult> => {
+      const at = performance.now() - t0;
+      const { f, plannedOut, evaluation } = await offered(foundList().slice(0, 3));
+      if (gen !== loadGen || (signal.aborted && !keep())) throw stopped();
+      const elapsedMs = performance.now() - t0;
+      const iters = itersNow();
+      return {
+        layout: f.layout, planned: plannedOut, evaluation, iters, movesPerSec: iters ? Math.round(iters / (elapsedMs / 1000)) : 0,
+        launch: f.launch, searches: [...prog.entries()].map(([seed, p]) => ({ seed, best: p.best, iters: p.off.iters + p.iters, engine: 'rust' as const })),
+        timing: { budgetMs, elapsedMs, startupMs, searchMs: at, finishMs: elapsedMs - at }, stopped: wasStopped,
+      };
+    };
     try {
       let ready = 0;
       const all = Promise.all(used.map(async (sr, k) => {
@@ -252,24 +361,35 @@ export const engine: AppEngine = {
         const { done: res } = sr.w.call<SearchReply>('search', [{ start, planned, opts: { ...opts, seed, seconds }, endAt, planEndAt }], (p) => {
           const q = p as P, was = prog.get(seed);
           let off = was?.off ?? { iters: 0, harvests: 0 };
-          if (was && (was.phase ?? 1) === 1 && q.phase === 2) off = { iters: was.iters, harvests: was.harvests ?? 0 };
-          prog.set(seed, { ...q, off });
+          if (was && (was.phase ?? 1) !== 2 && q.phase === 2) off = { iters: was.iters, harvests: was.harvests ?? 0 };
+          if (q.currentRank) startRank = q.currentRank;
+          if (q.found && q.phase !== 2) startFound ??= { ...q.found, total: q.best };
+          if (q.found) found.set(seed, { ...q.found, total: q.best, phase: q.phase === 2 ? 2 : 1 });
+          prog.set(seed, { ...q, found: undefined, off });
         });
         const r = await res;
-        if (++done === jobs) { searchMs = performance.now() - t0; report(); }
+        results.set(seed, r);
+        if (results.size === jobs) { searchMs = performance.now() - t0; report(); }
         return { seed, r };
       }));
       all.catch(() => undefined);
-      const runs = await Promise.race([all, aborted]);
+      const runs = await Promise.race([all, aborted, late]);
+      if (runs === 'late') {
+        // a search worker did not come back on its time (a PC far too slow or asleep for the checks): end them all
+        endWorkers();
+        if (stale()) throw stopped();
+        if (!bestFound()) throw new Error('The search gave no answer in its time. Try again with more time.');
+        const e = early(false);
+        e.catch(() => undefined);
+        return await Promise.race([e, aborted]);
+      }
       if (stale()) throw stopped();
       reusable = true;
       const best = runs.reduce((a, b) => (b.r.total > a.r.total ? b : a));
       const iters = runs.reduce((n, x) => n + x.r.iters, 0);
       const r = best.r;
-      const plannedOut: PlannedBuilding[] = r.planned.map((p) => ({ ...p, rot: (((p.rot % 4) + 4) % 4) as Rot }));
       // Stop while the best layout is scored settles at once too (the abort has terminated the search workers)
-      const evaluation = await Promise.race([call<Evaluation>('evaluate', [{ ...start, ...r.layout }, plannedOut,
-        { ...opts, launch: r.launch ?? opts.launch, staff: r.staff ?? opts.staff }]), aborted]);
+      const { plannedOut, evaluation } = await scored({ layout: r.layout, planned: r.planned, launch: r.launch, staff: r.staff, total: r.total }, aborted);
       if (stale()) throw stopped();
       const elapsedMs = performance.now() - t0;
       const secs = elapsedMs / 1000;
@@ -279,13 +399,23 @@ export const engine: AppEngine = {
         searches: runs.map((x) => ({ seed: x.seed, best: x.r.total, iters: x.r.iters, engine: 'rust' as const })),
         timing: { budgetMs, elapsedMs, startupMs, searchMs, finishMs: elapsedMs - searchMs },
       } satisfies SearchResult;
+    } catch (e) {
+      // Stop, or a worker that failed on its own: the best layout found until then is kept all the same
+      if (gen !== loadGen || (signal.aborted && !keep()) || !bestFound()) throw e;
+      if (!keep()) console.warn('A search worker failed; the best layout found until then is used:', (e as Error).message);
+      endWorkers();
+      return await early(keep());
     } finally {
       clearInterval(ticker);
+      clearTimeout(overdue);
       signal.removeEventListener('abort', onAbort);
       // workers that ran to the end are idle and still hold this save: keep them for the next search, unless Stop came
       // after they finished (while the best layout was scored): onAbort has terminated them
       if (reusable && !signal.aborted && gen === loadGen) pool.push(...used);
-      else for (const s of used) s.w.terminate();
+      else endWorkers();
+      // Stop ended the warm workers: start new ones, so the next search does not pay for their start
+      running--;
+      if (signal.aborted && gen === loadGen && keep() && running === 0) engine.warm?.();
     }
   },
 

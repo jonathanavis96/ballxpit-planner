@@ -246,6 +246,8 @@ impl WasmEngine {
             seconds: ov.get("seconds").and_then(|v| v.as_f64()),
             plan_seconds: ov.get("planSeconds").and_then(|v| v.as_f64()),
             plan_iters: ov.get("planIters").and_then(|v| v.as_u64()),
+            wall_seconds: ov.get("wallSeconds").and_then(|v| v.as_f64()),
+            plan_wall_seconds: ov.get("planWallSeconds").and_then(|v| v.as_f64()),
             tune_launch: ov.get("tuneLaunch").and_then(|v| v.as_bool()).unwrap_or(true),
             aim_report: ov.get("aimReport").and_then(|v| v.as_bool()).unwrap_or(true),
             abort: Some(abort.clone()),
@@ -257,8 +259,20 @@ impl WasmEngine {
             start.as_ref(),
             &so,
             &mut |p| {
-                let msg = json!({"iters": p.iters, "best": p.best, "current": p.current, "elapsedMs": p.elapsed_ms, "phase": p.phase,
-                                 "harvests": p.harvests, "changed": p.changed});
+                let mut msg = json!({"iters": p.iters, "best": p.best, "current": p.current, "elapsedMs": p.elapsed_ms, "phase": p.phase,
+                                     "harvests": p.harvests, "changed": p.changed});
+                if let Some(r) = p.current_rank {
+                    msg["currentRank"] = json!([r.0, r.1, r.2]);
+                }
+                if let Some(f) = &p.found {
+                    let pos = |b: &bxp_engine::geometry::Bld| json!({"x": b.x, "y": b.y, "rot": b.rot.rem_euclid(4)});
+                    msg["found"] = json!({
+                        "layout": Value::Object(f.layout.iter().filter(|b| !b.planned).map(|b| (b.id.to_string(), pos(b))).collect()),
+                        "planned": f.layout.iter().filter(|b| b.planned).map(|b| json!({"id": b.id, "type": b.ty, "x": b.x, "y": b.y, "rot": b.rot.rem_euclid(4)})).collect::<Vec<_>>(),
+                        "launch": f.launch,
+                        "staff": Value::Object(f.staff.iter().map(|(k, v)| (k.to_string(), json!(v))).collect()),
+                    });
+                }
                 if let Ok(v) = on_progress.call1(&this, &JsValue::from_str(&msg.to_string())) {
                     if v.as_bool() == Some(true) {
                         abort.store(true, Ordering::Relaxed);

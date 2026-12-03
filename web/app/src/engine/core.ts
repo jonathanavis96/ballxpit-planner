@@ -12,7 +12,7 @@ import type {
   HarvestView, Launch, SearchRun, Town as EngineTown,
 } from './engine-types';
 import type {
-  AimViewResult, BestLaunchResult, BuildingView, EconInfo, Evaluation, HarvestCheck, HarvestSummary, HarvestViewResult,
+  AimViewResult, BestLaunchResult, BuildingView, EconInfo, Evaluation, FoundLayout, HarvestCheck, HarvestSummary, HarvestViewResult,
   Layout, MapInfo, Metric, PlannedBuilding, Ray, RangeBox, Rot, RuleProblem, ScoreOpts, ScoreResult, SimInfo, Town, TypeDef, WorldLaunch,
   BuyDetail, BuyNextRequest, BuyNextView, BuySide, Cell,
 } from './types';
@@ -331,6 +331,13 @@ export function evaluate(S: Loaded, layout: Layout, planned: PlannedBuilding[], 
   return ev;
 }
 
+/** How the final pick ranks a layout (engine-rs keep.rs): [build sites never reached, character unlocks left open, minus
+ *  the check score]; compared in order, lower is better. */
+export function assess(S: Loaded, layout: Layout, planned: PlannedBuilding[], o: ScoreOpts): [number, number, number] {
+  const { base, L } = buildLayout(S, layout, planned, o.scaffold ?? []);
+  return S.eng.appAssess('', L, base, engineOpts(S, o)).rank;
+}
+
 /** What the town makes per hour, in gold equivalents: resources + XP + build points (economy value), without the
  *  layout rules' penalties and the layout-shape term, which only steer the search. */
 export function townValue(m: Record<string, unknown>): number {
@@ -446,23 +453,32 @@ export function searchOptions(S: Loaded, a: SearchArgs) {
   return { ...engineOpts(S, o), seed: o.seed, ...budget, planned: plan, noReserve: !!o.noReserve, startFrom };
 }
 
-/** One search on engine-rs. With the page's end times the search runs for what is left of each phase (engine-rs has
- *  no deadline of its own), without the aim report (about a second of sensitivity runs: only the best seed's result is
- *  used and the app works out the aim itself, aimView), and a progress report past the last end stops it. A fixed
- *  trial-move budget (opts.iters) runs in full. */
-export function searchOne(S: Loaded, a: SearchArgs, onProgress: (p: { iters: number; best: number; current: number; elapsedMs: number; phase?: number }) => void):
+/** What engine-rs's search reports: `found` (the best layout so far) only when it changed since the last report with it. */
+export interface EngineProgress {
+  iters: number; best: number; current: number; elapsedMs: number; phase?: number; harvests?: number; changed?: number[];
+  found?: Omit<FoundLayout, 'total'>;
+  /** how the layout the search started from ranks (assess), known before it starts */
+  currentRank?: [number, number, number];
+}
+
+/** One search on engine-rs. With the page's end times the whole call ends on them (wallSeconds: the checks of the best
+ *  layout after the search come out of the time too), without the aim report (about a second of sensitivity runs: only
+ *  the best seed's result is used and the app works out the aim itself, aimView), and a progress report past the last
+ *  end stops it. A fixed trial-move budget (opts.iters) runs in full. */
+export function searchOne(S: Loaded, a: SearchArgs, onProgress: (p: EngineProgress) => void):
   SearchRun & { staff?: Record<number, string> } {
   let so: Record<string, unknown> = searchOptions(S, a);
   const fixedIters = !!(a.opts.iters && a.opts.iters > 0);
   const hardEnd = fixedIters ? undefined : a.planEndAt ?? a.endAt;
   if (a.endAt !== undefined && !fixedIters) {
     const now = Date.now();
-    so = { ...so, seconds: Math.max(0.05, (a.endAt - now) / 1000), aimReport: false,
-      ...(a.planEndAt !== undefined ? { planSeconds: Math.max(0.05, (a.planEndAt - Math.max(now, a.endAt)) / 1000) } : {}) };
+    const left = Math.max(0.05, (a.endAt - now) / 1000);
+    so = { ...so, seconds: left, wallSeconds: left, aimReport: false,
+      ...(a.planEndAt !== undefined ? { planWallSeconds: Math.max(0.05, (a.planEndAt - now) / 1000) } : {}) };
   }
   const late = { aborted: false };
   return S.eng.search('', null, { ...so, signal: late }, (p) => {
-    onProgress(p as never);
+    onProgress(p as EngineProgress);
     if (hardEnd !== undefined && Date.now() >= hardEnd + 250) late.aborted = true;
   });
 }

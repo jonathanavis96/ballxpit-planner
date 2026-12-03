@@ -7,7 +7,7 @@ import demoSaveUrl from '../data/demo-town.yankai?url';
 import type { SearchResult } from '../engine';
 import {
   acceptProposal, aimMode, demo, evaluation, go, helperError, helperStatus, layout, loadError, loadSave, map, optimiseTab,
-  original, planned, playMode, proposal, refreshHelper, selected, simHelper, stopSearch, town, tuned, undo,
+  original, planned, playMode, proposal, refreshHelper, selected, simHelper, dropSearch, town, tuned, undo,
 } from '../state';
 
 export type DemoMode = 'manual' | 'auto';
@@ -103,7 +103,7 @@ export function endDemo() {
 
 /** Leave the demo: the sample town is put away and the start screen comes back. */
 export function leaveDemo() {
-  stopSearch();
+  dropSearch();
   batch(() => {
     endDemo();
     resetWalk();

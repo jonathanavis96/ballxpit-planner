@@ -25,6 +25,22 @@ describe('searchOne: ends on the page end time', () => {
     expect(r.aim ?? null).toBeNull();
   }, 20000);
 
+  // 4 Dec: the checks of the best layout (64 harvests and more) ran after the time was up; they now come out of it. And
+  // the best layout so far travels with the progress reports, so Stop can keep it.
+  it('checks its best layout inside the time, says so, and reports the best layout as it finds it', () => {
+    const t0 = Date.now();
+    const seen: { phase?: number; best: number; found?: { layout: object; launch?: unknown } }[] = [];
+    const r = searchOne(S, { start: {}, planned: [], opts: { seed: 1, seconds: 10, aim: 'scripted' } as never, endAt: t0 + 4000 }, (p) => seen.push(p));
+    expect(Date.now() - t0).toBeLessThan(4000 + 3000);
+    expect(seen.at(-1)!.phase).toBe(3);
+    const found = seen.filter((p) => p.found);
+    expect(found.length).toBeGreaterThan(0);
+    expect(Object.keys(found[0].found!.layout).length).toBe(Object.keys(r.layout).length);
+    expect(found.at(-1)!.found!.launch).toBeTruthy();
+    // sent only when it changed
+    expect(new Set(found.map((p) => p.best)).size).toBe(found.length);
+  }, 20000);
+
   it('places planned buildings by planEndAt', () => {
     const t0 = Date.now();
     const r = searchOne(S, { start: {}, planned: [], opts: { seed: 2, seconds: 10, aim: 'scripted', planned: ['kWheatField'] } as never,

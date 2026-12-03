@@ -2,6 +2,7 @@
 // the editor scores at it, the plan carries it, and Undo / Reset to save go back to the save's own launch.
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Evaluation, SearchResult } from './engine';
+import { KEEP_BEST } from './engine/types';
 
 const { evaluate, search } = vi.hoisted(() => ({
   evaluate: vi.fn(async (..._a: unknown[]) => ({ score: { total: 1, metrics: [] } }) as unknown as Evaluation),
@@ -96,11 +97,38 @@ describe('the running search', () => {
     expect(S.proposal.value).toBe(proposal);
   });
 
-  it('stopSearch (Stop, or leaving Optimise) aborts it and nothing is published', async () => {
-    const s = pendingSearch();
+  it('stopSearch (Stop, or leaving Optimise) keeps the best found: it becomes the proposal', async () => {
+    let signal!: AbortSignal;
+    let finish!: (r: SearchResult) => void;
+    search.mockImplementationOnce((...a: unknown[]) => new Promise((res) => { signal = a[4] as AbortSignal; finish = res; }));
+    const run = S.runSearch(opts, () => undefined);
+    expect(S.searching.value).toBe(true);
+    S.stopSearch();
+    expect(signal.aborted).toBe(true);
+    expect(signal.reason).toBe(KEEP_BEST);
+    expect(S.searching.value).toBe(true); // still scoring what it found
+    const r = { ...proposal, stopped: true };
+    finish(r);
+    await expect(run).resolves.toBe(r);
+    expect(S.proposal.value).toBe(r);
+    expect(S.searching.value).toBe(false);
+  });
+
+  it('stopped before it found anything: nothing is published', async () => {
+    pendingSearch();
     const run = S.runSearch(opts, () => undefined);
     S.stopSearch();
+    await expect(run).rejects.toMatchObject({ name: 'AbortError' });
+    expect(S.proposal.value).toBeNull();
+    expect(S.searching.value).toBe(false);
+  });
+
+  it('dropSearch ends it and nothing is published', async () => {
+    const s = pendingSearch();
+    const run = S.runSearch(opts, () => undefined);
+    S.dropSearch();
     expect(s.signal().aborted).toBe(true);
+    expect(s.signal().reason).not.toBe(KEEP_BEST);
     await expect(run).rejects.toMatchObject({ name: 'AbortError' });
     expect(S.proposal.value).toBeNull();
   });
@@ -114,11 +142,11 @@ describe('the running search', () => {
     expect(S.proposal.value).toBeNull();
   });
 
-  it('a search that answers after it was stopped publishes nothing', async () => {
+  it('a search that answers after it was dropped publishes nothing', async () => {
     let finish!: (r: SearchResult) => void;
     search.mockImplementationOnce(() => new Promise((res) => { finish = res; })); // an engine that ignores its signal
     const run = S.runSearch(opts, () => undefined);
-    S.stopSearch();
+    S.dropSearch();
     finish(proposal);
     await expect(run).resolves.toBeNull();
     expect(S.proposal.value).toBeNull();

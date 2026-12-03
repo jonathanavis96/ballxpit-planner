@@ -4,6 +4,9 @@
 // again later. The deterministic order is tried first; when it parks buildings round in a circle (it can, as in
 // Python), an order that tries every blocker and spot and keeps the one that frees the most moves; then seeded random orders (layout.py tries 400; here up to
 // 3,000 within 2.5 s, since the engine's search does not sequence its result), and the shortest found wins.
+// All of it stops at one time limit (4 Dec: on a big town with ~100 moves the lookahead and the 400 random orders, which
+// had none, ran for minutes on the page: it froze, so a search looked like it never ended and could not be stopped). The
+// page runs it in a worker it can end (lib/moveOrder.ts).
 // The random draws use their own generator, so a randomised order can differ from Python's; every result is
 // replay-checked before it is returned.
 import type { BuildingView, Layout, MapInfo, Rot } from '../engine';
@@ -26,7 +29,13 @@ function rng(seed: number) {
 
 interface B { id: number; type: string; name: string; x: number; y: number; rot: Rot }
 
-function once(map: MapInfo, base: BuildingView[], final: Layout, rand: (() => number) | null, lookahead = false): MoveStep[] {
+/** Thrown when the time limit is reached before an order was found. */
+export class OutOfTime extends Error {
+  constructor() { super('no order found in the time allowed'); this.name = 'OutOfTime'; }
+}
+
+function once(map: MapInfo, base: BuildingView[], final: Layout, rand: (() => number) | null, lookahead = false, end = Infinity): MoveStep[] {
+  const inTime = () => { if (performance.now() > end) throw new OutOfTime(); };
   const fp = (t: string, r: number) => map.defs[t]?.fp[r]?.cells ?? [[0, 0]];
   const cellsOf = (b: { type: string; x: number; y: number; rot: number }) => fp(b.type, b.rot).map(([a, c]) => [b.x + a, b.y + c] as [number, number]);
   const relKey = (t: string, r: number) => fp(t, r).map(([a, c]) => k(a, c)).sort().join('|');
@@ -67,6 +76,7 @@ function once(map: MapInfo, base: BuildingView[], final: Layout, rand: (() => nu
   const visited = new Set<string>();
   let guard = 0;
   while (todo.length && guard++ < 500) {
+    inTime();
     let progress = false;
     for (const id of [...todo]) {
       const g = goal.get(id)!;
@@ -103,6 +113,7 @@ function once(map: MapInfo, base: BuildingView[], final: Layout, rand: (() => nu
       visited.add(stateKey());
       let bestPick: { id: number; spot: [number, number, Rot]; score: number } | null = null;
       for (const cand of [...need.keys()]) {
+        inTime();
         const cb = cur.get(cand)!;
         const save = { x: cb.x, y: cb.y, rot: cb.rot };
         for (const [x, y] of candAll) for (let r = 0; r < 4; r++) {
@@ -169,27 +180,29 @@ function once(map: MapInfo, base: BuildingView[], final: Layout, rand: (() => nu
   return steps;
 }
 
-/** The moves from the save (`base`) to `final`, in an order the game can follow. Throws when none was found. */
-export function sequence(map: MapInfo, base: BuildingView[], final: Layout, tries = 3000, budgetMs = 2500): MoveStep[] {
+/** The moves from the save (`base`) to `final`, in an order the game can follow. Throws when none was found (within
+ *  `budgetMs`, the whole call: half of it at most for the lookahead order, the rest for random ones). */
+export function sequence(map: MapInfo, base: BuildingView[], final: Layout, tries = 3000, budgetMs = 5000): MoveStep[] {
+  const t0 = performance.now();
+  const end = t0 + budgetMs;
   try {
-    return once(map, base, final, null);
+    return once(map, base, final, null, false, end);
   } catch { /* the plain order got stuck: try the lookahead order */ }
+  let why: Error;
   try {
-    return once(map, base, final, null, true);
-  } catch (e) {
-    let best: MoveStep[] | null = null;
-    let found = 0;
-    const t0 = performance.now();
-    for (let i = 0; i < tries && found < 40 && (i < 400 || performance.now() - t0 < budgetMs); i++) {
-      try {
-        const s = once(map, base, final, rng(i));
-        found++;
-        if (!best || s.length < best.length) best = s;
-      } catch { /* try the next order */ }
-    }
-    if (!best) throw new Error(`${(e as Error).message} (also after ${tries} randomised orders)`);
-    return best;
+    return once(map, base, final, null, true, t0 + budgetMs / 2);
+  } catch (e) { why = e as Error; }
+  let best: MoveStep[] | null = null;
+  let found = 0;
+  for (let i = 0; i < tries && found < 40 && performance.now() < end; i++) {
+    try {
+      const s = once(map, base, final, rng(i), false, end);
+      found++;
+      if (!best || s.length < best.length) best = s;
+    } catch { /* try the next order */ }
   }
+  if (!best) throw new Error(`${why.message} (also after randomised orders)`);
+  return best;
 }
 
 /** When no order the game can follow exists (every parking choice cycles): each moved building once, from where it

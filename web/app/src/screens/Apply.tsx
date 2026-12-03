@@ -3,7 +3,7 @@ import { engine, PlanRefused } from '../engine';
 import type { Evaluation, PlanCheck } from '../engine';
 import { HARVEST_NOW, HelperError, type Backup, type CheckResult, type Helper } from '../helper/client';
 import { setDemoMode } from '../lib/demo';
-import { currentPlan, demo, evaluation, fileName, go, helperJob, helperStatus, jobToFollow, layout, loadSave, map, original, originalSha1, planned, playMode, readyHelper, refreshHelper, setPlayMode, trackJob, tuned } from '../state';
+import { acceptProposal, currentPlan, demo, evaluation, fileName, go, helperJob, helperStatus, jobToFollow, keptFound, layout, loadSave, map, original, originalSha1, planned, playMode, proposal, readyHelper, searching, refreshHelper, setPlayMode, trackJob, tuned } from '../state';
 import { LaunchPanel, launchInfoOf } from '../components/Launch';
 import { AutoHarvest } from '../components/AutoHarvest';
 import { failureNote } from '../lib/jobOutcome';
@@ -70,9 +70,16 @@ export function Apply() {
         {!check ? <p class="muted">Checking the layout against your save…</p> : check.ok ? (
           nothing ? (
             <>
-              <p>Your layout is the same as the save, so there is nothing to write yet. Find a better layout first, or move buildings yourself.</p>
+              {proposal.value || keptFound.value ? (
+                <p>Your last search found another layout, but it is not in use yet, so there is nothing to write. {proposal.value ? 'Use it here, or look at it first.' : 'Look at it first, then use it.'}</p>
+              ) : searching.value ? (
+                <p>The search is still running. When it ends, press “Use this layout” on the Optimise sheet, then come back here.</p>
+              ) : (
+                <p>Your layout is the same as the save, so there is nothing to write yet. Find a better layout first, or move buildings yourself.</p>
+              )}
               <div class="row">
-                <button type="button" class="btn btn-primary" onClick={() => go('optimise')}>Find a better layout</button>
+                {proposal.value ? <button type="button" class="btn btn-primary" onClick={() => acceptProposal(proposal.value!)}>Use the layout the search found</button> : null}
+                <button type="button" class={proposal.value ? 'btn' : 'btn btn-primary'} onClick={() => go('optimise')}>{proposal.value || keptFound.value ? 'Look at it' : 'Find a better layout'}</button>
                 <button type="button" class="btn" onClick={() => go('town')}>Move buildings on the Town sheet</button>
               </div>
             </>

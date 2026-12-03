@@ -78,6 +78,7 @@ export function createEngine(wasm, gamedata) {
     harvestCadence: (town) => JSON.parse(wrap(() => e.harvestCadence(T(town)))),
     ownedTiles: (town, extraChunks = []) => JSON.parse(wrap(() => e.ownedTiles(T(town), J(extraChunks)))),
     appEvaluate: (town, L, base, opts) => JSON.parse(wrap(() => e.appEvaluate(T(town), J(L), J(base), J(opts)))),
+    appAssess: (town, L, base, opts) => JSON.parse(wrap(() => e.appAssess(T(town), J(L), J(base), J(opts)))),
     validateBlds: (town, L) => JSON.parse(wrap(() => e.validateBlds(T(town), J(L)))),
     appEcon: (town, opts) => JSON.parse(wrap(() => e.appEcon(T(town), J(opts)))),
     appHarvestView: (town, L, base, opts, buildAll = false, replay = null) =>

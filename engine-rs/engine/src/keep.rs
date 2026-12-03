@@ -1,7 +1,8 @@
-//! The current layout is always a candidate (director, 3 Dec): a search never walks away from a layout that passes
-//! to propose one that does not. layout.py's final pick has the save's layout as a row ("earlier: current (save)") and
-//! logs "kept the current layout" when nothing beats it; this is the same guarantee for engine-rs's own search
-//! (layout::search, `bxp search`, the web app), on layout.assess's rules.
+//! The current layout is always a candidate (director, 3 Dec): a search never proposes a layout the check ranks below
+//! the save's own. layout.py's final pick has the save's layout as a row ("earlier: current (save)") and logs "kept the
+//! current layout" when nothing beats it; this is the same guarantee for engine-rs's own search (layout::search, `bxp
+//! search`, the web app). Ranked by the check score; only build first and unlock first come above it (no trap veto, and
+//! a layout that breaks a layout rule but checks higher is still offered).
 
 use crate::economy::{bp_left, needs_bp, unlocks_char};
 use crate::geometry::{Bld, Tiles};
@@ -15,7 +16,7 @@ pub const SITE_REACH_BP: f64 = 1.0;
 
 /// layout.assess, the parts the pick's acceptance reads: the check score (CHECK_RUNS harvests), tiles breaking the
 /// resource-tile rule, build sites not reached, character unlocks not finished in one harvest (the score's own
-/// runs), runs of pocket_check (12) that trap a worker. ok: all four 0.
+/// runs), runs of pocket_check (12) that trap a worker (reported; never a veto).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Assess {
     pub check: f64,
@@ -29,8 +30,15 @@ pub struct Assess {
 }
 
 impl Assess {
+    /// Every rule kept (what the search's summary calls acceptable).
     pub fn ok(&self) -> bool {
         self.dead == 0 && self.unreached == 0 && self.unlock_open == 0 && self.trapped == 0
+    }
+    /// What puts one layout above another: the fewest build sites never reached (build first), then the fewest character
+    /// unlocks left open (unlock first), then the check score. Nothing else excludes a layout: what a trapped worker or
+    /// a resource tile out of reach loses is already in the check score (3 and 4 Dec).
+    pub fn rank(&self) -> (usize, usize, f64) {
+        (self.unreached, self.unlock_open, -self.pick)
     }
     pub fn text(&self) -> String {
         format!(
@@ -76,11 +84,10 @@ pub fn assess(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, base: &[Bld], launch: &L
     Assess { check, pick, dead, unreached, unlock_open, trapped }
 }
 
-/// Keep the current layout instead of the search's best? When the current one passes and the best does not, or both
-/// pass and the best's check score is not above the current's (layout.pick_final: the best check among the rows that
-/// pass; a tie keeps the current layout, which needs no moves).
+/// Keep the current layout instead of the search's best? When the best does not rank above it (Assess::rank; a tie
+/// keeps the current layout, which needs no moves).
 pub fn keep_current(cur: &Assess, best: &Assess) -> bool {
-    cur.ok() && (!best.ok() || best.pick <= cur.pick)
+    cur.rank() <= best.rank()
 }
 
 #[cfg(test)]
@@ -91,16 +98,26 @@ mod tests {
         Assess { check, pick: check, dead, unreached: 0, unlock_open: 0, trapped }
     }
 
-    /// A passing current layout is never given up for a best that fails, whatever its check score (05:25 on 3 Dec:
-    /// the search reported nothing acceptable); a passing best above it wins; a failing current one never blocks.
+    /// The best check score wins, whatever rules either breaks, except that a layout leaving a build site unreached or
+    /// an unlock open never replaces one that does not.
     #[test]
     fn current_layout_kept() {
-        assert!(keep_current(&a(-3000.0, 0, 0), &a(-1800.0, 17, 12)));
+        // 05:25 on 3 Dec: 17 dead tiles and traps; kept there by those rules, here by the check score when it is higher
+        assert!(keep_current(&a(-1500.0, 0, 0), &a(-1800.0, 17, 12)));
+        assert!(!keep_current(&a(-3000.0, 0, 0), &a(-1800.0, 17, 12)));
         assert!(keep_current(&a(500.0, 0, 0), &a(400.0, 0, 0)));
         assert!(keep_current(&a(500.0, 0, 0), &a(500.0, 0, 0)));
         assert!(!keep_current(&a(500.0, 0, 0), &a(600.0, 0, 0)));
-        assert!(!keep_current(&a(500.0, 22, 0), &a(-2000.0, 17, 12)));
-        assert!(!keep_current(&a(500.0, 0, 1), &a(100.0, 0, 0)));
+        // a failing current layout is kept too when nothing beats it
+        assert!(keep_current(&a(500.0, 22, 0), &a(-2000.0, 17, 12)));
+        assert!(!keep_current(&a(500.0, 0, 0), &a(600.0, 3, 1)));
+        // build first, then unlock first, above any check score
+        let unbuilt = Assess { unreached: 1, ..a(9000.0, 0, 0) };
+        let open = Assess { unlock_open: 1, ..a(9000.0, 0, 0) };
+        assert!(keep_current(&a(500.0, 0, 0), &unbuilt));
+        assert!(keep_current(&a(500.0, 0, 0), &open));
+        assert!(!keep_current(&unbuilt, &a(500.0, 0, 0)));
+        assert!(!keep_current(&unbuilt, &open));
         // a best whose check a trapped worker lifts is ranked without the lift (layout.assess check_pick)
         let lifted = Assess { pick: 450.0, ..a(520.0, 0, 0) };
         assert!(keep_current(&a(500.0, 0, 0), &lifted));

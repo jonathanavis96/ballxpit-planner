@@ -6,7 +6,7 @@
 
 import type { Engine } from '@ballxpit/engine-wasm';
 import type { GameData } from './engine-types';
-import { type Loaded, type SearchArgs, aimView, bestLaunch, buyNextStep, buyNextView, buyOpts, econ, evaluate, harvestView, loadSave, mapInfo, searchOne } from './core';
+import { type EngineProgress, type Loaded, type SearchArgs, aimView, assess, bestLaunch, buyNextStep, buyNextView, buyOpts, econ, evaluate, harvestView, loadSave, mapInfo, searchOne } from './core';
 
 let gd: GameData | null = null;
 let eng: Promise<Engine> | null = null;
@@ -45,7 +45,13 @@ self.onmessage = async (e: MessageEvent<Msg>) => {
       }
       case 'evaluate': {
         const [l, p, o] = args as never[];
-        value = evaluate(need(), l, p, o);
+        const t = performance.now();
+        value = { ...evaluate(need(), l, p, o), ms: performance.now() - t };
+        break;
+      }
+      case 'assess': {
+        const [l, p, o] = args as never[];
+        value = assess(need(), l, p, o);
         break;
       }
       case 'econ':
@@ -96,14 +102,18 @@ self.onmessage = async (e: MessageEvent<Msg>) => {
         // throttled by wall time (each phase's elapsedMs starts again at 0); a phase change always goes through
         // (the report a phase ended on is sent before the next phase's first, so the counts add up)
         let last = -Infinity, lastPhase = 0;
-        let held: unknown = null;
-        const onProgress = (p: { phase?: number }) => {
+        let held: EngineProgress | null = null;
+        // the best layout travels only when it changed: one a throttled report carried goes with the next report sent
+        let found: EngineProgress['found'];
+        const send = (p: EngineProgress) => { post({ id, progress: found ? { ...p, found } : p }); found = undefined; };
+        const onProgress = (p: EngineProgress) => {
           const t = performance.now();
           const ph = p.phase ?? 1;
-          if (ph !== lastPhase && held) post({ id, progress: held });
+          if (ph !== lastPhase && held) send(held);
+          if (p.found) found = p.found;
           if (t - last >= 400 || ph !== lastPhase) {
             last = t; lastPhase = ph; held = null;
-            post({ id, progress: p });
+            send(p);
           } else held = p;
         };
         const r = searchOne(need(), args[0] as SearchArgs, onProgress);

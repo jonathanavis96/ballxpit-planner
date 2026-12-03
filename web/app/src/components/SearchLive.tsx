@@ -52,6 +52,14 @@ export function SearchLive({ p, h, running, aim, map }: { p: SearchProgress | nu
     e.n++; names.set(b.name, e);
   }
   const left = p ? Math.max(0, Math.ceil((p.budgetMs - p.elapsedMs) / 1000)) : null;
+  const secs = (n: number) => `about ${Math.max(1, n)} s`;
+  // what it is doing: the last step (checking the best layouts, then scoring the one to show) comes out of the time set
+  const doing = !running || !p ? '' : p.stopping ? ' · scoring the best layout found so far'
+    : p.finishing ? ' · scoring the best layout'
+    : p.phase === 3 ? ` · checking the best layouts${left ? `, ${secs(left)}` : ''}`
+    : !(p.iters > 0) ? ' · starting the searches'
+    : p.phase === 2 ? ' · placing planned buildings'
+    : left ? ` · ${left} s left` : ' · checking the best layouts';
   return (
     <div class={`live${running ? ' is-running' : ''}`}>
       <div class="live-aim">
@@ -66,7 +74,7 @@ export function SearchLive({ p, h, running, aim, map }: { p: SearchProgress | nu
           <span style={{ transform: `scaleX(${pct / 100})` }} />
         </div>
         <span class="live-time-text">{p ? `${(p.elapsedMs / 1000).toFixed(1)} s of ${Math.round(p.budgetMs / 1000)} s` : 'Starting the searches…'}
-          {!running ? '' : p?.finishing ? ' · scoring the best layout' : p && !(p.iters > 0) ? ' · starting the searches' : p?.phase === 2 ? ' · placing planned buildings' : left != null ? ` · ${left} s left` : ''}</span>
+          {doing}</span>
       </div>
 
       <div class="live-best">

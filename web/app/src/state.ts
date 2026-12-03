@@ -5,6 +5,8 @@ import type { AimMode, EconInfo, Evaluation, LaunchExact, Layout, MapInfo, Plann
 import { HelperError, helperBase, mockHelper, pairHelper, readPairLink, realHelper, type Helper, type HelperStatus, type Job } from './helper/client';
 import { localNetworkState, offlineMessage, type LocalNetworkState } from './lib/localNetwork';
 import { measureRefreshRate } from './lib/framerate';
+import { foundKeeper, storedFound, type StoredFound } from './lib/foundStore';
+import { KEEP_BEST } from './engine/types';
 
 export type Route = 'start' | 'town' | 'optimise' | 'apply' | 'upgrades' | 'characters' | 'harvest';
 export const ROUTES: { id: Route; label: string }[] = [
@@ -209,29 +211,67 @@ export function proposalLaunch(p: SearchResult): TunedLaunch | null {
 }
 
 let searchRun: AbortController | null = null;
+/** A search is running (or the best layout of a stopped one is being scored), whatever sheet is open. */
+export const searching = signal(false);
 
-/** Search from the layout being edited. One search at a time: starting one stops the last. Its result becomes the
- *  proposal only while it is still the current search (not stopped, no other save loaded); a stopped search rejects
- *  with an AbortError. */
+/** Search from the layout being edited. One search at a time: starting one drops the last. Its result becomes the
+ *  proposal only while it is still the current search (no newer one, no other save loaded); a stopped search's result is
+ *  the best layout it had found (an AbortError when it had none). */
 export async function runSearch(opts: SearchOpts, onProgress: (p: SearchProgress) => void): Promise<SearchResult | null> {
-  stopSearch();
+  dropSearch();
   const ac = new AbortController();
   searchRun = ac;
+  showSeq++;
+  searching.value = true;
+  // what a search finds also goes to the browser's storage, so a tab that dies or is closed does not lose it
+  const keeper = demo.value ? null : foundKeeper(originalSha1, opts);
   try {
-    const res = await engine.search(layout.value, planned.value, opts, onProgress, ac.signal);
-    if (ac.signal.aborted || searchRun !== ac) return null;
+    const res = await engine.search(layout.value, planned.value, opts, (p) => {
+      if (searchRun !== ac) return; // dropped: another save or another search
+      keeper?.progress(p);
+      onProgress(p);
+    }, ac.signal);
+    if (searchRun !== ac || (ac.signal.aborted && ac.signal.reason !== KEEP_BEST)) return null;
+    keeper?.result(res);
     proposal.value = res;
     return res;
   } finally {
-    if (searchRun === ac) searchRun = null;
+    if (searchRun === ac) { searchRun = null; searching.value = false; }
   }
 }
 
-/** Stop the running search, if any (the Stop button, leaving Optimise, loading another save). */
+/** Stop the running search and keep the best layout it found (the Stop button, leaving Optimise). */
 export function stopSearch() {
+  searchRun?.abort(KEEP_BEST);
+}
+/** End the running search and drop what it found (another save loaded, a new search, the demo starts or ends). */
+export function dropSearch() {
   const ac = searchRun;
   searchRun = null;
+  searching.value = false;
   ac?.abort();
+}
+
+/** The layout the last search on this save found, kept in the browser (lib/foundStore.ts): offered again when the page was
+ *  closed or stopped answering before it was used. Null once it is the editor's layout, or discarded. */
+export const keptFound = computed<StoredFound | null>(() => {
+  const f = storedFound.value;
+  if (!f || demo.value || f.sha1 !== originalSha1.value || proposal.value || searching.value) return null;
+  const same = Object.entries(f.layout).every(([id, p]) => {
+    const q = layout.value[Number(id)];
+    return q && q.x === p.x && q.y === p.y && (q.rot - p.rot) % 4 === 0;
+  });
+  return same && f.planned.length === planned.value.length ? null : f;
+});
+let showSeq = 0;
+/** Make the kept layout the proposal again: scored now, at the launch and settings it was found with. */
+export async function showKeptFound(f: StoredFound): Promise<void> {
+  const gen = original.value, seq = ++showSeq;
+  const l = { ...layout.value, ...f.layout };
+  const evaluation = await engine.evaluate(l, f.planned, { ...searchScoreOpts(), aim: f.aim ?? aimMode.value, launch: f.launch, staff: f.staff });
+  // another save, a search, Forget it or another proposal came first: it is not shown over them
+  if (original.value !== gen || seq !== showSeq || searching.value || proposal.value || demo.value || storedFound.value?.at !== f.at) return;
+  proposal.value = { layout: f.layout, planned: f.planned, evaluation, iters: f.iters, movesPerSec: 0, launch: f.launch };
 }
 
 /** Use a search proposal: its layout, planned buildings and the launch it was scored at go into the editor (undoable). */
@@ -242,13 +282,14 @@ export function acceptProposal(p: SearchResult) {
 
 // ---- loading a save ----
 export async function loadSave(bytes: Uint8Array, name = 'meta1.yankai', opts: { applied?: boolean } = {}) {
-  stopSearch();
+  dropSearch();
   // after the helper wrote the edited layout: the save has its positions but not its launch or planned buildings
   const kept = opts.applied ? { tuned: tuned.value, planned: planned.value } : { tuned: null, planned: [] };
   loading.value = true;
   loadError.value = null;
   try {
     const r = await engine.load(bytes);
+    dropSearch(); // one started while the save was being read ran on the last save
     batch(() => {
       original.value = bytes;
       originalSha1.value = null;

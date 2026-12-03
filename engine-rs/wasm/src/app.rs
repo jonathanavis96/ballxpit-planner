@@ -226,6 +226,19 @@ impl WasmEngine {
         Ok(out.to_string())
     }
 
+    /// appAssess(town, blds, base, opts): how the final pick ranks a layout at the opts' launch and staff (keep.rs
+    /// Assess::rank, lower is better): {"rank": [sites unreached, unlocks open, -check score], "text"}. For a search that
+    /// was stopped before its own checks.
+    #[wasm_bindgen(js_name = appAssess)]
+    pub fn app_assess(&self, town_json: &str, blds_json: &str, base_json: &str, opts_json: &str) -> Result<String, JsValue> {
+        let c = self.call(town_json, opts_json)?;
+        let l = blds_of(blds_json)?;
+        let base = blds_of(base_json)?;
+        let a = bxp_engine::keep::assess(&c.ctx, &l, &c.tiles, &base, &c.ctx.launch);
+        let r = a.rank();
+        Ok(json!({"rank": [r.0, r.1, r.2], "text": a.text()}).to_string())
+    }
+
     /// appEcon(town, opts): the values (economy.derive_values) and the table that explains them.
     #[wasm_bindgen(js_name = appEcon)]
     pub fn app_econ(&self, town_json: &str, opts_json: &str) -> Result<String, JsValue> {

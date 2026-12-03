@@ -342,11 +342,26 @@ export interface SearchProgress {
   harvests?: number;
   /** building ids the best layout so far has moved or turned from the save */
   changed?: number[];
-  /** 1 while searching the layout, 2 while placing planned buildings */
+  /** 1 while searching the layout, 2 while placing planned buildings, 3 while a search checks its best layout */
   phase?: number;
   /** true once every search has stopped and the best layout is being scored for the result */
   finishing?: boolean;
+  /** true after Stop: the searches are ended and the best layout found so far is being scored */
+  stopping?: boolean;
+  /** the best layout of all the searches so far (what Stop keeps) */
+  found?: FoundLayout | null;
 }
+
+/** A layout a search has found so far, with the launch and Gold Mine staff it was scored at. */
+export interface FoundLayout {
+  layout: Layout; planned: PlannedBuilding[]; launch?: WorldLaunch; staff?: Record<number, string>;
+  /** the search's own score of it */
+  total: number;
+}
+
+/** AbortSignal reason of a search that is stopped but keeps the best layout found so far (Stop, leaving Optimise): the
+ *  search resolves with it, scored. Any other reason drops it (another save loaded, a new search). */
+export const KEEP_BEST = 'keep-best';
 
 /** Where a search's wall time went (engine-rs in Web Workers), measured on the page. */
 export interface SearchTiming {
@@ -372,6 +387,8 @@ export interface SearchResult {
   searches?: { seed: number; best: number; iters: number; engine?: 'rust' }[];
   /** where the wall time went (in-browser engine only) */
   timing?: SearchTiming;
+  /** Stop came before the time was up: the best layout found until then */
+  stopped?: boolean;
 }
 
 export interface Change { id: number; type: string; from: [number, number, number]; to: [number, number, number] }
@@ -430,6 +447,8 @@ export interface AppEngine {
   load(bytes: Uint8Array): Promise<{ town: Town; map: MapInfo; econ: EconInfo | null }>;
   econ(opts: ScoreOpts): Promise<EconInfo | null>;
   evaluate(layout: Layout, planned: PlannedBuilding[], opts: ScoreOpts): Promise<Evaluation>;
+  /** The searches run until their time is up, or `signal` aborts: with the reason KEEP_BEST the best layout found so far
+   *  is scored and returned (an AbortError when there is none yet), else it rejects with an AbortError at once. */
   search(start: Layout, planned: PlannedBuilding[], opts: SearchOpts,
          onProgress: (p: SearchProgress) => void, signal: AbortSignal): Promise<SearchResult>;
   writeSave(original: Uint8Array, plan: Plan): Promise<WriteResult>;
