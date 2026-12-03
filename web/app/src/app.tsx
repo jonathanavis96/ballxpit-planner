@@ -1,6 +1,7 @@
 import { useEffect } from 'preact/hooks';
 import { engine } from './engine';
-import { canRedo, canUndo, go, helperStatus, map, playMode, redo, route, ROUTES, town, undo } from './state';
+import { canRedo, canUndo, demo, go, helperStatus, map, playMode, redo, route, ROUTES, simHelper, town, undo } from './state';
+import { DemoTour } from './components/DemoTour';
 import { Start } from './screens/Start';
 import { TownScreen } from './screens/Town';
 import { Optimise } from './screens/Optimise';
@@ -56,13 +57,14 @@ export function App() {
         <div class="mast-tools">
           {t ? (
             <button type="button" class="save-chip" onClick={() => go('start')} title="Load another save, or switch between Manual and Fully automated">
-              <span>Your town</span><span class="dot" /><span>Day {t.cur_day}</span><span class="dot" />
-              <span class={helperStatus.value ? 'is-on' : ''}>{helperStatus.value ? 'Helper on' : playMode.value === 'auto' ? 'Helper off' : 'Manual'}</span>
+              <span>{demo.value ? 'Sample town' : 'Your town'}</span><span class="dot" /><span>Day {t.cur_day}</span><span class="dot" />
+              <span class={helperStatus.value ? 'is-on' : ''}>{helperStatus.value ? (simHelper.value ? 'Simulated helper' : 'Helper on') : playMode.value === 'auto' ? 'Helper off' : 'Manual'}</span>
             </button>
           ) : null}
           <CrtToggle />
         </div>
       </header>
+      {loaded ? <DemoTour /> : null}
 
       <main class={`screen screen-${screen}`} id="main">
         {screen === 'start' && <Start />}

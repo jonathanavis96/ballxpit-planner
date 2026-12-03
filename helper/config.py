@@ -29,6 +29,7 @@ DEFAULTS = {
                                  # if Steam Cloud is off for BALL x PIT (the cache then never updates)
     "cloud_wait": 180,           # seconds to wait for Steam's exit sync after the game closes
     "quit_timeout": 60,
+    "menu_save_timeout": 30,   # s: Esc -> Main Menu must change meta1.yankai within this (helper/pause.py)
     "launch_timeout": 120,
     "menu_timeout": 180,         # seconds from launch to the main menu
     "gone_timeout": 90,          # seconds from clicking Continue to the menu leaving the screen

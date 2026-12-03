@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
-  PlanRefused, type Town, checkPlan, readSave, readSaveWithLaunch, writeSave,
+  PlanRefused, type Town, checkPlan, loadLaunch, readSave, readSaveWithLaunch, writeSave,
 } from "../index.js";
+import { parseOdin } from "../src/odin.js";
 import { buildSave, saveLayoutOf } from "../src/writer.js";
 import { ownedTiles, placeFree, townFromSave } from "../src/geometry.js";
 import { gd, rawSave, repoJson } from "./helpers.js";
@@ -100,5 +101,32 @@ describe("save writer", () => {
       const strip = (t: Town) => ({ ...t, buildings: t.buildings.map(({ x, y, w, h, world, rotation, cells, ...rest }) => rest) });
       expect(strip(after)).toEqual(strip(before));
     }
+  });
+
+  itRaw("writes the harvest launch (LastHarvestX / LastHarvestAim) and nothing else", () => {
+    const own = saveLayoutOf(save!, G);
+    const root0 = parseOdin(save!) as any; // eslint-disable-line @typescript-eslint/no-explicit-any
+    // the save's own launch: byte-identical
+    const same = buildSave(save!, new Map(), new Map(), G, { x: root0.LastHarvestX, aim: root0.LastHarvestAim.$items });
+    expect(Buffer.from(same.bytes).equals(Buffer.from(save!))).toBe(true);
+    const deg = 86.15879821695022;
+    const plan = { launch_exact: { x_world: 12.5, aim: [Math.cos((deg * Math.PI) / 180), Math.sin((deg * Math.PI) / 180)] } };
+    const r = buildSave(save!, new Map(), new Map(), G, loadLaunch(plan));
+    const root = parseOdin(r.bytes) as any; // eslint-disable-line @typescript-eslint/no-explicit-any
+    expect(root.LastHarvestX).toBe(Math.fround(12.5));
+    expect(root.LastHarvestAim.$items).toEqual(plan.launch_exact.aim.map(Math.fround));
+    expect(r.moved).toEqual([]);
+    expect(saveLayoutOf(r.bytes, G)).toEqual(own);
+    expect(r.launch!.to.angle_deg).toBeCloseTo(deg, 4);
+    let diff = 0;
+    for (let i = 0; i < r.bytes.length; i++) if (r.bytes[i] !== save![i]) diff++;
+    expect(diff).toBeLessThanOrEqual(12);
+    const bad: [object, RegExp][] = [
+      [{ launch_exact: { x_world: 12.5, aim: [0.99, 0.1411] } }, /outside the game's 20-160 degree range/],
+      [{ launch_exact: { x_world: 12.5, aim: [0.5, 0.5] } }, /is not a unit vector/],
+      [{ launch_exact: { x_world: 99, aim: [0, 1] } }, /outside the launcher's range/],
+    ];
+    for (const [p, why] of bad) expect(() => buildSave(save!, new Map(), new Map(), G, loadLaunch(p))).toThrow(why);
+    expect(() => loadLaunch({ final: [] })).toThrow(/no 'launch_exact'/);
   });
 });

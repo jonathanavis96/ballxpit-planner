@@ -121,6 +121,7 @@ Endpoints (JSON unless noted; long actions return `{ "job": id }` and are polled
 | `GET /api/job/<id>` | `{ status: running|done|failed, steps: [{ name, ok, detail }], log: [...] }` |
 | `GET /api/backups` | `[{ id, time, files, note }]` |
 | `POST /api/restore` `{ id }` | job: quit the game, put that backup back, relaunch |
+| `POST /api/harvest` `{ plan, options? }` | job (`helper/harvest.py`): write the plan's `launch_exact` into `LastHarvestX` / `LastHarvestAim` (through the apply job, only when the save does not hold it), open harvest mode, check the camera and the worker order, put the cursor on the aim ray's far point, read the preview line back (launcher x within 0.1 tile, angle within max(0.5, 2.5 sigma) degrees), click, close the summary, read the recorded launch and the resources gathered. `options`: `mode` (`save` / `keys`), `dry_run`, `apply_layout` (not with `keys`: 400), `any_order`, `record`. A plan placing a building the save does not hold fails the job at its first step, before anything is touched. Frames stay in the job folder |
 
 The helper never accepts save bytes from the page: it builds the new save itself from a fresh copy with
 `tools/save_layout.py`, so a bug in the browser cannot write a broken file.

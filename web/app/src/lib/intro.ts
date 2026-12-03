@@ -4,11 +4,57 @@ import type { BuildingView, HarvestViewResult, MapInfo } from '../engine';
 import type { Replay } from './replay';
 import { centre, type Pose } from './scene';
 
+/** A launch in world units: the lift's x, the aim vector and the worker order. */
+export interface IntroLaunch { x: number; aim: [number, number]; order?: string[] }
+
 export interface IntroData {
   moved: number;
   map: MapInfo;
-  before: { buildings: BuildingView[]; harvest: HarvestViewResult };
-  after: { buildings: BuildingView[]; harvest: HarvestViewResult };
+  /** the decoded save the town comes from (data/fixtures/...) */
+  source?: string;
+  /** the plan tools/layout.py accepted, and the pocket check's trapped runs on both layouts */
+  plan?: { acceptable: boolean; harvestsPerHour?: number; pocket: { before: number; after: number; runs: number } };
+  before: { buildings: BuildingView[]; harvest: HarvestViewResult; launch?: IntroLaunch };
+  after: { buildings: BuildingView[]; harvest: HarvestViewResult; launch?: IntroLaunch };
+}
+
+/** How much of the town a shown harvest's workers cross: the owned tiles their paths pass through (map units, tile x
+ *  spans [x, x + 1]), sampled every 1/8 tile along each leg; a sample within 0.05 tile of an edge counts for neither
+ *  side (bounces sit on edges). A layout that keeps the workers in one corner or one strip covers few. */
+export function coverage(h: Pick<HarvestViewResult, 'paths'>, tiles: [number, number][]): number {
+  const own = new Set(tiles.map(([x, y]) => `${x},${y}`));
+  const seen = new Set<string>();
+  const inner = (v: number) => { const f = v - Math.floor(v); return f > 0.05 && f < 0.95; };
+  for (const p of h.paths) {
+    for (let i = 1; i < p.points.length; i++) {
+      const [x0, y0] = p.points[i - 1], [x1, y1] = p.points[i];
+      const n = Math.max(1, Math.floor(Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0)) * 8));
+      for (let k = 0; k <= n; k++) {
+        const x = x0 + ((x1 - x0) * k) / n, y = y0 + ((y1 - y0) * k) / n;
+        const key = `${Math.floor(x)},${Math.floor(y)}`;
+        if (inner(x) && inner(y) && own.has(key)) seen.add(key);
+      }
+    }
+  }
+  return seen.size;
+}
+
+/** What one shown harvest did, from its replay's last frame (lib/replay replayFrame: bounces and got). */
+export interface Totals { bounces: number; bp: number; kWheat: number; kWood: number; kStone: number; kGold: number }
+export const RESOURCES = ['kWheat', 'kWood', 'kStone', 'kGold'] as const;
+const RES_WORD: Record<(typeof RESOURCES)[number], string> = { kWheat: 'wheat', kWood: 'wood', kStone: 'stone', kGold: 'gold' };
+export const totals = (f: { bounces: number; got: Record<string, number> }): Totals => ({
+  bounces: f.bounces, bp: f.got.bp ?? 0, kWheat: f.got.kWheat ?? 0, kWood: f.got.kWood ?? 0, kStone: f.got.kStone ?? 0, kGold: f.got.kGold ?? 0,
+});
+/** The resources the new layout's harvest brings in more of. */
+export const gains = (b: Totals, a: Totals) => RESOURCES.filter((r) => a[r] > b[r]);
+
+/** The after scene's line: what the new layout does better on this harvest, in its own numbers. Only gains are named;
+ *  the build points lead (every build site must be reached: the search's build-first rule). */
+export function afterLine(b: Totals, a: Totals): string {
+  const hits = (n: number) => `${n} building ${n === 1 ? 'hit' : 'hits'}`;
+  const parts = [`${hits(a.bp)} instead of ${b.bp}`, ...gains(b, a).map((r) => `${a[r]} ${RES_WORD[r]} instead of ${b[r]}`)];
+  return `The workers spread over the town: ${parts.join(', ')}.`;
 }
 
 /** Replay speed in the intro: a 14 s harvest plays in about 6 s. */

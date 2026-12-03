@@ -1,0 +1,292 @@
+"""Make the game write its save through its own pause menu: Esc, the pause menu, Main Menu (and any confirm), the
+main menu. SaveMgr writes meta1.yankai only after a MarkMetaDirty (plus 5 s) or on Main Menu / Quit; closing the
+window does not save, so a write after CloseMainWindow rolls the town back to the game's last own save
+(sim-accuracy finding, 2 December).
+
+Every screen on the way is told by template, like the notices (tools/harvest_aim.dialog_kind): the pause screens are
+described in data/ref/pause_menu.json, each with its template (data/ref/pause_<name>.png), the box it is searched
+in, and the point to click on it. Anything else stops the step without a click. The main menu itself is
+harvest_aim.menu_check (helper/host.py's IsMenu).
+
+Templates (checked live, 2 December 19:27-19:28). The pause menu (title "Paused"; Resume, Encyclopedia, Settings,
+Return to Main Menu, Join us on Discord, Quit) is cut from a screenshot,
+data/ref/user/pause-menu-reference-2000x1125.webp (the 2560x1440 game image at 2000x1125), scaled back by 1.28 into
+the game window of a 2560x1509 capture (y + 69, tools/harvest_aim.GAME_WINDOW). Return to Main Menu opens a confirm
+dialog ("Are you sure you want to return to the main menu? Your progress will be saved." Yes / No), cut from the
+live frame data/ref/user/pause-confirm-live-1928.webp. `python3 -m helper.pause cut` writes data/ref/pause_*.png and
+data/ref/pause_menu.json. The sequence Esc -> Return to Main Menu -> Yes was run by hand at 19:28 (the save was
+written at 19:28:08; before it, 19:26:17), and the templates match the live frames (pause-menu-live-1927.webp:
+title 0.97, buttons 0.92-0.94; the confirm 1.00).
+
+Each screen is told by its title (the confirm before the pause menu: the menu stays dimmed behind the dialog, and a
+dimmed title does not count). Before a click, every button of that screen must be found in its box, and the click
+goes to the centre of its click button (Return to Main Menu; Yes) where it was found. Anything else (an unknown
+screen, a missing button, a main menu without a new save) stops without a click and keeps the frame.
+
+The save through this menu is required before any quit: the game writes meta1.yankai only after a MarkMetaDirty or
+on the way to the main menu, and some changes do not mark it (a queued upgrade, 2 December 19:26: stone spent on
+screen, the save still old two minutes later). Closing the window would lose them.
+"""
+import json
+import os
+import sys
+import time
+
+from .config import ROOT
+
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+
+# The screen is read with tools/harvest_aim.py (NumPy, SciPy, Pillow). They are imported only when a running game has
+# to be saved: apply and restore with the game closed need plain Python (helper/README.md).
+EXTRAS = (("numpy", "numpy"), ("scipy", "scipy"), ("PIL", "pillow"))  # (module, pip package)
+INSTALL = "py -m pip install " + " ".join(p for _, p in EXTRAS)
+
+
+def missing_extras():
+    """The pip packages the pause-menu step needs that this Python cannot import."""
+    import importlib
+    out = []
+    for mod, pkg in EXTRAS:
+        try:
+            importlib.import_module(mod)
+        except ImportError:
+            out.append(pkg)
+    return out
+
+
+def _ha():
+    import harvest_aim
+    return harvest_aim
+
+CONFIG = os.path.join(ROOT, "data", "ref", "pause_menu.json")
+MATCH_MIN = 0.8        # NCC of a screen's template (the notices: 1.00 known, 0.27 at most otherwise)
+BRIGHT_MIN = 120       # 95th percentile grey of the matched template area: on top, not dimmed under something
+MAX_SCREENS = 4        # pause, confirm, ... then the main menu; more than this is a loop: stop
+SOURCE = os.path.join(ROOT, "data", "ref", "user", "pause-menu-reference-2000x1125.webp")
+SOURCE_SCALE = 2560 / 2000  # the screenshot is the 2560x1440 game image at 2000x1125
+# text boxes (x0, y0, x1, y1) in the screenshot's 2000x1125 pixels, 8 px around the bright text
+SOURCE_BOXES = {"title": (924, 109, 1073, 171), "resume": (929, 245, 1068, 298),
+                "main_menu": (819, 621, 1178, 673), "quit": (959, 871, 1038, 923)}
+CONFIRM_SOURCE = os.path.join(ROOT, "data", "ref", "user", "pause-confirm-live-1928.webp")  # a live capture already
+# text boxes in the live confirm capture's own pixels, 8 px around the bright text
+CONFIRM_BOXES = {"question": (804, 629, 1751, 768), "yes": (1052, 835, 1143, 890), "no": (1424, 835, 1491, 890)}
+SEARCH_PAD = 60  # px around each template's place in the screenshot (a live frame may sit a little elsewhere)
+EXAMPLE = {
+    "screens": {
+        "pause": {"template": "pause_pause.png", "search": [900, 300, 1660, 700], "click": [1280, 900],
+                  "note": "the pause menu (Esc in the town view); click = its Main Menu button"},
+        "confirm": {"template": "pause_confirm.png", "search": [900, 400, 1660, 800], "click": [1180, 860],
+                    "note": "a confirm dialog after Main Menu, if the game has one; click = Yes"},
+    },
+}
+
+
+def load_config(path=None):
+    path = path or CONFIG
+    if not os.path.exists(path):
+        return None
+    c = json.load(open(path))
+    ref = os.path.dirname(path)
+    for s in c.get("screens", {}).values():
+        for t in [s["template"]] + [b["template"] for b in (s.get("buttons") or {}).values()]:
+            if not os.path.exists(os.path.join(ref, t)):
+                return None
+    c["dir"] = ref
+    return c
+
+
+def capture_from_source(src=SOURCE):
+    """A 2000x1125 screenshot as the helper would capture the game monitor: 2560x1509, the game window at
+    tools/harvest_aim.GAME_WINDOW (scaled by 1.28), black above it."""
+    ha = _ha()
+    from PIL import Image
+    gx, gy, gw, gh = ha.GAME_WINDOW
+    im = Image.open(src).convert("RGB").resize((gw, gh), Image.LANCZOS)
+    out = Image.new("RGB", (ha.W, ha.H_PX))
+    out.paste(im, (gx, gy))
+    return out
+
+
+def _to_capture(box):
+    ha = _ha()
+    gx, gy = ha.GAME_WINDOW[:2]
+    return [round(gx + v * SOURCE_SCALE) if i % 2 == 0 else round(gy + v * SOURCE_SCALE) for i, v in enumerate(box)]
+
+
+def cut(src=SOURCE, ref_dir=None):
+    """Write data/ref/pause_{title,resume,main_menu,quit}.png and data/ref/pause_menu.json from the screenshot."""
+    ha = _ha()
+    ref_dir = ref_dir or os.path.dirname(CONFIG)
+    im = capture_from_source(src)
+
+    from PIL import Image
+    conf = Image.open(CONFIRM_SOURCE).convert("RGB")
+
+    def tpl(name, img=im, box=None, prefix="pause_"):
+        b = list(box) if box else _to_capture(SOURCE_BOXES[name])
+        img.crop(tuple(b)).save(os.path.join(ref_dir, f"{prefix}{name}.png"))
+        p = SEARCH_PAD
+        return {"template": f"{prefix}{name}.png", "search": [max(0, b[0] - p), max(0, b[1] - p), min(ha.W, b[2] + p),
+                                                          min(ha.H_PX, b[3] + p)], "at": b}
+    title = tpl("title")
+    buttons = {n: tpl(n) for n in ("resume", "main_menu", "quit")}
+    mb = buttons["main_menu"]["at"]
+    q = tpl("question", conf, CONFIRM_BOXES["question"], "pause_confirm_")
+    cb = {n: tpl(n, conf, CONFIRM_BOXES[n], "pause_confirm_") for n in ("yes", "no")}
+    yb = cb["yes"]["at"]
+    cfg = {"verified_live": True,
+           "source": os.path.relpath(src, ROOT) + " (a screenshot of the pause menu, the 2560x1440 game "
+                     "image at 2000x1125), scaled by 1.28 into the game window of a 2560x1509 capture; the confirm "
+                     "from " + os.path.relpath(CONFIRM_SOURCE, ROOT) + " (a live capture); cut by "
+                     "`python3 -m helper.pause cut`",
+           "verified": "2026-12-02 19:28: Esc -> Return to Main Menu -> Yes run by hand, the save written at 19:28:08; "
+                       "the templates match the live frames data/ref/user/pause-menu-live-1927.webp and "
+                       "pause-confirm-live-1928.webp",
+           "screens": {"confirm": {**{k: q[k] for k in ("template", "search")}, "buttons": cb, "click_button": "yes",
+                                   "click": [(yb[0] + yb[2]) // 2, (yb[1] + yb[3]) // 2],
+                                   "note": "the confirm after Return to Main Menu ('Are you sure you want to return "
+                                           "to the main menu? Your progress will be saved.'): click = Yes"},
+                       "pause": {**{k: title[k] for k in ("template", "search")}, "buttons": buttons,
+                                 "click_button": "main_menu", "click": [(mb[0] + mb[2]) // 2, (mb[1] + mb[3]) // 2],
+                                 "note": "the pause menu (Esc in the town view): told by its title; Resume, Return "
+                                         "to Main Menu and Quit must be where they were; click = Return to Main "
+                                         "Menu, at the centre where its template was found"}}}
+    with open(os.path.join(ref_dir, "pause_menu.json"), "w") as f:
+        json.dump(cfg, f, indent=1)
+        f.write("\n")
+    return cfg
+
+
+def find_buttons(png, cfg, screen):
+    """{button: {ncc, p95, centre}} of the screen's buttons, and whether all are found (NCC >= MATCH_MIN)."""
+    ha = _ha()
+    import numpy as np
+    from PIL import Image
+    g = ha.gray(ha.load_rgb(png))
+    out, ok = {}, True
+    for name, b in (cfg["screens"][screen].get("buttons") or {}).items():
+        t = ha.gray(np.asarray(Image.open(os.path.join(cfg["dir"], b["template"])).convert("RGB")))
+        sc, (x, y) = ha.match_template(g, t, tuple(b["search"]))
+        out[name] = {"ncc": round(sc, 3), "centre": [x + t.shape[1] // 2, y + t.shape[0] // 2]}
+        ok &= sc >= MATCH_MIN
+    return out, ok
+
+
+def ready(path=None):
+    return load_config(path) is not None
+
+
+def classify(png, cfg):
+    """('menu' | a pause screen name | None, scores). A pause screen counts when its template matches inside its
+    search box and is bright (on top)."""
+    ha = _ha()
+    import numpy as np
+    from PIL import Image
+    a = ha.load_rgb(png)
+    if ha.menu_check(a)[0]:
+        return "menu", {}
+    g = ha.gray(a)
+    scores = {}
+    for name, s in cfg["screens"].items():
+        t = ha.gray(np.asarray(Image.open(os.path.join(cfg["dir"], s["template"])).convert("RGB")))
+        sc, (x, y) = ha.match_template(g, t, tuple(s["search"]))
+        bright = float(np.percentile(g[y:y + t.shape[0], x:x + t.shape[1]], 95))
+        scores[name] = {"ncc": round(sc, 3), "p95": round(bright)}
+        if sc >= MATCH_MIN and bright >= BRIGHT_MIN:
+            return name, scores
+    return None, scores
+
+
+def _keep(job, name, png):
+    d = getattr(job, "dir", None)
+    if png and d:
+        with open(os.path.join(d, f"{name}.png"), "wb") as f:
+            f.write(png)
+
+
+def to_main_menu(game, job, step, keep=_keep):
+    """Esc, then click through the known pause screens to the main menu, then wait until the game has written
+    meta1.yankai (its sha1 changes). Fails the step (no further click) on a screen it does not know. Returns the new
+    save bytes."""
+    h = game.host
+    from . import config as hconfig
+    if hconfig.FROZEN:  # ballxpit-helper.exe (packaging/helper.spec) carries neither the templates nor NumPy/Pillow
+        job.fail(step, "the game is running, and ballxpit-helper.exe cannot save it through its pause menu: save it "
+                       "yourself (Esc -> Return to Main Menu -> Yes) and close the game, then try again. Nothing "
+                       "pressed, the game not closed")
+        return None
+    cfg = load_config()
+    if cfg is None:
+        job.fail(step, "the pause-menu templates are missing (data/ref/pause_menu.json and pause_*.png; python3 -m "
+                       "helper.pause cut): the game is not closed, since closing it without its own save loses changes")
+        return None
+    missing = missing_extras()
+    if missing:
+        job.fail(step, f"the game is running, and saving it through its pause menu reads the screen, which needs "
+                       f"{', '.join(missing)} (not installed). Install them ({INSTALL}; start-helper.bat offers to), or "
+                       "save it yourself (Esc -> Return to Main Menu -> Yes) and close the game, then try again. "
+                       "Nothing pressed, the game not closed")
+        return None
+    if not cfg.get("verified_live", True):
+        job.log("NOTE: the pause-menu templates come from a screenshot and are not yet checked on a live capture "
+                "(data/ref/pause_menu.json); an unknown screen stops the step without a click")
+    before = h.sha1(game.save_path())
+    fast = getattr(h, "agent", False)  # the job agent: a look costs ~0.4 s, so look again rather than wait long
+    r = h.desktop_steps([["key", "ESCAPE", 600], ["shot", "pause0"]])
+    seen = []
+    for i in range(MAX_SCREENS + 1):
+        png = r["shots"].get(f"pause{i}")
+        st, scores = classify(png, cfg) if png else (None, {})
+        for _ in range(3 if fast else 0):  # caught mid-fade: look again (never click on an unknown screen)
+            if st is not None:
+                break
+            r = h.desktop_steps([["wait", 400], ["shot", f"pause{i}"]])
+            png = r["shots"].get(f"pause{i}")
+            st, scores = classify(png, cfg) if png else (None, {})
+        if keep:
+            keep(job, f"pause{i}", png)
+        seen.append(st)
+        if st == "menu":
+            break
+        if st is None:
+            job.fail(step, f"after {' -> '.join(['Esc'] + [s for s in seen[:-1] if s])} the screen is not one the "
+                           f"pause-menu step knows ({scores}); nothing clicked there. Frame pause{i}.png kept")
+        if i == MAX_SCREENS:
+            job.fail(step, f"still not at the main menu after {seen}; stopped")
+        sc = cfg["screens"][str(st)]
+        x, y = sc["click"]
+        if sc.get("buttons"):
+            found, all_ok = find_buttons(png, cfg, str(st))
+            if not all_ok:
+                job.fail(step, f"the {st} screen does not look as recorded: its buttons scored {found} (each needs "
+                               f"{MATCH_MIN}); nothing clicked. Frame pause{i}.png kept")
+            x, y = found[sc["click_button"]]["centre"]
+        r = h.desktop_steps([["click", x, y, 900 if fast else 1500], ["move", *game_park(), 300],
+                             ["shot", f"pause{i + 1}"]])
+    t0 = time.monotonic()
+    timeout = game.cfg.get("menu_save_timeout", 30)
+    if getattr(h, "agent", False):  # the job agent watches the file on the game PC
+        _, after = h.wait_file_change(game.save_path(), before, timeout)
+    else:
+        after = h.sha1(game.save_path())
+    while after == before and time.monotonic() - t0 < timeout:
+        game.sleep(1)
+        after = h.sha1(game.save_path())
+    if after == before:
+        job.fail(step, f"the main menu is showing but meta1.yankai did not change within {timeout} s: the game did "
+                       "not save on the way (nothing written over it)")
+    job.ok(step, f"Esc -> {' -> '.join(s for s in seen)}; the game wrote meta1.yankai ({before[:10]} -> "
+                 f"{after[:10]}) after {int(time.monotonic() - t0)} s")
+    return game.read_save()
+
+
+def game_park():
+    return (2000, 400)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["cut"]:
+        c = cut()
+        print(json.dumps(c, indent=1))
+    else:
+        raise SystemExit("usage: python3 -m helper.pause cut")

@@ -37,4 +37,26 @@ describe('harvestFor', () => {
     expect(harvestView).toHaveBeenCalledTimes(1);
     expect(aimView).toHaveBeenCalledTimes(1);
   });
+
+  it('works the aim report out again when a scoring setting changes (goal, harvests per hour, site minimum)', async () => {
+    const saveC = { chars: [] } as unknown as Town;
+    const a = await harvestFor(layout, [], { ...opts, goal: 'mixed', harvestsPerHour: 0.5 }, saveC);
+    for (const o of [{ goal: 'build' as const, harvestsPerHour: 0.5 }, { goal: 'mixed' as const, harvestsPerHour: 2 },
+                     { goal: 'mixed' as const, harvestsPerHour: 0.5, siteMinBp: 8 }]) {
+      aimView.mockClear();
+      const b = await harvestFor(layout, [], { ...opts, ...o }, saveC);
+      expect(b).not.toBe(a);
+      expect(aimView).toHaveBeenCalledTimes(1);
+      expect(aimView.mock.calls[0][2]).toMatchObject(o);
+    }
+  });
+
+  it('does not depend on the order the options were written in', async () => {
+    const saveD = { chars: [] } as unknown as Town;
+    const a = await harvestFor(layout, [], { aim: 'human', goal: 'resources', scaffold: [] }, saveD);
+    harvestView.mockClear();
+    const b = await harvestFor(layout, [], { scaffold: [], goal: 'resources', aim: 'human' }, saveD);
+    expect(b).toBe(a);
+    expect(harvestView).not.toHaveBeenCalled();
+  });
 });

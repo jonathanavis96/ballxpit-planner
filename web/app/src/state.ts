@@ -2,7 +2,7 @@
 import { batch, computed, effect, signal } from '@preact/signals';
 import { engine } from './engine';
 import type { AimMode, EconInfo, Evaluation, LaunchExact, Layout, MapInfo, PlannedBuilding, Plan, PlayerGoal, SearchOpts, SearchProgress, SearchResult, Town, WorldLaunch } from './engine';
-import { helperBase, mockHelper, pairHelper, readPairLink, realHelper, type Helper, type HelperStatus } from './helper/client';
+import { helperBase, mockHelper, pairHelper, readPairLink, realHelper, type Helper, type HelperStatus, type Job } from './helper/client';
 
 export type Route = 'start' | 'town' | 'optimise' | 'apply' | 'upgrades' | 'characters' | 'harvest';
 export const ROUTES: { id: Route; label: string }[] = [
@@ -29,6 +29,8 @@ const stored = <T extends string>(key: string, ok: readonly T[], dflt: T): T => 
 };
 /** Map (top-down plan, for editing) or 3D (an orbitable model of the same town). */
 export const view = signal<'map' | '3d'>(stored('view', ['map', '3d'] as const, 'map'));
+/** The proposal's tab on the Optimise sheet (the demo's walk-through turns it too). */
+export const optimiseTab = signal<'compare' | 'steps' | 'aim' | 'harvest'>('compare');
 effect(() => { localStorage.setItem('view', view.value); });
 /** Manual (download the save, aim by hand) or Fully automated (the helper writes the save and aims). */
 export const playMode = signal<'manual' | 'auto'>(stored('playMode', ['manual', 'auto'] as const, 'manual'));
@@ -277,41 +279,59 @@ export function currentPlan(): Plan {
   };
 }
 
-// ---- helper ----
+// ---- the demo: a bundled sample town (src/lib/demo.ts), and a simulated helper for Fully automated ----
+/** The sample town is loaded (Try the demo), not a save of the player's own. */
+export const demo = signal(false);
 const params = new URLSearchParams(location.search);
+/** The helper is simulated in the page (the demo's Fully automated walk-through; ?helper=demo for screenshots). */
+export const simHelper = signal(params.get('helper') === 'demo');
+
+// ---- helper ----
 // A double-click on the helper opens this page at #pair=<one-time code>: take the code and clear it from the address
 // bar (and from history) before anything else, then swap it for the token below.
 const pairLink = readPairLink(location.hash);
 if (pairLink) history.replaceState(null, '', `${location.pathname}${location.search}#/start`);
 const storedPort = Number(localStorage.getItem('helperPort')) || null;
 export const helperPort = signal<number | null>(pairLink ? pairLink.port : storedPort);
-export const helperToken = signal<string>(params.get('helper') === 'demo' ? 'demo' : localStorage.getItem('helperToken') ?? '');
+export const helperToken = signal<string>(localStorage.getItem('helperToken') ?? '');
 export const helperStatus = signal<HelperStatus | null>(null);
 export const helperError = signal<string | null>(null);
 /** true while a pairing link from the helper is being swapped for its token */
 export const helperPairing = signal(false);
+/** The helper in use. While the demo runs it is the simulated one (Fully automated) or none (Manual), never the
+ *  player's own: the sample town must not reach their game, whatever token is saved. */
 export const helper = computed<Helper | null>(() => {
+  if (simHelper.value) return mockHelper(() => original.value);
+  if (demo.value) return null;
   const t = helperToken.value.trim();
-  if (!t) return null;
-  return t === 'demo' ? mockHelper(() => original.value) : realHelper(t, helperBase(helperPort.value));
+  return t ? realHelper(t, helperBase(helperPort.value)) : null;
 });
+/** The helper `helperStatus` came from. */
+const statusFrom = signal<Helper | null>(null);
+/** The helper the Apply sheet sends with: the one in use, once it has answered. Null while a status from another
+ *  helper (the one before the demo started or ended, the mode switched) is still on show. */
+export const readyHelper = computed<Helper | null>(() => (helperStatus.value && statusFrom.value === helper.value ? helper.value : null));
 export async function connectHelper(token: string) {
+  simHelper.value = false;
   helperToken.value = token.trim();
-  if (token.trim() !== 'demo') localStorage.setItem('helperToken', token.trim());
+  localStorage.setItem('helperToken', token.trim());
   await refreshHelper();
 }
 export async function refreshHelper() {
   const h = helper.value;
-  if (!h) { helperStatus.value = null; return; }
+  if (!h) { helperStatus.value = null; statusFrom.value = null; return; }
   try {
-    helperStatus.value = await h.status();
-    helperError.value = null;
+    const st = await h.status();
+    // an answer from a helper no longer in use (the demo started while it was on its way) is dropped
+    if (helper.value !== h) return;
+    batch(() => { helperStatus.value = st; statusFrom.value = h; helperError.value = null; });
   } catch (e) {
-    helperStatus.value = null;
-    helperError.value = (e as Error).message;
+    if (helper.value !== h) return;
+    batch(() => { helperStatus.value = null; statusFrom.value = null; helperError.value = (e as Error).message; });
   }
 }
 export function forgetHelper() {
+  simHelper.value = false;
   localStorage.removeItem('helperToken');
   localStorage.removeItem('helperPort');
   helperToken.value = '';
@@ -319,19 +339,32 @@ export function forgetHelper() {
   helperStatus.value = null;
   helperError.value = null;
 }
-/** Connect with a pairing link's one-time code: no token to copy. Switches to Fully automated. */
+/** Connect with a pairing link's one-time code: no token to copy. Switches to Fully automated. The sample town never
+ *  reaches the player's helper: during the demo no code is swapped, and a token that arrives once the demo has started
+ *  is kept for when it ends, leaving the demo's mode and its simulated helper as they are. */
 export async function pairWithHelper(code: string, port: number | null) {
+  if (demo.value) {
+    helperError.value = 'The helper opened this page during the demo. Leave the demo, then double-click the helper again to connect it.';
+    return;
+  }
   helperPairing.value = true;
   helperError.value = null;
   try {
     const token = await pairHelper(code, helperBase(port));
-    batch(() => { helperPort.value = port; playMode.value = 'auto'; aimMode.value = 'scripted'; });
     if (port) localStorage.setItem('helperPort', String(port)); else localStorage.removeItem('helperPort');
+    localStorage.setItem('helperToken', token);
+    if (demo.value) {
+      // the demo started while the code was on its way: the token waits, unused, until the demo ends (endDemo)
+      batch(() => { helperPort.value = port; helperToken.value = token; });
+      return;
+    }
+    batch(() => { helperPort.value = port; playMode.value = 'auto'; aimMode.value = 'scripted'; });
     await connectHelper(token);
   } catch (e) {
     // an old link (from history, say): the token this browser already has may still work
     const why = (e as Error).message;
     helperPort.value = storedPort;
+    if (demo.value) return;
     if (helperToken.value) {
       await refreshHelper();
       if (helperStatus.value) return;
@@ -342,7 +375,78 @@ export async function pairWithHelper(code: string, port: number | null) {
   }
 }
 if (pairLink) void pairWithHelper(pairLink.code, pairLink.port);
-else if (helperToken.value) void refreshHelper();
+else if (helperToken.value || simHelper.value) void refreshHelper();
+
+/** Follow helper job `id` on `h` until it ends, asking every second. It stops, and touches nothing more, as soon as
+ *  `h` is not the helper in use (the demo started or ended, its mode switched, another token): the end of a job
+ *  started on one helper never reaches another. When a job on the real helper wrote or put back the save, reads that
+ *  save so every sheet shows it (after a write the tuned launch is kept). Resolves to the last answer and whether the
+ *  save was read, or null when it stopped early. */
+export async function followJob(h: Helper, id: string, onJob: (j: Job) => void): Promise<{ job: Job; loaded: boolean } | null> {
+  const current = () => helper.value === h;
+  for (;;) {
+    if (!current()) return null;
+    const j = await h.job(id);
+    if (!current()) return null;
+    onJob(j);
+    if (j.status !== 'running') {
+      let loaded = false;
+      if (j.status === 'done' && (j.kind === 'restore' || j.result?.written) && !h.mock) {
+        const bytes = await h.save();
+        if (!current()) return null;
+        await (j.kind === 'restore' ? loadSave(bytes, 'meta1.yankai') : loadAppliedSave(bytes)).catch(() => undefined);
+        loaded = true;
+      }
+      void refreshHelper();
+      return { job: j, loaded };
+    }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+}
+
+/** The helper job the page is following (Send to game, Restore), with its last answer, whether its end read the save,
+ *  and the screenshot the helper took. It lives here, not on the Apply sheet, so a job keeps being followed, and its
+ *  save read, while the player is on another sheet; Apply shows it again on return. Cleared once `h` is not the
+ *  helper in use, so a job on one helper is never shown for another. */
+export interface TrackedJob { h: Helper; id: string; job: Job | null; over: boolean; loaded: boolean; shot: string | null }
+export const helperJob = signal<TrackedJob | null>(null);
+let tracking: { h: Helper; id: string; run: Promise<TrackedJob | null> } | null = null;
+
+/** Follow job `id` on `h` from the app, whatever sheet is open (followJob), into `helperJob`. Asking for the job
+ *  already being followed joins that run. Resolves to the ended job, or null when it stopped early. */
+export function trackJob(h: Helper, id: string): Promise<TrackedJob | null> {
+  if (tracking && tracking.h === h && tracking.id === id) return tracking.run;
+  const mine = () => helperJob.value?.h === h && helperJob.value.id === id;
+  const update = (p: Partial<TrackedJob>) => { if (mine()) helperJob.value = { ...helperJob.value!, ...p }; };
+  helperJob.value = { h, id, job: null, over: false, loaded: false, shot: null };
+  const run = (async (): Promise<TrackedJob | null> => {
+    const r = await followJob(h, id, (job) => update({ job }));
+    if (!r) { if (mine()) helperJob.value = null; return null; }
+    update({ job: r.job, over: true, loaded: r.loaded });
+    if (r.job.screenshot) {
+      const shot = await h.screenshot(id).catch(() => null);
+      if (shot && helper.value === h) update({ shot });
+    }
+    return mine() ? helperJob.value : null;
+  })();
+  tracking = { h, id, run };
+  // once it ends (or fails: the caller sees that), asking for this job again follows it afresh
+  run.finally(() => { if (tracking?.run === run) tracking = null; }).catch(() => undefined);
+  return run;
+}
+/** The job on `h` the Apply sheet should follow when it opens: one the helper reports (`statusJob`) that the app is not
+ *  following yet (started in another tab, or before this page opened), else the app's own while it runs. Null when
+ *  there is none, or the app's job has ended: that one only shows, and is not asked for or read again. */
+export function jobToFollow(h: Helper, statusJob: string | null): string | null {
+  const mine = helperJob.value?.h === h ? helperJob.value : null;
+  if (statusJob && statusJob !== mine?.id) return statusJob;
+  return mine && !mine.over ? mine.id : null;
+}
+// the helper in use changed (the demo started or ended, its mode switched, another token): its job is not shown
+effect(() => {
+  const h = helper.value;
+  if (helperJob.peek() && helperJob.peek()!.h !== h) helperJob.value = null;
+});
 
 export const goldPerRun = signal<number | null>(null);
 export const fightWeight = signal(0.3);

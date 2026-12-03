@@ -1,7 +1,10 @@
 """What the helper does to the game: status, check, apply (write a layout), restore, backups.
 
 `apply` is scripts/br-write-layout.sh in Python, with the same checks in the same order (see notes/save-writing.md):
-  0. quit the game normally (CloseMainWindow) if it runs;
+  0. if the game runs: make it save through its pause menu (Esc -> Main Menu, helper/pause.py, once its templates are
+     captured; until then the job says so and goes on), wait for meta1.yankai to change, then quit it normally
+     (CloseMainWindow). Closing the window alone does not save: a write after it rolls the town back to the game's
+     last own save;
   1. refuse while the game process (Balls) runs: it saves on its own and would overwrite the edit;
   2. refuse unless Steam Auto-Cloud holds the current local save (remotecache.vdf sha1 == meta1.yankai sha1),
      waiting up to cloud_wait seconds for Steam's exit sync;
@@ -39,6 +42,13 @@ RESTORE_FILES = ("meta1.yankai", "meta1_backup.yankai", "saveslotinfo.balls")
 HELPER_FILES = {"SHA1SUMS.txt", "plan.json", "note.txt", "meta1.new.yankai"}  # written by the helper, not the game
 ID_RE = re.compile(r"^[0-9A-Za-z_-]+$")
 LOAD_ERROR_MARKERS = ("SaveMgr:LoadMetaAtPath", "SaveMgr:LoadMetaInSlot", "SaveMgr:LoadMeta(")
+
+
+# Said, never looped on, when a scripted click on the main menu does not register (2 December, four tries: Continue
+# highlighted on hover, never pressed, while the game PC was driven through Mouse Without Borders from another PC).
+MENU_NO_RESPONSE = ("the game did not respond to the scripted click. Please click Continue on the game PC yourself. If "
+                    "you are using the game PC through Mouse Without Borders, scripted clicks there do not register "
+                    "while your cursor is on it: move the cursor back to your own PC, then run this again.")
 
 
 class Refused(Exception):
@@ -124,16 +134,31 @@ class Job:
             self.log_lines.append(f"{datetime.datetime.now().strftime('%H:%M:%S')} {msg}")
         self.save()
 
+    def _stamp(self):
+        """(seconds since the job started, seconds since the previous step ended): every step carries both, so each
+        job report shows where its time went."""
+        at = time.time() - self.created
+        secs = at - getattr(self, "_last_at", 0.0)
+        self._last_at = at
+        return round(at, 2), round(secs, 2)
+
     def ok(self, name, detail=""):
         with self.lock:
-            self.steps.append({"name": name, "ok": True, "detail": detail})
-        self.log(f"ok   {name}: {detail}")
+            at, secs = self._stamp()
+            self.steps.append({"name": name, "ok": True, "detail": detail, "at": at, "secs": secs})
+        self.log(f"ok   {name} ({secs:.1f} s): {detail}")
 
     def fail(self, name, detail):
         with self.lock:
-            self.steps.append({"name": name, "ok": False, "detail": detail})
-        self.log(f"FAIL {name}: {detail}")
+            at, secs = self._stamp()
+            self.steps.append({"name": name, "ok": False, "detail": detail, "at": at, "secs": secs})
+        self.log(f"FAIL {name} ({secs:.1f} s): {detail}")
         raise Refused(f"{name}: {detail}")
+
+    def timings(self):
+        """[(step, seconds it took, seconds since the job started)] of the steps so far."""
+        with self.lock:
+            return [(s["name"], s.get("secs"), s.get("at")) for s in self.steps]
 
     def keep_screenshot(self, png):
         with open(os.path.join(self.dir, "screenshot.png"), "wb") as f:
@@ -328,6 +353,13 @@ class Game:
         return self.start("apply", lambda job: self.run_apply(job, plan, target, types, relaunch),
                           {"relaunch": relaunch})
 
+    def start_harvest(self, plan, opts=None):
+        """The harvest job (helper/harvest.py). opts: see harvest.DEFAULTS."""
+        from . import harvest
+        o = harvest.options(opts)
+        harvest.validate(plan, o)  # a plan without a usable launch is rejected before anything is touched
+        return self.start("harvest", lambda job: harvest.run(self, job, plan, o), dict(o))
+
     def start_restore(self, backup_id, relaunch=True):
         if not ID_RE.match(backup_id or "") or not os.path.isfile(os.path.join(self.backup_dir, backup_id,
                                                                                  "meta1.yankai")):
@@ -336,11 +368,15 @@ class Game:
                           {"id": backup_id, "relaunch": relaunch})
 
     # steps shared by apply and restore
-    def step_quit(self, job):
+    def step_quit(self, job, save_first=False):
+        """Quit the game; with save_first, have it write its save through the pause menu first (helper/pause.py)."""
         h = self.host
         if not h.game_running():
             job.ok("quit the game", "not running")
             return False
+        if save_first:  # required: some changes (a queued upgrade) never mark the save, and closing does not save
+            from . import pause  # imported here: it reads the screen (NumPy etc.), which a closed game never needs
+            pause.to_main_menu(self, job, "save through the pause menu")
         ok, detail = h.quit_game(self.cfg["quit_timeout"])
         if not ok:
             job.fail("quit the game", f"the game did not close ({detail}); close it yourself and try again")
@@ -375,7 +411,8 @@ class Game:
         if not synced():
             job.log(f"waiting up to {self.cfg['cloud_wait']} s for Steam to sync (save {state['local']}, "
                     f"cloud {state['cloud']})")
-            wait_until(synced, self.cfg["cloud_wait"], every=3, sleep=self.sleep)
+            wait_until(synced, self.cfg["cloud_wait"], every=0.5 if getattr(h, "agent", False) else 3,
+                       sleep=self.sleep)  # agent: a look costs a few ms
         if state["local"] != state["cloud"]:
             job.fail("Steam Auto-Cloud in sync",
                      f"Steam has not synced the current meta1.yankai (save {state['local']}, cloud cache "
@@ -431,8 +468,19 @@ class Game:
         if not ok:
             job.fail("launch the game", f"{detail}: Steam did not start BALL x PIT")
         job.ok("launch the game", detail)
+        self.step_continue(job, expect)
+
+    def step_continue(self, job, expect=None):
+        """The main menu is up (just launched, or left to through the pause menu): click Continue, confirm the town
+        loaded. expect: {id: (x, y, rot)} or None."""
+        h = self.host
+        fast = getattr(h, "agent", False)  # the job agent (helper/agent.py) watches the menu and Player.log locally
+        logp = h.join(self.save_dir(), "Player.log")
         opts = {"menu": menu_opts(self.cfg), "menu_timeout": self.cfg["menu_timeout"],
-                "gone_timeout": self.cfg["gone_timeout"], "settle_ms": 1500, "after_ms": 3000, "click": True}
+                "gone_timeout": self.cfg["gone_timeout"], "settle_ms": 1000 if fast else 1500,
+                "after_ms": 0 if fast else 3000, "click": True}
+        if fast:  # how many loads Player.log shows just before the click: the next one is this Continue's
+            opts.update(log_path=logp, log_text="OnSaveLoaded")
         res = h.menu_continue(opts)
         shot = res.pop("screenshot", None)
         if shot:
@@ -446,12 +494,19 @@ class Game:
         if not res.get("clicked"):
             job.fail("click Continue", "the menu went away before the click")
         if res.get("gone_after") is None:
-            job.fail("click Continue", f"clicked at {res.get('click')} but the menu is still showing")
+            job.fail("click Continue", f"clicked once at {res.get('click')}, but the menu is still showing: "
+                                       + MENU_NO_RESPONSE)
         job.ok("click Continue", f"clicked at {res.get('click')}; menu gone after {res['gone_after']} s")
-        self.sleep(self.cfg["confirm_wait"])
         # Player.log is new each launch: it shows the save loading, and any error while reading meta1.yankai
-        logp = h.join(self.save_dir(), "Player.log")
-        text = h.read_file(logp).decode("utf-8", "replace") if h.exists(logp) else ""
+        if fast:  # react the moment the game logs the load (it used to be a fixed 20 s wait)
+            found, text, waited = h.wait_text(logp, "OnSaveLoaded", self.cfg["confirm_wait"],
+                                              min_count=int(res.get("log_count") or 0) + 1)
+            job.log(f"Player.log: save loaded {waited / 1000:.1f} s after the menu went" if found else
+                    f"Player.log: no new OnSaveLoaded within {self.cfg['confirm_wait']} s")
+            self.sleep(self.cfg.get("town_settle", 1.5))  # the town fades in after the load is logged
+        else:
+            self.sleep(self.cfg["confirm_wait"])
+            text = h.read_file(logp).decode("utf-8", "replace") if h.exists(logp) else ""
         bad = [ln for ln in text.splitlines() if any(m in ln for m in LOAD_ERROR_MARKERS)]
         if bad:
             job.fail("town loaded", f"Player.log shows an error while loading the save ({bad[0].strip()}): the game "
@@ -476,15 +531,22 @@ class Game:
                     f" the save on disk; Steam uploads at launch and exit)")
 
     # apply
-    def run_apply(self, job, plan, target, types, relaunch):
+    def run_apply(self, job, plan, target, types, relaunch, launch=None, order=None):
+        """launch: (x_world, (ax, ay)) to write into LastHarvestX / LastHarvestAim too (the harvest job), or None.
+        order: CharType names to launch first, written into CharWorkerOrder (the harvest job), or None."""
         h = self.host
         meta = self.save_path()
         job.result["moves_planned"] = len(target)
-        self.step_quit(job)
+        self.step_quit(job, save_first=True)
         self.step_closed(job)                                                   # 1
-        local_sha = self.step_cloud(job)                                        # 2
-        bid = self.new_backup_id()
-        hashes = self.step_backup(job, bid)                                     # 3
+        prep, self.prepared = getattr(self, "prepared", None), None  # done beside a search (helper/now.py)
+        if prep and h.sha1(meta) == prep["sha"]:
+            local_sha, bid, hashes = prep["sha"], prep["bid"], prep["hashes"]
+            job.ok("cloud check and backup", f"done during the search (backup {bid}); meta1.yankai unchanged since")
+        else:
+            local_sha = self.step_cloud(job)                                    # 2
+            bid = self.new_backup_id()
+            hashes = self.step_backup(job, bid)                                 # 3
         local = os.path.join(self.backup_dir, bid)
         job.result["backup"] = bid
         if hashes.get("meta1.yankai") != local_sha:
@@ -492,7 +554,7 @@ class Game:
         with open(os.path.join(local, "meta1.yankai"), "rb") as f:             # 4
             data = f.read()
         try:
-            new, rep = save_layout.build(data, target, types)
+            new, rep = save_layout.build(data, target, types, launch, order)
         except save_layout.SaveError as e:
             job.fail("build the new save", f"tools/save_layout.py refused the plan: {e}")
         with open(os.path.join(local, "meta1.new.yankai"), "wb") as f:
@@ -500,12 +562,21 @@ class Game:
         with open(os.path.join(local, "plan.json"), "w") as f:
             json.dump(plan, f)
         with open(os.path.join(local, "note.txt"), "w") as f:
-            f.write(f"before writing a layout ({len(rep['moved'])} buildings moved), job {job.id}\n")
+            f.write(f"before writing a layout ({len(rep['moved'])} buildings moved"
+                    f"{', and the harvest launch' if launch else ''}{', and the worker order' if order else ''}), "
+                    f"job {job.id}\n")
         new_sha = sha1_bytes(new)
         job.result.update({"moved": [{"id": b, "type": t, "from": list(a), "to": list(z)}
                                      for b, t, a, z in rep["moved"]], "old_sha1": local_sha, "new_sha1": new_sha})
-        job.ok("build the new save", f"{len(rep['moved'])} of {rep['n_buildings']} buildings move; verified by "
-                                     f"tools/save_layout.py; new sha1 {new_sha}")
+        if rep.get("launch"):
+            job.result["launch_written"] = rep["launch"]
+        if rep.get("order"):
+            job.result["order_written"] = rep["order"]
+        job.ok("build the new save", f"{len(rep['moved'])} of {rep['n_buildings']} buildings move"
+                                     + (f"; launch x {rep['launch']['to']['x_world']:.4f}, "
+                                        f"{rep['launch']['to']['angle_deg']:.3f} degrees" if rep.get("launch") else "")
+                                     + (f"; worker order {rep['order']['to']}" if rep.get("order") else "")
+                                     + f"; verified by tools/save_layout.py; new sha1 {new_sha}")
         if h.game_running():                                                    # 5
             job.fail("re-check before replacing", f"the game was started meanwhile; nothing replaced (backup {bid})")
         if h.sha1(meta) != local_sha:

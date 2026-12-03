@@ -141,8 +141,14 @@ export function StepPlayer({ map, base, steps, groups, overlays, active, setActi
 export function StepList({ groups, active, onPick, steps }: { groups: StepGroup[]; active: number; onPick: (i: number) => void; steps: MoveStep[] }) {
   const ref = useRef<HTMLOListElement>(null);
   useEffect(() => {
-    const li = ref.current?.querySelector<HTMLElement>(`[data-i="${active}"]`);
-    li?.scrollIntoView({ block: 'nearest', behavior: reducedMotion.value ? 'auto' : 'smooth' });
+    // the current move into view inside the list, which scrolls by itself: never the page (scrollIntoView would
+    // move the page too, so opening the steps, or the demo's Next, shifted it)
+    const list = ref.current;
+    const li = list?.querySelector<HTMLElement>(`[data-i="${active}"]`);
+    if (!list || !li) return;
+    const top = li.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop, bottom = top + li.offsetHeight;
+    const to = top < list.scrollTop ? top : bottom > list.scrollTop + list.clientHeight ? bottom - list.clientHeight : null;
+    if (to != null) list.scrollTo({ top: to, behavior: reducedMotion.value ? 'auto' : 'smooth' });
   }, [active]);
   return (
     <ol class="step-list" ref={ref}>

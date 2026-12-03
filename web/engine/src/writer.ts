@@ -4,7 +4,9 @@
  *
  * What changes (read from the game's code, notes/save-writing.md): Buildings[i].X, .Y (float32 world centre) and
  * .Rotation (int32) of every building, and MetaSaveData.ShouldRecalculateLaunchers = true when anything moved,
- * exactly as the game's Rearrange mode does. All are fixed-size Odin entries, so the file keeps its size.
+ * exactly as the game's Rearrange mode does. With a launch (the plan's launch_exact) also MetaSaveData.LastHarvestX
+ * and the two floats of LastHarvestAim, the values the game restores when harvest mode opens. All are fixed-size
+ * Odin entries, so the file keeps its size.
  *
  * Every write is verified before it is returned: the output is re-parsed and compared with the input (only the
  * patched value bytes may differ; the parsed trees may differ only in those fields; the decoded positions must equal
@@ -13,8 +15,8 @@
 import type { Change, GameData, PlanCheck, WriteResult } from "../types.js";
 import { CHUNK_H, CHUNK_W, CHUNKS, TILE } from "./decode.js";
 import { bdef, defaultGameData, footprintCells } from "./gamedata.js";
-import { type OdinValue, offsetsOf, parseOdin } from "./odin.js";
-import { isDict, pyList, pyMod, pyRound, pyTuple } from "./py.js";
+import { type OdinValue, itemOffsetsOf, offsetsOf, parseOdin } from "./odin.js";
+import { isDict, pyFmtF, pyHypot, pyList, pyMod, pyRound, pyTuple } from "./py.js";
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 type Pos = [number, number, number];
@@ -124,10 +126,72 @@ export function loadPlan(d: Any): PlanTargets {
       target.set(b.id, [b.x, b.y, b.rotation ?? 0]);
       types.set(b.id, b.type);
     }
+  } else if (isDict(d) && "launch_exact" in d) {
+    // a launch-only plan: no building moves
   } else {
     throw new PlanRefused("plan has neither 'final' nor 'moves'");
   }
   return { target, types };
+}
+
+/** A harvest launch: x in world units and the aim as a unit vector (MetaSaveData.LastHarvestX / LastHarvestAim). */
+export interface Launch {
+  x: number;
+  aim: [number, number];
+}
+
+/** save_layout.load_launch: the plan's "launch_exact" (tools/layout.py). */
+export function loadLaunch(d: Any): Launch {
+  const le = isDict(d) ? (d as Any).launch_exact : undefined;
+  if (!isDict(le)) throw new PlanRefused("plan has no 'launch_exact' to write (tools/layout.py writes it with every plan)");
+  const L = le as Any;
+  const bad = () => new PlanRefused("bad launch_exact: it needs a number x_world and aim [ax, ay]");
+  const num = (v: Any): number => {
+    if (typeof v === "number") return v;
+    if (typeof v === "string" && v.trim() !== "" && !Number.isNaN(Number(v))) return Number(v);
+    throw bad();
+  };
+  if (!("x_world" in L) || !Array.isArray(L.aim) || L.aim.length !== 2) throw bad();
+  return { x: num(L.x_world), aim: [num(L.aim[0]), num(L.aim[1])] };
+}
+
+/** World x range of the launcher: over the bottom purchased row's columns (save_layout.launch_range). */
+function launchRange(root: Any): [number, number] {
+  const cols = new Map<number, number[]>();
+  for (const k of purchasedTiles(root)) {
+    const [x, y] = k.split(",").map(Number);
+    if (!cols.has(y)) cols.set(y, []);
+    cols.get(y)!.push(x);
+  }
+  const y0 = Math.min(...cols.keys());
+  const c = cols.get(y0)!;
+  return [(Math.min(...c) - 0.45) * TILE, (Math.max(...c) + 0.45) * TILE];
+}
+
+const degrees = (r: number) => (r * 180) / Math.PI;
+
+/** save_layout.check_launch: the float32 [x, ax, ay] the writer stores, or PlanRefused. */
+function checkLaunch(root: Any, launch: Launch): [number, number, number] {
+  const x = launch.x;
+  let [ax, ay] = launch.aim;
+  if (![x, ax, ay].every(Number.isFinite)) throw new PlanRefused("launch x or aim is not a finite number");
+  const n = pyHypot(ax, ay);
+  if (Math.abs(n - 1) > 1e-3) {
+    throw new PlanRefused(`launch aim (${pyFmtF(ax, 6)}, ${pyFmtF(ay, 6)}) is not a unit vector (length ${pyFmtF(n, 6)})`);
+  }
+  if (Math.abs(n - 1) > 1e-6) {
+    ax /= n;
+    ay /= n;
+  }
+  const ang = degrees(Math.atan2(ay, ax));
+  if (!(ang >= 20 - 1e-3 && ang <= 160 + 1e-3)) {
+    throw new PlanRefused(`launch angle ${pyFmtF(ang, 3)} degrees is outside the game's 20-160 degree range`);
+  }
+  const [lo, hi] = launchRange(root);
+  if (!(x >= lo && x <= hi)) {
+    throw new PlanRefused(`launch x ${pyFmtF(x, 4)} is outside the launcher's range ${pyFmtF(lo, 3)}..${pyFmtF(hi, 3)} (bottom purchased row)`);
+  }
+  return [Math.fround(x), Math.fround(ax), Math.fround(ay)];
 }
 
 /** Every cell on the 40x30 grid and on a purchased chunk; no two buildings share a cell. */
@@ -208,7 +272,8 @@ function treeDiff(a: unknown, b: unknown, path = "", out: DiffEntry[] = []): Dif
 }
 
 /** Independent re-read of the output with the plain reader (save_layout.verify). */
-function verify(gd: GameData, old: Uint8Array, neu: Uint8Array, final: Map<number, Pos>, patched: [number, number][], moved: boolean): void {
+function verify(gd: GameData, old: Uint8Array, neu: Uint8Array, final: Map<number, Pos>, patched: [number, number][], moved: boolean,
+  launch: [number, number, number] | null = null): void {
   if (old.length !== neu.length) throw new PlanRefused("size changed");
   const allowed = new Uint8Array(old.length);
   for (const [p, n] of patched) allowed.fill(1, p, p + n);
@@ -233,11 +298,16 @@ function verify(gd: GameData, old: Uint8Array, neu: Uint8Array, final: Map<numbe
   arr(a.Buildings).forEach((_: Any, i: number) => {
     for (const k of ["X", "Y", "Rotation"]) okPaths.add(`.Buildings.$array[${i}].${k}`);
   });
+  if (launch) for (const k of [".LastHarvestX", ".LastHarvestAim.$items[0]", ".LastHarvestAim.$items[1]"]) okPaths.add(k);
   const bad = treeDiff(a, b).filter((d) => !okPaths.has(d[0]));
   if (bad.length) {
     throw new PlanRefused(`unexpected changes in the parsed tree: ${JSON.stringify(bad.slice(0, 5))}`);
   }
   if (moved && b.ShouldRecalculateLaunchers !== true) throw new PlanRefused("ShouldRecalculateLaunchers not set");
+  if (launch) {
+    const got = [b.LastHarvestX, ...b.LastHarvestAim.$items];
+    if (got.length !== 3 || got.some((v: number, i: number) => v !== launch[i])) throw new PlanRefused("launch read back differs from the plan's");
+  }
   const got = new Map<number, Pos>();
   for (const x of arr(b.Buildings)) got.set(x.Id, gridPos(gd, x));
   const diff: string[] = [];
@@ -248,14 +318,22 @@ function verify(gd: GameData, old: Uint8Array, neu: Uint8Array, final: Map<numbe
   checkLayout(gd, b, got);
 }
 
+export interface LaunchChange {
+  from: { x_world: number; aim: [number, number]; angle_deg: number };
+  to: { x_world: number; aim: [number, number]; angle_deg: number };
+}
+
 export interface BuildResult {
   bytes: Uint8Array;
   moved: { id: number; type: string; from: Pos; to: Pos }[];
   nBuildings: number;
+  /** the launch written (LastHarvestX / LastHarvestAim), or null when none was asked for */
+  launch: LaunchChange | null;
 }
 
-/** save_layout.build(data, target, types): the patched, verified file. Throws PlanRefused. */
-export function buildSave(data: Uint8Array, target: Map<number, Pos>, types: Map<number, string> = new Map(), gd?: GameData): BuildResult {
+/** save_layout.build(data, target, types, launch): the patched, verified file. Throws PlanRefused. */
+export function buildSave(data: Uint8Array, target: Map<number, Pos>, types: Map<number, string> = new Map(), gd?: GameData,
+  launch: Launch | null = null): BuildResult {
   const g = gd ?? defaultGameData();
   let root: Any;
   try {
@@ -264,6 +342,7 @@ export function buildSave(data: Uint8Array, target: Map<number, Pos>, types: Map
     throw new PlanRefused(`save does not parse: ${(e as Error).message}`);
   }
   const final = resolve(g, root, target, types);
+  const wantLaunch = launch ? checkLaunch(root, launch) : null;
   const cur = currentLayout(g, root);
   const out = new Uint8Array(data);
   const dv = new DataView(out.buffer, out.byteOffset, out.byteLength);
@@ -294,8 +373,31 @@ export function buildSave(data: Uint8Array, target: Map<number, Pos>, types: Map
     out[f.offset] = 1;
     patched.push([f.offset, 1]);
   }
-  verify(g, data, out, final, patched, moved.length > 0);
-  return { bytes: out, moved, nBuildings: final.size };
+  let launchRep: LaunchChange | null = null;
+  if (wantLaunch) {
+    const [x, ax, ay] = wantLaunch;
+    const fx = offsetsOf(root).get("LastHarvestX");
+    if (!fx || fx.entry !== 31) throw new PlanRefused("LastHarvestX is not a float entry");
+    const aim = root.LastHarvestAim;
+    const io = isDict(aim) ? itemOffsetsOf(aim) : new Map();
+    if (!(isDict(aim) && String(aim.$type ?? "").startsWith("UnityEngine.Vector2") && Array.isArray(aim.$items)
+      && aim.$items.length === 2 && io.size === 2 && io.has(0) && io.has(1) && [...io.values()].every((e) => e.entry === 32))) {
+      throw new PlanRefused("LastHarvestAim is not a Vector2 of two float entries");
+    }
+    dv.setFloat32(fx.offset, x, true);
+    patched.push([fx.offset, 4]);
+    for (const [i, v] of [[0, ax], [1, ay]] as const) {
+      dv.setFloat32(io.get(i)!.offset, v, true);
+      patched.push([io.get(i)!.offset, 4]);
+    }
+    const oa = aim.$items as number[];
+    launchRep = {
+      from: { x_world: root.LastHarvestX, aim: [oa[0], oa[1]], angle_deg: degrees(Math.atan2(oa[1], oa[0])) },
+      to: { x_world: x, aim: [ax, ay], angle_deg: degrees(Math.atan2(ay, ax)) },
+    };
+  }
+  verify(g, data, out, final, patched, moved.length > 0, wantLaunch);
+  return { bytes: out, moved, nBuildings: final.size, launch: launchRep };
 }
 
 function changesOf(r: BuildResult): Change[] {

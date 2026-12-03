@@ -35,7 +35,7 @@ const MASTER_MAX = 20;
 export const ROAD_KEEPER = "kCobbler";
 /** BuildingType 57: CalculateBonuses adds its bonus to HarvestLength. */
 export const WATCH_TOWER = "kWatchTower";
-export const EXCLUDED_WORKSTATIONS = ["kGoldMine", "kGathererHut", "kCrystalCavern"];
+export const EXCLUDED_WORKSTATIONS = ["kGoldMine", "kIdleLauncher", "kCrystalCavern"];
 const RES_OF: Record<string, string> = { kWheatField: "kWheat", kForest: "kWood", kBoulder: "kStone", kCrystalMonolith: "kGem" };
 const FASTER: Record<string, string> = { kWheat: "kFasterWheat", kWood: "kFasterWood", kStone: "kFasterStone", kGem: "kFasterCrystal" };
 const MASTER: Record<string, string> = { kWheat: "kWheatTime", kWood: "kWoodTime", kStone: "kStoneTime" };

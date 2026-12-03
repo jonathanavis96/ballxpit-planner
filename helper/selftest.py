@@ -3,6 +3,7 @@
 Uses a copy of a real save (data/raw/save, else the newest data/backups/*/) in a temporary folder.
 """
 import json
+import math
 import os
 import shutil
 import tempfile
@@ -58,12 +59,18 @@ class Base(unittest.TestCase):
         self.orig_sha = hostmod.sha1_bytes(self.orig)
         self.backup_sha = fake_sha(os.path.join(self.fake.save_dir, "meta1_backup.yankai"))
         self.plan, self.bid, self.pos = free_move_plan(self.orig)
+        # every job that quits a running game saves through the pause menu first (data/ref templates, the pretend
+        # game's pause menu and confirm are the live captures of 2 Dec 19:27-19:28)
+        from . import pause
+        self._pause_config = pause.CONFIG
 
     def tearDown(self):
+        from . import pause
+        pause.CONFIG = self._pause_config
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def run_job(self, job):
-        job.thread.join(30)
+        job.thread.join(120)  # hang detection only: the refit test takes ~25 s alone, more on a busy machine
         self.assertFalse(job.thread.is_alive(), "job hung")
         return job.to_json()
 
@@ -75,7 +82,8 @@ class Base(unittest.TestCase):
         return bad[0]["name"] if bad else None
 
     def assert_untouched(self):
-        self.assertEqual(fake_sha(self.fake.meta()), self.orig_sha, "meta1.yankai must be untouched")
+        # untouched by the helper: as the game itself last wrote it (the pretend game saves on the way to the menu)
+        self.assertEqual(fake_sha(self.fake.meta()), self.fake.own_sha, "meta1.yankai must be untouched")
         self.assertFalse([f for f in os.listdir(self.fake.save_dir) if f.endswith(TMP_SUFFIX)], "temp file left")
 
 
@@ -84,29 +92,31 @@ class ApplyTests(Base):
         j = self.apply()
         self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
         self.assertEqual([s["name"] for s in j["steps"]],
-                         ["quit the game", "game closed", "Steam Auto-Cloud in sync", "back up the save folder",
+                         ["save through the pause menu", "quit the game", "game closed", "Steam Auto-Cloud in sync",
+                          "back up the save folder",
                           "build the new save", "re-check before replacing", "write the save", "launch the game",
                           "main menu", "click Continue", "town loaded"])
         with open(self.fake.meta(), "rb") as f:
             new = f.read()
         self.assertEqual(save_layout.current_layout(save_layout.parse(new))[self.bid], tuple(self.pos))
-        self.assertEqual(len(new), len(self.orig))
+        self.assertEqual(len(new), len(self.orig) + 1)  # the game's own save on the way out (+1 byte in the fake)
         self.assertEqual(fake_sha(os.path.join(self.fake.save_dir, "meta1_backup.yankai")), self.backup_sha,
                          "meta1_backup.yankai must stay as the game wrote it")
         b = os.path.join(self.cfg["backup_dir"], j["result"]["backup"])
         sums = dict(ln.split() for ln in open(os.path.join(b, "SHA1SUMS.txt")))
-        self.assertEqual(sums["meta1.yankai"], self.orig_sha)
+        self.assertEqual(sums["meta1.yankai"], self.fake.own_sha)  # the backup holds the game's own fresh save
         for name, sha in sums.items():
             self.assertEqual(fake_sha(os.path.join(b, name)), sha)
         self.assertTrue(os.path.exists(os.path.join(b, "plan.json")))
         self.assertTrue(j["screenshot"])
         self.assertTrue(j["result"]["written"])
-        self.assertEqual(self.fake.events[:1], ["quit"])
+        self.assertEqual([e for e in self.fake.events if isinstance(e, str)][:1], ["quit"])
+        self.assertLess(self.fake.events.index(("step", "key", "ESCAPE", 600)), self.fake.events.index("quit"))
         self.assertTrue(self.fake.running, "game relaunched")
         self.assertFalse([f for f in os.listdir(self.fake.save_dir) if f.endswith(TMP_SUFFIX)])
         if self.game_side:
             gb = os.path.join(self.fake.game_backup_root(), j["result"]["backup"])
-            self.assertEqual(fake_sha(os.path.join(gb, "meta1.yankai")), self.orig_sha)
+            self.assertEqual(fake_sha(os.path.join(gb, "meta1.yankai")), self.fake.own_sha)
 
     def test_no_relaunch(self):
         j = self.apply(relaunch=False)
@@ -256,7 +266,7 @@ class ApplyTests(Base):
         self.assertEqual((r["status"], self.failed_at(r)), ("failed", "main menu"))
         self.assertEqual(r["result"]["restored"], bid)
         self.assertTrue(r["result"]["save_changed"])
-        self.assertEqual(fake_sha(self.fake.meta()), self.orig_sha)
+        self.assertEqual(fake_sha(self.fake.meta()), self.fake.own_sha)
 
     def test_restore_fails_part_way(self):
         bid = self.apply(relaunch=False)["result"]["backup"]
@@ -328,6 +338,459 @@ class UnitTests(unittest.TestCase):
             h._rel_home(r"C:\Windows\x")
         with self.assertRaises(hostmod.HostError):
             h._rel_home(r"C:\Users\pp\x")
+
+
+EXTRAS = ("numpy", "scipy", "PIL")  # the image work (harvest job, pause menu); helper/README.md: plain Python otherwise
+
+
+class BarePythonTests(Base):
+    """Apply and restore on a PC with only Python installed (helper/README.md's setup): no NumPy, SciPy or Pillow.
+    Run by BarePythonRunner in a child process with those imports blocked; skipped in this process."""
+    def setUp(self):
+        if not os.environ.get("BXP_BARE_PYTHON"):
+            raise unittest.SkipTest("run by BarePythonRunner in a child process without NumPy, SciPy and Pillow")
+        super().setUp()
+
+    def test_extras_blocked(self):
+        for m in EXTRAS:
+            with self.assertRaises(ImportError):
+                __import__(m)
+
+    def test_apply_and_restore_with_the_game_closed(self):
+        self.fake.running = False
+        j = self.apply()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertEqual((j["steps"][0]["name"], j["steps"][0]["detail"]), ("quit the game", "not running"))
+        self.assertEqual(save_layout.current_layout(save_layout.parse(open(self.fake.meta(), "rb").read()))[self.bid],
+                         tuple(self.pos))
+        self.assertTrue(self.fake.running, "relaunched: the restore quits it (no save first)")
+        r = self.run_job(self.game.start_restore(j["result"]["backup"], False))
+        self.assertEqual(r["status"], "done", json.dumps(r["steps"], indent=1))
+        self.assertEqual(fake_sha(self.fake.meta()), fake_sha(os.path.join(self.cfg["backup_dir"],
+                                                                            j["result"]["backup"], "meta1.yankai")))
+
+    def test_running_game_needs_the_image_packages(self):
+        """The save through the pause menu reads the screen (NumPy, SciPy, Pillow). Without them the job stops before
+        any key or quit, says what to install, and the save is untouched."""
+        j = self.apply()
+        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "save through the pause menu"),
+                         json.dumps(j["steps"], indent=1))
+        self.assertIn("pip install numpy scipy pillow", j["steps"][-1]["detail"])
+        self.assertNotIn("quit", self.fake.events)
+        self.assertEqual([e for e in self.fake.events if isinstance(e, tuple) and e[:1] == ("step",)], [])
+        self.assert_untouched()
+
+
+class BarePythonRunner(unittest.TestCase):
+    def test_bare_python(self):
+        """BarePythonTests in a child process where `import numpy` (scipy, PIL) fails, as on a plain Python install."""
+        import subprocess
+        import sys
+        code = ("import importlib.abc, sys\n"
+                "class Block(importlib.abc.MetaPathFinder):\n"
+                "    def find_spec(self, name, path=None, target=None):\n"
+                f"        if name.split('.')[0] in {EXTRAS!r}:\n"
+                "            raise ModuleNotFoundError(f'No module named {name!r}', name=name)\n"
+                "sys.meta_path.insert(0, Block())\n"
+                "import unittest\n"
+                "from helper import selftest\n"
+                "s = unittest.defaultTestLoader.loadTestsFromTestCase(selftest.BarePythonTests)\n"
+                "r = unittest.TextTestRunner(verbosity=2).run(s)\n"
+                "sys.exit(0 if r.wasSuccessful() and not r.skipped else 3 if r.skipped else 1)\n")
+        p = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=dict(os.environ, BXP_BARE_PYTHON="1"),
+                           capture_output=True, text=True, timeout=300)
+        if p.returncode == 3:
+            raise unittest.SkipTest("BarePythonTests skipped in the child: " + p.stderr[-300:])
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+
+class ForecastTimingTests(unittest.TestCase):
+    """helper.harvest.forecast_secs: the town seconds from the save before to the launch come from the game's own
+    clock when both saves carry it, and a reload's gap since the game's own save counts as offline time."""
+    def test_forecast_secs(self):
+        import datetime
+        try:
+            from .harvest import GAME_CLOCK_AHEAD, forecast_secs
+        except ImportError as e:  # the harvest job needs tools/harvest_aim.py and NumPy (absent from the public copy)
+            self.skipTest(f"harvest job not available here: {e}")
+        saved = datetime.datetime(2026, 12, 2, 15, 5, 37)
+        s2040 = (saved - datetime.datetime(2040, 1, 1)).total_seconds() + GAME_CLOCK_AHEAD
+        before = {"WorldTime": 68012, "SecondsSince2040": s2040}
+        after = {"LastHarvestWorldTime": 69429}
+        secs, off, how = forecast_secs(before, after, 12.0)
+        self.assertEqual((secs, off), (1417, 0.0))  # the game's clock, not the 12 s of wall clock
+        self.assertIn("game clock", how)
+        secs, off, how = forecast_secs(before, {}, 12.0)
+        self.assertEqual((secs, off), (12.0, 0.0))
+        self.assertIn("wall clock", how)
+        secs, off, _ = forecast_secs(before, {"LastHarvestWorldTime": 60000}, 7.0)  # an older clock: not plausible
+        self.assertEqual(secs, 7.0)
+        secs, off, how = forecast_secs(before, after, 12.0, saved + datetime.timedelta(seconds=407))
+        self.assertEqual((secs, off), (1417, 407))  # harvest 4's writer estimate
+        self.assertIn("offline", how)
+        self.assertEqual(forecast_secs(before, after, 12.0, saved + datetime.timedelta(hours=2))[1], 1417)  # capped
+        self.assertEqual(forecast_secs(before, after, 12.0, saved + datetime.timedelta(days=3))[1], 0.0)  # clocks off
+
+
+class HarvestTests(Base):
+    """The harvest job against the pretend screen (real frames from data/fixtures/harvest). The frame in harvest
+    mode is aim127: the preview of a launch from x 22.1809 at 126.496 degrees (what the game recorded)."""
+    X, ANG = 22.1809024810791, 126.49593189633657
+
+    def hplan(self, ang=None, order=None):
+        a = math.radians(self.ANG if ang is None else ang)
+        le = {"x_world": self.X, "aim": [math.cos(a), math.sin(a)]}
+        if order:
+            le["order"] = order
+        return {"launch_exact": le}
+
+    def harvest(self, plan=None, **opts):
+        opts.setdefault("record", False)
+        return self.run_job(self.game.start_harvest(plan or self.hplan(), opts))
+
+    def launch_in_save(self):
+        root = save_layout.parse(open(self.fake.meta(), "rb").read())
+        return save_layout.current_launch(root)
+
+    def test_harvest_happy_path(self):
+        j = self.harvest()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        names = [s["name"] for s in j["steps"]]
+        self.assertEqual(names[:3], ["read the save", "save through the pause menu", "quit the game"])  # the launch
+        # was written through the save, after the game's own save through the pause menu
+        self.assertEqual(names[-7:], ["harvest mode", "camera", "worker order", "aim", "launch", "summary",
+                                      "save after the harvest"])
+        r = j["result"]
+        self.assertTrue(r["check"]["ok"])
+        self.assertLess(abs(r["check"]["dangle"]), 0.5)
+        self.assertLess(abs(r["check"]["dx_tiles"]), 0.1)
+        # the pretend game aimed from the written x towards the cursor: the plan's angle within 0.05 degrees
+        self.assertAlmostEqual(r["recorded_launch"]["x_world"], self.X, places=4)
+        self.assertLess(abs(r["recorded_launch"]["dangle"]), 0.05)
+        for f in ("start.png", "harvest-open.png", "aim.png", "launched.png", "summary.png"):
+            self.assertIn(f, r["frames"])
+        self.assertTrue(j["screenshot"])
+        # the simulator's forecast from the save before, at the launch the game recorded (harvest_sim.project_stock
+        # + forecast): made, with its ranges and how its timing was found
+        fc = r.get("forecast")
+        self.assertIsNotNone(fc, "forecast not made: " + json.dumps(j.get("log", [])[-5:]))
+        for k in ("gold", "stone", "wheat", "wood", "completed"):
+            self.assertLessEqual(fc[k]["p10"], fc[k]["median"])
+            self.assertLessEqual(fc[k]["median"], fc[k]["p90"])
+        self.assertIn("clock", fc["timing"])
+        self.assertIn("forecast from the save before", j["steps"][-1]["detail"])
+
+    def test_launch_already_in_save(self):
+        self.harvest(dry_run=True)
+        self.fake.events.clear()
+        self.fake.screen = "harvest"
+        j = self.harvest(dry_run=True)
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertNotIn("quit", self.fake.events)
+        self.assertIn("nothing to write", j["steps"][1]["detail"])
+        self.assertEqual(j["steps"][-1]["name"], "dry run")
+        self.assertIsNone(self.fake.launched_aim)
+
+    def test_aim_off_is_not_launched(self):
+        j = self.harvest(self.hplan(ang=self.ANG + 2.0))
+        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "aim"))
+        self.assertIsNone(self.fake.launched_aim)
+        self.assertFalse(any(e[:2] == ("step", "click_here") for e in self.fake.events if isinstance(e, tuple)))
+
+    def test_cursor_moved_before_click(self):
+        self.fake.move_before_click = True
+        j = self.harvest()
+        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "launch"))
+        self.assertIsNone(self.fake.launched_aim)
+
+    def save_order(self):
+        from enums import CHAR_TYPE
+        root = save_layout.parse(open(self.fake.meta(), "rb").read())
+        return [CHAR_TYPE[c] for c in save_layout.arr(root["CharWorkerOrder"])]
+
+    def test_worker_order_written_with_the_launch(self):
+        """A plan whose worker order differs from the save's: the order goes into CharWorkerOrder in the same save
+        write as the launch (approved 2026-12-02 18:40), and the job launches with it."""
+        before = self.save_order()
+        want = before[::-1][:3]
+        j = self.harvest(self.hplan(order=want))
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertEqual(j["result"]["order_written"]["to"], want + [c for c in before if c not in want])
+        self.assertEqual(self.save_order()[:3], want)
+        wo = [s for s in j["steps"] if s["name"] == "worker order"][0]
+        self.assertIn("written into the save", wo["detail"])
+        self.assertIsNotNone(self.fake.launched_aim)
+
+    def test_worker_order_already_in_save_writes_nothing(self):
+        self.harvest(dry_run=True)  # the launch is in the save now
+        self.fake.events.clear()
+        self.fake.screen = "harvest"
+        j = self.harvest(self.hplan(order=self.save_order()[:2]), dry_run=True)
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertNotIn("quit", self.fake.events)
+        self.assertIn("nothing to write", j["steps"][1]["detail"])
+
+    def test_worker_order_that_cannot_be_written(self):
+        """A character the save's worker list does not hold (or no character at all): refused before the game is
+        closed, nothing written, nothing launched."""
+        for bad in (["kNotACharacter"], ["kTunneller"] if "kTunneller" not in self.save_order() else ["kWimp"]):
+            self.fake.events.clear()
+            j = self.harvest(self.hplan(order=bad))
+            self.assertEqual((j["status"], self.failed_at(j)), ("failed", "write the launch"), bad)
+            self.assertIn("cannot be written", j["steps"][-1]["detail"])
+            self.assertNotIn("quit", self.fake.events)
+            self.assert_untouched()
+            self.assertIsNone(self.fake.launched_aim)
+
+    def test_main_menu_did_not_respond(self):
+        self.harvest(dry_run=True)  # the launch is in the save now
+        self.fake.events.clear()
+        self.fake.screen = "menu"
+        j = self.harvest()
+        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "harvest mode"))
+        self.assertIn("Mouse Without Borders", j["steps"][-1]["detail"])
+        clicks = [e for e in self.fake.events if isinstance(e, tuple) and e[:2] in (("step", "click"),
+                                                                                    ("step", "click_here"))]
+        self.assertEqual(clicks, [], "nothing clicked on the menu: no retry loop")
+
+    def clicks(self):
+        return [e[2:4] for e in self.fake.events if isinstance(e, tuple) and e[:2] in (("step", "click"),
+                                                                                      ("step", "click_here"))]
+
+    def test_notice_closed_before_harvest_mode(self):
+        """The 16:43 job stopped on While You Were Gone (its own frame): now it is closed and the job goes on."""
+        self.harvest(dry_run=True)  # the launch is in the save now
+        self.fake.events.clear()
+        self.fake.screen = "away"
+        j = self.harvest(dry_run=True)
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertEqual([n["kind"] for n in j["result"]["notices"]], ["away"])
+        self.assertEqual(self.clicks()[0], (1278, 1002))
+        self.assertIn("notice1-away.png", j["result"]["frames"])
+
+    def test_unknown_dialog_stops(self):
+        self.harvest(dry_run=True)
+        self.fake.events.clear()
+        self.fake.screen = "unknown"
+        j = self.harvest()
+        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "harvest mode"))
+        self.assertIn("does not know", j["steps"][-1]["detail"])
+        self.assertEqual(self.clicks(), [], "an unknown dialog is never clicked")
+        self.assertIn("unknown-dialog.png", j["result"]["frames"])
+
+    def test_unlock_over_summary_after_launch(self):
+        self.fake.after_launch = "unlock"
+        j = self.harvest()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertEqual([n["kind"] for n in j["result"]["notices"]], ["unlock", "summary"])
+        self.assertIn("summary.png", j["result"]["frames"])
+        self.assertEqual(self.clicks()[-2:], [(1278, 862), (1278, 1142)])
+
+    def test_exact_pair_logged_and_refitted(self):
+        """After the launch the job appends the exact pair and refits the calibration (here on copies: the real
+        data/harvest-aim-log.jsonl and data/harvest-calib.json are never touched by the selftest)."""
+        import harvest_aim as ha
+        real = {p: open(p, "rb").read() for p in (ha.AIM_LOG_PATH, ha.CALIB_PATH)}
+        old = ha.AIM_LOG_PATH, ha.CALIB_PATH
+        ha.AIM_LOG_PATH = os.path.join(self.tmp, "aim-log.jsonl")
+        ha.CALIB_PATH = os.path.join(self.tmp, "calib.json")
+        try:
+            with open(ha.AIM_LOG_PATH, "wb") as f:
+                f.write(real[old[0]])
+            with open(ha.CALIB_PATH, "wb") as f:
+                f.write(real[old[1]])
+            self.fake.log_pairs = True
+            j = self.harvest()
+            self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+            lines = [json.loads(x) for x in open(ha.AIM_LOG_PATH) if x.strip()]
+            self.assertEqual(len(lines), len(real[old[0]].splitlines()) + 1)
+            self.assertEqual(tuple(lines[-1]["cursor"]), tuple(j["result"]["cursor"]["px"]))
+            cal = j["result"]["calibration"]
+            self.assertTrue(cal["written"], cal)
+            self.assertEqual(cal["pairs"] + cal["camera_pairs"], len(lines))
+            self.assertLess(cal["loo_rms"], 0.05)
+        finally:
+            ha.AIM_LOG_PATH, ha.CALIB_PATH = old
+        for p, data in real.items():
+            self.assertEqual(open(p, "rb").read(), data, f"{p} changed by the selftest")
+
+    def moved_camera(self, zoom_out=6.0, pan=(0.4, 0.3)):
+        import harvest_camera as hc
+        cam = hc.load_camera()
+        return [float(v) for v in cam["C_base"] - zoom_out * hc.axis(cam) + [pan[0], pan[1], 0.0]]
+
+    def test_harvest_at_another_camera(self):
+        """The game opened harvest mode zoomed out and panned (as at 17:29): the job fits that camera from the wheat
+        fields, aims in it and launches the plan's angle."""
+        self.fake.camera = self.moved_camera()
+        j = self.harvest()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        r = j["result"]
+        self.assertTrue(r["camera"]["ok"])
+        self.assertLess(math.dist(r["camera"]["C"], self.fake.camera), 0.15, r["camera"])
+        self.assertTrue(r["check"]["ok"])
+        self.assertLess(abs(r["recorded_launch"]["dangle"]), 0.1)
+
+    def test_camera_moved_before_the_aim(self):
+        self.fake.camera_after_fit = self.moved_camera(zoom_out=2.0, pan=(0.0, 0.0))
+        j = self.harvest()
+        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "aim"))
+        self.assertIn("camera moved", j["steps"][-1]["detail"])
+        self.assertIsNone(self.fake.launched_aim)
+
+    def test_no_wheat_in_view_stops(self):
+        self.fake.camera = self.moved_camera(zoom_out=-12.0, pan=(14.0, 10.0))  # zoomed in on an empty corner
+        j = self.harvest()
+        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "camera"))
+        self.assertIsNone(self.fake.launched_aim)
+
+    def stale_plan(self):
+        """The plan's launch, one building where the save has it, and an id the save does not hold."""
+        cur = save_layout.current_layout(save_layout.parse(self.orig))
+        bid = sorted(cur)[0]
+        missing = max(cur) + 1000
+        return dict(self.hplan(), final=[{"id": bid, "pos": list(cur[bid])}, {"id": missing, "pos": [0, 0, 0]}]), missing
+
+    def test_plan_with_ids_not_in_the_save_refused(self):
+        """A stale plan (a building the save does not hold) is refused before anything is touched, with and without
+        --apply-layout, in both modes: the layout writer's strict resolution (save_layout.resolve)."""
+        plan, missing = self.stale_plan()
+        for opts in ({}, {"apply_layout": True}, {"mode": "keys"}):
+            self.fake.events.clear()
+            j = self.harvest(plan, **opts)
+            self.assertEqual((j["status"], self.failed_at(j)), ("failed", "town matches the plan"), opts)
+            self.assertIn(str(missing), j["steps"][-1]["detail"])
+            self.assertNotIn("quit", self.fake.events)
+            self.assertEqual([e for e in self.fake.events if isinstance(e, tuple) and e[:1] == ("step",)], [], opts)
+            self.assert_untouched()
+            self.assertIsNone(self.fake.launched_aim)
+
+    def test_keys_with_apply_layout_refused_up_front(self):
+        """--keys never writes the save, so it cannot apply a layout: the pair is refused before the job starts."""
+        with self.assertRaises(save_layout.SaveError) as e:
+            self.game.start_harvest(dict(self.hplan(), **self.plan), {"mode": "keys", "apply_layout": True})
+        self.assertIn("--apply-layout", str(e.exception))
+        self.assertEqual(self.fake.events, [])
+
+    def test_bad_plans_rejected_up_front(self):
+        for plan in ({"final": []}, self.hplan(ang=15.0), {"launch_exact": {"x_world": 1}}):
+            with self.assertRaises(save_layout.SaveError):
+                self.game.start_harvest(plan, {})
+        self.assertEqual(self.fake.events, [])
+
+
+class PauseTests(Base):
+    """Saving through the pause menu (helper/pause.py) with the templates in data/ref against the pretend game, whose
+    pause menu and confirm are the live captures of 2 Dec 19:27-19:28."""
+    def setUp(self):
+        super().setUp()
+        from . import pause
+        self.pause = pause
+
+    def test_templates_ready_and_marked_unverified(self):
+        cfg = self.pause.load_config()
+        self.assertIsNotNone(cfg, "data/ref/pause_menu.json or a template is missing (python3 -m helper.pause cut)")
+        self.assertIs(cfg["verified_live"], True)
+        self.assertEqual(list(cfg["screens"]), ["confirm", "pause"])  # the confirm first: the menu stays behind it
+        self.assertEqual(sorted(cfg["screens"]["pause"]["buttons"]), ["main_menu", "quit", "resume"])
+        self.assertEqual(sorted(cfg["screens"]["confirm"]["buttons"]), ["no", "yes"])
+        conf = self.fake.pause_frame(3)
+        self.assertEqual(self.pause.classify(conf, cfg)[0], "confirm")
+        found, ok = self.pause.find_buttons(conf, cfg, "confirm")
+        self.assertTrue(ok, found)
+        self.assertLess(max(abs(a - b) for a, b in zip(found["yes"]["centre"], FakeHost.CONFIRM_YES)), 3)
+        png = self.fake.pause_frame(1)
+        self.assertEqual(self.pause.classify(png, cfg)[0], "pause")
+        found, ok = self.pause.find_buttons(png, cfg, "pause")
+        self.assertTrue(ok, found)
+        self.assertLess(max(abs(a - b) for a, b in zip(found["main_menu"]["centre"], FakeHost.PAUSE_CLICK)), 3)
+        self.assertIsNone(self.pause.classify(self.fake.pause_frame(2), cfg)[0])  # not the pause menu
+
+    def test_menu_without_its_button_stops(self):
+        self.fake.pause_flow = "moved"
+        j = self.apply()
+        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "save through the pause menu"))
+        self.assertIn("does not look as recorded", j["steps"][-1]["detail"])
+        clicks = [e for e in self.fake.events if isinstance(e, tuple) and e[:2] == ("step", "click")]
+        self.assertEqual(clicks, [], "nothing clicked on a pause menu that does not look as recorded")
+        self.assert_untouched()
+
+    def keys(self):
+        return [e for e in self.fake.events if isinstance(e, tuple) and e[:2] == ("step", "key")]
+
+    def test_missing_templates_stop_before_the_quit(self):
+        """The save through the pause menu is required: without templates the game is not closed at all (closing it
+        without its own save loses changes such as a queued upgrade)."""
+        self.pause.CONFIG = os.path.join(self.tmp, "nothing.json")
+        j = self.apply()
+        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "save through the pause menu"))
+        self.assertIn("templates are missing", j["steps"][-1]["detail"])
+        self.assertNotIn("quit", self.fake.events)
+        self.assertEqual(self.keys(), [])
+        self.assert_untouched()
+
+    def test_packaged_exe_stops_before_the_quit(self):
+        """ballxpit-helper.exe bundles no pause templates and no NumPy/Pillow: it asks for a manual save instead of
+        pointing at python3 -m helper.pause cut, and leaves the game running."""
+        from . import config as hconfig
+        frozen = hconfig.FROZEN
+        hconfig.FROZEN = True
+        try:
+            j = self.apply()
+        finally:
+            hconfig.FROZEN = frozen
+        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "save through the pause menu"))
+        self.assertIn("ballxpit-helper.exe cannot save it", j["steps"][-1]["detail"])
+        self.assertNotIn("quit", self.fake.events)
+        self.assertEqual(self.keys(), [])
+        self.assert_untouched()
+
+    def test_apply_saves_through_the_pause_menu_first(self):
+        j = self.apply()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        names = [s["name"] for s in j["steps"]]
+        self.assertEqual(names[:3], ["save through the pause menu", "quit the game", "game closed"])
+        self.assertIn("pause -> confirm -> menu", j["steps"][0]["detail"])
+        clicks = [e[2:4] for e in self.fake.events if isinstance(e, tuple) and e[:2] == ("step", "click")]
+        self.assertEqual(len(clicks), 2)  # Return to Main Menu, then Yes, each where its template was found
+        self.assertLess(max(abs(a - b) for a, b in zip(clicks[0], FakeHost.PAUSE_CLICK)), 5)
+        self.assertLess(max(abs(a - b) for a, b in zip(clicks[1], FakeHost.CONFIRM_YES)), 5)
+        ev = [e if isinstance(e, str) else e[:3] for e in self.fake.events]
+        self.assertLess(ev.index(("step", "key", "ESCAPE")), ev.index("quit"))
+        # the backup holds the save the game wrote on the way out, not the older one
+        with open(os.path.join(self.tmp, "backups", j["result"]["backup"], "meta1.yankai"), "rb") as f:
+            self.assertEqual(f.read(), self.orig + b"\0")
+
+    def test_unknown_screen_after_esc_stops(self):
+        self.fake.pause_flow = "unknown"
+        j = self.apply()
+        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "save through the pause menu"))
+        self.assertIn("not one the pause-menu step knows", j["steps"][-1]["detail"])
+        clicks = [e for e in self.fake.events if isinstance(e, tuple) and e[:2] == ("step", "click")]
+        self.assertEqual(clicks, [], "nothing clicked on a screen it does not know")
+        self.assert_untouched()
+
+    def test_no_save_written_stops(self):
+        self.fake.pause_flow = "no-save"
+        self.cfg["menu_save_timeout"] = 0.2
+        j = self.apply()
+        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "save through the pause menu"))
+        self.assertIn("did not change", j["steps"][-1]["detail"])
+        self.assertNotIn("quit", self.fake.events)
+        self.assert_untouched()
+
+    def test_harvest_takes_a_fresh_save_before_the_launch(self):
+        h = HarvestTests("test_harvest_happy_path")
+        plan = h.hplan()
+        self.run_job(self.game.start_harvest(plan, {"record": False, "dry_run": True}))  # the launch is in the save
+        self.fake.events.clear()
+        self.fake.screen = "town"
+        j = self.run_job(self.game.start_harvest(plan, {"record": False}))
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        names = [s["name"] for s in j["steps"]]
+        self.assertEqual(names[:6], ["read the save", "write the launch", "save through the pause menu", "main menu",
+                                     "click Continue", "town loaded"])
+        self.assertIn("harvest mode", names)
 
 
 class HttpTests(Base):
@@ -409,10 +872,19 @@ class HttpTests(Base):
         code, _, r = self.req("POST", "/api/restore", {"id": bl[0]["id"], "relaunch": False})
         self.assertEqual(code, 202)
         self.assertEqual(self.run_job(self.game.jobs[r["job"]])["status"], "done")
-        self.assertEqual(fake_sha(self.fake.meta()), self.orig_sha)
+        self.assertEqual(fake_sha(self.fake.meta()), self.fake.own_sha)
         self.assertEqual(self.req("GET", "/api/job/nope")[0], 404)
         self.assertEqual(self.req("POST", "/api/restore", {"id": "../../etc"})[0], 400)
         self.assertEqual(self.req("POST", "/api/check", {"plan": {"final": [{"id": "x"}]}})[2]["ok"], False)
+        self.assertEqual(self.req("POST", "/api/harvest", {"plan": {"final": []}})[0], 400)  # no launch_exact
+        self.fake.running = True  # after the restore above: the game open again, Steam in sync
+        self.fake.sync_cache()
+        a = math.radians(126.49593189633657)
+        code, _, r = self.req("POST", "/api/harvest", {"plan": {"launch_exact": {
+            "x_world": 22.1809024810791, "aim": [math.cos(a), math.sin(a)]}}, "options": {"dry_run": True}})
+        self.assertEqual(code, 202)
+        j = self.run_job(self.game.jobs[r["job"]])
+        self.assertEqual((j["status"], j["steps"][-1]["name"]), ("done", "dry run"), json.dumps(j["steps"], indent=1))
 
     def pair(self, code, origin="https://ballxpit.alldonesites.com"):
         return self.req("POST", "/api/pair", {"code": code}, token=None, origin=origin)
@@ -559,10 +1031,77 @@ class LinkTests(unittest.TestCase):
         self.assertNotIn(cfg["token"], out.getvalue())
 
 
+class RecordHostTests(unittest.TestCase):
+    """Codex, PR #6: the harvest recorder must run on the configured game PC, not a hard-coded one."""
+
+    def test_recording_uses_the_configured_host(self):
+        try:
+            from . import harvest as hv
+        except ImportError as e:  # the public copy has no tools/harvest_aim.py
+            self.skipTest(f"helper.harvest unavailable: {e}")
+        seen = []
+        real_run = hv.subprocess.run
+        hv.subprocess.run = lambda args, **kw: seen.append((args, kw.get("env") or {}))
+        try:
+            class H:
+                mode, ssh_host, work_name = "remote", "otherpc", "scratchdir"
+
+            class G:
+                host = H()
+
+            class J:
+                id = "t1"
+
+                def log(self, msg):
+                    pass
+
+            name = hv._record_start(G(), J(), {"record": True})
+            hv._record_fetch(G(), J(), name)
+        finally:
+            hv.subprocess.run = real_run
+        self.assertEqual([a[1] for a, _ in seen], ["start", "fetch"])
+        for _, env in seen:
+            self.assertEqual(env.get("BALLXPIT_SSH_HOST"), "otherpc")
+            self.assertEqual(env.get("BALLXPIT_REMOTE_DIR"), "scratchdir")
+
+    def test_recorder_script_has_no_hard_coded_pc(self):
+        with open(os.path.join(ROOT, "scripts", "br-rec.sh")) as f:
+            body = [ln for ln in f if not ln.lstrip().startswith("#") and "BALLXPIT_" not in ln]
+        remote = [ln for ln in body if "ssh " in ln or "scp " in ln]
+        self.assertTrue(remote)
+        # every remote call names the configured host and folder, never a fixed one
+        self.assertFalse([ln for ln in remote if '"$HOST' not in ln])
+        self.assertFalse([ln for ln in remote if "USERPROFILE" in ln and "$WD" not in ln])
+        # and the Windows side writes its video, log and done files beside itself (the folder br-rec.sh copied it to)
+        with open(os.path.join(ROOT, "scripts", "rec.ps1")) as f:
+            ps = f.read()
+        self.assertNotIn("$env:USERPROFILE\\", ps)
+        self.assertEqual(ps.count("$PSScriptRoot\\"), 3)
+
+
+class CliArgsTests(unittest.TestCase):
+    """`scripts/br-harvest.sh --apply-layout PLAN.json` once failed: 'unrecognized arguments: PLAN.json'."""
+
+    def test_harvest_options_before_or_after_the_plan(self):
+        from .__main__ import parse
+        for argv in (["harvest", "--apply-layout", "--dry-run", "PLAN.json"],
+                     ["harvest", "PLAN.json", "--apply-layout", "--dry-run"],
+                     ["--apply-layout", "harvest", "--dry-run", "PLAN.json"]):
+            a = parse(argv)
+            self.assertEqual((a.cmd, a.plan, a.apply_layout, a.dry_run), ("harvest", "PLAN.json", True, True), argv)
+
+    def test_no_positionals_still_serves(self):
+        from .__main__ import parse
+        a = parse(["--port", "9000"])
+        self.assertEqual((a.cmd, a.plan, a.port), ("serve", None, 9000))
+
+
 from .gameart_test import GameArtTests  # noqa: E402,F401  (the art reader, on a Unity file built in the test)
 
 
 def main(argv=None):
     suite = unittest.defaultTestLoader.loadTestsFromModule(__import__(__name__, fromlist=["x"]))
+    from . import selftest_agent  # the same suites through the job agent, the one command, recordings, the CLI
+    suite.addTests(unittest.defaultTestLoader.loadTestsFromModule(selftest_agent))
     res = unittest.TextTestRunner(verbosity=2).run(suite)
     return 0 if res.wasSuccessful() else 1

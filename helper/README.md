@@ -4,7 +4,11 @@ A small program that runs on your PC next to the web app. A website cannot touch
 start a game, so the helper does those few things for it: read the save, back it up, write a new town layout into
 it, and close and restart the game. It only answers this PC (`127.0.0.1`), and only a page that knows its token.
 
-Python 3 with nothing else to install. The API is `docs/contracts.md` section 2.
+Python 3. With the game closed, writing a layout and restoring a backup need nothing else. Two things read the
+screen and need NumPy, SciPy and Pillow (`py -m pip install numpy scipy pillow`; `start-helper.bat` offers to
+install them): saving a running game through its pause menu before closing it (closing the window alone would lose
+changes the game has not saved), and the harvest job. Without them, a job that finds the game running stops before
+pressing anything and says so. The API is `docs/contracts.md` section 2.
 
 ## Set up the helper (one PC, Windows)
 
@@ -65,6 +69,14 @@ reach the game PC over ssh:
     python3 -m helper fake        serve a pretend game PC (a copy of the save in a temp folder, token
                                   `fake-token` or $HELPER_TOKEN): try the API or build the web app without a game;
                                   with --site URL it prints a one-time pairing link for that copy of the web app
+    python3 -m helper harvest PLAN.json [--dry-run] ...
+                                  the harvest job from the command line (scripts/br-harvest.sh)
+    python3 -m helper now PLAN.json | --search [--seconds N] [--goal G] [--dry-run] [--no-downloads] ...
+                                  layout + harvest in one command, game open or closed (scripts/br-now.sh)
+    python3 -m helper agent-check [--shot]
+                                  start the job agent on the game PC, time a few read-only calls, close it
+
+Options may come before or after PLAN.json.
 
 On Windows use `py -m helper` (or `python -m helper`).
 
@@ -120,6 +132,33 @@ against its `SHA1SUMS.txt` (and against the game PC's copy), snapshot the curren
 rename) stamped with the current time so Steam uploads them, check every hash, relaunch.
 
 One job at a time: a second apply or restore while one runs gets `409`.
+
+## What harvest does
+
+`POST /api/harvest` `{plan, options}` and `python3 -m helper harvest PLAN.json` (`scripts/br-harvest.sh`) run
+`helper/harvest.py`: write the plan's `launch_exact` and its worker order into the save when they are not there yet
+(the apply steps above, with the launch and `CharWorkerOrder`), open harvest mode with the Harvest button, fit the
+camera from the frame's wheat fields, check the worker order the game loaded against the plan, put the cursor on the far point of the aim ray, read the dotted preview back from one
+screenshot (launcher x within 0.1 tile, angle within max(0.5, 2.5 sigma) degrees), click without moving the cursor,
+wait for the summary, close it, and read the launch the game recorded and the resources gathered from the save.
+`dry_run` stops before the click. Desktop steps run as one interactive task per round (`desktop_steps`), in
+game-monitor pixels, with screenshots of that monitor only. Any surprise stops the job before the click; nothing is
+retried in a loop. Details and accuracy: `notes/harvest-aim.md`.
+
+From the command line in remote mode the job runs through the **job agent** (`helper/agent.py`, `--no-agent` for the
+old path): one scp of the agent's files and one ssh session for the whole job. The ssh session starts a small C#
+program (`helper/agent/BxpAgent.cs`, compiled by PowerShell's Add-Type, nothing installed) in the player's desktop
+session as a one-off scheduled task, which listens on 127.0.0.1 only and is reached through that session's port
+forward. It does the screen and file work on the game PC: captures of the game monitor only, input, the main menu,
+the summary's Cool button and the save watched there, the recorder (ffmpeg). Only results, the PNGs the analysis needs
+and files cross the wire. It exits with the job, after 120 s without a message, or after 2 hours, and deletes its
+task. Each step's time is in the job's `timings`; `notes/harvest-speed.md` has the before and after.
+
+`python3 -m helper now` (`scripts/br-now.sh`): with the game open, its window must be on the game monitor; it is
+saved through the pause menu and closed. Then the save is copied (`data/now/<time>/`), optionally searched
+(`--search`, on that exact save, while the cloud check and backup run beside it), written (layout, launch, worker
+order), the game started and the harvest run as above. The recording is cut to 1 s before the launch .. 1 s after the
+summary (`recordings/<job>-trimmed.mp4`, the full one beside it) and copied to Downloads (`--no-downloads`: not).
 
 ## Security
 

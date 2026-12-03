@@ -3,9 +3,11 @@
 
     python3 tools/economy.py report     # the save's town: resources/h by source, harvest burst, abilities, values
     python3 tools/economy.py check      # model vs the 2 December measurements (idle gains, harvest summaries)
+    python3 tools/economy.py values data/fixtures/*.json   # per-resource values, without and with a Market
+    python3 tools/economy.py selftest   # Market floor checks (synthetic + fixtures)
 
 Options: --save data/save.json, --lookahead N, --harvests-per-hour H, --value RES=V (repeatable, e.g. kStone=20,
-xp=0.2), --json (machine-readable report).
+xp=0.2), --market save|none|1|2|3 (the Market the value floor uses), --json (machine-readable report).
 
 Everything below was read from the game's compiled code (data/raw/cpp2il: ISIL dump of Assembly-CSharp, and
 GameAssembly.dll disassembled where the ISIL dump loses a switch); addresses are for the 2 December build.
@@ -62,9 +64,12 @@ Value. One number per layout: sum over resources of rate x value, plus XP/h x va
 exposed scaffolds x value. Values are in gold equivalents and derived from the save (derive_values): a resource is
 worth the hours of income it takes to earn one unit (1 / income per hour), times how much of the shopping list
 (next upgrade of every building plus owned blueprints not built) the stock in hand does not cover (at least 0.1),
-normalised so gold = 1. XP, build points and stat points have no market; their defaults are judgement calls
-(see DEFAULT_VALUES) and every value can be overridden. A goal (opts goal: build, stone or gold; GOALS) multiplies
-the value of what the player is saving for by goal_weight (default 4) before overrides; balanced leaves them.
+normalised so gold = 1. Market floor (market_floor): once the town owns a built Market, a resource it can sell is
+worth at least what selling one unit pays (MARKET_SELL x V[gold]), so surplus wheat, wood and stone count as gold
+instead of falling to the surplus floor. XP, build points and stat points have no market; their defaults are
+judgement calls (see DEFAULT_VALUES) and every value can be overridden. A goal (opts goal: build, stone or gold;
+GOALS) multiplies the value of what the player is saving for by goal_weight (default 4) before overrides; balanced
+leaves them.
 Build first (site_min_bp > 0; layout.py's default 8): every scaffold and upgrade in progress should get at least
 min(site_min_bp, points left) build points per simulated harvest; the score loses site_penalty per site x the share
 it misses (site_shortfall), and layout.py rejects a final layout with a site short.
@@ -102,6 +107,9 @@ DEFAULT_OPTS = {
     "dead_min_bounces": 0.25,     # resource-tile rule (tile_rule): a wheat field, forest or boulder no harvester in
     #                               range drains must get at least this many harvest bounces (wheat: touches) on
     #                               average, and one the town has a harvester for must be in a harvester's range ...
+    "market": "save",             # Market for the value floor: 'save' (the save's own, built), 'none', or a shown
+    #                               level 1-3 (what-if: as if the town owned one at that level)
+    "market_sell_share": 1.0,     # share of the listed sell price the floor uses (selling lowers the price; see MARKET)
     "dead_penalty": 200.0,        # ... gold equivalents per hour off per tile out of range + x the bounce share missed
 }
 # --goal: the value key a goal multiplies by goal_weight (balanced: the derived values as they are). build: build
@@ -122,6 +130,62 @@ DEFAULT_VALUES = {
     "bp": 2.0,     # per build point on a scaffold or upgrade in progress
     "stat": 5.0,   # per stat point per hour (Captain's Quarters)
 }
+
+
+# ---------------------------------------------------------------- Market
+# Market (kMarket, BuildingType 20): build 500 gold, max 1 per town, max level 3, blueprint from THE GORYxGRASSLANDS
+# (kSavanna); upgrades 500 then 750 gold (data/buildings.json, native GetUpgradeCost). Level 1 "Unlocks the ability
+# to exchange gold for other resources", levels 2-3 "Improve exchange rates" (bld_market_desc / _upgdesc). It
+# trades kWheat, kWood and kStone both ways for gold (not crystal); the save keeps its state in MarketResources.
+# The prices come from BuildingUtl.GetSellCost(ResourceType) (RVA 0x1806fd430) and GetBuyCost (0x1806fc980), which
+# index a static int array that BuildingUtl's static constructor fills: the emulator (tools/native_values.py) has
+# not recovered it (both read unmapped static storage: native_values.json globals.market_*_cost), and
+# ApplyDescParams gives the level only as a "bonus" param of UpgradeLvl + 1 (desc_params.json kMarket: 1/2/3),
+# not the price. So the prices here are the wiki's [W-Market] (source=wiki, notes/research.md): sell wheat 4,
+# wood 10, stone 40 gold (buy 18 / 45 / 180), which players also report as the maxed-out trade [G-Niko]; the
+# levels' "improve exchange rates" step is not known, so every level uses them. Selling lowers the price until it
+# recovers (lots up to 10,000; the full reset is said to take 13 runs [G-Zarcos]); market_sell_share scales the
+# floor for that. Replace MARKET_SELL with GetSellCost's array (per level if it depends on it) once recovered.
+MARKET_TYPE = "kMarket"
+MARKET_SELL = {"kWheat": 4, "kWood": 10, "kStone": 40}   # gold per unit sold, any level (source=wiki, see above)
+MARKET_BUY = {"kWheat": 18, "kWood": 45, "kStone": 180}  # gold per unit bought (not used by the floor)
+MARKET_MAX_LVL = 3
+
+
+def market_level(save, opts=None):
+    """Shown level (1-3) of the Market the value floor uses, or None. opts market: 'save' (the save's own Market,
+    if built: any state but kScaffold), 'none', or a shown level 1-3 (what-if)."""
+    m = opts_with(opts)["market"]
+    if m in (None, "none", 0, "0"):
+        return None
+    if m != "save":
+        lv = int(m)
+        if not 1 <= lv <= MARKET_MAX_LVL:
+            raise ValueError(f"market level {m}: 1-{MARKET_MAX_LVL}, 'save' or 'none'")
+        return lv
+    lv = [b.get("upgrade_lvl", 0) + 1 for b in save.get("buildings", [])
+          if b["type"] == MARKET_TYPE and b.get("state") != "kScaffold"]
+    return max(lv) if lv else None
+
+
+def market_sell(lvl, opts=None):
+    """{resource: gold one unit sells for} at a Market of shown level lvl (None: no Market, {})."""
+    if lvl is None:
+        return {}
+    k = opts_with(opts)["market_sell_share"]
+    return {r: p * k for r, p in MARKET_SELL.items()}
+
+
+def market_floor(V, sell):
+    """Raise each sellable resource's value to what selling it pays in gold-equivalents (price x V[gold]); returns
+    {resource: floor} for the resources the floor raised."""
+    raised = {}
+    for r, p in sell.items():
+        f = p * V["kGold"]
+        if V.get(r, 0.0) < f:
+            V[r] = f
+            raised[r] = f
+    return raised
 
 
 def opts_with(o=None):
@@ -564,12 +628,17 @@ def derive_values(save, rates, opts=None, overrides=None):
     keys = GOALS[opts["goal"]]
     for key in keys:
         V[key] *= opts["goal_weight"]
+    mlvl = market_level(save, opts)
+    sell = market_sell(mlvl, opts)
+    raised = market_floor(V, sell)   # after the goal weight: a unit sells for gold, worth V[gold] whatever the goal
     for row in rows:
         row["value"] = V[row["res"]]
+        row["market_floor"] = sell[row["res"]] * V["kGold"] if row["res"] in sell else None
+        row["raised"] = row["res"] in raised
     for k, v in (overrides or {}).items():
         V[k] = v
     return V, {"rows": rows, "items": items, "run_gold_h": run_gold_h, "goal": opts["goal"],
-               "goal_weight": opts["goal_weight"] if keys else 1.0}
+               "goal_weight": opts["goal_weight"] if keys else 1.0, "market_lvl": mlvl, "market_sell": sell}
 
 
 # ---------------------------------------------------------------- CLI
@@ -583,7 +652,7 @@ def report(args):
     import layout
     layout.load_save(args.save)
     layout.configure(lookahead_levels=args.lookahead, harvests_per_hour=args.harvests_per_hour,
-                     values=dict(args.value), goal=args.goal, goal_weight=args.goal_weight)
+                     values=dict(args.value), goal=args.goal, goal_weight=args.goal_weight, market=args.market)
     L, tiles, launch = layout.town_from_save(), layout.owned_tiles(), layout.launch_params()
     sc, r1, _ = layout.total_score(L, tiles, L, launch)
     eco = r1["economy"]
@@ -633,7 +702,10 @@ def report(args):
     for row in why["rows"]:
         out.append(f"  {RES_NAME[row['res']]:<6} shopping list {row['need']:6d}, in hand {row['have']:5d}, short "
                    f"{row['short']:5d} -> need {row['share']:.2f}; income {row['income_h']:7.1f}/h "
-                   f"-> {V[row['res']]:.3g}")
+                   f"-> {V[row['res']]:.3g}" + (" (Market floor)" if row.get("raised") else ""))
+    out.append(f"  Market: level {why['market_lvl']}, sells " + ", ".join(
+        f"{RES_NAME[r]} {p:g}" for r, p in why["market_sell"].items()) + " gold per unit (floor on their values)"
+        if why.get("market_lvl") else "  Market: none (no floor on resource values)")
     out.append(f"  (gold income counts runs: {why['run_gold_h']:.0f} gold/h = gold ever / battles x runs per hour)")
     out.append("  xp {xp:g}, build point {bp:g}, stat point {stat:g} per hour (judgement defaults)".format(**V))
     out.append(f"  shopping list: {'; '.join(why['items'])}")
@@ -668,9 +740,89 @@ def check(args):
               f"{idle / hours:6.1f}/h; model {eco['hourly'][r]:6.1f}/h idle, {eco['burst'][r]:.1f} per harvest")
 
 
+VALUE_KEYS = ("kGold", "kWheat", "kWood", "kStone")
+
+
+def values_for(save_path, market, goal="balanced", hph=None):
+    """(values, why) for one save with the Market option `market` ('save', 'none' or a shown level)."""
+    import layout
+    layout.load_save(save_path)
+    layout.configure(lookahead_levels=0, harvests_per_hour=hph or DEFAULT_OPTS["harvests_per_hour"], values={},
+                     goal=goal, market=market)
+    return layout.values()
+
+
+def values_cmd(args):
+    """Per-resource values on each save, without a Market and with one (levels 1-3: the same prices, see MARKET)."""
+    hdr = f"{'save':<34} {'market':<7} " + " ".join(f"{RES_NAME[r]:>8}" for r in VALUE_KEYS) + "  raised by the floor"
+    print(hdr)
+    for path in args.saves:
+        for m in ("save", "none", "1"):
+            V, why = values_for(path, m, args.goal, args.harvests_per_hour)
+            lbl = {"save": "save", "none": "none", "1": "lvl 1"}[m]
+            if m == "save":
+                lbl = f"save:{why['market_lvl'] or '-'}"
+            up = [RES_NAME[r["res"]] for r in why["rows"] if r.get("raised")]
+            print(f"{os.path.relpath(path, ROOT):<34} {lbl:<7} " + " ".join(f"{V[r]:8.3g}" for r in VALUE_KEYS)
+                  + "  " + (", ".join(up) or "-"))
+
+
+def selftest():
+    """Market floor: synthetic values, the save's own Market (state, level), every goal, and the fixtures."""
+    import glob
+    ok = True
+
+    def check(cond, msg):
+        nonlocal ok
+        ok &= bool(cond)
+        print(("OK   " if cond else "FAIL ") + msg)
+
+    # floor on synthetic values: raises below-price resources only, never gold or crystal
+    V = {"kGold": 1.0, "kWheat": 0.25, "kWood": 12.0, "kStone": 9.6, "kGem": 0.0}
+    raised = market_floor(V, market_sell(1))
+    check(V == {"kGold": 1.0, "kWheat": 4, "kWood": 12.0, "kStone": 40, "kGem": 0.0} and set(raised) == {"kWheat",
+          "kStone"}, "market_floor raises wheat to 4 and stone to 40, keeps wood 12 (above 10), gold and crystal")
+    V = {"kGold": 4.0, "kWheat": 0.1, "kWood": 0.1, "kStone": 100.0}
+    market_floor(V, market_sell(3))
+    check(V == {"kGold": 4.0, "kWheat": 16, "kWood": 40, "kStone": 160}, "the floor scales with V[gold] (goal gold x4)")
+    check(market_sell(None) == {} and market_floor({"kGold": 1.0, "kStone": 1.0}, {}) == {}, "no Market: no floor")
+    check(market_sell(2, {"market_sell_share": 0.5}) == {"kWheat": 2, "kWood": 5, "kStone": 20},
+          "market_sell_share scales the prices")
+    # which Market the save owns
+    mk = lambda st, lv: {"buildings": [{"type": "kMarket", "state": st, "upgrade_lvl": lv}]}  # noqa: E731
+    check(market_level(mk("kNormal", 0)) == 1 and market_level(mk("kUpgrading", 1)) == 2
+          and market_level(mk("kNormal", 2)) == 3, "save Market: shown level = upgrade_lvl + 1, also while upgrading")
+    check(market_level(mk("kScaffold", 0)) is None and market_level({"buildings": []}) is None,
+          "save Market: a scaffold or no Market gives no floor")
+    check(market_level(mk("kNormal", 2), {"market": "none"}) is None and market_level({"buildings": []},
+          {"market": 2}) == 2, "market option: 'none' ignores the save's, a level adds a what-if Market")
+    try:
+        market_level({}, {"market": 4})
+        check(False, "market level 4 is refused")
+    except ValueError:
+        check(True, "market level 4 is refused")
+    # fixtures: no fixture owns a Market, so 'save' = 'none'; with one, every value >= its price and gold = 1
+    fx = sorted(glob.glob(os.path.join(ROOT, "data/fixtures/save-*.json")))
+    check(len(fx) >= 1, f"{len(fx)} fixture saves")
+    for path in fx:
+        name = os.path.basename(path)
+        for goal in ("balanced", "gold", "stone"):
+            v0, w0 = values_for(path, "none", goal)
+            vs, ws = values_for(path, "save", goal)
+            v1, w1 = values_for(path, "1", goal)
+            good = (ws["market_lvl"] is None and vs == v0 and w1["market_lvl"] == 1
+                    and all(v1[r] >= MARKET_SELL[r] * v1["kGold"] - 1e-9 for r in MARKET_SELL)
+                    and all(v1[r] == max(v0[r], MARKET_SELL[r] * v0["kGold"]) for r in MARKET_SELL)
+                    and all(v1[k] == v0[k] for k in v0 if k not in MARKET_SELL))
+            check(good, f"{name} goal {goal}: no Market in the save; with one, wheat/wood/stone = max(derived, "
+                        f"price x gold) ({', '.join(f'{RES_NAME[r]} {v0[r]:.3g}->{v1[r]:.3g}' for r in MARKET_SELL)})")
+    return ok
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["report", "check"])
+    ap.add_argument("cmd", choices=["report", "check", "values", "selftest"])
+    ap.add_argument("saves", nargs="*", help="values: the saves to show (default: data/fixtures/save-*.json)")
     ap.add_argument("--save", default=os.path.join(ROOT, "data/save.json"))
     ap.add_argument("--lookahead", type=int, default=DEFAULT_OPTS["lookahead_levels"])
     ap.add_argument("--harvests-per-hour", type=float, default=DEFAULT_OPTS["harvests_per_hour"])
@@ -678,8 +830,15 @@ def main():
                     help="override a value, e.g. kStone=20 or xp=0.2")
     ap.add_argument("--goal", choices=sorted(GOALS), default="balanced", help="what the player is saving for (GOALS)")
     ap.add_argument("--goal-weight", type=float, default=DEFAULT_OPTS["goal_weight"])
+    ap.add_argument("--market", default="save", help="Market for the value floor: save, none or a shown level 1-3")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
+    if a.cmd == "selftest":
+        sys.exit(0 if selftest() else 1)
+    if a.cmd == "values":
+        import glob
+        a.saves = a.saves or sorted(glob.glob(os.path.join(ROOT, "data/fixtures/save-*.json")))
+        return values_cmd(a)
     (report if a.cmd == "report" else check)(a)
 
 

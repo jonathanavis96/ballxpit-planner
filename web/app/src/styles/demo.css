@@ -1,0 +1,78 @@
+/* Try the demo: the button on the start screen and the walk-through strip under the masthead (components/DemoTour). */
+
+.demo-cta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3); margin: var(--s4) 0 var(--s3); }
+.demo-cta .btn { min-height: 44px; }
+.demo-cta-note { color: var(--bone-3); font-size: var(--t-s); max-width: 34ch; margin: 0; }
+
+.demo-tour {
+  /* in the flow, not sticky: the masthead and the sheets' side panels are already sticky */
+  border-bottom: 1px solid var(--seam);
+  background:
+    linear-gradient(180deg, rgba(233, 184, 75, 0.10), rgba(233, 184, 75, 0.02)),
+    rgba(23, 17, 12, 0.96);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.35);
+}
+.demo-bar {
+  display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap;
+  max-width: 1680px; margin: 0 auto; padding: var(--s2) var(--s5);
+}
+.demo-tag {
+  display: inline-flex; align-items: center; gap: 6px;
+  font: 700 var(--t-s) / 1 var(--f-display); letter-spacing: 0.06em; text-transform: uppercase;
+  color: var(--gold-ink); background: var(--gold); padding: 6px 10px;
+  clip-path: polygon(4px 0, calc(100% - 4px) 0, 100% 4px, 100% calc(100% - 4px), calc(100% - 4px) 100%, 4px 100%, 0 calc(100% - 4px), 0 4px);
+}
+.demo-progress { display: flex; gap: 2px; margin: 0; padding: 0; list-style: none; flex: 1; min-width: 0; }
+.demo-progress button {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 10px;
+  font: 600 var(--t-s) / 1 var(--f-label); color: var(--bone-3);
+  background: transparent; border: 0; border-bottom: 2px solid var(--seam); cursor: pointer;
+}
+.demo-progress button:hover:not(:disabled) { color: var(--bone); }
+.demo-progress button:disabled { opacity: 0.45; cursor: not-allowed; }
+.demo-progress button.is-done { color: var(--bone-2); border-bottom-color: var(--seam-2); }
+.demo-progress button.is-on { color: var(--gold-2); border-bottom-color: var(--gold); }
+.demo-n {
+  display: inline-grid; place-items: center; width: 20px; height: 20px;
+  font: 700 var(--t-xs) / 1 var(--f-display); background: var(--pit-3); border: 1px solid var(--seam); color: inherit;
+}
+.is-on > .demo-n { background: var(--gold); border-color: var(--gold); color: var(--gold-ink); }
+.is-done > .demo-n { border-color: var(--seam-2); }
+.demo-mode button { min-height: 36px; }
+.demo-tools { display: flex; align-items: center; gap: var(--s1); margin-left: auto; }
+.demo-tools .btn { min-height: 44px; }
+
+.demo-body {
+  display: flex; align-items: flex-end; justify-content: space-between; gap: var(--s4); flex-wrap: wrap;
+  max-width: 1680px; margin: 0 auto; padding: 0 var(--s5) var(--s3);
+}
+.demo-copy { flex: 1 1 520px; min-width: 0; }
+.demo-copy h2 { font-size: var(--t-l); margin-bottom: 4px; }
+.demo-of { font: 600 var(--t-xs) / 1 var(--f-label); color: var(--gold-2); letter-spacing: 0.04em; text-transform: uppercase; margin-right: 6px; }
+.demo-copy p { margin: 0; color: var(--bone-2); font-size: var(--t-s); max-width: 96ch; }
+.demo-actions { display: flex; gap: var(--s2); flex: none; }
+.demo-actions .btn { min-height: 44px; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .demo-tour { animation: demo-in 0.35s var(--ease-out) both; }
+  @keyframes demo-in { from { transform: translateY(-8px); opacity: 0; } }
+}
+
+@media (max-width: 900px) {
+  .demo-bar, .demo-body { padding-inline: var(--s3); }
+  .demo-progress .demo-l { display: none; }
+  .demo-progress button.is-on .demo-l { display: inline; }
+  .demo-progress { flex-basis: 100%; order: 3; }
+}
+@media (max-width: 560px) {
+  .demo-bar { gap: var(--s2); padding-block: var(--s1); }
+  .demo-copy p { font-size: var(--t-xs); line-height: 1.4; }
+  .demo-body { gap: var(--s2); padding-bottom: var(--s2); }
+  .demo-progress button { padding: 0 6px; }
+  .demo-mode { order: 4; }
+  .demo-actions { width: 100%; }
+  .demo-actions .btn { flex: 1; justify-content: center; }
+}
+.save-chip .is-demo { color: var(--gold-2); }
+.demo-warn { color: var(--ember-2); }

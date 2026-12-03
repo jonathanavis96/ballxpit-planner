@@ -1,0 +1,403 @@
+{
+ "save": "data/fixtures/save-2dec-morning.json",
+ "aim_mode": "human",
+ "goal": "mixed",
+ "check_score": 555.6934329239457,
+ "acceptable": true,
+ "pocket_text": "0 of 12 simulated harvests (human aim) trap a worker in a pocket for more than 4 s",
+ "sites_unreached": 0,
+ "dead_tiles": [],
+ "launch_exact": {
+  "x_world": 17.46935392535559,
+  "aim": [
+   -0.5071381580369287,
+   0.8618647740004873
+  ],
+  "angle_deg": 120.47339120004739,
+  "player_y_world": -0.84375,
+  "order": [
+   "kEmbedded",
+   "kEmptyNester",
+   "kDefault",
+   "kItchyFinger",
+   "kCogitator",
+   "kRecaller",
+   "kCohabitants"
+  ]
+ },
+ "staff": {},
+ "final": [
+  {
+   "id": 0,
+   "type": "kWheatField",
+   "pos": [
+    16,
+    3,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 1,
+   "type": "kForest",
+   "pos": [
+    14,
+    4,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 2,
+   "type": "kSheriffOffice",
+   "pos": [
+    19,
+    8,
+    1
+   ],
+   "planned": false
+  },
+  {
+   "id": 5,
+   "type": "kBoulder",
+   "pos": [
+    21,
+    3,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 6,
+   "type": "kForest",
+   "pos": [
+    16,
+    9,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 7,
+   "type": "kForest",
+   "pos": [
+    21,
+    9,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 8,
+   "type": "kBoulder",
+   "pos": [
+    15,
+    0,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 9,
+   "type": "kGraveyardIdol",
+   "pos": [
+    17,
+    2,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 10,
+   "type": "kHauntedHouse",
+   "pos": [
+    22,
+    5,
+    3
+   ],
+   "planned": false
+  },
+  {
+   "id": 11,
+   "type": "kBarracks",
+   "pos": [
+    12,
+    3,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 12,
+   "type": "kGunsmith",
+   "pos": [
+    22,
+    3,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 13,
+   "type": "kClinic",
+   "pos": [
+    8,
+    4,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 14,
+   "type": "kShoemaker",
+   "pos": [
+    10,
+    2,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 15,
+   "type": "kSchoolhouse",
+   "pos": [
+    20,
+    6,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 16,
+   "type": "kWheatField",
+   "pos": [
+    18,
+    4,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 17,
+   "type": "kConsulate",
+   "pos": [
+    22,
+    1,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 18,
+   "type": "kWheatField",
+   "pos": [
+    20,
+    1,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 19,
+   "type": "kBoulder",
+   "pos": [
+    21,
+    0,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 20,
+   "type": "kBoulder",
+   "pos": [
+    18,
+    9,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 21,
+   "type": "kBoulder",
+   "pos": [
+    16,
+    8,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 22,
+   "type": "kVeteranHut",
+   "pos": [
+    23,
+    9,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 23,
+   "type": "kCozyHome",
+   "pos": [
+    10,
+    4,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 24,
+   "type": "kIdleFarm",
+   "pos": [
+    18,
+    2,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 25,
+   "type": "kWheatField",
+   "pos": [
+    20,
+    4,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 26,
+   "type": "kAlchemist",
+   "pos": [
+    9,
+    0,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 27,
+   "type": "kBattlefieldIdol",
+   "pos": [
+    18,
+    7,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 28,
+   "type": "kVilla",
+   "pos": [
+    18,
+    6,
+    3
+   ],
+   "planned": false
+  },
+  {
+   "id": 29,
+   "type": "kIdleLumberyard",
+   "pos": [
+    19,
+    10,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 30,
+   "type": "kForest",
+   "pos": [
+    22,
+    7,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 31,
+   "type": "kWheatField",
+   "pos": [
+    18,
+    0,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 32,
+   "type": "kWheatField",
+   "pos": [
+    16,
+    5,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 33,
+   "type": "kWheelwright",
+   "pos": [
+    12,
+    0,
+    1
+   ],
+   "planned": false
+  },
+  {
+   "id": 34,
+   "type": "kSingleFamilyHome",
+   "pos": [
+    8,
+    1,
+    2
+   ],
+   "planned": false
+  },
+  {
+   "id": 35,
+   "type": "kBoulder",
+   "pos": [
+    17,
+    8,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 36,
+   "type": "kDesertIdol",
+   "pos": [
+    23,
+    0,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 37,
+   "type": "kMausoleum",
+   "pos": [
+    14,
+    1,
+    0
+   ],
+   "planned": false
+  }
+ ],
+ "search": {
+  "tool": "tools/layout.py",
+  "goal": "mixed",
+  "aim": "human",
+  "seconds": 120.0,
+  "seeds": [
+   1,
+   8
+  ],
+  "harvests_per_hour": 1.8574948677253773,
+  "pick": "seed 1 (from the save): score 561.8"
+ }
+}

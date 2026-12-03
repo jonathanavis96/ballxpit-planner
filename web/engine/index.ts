@@ -11,7 +11,8 @@ export { loadGameData, defaultGameData, footprintCells } from "./src/gamedata.js
 export { readSave, readSaveWithLaunch, decodeTree, launchOf, DEFAULT_LAUNCH, TILE } from "./src/decode.js";
 export { parseOdin, OdinReader, OdinError, offsetsOf } from "./src/odin.js";
 export type { OdinNode, OdinValue } from "./src/odin.js";
-export { writeSave, checkPlan, loadPlan, buildSave, PlanRefused, GRID_W, GRID_H } from "./src/writer.js";
+export { writeSave, checkPlan, loadPlan, loadLaunch, buildSave, PlanRefused, GRID_W, GRID_H } from "./src/writer.js";
+export type { Launch as WriterLaunch, LaunchChange } from "./src/writer.js";  // types.ts has the engine-wide Launch
 export {
   roles, bounces, footprint, rotateLocal, distinctRots, cellsOf, sizeOf, centre, rangeWorld, inRange, ownedTiles,
   townFromSave, layoutOf, applyLayout, validate, validateBlds, occupancy, firstHit, playfield, exposed, placeFree,
@@ -39,6 +40,8 @@ export {
   P_LAUNCH,
 } from "./src/sim.js";
 export type { HarvestCheck, Landmark, LaunchInfo } from "./src/sim.js";
+export { pocketSpans, pocketCheck, POCKET_BOX, POCKET_SECS } from "./src/pocket.js";
+export type { PocketSpan, PocketCheck } from "./src/pocket.js";
 export { sin as fdlibmSin, cos as fdlibmCos, atan2 as fdlibmAtan2 } from "./src/fdlibm.js";
 export { FastScore } from "./src/fastscore.js";
 export {

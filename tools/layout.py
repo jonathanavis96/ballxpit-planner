@@ -47,6 +47,7 @@ range when (comparisons inclusive):
 Tile (x, y) has its centre at world (x*1.125, y*1.125); a building's centre is that of its rotated bounding box.
 """
 import argparse
+import contextlib
 import json
 import math
 import os
@@ -81,12 +82,31 @@ def load_save(path):
     return SAVE
 
 
+DEFAULT_LAUNCH = (18.98130226135254, (0.9053872227668762, 0.42458686232566833))  # the 2026-12-02 morning launch
+RAW_SAVE_LAUNCH = True  # launch_params may fall back to data/raw/save; the selftests switch it off (pinned_launch)
+
+
+@contextlib.contextmanager
+def pinned_launch():
+    """For selftests: launch_params never reads data/raw/save (the live save, whose last launch moves on every
+    harvest), so a save without its own last_harvest gets DEFAULT_LAUNCH whether or not a raw save is present."""
+    global RAW_SAVE_LAUNCH
+    old, RAW_SAVE_LAUNCH = RAW_SAVE_LAUNCH, False
+    try:
+        yield
+    finally:
+        RAW_SAVE_LAUNCH = old
+
+
 def launch_params():
     """The save's last launch (LastHarvestX in world units, LastHarvestAim unit vector, y = away from the lift).
-    decode_save does not export them, so read them from the raw save when present; else the 2026-12-02 values."""
+    decode_save does not export them, so read them from the raw save when present (not in selftests: pinned_launch);
+    else the 2026-12-02 values."""
     lh = (SAVE or {}).get("last_harvest")
     if lh:
         return lh["x"], tuple(lh["aim"])
+    if not RAW_SAVE_LAUNCH:
+        return DEFAULT_LAUNCH
     try:
         import odin
         r = odin.load(os.path.join(ROOT, "data/raw/save/meta1.yankai"))
@@ -95,7 +115,7 @@ def launch_params():
             return x, aim
     except Exception:
         pass
-    return 18.98130226135254, (0.9053872227668762, 0.42458686232566833)
+    return DEFAULT_LAUNCH
 
 
 # ---------------------------------------------------------------- building roles (data-driven)
@@ -536,12 +556,16 @@ def harvest_fn(L, tiles, bmask, launch):
     if not sim_mode():
         return None
 
+    def ident():
+        """What fn's result depends on beyond the stage and stock_params: the main launch (position, direction,
+        worker order), its aim spread and run count (also in gatherer_hut.wrap_harvest's cache key)."""
+        return (tuple(sorted(aim_spec_of().items())), launch[0], tuple(launch[1]), crew_order(launch), score_runs())
+
     def fn(stock_params):
         runs = score_runs()
-        spec = aim_spec_of()
-        key = (tuple(sorted(spec.items())), id(SAVE), bmask, tuple((b.id, b.type, b.x, b.y, b.rot, b.lvl, b.state) for i, b in enumerate(L)
-                                      if bmask >> i & 1), launch[0], tuple(launch[1]), crew_order(launch),
-               tuple(sorted(stock_params.items())), runs, tuple(sorted((CONF["opts"].get("staff") or {}).items())),
+        key = (ident(), id(SAVE), bmask, tuple((b.id, b.type, b.x, b.y, b.rot, b.lvl, b.state) for i, b in enumerate(L)
+                                               if bmask >> i & 1),
+               tuple(sorted(stock_params.items())), tuple(sorted((CONF["opts"].get("staff") or {}).items())),
                bool(CONF["opts"].get("check_runs")))
         r = _HCACHE.get(key)
         if r is None:
@@ -556,6 +580,9 @@ def harvest_fn(L, tiles, bmask, launch):
                 _HCACHE.clear()
             _HCACHE[key] = r
         return r
+    if any(b.type == harvest_sim.HUT for b in L):
+        import gatherer_hut  # a staffed Gatherer's Hut's runs join the harvest's income (tools/gatherer_hut.py)
+        return gatherer_hut.wrap_harvest(L, tiles, bmask, fn, SAVE, ident)
     return fn
 
 
@@ -1018,7 +1045,8 @@ class FastScore:
         self.hit = [0] * len(self.src)
         self.update(range(n))
         self.sh = None
-        if sim_mode() and CONF["opts"].get("reuse", True):
+        # StageHarvest reuses main-harvest runs; a Gatherer's Hut's income comes from harvest_fn (gatherer_hut)
+        if sim_mode() and CONF["opts"].get("reuse", True) and not any(b.type == harvest_sim.HUT for b in L):
             self.bp_any = [needs_bp(b) for b in L]
             self.sh = [StageHarvest(self, self.built[st]) for st in ((0, 1) if self.has2 else (0,))]
             if self.has2:
@@ -1333,6 +1361,9 @@ def assign_staff(L, tiles, launch, want=""):
         print(line, flush=True)
     if staff != (CONF["opts"].get("staff") or {}):
         configure(staff=staff)
+    if any(b.type == harvest_sim.HUT for b in L):
+        import gatherer_hut  # Gatherer's Huts: a worker and a direction each (tools/gatherer_hut.py)
+        lines += gatherer_hut.assign_huts(L, tiles, launch, log=lambda m: print(m, flush=True))
     return lines
 
 
@@ -1400,15 +1431,16 @@ class FirstBounce:
 
 
 def first_hit_launches(fb, L, tiles, launch, step_tiles=0.25, step_deg=1.0, target=None):
-    """Every launch on a grid (launch x every step_tiles, aim 15-165 degrees every step_deg; the launch's worker
-    order) whose first bounce is a building of the target type."""
+    """Every launch on a grid (launch x every step_tiles, aim AIM_MIN_DEG-AIM_MAX_DEG every step_deg: the game
+    clamps the aim to 20-160 degrees, so nothing outside can be launched; the launch's worker order) whose first bounce
+    is a building of the target type."""
     xr = launch_range(tiles)
     order = launch[2] if len(launch) > 2 else ()
     out = []
     x = xr[0]
     while x <= xr[1] + 1e-9:
-        for k in range(int(150 / step_deg) + 1):
-            a = fdlibm.radians(15 + k * step_deg)
+        for k in range(int((AIM_MAX_DEG - AIM_MIN_DEG) / step_deg + 1e-9) + 1):
+            a = fdlibm.radians(AIM_MIN_DEG + k * step_deg)
             ln = (x, (fdlibm.cos(a), fdlibm.sin(a)), order)
             if fb.ok(L, ln, target):
                 out.append(ln)
@@ -2386,6 +2418,16 @@ def report(L, tiles, base, launch, name=""):
 
 
 def selftest():
+    """The layout checks, with launch_params pinned (never the raw save's launch: pinned_launch)."""
+    with pinned_launch():
+        raw = os.path.join(ROOT, "data/raw/save/meta1.yankai")
+        ok = launch_params() == DEFAULT_LAUNCH or bool((SAVE or {}).get("last_harvest"))
+        print(("OK   " if ok else "FAIL ") + "launch_params in a selftest: the save's own launch or DEFAULT_LAUNCH, "
+              f"never data/raw/save ({'present' if os.path.exists(raw) else 'absent'} here)")
+        return _selftest() and ok
+
+
+def _selftest():
     ok = True
     for t, rec in B.items():
         rt = (rec.get("native") or {}).get("range_tiles")
@@ -2621,6 +2663,14 @@ def selftest_first_hit(path=os.path.join(ROOT, harvest_sim.H5_FIXTURE), iters=30
                 bad += (got[:1] or [None])[0] != name
                 n += 1
         say(not bad, f"FirstBounce == harvest_sim.first_hits on {n} random launches over {len(layouts)} layouts")
+        out_n, all_n = 0, 0
+        for t_ in sorted({b.type for b in L}):
+            for _, (ax_, ay_), _ in first_hit_launches(fb, L, tiles, launch, step_tiles=1.0, target=t_):
+                d_ = math.degrees(math.atan2(ay_, ax_))
+                all_n += 1
+                out_n += not AIM_MIN_DEG - 1e-9 <= d_ <= AIM_MAX_DEG + 1e-9
+        say(all_n and not out_n, f"first_hit_launches stays within the game's aim limits ({AIM_MIN_DEG:.0f}-"
+                                 f"{AIM_MAX_DEG:.0f} degrees): {out_n} of {all_n} replacement launches outside")
         f = harvest_sim.Field(L, tiles, SAVE)
         crew1 = stage_crew(L, sum(1 << i for i in range(len(L))), launch)[:1]
         say(harvest_sim.first_hits(f, crew1, launch, None, 1) == ["kGoldMine#41"] and not fb.ok(L, launch,
@@ -2634,6 +2684,14 @@ def selftest_first_hit(path=os.path.join(ROOT, harvest_sim.H5_FIXTURE), iters=30
         fh = harvest_sim.first_hits(f, crew1, bl, None, 1)
         say(bl is not None and fh and fh[0].startswith("kHauntedHouse#"),
             f"search with --first-hit kHauntedHouse ({iters} moves) ends on a launch whose first bounce is {fh}")
+        row = {"ok": True, "unlock_open": 0, "trapped": 0, "sites_unreached": 0, "sites_short": 0, "n_dead": 0}
+        missing = sorted(set(PICK_KEYS) - set(row) - {"layout", "launch", "check", "label"})
+        say(not missing, f"the pick_final fixture row carries every field pick_final reads (missing: {missing})")
+        rows = [{**row, "layout": L, "launch": launch, "check": 1e9, "label": "earlier: the save (hits the Gold Mine)"},
+                {**row, "layout": best, "launch": bl, "check": 0.0, "label": "searched (hits the Haunted House)"}]
+        pick, _ = pick_final(rows, tiles=tiles, log=lambda m: None)
+        say(pick["launch"] is bl, "--first-hit with --known: an earlier plan whose launch misses the target is not "
+                                  f"picked, however high its check ({pick['label']})")
         try:
             best_launch(L, tiles, launch, step_tiles=1.0, step_deg=10.0, runs=1, log=lambda m: None)
             refused = False
@@ -3478,12 +3536,28 @@ def screen_bests(bests, tiles, base, want=FEASIBLE_PER_SEARCH):
     return out
 
 
-def pick_final(rows, log=print):
+# the fields of a candidate row pick_final reads: assess() sets all but layout, launch and label
+PICK_KEYS = ("layout", "launch", "check", "label", "ok", "unlock_open", "trapped", "n_dead", "sites_unreached",
+             "sites_short")
+
+
+def pick_final(rows, tiles=None, log=print):
     """The final layout among assessed rows (each search's screened bests and the earlier plans, the save's own
     included): the best check score among the acceptable ones (no build site short, no pocket). Since the earlier
     plans are rows, the result is never below an acceptable earlier plan. If none is acceptable, the one with the
-    fewest pocket runs, then the fewest tiles breaking the resource-tile rule, then the fewest sites unreached, then the best check, and
-    acceptable = False."""
+    fewest pocket runs, then the fewest tiles breaking the resource-tile rule, then the fewest sites unreached, then the
+    best check, and acceptable = False.
+    With --first-hit (and `tiles`), a row whose launch does not first hit the target is no candidate at all: the
+    searches' rows always do (the search keeps such a launch), earlier plans and the save may not."""
+    target = first_hit_target()
+    if target and tiles is not None:
+        keep = [r for r in rows if FirstBounce(r["layout"], tiles).ok(r["layout"], r["launch"], target)]
+        for r in rows:
+            if not any(r is k for k in keep):
+                log(f"  dropped (its launch does not first hit {target}): {r['label']}")
+        if not keep:
+            raise SystemExit(f"--first-hit {target}: no candidate's launch first hits one")
+        rows = keep
     ok = [r for r in rows if r["ok"]]
     pool = ok or rows
     pool.sort(key=lambda r: (0, 0, 0, 0, -r["check"]) if ok else
@@ -3984,7 +4058,7 @@ def main():
                       f"bests acceptable" + (f", best acceptable check {max(okc):.1f}" if okc else ""), flush=True)
             for r in known:
                 rows.append({**r, "label": f"earlier: {r['path']}"})
-            pick, acceptable = pick_final(rows)
+            pick, acceptable = pick_final(rows, tiles)
             best, launch_best = [b.copy() for b in pick["layout"]], pick["launch"]
             best_s = total_score(best, tiles, base, launch_best)[0]
     if plan:  # phase 2: place what did not fit at the start in the room left, then optimise only the planned ones
@@ -4007,6 +4081,9 @@ def main():
     probs = validate(best, tiles)
     if probs:
         raise SystemExit("search ended without a valid layout: " + "; ".join(probs[:5]))
+    if sim_mode() and any(b.type == harvest_sim.HUT for b in best):
+        import gatherer_hut  # the search held each hut's direction fixed: aim it again on the final layout
+        gatherer_hut.retune_aims(best, tiles, log=lambda m: print(m, flush=True))
     txt, r1, r2 = report(best, tiles, base, launch_best, "proposed")
     print(txt, flush=True)
     seq_error = None
@@ -4055,7 +4132,8 @@ def main():
                 print(f"fortress, {k_}: {fc_['text']}", flush=True)
     out = {"save": os.path.relpath(a.save, ROOT), "score": best_s, "aim_mode": aim_mode(), "scores": scores,
            "pocket": pockets, "first_hit": first_hit_target(), "sequence_error": seq_error,
-           "launch_exact": launch_exact(launch_best), "aim": aim_d, "staff": CONF["opts"].get("staff") or {}, "launch_x_world": m["launch_x"],
+           "launch_exact": launch_exact(launch_best), "aim": aim_d, "staff": CONF["opts"].get("staff") or {},
+           "hut_aim": CONF["opts"].get("hut_aim") or {}, "launch_x_world": m["launch_x"],
            "launch_aim": list(launch[1]), "launch": launch_info(launch_best),
            "rotation_note": "r_presses = clockwise R presses from the building's rotation at that step "
                             "(save Rotation counts clockwise 0..3; direction of R in game not yet confirmed)",

@@ -5,8 +5,8 @@
  * repo files the Python tools read.
  *
  *   decode [SAVE=data/raw/save/meta1.yankai] [--out FILE]        decode_save.py: the save as data/save.json
- *   write --save IN --plan PLAN --out OUT                         save_layout.py write (same output and refusals)
- *   check --save IN --plan PLAN                                   save_layout.py check
+ *   write --save IN --plan PLAN --out OUT [--launch]              save_layout.py write (same output and refusals)
+ *   check --save IN --plan PLAN [--launch]                        save_layout.py check
  *   upgrades [--save data/save.json] [--json | --classify]        upgrades_available.py (text), the contract rows,
  *                                                                 or classify() as JSON
  *   roles                                                         roles, footprints and rotations of every type (JSON)
@@ -36,7 +36,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   type Bld, type GameData, type Town, PlanRefused, buildSave, cellsOf, classify, distinctRots, exposed, firstHit,
-  footprint, inRange, loadGameData, loadPlan, occupancy, placeFree, playfield, readSave, roles, tkey, tx, upgrades,
+  footprint, inRange, loadGameData, loadLaunch, loadPlan, occupancy, placeFree, playfield, readSave, roles, tkey, tx, upgrades,
   upgradesText,
 } from "./index.js";
 import { existsSync } from "node:fs";
@@ -197,8 +197,10 @@ function cmdWrite(args: string[], write: boolean): number {
   const data = new Uint8Array(readFileSync(save));
   let r;
   try {
-    const { target, types } = loadPlan(JSON.parse(readFileSync(plan, "utf8")));
-    r = buildSave(data, target, types, gd);
+    const planObj = JSON.parse(readFileSync(plan, "utf8"));
+    const { target, types } = loadPlan(planObj);
+    const launch = args.includes("--launch") ? loadLaunch(planObj) : null;
+    r = buildSave(data, target, types, gd, launch);
   } catch (e) {
     if (e instanceof PlanRefused) {
       console.error(`REFUSED: ${e.message}`);
@@ -207,8 +209,15 @@ function cmdWrite(args: string[], write: boolean): number {
     throw e;
   }
   for (const m of r.moved) console.log(`  ${String(m.id).padStart(3)} ${m.type.padEnd(22)} ${tup(m.from)} -> ${tup(m.to)}`);
-  console.log(`${r.moved.length} of ${r.nBuildings} buildings move; verified ` +
-    `(only X/Y/Rotation${r.moved.length ? " + ShouldRecalculateLaunchers" : ""} change)`);
+  if (r.launch) {
+    const [a, b] = [r.launch.from, r.launch.to];
+    console.log(`  launch: x ${pyFmtF(a.x_world, 4)} -> ${pyFmtF(b.x_world, 4)} world, angle ${pyFmtF(a.angle_deg, 3)} -> ` +
+      `${pyFmtF(b.angle_deg, 3)} degrees, aim (${pyFmtF(a.aim[0], 6)}, ${pyFmtF(a.aim[1], 6)}) -> ` +
+      `(${pyFmtF(b.aim[0], 6)}, ${pyFmtF(b.aim[1], 6)})`);
+  }
+  const changed = "X/Y/Rotation" + (r.moved.length ? " + ShouldRecalculateLaunchers" : "") +
+    (r.launch ? " + LastHarvestX/LastHarvestAim" : "");
+  console.log(`${r.moved.length} of ${r.nBuildings} buildings move; verified (only ${changed} change)`);
   if (write) {
     if (resolve(out!) === resolve(save)) {
       console.error("REFUSED: --out must differ from --save");

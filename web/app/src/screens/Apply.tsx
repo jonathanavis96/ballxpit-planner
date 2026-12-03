@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'preact/hooks';
 import { engine, PlanRefused } from '../engine';
 import type { PlanCheck } from '../engine';
-import { HelperError, type Backup, type CheckResult, type Job } from '../helper/client';
-import { currentPlan, evaluation, fileName, go, helper, helperStatus, layout, loadAppliedSave, loadSave, map, original, originalSha1, planned, refreshHelper, tuned } from '../state';
+import { HelperError, type Backup, type CheckResult, type Helper } from '../helper/client';
+import { currentPlan, evaluation, fileName, go, helperJob, helperStatus, jobToFollow, layout, loadSave, map, original, originalSha1, planned, readyHelper, refreshHelper, trackJob, tuned } from '../state';
 import { LaunchPanel, launchInfoOf } from '../components/Launch';
 import { failureNote } from '../lib/jobOutcome';
 import { score as fmtScore } from '../lib/format';
@@ -18,6 +18,10 @@ function download(bytes: Uint8Array, name: string) {
   setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
 const stamp = () => new Date().toISOString().slice(0, 16).replace(/[-:]/g, '').replace('T', '-');
+/** One key per helper object, so a new helper (the demo's mode switched, another token) gets a fresh panel. */
+const helperKeys = new WeakMap<Helper, number>();
+let helperCount = 0;
+const keyOf = (h: Helper) => { if (!helperKeys.has(h)) helperKeys.set(h, ++helperCount); return helperKeys.get(h)!; };
 
 export function Apply() {
   const ev = evaluation.value;
@@ -36,6 +40,8 @@ export function Apply() {
   }, [layout.value, planned.value, tuned.value]);
 
   const names = new Map(m.buildings.map((b) => [b.id, b.name]));
+  // Send to game and Restore only for the helper in use, once it has answered (never the player's own in the demo)
+  const hp = readyHelper.value;
   const moves = check?.changes ?? [];
   const nothing = check?.ok && moves.length === 0;
 
@@ -86,7 +92,7 @@ export function Apply() {
       </section>
       <LaunchPanel ev={ev} />
 
-      {helperStatus.value ? <HelperApply ok={!!check?.ok && !nothing} /> : (
+      {hp ? <HelperApply key={keyOf(hp)} h={hp} ok={!!check?.ok && !nothing} /> : (
         <section class="apply-download" aria-labelledby="dl-h">
           <h2 id="dl-h">Without the helper: download and swap the file</h2>
           <div class="row">
@@ -104,43 +110,28 @@ export function Apply() {
           <p class="hint">To undo: close the game and put the backup file back as <code>meta1.yankai</code>.</p>
         </section>
       )}
-      {helperStatus.value ? null : <p class="muted">Want the game to do this for you? <a href="#/start" onClick={() => go('start')}>Connect the helper</a> on the PC with the game.</p>}
+      {hp ? null : <p class="muted">Want the game to do this for you? <a href="#/start" onClick={() => go('start')}>Connect the helper</a> on the PC with the game.</p>}
     </div>
   );
 }
 
-function HelperApply({ ok }: { ok: boolean }) {
-  const h = helper.value!;
+function HelperApply({ h, ok }: { h: Helper; ok: boolean }) {
   const st = helperStatus.value!;
-  const [job, setJob] = useState<Job | null>(null);
-  const [shot, setShot] = useState<string | null>(null);
   const [backups, setBackups] = useState<Backup[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<string | null>(null);
   const [remote, setRemote] = useState<CheckResult | null>(null);
   const [refreshing, setRefreshing] = useState(false);
-  const [note, setNote] = useState<string | null>(null);
 
+  // The job is followed by the app (state.ts trackJob), not by this sheet: it goes on, and a finished write or restore
+  // still reads the save, while the player is on another sheet, and shows here again on return. Only a job on `h`.
+  const tracked = helperJob.value?.h === h ? helperJob.value : null;
+  const job = tracked?.job ?? null;
+  const shot = tracked?.shot ?? null;
+  const note = tracked?.over && tracked.loaded ? 'Loaded the save the game has now, so every sheet shows it.' : null;
   const follow = async (id: string) => {
-    setShot(null);
-    for (;;) {
-      const j = await h.job(id);
-      setJob(j);
-      if (j.status !== 'running') {
-        if (j.screenshot) h.screenshot(id).then(setShot).catch(() => undefined);
-        if (j.status === 'done' && (j.kind === 'restore' || j.result?.written) && !h.mock) {
-          // the save on the game PC is now the one just written (or put back): read it, so every sheet shows it
-          // after writing our layout, keep the tuned launch it was scored at; a restore puts back the save's own
-          const bytes = await h.save();
-          await (j.kind === 'restore' ? loadSave(bytes, 'meta1.yankai') : loadAppliedSave(bytes)).catch(() => undefined);
-          setNote('Loaded the save the game has now, so every sheet shows it.');
-        }
-        break;
-      }
-      await new Promise((r) => setTimeout(r, 1000));
-    }
-    void refreshHelper();
-    h.backups().then(setBackups).catch(() => undefined);
+    const r = await trackJob(h, id);
+    if (r) h.backups().then(setBackups).catch(() => undefined);
   };
   const run = async (start: () => Promise<string>) => {
     setError(null); setConfirm(null);
@@ -152,7 +143,9 @@ function HelperApply({ ok }: { ok: boolean }) {
 
   useEffect(() => {
     h.backups().then(setBackups).catch((e) => setError((e as Error).message));
-    if (st.job) void follow(st.job);
+    // joining a job the app is following already refreshes the backups when it ends (state.ts jobToFollow)
+    const pending = jobToFollow(h, st.job);
+    if (pending) void follow(pending).catch((e) => setError((e as Error).message));
   }, [h]);
   useEffect(() => {
     let live = true;
@@ -168,7 +161,7 @@ function HelperApply({ ok }: { ok: boolean }) {
 
   return (
     <section class="apply-helper" aria-labelledby="hp-h">
-      <h2 id="hp-h">Send it with the helper{h.mock ? ' (demo: made-up answers, nothing is written)' : ''}</h2>
+      <h2 id="hp-h">Send it with the helper{h.mock ? ' (simulated: no helper is running and nothing is written)' : ''}</h2>
       <p>Save on the game PC: <code>{st.save_path}</code>, last written {when(st.save_mtime)}. The game is {st.game_running ? 'running (the helper closes it first)' : 'closed'}.
         {' '}{st.cloud_synced == null ? 'The Steam Cloud check is turned off in the helper.' : st.cloud_synced ? 'Steam Cloud holds this file.' : 'Steam Cloud has not synced this file yet; the helper waits for it.'}</p>
       {stale ? (

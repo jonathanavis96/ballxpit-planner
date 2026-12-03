@@ -16,17 +16,19 @@ import { useAsync } from '../lib/useAsync';
 import { overlapOrder, sequence, type MoveStep } from '../lib/sequence';
 import { groupSteps } from '../lib/steps';
 import {
-  acceptProposal, aimMode, econ, evaluation, go, goal, map, noReserve, proposal, proposalLaunch, runSearch, saveLayout, scaffold, scoreOpts,
-  scoring, searchScoreOpts, selected, stopSearch, town,
+  acceptProposal, aimMode, econ, evaluation, go, goal, map, noReserve, proposal, proposalLaunch, reducedMotion, runSearch, saveLayout, scaffold, scoreOpts,
+  optimiseTab, scoring, searchScoreOpts, selected, stopSearch, town,
 } from '../state';
 import { launchInfoOf } from '../components/Launch';
+import { DEMO_SECONDS, demoSearchRequest } from '../lib/demo';
 import { overlays, OverlayToggles, wholeMap } from './Town';
 
 const seconds = signal(30);
 const seed = signal(1);
 const fromEdits = signal(false);
 const plannedTypes = signal<string[]>([]);
-const tab = signal<'compare' | 'steps' | 'aim' | 'harvest'>('compare');
+/** The proposal's tab (Before / after, Step by step, Aim, Harvest replay); the demo's walk-through turns it too. */
+export const tab = optimiseTab;
 
 export function ScaffoldPicker() {
   const t = town.value!;
@@ -205,6 +207,23 @@ export function Optimise() {
   const saveEval = useAsync<Evaluation>(() => (prop ? engine.evaluate(saveLayout(), [], { ...scoreOpts(), launch: undefined, staff: undefined }) : null), [prop]);
   const hb = repBefore.value?.view.check[aimMode.value], ha = repAfter.value?.view.check[aimMode.value];
   const vals = econ.value ? { ...econ.value.values, ...scoring.value.values } : null;
+  // the demo's walk-through asks for a search of DEMO_SECONDS from the save (lib/demo.ts)
+  useEffect(() => {
+    if (!demoSearchRequest.value || running || prop) return;
+    demoSearchRequest.value = 0;
+    seconds.value = DEMO_SECONDS;
+    fromEdits.value = false;
+    void run();
+    // the live stats sit under the form. The page stays where the player has it; only on a phone, when the stats are
+    // wholly off screen, are they brought into view while the demo searches
+    setTimeout(() => {
+      const h = document.getElementById('prog-h');
+      const r = h?.getBoundingClientRect();
+      if (h && r && matchMedia('(max-width: 560px)').matches && (r.top >= innerHeight || r.bottom <= 0)) {
+        h.scrollIntoView({ block: 'nearest', behavior: reducedMotion.value ? 'auto' : 'smooth' });
+      }
+    }, 150);
+  }, [demoSearchRequest.value]);
   const pins = useMemo(() => (prop ? gainCallouts(prop.evaluation.buildings, hb, ha, saveEval.value?.relations, prop.evaluation.relations, vals) : []),
     [prop, hb, ha, saveEval.value]);
 

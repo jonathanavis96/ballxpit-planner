@@ -1,8 +1,9 @@
 import { useState } from 'preact/hooks';
 import {
-  connectHelper, forgetHelper, go, helper, helperError, helperPairing, helperStatus, helperToken, loadError, loadSave, loading, map,
+  connectHelper, demo, forgetHelper, go, helper, helperError, helperPairing, helperStatus, helperToken, loadError, loadSave, loading, map,
   playMode, setPlayMode, town,
 } from '../state';
+import { demoBusy, endDemo, leaveDemo, setDemoMode, startDemo } from '../lib/demo';
 import { Glyph, UIIcon } from '../components/Icon';
 import { when } from './Apply';
 import { Intro } from '../components/Intro';
@@ -12,7 +13,7 @@ const SAVE_PATH = '%USERPROFILE%\\AppData\\LocalLow\\Kenny Sun\\BALL x PIT\\meta
 
 export function Start() {
   const [over, setOver] = useState(false);
-  const [token, setToken] = useState(helperToken.value === 'demo' ? '' : helperToken.value);
+  const [token, setToken] = useState(helperToken.value);
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -21,15 +22,23 @@ export function Start() {
     // A save opened from any picker is Manual: hand aim, never the helper's scripted aim.
     setPlayMode('manual');
     await loadSave(new Uint8Array(await f.arrayBuffer()), f.name);
+    if (!loadError.value) endDemo();
   };
   const fromGame = async () => {
     const h = helper.value;
     if (!h) return;
     setBusy(true);
-    try { await loadSave(await h.save(), 'meta1.yankai'); } catch (e) { loadError.value = (e as Error).message; } finally { setBusy(false); }
+    try {
+      await loadSave(await h.save(), 'meta1.yankai');
+      if (!h.mock && !loadError.value) endDemo();
+    } catch (e) { loadError.value = (e as Error).message; } finally { setBusy(false); }
   };
   const t = town.value;
-  const pick = setPlayMode;
+  const pick = (mode: 'manual' | 'auto') => {
+    // in the sample town the mode switch goes through the demo, which keeps the simulated helper in step
+    if (demo.value) { if (playMode.value !== mode) setDemoMode(mode); return; }
+    setPlayMode(mode);
+  };
 
   return (
     <div class="start">
@@ -42,7 +51,7 @@ export function Start() {
           </p>
           <div class="hero-cta">
             {t && map.value ? (
-              <button type="button" class="btn btn-primary btn-l" onClick={() => go('town')}>Back to your town (day {t.cur_day})</button>
+              <button type="button" class="btn btn-primary btn-l" onClick={() => go('town')}>{demo.value ? `Back to the sample town (day ${t.cur_day})` : `Back to your town (day ${t.cur_day})`}</button>
             ) : (
               <label class="btn btn-primary btn-l hero-open">
                 <input type="file" accept=".yankai,application/octet-stream" class="visually-hidden"
@@ -53,8 +62,20 @@ export function Start() {
             <button type="button" class="btn btn-l" onClick={() => { pick('auto'); document.getElementById('m2-h')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); }}>
               <UIIcon name="bolt" /> Get the helper
             </button>
+            {!(t && map.value && demo.value) ? (
+              <span class="demo-cta">
+                <button type="button" class="btn btn-l" disabled={demoBusy.value || loading.value}
+                  onClick={() => void startDemo(playMode.value)}>
+                  <UIIcon name="play" /> {demoBusy.value ? 'Opening the sample town…' : 'Try the demo'}
+                </button>
+              </span>
+            ) : null}
           </div>
           <p class="privacy"><UIIcon name="check" /> <span><b>Nothing is uploaded.</b> Your save is read in this browser and stays on your computer.</span></p>
+          {!(t && map.value && demo.value) ? (
+            <p class="demo-cta-note">Try the demo: a sample town, no file needed. The whole flow, {playMode.value === 'auto'
+              ? <>Fully automated, with a <b>simulated helper</b>.</> : 'the Manual way.'} Pick the other way below to see that one.</p>
+          ) : null}
         </div>
         <Intro />
       </section>
@@ -103,10 +124,10 @@ export function Start() {
           </ol>
           {helperStatus.value ? (
             <div class="helper-on">
-              <p><b>Connected{helper.value?.mock ? ' to the demo helper (made-up answers, nothing is written)' : ''}.</b> Save: <code>{helperStatus.value.save_path}</code>, last written {when(helperStatus.value.save_mtime)}. The game is {helperStatus.value.game_running ? 'running' : 'closed'}.</p>
+              <p><b>Connected{helper.value?.mock ? ' to the simulated helper (the demo: no helper is running and nothing is written)' : ''}.</b> Save: <code>{helperStatus.value.save_path}</code>, last written {when(helperStatus.value.save_mtime)}. The game is {helperStatus.value.game_running ? 'running' : 'closed'}.</p>
               <div class="row">
                 <button type="button" class="btn btn-primary" disabled={busy} onClick={(e) => { e.stopPropagation(); void fromGame(); }}>{busy ? 'Reading…' : 'Load the save from the game'}</button>
-                <button type="button" class="btn btn-quiet" onClick={(e) => { e.stopPropagation(); forgetHelper(); }}>Disconnect</button>
+                <button type="button" class="btn btn-quiet" onClick={(e) => { e.stopPropagation(); if (demo.value) setDemoMode('manual'); else forgetHelper(); }}>Disconnect</button>
               </div>
             </div>
           ) : helperPairing.value ? (
@@ -118,7 +139,12 @@ export function Start() {
               </a>
               <details class="fold-inline helper-manual" onClick={(e) => e.stopPropagation()}>
                 <summary>Paste a token instead, or play on another PC</summary>
-                <form class="row helper-form" onSubmit={(e) => { e.preventDefault(); pick('auto'); void connectHelper(token); }}>
+                <form class="row helper-form" onSubmit={(e) => {
+                  e.preventDefault();
+                  // the player's own helper never sees the sample town: connecting it puts the demo away first
+                  if (demo.value) leaveDemo();
+                  pick('auto'); void connectHelper(token);
+                }}>
                   <label class="field">
                     <span class="field-label">Helper token</span>
                     <input type="text" value={token} spellcheck={false} autocomplete="off" placeholder="paste the token here"
@@ -140,7 +166,7 @@ export function Start() {
             <p class="hint">
               The helper listens only on this PC (127.0.0.1), refuses any page without its token, backs up before every write,
               and never writes while a harvest or run is going (<a href={HELPER_DOCS_URL} rel="noopener">how it works</a>).
-              Type <code>demo</code> as the token to try the screens without it.
+              To see what it does first, pick this way and press Try the demo above.
             </p>
           </details>
         </article>

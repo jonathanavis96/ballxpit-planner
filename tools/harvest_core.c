@@ -63,6 +63,7 @@ int hs_run(int gx0, int gy0, int gw, int gh, const int *grid, const int *ov, int
            double town_mult0, double BASE_SPEED, const double *w_pick,
            const int *w_fast, const int *w_mast, const int *w_build, const int *w_pierce,
            double clock0, double dt0, double jit, double bottom_top, double player_y, double top, double left, double right,
+           double ly, int own, int mini, const int *b0,
            double lx, double ax, double ay, uint64_t seed, double TILE, double LAUNCH_GAP, double SKIN,
            double ACCEL, double MAX_SPEED, double MASTER_SECS, int MASTER_MAX, int MAX_SUBSTEPS,
            int *bounces, int *took, int *bp, int *gold_out, int *wall_out, double *dur_out, double *ends,
@@ -74,7 +75,12 @@ int hs_run(int gx0, int gy0, int gw, int gh, const int *grid, const int *ov, int
      * Completion (BuildingInst.AddUpgradePts 0x1804AF1B0): when a scaffold or upgrade reaches its target it becomes an
      * ordinary building at once: same collider, no more points (the rest of that hit's points are lost), its effect
      * from the next hit on (an upgrade: from this hit, at the new level; eff1..ex1), and BuildingMgr.CalculateBonuses
-     * runs, so a Road Keeper (rk1) speeds up the workers launched after it. */
+     * runs, so a Road Keeper (rk1) speeds up the workers launched after it.
+     * Mini-harvest (a Gatherer's Hut, notes/gatherer-hut.md): workers start at y = ly (PlayerY for a main harvest),
+     * own >= 0 is the hut: a bounce on it is handled like any other and then the worker is removed (BaseGridMgr
+     * .WorkerHitBuilding -> BaseMgr.RemoveWorker); mini = 1: no clock additions (Wheat/Wood/Stone Master, Monastery:
+     * they add to the main harvest's clock, the hut's worker ends at its age); b0: every building's bounce count at
+     * the start (NumBouncesThisHarvest is reset only when a main harvest launches). */
     int *held = malloc(sizeof(int) * (n + 1));
     int *need = malloc(sizeof(int) * (n + 1));
     int *bst = malloc(sizeof(int) * (n + 1));
@@ -90,7 +96,8 @@ int hs_run(int gx0, int gy0, int gw, int gh, const int *grid, const int *ov, int
         need[i] = need0[i];
         bst[i] = bps[i];
         alive[i] = (kind[i] == 1 || kind[i] == 2) && (res[i] == 0 || held[i] > 0);
-        bounces[i] = took[i] = bp[i] = 0;
+        bounces[i] = b0[i];
+        took[i] = bp[i] = 0;
     }
     for (i = 0; i < nw; i++) { ends[i] = 0.0; wb[i] = 0; }
     for (i = 0; i < nw * 5; i++) wt[i] = 0;
@@ -117,7 +124,7 @@ int hs_run(int gx0, int gy0, int gw, int gh, const int *grid, const int *ov, int
         }
         if (nxt < nw && t - last >= LAUNCH_GAP) {
             Ball *b = &balls[nb++];
-            b->x = lx; b->y = player_y; b->dx = ax; b->dy = ay;
+            b->x = lx; b->y = ly; b->dx = ax; b->dy = ay;
             /* InitWorker reads WorkerMoveSpeed at launch: a Road Keeper completed earlier counts */
             b->sp = rk_on ? BASE_SPEED * town_mult * w_mult[nxt] : w_speed[nxt];
             b->flag = 0; b->nt = 0; b->w = nxt;
@@ -134,7 +141,7 @@ int hs_run(int gx0, int gy0, int gw, int gh, const int *grid, const int *ov, int
                 double x = b->x, y = b->y, dx = b->dx, dy = b->dy;
                 double tx = x + dx * dist;
                 double ty = y + dy * dist;
-                int hit_s = EMPTY;
+                int hit_s = EMPTY, home = 0;
                 double th = 0.0, hnx = 0.0, hny = 0.0;
                 int cx = (int)floor(x / TILE + 0.5);
                 int cy = (int)floor(y / TILE + 0.5);
@@ -213,7 +220,7 @@ int hs_run(int gx0, int gy0, int gw, int gh, const int *grid, const int *ov, int
                                 took[s] += amt;
                                 wt[wi * 5 + rc] += amt;
                                 int ml = w_mast[wi * 5 + rc];
-                                if (ml && mast_n[wi * 5 + rc] < MASTER_MAX) {
+                                if (ml && !mini && mast_n[wi * 5 + rc] < MASTER_MAX) {
                                     mast_n[wi * 5 + rc]++;
                                     clock += MASTER_SECS * ml;
                                 }
@@ -241,7 +248,7 @@ int hs_run(int gx0, int gy0, int gw, int gh, const int *grid, const int *ov, int
                                 } else if (e == 2) {
                                     if (bounces[s] < el_) b->sp = b->sp * ea_;
                                 } else if (e == 3) {
-                                    if (bounces[s] < el_) clock += ea_;
+                                    if (bounces[s] < el_ && !mini) clock += ea_;
                                 } else {
                                     int a_ = (int)ea_, q;
                                     for (q = f_off[s]; q < f_off[s + 1]; q++) {
@@ -257,6 +264,7 @@ int hs_run(int gx0, int gy0, int gw, int gh, const int *grid, const int *ov, int
                             }
                         }
                         bounces[s]++;
+                        if (s == own) home = 1;
                     }
                     if (!bounce) {
                         nx_ = tx; ny_ = ty; dist = 0.0;
@@ -278,6 +286,11 @@ int hs_run(int gx0, int gy0, int gw, int gh, const int *grid, const int *ov, int
                         b->sp = sp < MAX_SPEED ? sp : MAX_SPEED;
                         b->flag = 1;
                     }
+                }
+                if (home) {
+                    removed = 1;
+                    ends[wi] = -t - 1e-9;
+                    break;
                 }
                 if (b->dy < 0 && (ny_ < player_y || ny_ > top || nx_ < left || nx_ > right)) {
                     removed = 1;
@@ -315,7 +328,7 @@ int hs_run(int gx0, int gy0, int gw, int gh, const int *grid, const int *ov, int
                                     took[ii] += amt;
                                     wt[wi * 5 + 1] += amt;
                                     int ml = w_mast[wi * 5 + 1];
-                                    if (ml && mast_n[wi * 5 + 1] < MASTER_MAX) {
+                                    if (ml && !mini && mast_n[wi * 5 + 1] < MASTER_MAX) {
                                         mast_n[wi * 5 + 1]++;
                                         clock += MASTER_SECS * ml;
                                     }

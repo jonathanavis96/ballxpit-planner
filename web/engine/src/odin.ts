@@ -9,7 +9,8 @@
  * Format reference: TeamSirenix/odin-serializer (BinaryDataReader, BinaryEntryType, Apache-2.0).
  *
  * With `recordOffsets`, the reader also notes, per node, the file offset and entry type of each named fixed-size
- * value (what tools/save_layout.py's OffsetReader keeps in "$off"); read them with `offsetsOf(node)`.
+ * value (what tools/save_layout.py's OffsetReader keeps in "$off"); read them with `offsetsOf(node)`, and those of
+ * unnamed ones by item index ("$ioff") with `itemOffsetsOf(node)`.
  */
 
 export type OdinValue = null | boolean | number | string | OdinNode | OdinValue[];
@@ -68,6 +69,14 @@ const OFFSETS = new WeakMap<object, Map<string, OffsetEntry>>();
 /** Offsets of the named fixed-size values of a node parsed with `recordOffsets` (save_layout.py "$off"). */
 export function offsetsOf(node: object): Map<string, OffsetEntry> {
   return OFFSETS.get(node) ?? new Map();
+}
+
+const ITEM_OFFSETS = new WeakMap<object, Map<number, OffsetEntry>>();
+
+/** Offsets of the unnamed fixed-size values of a node by their index in "$items" (save_layout.py "$ioff"),
+ * e.g. the x and y of a UnityEngine.Vector2. */
+export function itemOffsetsOf(node: object): Map<number, OffsetEntry> {
+  return ITEM_OFFSETS.get(node) ?? new Map();
 }
 
 function hex(b: Uint8Array): string {
@@ -211,6 +220,11 @@ export class OdinReader {
         let m = OFFSETS.get(node);
         if (!m) OFFSETS.set(node, (m = new Map()));
         m.set(name, { offset: this.p - SCALAR_SIZE[t], entry: t });
+      }
+      if (this.recordOffsets && name === null && t <= 44 && t % 2 === 0 && SCALAR_SIZE[t - 1] !== undefined) {
+        let m = ITEM_OFFSETS.get(node);
+        if (!m) ITEM_OFFSETS.set(node, (m = new Map()));
+        m.set(((node.$items as OdinValue[] | undefined) ?? []).length, { offset: this.p - SCALAR_SIZE[t - 1], entry: t });
       }
       if (val instanceof PrimRaw) {
         node.$array = this.decodePrim(node.$type as string | null, val);

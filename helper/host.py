@@ -75,6 +75,10 @@ public class BxpDesk {
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, UIntPtr e);
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+  [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte sc, uint fl, UIntPtr e);
+  [DllImport("user32.dll")] public static extern uint MapVirtualKey(uint c, uint t);
   public static Bitmap Grab(int x, int y, int w, int h) {
     var b = new Bitmap(w, h, PixelFormat.Format32bppArgb);
     using (var g = Graphics.FromImage(b)) g.CopyFromScreen(x, y, 0, 0, new Size(w, h));
@@ -173,6 +177,49 @@ PS_SHOT = r"""
 $w = BxpWin
 $b = BxpGrab $w; $b.Save(__OUT__, [System.Drawing.Imaging.ImageFormat]::Png); $b.Dispose()
 if ($w) { 'window' } else { 'screen' }
+"""
+
+# Harvest job: a list of steps in ONE desktop task, in game-monitor pixels (the left 2560 x 1509 of the virtual
+# desktop, as scripts/act.ps1 and the harvest calibration use). Shots capture only that monitor, never the right one.
+#   move X Y MS | shot NAME | click X Y MS | click_here X Y MS (only if the cursor is still at X Y, else stop)
+#   key NAME MS (hold MS) | wait MS | focus (bring the game window to the front)
+PS_STEPS = r"""
+$cfg = ConvertFrom-Json __CFG__
+$v = [System.Windows.Forms.SystemInformation]::VirtualScreen
+$vk = @{LEFT=0x25;UP=0x26;RIGHT=0x27;DOWN=0x28;A=0x41;D=0x44;E=0x45;ESCAPE=0x1B;ENTER=0x0D;SPACE=0x20}
+$ext = @('LEFT','UP','RIGHT','DOWN')
+function KEv($k, $up) { $c = [byte]$vk[$k]; $sc = [byte][BxpDesk]::MapVirtualKey($c, 0); $fl = 0; if ($ext -contains $k) { $fl = 1 }; if ($up) { $fl = $fl -bor 2 }; [BxpDesk]::keybd_event($c, $sc, $fl, [UIntPtr]::Zero) }
+New-Item -ItemType Directory -Force $cfg.dir | Out-Null
+$log = New-Object System.Collections.ArrayList; $shots = New-Object System.Collections.ArrayList; $stopped = $null
+foreach ($s in $cfg.steps) {
+  $op = $s[0]
+  if ($op -eq 'move') { [void][BxpDesk]::SetCursorPos($v.Left + [int]$s[1], $v.Top + [int]$s[2]); Start-Sleep -Milliseconds ([int]$s[3]) }
+  elseif ($op -eq 'shot') { $b = [BxpDesk]::Grab($v.Left, $v.Top, 2560, 1509); $b.Save((Join-Path $cfg.dir ($s[1] + '.png')), [System.Drawing.Imaging.ImageFormat]::Png); $b.Dispose(); [void]$shots.Add($s[1]) }
+  elseif ($op -eq 'click') { [BxpDesk]::Click($v.Left + [int]$s[1], $v.Top + [int]$s[2]); Start-Sleep -Milliseconds ([int]$s[3]) }
+  elseif ($op -eq 'click_here') {
+    $p = New-Object BxpDesk+POINT; [void][BxpDesk]::GetCursorPos([ref]$p)
+    if ($p.X -ne $v.Left + [int]$s[1] -or $p.Y -ne $v.Top + [int]$s[2]) { $stopped = "cursor-moved $($p.X - $v.Left) $($p.Y - $v.Top)"; break }
+    [BxpDesk]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 80; [BxpDesk]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds ([int]$s[3]) }
+  elseif ($op -eq 'key') { KEv $s[1] $false; Start-Sleep -Milliseconds ([int]$s[2]); KEv $s[1] $true; Start-Sleep -Milliseconds 80 }
+  elseif ($op -eq 'wait') { Start-Sleep -Milliseconds ([int]$s[1]) }
+  elseif ($op -eq 'focus') { $w = BxpWin; if ($w) { [void][BxpDesk]::SetForegroundWindow($w.h); Start-Sleep -Milliseconds 300 } }
+  [void]$log.Add(($s -join ' '))
+}
+$p = New-Object BxpDesk+POINT; [void][BxpDesk]::GetCursorPos([ref]$p)
+@{ log = $log; shots = $shots; stopped = $stopped; cursor = @(($p.X - $v.Left), ($p.Y - $v.Top)) } | ConvertTo-Json -Compress -Depth 4
+"""
+
+# The game window and whether it lies inside the game monitor (the left 2560 x 1509 of the virtual desktop, as
+# PS_STEPS and helper/agent.py use): {running, window [x, y, w, h] desktop pixels or null, on_game_monitor, cursor}.
+PS_WINDOW = r"""
+$v = [System.Windows.Forms.SystemInformation]::VirtualScreen
+$w = BxpWin
+$p = New-Object BxpDesk+POINT; [void][BxpDesk]::GetCursorPos([ref]$p)
+$on = $false; $win = $null
+if ($w) { $win = @($w.x, $w.y, $w.w, $w.ht)
+  $on = ($w.x -ge $v.Left -and $w.y -ge $v.Top -and ($w.x + $w.w) -le ($v.Left + 2560) -and ($w.y + $w.ht) -le ($v.Top + 1509)) }
+@{ running = (BxpRunning); window = $win; on_game_monitor = $on; cursor = @(($p.X - $v.Left), ($p.Y - $v.Top)) } | ConvertTo-Json -Compress
 """
 
 PS_CLICK = r"""
@@ -288,6 +335,22 @@ class Host:
     def click(self, x, y):
         """Click at (x, y) pixels inside the game window."""
         raise NotImplementedError
+
+    def desktop_steps(self, steps, timeout=300):
+        """Run harvest-job steps (PS_STEPS) in one desktop task. Returns {log, stopped, cursor, shots: {name: png}}."""
+        raise NotImplementedError
+
+    def window_state(self):
+        """{running, window: [x, y, w, h] desktop pixels or None, on_game_monitor, cursor} (PS_WINDOW)."""
+        out = self.run_desktop_ps(PS_WINDOW, timeout=60)
+        return json.loads(out.strip().splitlines()[-1])
+
+    def _steps_result(self, out, read, remove):
+        res = json.loads(out.strip().splitlines()[-1])
+        shots = res.get("shots") or []
+        res["shots"] = {n: read(n) for n in ([shots] if isinstance(shots, str) else shots)}
+        remove()
+        return res
 
     # --- one-call state for /api/status
     def snapshot(self, save_dir, cache_paths):
@@ -508,6 +571,13 @@ class LocalHost(NativeFiles, Host):
     def click(self, x, y):
         return self.run_desktop_ps(_sub(PS_CLICK, x=int(x), y=int(y)), timeout=60).strip()
 
+    def desktop_steps(self, steps, timeout=300):
+        d = os.path.join(self.scratch(), "steps")
+        cfg = {"steps": [[str(v) for v in st] for st in steps], "dir": self.to_win(d)}
+        out = self.run_desktop_ps(_sub(PS_STEPS, cfg=psq(json.dumps(cfg))), timeout=timeout)
+        return self._steps_result(out, lambda n: self.read_file(os.path.join(d, n + ".png")),
+                                  lambda: shutil.rmtree(d, ignore_errors=True))
+
 
 # ------------------------------------------------------------------------------------------------ remote
 
@@ -649,7 +719,7 @@ Remove-Item (Join-Path $w 'bxp-task.ps1'), $out, $done -ErrorAction SilentlyCont
         self.run_ps(f"Remove-Item -LiteralPath {psq(p)}")
 
     def replace(self, src, dst):
-        self.run_ps(f"if (Test-Path -LiteralPath {psq(dst)}) {{ [IO.File]::Replace({psq(src)}, {psq(dst)}, $null) }} "
+        self.run_ps(f"if (Test-Path -LiteralPath {psq(dst)}) {{ [IO.File]::Replace({psq(src)}, {psq(dst)}, [NullString]::Value) }} "
                     f"else {{ [IO.File]::Move({psq(src)}, {psq(dst)}) }}")
 
     def touch_now(self, p):
@@ -720,6 +790,14 @@ Remove-Item (Join-Path $w 'bxp-task.ps1'), $out, $done -ErrorAction SilentlyCont
 
     def click(self, x, y):
         return self.run_desktop_ps(_sub(PS_CLICK, x=int(x), y=int(y)), timeout=60)
+
+    def desktop_steps(self, steps, timeout=300):
+        d = self.join(self.work_dir(), "bxp-steps")
+        cfg = {"steps": [[str(v) for v in st] for st in steps], "dir": d}
+        out = self.run_desktop_ps(_sub(PS_STEPS, cfg=psq(json.dumps(cfg))), timeout=timeout)
+        return self._steps_result(out, lambda n: self.read_file(self.join(d, n + ".png")),
+                                  lambda: self.run_ps(f"Remove-Item -Recurse -Force {psq(d)} -ErrorAction "
+                                                      "SilentlyContinue"))
 
     def snapshot(self, save_dir, cache_paths):
         """Everything /api/status needs in one ssh round trip."""

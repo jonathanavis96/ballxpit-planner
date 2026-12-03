@@ -294,6 +294,11 @@ class Handler(BaseHTTPRequestHandler):
                     return self.error(400, "body needs a plan")
                 job = g.start_apply(body["plan"], relaunch=bool(body.get("relaunch", True)))
                 return self.send(202, {"job": job.id})
+            if path == "/api/harvest":
+                if "plan" not in body:
+                    return self.error(400, "body needs a plan")
+                job = g.start_harvest(body["plan"], body.get("options") or {})
+                return self.send(202, {"job": job.id})
             if path == "/api/restore":
                 job = g.start_restore(str(body.get("id") or ""), relaunch=bool(body.get("relaunch", True)))
                 return self.send(202, {"job": job.id})

@@ -1,0 +1,491 @@
+"""The job agent: one ssh connection to the game PC for a whole job, and a small program in the player's desktop session
+that does the screen and file work there (helper/agent/BxpAgent.cs).
+
+Why: RemoteHost opens a new ssh + PowerShell for every file call and, for anything on the screen, a new scheduled
+task, and copies each 7 MB screenshot back as base64 (5-30 s a look). The harvest of 2 Dec 20:35 took 4 min 11 s, of
+which about 100 s went from the main menu to the launch click. With the agent each call is one message on an open
+pipe (a few ms), the agent waits on the screen locally (the main menu, the summary's Cool button, the save changing,
+Player.log) and sends back only results, a PNG when one is asked for, and files.
+
+    scp helper/agent/{BxpAgent.cs,agent.ps1} -> %USERPROFILE%\\<work>\\bxp-agent
+    ssh -L 127.0.0.1:<local>:127.0.0.1:<port> HOST powershell -EncodedCommand <relay.ps1 + arguments>   (session 0)
+      schtasks /create /it + /run: agent.ps1 in the desktop session -> BxpAgent.Run(port, token, ...), which listens
+      on 127.0.0.1:<port> (loopback only); the relay waits for it, deletes the task, prints BXPR, and holds the
+      session (and the port forward) open until the agent exits
+    this side connects to 127.0.0.1:<local>; the first message is a hello with the token
+
+Not stdin: Windows OpenSSH runs every command under its default shell, here PowerShell, and that outer PowerShell
+swallows whatever arrives on stdin once it is up (3 Dec: a bootstrap written at once got through, later bytes never).
+
+The agent exits (and deletes its task again) when the pipe closes, on "bye", after max_secs (2 h), or when nobody
+connects within 60 s. It writes only in %USERPROFILE% (the save folder and <work>), and captures only the game
+monitor (the left 2560 x 1509 of the desktop).
+
+Messages both ways: [4-byte big-endian length][UTF-8 JSON][4-byte big-endian length][bytes]; requests
+{"id", "op", ...}, answers {"id", "ok", "error"?, "t_unix_ms", ...}.
+"""
+import base64
+import json
+import ntpath
+import os
+import posixpath
+import queue
+import secrets
+import shutil
+import socket
+import struct
+import subprocess
+import tempfile
+import threading
+import time
+
+from . import APP_ID
+from .host import SAVE_SUBDIR, HostError, RemoteHost
+
+AGENT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "agent")
+AGENT_FILES = ("BxpAgent.cs", "agent.ps1")
+TASK_NAME = "BallxpitAgent"
+GAME_MONITOR = (0, 0, 2560, 1509)   # game-monitor rectangle inside the virtual desktop (scripts/act.ps1)
+READ_CHUNK = 8 << 20
+READY = b"BXPR"                     # the relay prints this once the agent listens
+KEEPALIVE = 20                      # seconds: an idle connection pings the agent (its idle limit is 120 s)
+
+
+def pack(header, payload=b""):
+    hb = json.dumps(header).encode("utf-8")
+    return struct.pack(">I", len(hb)) + hb + struct.pack(">I", len(payload)) + payload
+
+
+def _read_exact(f, n):
+    out = bytearray()
+    while len(out) < n:
+        b = f.read(n - len(out))
+        if not b:
+            return None
+        out += b
+    return bytes(out)
+
+
+def read_msg(f):
+    """(header, payload) or None at the end of the stream."""
+    h = _read_exact(f, 4)
+    if h is None:
+        return None
+    hb = _read_exact(f, struct.unpack(">I", h)[0])
+    pl = _read_exact(f, 4)
+    if hb is None or pl is None:
+        return None
+    n = struct.unpack(">I", pl)[0]
+    payload = _read_exact(f, n) if n else b""
+    if payload is None:
+        return None
+    return json.loads(hb.decode("utf-8")), payload
+
+
+class Conn:
+    """One agent connection: send a request, wait for its answer. Calls are serialised (one job at a time)."""
+
+    def __init__(self, rfile, wfile, proc=None, on_close=None):
+        self.r, self.w, self.proc = rfile, wfile, proc
+        self.on_close = on_close
+        self.lock = threading.RLock()  # close() from inside a failed call takes it again
+        self.n = 0
+        self.q = queue.Queue()
+        self.closed = False
+        self.stats = {}  # op -> [calls, seconds, bytes back]
+        self.stderr_text = None  # () -> the relay's stderr so far (ssh only)
+        self.reader = threading.Thread(target=self._read, daemon=True, name="agent-reader")
+        self.reader.start()
+        self.last = time.monotonic()
+        threading.Thread(target=self._keepalive, daemon=True, name="agent-keepalive").start()
+
+    def _keepalive(self):
+        """Ping while nothing is asked (a long layout search): the agent exits after 120 s without a message."""
+        while not self.closed:
+            time.sleep(2)
+            if time.monotonic() - self.last > KEEPALIVE and self.lock.acquire(blocking=False):
+                self.lock.release()
+                try:
+                    self.call("now", timeout=30)
+                except HostError:
+                    return
+
+    def _read(self):
+        try:
+            while True:
+                m = read_msg(self.r)
+                self.q.put(m)
+                if m is None:
+                    return
+        except Exception as e:  # a broken pipe is the end of the connection
+            self.q.put(("error", e))
+
+    def call(self, op, payload=b"", timeout=60, **args):
+        with self.lock:
+            if self.closed:
+                raise HostError("the game-PC agent connection is closed")
+            self.n += 1
+            t0 = time.monotonic()
+            try:
+                self.w.write(pack(dict(args, id=self.n, op=op), payload))
+                self.w.flush()
+            except (BrokenPipeError, OSError, ValueError) as e:
+                self.closed = True
+                raise HostError(f"the game-PC agent connection broke ({e}){self._stderr()}")
+            try:
+                m = self.q.get(timeout=timeout)
+            except queue.Empty:
+                self.close()
+                raise HostError(f"the game-PC agent did not answer {op} within {timeout} s; connection closed")
+            if m is None or (isinstance(m, tuple) and m and m[0] == "error"):
+                self.closed = True
+                raise HostError(f"the game-PC agent connection ended during {op}{self._stderr()}")
+            h, data = m
+            self.last = time.monotonic()
+            s = self.stats.setdefault(op, [0, 0.0, 0])
+            s[0] += 1
+            s[1] += time.monotonic() - t0
+            s[2] += len(data)
+            if h.get("id") != self.n:
+                self.close()
+                raise HostError(f"the game-PC agent answered out of order ({h.get('id')} for {self.n})")
+            if not h.get("ok"):
+                raise HostError(f"game PC: {op}: {h.get('error')}")
+            return h, data
+
+    def _stderr(self):
+        err = getattr(self, "stderr_text", None)
+        return f": {err()[-600:]}" if err and err() else ""
+
+    def close(self, bye=True):
+        if self.closed:
+            return
+        if bye:
+            try:
+                with self.lock:
+                    self.n += 1
+                    self.w.write(pack({"id": self.n, "op": "bye"}))
+                    self.w.flush()
+            except Exception:
+                pass
+        self.closed = True
+        for f in (self.w, self.r, getattr(self, "sock", None)):
+            try:
+                if f is not None:
+                    f.close()
+            except Exception:
+                pass
+        if self.proc:
+            try:
+                self.proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+        if self.on_close:
+            self.on_close()
+
+
+def relay_command(args):
+    with open(os.path.join(AGENT_DIR, "relay.ps1"), encoding="utf-8") as f:
+        script = f.read()
+    blob = base64.b64encode(json.dumps(args).encode("utf-8")).decode("ascii")
+    return base64.b64encode(script.replace("__ARGS__", blob).encode("utf-16-le")).decode("ascii")
+
+
+def _free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15"]
+
+
+def copy_agent_files(ssh_host, work_name):
+    """The agent's files into %USERPROFILE%\\<work>\\bxp-agent (one scp; the folder is made if missing)."""
+    tmp = tempfile.mkdtemp(prefix="bxp-agent-")
+    try:
+        d = os.path.join(tmp, "bxp-agent")
+        os.makedirs(d)
+        for name in AGENT_FILES:
+            shutil.copy(os.path.join(AGENT_DIR, name), d)
+        r = subprocess.run(["scp", "-q", "-r"] + SSH_OPTS + [d, f"{ssh_host}:{work_name}/"], capture_output=True,
+                           timeout=60, stdin=subprocess.DEVNULL)
+        if r.returncode:
+            raise HostError("copying the agent to the game PC failed: " + r.stderr.decode("utf-8", "replace").strip())
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def connect_ssh(ssh_host, work_name, max_secs=7200, inline=False, idle_secs=120, ready_timeout=60):
+    """Copy the agent's files, start it through the relay (one ssh session that also carries a port forward to the
+    agent's loopback socket on the game PC), connect. Returns (Conn, token)."""
+    import random
+    copy_agent_files(ssh_host, work_name)
+    token = secrets.token_hex(16)
+    rport = random.randint(49200, 64900)
+    lport = _free_port()
+    args = {"work": work_name, "task": TASK_NAME, "port": rport, "token": token, "max_secs": int(max_secs),
+            "idle_secs": int(idle_secs), "inline": bool(inline)}
+    proc = subprocess.Popen(["ssh"] + SSH_OPTS + ["-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=15",
+                                                  "-o", "ServerAliveCountMax=4", "-L",
+                                                  f"127.0.0.1:{lport}:127.0.0.1:{rport}", ssh_host, "powershell",
+                                                  "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                                                  "-EncodedCommand", relay_command(args)],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+    err = []
+
+    def drain():
+        for line in proc.stderr:
+            err.append(line.decode("utf-8", "replace"))
+            del err[:-200]
+    threading.Thread(target=drain, daemon=True).start()
+    from .host import _clixml_text
+    got = {}
+
+    def ready():
+        got["mark"] = _read_exact(proc.stdout, 4)
+    t = threading.Thread(target=ready, daemon=True)
+    t.start()
+    t.join(ready_timeout)
+    if got.get("mark") != READY:
+        proc.kill()
+        raise HostError(f"the agent on {ssh_host} did not start (got {got.get('mark')!r})"
+                        + (f": {_clixml_text(''.join(err))[-600:]}" if err else ""))
+    sock = socket.create_connection(("127.0.0.1", lport), timeout=15)
+    sock.settimeout(None)
+    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    conn = Conn(sock.makefile("rb", buffering=0), sock.makefile("wb", buffering=0), proc)
+    conn.sock = sock
+    conn.stderr_text = lambda: _clixml_text("".join(err))
+    return conn, token
+
+
+class AgentHost(RemoteHost):
+    """RemoteHost over the job agent: the same interface (helper/jobs.py and helper/harvest.py use it unchanged), one
+    connection, plus waits that run on the game PC (wait_dialog, wait_file_change, wait_text) and the recorder.
+    conn: an open Conn (tests: helper/fakeagent.py); otherwise the agent is started over `ssh ssh_host`."""
+
+    mode = "remote"
+    agent = True
+
+    def __init__(self, ssh_host=None, work_dir_name="ballxpit-helper", conn=None, token=None, max_secs=7200,
+                 monitor=GAME_MONITOR, inline=False, connect_timeout=90):
+        if not work_dir_name or any(c in work_dir_name for c in "\\/:'\"%$`"):
+            raise HostError(f"remote_work_dir must be a plain folder name, not {work_dir_name!r}")
+        self.ssh_host = ssh_host
+        self.work_name = work_dir_name
+        self._profile = None
+        self.t_connect = time.monotonic()
+        if conn is None:
+            if not ssh_host:
+                raise HostError("the agent needs an ssh host")
+            conn, token = connect_ssh(ssh_host, work_dir_name, max_secs=max_secs, inline=inline)
+        self.conn = conn
+        try:
+            h, _ = self.conn.call("hello", token=token, monitor=list(monitor) if monitor else None,
+                                  timeout=connect_timeout)
+        except Exception:
+            self.conn.close(bye=False)
+            raise
+        self.hello = h
+        self.connect_secs = time.monotonic() - self.t_connect
+        self._profile = h["profile"]
+        self.path = ntpath if h.get("sep", "\\") == "\\" else posixpath
+        self.monitor = h.get("monitor")
+        self._cool_set = False
+
+    def close(self):
+        self.conn.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        self.close()
+
+    def call(self, op, payload=b"", timeout=60, **args):
+        return self.conn.call(op, payload, timeout=timeout, **args)
+
+    def stats(self):
+        """{op: {calls, secs, mb}} of this connection, for the job report."""
+        return {k: {"calls": v[0], "secs": round(v[1], 3), "mb": round(v[2] / 1e6, 2)} for k, v in
+                sorted(self.conn.stats.items(), key=lambda kv: -kv[1][1])}
+
+    # the agent never needs a separate PowerShell; any leftover RemoteHost path would open one
+    def profile(self):
+        return self._profile
+
+    def _rel_home(self, p):
+        """Writes only under the game PC's profile (its own separator: Windows, or the pretend PC's posix paths)."""
+        sep = self.path.sep
+        prof = self.profile().rstrip(sep) + sep
+        win = self.path is ntpath
+        if not (p.lower().startswith(prof.lower()) if win else p.startswith(prof)):
+            raise HostError(f"refusing to write outside {prof}: {p}")
+        return p[len(prof):].replace("\\", "/")
+
+    # --- files
+    def read_file(self, p):
+        h, data = self.call("read", path=p, offset=0, length=READ_CHUNK, timeout=120)
+        size = h.get("size", len(data))
+        out = bytearray(data)
+        while len(out) < size:
+            h, data = self.call("read", path=p, offset=len(out), length=READ_CHUNK, timeout=120)
+            if not data:
+                break
+            out += data
+        return bytes(out)
+
+    def write_file(self, p, data):
+        self._rel_home(p)
+        self.call("write", data, path=p, timeout=120)
+
+    def sha1(self, p):
+        return self.call("sha1", path=p)[0].get("sha1")
+
+    def hashes(self, d):
+        return self.call("hashes", dir=d)[0]["hashes"]
+
+    def list_dir(self, d):
+        return self.call("list", dir=d)[0]["files"]
+
+    def exists(self, p):
+        return bool(self.call("exists", path=p)[0]["exists"])
+
+    def remove(self, p):
+        self._rel_home(p)
+        self.call("remove", path=p)
+
+    def replace(self, src, dst):
+        self._rel_home(src)
+        self._rel_home(dst)
+        self.call("replace", src=src, dst=dst)
+
+    def touch_now(self, p):
+        self._rel_home(p)
+        self.call("touch", path=p)
+
+    def makedirs(self, p):
+        self._rel_home(p)
+        self.call("makedirs", path=p)
+
+    def copy_files(self, src, dst):
+        self._rel_home(dst)
+        return self.call("copy_files", src=src, dst=dst, timeout=120)[0]["hashes"]
+
+    # --- discovery
+    def find_save_dir(self):
+        d = self.join(self.profile(), SAVE_SUBDIR) if self.path is ntpath else \
+            self.join(self.profile(), *SAVE_SUBDIR.split("\\"))
+        return d if self.exists(d) else None
+
+    def find_steam_userdata(self):
+        steam = self.hello.get("steam") or r"C:\Program Files (x86)\Steam"
+        d = self.join(steam, "userdata")
+        return d if self.exists(d) else None
+
+    def find_remotecaches(self, userdata):
+        if not userdata:
+            return []
+        return self.call("find_caches", userdata=userdata, app=str(APP_ID))[0]["paths"]
+
+    def game_backup_root(self):
+        if "game_backup_root" in self.hello:  # the pretend game PC says where (or None)
+            return self.hello["game_backup_root"]
+        return self.join(self.work_dir(), "save-backups")
+
+    def snapshot(self, save_dir, cache_paths):
+        meta = self.join(save_dir, "meta1.yankai") if save_dir else ""
+        h, _ = self.call("snapshot", meta=meta, caches=list(cache_paths))
+        return {"running": h["running"], "save": h["save"], "caches": h["caches"]}
+
+    # --- the game
+    def game_running(self):
+        return bool(self.call("running")[0]["running"])
+
+    def window_state(self):
+        """{running, window: [x, y, w, h] desktop pixels or None, on_game_monitor, cursor}."""
+        h, _ = self.call("window")
+        return {k: h.get(k) for k in ("running", "window", "on_game_monitor", "cursor")}
+
+    def quit_game(self, timeout=60):
+        out = self.call("quit", timeout_ms=int(timeout * 1000), timeout=timeout + 30)[0]["out"]
+        return out.startswith(("closed", "not-running")), out
+
+    def launch_game(self, timeout=120):
+        out = self.call("launch", app=str(APP_ID), timeout_ms=int(timeout * 1000), timeout=timeout + 30)[0]["out"]
+        return out.startswith("started"), out
+
+    def menu_continue(self, opts):
+        o = dict(opts)
+        o.setdefault("poll_ms", 150)
+        h, png = self.call("menu_continue", timeout=o["menu_timeout"] + o["gone_timeout"] + 60, **o)
+        res = {k: h.get(k) for k in ("menu_after", "clicked", "gone_after", "window", "click", "click_unix_ms",
+                                     "off_monitor", "log_count")}
+        if png:
+            res["screenshot"] = png
+        return res
+
+    def screenshot(self):
+        return self.call("shot")[1]
+
+    def click(self, x, y):
+        return self.call("click", x=int(x), y=int(y))[0].get("out")
+
+    def desktop_steps(self, steps, timeout=300):
+        h, data = self.call("steps", steps=[[str(v) for v in st] for st in steps], timeout=timeout)
+        shots, off = {}, 0
+        for name, n in zip(h.get("shots") or [], h.get("sizes") or []):
+            shots[name] = data[off:off + n]
+            off += n
+        return {"log": h.get("log"), "stopped": h.get("stopped"), "cursor": h.get("cursor"), "shots": shots,
+                "times": h.get("times") or {}}
+
+    # --- waits that run on the game PC
+    def wait_dialog(self, region, timeout, park=None, min_score=0.8, every_ms=200):
+        """Poll the screen on the game PC for the "Cool" button (data/ref/harvest_cool.png, grey NCC, coarse to fine)
+        inside region; return (answer, PNG of the game monitor when found or at the timeout)."""
+        if not self._cool_set:
+            import numpy as np
+            from .config import ROOT
+            import sys
+            sys.path.insert(0, os.path.join(ROOT, "tools"))
+            import harvest_aim as ha
+            t = ha.ref_image("harvest_cool.png").astype(np.float32)
+            self.call("set_template", t.tobytes(), w=int(t.shape[1]), h=int(t.shape[0]))
+            self._cool_set = True
+        h, png = self.call("wait_cool", region=list(region), min=min_score, timeout_ms=int(timeout * 1000),
+                           every_ms=int(every_ms), park=list(park) if park else None, timeout=timeout + 60)
+        return h, png
+
+    def wait_file_change(self, p, sha1, timeout):
+        h, _ = self.call("wait_change", path=p, sha1=sha1 or "", timeout_ms=int(timeout * 1000), timeout=timeout + 30)
+        return h["changed"], h.get("sha1")
+
+    def wait_text(self, p, text, timeout, min_count=1):
+        """Until the file holds text at least min_count times (polled on the game PC): (found, its text, ms)."""
+        h, data = self.call("wait_text", path=p, text=text, min_count=int(min_count), timeout_ms=int(timeout * 1000),
+                            timeout=timeout + 30)
+        return h["found"], data.decode("utf-8", "replace"), h.get("waited_ms")
+
+    # --- the recorder (ffmpeg on the game PC, game monitor only)
+    def rec_start(self, name, secs):
+        out = self.join(self.work_dir(), name + ".mp4")
+        h, _ = self.call("rec_start", out=out, secs=int(secs), timeout=30)
+        return {"path": out, "spawn_unix_ms": h.get("spawn_unix_ms"), "start_unix_ms": h.get("start_unix_ms")}
+
+    def rec_stop(self):
+        h, _ = self.call("rec_stop", wait_ms=20000, timeout=60)
+        return {k: h.get(k) for k in ("exit", "start_unix_ms", "spawn_unix_ms", "stop_unix_ms", "out", "size", "log")}
+
+    def fetch(self, p, local):
+        data = self.read_file(p)
+        with open(local, "wb") as f:
+            f.write(data)
+        return len(data)
+
+
+def make_agent_host(cfg):
+    """An AgentHost for a remote config (helper/config.json mode "remote")."""
+    return AgentHost(cfg.get("ssh_host") or os.environ.get("BALLXPIT_SSH_HOST"),
+                     cfg.get("remote_work_dir") or "ballxpit-helper")

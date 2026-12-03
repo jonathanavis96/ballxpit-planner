@@ -4,7 +4,7 @@
 // the site's own map (MapView) and icons; the data is src/data/intro.json (scripts/build-intro.ts).
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { BuildingView } from '../engine';
-import { movePoses, MOVE, RATE, timeline, type IntroData } from '../lib/intro';
+import { afterLine, gains, movePoses, MOVE, RATE, timeline, totals, type IntroData } from '../lib/intro';
 import { replayFrame, toReplay, type Replay } from '../lib/replay';
 import type { Layers } from '../lib/scene';
 import { reducedMotion } from '../state';
@@ -75,10 +75,11 @@ function IntroPlayer({ d }: { d: IntroData }) {
     const f = t < T.c ? replayFrame(reps.after, ft, d.after.buildings) : final.after;
     scene = t < T.c ? 2 : 3; buildings = d.after.buildings; layers = f.layers;
     caption = scene === 2 ? 'The same harvest, new layout' : 'Before and after, one harvest';
-    sub = scene === 2 ? 'The workers stay out longer and reach the scaffolds.' : '';
+    sub = scene === 2 ? afterLine(totals(final.before), totals(final.after)) : '';
     counts = { bounces: f.bounces, bp: bpOf(f.got), got: f.got };
   }
-  const B = final.before, A = final.after;
+  const B = totals(final.before), A = totals(final.after);
+  const up = (a: number, b: number) => (a > b ? 'up' : undefined);
 
   const restart = () => { tRef.current = 0; setT(0); setPlaying(true); };
   return (
@@ -94,8 +95,9 @@ function IntroPlayer({ d }: { d: IntroData }) {
       <div class="intro-foot">
         {scene === 3 ? (
           <span class="intro-compare">
-            <span><b>{B.bounces}</b> → <b class="up">{A.bounces}</b> bounces</span>
-            <span title={BUILD_TIP}><ResIcon res="bp" size={14} /><b>{bpOf(B.got)}</b> → <b class="up">{bpOf(A.got)}</b> {hits(bpOf(A.got))}</span>
+            <span><b>{B.bounces}</b> → <b class={up(A.bounces, B.bounces)}>{A.bounces}</b> bounces</span>
+            <span title={BUILD_TIP}><ResIcon res="bp" size={14} /><b>{B.bp}</b> → <b class={up(A.bp, B.bp)}>{A.bp}</b> {hits(A.bp)}</span>
+            {gains(B, A).map((r) => <span key={r}><ResIcon res={r} size={14} /><b>{B[r]}</b> → <b class="up">{A[r]}</b></span>)}
           </span>
         ) : counts ? <Counts {...counts} /> : <span class="intro-counts"><span>Every move, one at a time</span></span>}
         <span class="intro-dots" aria-hidden="true">

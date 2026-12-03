@@ -120,7 +120,10 @@ MASTER_SECS = 0.2           # WorkerHarvestResource: + 0.2 s x Master level per 
 MASTER_MAX = 20             # IncreaseHarvestClock: at most 20 adds per character and resource
 ROAD_KEEPER = "kCobbler"    # the Road Keeper's BuildingType (58); CalculateBonuses: WorkerMoveSpeedMult += bonus x 0.01
 WATCH_TOWER = "kWatchTower"  # BuildingType 57; CalculateBonuses: HarvestLength += bonus
-EXCLUDED_WORKSTATIONS = ("kGoldMine", "kGathererHut", "kCrystalCavern")  # SetUpActiveWorkers: type 26, 46, 119
+# SetUpActiveWorkers: type 26, 46, 119. 46 is kIdleLauncher, the live Gatherer's Hut (kGatherersHut, 49, is an unused
+# old type); until 3 December this said "kGathererHut", a name no type has, so a hut's worker was still launched.
+EXCLUDED_WORKSTATIONS = ("kGoldMine", "kIdleLauncher", "kCrystalCavern")
+HUT = "kIdleLauncher"       # the Gatherer's Hut (notes/gatherer-hut.md)
 RES_OF = {"kWheatField": "kWheat", "kForest": "kWood", "kBoulder": "kStone", "kCrystalMonolith": "kGem"}
 FASTER = {"kWheat": "kFasterWheat", "kWood": "kFasterWood", "kStone": "kFasterStone", "kGem": "kFasterCrystal"}
 MASTER = {"kWheat": "kWheatTime", "kWood": "kWoodTime", "kStone": "kStoneTime"}
@@ -416,7 +419,8 @@ class Pack:
     __slots__ = ("gx0", "gy0", "gw", "gh", "grid", "n", "kind", "cx", "cy", "cr", "bx0", "by0", "bx1", "by1",
                  "res", "held", "bps", "need", "eff", "ea", "el", "ex", "eff1", "ea1", "el1", "ex1", "rk1",
                  "f_off", "f_tg", "w_off", "w_idx", "ov", "nw", "w_speed", "w_mult", "town_mult", "w_pick", "w_fast", "w_mast", "w_build", "w_pierce", "clock0", "dt", "jit",
-                 "bottom_top", "player_y", "top", "left", "right", "chars", "_cargs")
+                 "bottom_top", "player_y", "top", "left", "right", "chars", "_cargs",
+                 "ly", "own", "mini", "b0")
 
 
 def pack(field, crew, stock=None, clock_extra=0.0, speed_mult=1.0):
@@ -505,6 +509,8 @@ def pack(field, crew, stock=None, clock_extra=0.0, speed_mult=1.0):
     P.jit = float(field.opts.get("frame_jitter") or 0.0)
     P.bottom_top, P.player_y = field.bottom_top, field.player_y
     P.top, P.left, P.right = field.oob_top, field.oob_left, field.oob_right
+    # a main harvest: launched from PlayerY, no own building, every bounce count from 0 (mini_pack changes these)
+    P.ly, P.own, P.mini, P.b0 = field.player_y, -1, 0, [0] * n
     return P
 
 
@@ -728,7 +734,7 @@ def run_py(P, lx, ax, ay, seed=0, trace=False, seen=None, log=None):
         if P.rk1[j] != 0.0:
             town_mult = town_mult + P.rk1[j]
             rk_on = True
-    bounces, took, bp = [0] * n, [0] * n, [0] * n
+    bounces, took, bp = list(P.b0), [0] * n, [0] * n
     gold = 0
     wallb = 0
     rng = seed & M64
@@ -750,6 +756,7 @@ def run_py(P, lx, ax, ay, seed=0, trace=False, seen=None, log=None):
     nxt = 0
     last = -999.0
     bt = P.bottom_top
+    own, mini = P.own, P.mini
     while True:
         # TimeMgr.MyUpdate 0x1803EF210: a frame shorter than the fixed step (1/60) runs ONE fixed update with that
         # frame's own delta, so MoveBalls (speed x TimeMgr._gameFixedDeltaTime) and the harvest clock
@@ -761,7 +768,7 @@ def run_py(P, lx, ax, ay, seed=0, trace=False, seen=None, log=None):
             dt = dt0
         if nxt < nw and t - last >= LAUNCH_GAP:
             bx.append(lx)
-            by.append(P.player_y)
+            by.append(P.ly)
             bdx.append(ax)
             bdy.append(ay)
             # BaseMgr.CreateWorker -> BallObj.InitWorker 0x1806BC5CF: Speed = BuildingMgr.WorkerMoveSpeed, read at
@@ -773,7 +780,7 @@ def run_py(P, lx, ax, ay, seed=0, trace=False, seen=None, log=None):
             btouch.append([])
             bw.append(nxt)
             if trace:
-                paths[nxt].append((lx, P.player_y, t))
+                paths[nxt].append((lx, P.ly, t))
             last = t
             nxt += 1
         k = 0
@@ -788,6 +795,7 @@ def run_py(P, lx, ax, ay, seed=0, trace=False, seen=None, log=None):
                 ty = y + dy * dist
                 # ---- raycast (grid DDA)
                 hit_s = EMPTY
+                home = False
                 th = hnx = hny = 0.0
                 cx = math.floor(x / TILE + 0.5)
                 cy = math.floor(y / TILE + 0.5)
@@ -901,7 +909,7 @@ def run_py(P, lx, ax, ay, seed=0, trace=False, seen=None, log=None):
                                 took[s] += amt
                                 wt[wi * 5 + rc] += amt
                                 ml = P.w_mast[wi * 5 + rc]
-                                if ml and mast_n[wi * 5 + rc] < MASTER_MAX:
+                                if ml and not mini and mast_n[wi * 5 + rc] < MASTER_MAX:
                                     mast_n[wi * 5 + rc] += 1
                                     clock += MASTER_SECS * ml
                                 if held[s] <= 0:
@@ -934,7 +942,7 @@ def run_py(P, lx, ax, ay, seed=0, trace=False, seen=None, log=None):
                                     if bounces[s] < el_:
                                         bsp[k] = bsp[k] * ea_
                                 elif e == 3:
-                                    if bounces[s] < el_:
+                                    if bounces[s] < el_ and not mini:
                                         clock += ea_
                                 else:
                                     a_ = int(ea_)
@@ -948,6 +956,8 @@ def run_py(P, lx, ax, ay, seed=0, trace=False, seen=None, log=None):
                                             if need[j] <= 0:
                                                 complete(j)
                         bounces[s] += 1
+                        if s == own:
+                            home = True
                     if not bounce:
                         nx_, ny_ = tx, ty
                         dist = 0.0
@@ -967,6 +977,13 @@ def run_py(P, lx, ax, ay, seed=0, trace=False, seen=None, log=None):
                         sp = bsp[k] + ACCEL
                         bsp[k] = sp if sp < MAX_SPEED else MAX_SPEED
                         bflag[k] = 1
+                # ---- a mini-harvest worker that bounces on its own hut is removed (WorkerHitBuilding -> RemoveWorker)
+                if home:
+                    removed = True
+                    ends[wi] = -t - 1e-9
+                    if trace:
+                        paths[wi].append((nx_, ny_, t))
+                    break
                 # ---- bounds (only while moving down)
                 if bdy[k] < 0 and (ny_ < P.player_y or ny_ > P.top or nx_ < P.left or nx_ > P.right):
                     removed = True
@@ -1005,7 +1022,7 @@ def run_py(P, lx, ax, ay, seed=0, trace=False, seen=None, log=None):
                                 took[i] += amt
                                 wt[wi * 5 + 1] += amt
                                 ml = P.w_mast[wi * 5 + 1]
-                                if ml and mast_n[wi * 5 + 1] < MASTER_MAX:
+                                if ml and not mini and mast_n[wi * 5 + 1] < MASTER_MAX:
                                     mast_n[wi * 5 + 1] += 1
                                     clock += MASTER_SECS * ml
                             bflag[k] = 0
@@ -1071,7 +1088,7 @@ def _carr(ct, vals):
 
 
 _STATIC_INT = ("grid", "kind", "res", "bps", "need", "eff", "el", "ex", "eff1", "el1", "ex1", "f_off", "f_tg",
-               "w_off", "w_idx", "ov", "w_fast", "w_mast", "w_build", "w_pierce")
+               "w_off", "w_idx", "ov", "w_fast", "w_mast", "w_build", "w_pierce", "b0")
 _STATIC_DBL = ("cx", "cy", "cr", "bx0", "by0", "bx1", "by1", "ea", "ea1", "rk1", "w_speed", "w_mult", "w_pick")
 
 
@@ -1109,7 +1126,8 @@ def run_c(P, lx, ax, ay, seed=0, seen=None, held=None):
                a["bps"], a["need"], a["eff"], a["ea"], a["el"], a["ex"], a["eff1"], a["ea1"], a["el1"], a["ex1"],
                a["rk1"], a["f_off"], a["f_tg"], a["w_off"], a["w_idx"], ci(nw), a["w_speed"], a["w_mult"],
                cd(P.town_mult), cd(BASE_SPEED), a["w_pick"], a["w_fast"], a["w_mast"], a["w_build"], a["w_pierce"], cd(P.clock0), cd(P.dt), cd(P.jit),
-               cd(P.bottom_top), cd(P.player_y), cd(P.top), cd(P.left), cd(P.right), cd(lx), cd(ax), cd(ay),
+               cd(P.bottom_top), cd(P.player_y), cd(P.top), cd(P.left), cd(P.right),
+               cd(P.ly), ci(P.own), ci(P.mini), a["b0"], cd(lx), cd(ax), cd(ay),
                ctypes.c_uint64(seed & M64), cd(TILE), cd(LAUNCH_GAP), cd(SKIN), cd(ACCEL), cd(MAX_SPEED),
                cd(MASTER_SECS), ci(MASTER_MAX), ci(MAX_SUBSTEPS),
                out_b, out_t, out_p, ctypes.byref(out_g), ctypes.byref(out_w), ctypes.byref(out_d), out_e, out_wb,
@@ -1141,6 +1159,64 @@ def simulate(field, crew, launch, stock=None, seed=0, trace=False, clock_extra=0
     else:
         r = run(P, lx, ax, ay, seed)
     return result_dict(field, crew, P, r)
+
+
+# ---------------------------------------------------------------- Gatherer's Hut: the mini-harvest
+#
+# notes/gatherer-hut.md has the code references. In short: every TaskTgtSecs[lvl] (600/540/480 s) the hut's
+# BuildingInst.AddTaskSecs (0x1804B2xxx, type 46 branch) calls BaseMgr.LaunchIdleLauncher while the town scene is up
+# (not while placing or rearranging): ONE worker, its character's own harvest upgrades, launched from the hut's
+# position (BuildingInst X / Y = the footprint's centre) along BuildingInst.LauncherAimDir, at the town's worker speed.
+# It moves and bounces exactly like a harvest worker (same MoveBalls, WorkerHitBuilding, GetHitByWorker), and stops
+# when its age reaches GetHarvestLength[lvl] (10/15/20 s; BallObj.IsWorkerAtHarvestLength) or when it bounces on its
+# own hut (WorkerHitBuilding -> RemoveWorker). The hut is a circle (collider_type 2, radius 1.125) around the launch
+# point, so the worker leaves it without a hit, as Physics2D ignores a collider the ray starts in.
+
+
+def hut_timing(lvl):
+    """(seconds between runs, seconds a run lasts) of a Gatherer's Hut at stored level lvl (TaskTgtSecs,
+    GetHarvestLength)."""
+    n_ = _nat(HUT)
+    return int(_at(n_.get("TaskTgtSecs"), lvl)), float(_at(n_.get("GetHarvestLength"), lvl))
+
+
+def worker_of(save, char):
+    """The crew entry (crew_from_save's shape) of one character, for a hut's run."""
+    c = next((c for c in save["chars"] if c["type"] == char), None)
+    up = (c or {}).get("harvest_upgrades") or {}
+    return {"char": char, "speed_mult": 1 + _hu_bonus("kHarvestSpeed", up.get("kHarvestSpeed", 0)) / 100.0,
+            "pickup": PICKUP + 0.5 * up.get("kWheatRange", 0), "upg": dict(up),
+            "clock_bonus": 0.0}  # Time Keeper: IsWorkerAtHarvestLength reads only the hut's GetHarvestLength
+
+
+def mini_pack(field, hut_i, worker, stock=None, speed_mult=1.0, b0=None, length=None):
+    """A Pack for one run of the hut at layout index hut_i with `worker` (worker_of): launched from the hut's centre,
+    clock = its harvest length (or `length`), ended by a bounce on the hut itself. b0: {index: bounces} each building
+    already had since the last main harvest (Gold Mine 100, Haunted House 2-4, Monastery 100 limits)."""
+    P = pack(field, [worker], stock, 0.0, speed_mult)
+    b = field.L[hut_i]
+    P.clock0 = hut_timing(b.lvl)[1] if length is None else float(length)
+    P.ly = b.centre()[1]
+    P.own = hut_i
+    P.mini = 1
+    P.b0 = [0] * field.n
+    for i, v in (b0 or {}).items():
+        P.b0[i] = int(v)
+    return P
+
+
+def mini_harvest(field, hut_i, worker, aim, stock=None, seed=0, speed_mult=1.0, b0=None, trace=False, engine=None,
+                 length=None):
+    """One run of a Gatherer's Hut: result_dict's shape (bounces include b0). aim: (ax, ay)."""
+    P = mini_pack(field, hut_i, worker, stock, speed_mult, b0, length)
+    lx = field.L[hut_i].centre()[0]
+    if engine == "py" or trace:
+        r = run_py(P, lx, aim[0], aim[1], seed, trace)
+    elif engine == "c":
+        r = run_c(P, lx, aim[0], aim[1], seed)
+    else:
+        r = run(P, lx, aim[0], aim[1], seed)
+    return result_dict(field, [worker], P, r)
 
 
 def result_dict(field, crew, P, r):
@@ -1475,7 +1551,14 @@ def _dda(P, alive, x, y, dx, dy, dist):
 
 
 def selftest(verbose=True):
-    """C core == Python loop on the saves at hand, and the checks against what was seen in the game."""
+    """C core == Python loop on the saves at hand, and the checks against what was seen in the game; launch_params
+    pinned (a save without its own last launch gets layout.DEFAULT_LAUNCH, never data/raw/save's)."""
+    import layout as lay
+    with lay.pinned_launch():
+        return _selftest(verbose)
+
+
+def _selftest(verbose=True):
     import layout as lay
     ok = True
 
@@ -1551,7 +1634,88 @@ def selftest(verbose=True):
         selftest_complete(say)
     if os.path.exists(os.path.join(ROOT, H6_FIXTURE)) and os.path.exists(os.path.join(ROOT, H5_FIXTURE)):
         selftest_games(say)
+    selftest_mini(say)
     return ok
+
+
+def selftest_mini(say):
+    """The Gatherer's Hut mini-harvest: hand-computed runs in a bare town, the clock, the bounce limits carried from
+    the main harvest, the C core against the Python loop, and the hut's character kept home from the harvest."""
+    import layout as lay
+    tiles = {(x, y) for x in range(16) for y in range(12)}
+    save = {"buildings": [], "chars": [{"type": "kDefault", "unlocked": True, "harvest_upgrades": {"kStoneTime": 2}}]}
+    hut = lay.Bld(1, HUT, 5, 2)
+    rock = lay.Bld(2, "kBoulder", 5, 8)       # circle r 0.5625 at (5.625, 9.0)
+    L = [hut, rock]
+    f = Field(L, tiles, save, opts={"frame_jitter": 0.0})
+    w = worker_of(save, "kDefault")
+    hx, hy = hut.centre()
+    v = (5.625 - hx, 9.0 - hy)
+    dv = math.hypot(*v)
+    aim = (v[0] / dv, v[1] / dv)
+    # straight at the boulder's centre: out at 5 units/s to its face, back along the same line at 5.2 to the hut's
+    # circle (radius 1.125), where the run ends
+    expect = (dv - 0.5625) / 5.0 + (dv - 0.5625 - 1.125) / 5.2
+    r = mini_harvest(f, 0, w, aim, engine="py")
+    wk = r["workers"][0]
+    say(wk["end"] == "returned" and abs(wk["t_end"] - expect) < 2.0 / 230 and r["took"][1] == 1
+        and r["bounces"] == [1, 1],
+        f"hut run straight at a boulder: takes its 1 stone, comes back and ends on the hut at {wk['t_end']:.3f} s "
+        f"(by hand {expect:.3f} s)")
+    # the same run with no catcher: it lasts the hut's harvest length, 10 s at level 1; the Stone Master's +0.4 s per
+    # take is the main harvest's clock, not the hut worker's age
+    P = mini_pack(f, 0, w)
+    P.own = -1
+    rr = run_py(P, hx, aim[0], aim[1], 0)
+    say(hut_timing(0) == (600, 10.0) and hut_timing(2) == (480, 20.0) and 10.0 <= rr[5] < 10.0 + 1.5 / 230
+        and rr[1][1] == 1, f"without the catcher the run lasts the hut's 10 s (got {rr[5]:.3f} s; level 3: "
+        f"{hut_timing(2)}), Stone Master adds nothing to it")
+    # Gold Mine bounce limit carried from the main harvest (NumBouncesThisHarvest resets only at a main launch)
+    mine = lay.Bld(3, "kGoldMine", 4, 8)
+    L2 = [hut, mine]
+    f2 = Field(L2, tiles, save, opts={"frame_jitter": 0.0, "staff": {3: "kDefault"}})
+    mx, my = mine.centre()
+    v2 = (mx - hx, my - hy)
+    d2 = math.hypot(*v2)
+    a2 = (v2[0] / d2, v2[1] / d2)
+    g0 = mini_harvest(f2, 0, w, a2, engine="py")
+    g1 = mini_harvest(f2, 0, w, a2, engine="py", b0={1: 99})
+    g2 = mini_harvest(f2, 0, w, a2, engine="py", b0={1: 100})
+    say(g0["gold"] >= 1 and g1["gold"] >= 1 and g2["gold"] == 0 and g2["bounces"][1] == 101,
+        f"hut run into a Gold Mine: gold {g0['gold']} with a fresh mine, {g1['gold']} at 99 of its 100 bounces, "
+        f"0 once the main harvest used all 100")
+    # C core == Python loop, on the live-ish town with a hut put on a free spot, 24 aims and seeds
+    path = next((os.path.join(ROOT, p) for p in ("data/save-now.json", "data/save.json")
+                 if os.path.exists(os.path.join(ROOT, p))), None)
+    if path and _core() is not None:
+        sv = lay.load_save(path)
+        L3, t3 = lay.town_from_save(), lay.owned_tiles()
+        occ = {c for b in L3 for c in b.cells()}
+        spot = next(((x, y) for y in range(max(y for _, y in t3), -1, -1) for x in range(min(x for x, _ in t3),
+                     max(x for x, _ in t3)) if all(c in t3 and c not in occ for c in
+                                                   ((x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)))), None)
+        if spot:
+            L3.append(lay.Bld(9999, HUT, spot[0], spot[1]))
+            f3 = Field(L3, t3, sv)
+            st = stock_from_save(L3, sv)
+            wk3 = worker_of(sv, next(c["type"] for c in sv["chars"] if c.get("unlocked")))
+            bad = 0
+            hi = len(L3) - 1
+            for k in range(24):
+                a = fdlibm.radians(20 + k * 140 / 23)
+                P3 = mini_pack(f3, hi, wk3, st, b0={i: k % 3 for i in range(0, f3.n, 5)})
+                sa, sb = [], []
+                cx3 = L3[hi].centre()[0]
+                ra = run_py(P3, cx3, fdlibm.cos(a), fdlibm.sin(a), k, seen=sa)
+                rb = run_c(P3, cx3, fdlibm.cos(a), fdlibm.sin(a), k, seen=sb)
+                bad += ra[:7] != rb[:7] or ra[8:] != rb[8:] or sa != sb
+            say(not bad, f"hut runs: C core == Python loop, 24 aims 20-160 degrees on {os.path.basename(path)} "
+                f"with a hut at {spot} (results and seen sets)")
+    sv = {"char_worker_order": ["kA", "kB"], "buildings": [{"id": 7, "type": HUT}],
+          "chars": [{"type": "kA", "unlocked": True, "state": "kWorking", "worker_building_id": 7},
+                    {"type": "kB", "unlocked": True, "state": "kIdle"}]}
+    say([w_["char"] for w_ in crew_from_save(sv)] == ["kB"],
+        "a character working in a Gatherer's Hut (kIdleLauncher, type 46) stays home from the harvest")
 
 
 H5_FIXTURE = "data/fixtures/save-2dec-pre-harvest5.json"   # the town as written before harvest 5 (2 Dec 15:54)

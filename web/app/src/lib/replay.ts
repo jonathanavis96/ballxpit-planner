@@ -66,10 +66,19 @@ function cacheFor(town: Town | null): Map<string, Promise<HarvestBundle>> {
   return c;
 }
 
+/** JSON with every object's keys sorted: the key of a layout and its options does not depend on the order they were
+ *  written in. Every option is in it, not a chosen few: the aim report depends on the scoring settings too (goal,
+ *  harvests per hour, site minimum, values), and an option added later must not be missed. */
+function stableKey(v: unknown): string {
+  return JSON.stringify(v, (_k, x) => (x && typeof x === 'object' && !Array.isArray(x)
+    ? Object.fromEntries(Object.keys(x).sort().filter((n) => x[n] !== undefined).map((n) => [n, x[n]]))
+    : x));
+}
+
 /** One traced harvest of a layout with what the tiles hold in the save, and its aim report (cached per save). */
 export function harvestFor(layout: Layout, planned: PlannedBuilding[], opts: ScoreOpts, town: Town | null): Promise<HarvestBundle> {
   const cache = cacheFor(town);
-  const k = JSON.stringify([layout, planned, opts.scaffold ?? [], opts.launch ?? null, opts.staff ?? null, opts.aim ?? 'human', opts.lookaheadLevels ?? 0, opts.values ?? {}]);
+  const k = stableKey([layout, planned, opts]);
   let p = cache.get(k);
   if (!p) {
     p = Promise.all([engine.harvestView(layout, planned, { ...opts, replayStock: 'save' }), engine.aimView(layout, planned, opts)])

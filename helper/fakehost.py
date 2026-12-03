@@ -50,6 +50,7 @@ class FakeHost(NativeFiles, Host):
         os.makedirs(self.save_dir)
         for f in ("meta1.yankai", "meta1_backup.yankai", "saveslotinfo.balls"):
             shutil.copy2(os.path.join(save_src, f), os.path.join(self.save_dir, f))
+        self.own_sha = fake_sha(self.meta())  # meta1.yankai as the game itself last wrote it (the pause-menu save)
         with open(os.path.join(self.save_dir, "steam_autocloud.vdf"), "w") as f:
             f.write(f'"steam_autocloud.vdf"\n{{\n\t"accountid"\t\t"{ACCOUNT}"\n}}\n')
         self.write_player_log("first run\nBuildingMgr:OnSaveLoaded()\n")
@@ -68,6 +69,18 @@ class FakeHost(NativeFiles, Host):
         self.running_hook = None   # f(call_number) -> True/False to override, or None
         self.cache_read_hook = None
         self.calls = {"game_running": 0, "cache_reads": 0}
+        self.screen = "town"            # the harvest job's pretend screen (desktop_steps)
+        self.cursor = (0, 0)
+        self.running_shots = 0
+        self.launched_aim = None
+        self.move_before_click = False
+        self.after_launch = "dialog"     # what the pretend game shows when the harvest ends ("unlock": over the summary)
+        self.after_away = "town"         # where a closed While You Were Gone (or unknown dialog) leaves the screen
+        self.log_pairs = False           # the harvest job logs its exact pair and refits (to the test's own files)
+        self.camera = None               # the harvest camera (None: the 15:26 one); see frame()
+        self.camera_after_fit = None     # the camera the pretend game moves to once the job has taken its first frame
+        self.pause_flow = "known"        # Esc in the town: "known" pause menu, "unknown" screen, "no-save" (no write),
+        # "moved" (the pause menu without its Return to Main Menu button)
         self.events = []
         self.sync_cache() if synced else self.write_cache({"meta1.yankai": "0" * 40})
 
@@ -156,6 +169,7 @@ class FakeHost(NativeFiles, Host):
             return res
         cx, cy = opts["menu"]["click_at"]
         res.update(menu_after=7, clicked=True, gone_after=4, click=[int(cx * 2560), int(cy * 1440)])
+        self.screen = "town"
         log = "Earning 120 seconds of resources\nBuildingMgr:OnSaveLoaded()\n"
         if self.load_error:
             log = "Failed to load meta\nSaveMgr:LoadMetaAtPath(String, String)\n" + log
@@ -167,9 +181,178 @@ class FakeHost(NativeFiles, Host):
     def screenshot(self):
         return tiny_png()
 
+    # --- the harvest job: a pretend game screen, built from the real frames in data/fixtures/harvest
+    FRAMES = {"town": "hvB.jpg", "harvest": "aim127.png", "running": "launchedF.jpg", "dialog": "sum2.jpg",
+              "town-done": "after.jpg", "menu": "cont4.jpg", "away": "notice.jpg", "unlock": "hv18.jpg",
+              "unknown": "base1.jpg", "pause": "hvB.jpg", "pause-unknown": "hvB.jpg",
+              "pause-confirm": "hvB.jpg"}  # the pause screens are drawn by pause_frame
+    COOLS = {"away": (1278, 1002), "unknown": (1278, 1002), "unlock": (1278, 862), "dialog": (1278, 1142)}
+    # The pause menu and its confirm: live captures (data/ref/user), Return to Main Menu at PAUSE_CLICK, Yes at
+    # CONFIRM_YES. pause_flow "moved": the same menu with that button blanked (a menu that does not look as recorded).
+    # "unknown": a pretend panel on the town frame (a screen no template knows).
+    PAUSE_PANEL = (1000, 350, 1560, 650)
+    PAUSE_CLICK = (1278, 897)
+    CONFIRM_YES = (1097, 862)  # the confirm after Return to Main Menu (live frame of 2 Dec 19:28)
+
+    def pause_frame(self, seed):
+        import io
+        import numpy as np
+        from PIL import Image
+        from .config import ROOT
+        if seed == 3:  # the confirm dialog, a live capture
+            from . import pause
+            im = Image.open(pause.CONFIRM_SOURCE).convert("RGB")
+        elif seed == 1:  # the pause menu, a live capture (2 Dec 19:27)
+            im = Image.open(os.path.join(ROOT, "data", "ref", "user", "pause-menu-live-1927.webp")).convert("RGB")
+            if self.pause_flow == "moved":
+                x, y = self.PAUSE_CLICK
+                im.paste((40, 20, 30), (x - 260, y - 40, x + 260, y + 40))
+        else:
+            im = Image.open(os.path.join(ROOT, "data", "fixtures", "harvest", self.FRAMES["town"])).convert("RGB")
+            x0, y0, x1, y1 = self.PAUSE_PANEL
+            rnd = np.random.default_rng(seed)
+            pat = (rnd.random(((y1 - y0) // 20, (x1 - x0) // 20)) > 0.5).astype(np.uint8) * 200 + 40
+            pat = np.kron(pat, np.ones((20, 20), np.uint8))
+            im.paste(Image.fromarray(np.stack([pat] * 3, -1)), (x0, y0))
+        buf = io.BytesIO()
+        im.save(buf, "PNG")
+        return buf.getvalue()
+
+    def harvest_frame(self, data):
+        """The harvest-mode frame at the pretend camera: aim127 (the 15:26 camera) carried to self.camera through
+        the ground plane (the UI panels stay where they are), with the save's wheat fields drawn on it as gold
+        squares where that camera sees them."""
+        import io
+        import sys
+        import numpy as np
+        from PIL import Image, ImageDraw
+        from .config import ROOT
+        sys.path.insert(0, os.path.join(ROOT, "tools"))
+        import harvest_aim as ha
+        import harvest_camera as hc
+        import save_layout as sl
+        cam = hc.load_camera()
+        C = cam["C_base"] if self.camera is None else np.asarray(self.camera, dtype=float)
+        im = Image.open(io.BytesIO(data)).convert("RGB")
+        if self.camera is not None:
+            T = np.linalg.inv(hc.transfer(cam, C))   # output pixel -> source pixel
+            T = T / T[2, 2]
+            warped = im.transform(im.size, Image.Transform.PERSPECTIVE, tuple(T.ravel()[:8]), Image.Resampling.NEAREST)
+            for box in [ha.CLOCK_BOX, *ha.UI_BOXES]:
+                warped.paste(im.crop(box), box[:2])
+            im = warped
+        d = ImageDraw.Draw(im)
+        with open(self.meta(), "rb") as f:
+            fields = hc.wheat_from_save(sl.parse(f.read()))
+        for P in hc.field_quads(cam, C, fields, 1):
+            d.polygon([tuple(p) for p in P], fill=(205, 140, 58))
+        buf = io.BytesIO()
+        im.save(buf, "PNG")
+        return buf.getvalue()
+
+    def frame(self, name):
+        from .config import ROOT
+        with open(os.path.join(ROOT, "data", "fixtures", "harvest", self.FRAMES[name]), "rb") as f:
+            data = f.read()
+        if name == "harvest":
+            return self.harvest_frame(data)
+        if name in ("pause", "pause-unknown", "pause-confirm"):
+            return self.pause_frame({"pause": 1, "pause-unknown": 2, "pause-confirm": 3}[name])
+        if name == "unknown":  # a notice the job does not know: While You Were Gone with another title
+            import io
+            from PIL import Image, ImageDraw
+            im = Image.open(io.BytesIO(data)).convert("RGB")
+            ImageDraw.Draw(im).rectangle((1000, 500, 1560, 600), fill=(40, 30, 40))
+            buf = io.BytesIO()
+            im.save(buf, "PNG")
+            data = buf.getvalue()
+        return data
+
+    def desktop_steps(self, steps, timeout=300):
+        """Harvest-job steps against a pretend screen (self.screen). The pretend game aims from its launcher
+        (LastHarvestX of the save) towards the cursor through the harvest calibration, launches on click_here,
+        shows the summary after two screenshots, and writes the launch into the save when the summary is closed."""
+        import math
+        import sys
+        from .config import ROOT
+        sys.path.insert(0, os.path.join(ROOT, "tools"))
+        import harvest_aim as ha
+        import save_layout as sl
+        out = {"log": [], "stopped": None, "cursor": list(self.cursor), "shots": {}}
+        for st in steps:
+            op = st[0]
+            self.events.append(("step", *st))
+            if op == "move":
+                self.cursor = (int(st[1]), int(st[2]))
+            elif op == "key" and st[1] == "ESCAPE" and self.screen in ("town", "harvest"):
+                self.screen = "pause-unknown" if self.pause_flow == "unknown" else "pause"
+            elif op == "shot":
+                if self.screen == "running":
+                    self.running_shots += 1
+                    if self.running_shots > 2:
+                        self.screen = self.after_launch
+                out["shots"][st[1]] = self.frame(self.screen)
+                if self.screen == "harvest" and self.camera_after_fit is not None:
+                    self.camera, self.camera_after_fit = self.camera_after_fit, None
+            elif op == "click":
+                self.cursor = (int(st[1]), int(st[2]))
+                cool = self.COOLS.get(self.screen)
+                on_cool = cool and abs(self.cursor[0] - cool[0]) < 50 and abs(self.cursor[1] - cool[1]) < 25
+                if self.screen == "pause" and abs(self.cursor[0] - self.PAUSE_CLICK[0]) < 40 \
+                        and abs(self.cursor[1] - self.PAUSE_CLICK[1]) < 25:
+                    self.screen = "pause-confirm"  # "Are you sure you want to return to the main menu?" Yes / No
+                elif self.screen == "pause-confirm" and abs(self.cursor[0] - self.CONFIRM_YES[0]) < 40 \
+                        and abs(self.cursor[1] - self.CONFIRM_YES[1]) < 25:
+                    self.screen = "menu"
+                    if self.pause_flow != "no-save":  # the game writes its save on the way to the main menu
+                        with open(self.meta(), "ab") as f:
+                            f.write(b"\0")
+                        self.own_sha = fake_sha(self.meta())
+                elif self.screen == "town" and abs(self.cursor[0] - ha.HARVEST_BUTTON[0]) < 30 \
+                        and abs(self.cursor[1] - ha.HARVEST_BUTTON[1]) < 30:
+                    self.screen = "harvest"
+                elif self.screen in ("away", "unknown") and on_cool:
+                    self.screen = self.after_away
+                elif self.screen == "unlock" and on_cool:
+                    self.screen = "dialog"
+                elif self.screen == "dialog" and on_cool:
+                    self.screen = "town-done"
+                    data = open(self.meta(), "rb").read()
+                    x, _ = sl.current_launch(sl.parse(data))
+                    new, _ = sl.build(data, {}, None, (x, self.launched_aim))
+                    with open(self.meta(), "wb") as f:
+                        f.write(new)
+            elif op == "click_here":
+                if self.move_before_click:
+                    self.cursor = (self.cursor[0] + 3, self.cursor[1])
+                if self.cursor != (int(st[1]), int(st[2])):
+                    out["stopped"] = f"cursor-moved {self.cursor[0]} {self.cursor[1]}"
+                    break
+                if self.screen == "harvest":
+                    data = open(self.meta(), "rb").read()
+                    x, _ = sl.current_launch(sl.parse(data))
+                    import harvest_camera as hc
+                    cal = ha.load_calib()
+                    if self.camera is not None:
+                        cal = hc.frame_calib(hc.load_camera(), self.camera, cal)
+                    g = ha.to_grid(cal, [self.cursor])[0]
+                    dx, dy = g[0] - ha.world_to_gx(x), g[1] - ha.LAUNCH_GY
+                    n = math.hypot(dx, dy)
+                    self.launched_aim = (dx / n, dy / n)
+                    self.screen = "running"
+                    self.running_shots = 0
+            out["log"].append(" ".join(str(v) for v in st))
+        out["cursor"] = list(self.cursor)
+        return out
+
     def click(self, x, y):
         self.events.append(("click", x, y))
         return "clicked"
+
+    def window_state(self):
+        rect = getattr(self, "window_rect", None) or [0, 0, 2560, 1440]  # a test may put it on the other monitor
+        return {"running": self.running, "window": rect if self.running else None,
+                "on_game_monitor": rect[0] >= 0 and rect[0] + rect[2] <= 2560, "cursor": list(self.cursor)}
 
 
 def fake_sha(path):
