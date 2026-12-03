@@ -9,7 +9,8 @@ page asks, keeps the PNGs in memory only, and answers behind the same token and 
 The files are opened read-only; nothing in the install is changed.
 
 Only the standard library is used (the .exe bundles no extra packages), so this reads the parts of Unity's
-serialized-file format it needs by itself: the object table, Sprite (class 213) up to its texture rectangle and
+serialized-file format it needs by itself: the object table, Sprite (class 213) up to its texture rectangle,
+SpriteAtlas (class 687078895: most portraits are packed in one, and then the sprite's own texture is empty) and
 Texture2D (class 28) with uncompressed and DXT1/DXT5 pixel formats. When anything does not look as expected the
 character is left out and the page draws its own portrait instead.
 """
@@ -27,6 +28,7 @@ APP_DIR = "BALLxPIT"
 DATA_DIR = "Balls_Data"
 CLS_TEXTURE2D = 28
 CLS_SPRITE = 213
+CLS_SPRITE_ATLAS = 687078895
 MAX_SIDE = 4096
 
 
@@ -195,11 +197,10 @@ def read_sprite(r):
     r.u32()               # m_Extrude
     r.u8()                # m_IsPolygon
     r.align()
-    r.take(16)            # m_RenderDataKey: GUID
-    r.i64()               #                  and a second key
+    key = (r.take(16), r.i64())  # m_RenderDataKey: GUID and a second key (the sprite's entry in its atlas)
     for _ in range(r.count(1024)):
         r.string()        # m_AtlasTags
-    r.pptr()              # m_SpriteAtlas
+    atlas = r.pptr()      # m_SpriteAtlas
     texture = r.pptr()    # m_RD.texture
     r.pptr()              # m_RD.alphaTexture
     for _ in range(r.count(64)):
@@ -218,21 +219,51 @@ def read_sprite(r):
     r.unpack("2f")               # atlasRectOffset
     settings = r.u32()
     return {"name": name, "rect": rect, "texture": texture, "tex_rect": tex_rect,
-            "rotation": (settings >> 2) & 0xF if settings & 1 else 0}
+            "rotation": (settings >> 2) & 0xF if settings & 1 else 0, "key": key, "atlas": atlas}
+
+
+def read_atlas_entry(r, key):
+    """SpriteAtlas: the render data (texture, rectangle, packing rotation) of the sprite with this render-data key,
+    or None. Unity 2017.1+ layout, as Unity 6000.0 writes it."""
+    r.string()                                   # m_Name
+    r.take(12 * r.count(1 << 20))                # m_PackedSprites
+    for _ in range(r.count(1 << 20)):
+        r.string()                               # m_PackedSpriteNamesToIndex
+    for _ in range(r.count(1 << 20)):
+        k = (r.take(16), r.i64())
+        texture = r.pptr()
+        r.pptr()                                 # alphaTexture
+        rect = r.unpack("4f")                    # textureRect
+        r.unpack("2f")                           # textureRectOffset
+        r.unpack("2f")                           # atlasRectOffset
+        r.unpack("4f")                           # uvTransform
+        r.f32()                                  # downscaleMultiplier
+        settings = r.u32()
+        for _ in range(r.count(64)):
+            r.pptr()                             # secondaryTextures: texture, name
+            r.string()
+        if k == key:
+            return {"texture": texture, "tex_rect": rect,
+                    "rotation": (settings >> 2) & 0xF if settings & 1 else 0}
+    return None
 
 
 # Texture2D: the fields between m_Name and the pixels changed with Unity versions. Each variant below is tried in turn;
-# the first whose numbers make sense wins (the game is Unity 6000.0, which should match the first).
+# the first whose numbers make sense wins. The game (6000.0.62f1) writes the first: no m_ForcedFallbackFormat or
+# m_DownscaleFallback any more (checked against the type tree UnityPy has for that version, 3 Dec). Before that
+# variant existed every texture read failed and every character answered 404 (helper v0.2.0).
 TEX_VARIANTS = (
-    {"limit_group": True, "alpha_opt": True},   # 2022.2 and later
+    {"limit_group": True, "alpha_opt": True, "fallback": False},   # 6000.0 (as the game writes it)
+    {"limit_group": True, "alpha_opt": True},   # 2022.2 to 2023
     {"limit_group": False, "alpha_opt": True},  # 2020.2 to 2022.1
 )
 
 
 def read_texture(r, variant):
     name = r.string()
-    r.i32()                    # m_ForcedFallbackFormat
-    r.u8()                     # m_DownscaleFallback
+    if variant.get("fallback", True):
+        r.i32()                # m_ForcedFallbackFormat
+        r.u8()                 # m_DownscaleFallback
     if variant["alpha_opt"]:
         r.u8()                 # m_IsAlphaChannelOptional
     r.align()
@@ -382,7 +413,12 @@ def png(w, h, rgba):
 
 GOOD = {"portrait": 6, "icon": 4, "avatar": 4, "head": 3, "face": 3, "select": 2, "char": 1, "hero": 1, "idle": 1}
 BAD = ("shadow", "silhouette", "locked", "outline", "mask", "glow", "dead", "hurt", "hit", "particle", "house",
-       "trophy", "statue", "banner")
+       "trophy", "statue", "banner",
+       # hud_<name> is a tall frame with the character's weapon, not a face (checked on the game's files, 3 Dec)
+       "hud",
+       # enemy pieces and their biomes: PieceDefault_hell_icon is an enemy, not the Warrior (kDefault)
+       "piece", "alleys", "clouds", "desert", "graveyard", "hell", "savanna", "sewers", "shroom", "snowy", "moon",
+       "spire", "castle")
 
 
 def norm(s):
@@ -538,14 +574,27 @@ class CharacterArt:
         if ent:
             try:
                 out = self._render(ent)
-            except (ArtError, OSError, ValueError, struct.error, KeyError, IndexError):
-                out = None
+            except (ArtError, OSError, ValueError, OverflowError, struct.error, KeyError, IndexError):
+                out = None   # OverflowError: an infinite rectangle in a damaged file (round(inf))
         self.cache[ctype] = out
         return out
 
     def _render(self, ent):
         sf = self._file(ent["file"])
         sp = read_sprite(sf.read(ent["pid"], 64 << 20))
+        if sp["texture"][1] == 0:
+            # packed in a SpriteAtlas: the sprite's own texture is empty, the atlas has its texture and rectangle
+            afid, apid = sp["atlas"]
+            if apid == 0:
+                raise ArtError("sprite has no texture and no atlas")
+            af = sf if afid == 0 else self._external(sf, afid)
+            if af.objects.get(apid, (None,))[0] != CLS_SPRITE_ATLAS:
+                raise ArtError("sprite atlas missing")
+            entry = read_atlas_entry(af.read(apid, 64 << 20), sp["key"])
+            if entry is None:
+                raise ArtError("sprite not in its atlas")
+            sp = dict(sp, **entry)
+            sf = af
         fid, tpid = sp["texture"]
         tf = sf if fid == 0 else self._external(sf, fid)
         tex = None

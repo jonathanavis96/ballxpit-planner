@@ -2,7 +2,8 @@
 import { batch, computed, effect, signal } from '@preact/signals';
 import { engine } from './engine';
 import type { AimMode, EconInfo, Evaluation, LaunchExact, Layout, MapInfo, PlannedBuilding, Plan, PlayerGoal, SearchOpts, SearchProgress, SearchResult, Town, WorldLaunch } from './engine';
-import { helperBase, mockHelper, pairHelper, readPairLink, realHelper, type Helper, type HelperStatus, type Job } from './helper/client';
+import { HelperError, helperBase, mockHelper, pairHelper, readPairLink, realHelper, type Helper, type HelperStatus, type Job } from './helper/client';
+import { localNetworkState, offlineMessage, type LocalNetworkState } from './lib/localNetwork';
 
 export type Route = 'start' | 'town' | 'optimise' | 'apply' | 'upgrades' | 'characters' | 'harvest';
 export const ROUTES: { id: Route; label: string }[] = [
@@ -183,6 +184,8 @@ export function proposalLaunch(p: SearchResult): TunedLaunch | null {
 }
 
 let searchRun: AbortController | null = null;
+/** Which engine ran the last finished search ('rust': engine-rs in WebAssembly, 'ts': web/engine), for the footer. */
+export const engineRan = signal<'rust' | 'ts' | null>(null);
 
 /** Search from the layout being edited. One search at a time: starting one stops the last. Its result becomes the
  *  proposal only while it is still the current search (not stopped, no other save loaded); a stopped search rejects
@@ -195,6 +198,8 @@ export async function runSearch(opts: SearchOpts, onProgress: (p: SearchProgress
     const res = await engine.search(layout.value, planned.value, opts, onProgress, ac.signal);
     if (ac.signal.aborted || searchRun !== ac) return null;
     proposal.value = res;
+    const ran = res.searches?.map((x) => x.engine).filter(Boolean) ?? [];
+    if (ran.length) engineRan.value = ran.includes('ts') ? 'ts' : 'rust';
     return res;
   } finally {
     if (searchRun === ac) searchRun = null;
@@ -298,6 +303,23 @@ export const helperStatus = signal<HelperStatus | null>(null);
 export const helperError = signal<string | null>(null);
 /** true while a pairing link from the helper is being swapped for its token */
 export const helperPairing = signal(false);
+/** The browser's Local Network Access permission for this page (lib/localNetwork): Chrome and Edge block the fetch to
+ *  127.0.0.1 until the player allows it. */
+export const localNetwork = signal<LocalNetworkState>('unknown');
+export async function readLocalNetwork() { localNetwork.value = await localNetworkState(); return localNetwork.value; }
+void readLocalNetwork();
+/** The helper did not answer at all (the fetch failed): the page offers Try again, which raises the browser's prompt. */
+export const helperOffline = signal(false);
+/** A pairing code whose swap never reached the helper (the fetch failed, so the code is still unused): Try again
+ *  sends it once more. Kept in memory only. */
+let pendingPair: { code: string; port: number | null } | null = null;
+/** The message for a failed helper call: for one that never reached the helper, says why that may be (the browser's
+ *  Local Network Access rule) and how to allow it. */
+async function helperFailure(e: unknown): Promise<{ msg: string; offline: boolean }> {
+  const msg = (e as Error).message;
+  if (!(e instanceof HelperError) || e.code !== 'offline') return { msg, offline: false };
+  return { msg: offlineMessage(msg, await readLocalNetwork()), offline: true };
+}
 /** The helper in use. While the demo runs it is the simulated one (Fully automated) or none (Manual), never the
  *  player's own: the sample town must not reach their game, whatever token is saved. */
 export const helper = computed<Helper | null>(() => {
@@ -313,6 +335,7 @@ const statusFrom = signal<Helper | null>(null);
 export const readyHelper = computed<Helper | null>(() => (helperStatus.value && statusFrom.value === helper.value ? helper.value : null));
 export async function connectHelper(token: string) {
   simHelper.value = false;
+  pendingPair = null; // a token in hand: Try again asks this helper, never with an old pairing code
   helperToken.value = token.trim();
   localStorage.setItem('helperToken', token.trim());
   await refreshHelper();
@@ -324,10 +347,12 @@ export async function refreshHelper() {
     const st = await h.status();
     // an answer from a helper no longer in use (the demo started while it was on its way) is dropped
     if (helper.value !== h) return;
-    batch(() => { helperStatus.value = st; statusFrom.value = h; helperError.value = null; });
+    batch(() => { helperStatus.value = st; statusFrom.value = h; helperError.value = null; helperOffline.value = false; });
   } catch (e) {
     if (helper.value !== h) return;
-    batch(() => { helperStatus.value = null; statusFrom.value = null; helperError.value = (e as Error).message; });
+    const f = await helperFailure(e);
+    if (helper.value !== h) return;
+    batch(() => { helperStatus.value = null; statusFrom.value = null; helperError.value = f.msg; helperOffline.value = f.offline; });
   }
 }
 export function forgetHelper() {
@@ -338,6 +363,8 @@ export function forgetHelper() {
   helperPort.value = null;
   helperStatus.value = null;
   helperError.value = null;
+  helperOffline.value = false;
+  pendingPair = null;
 }
 /** Connect with a pairing link's one-time code: no token to copy. Switches to Fully automated. The sample town never
  *  reaches the player's helper: during the demo no code is swapped, and a token that arrives once the demo has started
@@ -349,8 +376,10 @@ export async function pairWithHelper(code: string, port: number | null) {
   }
   helperPairing.value = true;
   helperError.value = null;
+  helperOffline.value = false;
   try {
     const token = await pairHelper(code, helperBase(port));
+    pendingPair = null;
     if (port) localStorage.setItem('helperPort', String(port)); else localStorage.removeItem('helperPort');
     localStorage.setItem('helperToken', token);
     if (demo.value) {
@@ -362,17 +391,27 @@ export async function pairWithHelper(code: string, port: number | null) {
     await connectHelper(token);
   } catch (e) {
     // an old link (from history, say): the token this browser already has may still work
-    const why = (e as Error).message;
+    const why = await helperFailure(e);
+    // a swap that never reached the helper left the code unused: Try again sends it again
+    pendingPair = why.offline ? { code, port } : null;
     helperPort.value = storedPort;
     if (demo.value) return;
     if (helperToken.value) {
       await refreshHelper();
-      if (helperStatus.value) return;
+      if (helperStatus.value) { pendingPair = null; return; }
     }
-    helperError.value = why;
+    batch(() => { helperError.value = why.msg; helperOffline.value = why.offline; });
   } finally {
     helperPairing.value = false;
   }
+}
+/** Try again after the helper did not answer, from a click: the fetch it makes is what raises Chrome and Edge's
+ *  "access other apps and services on this device" prompt (no browser yet offers a call that asks for it directly). */
+export async function retryHelper() {
+  if (demo.value) return;
+  const p = pendingPair;
+  if (p) await pairWithHelper(p.code, p.port);
+  else await refreshHelper();
 }
 if (pairLink) void pairWithHelper(pairLink.code, pairLink.port);
 else if (helperToken.value || simHelper.value) void refreshHelper();

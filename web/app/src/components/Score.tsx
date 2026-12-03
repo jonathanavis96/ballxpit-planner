@@ -1,6 +1,6 @@
 import { useState } from 'preact/hooks';
 import type { Evaluation, Metric } from '../engine';
-import { num, score, signedScore } from '../lib/format';
+import { num, score, signedScore, townOf } from '../lib/format';
 import { econ, scoring } from '../state';
 
 function fmt(v: unknown, digits = 2): string {
@@ -16,8 +16,10 @@ const RATE_LABEL: Record<string, string> = {
 
 export function ScoreBlock({ ev, drag, label }: { ev: Evaluation | null; drag?: Evaluation | null; label?: string }) {
   const now = drag ?? ev;
-  const total = now?.score.total;
-  const save = ev?.save.total;
+  // the headline is what the town makes; the layout rules' penalties (which steer the search) are listed under it
+  const total = now ? townOf(now.score) : undefined;
+  const save = ev ? townOf(ev.save) : undefined;
+  const rules = now?.score.rules ?? [];
   const diff = total != null && save != null ? total - save : 0;
   const isEcon = !!ev?.econ;
   const rates = (now?.score.metrics ?? []).filter((m) => m.group === 'rate');
@@ -39,6 +41,13 @@ export function ScoreBlock({ ev, drag, label }: { ev: Evaluation | null; drag?: 
           <span class="sb-num">{Math.abs(diff) >= 0.05 ? signedScore(diff) : 'none'}</span>
         </div>
       </div>
+      {rules.length ? (
+        <div class="rules-broken" role="note">
+          <span class="rules-head">Layout rules not met</span>
+          <ul>{rules.map((r) => <li key={r.key}>{r.text}</li>)}</ul>
+          <span class="rules-why">The search counts these against a layout; they are not taken off the value above.</span>
+        </div>
+      ) : null}
       {rates.length ? (
         <dl class="rates" aria-label="Resources per hour of play">
           {rates.map((m) => {
@@ -57,6 +66,8 @@ export function ScoreBlock({ ev, drag, label }: { ev: Evaluation | null; drag?: 
     </section>
   );
 }
+
+const ruleSum = (r: { rules?: { points: number }[] }) => (r.rules ?? []).reduce((a, p) => a + p.points, 0);
 
 function Rows({ rows, save, other, valueCol }: { rows: Metric[]; save: Map<string, Metric>; other: Map<string, Metric> | null; valueCol?: boolean }) {
   return (
@@ -104,7 +115,12 @@ export function MetricTable({ ev, compare }: { ev: Evaluation | null; compare?: 
               <Rows rows={by('structure')} save={save} other={other} />
             </tbody>
             <tfoot>
-              <tr><th scope="row">Town value per hour</th><td class="n">{score(ev.save.total)}</td><td class="n">{score((compare ?? ev).score.total)}</td><td class="n" /></tr>
+              <tr><th scope="row">Town value per hour</th><td class="n">{score(townOf(ev.save))}</td><td class="n">{score(townOf((compare ?? ev).score))}</td><td class="n" /></tr>
+              {(compare ?? ev).score.rules?.length || ev.save.rules?.length ? (
+                <tr><th scope="row">Layout rules not met (search penalty)</th>
+                  <td class="n">{score(ruleSum(ev.save))}</td><td class="n">{score(ruleSum((compare ?? ev).score))}</td><td class="n" /></tr>
+              ) : null}
+              <tr><th scope="row">Search score (value, rule penalties and moves)</th><td class="n">{score(ev.save.total)}</td><td class="n">{score((compare ?? ev).score.total)}</td><td class="n" /></tr>
             </tfoot>
           </table>
           <table class="metrics info">

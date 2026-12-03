@@ -79,11 +79,14 @@ p { margin: 0 0 var(--s3); max-width: 72ch; }
 .save-chip .dot { width: 3px; height: 3px; background: var(--bone-3); }
 .save-chip .is-on { color: var(--ok); }
 .screen { flex: 1; padding: var(--s5); width: 100%; max-width: 1680px; margin: 0 auto; }
+/* the footer: one thin full-width line where it fits (the fan-tool note, engine and source, the credits at the right) */
 .colophon {
-  display: flex; flex-wrap: wrap; gap: var(--s2) var(--s6); padding: var(--s4) var(--s5);
-  border-top: 1px solid var(--seam); color: var(--bone-3); font-size: var(--t-xs);
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px var(--s5); padding: var(--s2) var(--s5);
+  border-top: 1px solid var(--seam); color: var(--bone-3); font-size: var(--t-xs); line-height: 1.4;
 }
 .colophon p { margin: 0; }
+@media (min-width: 1200px) { .colophon p { white-space: nowrap; } }
+.colophon .colophon-credit { margin-left: auto; }
 .colophon a { color: var(--bone-2, inherit); text-decoration: underline; text-underline-offset: 2px; }
 
 /* ---------------------------------------------------------------- controls */
@@ -377,22 +380,38 @@ tfoot th, tfoot td { font-weight: 700; border-bottom: 0; color: var(--gold-2); }
 .tag-busy { background: rgba(255, 211, 107, 0.14); color: var(--gold-2); }
 
 /* ---------------------------------------------------------------- start */
-.start { display: flex; flex-direction: column; gap: var(--s6); max-width: 1240px; margin: 0 auto; }
-.hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--s6); align-items: center; padding-top: var(--s5); }
-.hero h1 { font-size: clamp(2rem, 1.3rem + 2.2vw, 3.1rem); line-height: 1.04; margin-bottom: var(--s4); max-width: 17ch; }
-.lede { font-size: var(--t-l); color: var(--bone-2); max-width: 52ch; }
-.hero-cta { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s3); margin: var(--s5) 0 var(--s4); }
-.hero-cta .btn { min-height: 48px; }
+/* One block for the hero (wordmark, title, text, buttons, the intro beside it), then the two ways, the six sheets and
+   the footer together on one desktop screen (1920 x 1080 and up). The page uses the window's width. */
+.start { display: flex; flex-direction: column; gap: var(--s5); max-width: 1640px; margin: 0 auto; }
+.screen-start { padding-top: var(--s4); padding-bottom: var(--s4); }
+.hero { display: grid; grid-template-columns: minmax(0, 820px) minmax(0, 680px); justify-content: space-between; gap: var(--s6); align-items: center; }
+/* the intro no taller than the text beside it, so the hero is one block with no empty band above or below the text */
+.hero .intro .map svg { max-height: min(50vh, 420px); }
+.hero-copy { display: flex; flex-direction: column; }
+.hero-brand { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s5); margin-bottom: var(--s4); }
+.hero h1 { font-size: clamp(2rem, 1.3rem + 2.2vw, 3.1rem); line-height: 1.04; margin-bottom: var(--s3); max-width: 22ch; }
+.lede { font-size: var(--t-l); color: var(--bone-2); max-width: 60ch; margin-bottom: 0; }
+.hero-cta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); margin: var(--s4) 0 var(--s3); }
+.hero-cta .btn { min-height: 52px; }
 .hero-open { cursor: pointer; }
-.hero-open:focus-within { outline: 2px solid var(--gold-2); outline-offset: 2px; }
-.privacy { display: flex; gap: 8px; align-items: flex-start; color: var(--bone-2); }
+.hero-open:focus-visible { outline: 2px solid var(--gold-2); outline-offset: 2px; }
+/* the demo: the second big button, gold-edged, so it reads as a real way in and not a footnote */
+.btn-demo { --c: var(--pit-3); color: var(--gold-2); box-shadow: inset 0 0 0 2px var(--gold), inset 0 -3px 0 rgba(0, 0, 0, 0.3); }
+.btn-demo:hover:not(:disabled) { --c: rgba(233, 184, 75, 0.14); color: var(--gold-2); }
+.btn-demo .ui-icon { color: var(--gold); }
+.hero-helper { font-size: var(--t-m); }
+.reload-last { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0 0 var(--s2); color: var(--bone-3); font-size: var(--t-s); }
+.reload-last .btn { text-decoration: none; display: inline-flex; gap: 6px; align-items: center; --c: var(--pit-2); }
+.privacy { display: flex; gap: 8px; align-items: flex-start; color: var(--bone-2); margin: 0 0 4px; }
 .privacy .ui-icon { color: var(--ok); margin-top: 3px; }
+.hero-copy > .error { margin: var(--s2) 0 0; }
 .pit-art { width: 100%; height: auto; display: block; border-radius: 10px; background: #120d09; border: 1px solid var(--seam); box-shadow: var(--shadow-1); }
-.modes { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s4); }
-.modes-h { grid-column: 1 / -1; font-size: var(--t-xl); }
+.modes { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s3) var(--s4); }
+.modes-h { grid-column: 1 / -1; font-size: var(--t-xl); margin: 0; }
+/* both cards share three rows (head, steps, the action at the bottom), so they end level with no hole in either */
 .mode {
-  display: flex; flex-direction: column; gap: var(--s3);
-  background: linear-gradient(180deg, var(--pit-2), var(--pit-1)); border: 1px solid var(--seam); border-radius: 10px; padding: var(--s5);
+  display: grid; grid-row: span 3; grid-template-rows: subgrid; row-gap: var(--s3);
+  background: linear-gradient(180deg, var(--pit-2), var(--pit-1)); border: 1px solid var(--seam); border-radius: 10px; padding: var(--s4) var(--s5);
   box-shadow: var(--shadow-1); transition: border-color 0.2s;
 }
 .mode.is-picked { border-color: var(--gold); box-shadow: var(--shadow-1), 0 0 0 1px var(--gold) inset; }
@@ -400,39 +419,47 @@ tfoot th, tfoot td { font-weight: 700; border-bottom: 0; color: var(--gold-2); }
 .mode-icon { width: 44px; height: 44px; display: grid; place-items: center; background: var(--gold); color: var(--gold-ink); clip-path: polygon(6px 0, calc(100% - 6px) 0, 100% 6px, 100% calc(100% - 6px), calc(100% - 6px) 100%, 6px 100%, 0 calc(100% - 6px), 0 6px); }
 .mode h3 { font: 700 var(--t-xl) / 1 var(--f-display); }
 .mode-sub { margin: 4px 0 0; color: var(--bone-3); font-size: var(--t-s); }
-.mode-steps { margin: 0; padding: 0; list-style: none; counter-reset: s; display: flex; flex-direction: column; gap: 8px; }
+.mode-steps { margin: 0; padding: 0; list-style: none; counter-reset: s; display: flex; flex-direction: column; gap: 6px; }
 .mode-steps li { counter-increment: s; display: flex; gap: 10px; align-items: baseline; color: var(--bone-2); }
 .mode-steps li::before { content: counter(s); flex: none; font: 700 var(--t-s) / 1 var(--f-display); color: var(--gold-2); width: 1.2em; }
+.mode-act { display: flex; flex-direction: column; gap: var(--s2); justify-content: flex-end; min-width: 0; }
+.mode-act > .hint { margin: 0; }
 .drop {
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--s2); text-align: center;
-  min-height: 140px; padding: var(--s4); border: 2px dashed var(--seam-2); border-radius: 8px; background: var(--pit-0); cursor: pointer;
+  display: flex; align-items: center; justify-content: center; gap: var(--s3); text-align: center;
+  min-height: 64px; padding: var(--s2) var(--s4); border: 2px dashed var(--seam-2); border-radius: 8px; background: var(--pit-0); cursor: pointer;
   transition: border-color 0.2s, background-color 0.2s;
 }
 .drop:hover, .drop.is-over { border-color: var(--gold); background: rgba(233, 184, 75, 0.06); }
-.drop:focus-within { border-color: var(--gold-2); }
+.drop:focus-visible { outline: none; border-color: var(--gold-2); }
 .drop.is-busy { opacity: 0.7; cursor: progress; }
 .drop-main { font: 600 var(--t-l) / 1.2 var(--f-label); }
 .path-row { display: flex; gap: var(--s2); align-items: center; min-width: 0; }
 .path { overflow-x: auto; white-space: nowrap; font-size: var(--t-xs); padding: 6px 8px; flex: 1; min-width: 0; }
-.helper-on p { font-size: var(--t-s); }
+.helper-on p { font-size: var(--t-s); margin: 0 0 var(--s2); }
 .helper-form { align-items: flex-end; }
 .helper-form .field { flex: 1; }
 .modes > .mode { min-width: 0; } /* a long save path must not widen the card past a phone screen */
 .helper-get { display: flex; flex-direction: column; gap: var(--s2); align-items: flex-start; }
-.helper-get > .btn { min-height: 44px; text-decoration: none; }
+.helper-get > .btn { min-height: 52px; text-decoration: none; }
 .helper-get > .hint { margin: 0; }
-.helper-manual { margin-top: 0; align-self: stretch; }
-.helper-manual > summary { min-height: 44px; display: flex; align-items: center; gap: 8px; list-style: none; }
+.helper-manual { margin-top: 0; }
+.helper-manual > summary { min-height: 40px; display: flex; align-items: center; gap: 8px; list-style: none; }
 .helper-manual > summary::-webkit-details-marker { display: none; }
 .helper-manual > summary::before { content: ''; width: 6px; height: 6px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(-45deg); transition: transform 0.2s; }
 .helper-manual[open] > summary::before { transform: rotate(45deg); }
 .helper-manual .helper-form { margin-top: var(--s2); flex-wrap: wrap; }
-.more-info { margin-top: auto; padding-top: var(--s2); border-top: 1px solid var(--seam); }
+/* the two folds share one line under the download button; an open one takes the card's full width */
+.mode-folds { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0 var(--s4); padding-top: 4px; border-top: 1px solid var(--seam); }
+.mode-folds > details[open] { flex-basis: 100%; }
 .more-info .hint { margin: var(--s2) 0 0; }
 .helper-pairing { color: var(--gold-2); font: 600 var(--t-m) / 1.3 var(--f-label); }
-.sheet-index { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--s4) var(--s5); margin: 0; padding: var(--s5) 0 0; border-top: 1px solid var(--seam); }
+.helper-get > .helper-lna { max-width: 52ch; }
+.helper-error { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s2); }
+.helper-error > .error { margin: 0; max-width: 60ch; }
+.sheet-index { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--s3) var(--s4); margin: 0; padding: var(--s4) 0 0; border-top: 1px solid var(--seam); }
 .sheet-index dt { display: flex; gap: 8px; align-items: center; font: 600 var(--t-l) / 1.2 var(--f-display); color: var(--gold-2); margin-bottom: 4px; }
-.sheet-index dd { margin: 0; color: var(--bone-2); font-size: var(--t-s); }
+.sheet-index dd { margin: 0; color: var(--bone-2); font-size: var(--t-s); line-height: 1.4; }
+@media (max-width: 1400px) { .sheet-index { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 
 /* ---------------------------------------------------------------- proposal */
 .proposal-view { display: flex; flex-direction: column; gap: var(--s4); }
@@ -651,9 +678,12 @@ tfoot th, tfoot td { font-weight: 700; border-bottom: 0; color: var(--gold-2); }
   .masthead { gap: var(--s2); padding: var(--s2) var(--s3); }
   .sheet { font-size: var(--t-m); padding: 0 10px; }
   .screen { padding: var(--s3); }
-  .hero { grid-template-columns: 1fr; gap: var(--s4); padding-top: 0; }
+  .hero { grid-template-columns: 1fr; gap: var(--s4); }
   .modes { grid-template-columns: 1fr; }
+  .mode { grid-row: auto; grid-template-rows: none; display: flex; flex-direction: column; gap: var(--s3); }
   .sheet-index { grid-template-columns: 1fr 1fr; }
+  .colophon { padding: var(--s3); }
+  .colophon .colophon-credit { margin-left: 0; }
   .rank-row { grid-template-columns: 2.4em 1fr; }
   .char-row { grid-template-columns: 1.6em 48px minmax(0, 1fr); padding: 10px; }
   .char-row > .char-xp, .char-row > .char-facts { grid-column: 3; }
@@ -790,3 +820,9 @@ tfoot th, tfoot td { font-weight: 700; border-bottom: 0; color: var(--gold-2); }
 .live-dot { display: inline-block; width: 9px; height: 9px; margin-right: 8px; background: var(--ember, #ff7c48); border-radius: 1px; vertical-align: 1px; }
 @media (prefers-reduced-motion: no-preference) { .live-dot { animation: guide-pulse 0.8s steps(2) infinite; } }
 @media (prefers-reduced-motion: reduce) { .live.is-running .meter.is-live span, .live.is-running .live-spark-dot { animation: none; } }
+
+/* the layout rules the town breaks, under the town value (Score.tsx ScoreBlock) */
+.rules-broken { margin-top: var(--s2); padding: var(--s2) var(--s3); border: 1px solid var(--seam); border-left: 3px solid var(--bad); font-size: var(--t-s); }
+.rules-broken .rules-head { display: block; font: 600 var(--t-s) / 1.3 var(--f-label); color: var(--bone-2); }
+.rules-broken ul { margin: 4px 0; padding-left: 1.1em; }
+.rules-broken .rules-why { display: block; color: var(--bone-2); font-size: var(--t-xs); }

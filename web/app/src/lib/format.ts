@@ -9,6 +9,12 @@ export const signed = (n: number) => (n > 0 ? '+' : n < 0 ? '−' : '') + num(Ma
 export const score = (n: number) => (Number.isInteger(n) || Math.abs(n) >= 1000 ? num(n) : n.toLocaleString('en-GB', { minimumFractionDigits: 1, maximumFractionDigits: 1 }));
 export const signedScore = (n: number) => (n > 0 ? '+' : n < 0 ? '−' : '') + score(Math.abs(Math.round(n * 10) / 10));
 
+/** What the town makes per hour (resources + XP + build points, no layout-rule penalties); the score itself for the
+ *  older weighted score, which has no such split. */
+export const townOf = (r: { total: number; town?: number }) => r.town ?? r.total;
+/** How many layout-rule problems a score lists. */
+export const ruleCount = (r: { rules?: { count: number }[] }) => (r.rules ?? []).reduce((a, p) => a + p.count, 0);
+
 export function costText(c: Cost): string {
   const parts = RES.filter((r) => c[r]).map((r) => `${num(c[r]!)} ${RES_NAME[r]}`);
   return parts.length ? parts.join(', ') : 'free';

@@ -1,13 +1,16 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import {
-  connectHelper, demo, forgetHelper, go, helper, helperError, helperPairing, helperStatus, helperToken, loadError, loadSave, loading, map,
-  playMode, setPlayMode, town,
+  connectHelper, demo, forgetHelper, go, helper, helperError, helperOffline, helperPairing, helperStatus, helperToken, loadError, loadSave,
+  loading, localNetwork, map, playMode, readLocalNetwork, retryHelper, setPlayMode, town,
 } from '../state';
+import { beforeConnectHint } from '../lib/localNetwork';
 import { demoBusy, endDemo, leaveDemo, setDemoMode, startDemo } from '../lib/demo';
 import { Glyph, UIIcon } from '../components/Icon';
 import { when } from './Apply';
 import { Intro } from '../components/Intro';
 import { HELPER_DOCS_URL, HELPER_EXE_URL } from '../lib/links';
+import { savePicker, type SaveHandle } from '../lib/savePicker';
+import { CrtToggle } from '../components/CrtToggle';
 
 const SAVE_PATH = '%USERPROFILE%\\AppData\\LocalLow\\Kenny Sun\\BALL x PIT\\meta1.yankai';
 
@@ -24,6 +27,22 @@ export function Start() {
     await loadSave(new Uint8Array(await f.arrayBuffer()), f.name);
     if (!loadError.value) endDemo();
   };
+  // the save picker that remembers its folder (lib/savePicker), else the hidden <input type="file">
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [last, setLast] = useState<SaveHandle | null>(null);
+  useEffect(() => { void savePicker.last().then(setLast); }, []);
+  const openSave = async (e?: Event) => {
+    if (!savePicker.native) { if (e?.currentTarget !== fileInput.current) fileInput.current?.click(); return; }
+    e?.preventDefault();
+    try {
+      const f = await savePicker.pick();
+      if (f) { await readFile(f); setLast(await savePicker.last()); }
+    } catch (err) { loadError.value = (err as Error).message; }
+  };
+  const reloadLast = async () => {
+    if (!last) return;
+    try { await readFile(await last.getFile()); } catch (err) { setLast(null); loadError.value = `Could not read ${last.name} again: ${(err as Error).message}. Open it with the picker.`; }
+  };
   const fromGame = async () => {
     const h = helper.value;
     if (!h) return;
@@ -33,6 +52,14 @@ export function Start() {
       if (!h.mock && !loadError.value) endDemo();
     } catch (e) { loadError.value = (e as Error).message; } finally { setBusy(false); }
   };
+  // Chrome and Edge ask before this page may reach the helper on 127.0.0.1 (lib/localNetwork): say so before the
+  // first connect, and read the permission again when the player comes back from the browser's settings
+  useEffect(() => {
+    const again = () => { if (document.visibilityState !== 'hidden') void readLocalNetwork(); };
+    document.addEventListener?.('visibilitychange', again);
+    return () => document.removeEventListener?.('visibilitychange', again);
+  }, []);
+  const lnaHint = helperStatus.value || demo.value ? null : beforeConnectHint(localNetwork.value);
   const t = town.value;
   const pick = (mode: 'manual' | 'auto') => {
     // in the sample town the mode switch goes through the demo, which keeps the simulated helper in step
@@ -40,10 +67,22 @@ export function Start() {
     setPlayMode(mode);
   };
 
+  const noDemo = !(t && map.value && demo.value);
   return (
     <div class="start">
+      <input ref={fileInput} type="file" accept=".yankai,application/octet-stream" class="visually-hidden" tabIndex={-1} aria-hidden="true"
+        onChange={(e) => { const i = e.currentTarget as HTMLInputElement; void readFile(i.files?.[0]); i.value = ''; }} />
       <section class="hero">
         <div class="hero-copy">
+          {!map.value ? (
+            <div class="hero-brand">
+              <a class="wordmark" href="#/start" aria-label="BALL x PIT Planner, fan made: start">
+                <Glyph name="ball" size={26} />
+                <span class="wm-text"><span class="wm-main">BALL x PIT Planner</span><span class="wm-sub">fan made</span></span>
+              </a>
+              <CrtToggle />
+            </div>
+          ) : null}
           <h1>Plan a better town at the bottom of your pit</h1>
           <p class="lede">
             Load your save and see New Ballbylon as it stands. The planner finds a layout that harvests more, shows every
@@ -53,29 +92,34 @@ export function Start() {
             {t && map.value ? (
               <button type="button" class="btn btn-primary btn-l" onClick={() => go('town')}>{demo.value ? `Back to the sample town (day ${t.cur_day})` : `Back to your town (day ${t.cur_day})`}</button>
             ) : (
-              <label class="btn btn-primary btn-l hero-open">
-                <input type="file" accept=".yankai,application/octet-stream" class="visually-hidden"
-                  onChange={(e) => void readFile((e.currentTarget as HTMLInputElement).files?.[0])} />
+              <button type="button" class="btn btn-primary btn-l hero-open" disabled={loading.value} onClick={(e) => void openSave(e)}>
                 <Glyph name="scroll" size={18} /> {loading.value ? 'Reading the save…' : 'Open your save'}
-              </label>
+              </button>
             )}
-            <button type="button" class="btn btn-l" onClick={() => { pick('auto'); document.getElementById('m2-h')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); }}>
+            {noDemo ? (
+              <span class="demo-cta"><button type="button" class="btn btn-l btn-demo" disabled={demoBusy.value || loading.value}
+                title="A sample town, no file needed" onClick={() => void startDemo(playMode.value)}>
+                <UIIcon name="play" /> {demoBusy.value ? 'Opening the sample town…' : 'Try the demo'}
+              </button></span>
+            ) : null}
+            <button type="button" class="btn btn-l btn-quiet hero-helper" onClick={() => { pick('auto'); document.getElementById('m2-h')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); }}>
               <UIIcon name="bolt" /> Get the helper
             </button>
-            {!(t && map.value && demo.value) ? (
-              <span class="demo-cta">
-                <button type="button" class="btn btn-l" disabled={demoBusy.value || loading.value}
-                  onClick={() => void startDemo(playMode.value)}>
-                  <UIIcon name="play" /> {demoBusy.value ? 'Opening the sample town…' : 'Try the demo'}
-                </button>
-              </span>
-            ) : null}
           </div>
-          <p class="privacy"><UIIcon name="check" /> <span><b>Nothing is uploaded.</b> Your save is read in this browser and stays on your computer.</span></p>
-          {!(t && map.value && demo.value) ? (
-            <p class="demo-cta-note">Try the demo: a sample town, no file needed. The whole flow, {playMode.value === 'auto'
-              ? <>Fully automated, with a <b>simulated helper</b>.</> : 'the Manual way.'} Pick the other way below to see that one.</p>
+          {last && !(t && map.value) ? (
+            <p class="reload-last">
+              <button type="button" class="btn btn-quiet btn-s" disabled={loading.value} onClick={() => void reloadLast()}>
+                <Glyph name="scroll" size={14} /> Reload {last.name}
+              </button>
+              <span>the save you opened last time, read again from disk</span>
+            </p>
           ) : null}
+          <p class="privacy"><UIIcon name="check" /> <span><b>Nothing is uploaded.</b> Your save is read in this browser and stays on your computer.</span></p>
+          {noDemo ? (
+            <p class="demo-cta-note">The demo is a sample town, no file needed: the whole flow {playMode.value === 'auto'
+              ? <>Fully automated, with a <b>simulated helper</b></> : 'the Manual way'}. Pick the other way below to see that one.</p>
+          ) : null}
+          {loadError.value ? <p class="error" role="alert">{loadError.value}</p> : null}
         </div>
         <Intro />
       </section>
@@ -88,27 +132,28 @@ export function Start() {
             <div><h3 id="m1-h">Manual</h3><p class="mode-sub">Nothing to install</p></div>
           </header>
           <ol class="mode-steps">
-            <li>Drop your save here.</li>
-            <li>Plan and optimise in the browser.</li>
+            <li>Open your save; plan and optimise in the browser.</li>
             <li>Download the new save and swap it in.</li>
-            <li>Aim by hand: the planner tells you where to stand and what the aim line must touch.</li>
+            <li>Aim by hand: the planner shows where to stand and what the aim line must touch.</li>
           </ol>
-          <label class={`drop${over ? ' is-over' : ''}${loading.value ? ' is-busy' : ''}`}
-            onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
-            onDrop={(e) => { e.preventDefault(); setOver(false); void readFile(e.dataTransfer?.files[0]); }}>
-            <input type="file" accept=".yankai,application/octet-stream" class="visually-hidden"
-              onChange={(e) => void readFile((e.currentTarget as HTMLInputElement).files?.[0])} />
-            <Glyph name="scroll" size={30} />
-            <span class="drop-main">{loading.value ? 'Reading the save…' : 'Drop meta1.yankai here, or choose the file'}</span>
-          </label>
-          <div class="path-row">
-            <code class="path">{SAVE_PATH}</code>
-            <button type="button" class="btn btn-quiet btn-s" onClick={async (e) => { e.stopPropagation(); await navigator.clipboard?.writeText(SAVE_PATH.replace(/\\meta1\.yankai$/, '')); setCopied(true); setTimeout(() => setCopied(false), 2000); }}>
-              {copied ? 'Copied' : 'Copy folder'}
-            </button>
+          <div class="mode-act">
+            <div role="button" tabIndex={0} aria-label="Open your save: drop meta1.yankai here, or choose the file"
+              class={`drop${over ? ' is-over' : ''}${loading.value ? ' is-busy' : ''}`}
+              onClick={(e) => { e.stopPropagation(); void openSave(e); }}
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); void openSave(e); } }}
+              onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
+              onDrop={(e) => { e.preventDefault(); setOver(false); void readFile(e.dataTransfer?.files[0]); }}>
+              <Glyph name="scroll" size={24} />
+              <span class="drop-main">{loading.value ? 'Reading the save…' : 'Drop meta1.yankai here, or choose the file'}</span>
+            </div>
+            <div class="path-row">
+              <code class="path">{SAVE_PATH}</code>
+              <button type="button" class="btn btn-quiet btn-s" onClick={async (e) => { e.stopPropagation(); await navigator.clipboard?.writeText(SAVE_PATH.replace(/\\meta1\.yankai$/, '')); setCopied(true); setTimeout(() => setCopied(false), 2000); }}>
+                {copied ? 'Copied' : 'Copy folder'}
+              </button>
+            </div>
+            <p class="hint">{savePicker.native ? 'First time: paste the folder into the picker\'s address bar.' : 'Paste the folder into the file window\'s address bar.'} The file is never changed.</p>
           </div>
-          <p class="hint">Paste the folder into the address bar of File Explorer. Opening the file here does not change it.</p>
-          {loadError.value ? <p class="error" role="alert">{loadError.value}</p> : null}
         </article>
 
         <article class={`mode${playMode.value === 'auto' ? ' is-picked' : ''}`} aria-labelledby="m2-h" onClick={() => pick('auto')}>
@@ -117,58 +162,71 @@ export function Start() {
             <div><h3 id="m2-h">Fully automated</h3><p class="mode-sub">With the helper on your gaming PC</p></div>
           </header>
           <ol class="mode-steps">
-            <li>Download the helper on the PC with the game and double-click it.</li>
-            <li>It opens this page already connected: nothing to copy or type.</li>
+            <li>Download the helper on the game PC and double-click it: this page opens already connected.</li>
             <li>It reads the save, backs it up, writes the new layout and restarts the game.</li>
             <li>It aims the harvest exactly, so plans can count on one precise shot.</li>
           </ol>
-          {helperStatus.value ? (
-            <div class="helper-on">
-              <p><b>Connected{helper.value?.mock ? ' to the simulated helper (the demo: no helper is running and nothing is written)' : ''}.</b> Save: <code>{helperStatus.value.save_path}</code>, last written {when(helperStatus.value.save_mtime)}. The game is {helperStatus.value.game_running ? 'running' : 'closed'}.</p>
-              <div class="row">
-                <button type="button" class="btn btn-primary" disabled={busy} onClick={(e) => { e.stopPropagation(); void fromGame(); }}>{busy ? 'Reading…' : 'Load the save from the game'}</button>
-                <button type="button" class="btn btn-quiet" onClick={(e) => { e.stopPropagation(); if (demo.value) setDemoMode('manual'); else forgetHelper(); }}>Disconnect</button>
+          <div class="mode-act">
+            {helperStatus.value ? (
+              <div class="helper-on">
+                <p><b>Connected{helper.value?.mock ? ' to the simulated helper (the demo: no helper is running and nothing is written)' : ''}.</b> Save: <code>{helperStatus.value.save_path}</code>, last written {when(helperStatus.value.save_mtime)}. The game is {helperStatus.value.game_running ? 'running' : 'closed'}.</p>
+                <div class="row">
+                  <button type="button" class="btn btn-primary" disabled={busy} onClick={(e) => { e.stopPropagation(); void fromGame(); }}>{busy ? 'Reading…' : 'Load the save from the game'}</button>
+                  <button type="button" class="btn btn-quiet" onClick={(e) => { e.stopPropagation(); if (demo.value) setDemoMode('manual'); else forgetHelper(); }}>Disconnect</button>
+                </div>
               </div>
-            </div>
-          ) : helperPairing.value ? (
-            <p class="helper-pairing" role="status">Connecting to the helper on this PC…</p>
-          ) : (
-            <div class="helper-get">
-              <a class="btn btn-primary btn-l" href={HELPER_EXE_URL} download="ballxpit-helper.exe" onClick={(e) => { e.stopPropagation(); pick('auto'); }}>
-                <UIIcon name="download" /> Download the helper (.exe, Windows)
-              </a>
-              <details class="fold-inline helper-manual" onClick={(e) => e.stopPropagation()}>
-                <summary>Paste a token instead, or play on another PC</summary>
-                <form class="row helper-form" onSubmit={(e) => {
-                  e.preventDefault();
-                  // the player's own helper never sees the sample town: connecting it puts the demo away first
-                  if (demo.value) leaveDemo();
-                  pick('auto'); void connectHelper(token);
-                }}>
-                  <label class="field">
-                    <span class="field-label">Helper token</span>
-                    <input type="text" value={token} spellcheck={false} autocomplete="off" placeholder="paste the token here"
-                      onInput={(e) => setToken((e.currentTarget as HTMLInputElement).value)} />
-                  </label>
-                  <button type="submit" class="btn" disabled={!token.trim()}>Connect</button>
-                </form>
-                <p class="hint">Press T in the helper window to show its token. If you plan on one PC and play on another,
-                  the helper reaches the game PC over ssh: see <a href={HELPER_DOCS_URL} rel="noopener">the two-PC setup</a>.</p>
+            ) : helperPairing.value ? (
+              <p class="helper-pairing" role="status">Connecting to the helper on this PC…{lnaHint ? ' If the browser asks to let this site access apps on this device, click Allow.' : ''}</p>
+            ) : (
+              <div class="helper-get">
+                <a class="btn btn-primary btn-l" href={HELPER_EXE_URL} download="ballxpit-helper.exe" onClick={(e) => { e.stopPropagation(); pick('auto'); }}>
+                  <UIIcon name="download" /> Download the helper (.exe, Windows)
+                </a>
+                {lnaHint && !helperError.value ? <p class="hint helper-lna">{lnaHint}</p> : null}
+              </div>
+            )}
+            {helperError.value ? (
+              <div class="helper-error">
+                <p class="error" role="alert">{helperError.value}</p>
+                {helperOffline.value && !helperPairing.value && !demo.value ? (
+                  <button type="button" class="btn btn-s" onClick={(e) => { e.stopPropagation(); void retryHelper(); }}>Try again</button>
+                ) : null}
+              </div>
+            ) : null}
+            <div class="mode-folds">
+              {!helperStatus.value && !helperPairing.value ? (
+                <details class="fold-inline helper-manual" onClick={(e) => e.stopPropagation()}>
+                  <summary>Paste a token instead, or play on another PC</summary>
+                  <form class="row helper-form" onSubmit={(e) => {
+                    e.preventDefault();
+                    // the player's own helper never sees the sample town: connecting it puts the demo away first
+                    if (demo.value) leaveDemo();
+                    pick('auto'); void connectHelper(token);
+                  }}>
+                    <label class="field">
+                      <span class="field-label">Helper token</span>
+                      <input type="text" value={token} spellcheck={false} autocomplete="off" placeholder="paste the token here"
+                        onInput={(e) => setToken((e.currentTarget as HTMLInputElement).value)} />
+                    </label>
+                    <button type="submit" class="btn" disabled={!token.trim()}>Connect</button>
+                  </form>
+                  <p class="hint">Press T in the helper window to show its token. If you plan on one PC and play on another,
+                    the helper reaches the game PC over ssh: see <a href={HELPER_DOCS_URL} rel="noopener">the two-PC setup</a>.</p>
+                </details>
+              ) : null}
+              <details class="fold-inline helper-manual more-info" onClick={(e) => e.stopPropagation()}>
+                <summary>More info</summary>
+                <p class="hint">Double-click the helper when it has downloaded. It finds your save by itself, opens this page
+                  connected, and shows a small window while it runs. Windows may warn about an unknown publisher: choose
+                  More info, then Run anyway.</p>
+                <p class="hint">
+                  The helper listens only on this PC (127.0.0.1), refuses any page without its token, backs up before every write,
+                  and never writes while a harvest or run is going (<a href={HELPER_DOCS_URL} rel="noopener">how it works</a>).
+                  To see what it does first, pick this way and press Try the demo above.
+                </p>
               </details>
             </div>
-          )}
-          {helperError.value ? <p class="error" role="alert">{helperError.value}</p> : null}
-          <details class="fold-inline helper-manual more-info" onClick={(e) => e.stopPropagation()}>
-            <summary>More info</summary>
-            <p class="hint">Double-click the helper when it has downloaded. It finds your save by itself, opens this page
-              connected, and shows a small window while it runs. Windows may warn about an unknown publisher: choose
-              More info, then Run anyway.</p>
-            <p class="hint">
-              The helper listens only on this PC (127.0.0.1), refuses any page without its token, backs up before every write,
-              and never writes while a harvest or run is going (<a href={HELPER_DOCS_URL} rel="noopener">how it works</a>).
-              To see what it does first, pick this way and press Try the demo above.
-            </p>
-          </details>
+          </div>
         </article>
       </section>
 

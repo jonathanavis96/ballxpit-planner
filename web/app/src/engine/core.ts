@@ -14,7 +14,7 @@ import {
 import type { ScoreCtx, SearchRun } from '@ballxpit/engine';
 import type {
   AimViewResult, BestLaunchResult, BuildingView, EconInfo, Evaluation, HarvestCheck, HarvestSummary, HarvestViewResult,
-  Layout, MapInfo, Metric, PlannedBuilding, Ray, RangeBox, Rot, ScoreOpts, ScoreResult, SimInfo, Town, TypeDef, WorldLaunch,
+  Layout, MapInfo, Metric, PlannedBuilding, Ray, RangeBox, Rot, RuleProblem, ScoreOpts, ScoreResult, SimInfo, Town, TypeDef, WorldLaunch,
 } from './types';
 
 const TILE = 1.125;
@@ -285,6 +285,7 @@ export function evaluate(S: Loaded, layout: Layout, planned: PlannedBuilding[], 
   const V = values(ctx).V;
   const perUnit: Record<string, number> = { wheat_h: V.kWheat, wood_h: V.kWood, stone_h: V.kStone, gold_h: V.kGold, xp_h: V.xp, bp_h: V.bp };
   const Wt = W as Record<string, number>;
+  const siteMin = r1.model.opts.site_min_bp;
   const pick = (which: 'now' | 'save', m1: Record<string, unknown>, total: number, nMoved: number): ScoreResult => {
     const metrics: Metric[] = [];
     for (const [k, label] of METRICS) {
@@ -300,7 +301,7 @@ export function evaluate(S: Loaded, layout: Layout, planned: PlannedBuilding[], 
     }
     metrics.push({ key: 'moved', label: MOVED_LABEL, value: nMoved, points: nMoved ? -nMoved * MOVE_COST : 0, group: 'structure' });
     void which;
-    return { total, metrics };
+    return { total, metrics, town: townValue(m1), rules: ruleProblems(m1, siteMin) };
   };
   const info = INFO.map(([k, label]) => ({ key: k, label, now: plain(r1.metrics[k]), save: plain(b1.metrics[k]) }));
   const ev: Evaluation = {
@@ -313,6 +314,36 @@ export function evaluate(S: Loaded, layout: Layout, planned: PlannedBuilding[], 
   ev.relations.uncovered = ev.buildings.filter((b) => b.role === 'resource' && !b.planned && !reached.has(b.id)).map((b) => b.id);
   if (sim) ev.sim = simInfo(ctx, S, L, base, launch, s, s0, r1, r2);
   return ev;
+}
+
+/** What the town makes per hour, in gold equivalents: resources + XP + build points (economy value), without the
+ *  layout rules' penalties and the layout-shape term, which only steer the search. */
+export function townValue(m: Record<string, unknown>): number {
+  const n = (k: string) => (typeof m[k] === 'number' ? (m[k] as number) : 0);
+  return n('v_production') + n('v_xp') + n('v_bp');
+}
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** The layout rules the stage breaks (layout.py's site, dead-tile and wheat-touch penalties), in plain words. */
+export function ruleProblems(m: Record<string, unknown>, siteMinBp: number): RuleProblem[] {
+  const out: RuleProblem[] = [];
+  const pts = (k: string) => (typeof m[k] === 'number' ? (m[k] as number) : 0);
+  const sites = Number(m.sites_short) || 0;
+  if (sites && pts('v_site_penalty')) {
+    out.push({ key: 'sites', count: sites, points: pts('v_site_penalty'),
+      text: `${plural(sites, 'building site gets', 'building sites get')} fewer than ${siteMinBp} build points from a harvest` });
+  }
+  const dead = Number(m.dead_tiles) || 0;
+  if (dead && pts('v_dead_penalty')) {
+    out.push({ key: 'tiles', count: dead, points: pts('v_dead_penalty'),
+      text: `${plural(dead, 'wheat field, forest or boulder is', 'wheat fields, forests or boulders are')} not harvested enough (out of every harvester's range, or too few hits)` });
+  }
+  const wheat = Number(m.wheat_untouched) || 0;
+  if (wheat && pts('v_wheat_penalty')) {
+    out.push({ key: 'wheat', count: wheat, points: pts('v_wheat_penalty'), text: `${plural(wheat, 'wheat field is', 'wheat fields are')} never touched by a harvest` });
+  }
+  return out;
 }
 
 function simInfo(ctx: ScoreCtx, S: Loaded, L: Bld[], base: Bld[], launch: Launch, s: number, s0: number,

@@ -10,7 +10,7 @@ import { AimGuideSteps, AimPanel, AimSwitch, GuideLegend, HarvestReplayView } fr
 import { Scene, Stage } from '../components/Stage';
 import { BuildingIcon, UIIcon } from '../components/Icon';
 import { bdef } from '../lib/appdata';
-import { num, signedScore } from '../lib/format';
+import { num, plural, ruleCount, signedScore, townOf } from '../lib/format';
 import { aimGuide, harvestFor, type HarvestBundle } from '../lib/replay';
 import { useAsync } from '../lib/useAsync';
 import { overlapOrder, sequence, type MoveStep } from '../lib/sequence';
@@ -256,7 +256,10 @@ export function Optimise() {
 
   const pe = prop.evaluation;
   const before: Evaluation = { ...pe, score: pe.save };
+  // better: the search's own score (value, layout-rule penalties and moves); gain: what the town makes
   const better = pe.score.total - pe.save.total;
+  const gain = townOf(pe.score) - townOf(pe.save);
+  const fixed = ruleCount(pe.save) - ruleCount(pe.score);
   const guide = repAfter.value ? aimGuide(repAfter.value) : null;
   const searched = pe.sim?.aimMode;
   const propLaunch = proposalLaunch(prop);
@@ -266,7 +269,9 @@ export function Optimise() {
     <div class="proposal-view">
       <header class="proposal-head">
         <div class="proposal-title">
-          <h1>{better > 0.05 ? <>A better town: <span class="up">{signedScore(better)}</span> {pe.econ ? 'gold equivalents an hour' : 'points'}</> : 'Nothing better turned up this time'}</h1>
+          <h1>{better <= 0.05 ? 'Nothing better turned up this time'
+            : gain > 0.05 ? <>A better town: <span class="up">{signedScore(gain)}</span> {pe.econ ? 'gold equivalents an hour' : 'points'}</>
+            : fixed > 0 ? <>A better layout: {plural(fixed, 'layout rule problem')} fixed</> : 'A better layout'}</h1>
           <p class="muted">Compared with your save. {searched ? `Searched for ${searched === 'human' ? 'aiming by hand' : 'the helper aiming'}.` : ''} {num(prop.iters)} trial moves
             {prop.timing ? ` in ${(prop.timing.elapsedMs / 1000).toFixed(1)} s (asked for ${Math.round(prop.timing.budgetMs / 1000)} s)` : ''}.</p>
           {propLi ? <p class="muted">Launch it was scored at: tile x {propLi.x_tile.toFixed(2)}, aim {propLi.angle_deg.toFixed(1)}°{propLi.order.length ? `, ${propLi.order.length} workers in a set order` : ''}. Using it puts it in the town editor with this launch; Undo there brings your layout back.</p> : null}

@@ -1,6 +1,7 @@
 import { useEffect } from 'preact/hooks';
 import { engine } from './engine';
-import { canRedo, canUndo, demo, go, helperStatus, map, playMode, redo, route, ROUTES, simHelper, town, undo } from './state';
+import { searchEngine } from './engine/flags';
+import { canRedo, canUndo, demo, engineRan, go, helperStatus, map, playMode, redo, route, ROUTES, simHelper, town, undo } from './state';
 import { DemoTour } from './components/DemoTour';
 import { Start } from './screens/Start';
 import { TownScreen } from './screens/Town';
@@ -10,12 +11,19 @@ import { Upgrades } from './screens/Upgrades';
 import { Characters } from './screens/Characters';
 import { Harvest } from './screens/Harvest';
 import { Glyph, UIIcon } from './components/Icon';
-import { SOURCE_URL } from './lib/links';
+import { AUTHOR_URL, HOST_URL, SOURCE_URL } from './lib/links';
 import { CrtToggle } from './components/CrtToggle';
 
 const ROUTE_ICON: Record<string, string> = {
   town: 'map', optimise: 'bolt', apply: 'download', upgrades: 'steps', characters: 'info', harvest: 'harvest',
 };
+
+/** The engine in a few words: the one that ran the last search, else the one that will. */
+function engineLabel(): string {
+  if (engine.name.startsWith('Python')) return 'Python adapter';
+  const ran = engineRan.value ?? (searchEngine() === 'rust' ? 'rust' : 'ts');
+  return ran === 'rust' ? 'Rust (WebAssembly)' : 'TypeScript';
+}
 
 export function App() {
   const r = route.value;
@@ -37,7 +45,8 @@ export function App() {
   return (
     <div class="shell">
       <a class="skip" href="#main">Skip to the sheet</a>
-      <header class="masthead">
+      {/* Before a save is loaded the start page has no sheets to list: the wordmark and the CRT switch sit in its hero. */}
+      {loaded ? <header class="masthead">
         <a class="wordmark" href="#/start" aria-label="BALL x PIT Planner, fan made: start">
           <Glyph name="ball" size={26} />
           <span class="wm-text">
@@ -63,7 +72,7 @@ export function App() {
           ) : null}
           <CrtToggle />
         </div>
-      </header>
+      </header> : null}
       {loaded ? <DemoTour /> : null}
 
       <main class={`screen screen-${screen}`} id="main">
@@ -77,8 +86,9 @@ export function App() {
       </main>
 
       <footer class="colophon">
-        <p>Unofficial fan tool. Not affiliated with the developers of BALL x PIT. Every icon and picture here is drawn for this site; only with your helper connected do character pictures come from your own copy of the game.</p>
-        <p>Your save stays on this computer: nothing is uploaded. Engine: {engine.name}. <a href={SOURCE_URL} rel="noopener">Source code</a></p>
+        <p title="Every icon and picture here is drawn for this site; only with your helper connected do character pictures come from your own copy of the game.">Unofficial fan tool. Not affiliated with the developers of BALL x PIT.</p>
+        <p>Nothing is uploaded. Engine: {engineLabel()}. <a href={SOURCE_URL} rel="noopener">Source code</a></p>
+        <p class="colophon-credit">Made by <a href={AUTHOR_URL} rel="noopener">Jonathan Avis</a>. Hosted by <a href={HOST_URL} rel="noopener">alldonesites.com</a></p>
       </footer>
     </div>
   );

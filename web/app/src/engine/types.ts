@@ -221,7 +221,13 @@ export interface Metric {
   /** gold equivalents per unit, for rate rows */
   unitValue?: number | null;
 }
-export interface ScoreResult { total: number; metrics: Metric[] }
+/** A layout rule the town breaks, in plain words: the search takes `points` off its score for it (rule penalties steer
+ *  the search; they are not part of what the town makes). */
+export interface RuleProblem { key: 'sites' | 'tiles' | 'wheat'; count: number; points: number; text: string }
+/** total: the search's score (the value with the layout rules' penalties and the cost of moves taken off, plus planned
+ *  buildings' value when there are any). town: what the town makes, in gold equivalents per hour (resources + XP +
+ *  build points, no penalties); absent from the older weighted score. rules: the layout rules it breaks. */
+export interface ScoreResult { total: number; metrics: Metric[]; town?: number; rules?: RuleProblem[] }
 
 /** The decoded save: the same shape as data/save.json (tools/decode_save.py). Only what the app reads is typed. */
 export interface Town {

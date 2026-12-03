@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { BuildingView, Evaluation, HarvestCheck, MapInfo, Relations } from '../engine';
 import type { MoveStep } from '../lib/sequence';
 import { bdef } from '../lib/appdata';
-import { score, signedScore } from '../lib/format';
+import { ruleCount, score, signedScore, townOf } from '../lib/format';
 import { centre, type Callout, type Layers } from '../lib/scene';
 import { frameAt, groupOf, type StepGroup } from '../lib/steps';
 import { reducedMotion, selected, view } from '../state';
@@ -227,7 +227,10 @@ export function StatStrip({ before, after, moves, steps, aim }: {
 }) {
   const b = new Map(before.score.metrics.map((m) => [m.key, m]));
   const a = new Map(after.score.metrics.map((m) => [m.key, m]));
-  const d = after.score.total - before.score.total;
+  // what the town makes, before and after (no layout-rule penalties: those are counted on their own below)
+  const tb = townOf(before.score), ta = townOf(after.score);
+  const d = ta - tb;
+  const rb = ruleCount(before.score), ra = ruleCount(after.score);
   // the other aim mode, so both scores are on the strip
   const other = aim === 'human' ? 'scripted' : 'human';
   const hb = after.sim?.saveScores[other], ha = after.sim?.scores[other];
@@ -235,9 +238,16 @@ export function StatStrip({ before, after, moves, steps, aim }: {
     <div class="stat-strip" role="group" aria-label="Now and the proposal compared">
       <div class="stat stat-main">
         <span class="stat-label">{after.econ ? 'Town value per hour' : 'Layout score'}</span>
-        <span class="stat-pair"><span class="was">{score(before.score.total)}</span><UIIcon name="next" size={12} /><b>{score(after.score.total)}</b></span>
+        <span class="stat-pair"><span class="was">{score(tb)}</span><UIIcon name="next" size={12} /><b>{score(ta)}</b></span>
         <span class={`stat-delta ${d >= 0 ? 'is-up' : 'is-down'}`}>{signedScore(d)}{after.econ ? ' gold eq.' : ''}</span>
       </div>
+      {rb || ra ? (
+        <div class="stat" title={(after.score.rules ?? []).map((r) => r.text).join('\n') || 'Every layout rule is met'}>
+          <span class="stat-label">Layout rules not met</span>
+          <span class="stat-pair"><span class="was">{rb}</span><UIIcon name="next" size={12} /><b>{ra}</b></span>
+          <span class={`stat-delta ${ra <= rb ? 'is-up' : 'is-down'}`}>{ra === rb ? 'same' : ra < rb ? `${rb - ra} fixed` : `${ra - rb} more`}</span>
+        </div>
+      ) : null}
       {hb != null && ha != null ? (
         <div class="stat">
           <span class="stat-label">{other === 'human' ? 'If you aim by hand' : 'If the helper aims'}</span>

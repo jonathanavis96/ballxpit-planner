@@ -79,7 +79,8 @@ describe("incremental score (FastScore)", () => {
       const r = fastcheck(ctx, start, tiles, base, 600, 7);
       expect(r).toMatchObject({ supported: true, checked: 600, bad: 0 });
     }
-  });
+    // 0.8 s on an idle machine, 12 s at a load average of 32: vitest's 5 s default timed it out under load.
+  }, 120000);
 
   it("equals the full score with the simulated harvest (planned Gold Mine staffed + boulder, wheat-touch, scripted aim)", () => {
     const idle = town.chars.filter((c) => c.unlocked && c.state === "kIdle").map((c) => String(c.type));

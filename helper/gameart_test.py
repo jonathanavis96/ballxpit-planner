@@ -22,13 +22,13 @@ def align(b):
     return b + b"\0" * (-len(b) % 4)
 
 
-def sprite_bytes(name, rect, tex_pid, tex_rect=None, settings=0):
+def sprite_bytes(name, rect, tex_pid, tex_rect=None, settings=0, key=7, atlas=(0, 0)):
     b = s_(name) + struct.pack("<4f", *rect) + struct.pack("<2f", 0, 0) + struct.pack("<4f", 0, 0, 0, 0)
     b += struct.pack("<f", 100) + struct.pack("<2f", 0.5, 0.5) + struct.pack("<I", 0) + b"\0"
     b = align(b)
-    b += b"\1" * 16 + struct.pack("<q", 7)            # m_RenderDataKey
+    b += b"\1" * 16 + struct.pack("<q", key)          # m_RenderDataKey
     b += struct.pack("<i", 1) + s_("tag")              # m_AtlasTags
-    b += struct.pack("<iq", 0, 0)                      # m_SpriteAtlas
+    b += struct.pack("<iq", *atlas)                    # m_SpriteAtlas
     b += struct.pack("<iq", 0, tex_pid)                # m_RD.texture
     b += struct.pack("<iq", 0, 0)                      # alphaTexture
     b += struct.pack("<i", 0)                          # secondaryTextures
@@ -42,8 +42,10 @@ def sprite_bytes(name, rect, tex_pid, tex_rect=None, settings=0):
     return b
 
 
-def texture_bytes(name, w, h, fmt, pixels, stream=None):
-    b = s_(name) + struct.pack("<i", 0) + b"\0\0"
+def texture_bytes(name, w, h, fmt, pixels, stream=None, unity6=False):
+    """Texture2D. unity6: the layout the game (6000.0.62f1) writes, without m_ForcedFallbackFormat and
+    m_DownscaleFallback; otherwise the 2022 layout with them."""
+    b = s_(name) + (b"\0" if unity6 else struct.pack("<i", 0) + b"\0\0")
     b = align(b)
     b += struct.pack("<iiiiii", w, h, len(pixels), 0, fmt, 1) + b"\0\0\0"
     b = align(b)
@@ -60,6 +62,18 @@ def texture_bytes(name, w, h, fmt, pixels, stream=None):
         b += align(struct.pack("<i", len(pixels)) + pixels)
         b += struct.pack("<QI", 0, 0) + s_("")
     return b
+
+
+def atlas_bytes(name, entries):
+    """SpriteAtlas: entries are (key, texture pathID, (x, y, w, h), settings)."""
+    b = s_(name) + struct.pack("<i", len(entries)) + b"".join(struct.pack("<iq", 0, 900 + i) for i in range(len(entries)))
+    b += struct.pack("<i", len(entries)) + b"".join(s_(f"s{i}") for i in range(len(entries)))
+    b += struct.pack("<i", len(entries))
+    for key, tex, rect, settings in entries:
+        b += b"\1" * 16 + struct.pack("<q", key) + struct.pack("<iq", 0, tex) + struct.pack("<iq", 0, 0)
+        b += struct.pack("<4f", *rect) + struct.pack("<2f", 0, 0) + struct.pack("<2f", 0, 0) + struct.pack("<4f", 1, 1, 0, 0)
+        b += struct.pack("<f", 1) + struct.pack("<I", settings) + struct.pack("<i", 0)
+    return b + s_("portraits") + b"\0\0\0\0"
 
 
 def serialized_file(objects):
@@ -171,6 +185,57 @@ class GameArtTests(unittest.TestCase):
         w, h, px = read_png(art.png("kShade"))
         self.assertEqual((w, h), (2, 3))
         self.assertEqual(px[0][0], bytes((0, 255, 0, 255)))
+
+    def test_unity6_texture_and_atlas(self):
+        """The game as it ships (helper v0.2.0 answered 404 for every character): Unity 6000.0's Texture2D has no
+        m_ForcedFallbackFormat / m_DownscaleFallback, and most portraits are packed in a SpriteAtlas, so the
+        sprite's own texture pointer is null and the atlas holds the texture and the rectangle."""
+        d = tempfile.mkdtemp(prefix="bxp-art6-", dir=self.tmp)
+        pixels = (RED * 8) * 2 + (BLUE * 8) * 2
+        objs = [
+            (5, gameart.CLS_TEXTURE2D, texture_bytes("sactx-0-8x4-portraits", 8, 4, 4, pixels, unity6=True)),
+            (6, gameart.CLS_TEXTURE2D, texture_bytes("loose", 8, 4, 4, pixels, unity6=True)),
+            (20, gameart.CLS_SPRITE_ATLAS, atlas_bytes("Portraits", [(41, 5, (0, 0, 3, 1), 0), (42, 5, (5, 2, 2, 2), 0)])),
+            # packed: the sprite's texture is null, its atlas entry (key 42) has the rectangle
+            (10, gameart.CLS_SPRITE, sprite_bytes("itchy_finger", (0, 0, 9, 9), 0, (0, 0, 9, 9), key=42, atlas=(0, 20))),
+            # not packed: its own texture
+            (11, gameart.CLS_SPRITE, sprite_bytes("shade_portrait", (0, 0, 2, 2), 6)),
+            # enemy icon and HUD frame: not the Warrior's portrait
+            (12, gameart.CLS_SPRITE, sprite_bytes("PieceDefault_hell_icon", (0, 0, 1, 1), 6)),
+            (13, gameart.CLS_SPRITE, sprite_bytes("hud_warrior", (0, 0, 1, 1), 6)),
+            (14, gameart.CLS_SPRITE, sprite_bytes("warrior", (0, 0, 1, 1), 0, key=41, atlas=(0, 20))),
+        ]
+        with open(os.path.join(d, "sharedassets1.assets"), "wb") as f:
+            f.write(serialized_file(objs))
+        art = gameart.CharacterArt(FakeGame(), data_dir=d, characters=CHARS)
+        self.assertEqual(art.manifest()["characters"], {"kDefault": {"sprite": "warrior"},
+                                                        "kItchyFinger": {"sprite": "itchy_finger"},
+                                                        "kShade": {"sprite": "shade_portrait"}})
+        w, h, px = read_png(art.png("kItchyFinger"))
+        self.assertEqual((w, h), (2, 2))
+        self.assertEqual(px, [[BLUE, BLUE], [BLUE, BLUE]])      # texture rows 2-3: the atlas rectangle, not 9 x 9
+        w, h, px = read_png(art.png("kDefault"))
+        self.assertEqual((w, h, px), (3, 1, [[RED, RED, RED]]))
+        w, h, px = read_png(art.png("kShade"))
+        self.assertEqual((w, h), (2, 2))
+        self.assertEqual(px[1], [RED, RED])
+
+    def test_atlas_problems_mean_no_picture(self):
+        d = tempfile.mkdtemp(prefix="bxp-art7-", dir=self.tmp)
+        pixels = RED * 16
+        objs = [
+            (5, gameart.CLS_TEXTURE2D, texture_bytes("t", 4, 4, 4, pixels, unity6=True)),
+            (20, gameart.CLS_SPRITE_ATLAS, atlas_bytes("A", [(41, 5, (0, 0, 2, 2), 0), (43, 5, (0, 0, float("inf"), 2), 0)])),
+            (10, gameart.CLS_SPRITE, sprite_bytes("itchy_finger", (0, 0, 2, 2), 0, key=99, atlas=(0, 20))),   # not in it
+            (11, gameart.CLS_SPRITE, sprite_bytes("shade_portrait", (0, 0, 2, 2), 0, key=41, atlas=(0, 77))),  # no atlas
+            (12, gameart.CLS_SPRITE, sprite_bytes("warrior", (0, 0, 2, 2), 0, key=43, atlas=(0, 20))),         # inf
+        ]
+        with open(os.path.join(d, "sharedassets1.assets"), "wb") as f:
+            f.write(serialized_file(objs))
+        art = gameart.CharacterArt(FakeGame(), data_dir=d, characters=CHARS)
+        self.assertEqual(len(art.manifest()["characters"]), 3)
+        for c in ("kItchyFinger", "kShade", "kDefault"):
+            self.assertIsNone(art.png(c), c)
 
     def test_rotated_sprite(self):
         rgba = RED + BLUE + BLUE + BLUE  # 2 x 2, bottom row first: red at the bottom left

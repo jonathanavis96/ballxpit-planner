@@ -1,5 +1,5 @@
-// The CRT look (scanlines and a slightly curved screen over the whole page): off by default, remembered between
-// visits. The class on <html> switches it; styles/crt.css draws it, and keeps it still when motion is reduced.
+// The CRT look (the game's fine pixel grid: scanlines and faint column lines over the whole page): off by default,
+// remembered between visits. The class on <html> switches it; styles/crt.css draws it as one still layer.
 import { effect, signal } from '@preact/signals';
 
 const KEY = 'crt';

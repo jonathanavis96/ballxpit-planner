@@ -5,7 +5,7 @@ import { aimMode, demo, playMode, proposal, town } from '../state';
 import {
   DEMO_SECONDS, DEMO_STEPS, demoApplied, demoFolded, demoStep, goDemoStep, leaveDemo, setDemoMode, type DemoStep,
 } from '../lib/demo';
-import { signedScore } from '../lib/format';
+import { plural, ruleCount, signedScore, townOf } from '../lib/format';
 import { UIIcon } from './Icon';
 import '../styles/demo.css';
 
@@ -14,7 +14,10 @@ export { goDemoStep };
 function copy(s: DemoStep, auto: boolean): { title: string; body: ComponentChildren } {
   const t = town.value;
   const p = proposal.value ?? demoApplied.value;
-  const gain = p ? p.evaluation.score.total - p.evaluation.save.total : null;
+  // what the town makes, proposal against the save (the search's own score also counts layout-rule penalties)
+  const gain = p ? townOf(p.evaluation.score) - townOf(p.evaluation.save) : null;
+  const better = p ? p.evaluation.score.total - p.evaluation.save.total : null;
+  const fixed = p ? ruleCount(p.evaluation.save) - ruleCount(p.evaluation.score) : 0;
   switch (s.id) {
     case 'town': return {
       title: 'A sample town, opened with no file',
@@ -25,7 +28,7 @@ function copy(s: DemoStep, auto: boolean): { title: string; body: ComponentChild
     case 'search': return {
       title: 'Optimise: search for a better layout',
       body: p
-        ? <>The search is done: {gain != null && gain > 0.05 ? <><b class="up">{signedScore(gain)}</b> gold equivalents an hour</> : 'nothing better this time'}, after {p.iters.toLocaleString('en-GB')} trial moves. Next, see what changed.</>
+        ? <>The search is done: {gain != null && gain > 0.05 ? <><b class="up">{signedScore(gain)}</b> gold equivalents an hour</> : better != null && better > 0.05 ? (fixed > 0 ? `a better layout, ${plural(fixed, 'layout rule problem')} fixed` : 'a better layout') : 'nothing better this time'}, after {p.iters.toLocaleString('en-GB')} trial moves. Next, see what changed.</>
         : <>A {DEMO_SECONDS}-second search is running in this browser now. The live stats show trial moves, simulated harvests and the best score so far,
           for {auto ? 'the helper aiming exactly' : 'aiming by hand'}. Nothing is sent anywhere.</>,
     };
