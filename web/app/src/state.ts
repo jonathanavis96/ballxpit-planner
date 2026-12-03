@@ -449,6 +449,15 @@ export async function retryHelper() {
 if (pairLink) void pairWithHelper(pairLink.code, pairLink.port);
 else if (helperToken.value || simHelper.value) void refreshHelper();
 
+/** Read the save the helper finds on its PC and open it. An answer is dropped (false) when `h` is no longer the helper in
+ *  use, or `wanted` says the player has moved on, by the time it comes. A save the planner cannot read is in loadError. */
+export async function loadFromHelper(h: Helper, wanted: () => boolean = () => true): Promise<boolean> {
+  const bytes = await h.save();
+  if (helper.value !== h || !wanted()) return false;
+  await loadSave(bytes, 'meta1.yankai');
+  return true;
+}
+
 /** Follow helper job `id` on `h` until it ends, asking every second. It stops, and touches nothing more, as soon as
  *  `h` is not the helper in use (the demo started or ended, its mode switched, another token): the end of a job
  *  started on one helper never reaches another. When a job on the real helper wrote or put back the save, reads that

@@ -1,17 +1,20 @@
 // The game controls in the top bar (asked 3 Dec 2026): Harvest now, New layout + harvest and the auto-harvest switch
 // with its status, all through the helper on the game PC. They show for everyone; without a connected helper a press
 // opens a short prompt (what the button does, the helper download, how to connect), and a control the connected helper
-// does not offer (HelperStatus.controls) says why. Every real press first says what it will do and asks; the job's live
-// steps, its result and its recording show in the panel under the bar (components/HarvestJob).
+// does not offer (HelperStatus.controls) says why. On the start page with no save open, Harvest now first opens the save
+// the helper finds (then asks, as on every sheet); the other two need no save here. Every real press first says what it
+// will do and asks; the job's live steps, its result and its recording show in the panel under the bar
+// (components/HarvestJob).
 import { useEffect, useState } from 'preact/hooks';
 import { engine, type PlanCheck } from '../engine';
 import { HARVEST_NOW, HelperError, type AutoHarvestStatus, type Helper, type HelperStatus } from '../helper/client';
 import { fmtSecs, harvestBlocker, harvestPlan, jobSeconds } from '../lib/harvestJob';
 import { HELPER_EXE_URL } from '../lib/links';
 import { setDemoMode } from '../lib/demo';
-import { currentPlan, demo, evaluation, go, helperJob, helperStatus, jobToFollow, layout, original, planned, playMode, readyHelper, setPlayMode, trackJob, tuned } from '../state';
+import { currentPlan, demo, evaluation, go, helperJob, helperStatus, jobToFollow, layout, loadError, loadFromHelper, loading, map, original, planned, playMode, readyHelper, setPlayMode, trackJob, tuned } from '../state';
 import { autoHarvest, autoHarvestLine, setAutoHarvestOn, useAutoHarvestPoll } from './AutoHarvest';
 import { HarvestJob } from './HarvestJob';
+import { HelperSteps } from './HelperSteps';
 import { UIIcon } from './Icon';
 
 type Ask = 'harvest' | 'newlayout' | 'auto' | null;
@@ -53,6 +56,13 @@ export function autoShort(a: AutoHarvestStatus | null): string {
   return `On · ${short}`;
 }
 
+/** The start page's connect card, in view (already there, the link would otherwise only close the prompt). */
+function toConnect() {
+  go('start');
+  if (!demo.value) setPlayMode('auto');
+  setTimeout(() => document.getElementById('m2-h')?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 60);
+}
+
 export function GameControls() {
   const h = readyHelper.value;
   const st = helperStatus.value;
@@ -63,6 +73,8 @@ export function GameControls() {
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  /** the helper's save is being opened for Harvest now's question */
+  const [reading, setReading] = useState(false);
   const [check, setCheck] = useState<PlanCheck | null>(null);
   // the auto-harvest's status, shared with the Apply sheet's panel (components/AutoHarvest): one poll, every 30 s
   // while the page is visible, whenever a helper is connected (also one that cannot run it: its answer says why)
@@ -107,6 +119,9 @@ export function GameControls() {
   useEffect(() => {
     if (info && cs[info === 'newlayout' ? 'newLayout' : info] === 'ready') { setInfo(null); setAsk(info); }
   }, [info, cs.harvest, cs.newLayout, cs.auto]);
+  // the town was put away (leaving the demo): its question, prompt or result goes with it
+  const bare = !map.value;
+  useEffect(() => { if (bare) close(); }, [bare]);
   // the helper went away while a question was open: nothing to ask it any more
   // and a job lost on the last helper is not asked about on the next one
   useEffect(() => { if (!h) setAsk(null); setLost(null); }, [h]);
@@ -120,6 +135,18 @@ export function GameControls() {
     const t = setInterval(() => tick((n) => n + 1), 1000);
     return () => clearInterval(t);
   }, [job?.status]);
+  // Harvest now with no save open (the start page): open the one the helper finds; the question then is about that town
+  const noSave = !original.value;
+  useEffect(() => {
+    if (ask !== 'harvest' || !h || !noSave || loading.value) return;
+    let live = true;
+    setReading(true);
+    loadFromHelper(h, () => live && !original.value && !loading.value)
+      .then((read) => { if (live && read && loadError.value) setError(`The helper's save could not be opened: ${loadError.value}`); })
+      .catch((e) => { if (live) setError(`The save could not be read from the helper: ${(e as Error).message}`); })
+      .finally(() => { if (live) setReading(false); });
+    return () => { live = false; setReading(false); };
+  }, [ask, h, noSave]);
   // Harvest now asks first: the save writer's check of the layout on screen, as the Apply sheet does
   useEffect(() => {
     setCheck(null);
@@ -129,8 +156,8 @@ export function GameControls() {
     return () => { live = false; };
   }, [ask, original.value, layout.value, planned.value, tuned.value]); // what is checked is what a press sends, as on the Apply sheet
 
-  const plan = ask === 'harvest' && h ? harvestPlan(currentPlan(), evaluation.value) : null; // only while its question is open
-  const blocker = ask === 'harvest' && h ? harvestBlocker({ helper: h, mode: playMode.value, plan, check, running, noSave: !original.value }) : null;
+  const plan = ask === 'harvest' && h && map.value ? harvestPlan(currentPlan(), evaluation.value) : null; // only while its question is open
+  const blocker = ask === 'harvest' && h && reading ? 'Opening your save from the game PC…' : ask === 'harvest' && h ? harvestBlocker({ helper: h, mode: playMode.value, plan, check, running, noSave: !original.value }) : null;
   const total = job?.status === 'running' ? jobSeconds(job) : null;
   const autoFull = autoErr ?? (auto ? autoHarvestLine(auto) : 'Asking the helper…');
 
@@ -177,7 +204,8 @@ export function GameControls() {
 
   return (
     <div class="game-controls" role="group" aria-label="Game controls">
-      <button type="button" class="gc-btn gc-primary" disabled={running} aria-haspopup="dialog" aria-expanded={open && (ask === 'harvest' || info === 'harvest')}
+      {/* on the start page without a helper, Install helper is the gold button, not this one */}
+      <button type="button" class={`gc-btn gc-harvest${h || !bare ? ' gc-primary' : ''}`} disabled={running} aria-haspopup="dialog" aria-expanded={open && (ask === 'harvest' || info === 'harvest')}
         onClick={() => press('harvest')}>
         <UIIcon name="harvest" size={18} />
         <span>{!running ? 'Harvest now' : starting ? 'Starting…' : job?.kind === 'now' ? 'New layout…' : job?.kind === 'harvest' ? 'Harvesting…' : 'Helper busy…'}</span>
@@ -212,11 +240,7 @@ export function GameControls() {
                   <p>It needs the free helper on the PC you play on.</p>
                   <p><a class="btn btn-primary" href={HELPER_EXE_URL} download="ballxpit-helper.exe" onClick={() => { if (!demo.value) setPlayMode('auto'); }}>
                     <UIIcon name="download" /> Download the helper (.exe, Windows)</a></p>
-                  <ol class="gc-howto">
-                    <li>On the game PC, double-click <code>ballxpit-helper.exe</code> once it has downloaded (Windows may warn about an unknown publisher: More info, then Run anyway).</li>
-                    <li>It finds your save and opens this page already connected; the buttons up here then work.</li>
-                    <li>Already have it? Start it, or <a href="#/start" onClick={() => { close(); go('start'); }}>connect it on the start page</a>.</li>
-                  </ol>
+                  <HelperSteps>Already have it? Start it, or <a href="#/start" onClick={(e) => { e.preventDefault(); close(); toConnect(); }}>connect it on the start page</a>.</HelperSteps>
                 </>
               )}
             </div>
@@ -225,7 +249,7 @@ export function GameControls() {
               <p><b>Harvest with this layout now?</b> {h.mock
                 ? 'This is the demo: the simulated helper plays the job through; nothing is written and no game is touched.'
                 : 'The helper writes this layout, its launch and worker order when the save needs them (after a full backup), starts the game if it is closed, presses Continue, aims, launches once its check of the aim passes, then reads the save back. Leave the mouse alone until it is done. Nothing is bought, upgraded or dismantled.'}</p>
-              {blocker ? <p class="hn-why">{blocker}{playMode.value !== 'auto' ? <> <button type="button" class="btn btn-s" onClick={() => (demo.value ? setDemoMode('auto') : setPlayMode('auto'))}>Switch to Fully automated</button></> : null}</p> : null}
+              {blocker ? <p class="hn-why">{blocker}{!reading && playMode.value !== 'auto' ? <> <button type="button" class="btn btn-s" onClick={() => (demo.value ? setDemoMode('auto') : setPlayMode('auto'))}>Switch to Fully automated</button></> : null}</p> : null}
               <div class="row">
                 <button type="button" class="btn btn-primary" disabled={!!blocker}
                   onClick={() => begin(() => h.harvest(harvestPlan(currentPlan(), evaluation.value), HARVEST_NOW))}>Yes, harvest</button>

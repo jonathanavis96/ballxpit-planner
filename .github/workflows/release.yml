@@ -19,10 +19,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: harvest packages (only when the tree carries the harvest's files; packaging/helper.spec)
-        shell: pwsh
-        run: |
-          if ((Test-Path tools/harvest_aim.py) -and (Test-Path data/ref)) { python -m pip install numpy scipy pillow }
+      - name: harvest packages (packaging/helper.spec fails without them)
+        run: python -m pip install numpy scipy pillow
       - name: build
         env:
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
@@ -31,6 +29,16 @@ jobs:
           python -m pip install "pyinstaller>=6.9,<7" "cryptography>=42"
           python packaging/stamp_version.py "$env:TAG"
           pyinstaller --noconfirm --clean --distpath dist --workpath build packaging/helper.spec
+      # the site's Harvest buttons need a helper that can read the game's screen: v0.2.6 and v0.2.7 were published
+      # without it. harvest-check opens every file and package the harvest uses inside the .exe; not ok = no release.
+      - name: the .exe can harvest
+        shell: pwsh
+        env:
+          BALLXPIT_HELPER_NO_UPDATE: "1"
+        run: |
+          $exe = "dist\ballxpit-helper.exe"
+          & $exe harvest-check 2>&1 | Out-String | Write-Host
+          if ($LASTEXITCODE -ne 0) { throw "harvest-check failed (exit $LASTEXITCODE): this .exe cannot harvest" }
       - name: smoke test
         shell: pwsh
         env:

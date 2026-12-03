@@ -1,0 +1,298 @@
+{
+ "about": "tools/harvest_camera.py town_learn: the appearance of each kind of cell on the ground plane, 12 px a tile, grey (the town fit)",
+ "px": 12,
+ "kinds": {
+  "free": {
+   "file": "free.png",
+   "n": 20
+  },
+  "kAbbey-r0-l0-kUpgrading": {
+   "file": "kAbbey-r0-l0-kUpgrading.png",
+   "n": 1
+  },
+  "kAbbey-r1-l0-kNormal": {
+   "file": "kAbbey-r1-l0-kNormal.png",
+   "n": 3
+  },
+  "kAdventurersGuild-r0-l0-kNormal": {
+   "file": "kAdventurersGuild-r0-l0-kNormal.png",
+   "n": 1
+  },
+  "kAdventurersGuild-r1-l0-kNormal": {
+   "file": "kAdventurersGuild-r1-l0-kNormal.png",
+   "n": 3
+  },
+  "kAlchemist-r2-l1-kUpgrading": {
+   "file": "kAlchemist-r2-l1-kUpgrading.png",
+   "n": 1
+  },
+  "kAlchemist-r3-l1-kNormal": {
+   "file": "kAlchemist-r3-l1-kNormal.png",
+   "n": 3
+  },
+  "kBarracks-r0-l4-kNormal": {
+   "file": "kBarracks-r0-l4-kNormal.png",
+   "n": 3
+  },
+  "kBattlefieldIdol-r0-l0-kNormal": {
+   "file": "kBattlefieldIdol-r0-l0-kNormal.png",
+   "n": 3
+  },
+  "kBoulder-r0-l0-kNormal": {
+   "file": "kBoulder-r0-l0-kNormal.png",
+   "n": 3
+  },
+  "kBoulder-r0-l0-kNormal-empty": {
+   "file": "kBoulder-r0-l0-kNormal-empty.png",
+   "n": 6
+  },
+  "kBoulder-r0-l1-kNormal": {
+   "file": "kBoulder-r0-l1-kNormal.png",
+   "n": 20
+  },
+  "kBoulder-r0-l2-kNormal": {
+   "file": "kBoulder-r0-l2-kNormal.png",
+   "n": 20
+  },
+  "kBrickHouse-r0-l1-kNormal": {
+   "file": "kBrickHouse-r0-l1-kNormal.png",
+   "n": 3
+  },
+  "kCasino-r2-l1-kNormal": {
+   "file": "kCasino-r2-l1-kNormal.png",
+   "n": 1
+  },
+  "kClinic-r0-l4-kNormal": {
+   "file": "kClinic-r0-l4-kNormal.png",
+   "n": 3
+  },
+  "kCobbler-r3-l2-kNormal": {
+   "file": "kCobbler-r3-l2-kNormal.png",
+   "n": 3
+  },
+  "kConsulate-r0-l4-kNormal": {
+   "file": "kConsulate-r0-l4-kNormal.png",
+   "n": 3
+  },
+  "kCozyHome-r0-l1-kNormal": {
+   "file": "kCozyHome-r0-l1-kNormal.png",
+   "n": 3
+  },
+  "kCozyHome-r3-l1-kNormal": {
+   "file": "kCozyHome-r3-l1-kNormal.png",
+   "n": 1
+  },
+  "kDenseWheat-r0-l0-kNormal": {
+   "file": "kDenseWheat-r0-l0-kNormal.png",
+   "n": 20
+  },
+  "kDenseWheat-r0-l0-kNormal-empty": {
+   "file": "kDenseWheat-r0-l0-kNormal-empty.png",
+   "n": 3
+  },
+  "kDenseWheat-r0-l1-kNormal": {
+   "file": "kDenseWheat-r0-l1-kNormal.png",
+   "n": 19
+  },
+  "kDesertIdol-r0-l0-kNormal": {
+   "file": "kDesertIdol-r0-l0-kNormal.png",
+   "n": 3
+  },
+  "kDiplomacyHall-r1-l0-kUpgrading": {
+   "file": "kDiplomacyHall-r1-l0-kUpgrading.png",
+   "n": 1
+  },
+  "kDiplomacyHall-r2-l0-kNormal": {
+   "file": "kDiplomacyHall-r2-l0-kNormal.png",
+   "n": 3
+  },
+  "kForest-r0-l2-kNormal": {
+   "file": "kForest-r0-l2-kNormal.png",
+   "n": 20
+  },
+  "kForest-r0-l2-kNormal-empty": {
+   "file": "kForest-r0-l2-kNormal-empty.png",
+   "n": 3
+  },
+  "kGamblersDen-r0-l0-kNormal": {
+   "file": "kGamblersDen-r0-l0-kNormal.png",
+   "n": 3
+  },
+  "kGamblersDen-r2-l0-kUpgrading": {
+   "file": "kGamblersDen-r2-l0-kUpgrading.png",
+   "n": 1
+  },
+  "kGoldMine-r0-l1-kNormal": {
+   "file": "kGoldMine-r0-l1-kNormal.png",
+   "n": 3
+  },
+  "kGoldMine-r0-l1-kUpgrading": {
+   "file": "kGoldMine-r0-l1-kUpgrading.png",
+   "n": 1
+  },
+  "kGoldMine-r0-l2-kNormal": {
+   "file": "kGoldMine-r0-l2-kNormal.png",
+   "n": 9
+  },
+  "kGraveyardIdol-r0-l0-kNormal": {
+   "file": "kGraveyardIdol-r0-l0-kNormal.png",
+   "n": 3
+  },
+  "kGuildHall-r0-l0-kNormal": {
+   "file": "kGuildHall-r0-l0-kNormal.png",
+   "n": 1
+  },
+  "kGuildHall-r2-l0-kNormal": {
+   "file": "kGuildHall-r2-l0-kNormal.png",
+   "n": 3
+  },
+  "kGunsmith-r0-l4-kNormal": {
+   "file": "kGunsmith-r0-l4-kNormal.png",
+   "n": 3
+  },
+  "kHauntedHouse-r0-l1-kNormal": {
+   "file": "kHauntedHouse-r0-l1-kNormal.png",
+   "n": 1
+  },
+  "kHauntedHouse-r3-l1-kNormal": {
+   "file": "kHauntedHouse-r3-l1-kNormal.png",
+   "n": 2
+  },
+  "kHovel-r1-l0-kNormal": {
+   "file": "kHovel-r1-l0-kNormal.png",
+   "n": 3
+  },
+  "kIdleFarm-r0-l0-kNormal": {
+   "file": "kIdleFarm-r0-l0-kNormal.png",
+   "n": 3
+  },
+  "kIdleFarm-r0-l0-kUpgrading": {
+   "file": "kIdleFarm-r0-l0-kUpgrading.png",
+   "n": 1
+  },
+  "kIdleFarm-r0-l2-kNormal": {
+   "file": "kIdleFarm-r0-l2-kNormal.png",
+   "n": 3
+  },
+  "kIdleLumberyard-r0-l1-kNormal": {
+   "file": "kIdleLumberyard-r0-l1-kNormal.png",
+   "n": 3
+  },
+  "kIdleLumberyard-r0-l1-kUpgrading": {
+   "file": "kIdleLumberyard-r0-l1-kUpgrading.png",
+   "n": 1
+  },
+  "kJeweler-r0-l0-kNormal": {
+   "file": "kJeweler-r0-l0-kNormal.png",
+   "n": 1
+  },
+  "kJeweler-r0-l0-kUpgrading": {
+   "file": "kJeweler-r0-l0-kUpgrading.png",
+   "n": 1
+  },
+  "kJeweler-r2-l0-kNormal": {
+   "file": "kJeweler-r2-l0-kNormal.png",
+   "n": 2
+  },
+  "kMansion-r0-l0-kNormal": {
+   "file": "kMansion-r0-l0-kNormal.png",
+   "n": 1
+  },
+  "kMansion-r2-l0-kNormal": {
+   "file": "kMansion-r2-l0-kNormal.png",
+   "n": 3
+  },
+  "kMatchMaker-r1-l1-kNormal": {
+   "file": "kMatchMaker-r1-l1-kNormal.png",
+   "n": 1
+  },
+  "kMatchMaker-r1-l1-kUpgrading": {
+   "file": "kMatchMaker-r1-l1-kUpgrading.png",
+   "n": 1
+  },
+  "kMatchMaker-r2-l1-kNormal": {
+   "file": "kMatchMaker-r2-l1-kNormal.png",
+   "n": 2
+  },
+  "kMausoleum-r1-l0-kNormal": {
+   "file": "kMausoleum-r1-l0-kNormal.png",
+   "n": 3
+  },
+  "kMilitaryAcademy-r0-l0-kUpgrading": {
+   "file": "kMilitaryAcademy-r0-l0-kUpgrading.png",
+   "n": 1
+  },
+  "kMilitaryAcademy-r1-l0-kNormal": {
+   "file": "kMilitaryAcademy-r1-l0-kNormal.png",
+   "n": 3
+  },
+  "kMonastery-r0-l0-kNormal": {
+   "file": "kMonastery-r0-l0-kNormal.png",
+   "n": 3
+  },
+  "kNecromancer-r0-l0-kNormal": {
+   "file": "kNecromancer-r0-l0-kNormal.png",
+   "n": 3
+  },
+  "kNecromancer-r0-l0-kUpgrading": {
+   "file": "kNecromancer-r0-l0-kUpgrading.png",
+   "n": 1
+  },
+  "kRockyHill-r0-l0-kNormal": {
+   "file": "kRockyHill-r0-l0-kNormal.png",
+   "n": 1
+  },
+  "kSavannaIdol-r0-l0-kNormal": {
+   "file": "kSavannaIdol-r0-l0-kNormal.png",
+   "n": 3
+  },
+  "kSchoolhouse-r0-l4-kNormal": {
+   "file": "kSchoolhouse-r0-l4-kNormal.png",
+   "n": 3
+  },
+  "kSheriffOffice-r0-l0-kNormal": {
+   "file": "kSheriffOffice-r0-l0-kNormal.png",
+   "n": 1
+  },
+  "kSheriffOffice-r3-l0-kNormal": {
+   "file": "kSheriffOffice-r3-l0-kNormal.png",
+   "n": 3
+  },
+  "kShoemaker-r0-l4-kNormal": {
+   "file": "kShoemaker-r0-l4-kNormal.png",
+   "n": 3
+  },
+  "kShroomIdol-r0-l0-kNormal": {
+   "file": "kShroomIdol-r0-l0-kNormal.png",
+   "n": 3
+  },
+  "kSingleFamilyHome-r3-l1-kNormal": {
+   "file": "kSingleFamilyHome-r3-l1-kNormal.png",
+   "n": 3
+  },
+  "kVeteranHut-r0-l0-kNormal": {
+   "file": "kVeteranHut-r0-l0-kNormal.png",
+   "n": 3
+  },
+  "kVilla-r1-l1-kNormal": {
+   "file": "kVilla-r1-l1-kNormal.png",
+   "n": 1
+  },
+  "kVilla-r2-l1-kNormal": {
+   "file": "kVilla-r2-l1-kNormal.png",
+   "n": 3
+  },
+  "kWheatField-r0-l2-kNormal": {
+   "file": "kWheatField-r0-l2-kNormal.png",
+   "n": 9
+  },
+  "kWheelwright-r1-l0-kNormal": {
+   "file": "kWheelwright-r1-l0-kNormal.png",
+   "n": 3
+  },
+  "kWheelwright-r1-l0-kUpgrading": {
+   "file": "kWheelwright-r1-l0-kUpgrading.png",
+   "n": 1
+  }
+ }
+}

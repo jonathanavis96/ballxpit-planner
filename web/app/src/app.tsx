@@ -48,13 +48,13 @@ export function App() {
   return (
     <div class="shell">
       <a class="skip" href="#main">Skip to the sheet</a>
-      {/* Before a save is loaded the start page has no sheets to list: the wordmark and the CRT switch sit in its hero. */}
-      {loaded ? <header class="masthead">
+      {/* One bar for every page, so the game controls keep their question, job and panel while a save loads. Before a save
+          is loaded there are no sheets to list: the bar is one row of wordmark, CRT switch and game controls. */}
+      <header class={loaded ? 'masthead' : 'masthead is-bare'}>
         <a class="wordmark" href="#/start" aria-label="BALL x PIT Planner: start">
           <Glyph name="ball" size={26} />
           <span class="wm-text">
             <span class="wm-main">BALL x PIT Planner</span>
-            
           </span>
         </a>
         {loaded ? (
@@ -76,7 +76,7 @@ export function App() {
           <CrtToggle />
         </div>
         <GameControls />
-      </header> : null}
+      </header>
       {loaded ? <DemoTour /> : null}
 
       <main class={`screen screen-${screen}`} id="main">

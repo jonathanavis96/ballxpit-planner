@@ -1,0 +1,116 @@
+{
+ "verified_live": true,
+ "source": "a screenshot of the pause menu (SOURCE in helper/pause.py: the 2560x1440 game image at 2000x1125), scaled by 1.28 into the game window of a 2560x1509 capture; the confirm from data/ref/user/pause-confirm-live-1928.webp (a live capture); cut by `python3 -m helper.pause cut`",
+ "verified": "2026-12-02 19:28: Esc -> Return to Main Menu -> Yes run by hand, the save written at 19:28:08; the templates match the live frames data/ref/user/pause-menu-live-1927.webp and pause-confirm-live-1928.webp",
+ "screens": {
+  "confirm": {
+   "template": "pause_confirm_question.png",
+   "search": [
+    744,
+    569,
+    1811,
+    828
+   ],
+   "buttons": {
+    "yes": {
+     "template": "pause_confirm_yes.png",
+     "search": [
+      992,
+      775,
+      1203,
+      950
+     ],
+     "at": [
+      1052,
+      835,
+      1143,
+      890
+     ]
+    },
+    "no": {
+     "template": "pause_confirm_no.png",
+     "search": [
+      1364,
+      775,
+      1551,
+      950
+     ],
+     "at": [
+      1424,
+      835,
+      1491,
+      890
+     ]
+    }
+   },
+   "click_button": "yes",
+   "click": [
+    1097,
+    862
+   ],
+   "note": "the confirm after Return to Main Menu ('Are you sure you want to return to the main menu? Your progress will be saved.'): click = Yes"
+  },
+  "pause": {
+   "template": "pause_title.png",
+   "search": [
+    1123,
+    149,
+    1433,
+    348
+   ],
+   "buttons": {
+    "resume": {
+     "template": "pause_resume.png",
+     "search": [
+      1129,
+      323,
+      1427,
+      510
+     ],
+     "at": [
+      1189,
+      383,
+      1367,
+      450
+     ]
+    },
+    "main_menu": {
+     "template": "pause_main_menu.png",
+     "search": [
+      988,
+      804,
+      1568,
+      990
+     ],
+     "at": [
+      1048,
+      864,
+      1508,
+      930
+     ]
+    },
+    "quit": {
+     "template": "pause_quit.png",
+     "search": [
+      1168,
+      1124,
+      1389,
+      1310
+     ],
+     "at": [
+      1228,
+      1184,
+      1329,
+      1250
+     ]
+    }
+   },
+   "click_button": "main_menu",
+   "click": [
+    1278,
+    897
+   ],
+   "note": "the pause menu (Esc in the town view): told by its title; Resume, Return to Main Menu and Quit must be where they were; click = Return to Main Menu, at the centre where its template was found"
+  }
+ }
+}

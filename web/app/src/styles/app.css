@@ -108,7 +108,7 @@ p { margin: 0 0 var(--s3); max-width: 72ch; }
 .btn:active:not(:disabled), .icon-btn:active:not(:disabled) { transform: translateY(1px); box-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.35); }
 .btn:disabled, .icon-btn:disabled, .seg button:disabled { opacity: 0.42; cursor: not-allowed; }
 .btn-primary { --c: var(--gold); color: var(--gold-ink); }
-.btn-primary:hover:not(:disabled) { --c: var(--gold-2); }
+.btn-primary:hover:not(:disabled) { --c: var(--gold-2); color: var(--gold-ink); }
 .btn-quiet { --c: transparent; box-shadow: none; color: var(--bone-2); text-decoration: underline; text-underline-offset: 3px; padding-inline: 6px; }
 .btn-quiet:hover:not(:disabled) { --c: var(--pit-2); color: var(--bone); }
 .btn-s { padding: 7px 10px; font-size: var(--t-s); }
@@ -413,20 +413,22 @@ tfoot th, tfoot td { font-weight: 700; border-bottom: 0; color: var(--gold-2); }
 /* the intro no taller than the text beside it, so the hero is one block with no empty band above or below the text */
 .hero .intro .map svg { max-height: min(50vh, 420px); } /* below 1280 px; a wide window sizes the map below */
 .hero-copy { display: flex; flex-direction: column; }
-/* the brand bar: wordmark left, CRT switch right, a seam under both, so the switch never sits in the headline */
-.hero-brand { display: flex; align-items: center; justify-content: space-between; gap: var(--s3);
-  padding-bottom: var(--s3); border-bottom: 1px solid var(--seam); }
-.hero-brand .wordmark { min-width: 0; }
 .hero h1 { font-size: clamp(2rem, 1.3rem + 2.2vw, 3.1rem); line-height: 1.04; margin-bottom: var(--s3); max-width: 22ch; }
 .lede { font-size: var(--t-l); color: var(--bone-2); max-width: 60ch; margin-bottom: 0; }
-.hero-cta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); margin: var(--s4) 0 var(--s3); }
+.hero .lede { margin-bottom: var(--s3); }
+.hero-cta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); margin: var(--s2) 0 var(--s4); }
 .hero-cta .btn { min-height: 52px; }
 .hero-open { cursor: pointer; }
 .hero-open:focus-visible { outline: 2px solid var(--gold-2); outline-offset: 2px; }
-/* the demo: the second big button, gold-edged, so it reads as a real way in and not a footnote */
-.btn-demo { --c: var(--pit-3); color: var(--gold-2); box-shadow: inset 0 0 0 2px var(--gold), inset 0 -3px 0 rgba(0, 0, 0, 0.3); }
-.btn-demo:hover:not(:disabled) { --c: rgba(233, 184, 75, 0.14); color: var(--gold-2); }
-.btn-demo .ui-icon { color: var(--gold); }
+/* Install helper is the gold one, Load save beside it gold-edged, the demo plain */
+.btn-second { --c: var(--pit-3); color: var(--gold-2); box-shadow: inset 0 0 0 2px var(--gold), inset 0 -3px 0 rgba(0, 0, 0, 0.3); }
+.btn-second:hover:not(:disabled) { --c: rgba(233, 184, 75, 0.14); color: var(--gold-2); }
+.btn-second .px-icon, .btn-demo .ui-icon { color: var(--gold); }
+.btn-demo { --c: var(--pit-2); color: var(--bone-2); }
+.btn-demo:hover:not(:disabled) { --c: var(--pit-3); color: var(--bone); }
+a.hero-install { text-decoration: none; }
+.hero-howto { margin: 0 0 var(--s3); padding: var(--s3) var(--s4); border: 1px solid var(--gold); border-radius: var(--radius); background: var(--pit-1); }
+.hero-howto p, .hero-howto ol { margin: 0; } .hero-howto ol { margin-top: var(--s2); padding-left: 1.3em; }
 .reload-last { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0 0 var(--s2); color: var(--bone-3); font-size: var(--t-s); }
 .reload-last .btn { text-decoration: none; display: inline-flex; gap: 6px; align-items: center; --c: var(--pit-2); }
 /* three short notes under the buttons, each an icon in one column and a line of text beside it */
@@ -481,7 +483,9 @@ tfoot th, tfoot td { font-weight: 700; border-bottom: 0; color: var(--gold-2); }
   background: linear-gradient(180deg, var(--pit-2), var(--pit-1)); border: 1px solid var(--seam); border-radius: 10px; padding: var(--s4) var(--s5);
   box-shadow: var(--shadow-1); transition: border-color 0.2s;
 }
-.mode.is-picked { border-color: var(--gold); box-shadow: var(--shadow-1), 0 0 0 1px var(--gold) inset; }
+.mode.is-picked { border-color: var(--bone-3); }
+/* the helper's card leads, picked or not */
+.mode.mode-helper { border-color: var(--gold); box-shadow: var(--shadow-1), 0 0 0 1px var(--gold) inset; }
 .mode-head { display: flex; gap: var(--s3); align-items: center; }
 .mode-icon { width: 44px; height: 44px; display: grid; place-items: center; background: var(--gold); color: var(--gold-ink); clip-path: polygon(6px 0, calc(100% - 6px) 0, 100% 6px, 100% calc(100% - 6px), calc(100% - 6px) 100%, 6px 100%, 0 calc(100% - 6px), 0 6px); }
 .mode h3 { font: 700 var(--t-xl) / 1 var(--f-display); }
@@ -842,6 +846,7 @@ tfoot th, tfoot td { font-weight: 700; border-bottom: 0; color: var(--gold-2); }
   .mode { padding: var(--s4); }
   .aim-scores { grid-template-columns: 1fr; }
   .hero-notes { font-size: var(--t-s); }
+  .hero-cta .btn, .hero-cta .demo-cta .btn { flex: 1 1 auto; justify-content: center; text-align: center; }
 }
 
 /* ---------------------------------------------------------------- phones and touch screens
@@ -1095,7 +1100,7 @@ tfoot th, tfoot td { font-weight: 700; border-bottom: 0; color: var(--gold-2); }
 @media (max-width: 640px) { .ah-head { grid-template-columns: 1fr; } }
 
 /* ---------------------------------------------------------------- game controls (components/GameControls.tsx) */
-/* a row of its own under the sheets, right-aligned: only while a helper is connected */
+/* a row of its own under the sheets, right-aligned; on the start page before a save is loaded, in the bar's one row */
 .game-controls { order: 4; flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--s2);
   border-top: 1px solid var(--seam); padding-top: var(--s2); }
 .gc-btn { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 14px; border-radius: var(--radius);
@@ -1124,7 +1129,19 @@ tfoot th, tfoot td { font-weight: 700; border-bottom: 0; color: var(--gold-2); }
 .gc-panel .confirm { margin: 0; }
 .gc-panel .hn-job { margin-top: 0; }
 .hn-video { display: block; width: 100%; margin-top: var(--s2); border-radius: var(--radius); background: #000; }
-@media (max-width: 900px) { .gc-panel { right: 8px; } }
+/* no save loaded (start page): no sheets, so the controls share the wordmark's row; the bar lines up with the page below */
+.masthead.is-bare { --edge: max(var(--s5), calc((100% - 1632px) / 2)); padding-inline: var(--edge); column-gap: var(--s4); }
+.masthead.is-bare .wordmark { min-width: 0; }
+.masthead.is-bare .gc-panel { right: var(--edge); }
+@media (min-width: 780px) { .masthead.is-bare .game-controls { flex: 0 0 auto; border-top: 0; padding-top: 0; } }
+/* two rows: the buttons fill theirs, and the taller bar scrolls away with the page */
+@media (max-width: 779px) {
+  .masthead.is-bare { position: relative; }
+  .masthead.is-bare .game-controls { flex-wrap: nowrap; }
+  .masthead.is-bare .gc-btn { flex: 1 1 auto; justify-content: center; }
+}
+@media (max-width: 900px) { .masthead.is-bare .gc-long { display: none; } .masthead.is-bare .gc-short { display: inline; } }
+@media (max-width: 900px) { .masthead.is-bare { --edge: var(--s3); } .gc-panel, .masthead.is-bare .gc-panel { right: 8px; } }
 @media (max-width: 560px) {
   .game-controls { justify-content: space-between; gap: 6px; flex-wrap: nowrap; }
   .gc-clock { display: none; }

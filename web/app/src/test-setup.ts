@@ -9,5 +9,5 @@ g.location ??= { hash: '', search: '' };
 g.addEventListener ??= () => undefined;
 g.removeEventListener ??= () => undefined;
 g.matchMedia ??= () => ({ matches: false });
-g.document ??= { documentElement: { dataset: {} } };
+g.document ??= { documentElement: { dataset: {}, classList: { toggle: () => false } } };
 g.window ??= globalThis;

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import {
-  connectHelper, demo, forgetHelper, go, helper, helperError, helperOffline, helperPairing, helperStatus, helperToken, loadError, loadSave,
+  connectHelper, demo, forgetHelper, go, helper, helperError, helperOffline, helperPairing, helperStatus, helperToken, loadError, loadFromHelper, loadSave,
   loading, localNetwork, map, playMode, readLocalNetwork, refreshHelper, retryHelper, setPlayMode, town,
 } from '../state';
 import { updateLine, type HelperUpdate } from '../helper/client';
@@ -9,9 +9,9 @@ import { demoBusy, endDemo, leaveDemo, setDemoMode, startDemo } from '../lib/dem
 import { Glyph, UIIcon } from '../components/Icon';
 import { when } from '../lib/format';
 import { Intro } from '../components/Intro';
+import { HelperSteps } from '../components/HelperSteps';
 import { HELPER_DOCS_URL, HELPER_EXE_URL } from '../lib/links';
 import { savePicker, type SaveHandle } from '../lib/savePicker';
-import { CrtToggle } from '../components/CrtToggle';
 
 const SAVE_PATH = '%USERPROFILE%\\AppData\\LocalLow\\Kenny Sun\\BALL x PIT\\meta1.yankai';
 
@@ -20,6 +20,8 @@ export function Start() {
   const [token, setToken] = useState(helperToken.value);
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
+  /** Install helper was pressed: what to do with the download shows under the buttons */
+  const [installing, setInstalling] = useState(false);
 
   const readFile = async (f: File | undefined | null) => {
     if (!f) return;
@@ -49,8 +51,7 @@ export function Start() {
     if (!h) return;
     setBusy(true);
     try {
-      await loadSave(await h.save(), 'meta1.yankai');
-      if (!h.mock && !loadError.value) endDemo();
+      if (await loadFromHelper(h) && !h.mock && !loadError.value) endDemo();
     } catch (e) { loadError.value = (e as Error).message; } finally { setBusy(false); }
   };
   // Chrome and Edge ask before this page may reach the helper on 127.0.0.1 (lib/localNetwork): say so before the
@@ -73,31 +74,31 @@ export function Start() {
     <div class="start">
       <input ref={fileInput} type="file" accept=".yankai,application/octet-stream" class="visually-hidden" tabIndex={-1} aria-hidden="true"
         onChange={(e) => { const i = e.currentTarget as HTMLInputElement; void readFile(i.files?.[0]); i.value = ''; }} />
-      {/* the brand bar, across the page: before a save is loaded there is no masthead */}
-      {!map.value ? (
-        <div class="hero-brand">
-          <a class="wordmark" href="#/start" aria-label="BALL x PIT Planner: start">
-            <Glyph name="ball" size={26} />
-            <span class="wm-text"><span class="wm-main">BALL x PIT Planner</span></span>
-          </a>
-          <CrtToggle />
-        </div>
-      ) : null}
       <section class="hero">
         <div class="hero-copy">
           <h1>Lay out your town for bigger harvests</h1>
-          <p class="lede">
-            Open your save to see your town as it stands. The planner moves your buildings so the bouncing workers bring in
-            more each harvest. It shows every move, replays the harvest before and after, and puts the new layout back into
-            your game.
-          </p>
           <div class="hero-cta">
             {t && map.value ? (
               <button type="button" class="btn btn-primary btn-l" onClick={() => go('town')}>{demo.value ? `Back to the sample town (day ${t.cur_day})` : `Back to your town (day ${t.cur_day})`}</button>
             ) : (
-              <button type="button" class="btn btn-primary btn-l hero-open" disabled={loading.value} onClick={(e) => void openSave(e)}>
-                <Glyph name="scroll" size={18} /> {loading.value ? 'Reading the save…' : 'Open your save'}
-              </button>
+              // the helper first: it is the way the site works best, and the one thing a first visitor has to get
+              <>
+                {helperStatus.value ? (
+                  <button type="button" class="btn btn-primary btn-l hero-install" disabled={busy || loading.value} onClick={() => void fromGame()}>
+                    <UIIcon name="bolt" /> {busy ? 'Reading…' : 'Load the save from the game'}
+                  </button>
+                ) : helperPairing.value ? (
+                  <button type="button" class="btn btn-primary btn-l hero-install" disabled><UIIcon name="bolt" /> Connecting to the helper…</button>
+                ) : (
+                  <a class="btn btn-primary btn-l hero-install" href={HELPER_EXE_URL} download="ballxpit-helper.exe" title="Free, for Windows: install it on the PC you play on"
+                    onClick={() => { pick('auto'); setInstalling(true); }}>
+                    <UIIcon name="download" /> Install helper
+                  </a>
+                )}
+                <button type="button" class="btn btn-l btn-second hero-open" disabled={loading.value} onClick={(e) => void openSave(e)}>
+                  <Glyph name="scroll" size={18} /> {loading.value ? 'Reading the save…' : 'Load save'}
+                </button>
+              </>
             )}
             {noDemo ? (
               <span class="demo-cta"><button type="button" class="btn btn-l btn-demo" disabled={demoBusy.value || loading.value}
@@ -106,6 +107,12 @@ export function Start() {
               </button></span>
             ) : null}
           </div>
+          {installing && !helperStatus.value && !(t && map.value) ? (
+            <div class="hero-howto" role="status">
+              <p><b>The helper is downloading.</b> If nothing happened, <a href={HELPER_EXE_URL} download="ballxpit-helper.exe">download it again</a>.</p>
+              <HelperSteps />
+            </div>
+          ) : null}
           {last && !(t && map.value) ? (
             <p class="reload-last">
               <button type="button" class="btn btn-quiet btn-s" disabled={loading.value} onClick={() => void reloadLast()}>
@@ -114,14 +121,19 @@ export function Start() {
               <span>the save you opened last time, read again from disk</span>
             </p>
           ) : null}
+          <p class="lede">
+            Load your save to see your town as it stands. The planner moves your buildings so the bouncing workers bring in
+            more each harvest. It shows every move, replays the harvest before and after, and puts the new layout back into
+            your game.
+          </p>
           <ul class="hero-notes">
-            <li class="hn-ok"><UIIcon name="check" /><span><b>Nothing is uploaded.</b> Your save stays on your PC.</span></li>
+            <li><UIIcon name="bolt" /><span><b>The helper</b> is a free Windows program on your gaming PC: it reads the save, writes the
+              new layout and harvests for you.</span></li>
+            <li class="hn-ok"><UIIcon name="check" /><span><b>Load save</b> needs no install. Nothing is uploaded: your save stays on your PC.</span></li>
             {noDemo ? (
               <li><UIIcon name="play" /><span><b>The demo</b> is a sample town, no file needed, played {playMode.value === 'auto'
                 ? 'Fully automated, with a simulated helper' : 'the Manual way'}. Pick a way below to switch.</span></li>
             ) : null}
-            <li><UIIcon name="bolt" /><span><b>Fully automated</b> needs the free helper on your gaming PC.{' '}
-              <button type="button" class="linkish hero-helper" onClick={() => { pick('auto'); document.getElementById('m2-h')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); }}>Get the helper</button></span></li>
           </ul>
           {loadError.value ? <p class="error" role="alert">{loadError.value}</p> : null}
         </div>
@@ -130,37 +142,7 @@ export function Start() {
 
       <section class="modes" aria-labelledby="modes-h">
         <h2 id="modes-h" class="modes-h">Two ways to use it</h2>
-        <article class={`mode${playMode.value === 'manual' ? ' is-picked' : ''}`} aria-labelledby="m1-h" onClick={() => pick('manual')}>
-          <header class="mode-head">
-            <span class="mode-icon"><UIIcon name="hand" size={22} /></span>
-            <div><h3 id="m1-h">Manual</h3><p class="mode-sub">Nothing to install</p></div>
-          </header>
-          <ol class="mode-steps">
-            <li>Open your save; plan and optimise in the browser.</li>
-            <li>Download the new save and swap it in.</li>
-            <li>Aim by hand: the planner shows where to stand and what the aim line must touch.</li>
-          </ol>
-          <div class="mode-act">
-            <div role="button" tabIndex={0} aria-label="Open your save: drop meta1.yankai here, or choose the file"
-              class={`drop${over ? ' is-over' : ''}${loading.value ? ' is-busy' : ''}`}
-              onClick={(e) => { e.stopPropagation(); void openSave(e); }}
-              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); void openSave(e); } }}
-              onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
-              onDrop={(e) => { e.preventDefault(); setOver(false); void readFile(e.dataTransfer?.files[0]); }}>
-              <Glyph name="scroll" size={24} />
-              <span class="drop-main">{loading.value ? 'Reading the save…' : 'Drop meta1.yankai here, or choose the file'}</span>
-            </div>
-            <div class="path-row">
-              <code class="path">{SAVE_PATH}</code>
-              <button type="button" class="btn btn-quiet btn-s" onClick={async (e) => { e.stopPropagation(); await navigator.clipboard?.writeText(SAVE_PATH.replace(/\\meta1\.yankai$/, '')); setCopied(true); setTimeout(() => setCopied(false), 2000); }}>
-                {copied ? 'Copied' : 'Copy folder'}
-              </button>
-            </div>
-            <p class="hint">{savePicker.native ? 'First time: paste the folder into the picker\'s address bar.' : 'Paste the folder into the file window\'s address bar.'} The file is never changed.</p>
-          </div>
-        </article>
-
-        <article class={`mode${playMode.value === 'auto' ? ' is-picked' : ''}`} aria-labelledby="m2-h" onClick={() => pick('auto')}>
+        <article class={`mode mode-helper${playMode.value === 'auto' ? ' is-picked' : ''}`} aria-labelledby="m2-h" onClick={() => pick('auto')}>
           <header class="mode-head">
             <span class="mode-icon"><UIIcon name="bolt" size={22} /></span>
             <div><h3 id="m2-h">Fully automated</h3><p class="mode-sub">With the helper on your gaming PC</p></div>
@@ -231,6 +213,36 @@ export function Start() {
                 </p>
               </details>
             </div>
+          </div>
+        </article>
+
+        <article class={`mode${playMode.value === 'manual' ? ' is-picked' : ''}`} aria-labelledby="m1-h" onClick={() => pick('manual')}>
+          <header class="mode-head">
+            <span class="mode-icon"><UIIcon name="hand" size={22} /></span>
+            <div><h3 id="m1-h">Manual</h3><p class="mode-sub">Nothing to install</p></div>
+          </header>
+          <ol class="mode-steps">
+            <li>Open your save; plan and optimise in the browser.</li>
+            <li>Download the new save and swap it in.</li>
+            <li>Aim by hand: the planner shows where to stand and what the aim line must touch.</li>
+          </ol>
+          <div class="mode-act">
+            <div role="button" tabIndex={0} aria-label="Open your save: drop meta1.yankai here, or choose the file"
+              class={`drop${over ? ' is-over' : ''}${loading.value ? ' is-busy' : ''}`}
+              onClick={(e) => { e.stopPropagation(); void openSave(e); }}
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); void openSave(e); } }}
+              onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
+              onDrop={(e) => { e.preventDefault(); setOver(false); void readFile(e.dataTransfer?.files[0]); }}>
+              <Glyph name="scroll" size={24} />
+              <span class="drop-main">{loading.value ? 'Reading the save…' : 'Drop meta1.yankai here, or choose the file'}</span>
+            </div>
+            <div class="path-row">
+              <code class="path">{SAVE_PATH}</code>
+              <button type="button" class="btn btn-quiet btn-s" onClick={async (e) => { e.stopPropagation(); await navigator.clipboard?.writeText(SAVE_PATH.replace(/\\meta1\.yankai$/, '')); setCopied(true); setTimeout(() => setCopied(false), 2000); }}>
+                {copied ? 'Copied' : 'Copy folder'}
+              </button>
+            </div>
+            <p class="hint">{savePicker.native ? 'First time: paste the folder into the picker\'s address bar.' : 'Paste the folder into the file window\'s address bar.'} The file is never changed.</p>
           </div>
         </article>
       </section>

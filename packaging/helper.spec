@@ -5,21 +5,31 @@
 #
 # The harvest job (helper/harvest.py: aim, camera, dialogs, pause menu, forecast) reads the screen with NumPy, SciPy and
 # Pillow and needs tools/harvest_{aim,camera,model}.py with their calibrations and screen templates (data/harvest-*.json,
-# data/ref/). When those files are in the tree, they and the three packages are bundled; a tree without them (the public
-# export today) builds the small helper as before, which says the harvest needs them. SciPy subpackages the harvest
+# data/ref/): they and the three packages are bundled. A tree without one of them fails the build (v0.2.6 and v0.2.7 went
+# out unable to harvest because the export left them out and the build said nothing); BXP_HELPER_SMALL=1 builds the small
+# helper without the harvest on purpose. SciPy subpackages the harvest
 # path never imports are left out (`ballxpit-helper.exe harvest-check` shows what a build carries).
 import glob
+import importlib.util
 import os
 
 root = os.path.abspath(os.path.join(SPECPATH, ".."))
 HARVEST_TOOLS = ["harvest_aim", "harvest_camera", "harvest_model"]
-harvest = all(os.path.exists(os.path.join(root, "tools", m + ".py")) for m in HARVEST_TOOLS) and \
-    os.path.isdir(os.path.join(root, "data", "ref")) and not os.environ.get("BXP_HELPER_SMALL")
+HARVEST_DATA = ["harvest-calib.json", "harvest-calib-1526.json", "harvest-camera.json", "harvest-model.json"]
+harvest = not os.environ.get("BXP_HELPER_SMALL")
 harvest_datas = []
 if harvest:
-    for f in ["harvest-calib.json", "harvest-calib-1526.json", "harvest-camera.json", "harvest-model.json"]:
-        if os.path.exists(os.path.join(root, "data", f)):
-            harvest_datas.append((os.path.join(root, "data", f), "data"))
+    missing = [p for p in [f"tools/{m}.py" for m in HARVEST_TOOLS] + [f"data/{f}" for f in HARVEST_DATA]
+               + ["data/ref/pause_menu.json", "data/ref/harvest_clock.png", "data/ref/town/index.json"]
+               if not os.path.exists(os.path.join(root, p))]
+    for m in ("numpy", "scipy", "PIL"):
+        if importlib.util.find_spec(m) is None:
+            missing.append(f"the Python package {m}")
+    if missing:
+        raise SystemExit("helper.spec: the harvest cannot be bundled, missing: " + ", ".join(missing)
+                         + " (BXP_HELPER_SMALL=1 builds the helper without the harvest)")
+    for f in HARVEST_DATA:
+        harvest_datas.append((os.path.join(root, "data", f), "data"))
     for p in glob.glob(os.path.join(root, "data", "ref", "**", "*"), recursive=True):
         rel = os.path.relpath(p, os.path.join(root, "data"))
         r = rel.replace(os.sep, "/")
@@ -45,7 +55,7 @@ a = Analysis(
         (os.path.join(root, "tools", "odin.py"), "tools"),
         (os.path.join(root, "tools", "enums.py"), "tools"),
     ] + harvest_datas,
-    hiddenimports=["helper", "helper.config", "helper.host", "helper.jobs", "helper.server", "helper.fakehost", "helper.window", "helper.gameart", "helper.gamemodels", "helper.gamescene", "helper.gameeffects", "helper.live", "helper.update", "helper.ed25519",
+    hiddenimports=["helper", "helper.harvest_check", "helper.config", "helper.host", "helper.jobs", "helper.server", "helper.fakehost", "helper.window", "helper.gameart", "helper.gamemodels", "helper.gamescene", "helper.gameeffects", "helper.live", "helper.update", "helper.ed25519",
                    "save_layout", "decode_save", "odin", "enums"]
                   + (["helper.harvest", "helper.now", "helper.pause", "helper.recording"] + HARVEST_TOOLS
                      if harvest else []),

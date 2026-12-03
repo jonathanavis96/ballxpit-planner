@@ -38,6 +38,22 @@ class HarvestCheckTests(unittest.TestCase):
         self.assertGreater(rep["templates"], 0)
         self.assertEqual(set(rep["versions"]), {"numpy", "scipy", "pillow"})
 
+    @unittest.skipUnless(os.path.exists(FRAME), "no harvest fixture frame")
+    def test_a_missing_template_or_calibration_fails_the_check(self):
+        import shutil
+        import tempfile
+        ref = os.path.join(ROOT, "data", "ref")
+        with tempfile.TemporaryDirectory() as d:
+            copy = os.path.join(d, "ref")
+            shutil.copytree(ref, copy, ignore=shutil.ignore_patterns("user", "run", "rearrange_view.png"))
+            self.assertEqual(harvest_check.missing_files(copy, ()), [])
+            for n in ("harvest_clock.png", "pause_title.png", os.path.join("town", "free.png")):
+                os.remove(os.path.join(copy, n))
+            shutil.rmtree(os.path.join(copy, "standard-view"))
+            self.assertEqual(harvest_check.missing_files(copy, (os.path.join(d, "harvest-model.json"),)),
+                             ["harvest-model.json", "standard-view/", "harvest_clock.png", "pause_title.png",
+                              "town/free.png"])
+
     def test_small_build_says_what_is_missing(self):
         # numpy is the first import, so this holds with or without the packages installed (the public CI has none)
         with unittest.mock.patch("builtins.__import__", _no("numpy")):

@@ -141,8 +141,8 @@ def cut(src=SOURCE, ref_dir=None):
     cb = {n: tpl(n, conf, CONFIRM_BOXES[n], "pause_confirm_") for n in ("yes", "no")}
     yb = cb["yes"]["at"]
     cfg = {"verified_live": True,
-           "source": paths.rel(src, ROOT) + " (a screenshot of the pause menu, the 2560x1440 game "
-                     "image at 2000x1125), scaled by 1.28 into the game window of a 2560x1509 capture; the confirm "
+           "source": "a screenshot of the pause menu (SOURCE in helper/pause.py: the 2560x1440 game image at "
+                     "2000x1125), scaled by 1.28 into the game window of a 2560x1509 capture; the confirm "
                      "from " + paths.rel(CONFIRM_SOURCE, ROOT) + " (a live capture); cut by "
                      "`python3 -m helper.pause cut`",
            "verified": "2026-12-02 19:28: Esc -> Return to Main Menu -> Yes run by hand, the save written at 19:28:08; "
