@@ -1,0 +1,721 @@
+//! The layout search of tools/layout.py (web/engine/src/search.ts): simulated annealing over valid layouts, with a
+//! pluggable incremental Scorer, the launch tuned with the layout. Always runs its whole budget (no early stop).
+//!
+//! The screen (layout.search, 2 Dec): with a scorer that reuses runs (FastScore), each trial is first scored on a few
+//! of the score's runs; it is rejected without the full score when even a generous margin cannot get it accepted.
+
+use crate::gamedata::GameData;
+use crate::harvest::sim_count;
+use crate::reuse::HarvestStats;
+use crate::geometry::{bounces, cells_of, in_range, tkey, tx, ty, Bld, Tiles};
+use crate::harvest::Ensemble;
+use crate::score::RepairInfo;
+use std::rc::Rc;
+use crate::rng::Rng;
+use crate::town::Launch;
+use rustc_hash::FxHashMap;
+
+/// An incremental score of the layout the search mutates in place.
+pub trait Scorer {
+    /// The buildings at these indices moved (l already holds the new positions).
+    fn update(&mut self, l: &[Bld], idxs: &[usize]);
+    /// subset: average only these of the score's simulated runs (the screen); None: all.
+    fn total(&mut self, l: &[Bld], subset: Option<&[usize]>) -> f64;
+    /// The launch the score simulates.
+    fn set_launch(&mut self, _l: &Launch) {}
+    /// The search accepted the last scored state (a scorer that reuses runs keeps them).
+    fn accept(&mut self) {}
+    /// True when total(subset) screens on reused runs (FastScore with the run cache).
+    fn can_screen(&self) -> bool {
+        false
+    }
+    /// Simulated runs asked for and reused so far.
+    fn harvest_stats(&self) -> Option<HarvestStats> {
+        None
+    }
+    /// Stage 0's simulated harvest means of the last accepted state (the repair move's bounce side).
+    fn accepted_harvest(&self) -> Option<Rc<Ensemble>> {
+        None
+    }
+}
+
+/// layout.REPAIR_P / REPAIR_WIN: share of building moves that repair a tile breaking the resource-tile rule while one
+/// does; how far (tiles) from the harvester's origin the repair looks for slots.
+pub const REPAIR_P: f64 = 0.3;
+pub const REPAIR_WIN: i64 = 7;
+pub const REPAIR_MAX_DISPLACED: usize = 2;
+
+/// layout.search's occupants: ascending indices of the buildings other than k on the cells of mask m.
+fn occupants(owner: &[i32], m: &[usize], k: usize) -> Vec<usize> {
+    let mut out: Vec<usize> = m.iter().map(|&c| owner[c]).filter(|&o| o != -1 && o as usize != k).map(|o| o as usize).collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// The search's screen: runs = their indices (screen_set), z = margin in RMS screen errors, cal = full evaluations
+/// of changed harvests before anything is rejected.
+#[derive(Clone, Debug)]
+pub struct Screen {
+    pub runs: Vec<usize>,
+    pub z: f64,
+    pub cal: usize,
+}
+
+/// layout.screen_set: indices of the screen's k runs among `runs` stratified ones.
+pub fn screen_set(runs: usize, k: usize) -> Vec<usize> {
+    let mut out: Vec<usize> = (0..k).map(|j| (runs * (2 * j + 1)) / (2 * k)).collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+pub type LaunchMoveFn = fn(&mut Rng, &Launch, (f64, f64)) -> Option<Launch>;
+
+pub struct Tune {
+    pub launch: Launch,
+    pub xr: (f64, f64),
+    pub mv: LaunchMoveFn,
+}
+
+pub struct AnnealOpts {
+    pub seed: u32,
+    pub iters: Option<u64>,
+    pub seconds: Option<f64>,
+    pub t0: f64,
+    pub t1: f64,
+    pub movable: Option<Vec<i64>>,
+    pub progress_ms: f64,
+    pub abort: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    pub tune: Option<Tune>,
+    pub screen: Option<Screen>,
+    /// Keep the last this many best states (layout.KEEP_BESTS, for layout.py's final pick); 0: none.
+    pub keep_bests: usize,
+    /// The repair move (layout.search; score::repair_info).
+    pub repair: Option<RepairInfo>,
+}
+
+impl Default for AnnealOpts {
+    fn default() -> Self {
+        AnnealOpts { seed: 1, iters: None, seconds: None, t0: 30.0, t1: 0.3, movable: None, progress_ms: 250.0, abort: None, tune: None, screen: None, keep_bests: 0, repair: None }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct AnnealProgress {
+    pub iters: u64,
+    pub best: f64,
+    pub current: f64,
+    pub elapsed_ms: f64,
+    pub temperature: f64,
+    /// single harvests simulated since this anneal started (scripted aim: a few per layout tried; by hand: a spread)
+    pub harvests: u64,
+    /// ids of the buildings the best layout so far has moved or turned from the save
+    pub changed: Vec<i64>,
+}
+
+pub struct AnnealResult {
+    pub layout: Vec<Bld>,
+    pub score: f64,
+    pub iters: u64,
+    pub elapsed_ms: f64,
+    pub moves_per_sec: f64,
+    pub launch: Option<Launch>,
+    /// Simulated runs asked for / reused, and trials the screen rejected out of those scored.
+    pub harvest: Option<HarvestStats>,
+    pub screened: u64,
+    pub full_evals: u64,
+    /// The last keep_bests best states (layout, score, launch), oldest first, the start included.
+    pub bests: Vec<(Vec<Bld>, f64, Option<Launch>)>,
+}
+
+/// Buildings b wants to be near (layout.partners).
+pub fn partners(gd: &GameData, bi: usize, l: &[Bld]) -> Vec<usize> {
+    let b = &l[bi];
+    let ro = gd.roles(&b.ty);
+    let mut out = Vec::new();
+    for (oi, o) in l.iter().enumerate() {
+        if oi == bi {
+            continue;
+        }
+        let rr = gd.roles(&o.ty);
+        let res = rr.resource.clone();
+        let c1 = ro.harvest.as_ref().map(|h| res.as_deref() == Some(h.0.as_str())).unwrap_or(false);
+        let c2 = ro.has_regrow && res == ro.regrow;
+        let c3 = ro.has_resource
+            && (rr.harvest.as_ref().map(|h| Some(h.0.as_str()) == ro.resource.as_deref()).unwrap_or(false) || rr.regrow == ro.resource);
+        let c4 = ro.aura == Some(crate::gamedata::Aura::House) && rr.cat.as_deref() == Some("kHousing");
+        let c5 = ro.cat.as_deref() == Some("kHousing") && rr.aura == Some(crate::gamedata::Aura::House);
+        if c1 || c2 || c3 || c4 || c5 {
+            out.push(oi);
+        }
+    }
+    out
+}
+
+/// Milliseconds on a monotonic clock (performance.now / Date.now in WebAssembly).
+pub fn now_ms() -> f64 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        js_sys::Date::now()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use std::sync::OnceLock;
+        use std::time::Instant;
+        static T0: OnceLock<Instant> = OnceLock::new();
+        T0.get_or_init(Instant::now).elapsed().as_secs_f64() * 1000.0
+    }
+}
+
+/// Simulated annealing from `start` over the owned `tiles`; `base` is the save's town (the "back home" move).
+#[allow(clippy::type_complexity)]
+pub fn anneal<'s>(
+    gd: &GameData,
+    start: &[Bld],
+    tiles: &Tiles,
+    base: &[Bld],
+    make_scorer: &mut dyn FnMut(&[Bld]) -> Box<dyn Scorer + 's>,
+    opts: AnnealOpts,
+    on_progress: &mut dyn FnMut(&AnnealProgress),
+) -> AnnealResult {
+    let (t0, t1) = (opts.t0, opts.t1);
+    assert!(opts.iters.is_some() || opts.seconds.is_some(), "anneal: give iters, seconds or both");
+    let mut cur: Vec<Bld> = start.to_vec();
+    let mut scorer = make_scorer(&cur);
+    let mut rnd = Rng::new(opts.seed);
+    let mut tl: Vec<i64> = tiles.iter().copied().collect();
+    tl.sort_by(|a, b| tx(*a).cmp(&tx(*b)).then(ty(*a).cmp(&ty(*b))));
+    let mov: Vec<usize> = (0..cur.len()).filter(|&i| opts.movable.as_ref().map(|m| m.contains(&cur[i].id)).unwrap_or(true)).collect();
+    let part: Vec<Vec<usize>> = (0..cur.len()).map(|i| partners(gd, i, &cur)).collect();
+    let home: FxHashMap<i64, (i64, i64)> = base.iter().map(|b| (b.id, (b.x, b.y))).collect();
+    let saved: FxHashMap<i64, (i64, i64, i64)> = base.iter().map(|b| (b.id, (b.x, b.y, b.rot))).collect();
+    let h0 = sim_count();
+    let changed_of = |l: &[Bld]| -> Vec<i64> {
+        l.iter().filter(|q| saved.get(&q.id).map(|o| *o != (q.x, q.y, q.rot)).unwrap_or(false)).map(|q| q.id).collect()
+    };
+    let tix: Vec<usize> = cur.iter().map(|b| gd.tix(&b.ty).expect("unknown building type")).collect();
+    let drot: Vec<Vec<i64>> = tix.iter().map(|&t| gd.def_ix(t).distinct.clone()).collect();
+
+    let (mut minx, mut miny, mut maxx, mut maxy) = (i64::MAX, i64::MAX, i64::MIN, i64::MIN);
+    for &k in tiles {
+        minx = minx.min(tx(k));
+        maxx = maxx.max(tx(k));
+        miny = miny.min(ty(k));
+        maxy = maxy.max(ty(k));
+    }
+    let (gx0, gy0) = (minx - 1, miny - 1);
+    let (wd, hd) = (maxx - gx0 + 2, maxy - gy0 + 2);
+    let mut is_tile = vec![0u8; (wd * hd) as usize];
+    for &k in tiles {
+        is_tile[((ty(k) - gy0) * wd + (tx(k) - gx0)) as usize] = 1;
+    }
+    let mut owner = vec![-1i32; (wd * hd) as usize];
+    let mut mask_cache: FxHashMap<(usize, i64, i64, i64), Option<std::rc::Rc<Vec<usize>>>> = FxHashMap::default();
+    let mut mask = |t: usize, x: i64, y: i64, rot: i64| -> Option<std::rc::Rc<Vec<usize>>> {
+        mask_cache
+            .entry((t, x, y, rot))
+            .or_insert_with(|| {
+                let fp = &gd.def_ix(t).fp[rot.rem_euclid(4) as usize].cells;
+                let mut m = Vec::with_capacity(fp.len());
+                for (a, c) in fp {
+                    let cx = x + a - gx0;
+                    let cy = y + c - gy0;
+                    if cx < 0 || cy < 0 || cx >= wd || cy >= hd || is_tile[(cy * wd + cx) as usize] == 0 {
+                        return None;
+                    }
+                    m.push((cy * wd + cx) as usize);
+                }
+                Some(std::rc::Rc::new(m))
+            })
+            .clone()
+    };
+    let mut cm: Vec<Option<std::rc::Rc<Vec<usize>>>> = (0..cur.len()).map(|i| mask(tix[i], cur[i].x, cur[i].y, cur[i].rot)).collect();
+    for (i, b) in cur.iter().enumerate() {
+        match &cm[i] {
+            Some(m) => m.iter().for_each(|&c| owner[c] = i as i32),
+            None => {
+                for (x, y) in cells_of(gd, b) {
+                    if tiles.contains(&tkey(x, y)) {
+                        owner[((y - gy0) * wd + (x - gx0)) as usize] = i as i32;
+                    }
+                }
+            }
+        }
+    }
+    let fits = |owner: &[i32], m: &[usize], a: usize, b: i64, extra: Option<&[usize]>| -> bool {
+        for &c in m {
+            let o = owner[c];
+            if o != -1 && o != a as i32 && o as i64 != b {
+                return false;
+            }
+            if let Some(e) = extra {
+                if e.contains(&c) {
+                    return false;
+                }
+            }
+        }
+        true
+    };
+    fn lift(owner: &mut [i32], cm: &[Option<std::rc::Rc<Vec<usize>>>], i: usize) {
+        if let Some(m) = &cm[i] {
+            for &c in m.iter() {
+                if owner[c] == i as i32 {
+                    owner[c] = -1;
+                }
+            }
+        }
+    }
+    fn drop_(owner: &mut [i32], cm: &[Option<std::rc::Rc<Vec<usize>>>], i: usize) {
+        if let Some(m) = &cm[i] {
+            for &c in m.iter() {
+                owner[c] = i as i32;
+            }
+        }
+    }
+
+    let rep_info = opts.repair.as_ref();
+    let pairs: &[(usize, Vec<usize>)] = rep_info.map(|r| &r.pairs[..]).unwrap_or(&[]);
+    let btiles: &[usize] = rep_info.map(|r| &r.btiles[..]).unwrap_or(&[]);
+    let thr_hit = rep_info.map(|r| r.thr_hit).unwrap_or(0.0);
+    let hs_of: FxHashMap<usize, Vec<usize>> = pairs.iter().cloned().collect();
+    let mov_t: Vec<bool> = (0..cur.len()).map(|i| opts.movable.as_ref().map(|m| m.contains(&cur[i].id)).unwrap_or(true)).collect();
+    let tmpl: Option<Bld> = cur.first().cloned();
+    let probe = |t: &str, x: i64, y: i64, rot: i64| -> Bld {
+        let mut b = tmpl.clone().unwrap();
+        b.id = 0;
+        b.ty = t.to_string();
+        b.x = x;
+        b.y = y;
+        b.rot = rot;
+        b.lvl = 0;
+        b.state = "kNormal".to_string();
+        b.planned = false;
+        b
+    };
+    let tune = opts.tune;
+    let mut launch: Option<Launch> = tune.as_ref().map(|t| t.launch.clone());
+    if let Some(l) = &launch {
+        scorer.set_launch(l);
+    }
+    let mut cur_s = scorer.total(&cur, None);
+    scorer.accept();
+    let screen = if scorer.can_screen() { opts.screen.clone() } else { None };
+    let mut cur_scr = match &screen {
+        Some(sc) => scorer.total(&cur, Some(&sc.runs)),
+        None => 0.0,
+    };
+    let mut errs: Vec<f64> = Vec::new();
+    let (mut n_scr, mut n_full) = (0u64, 0u64);
+    let rerun = |s: &dyn Scorer| s.harvest_stats().map(|h| h.runs - h.reused).unwrap_or(0);
+    // Score the trial state: (accept, score, screen score); with the screen a trial may be rejected on its screen.
+    let mut judge = |scorer: &mut Box<dyn Scorer + 's>,
+                     cur: &[Bld],
+                     rnd: &mut Rng,
+                     temp: f64,
+                     cur_s: f64,
+                     cur_scr: f64|
+     -> (bool, f64, f64) {
+        let sc = match &screen {
+            None => {
+                let s = scorer.total(cur, None);
+                return (s >= cur_s || rnd.random() < ((s - cur_s) / temp).exp(), s, 0.0);
+            }
+            Some(sc) => sc,
+        };
+        let u = rnd.random();
+        let thr = if u > 0.0 { cur_s + temp * u.ln() } else { f64::NEG_INFINITY };
+        let before = rerun(scorer.as_ref());
+        let s3 = scorer.total(cur, Some(&sc.runs));
+        let changed = rerun(scorer.as_ref()) > before || s3 != cur_scr;
+        if errs.len() >= sc.cal {
+            let w = &errs[errs.len().saturating_sub(400)..];
+            let mut q = 0.0;
+            for e in w {
+                q += e * e;
+            }
+            let margin = sc.z * (q / w.len() as f64).sqrt();
+            if cur_s + (s3 - cur_scr) < thr.min(cur_s) - margin {
+                n_scr += 1;
+                return (false, f64::NAN, s3);
+            }
+        }
+        let s = scorer.total(cur, None);
+        n_full += 1;
+        if changed {
+            errs.push((s - cur_s) - (s3 - cur_scr));
+        }
+        (s >= cur_s || s >= thr, s, s3)
+    };
+    let mut best = cur.clone();
+    let mut best_s = cur_s;
+    let mut best_l = launch.clone();
+    let keep = opts.keep_bests;
+    let mut bests: Vec<(Vec<Bld>, f64, Option<Launch>)> = Vec::new();
+    let keep_best = |bests: &mut Vec<(Vec<Bld>, f64, Option<Launch>)>, b: &[Bld], s: f64, l: &Option<Launch>| {
+        if keep > 0 {
+            bests.push((b.to_vec(), s, l.clone()));
+            if bests.len() > keep {
+                bests.remove(0);
+            }
+        }
+    };
+    keep_best(&mut bests, &best, best_s, &best_l);
+    let t_start = now_ms();
+    let every = opts.progress_ms;
+    let mut last_report = 0.0;
+    let mut i: u64 = 0;
+    let mut temp = t0;
+    loop {
+        let el = now_ms() - t_start;
+        let mut frac = 0.0;
+        if let Some(it) = opts.iters {
+            if i >= it {
+                break;
+            }
+            frac = i as f64 / it as f64;
+        }
+        if let Some(sec) = opts.seconds {
+            if el > sec * 1000.0 {
+                break;
+            }
+            frac = f64::max(frac, el / (sec * 1000.0));
+        }
+        if opts.abort.as_ref().map(|a| a.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(false) {
+            break;
+        }
+        if el - last_report >= every {
+            last_report = el;
+            on_progress(&AnnealProgress {
+                iters: i,
+                best: best_s,
+                current: cur_s,
+                elapsed_ms: el,
+                temperature: temp,
+                harvests: sim_count() - h0,
+                changed: changed_of(&best),
+            });
+        }
+        temp = t0 * (t1 / t0).powf(frac);
+        i += 1;
+        let nl = match (&tune, &launch) {
+            (Some(t), Some(l)) => (t.mv)(&mut rnd, l, t.xr),
+            _ => None,
+        };
+        if let Some(nl) = nl {
+            let old_l = launch.replace(nl.clone()).unwrap();
+            scorer.set_launch(&nl);
+            let (ok, s, s3) = judge(&mut scorer, &cur, &mut rnd, temp, cur_s, cur_scr);
+            if ok {
+                cur_s = s;
+                cur_scr = s3;
+                scorer.accept();
+                if s > best_s {
+                    best_s = s;
+                    best = cur.clone();
+                    best_l = launch.clone();
+                    keep_best(&mut bests, &best, best_s, &best_l);
+                }
+            } else {
+                launch = Some(old_l.clone());
+                scorer.set_launch(&old_l);
+            }
+            continue;
+        }
+        // a move: relocate ai to (x, y, rot), or swap ai and bi (sh: a repair swap must bring ai into its range)
+        let ai: usize;
+        let mut rel: Option<(i64, i64, i64)> = None;
+        let mut multi: Option<Vec<(usize, i64, i64, i64)>> = None;
+        let mut sbi: Option<usize> = None;
+        // layout.repair_lists
+        let mut broken: Vec<usize> = Vec::new();
+        let mut weak: Vec<usize> = Vec::new();
+        let mut hot: Vec<usize> = Vec::new();
+        for (t, hs) in pairs {
+            if mov_t[*t] && !hs.iter().any(|&h| in_range(gd, &cur[h], &cur[*t])) {
+                broken.push(*t);
+            }
+        }
+        if !btiles.is_empty() && thr_hit != 0.0 {
+            if let Some(hv) = scorer.accepted_harvest() {
+                for &t in btiles {
+                    if mov_t[t] && hv.hit[t] < thr_hit {
+                        weak.push(t);
+                    }
+                }
+                if !weak.is_empty() {
+                    for (k, b) in cur.iter().enumerate() {
+                        if !b.planned && bounces(gd, &b.ty) && hv.bounces[k] >= 1.0 && hv.hit[k] >= thr_hit {
+                            hot.push(k);
+                        }
+                    }
+                }
+            }
+        }
+        if (!broken.is_empty() || !weak.is_empty()) && rnd.random() < REPAIR_P {
+            let cand: Vec<usize> = broken.iter().chain(weak.iter()).copied().collect();
+            let t = *rnd.choice(&cand);
+            ai = t;
+            match hs_of.get(&t) {
+                None => {
+                    if hot.is_empty() {
+                        continue;
+                    }
+                    let qk = *rnd.choice(&hot);
+                    let q = &cur[qk];
+                    let fq = &gd.def_ix(tix[qk]).fp[q.rot.rem_euclid(4) as usize];
+                    let (qx, qy, qw, qh) = (q.x, q.y, fq.w, fq.h);
+                    let x = qx + rnd.randint(-1, qw);
+                    let y = qy + rnd.randint(-1, qh);
+                    rel = Some((x, y, *rnd.choice(&drot[ai])));
+                }
+                Some(hs) => {
+                    // out of range: onto a spot in range of one of its harvesters, displacing up to 2 buildings
+                    let hk = *rnd.choice(hs);
+                    let mut spots: Vec<(i64, i64, i64)> = Vec::new();
+                    for &k in &tl {
+                        let (x, y) = (tx(k), ty(k));
+                        if (x - cur[hk].x).abs() > REPAIR_WIN || (y - cur[hk].y).abs() > REPAIR_WIN {
+                            continue;
+                        }
+                        for &r in &drot[ai] {
+                            let o = match mask(tix[ai], x, y, r) {
+                                Some(m) => occupants(&owner, &m, ai),
+                                None => continue,
+                            };
+                            if o.len() > REPAIR_MAX_DISPLACED || o.contains(&hk) || !o.iter().all(|&j| mov_t[j]) {
+                                continue;
+                            }
+                            if in_range(gd, &cur[hk], &probe(&cur[ai].ty, x, y, r)) {
+                                spots.push((x, y, r));
+                            }
+                        }
+                    }
+                    if spots.is_empty() {
+                        continue;
+                    }
+                    let (x, y, r) = *rnd.choice(&spots);
+                    let m0 = mask(tix[ai], x, y, r).unwrap();
+                    let dsp = occupants(&owner, &m0, ai);
+                    if dsp.is_empty() {
+                        rel = Some((x, y, r));
+                    } else {
+                        // layout.search's displace: each displaced building to the free spot nearest where it was
+                        let mut taken: Vec<bool> = owner.iter().map(|&o| o != -1 && o as usize != ai && !dsp.contains(&(o as usize))).collect();
+                        for &c in m0.iter() {
+                            taken[c] = true;
+                        }
+                        let mut out = vec![(ai, x, y, r)];
+                        let mut ok = true;
+                        for &j in &dsp {
+                            let (dx, dy) = (cur[j].x, cur[j].y);
+                            let mut best: Option<(i64, i64, i64)> = None;
+                            let mut bd = -1i64;
+                            for &k in &tl {
+                                let (px, py) = (tx(k), ty(k));
+                                let dd = (px - dx) * (px - dx) + (py - dy) * (py - dy);
+                                if best.is_some() && dd >= bd {
+                                    continue;
+                                }
+                                for &r2 in &drot[j] {
+                                    if let Some(m) = mask(tix[j], px, py, r2) {
+                                        if m.iter().all(|&c| !taken[c]) {
+                                            best = Some((px, py, r2));
+                                            bd = dd;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            match best {
+                                Some((px, py, r2)) => {
+                                    for &c in mask(tix[j], px, py, r2).unwrap().iter() {
+                                        taken[c] = true;
+                                    }
+                                    out.push((j, px, py, r2));
+                                }
+                                None => {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if !ok {
+                            continue;
+                        }
+                        multi = Some(out);
+                    }
+                }
+            }
+        } else {
+            ai = *rnd.choice(&mov);
+            let kind = rnd.random();
+            if kind < 0.55 {
+                let (x, y);
+                let pa = &part[ai];
+                if kind < 0.15 {
+                    let k = *rnd.choice(&tl);
+                    x = tx(k);
+                    y = ty(k);
+                } else if kind < 0.35 && !pa.is_empty() {
+                    let p = &cur[*rnd.choice(pa)];
+                    let (px, py) = (p.x, p.y);
+                    x = px + rnd.randint(-4, 4);
+                    y = py + rnd.randint(-4, 4);
+                } else if kind < 0.5 {
+                    x = cur[ai].x + *rnd.choice(&[-1i64, 0, 1]);
+                    y = cur[ai].y + *rnd.choice(&[-1i64, 0, 1]);
+                } else if let Some(&(hx, hy)) = home.get(&cur[ai].id) {
+                    x = hx;
+                    y = hy;
+                } else {
+                    continue;
+                }
+                let rots = &drot[ai];
+                let rot = if rnd.random() < 0.5 && rots.contains(&cur[ai].rot) { cur[ai].rot } else { *rnd.choice(rots) };
+                rel = Some((x, y, rot));
+            } else {
+                let bi = *rnd.choice(&mov);
+                if bi == ai {
+                    continue;
+                }
+                sbi = Some(bi);
+            }
+        }
+        let moved: Vec<usize>;
+        let old: Vec<(i64, i64, i64)>;
+        if let Some(mv) = multi {
+            moved = mv.iter().map(|e| e.0).collect();
+            old = moved.iter().map(|&k| (cur[k].x, cur[k].y, cur[k].rot)).collect();
+            for &k in &moved {
+                lift(&mut owner, &cm, k);
+            }
+            for &(k, x, y, r) in &mv {
+                cur[k].x = x;
+                cur[k].y = y;
+                cur[k].rot = r;
+                cm[k] = mask(tix[k], x, y, r);
+            }
+            for &k in &moved {
+                drop_(&mut owner, &cm, k);
+            }
+        } else if let Some((x, y, rot)) = rel {
+            let m = match mask(tix[ai], x, y, rot) {
+                Some(m) if fits(&owner, &m, ai, -1, None) => m,
+                _ => continue,
+            };
+            moved = vec![ai];
+            old = vec![(cur[ai].x, cur[ai].y, cur[ai].rot)];
+            lift(&mut owner, &cm, ai);
+            let a = &mut cur[ai];
+            a.x = x;
+            a.y = y;
+            a.rot = rot;
+            cm[ai] = Some(m);
+            drop_(&mut owner, &cm, ai);
+        } else {
+            let bi = sbi.unwrap();
+            let (ax, ay, arot) = (cur[ai].x, cur[ai].y, cur[ai].rot);
+            let (bx, by, brot) = (cur[bi].x, cur[bi].y, cur[bi].rot);
+            let mut found: Option<(i64, i64, std::rc::Rc<Vec<usize>>, std::rc::Rc<Vec<usize>>)> = None;
+            let ra_list: Vec<i64> = std::iter::once(arot).chain(drot[ai].iter().copied()).collect();
+            let rb_list: Vec<i64> = std::iter::once(brot).chain(drot[bi].iter().copied()).collect();
+            'outer: for &r1 in &ra_list {
+                let m1 = match mask(tix[ai], bx, by, r1) {
+                    Some(m) if fits(&owner, &m, ai, bi as i64, None) => m,
+                    _ => continue,
+                };
+                for &r2 in &rb_list {
+                    if let Some(m2) = mask(tix[bi], ax, ay, r2) {
+                        if fits(&owner, &m2, ai, bi as i64, Some(&m1)) {
+                            found = Some((r1, r2, m1, m2));
+                            break 'outer;
+                        }
+                    }
+                }
+            }
+            let (ra, rb, ma, mb) = match found {
+                Some(f) => f,
+                None => continue,
+            };
+            moved = vec![ai, bi];
+            old = vec![(ax, ay, arot), (bx, by, brot)];
+            lift(&mut owner, &cm, ai);
+            lift(&mut owner, &cm, bi);
+            cur[ai].x = bx;
+            cur[ai].y = by;
+            cur[ai].rot = ra;
+            cur[bi].x = ax;
+            cur[bi].y = ay;
+            cur[bi].rot = rb;
+            cm[ai] = Some(ma);
+            cm[bi] = Some(mb);
+            drop_(&mut owner, &cm, ai);
+            drop_(&mut owner, &cm, bi);
+        }
+        scorer.update(&cur, &moved);
+        let (ok, s, s3) = judge(&mut scorer, &cur, &mut rnd, temp, cur_s, cur_scr);
+        if ok {
+            cur_s = s;
+            cur_scr = s3;
+            scorer.accept();
+            if s > best_s {
+                best_s = s;
+                best = cur.clone();
+                best_l = launch.clone();
+                keep_best(&mut bests, &best, best_s, &best_l);
+            }
+        } else {
+            for &k in &moved {
+                lift(&mut owner, &cm, k);
+            }
+            for (j, &k) in moved.iter().enumerate() {
+                let q = &mut cur[k];
+                q.x = old[j].0;
+                q.y = old[j].1;
+                q.rot = old[j].2;
+                cm[k] = mask(tix[k], q.x, q.y, q.rot);
+            }
+            for &k in &moved {
+                drop_(&mut owner, &cm, k);
+            }
+            scorer.update(&cur, &moved);
+        }
+    }
+    let elapsed_ms = now_ms() - t_start;
+    on_progress(&AnnealProgress {
+        iters: i,
+        best: best_s,
+        current: cur_s,
+        elapsed_ms,
+        temperature: temp,
+        harvests: sim_count() - h0,
+        changed: changed_of(&best),
+    });
+    AnnealResult {
+        layout: best,
+        score: best_s,
+        iters: i,
+        elapsed_ms,
+        moves_per_sec: i as f64 / (elapsed_ms / 1000.0).max(1e-9),
+        launch: best_l,
+        harvest: scorer.harvest_stats(),
+        screened: n_scr,
+        full_evals: n_full,
+        bests,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::screen_set;
+
+    #[test]
+    fn screen_set_matches_layout_py() {
+        // layout.screen_set: floor(runs * (2j + 1) / 6) for j = 0..2, distinct and sorted
+        assert_eq!(screen_set(12, 3), vec![2, 6, 10]);
+        assert_eq!(screen_set(8, 3), vec![1, 4, 6]);
+        assert_eq!(screen_set(3, 3), vec![0, 1, 2]);
+        assert_eq!(screen_set(1, 3), vec![0]);
+    }
+}

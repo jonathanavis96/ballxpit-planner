@@ -5,13 +5,15 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 vi.mock('../engine', () => ({ engine: {} }));
 
-import gamedata from '@ballxpit/engine/data/gamedata.json';
-import { ctxFor, loadGameData, ownedTiles, pocketCheck, pocketSpans, townFromSave, type Town } from '@ballxpit/engine';
+import { townFromSave } from '../engine/core';
+import type { Town } from '../engine/engine-types';
+import { newEngine } from '../engine/test-engine';
 import raw from '../data/intro.json';
 import { afterLine, beforeLine, coverage, MARGIN, movePoses, RESOURCES, timeline, totals, type IntroData, type IntroLaunch } from './intro';
 import { replayFrame, toReplay } from './replay';
 
 const d = raw as unknown as IntroData;
+const eng = await newEngine();
 const rep = (s: 'before' | 'after') => toReplay(d[s].harvest, null);
 const end = (s: 'before' | 'after') => replayFrame(rep(s), rep(s).duration, d[s].buildings);
 
@@ -26,10 +28,10 @@ function launchOf(s: 'before' | 'after'): IntroLaunch {
 /** layout.pocket_check on a scene's layout and launch: 12 harvests over the human aim spread, the tiles' mean stock. */
 function pocket(s: 'before' | 'after') {
   const town = JSON.parse(readFileSync(new URL(`../../../../${d.source ?? 'data/fixtures/save-2dec-morning.json'}`, import.meta.url), 'utf8')) as Town;
-  const ctx = ctxFor(loadGameData(gamedata as never), town, { aim: 'human', goal: 'build', harvestsPerHour: d.plan?.harvestsPerHour ?? 0.5 });
+  const opts = { aim: 'human', goal: 'build', harvestsPerHour: d.plan?.harvestsPerHour ?? 0.5 };
   const at = new Map(d[s].buildings.map((b) => [b.id, b]));
   const L = townFromSave(town).map((b) => { const v = at.get(b.id)!; return { ...b, x: v.x, y: v.y, rot: v.rot }; });
-  return pocketCheck(ctx, L, ownedTiles(town), launchOf(s));
+  return eng.pocketCheck(town, L, opts, launchOf(s), 12, 'human', false) as { text: string; trapped: number };
 }
 
 // a learning player's town as BEFORE (scripts/novice-town.ts): its stricter checks apply once intro.json is built from one
@@ -57,7 +59,7 @@ describe('intro data', () => {
 
   it('neither shown harvest keeps a worker in one 2 x 2 tile spot for more than 4 s', () => {
     for (const s of ['before', 'after'] as const) {
-      const spans = pocketSpans(d[s].harvest.paths.map((p) => p.points), null, 2);
+      const spans = eng.pocketSpans(d[s].harvest.paths.map((p) => p.points), null, 2);
       expect(Math.max(...spans.map((v) => v[0]))).toBeLessThanOrEqual(4);
     }
   });

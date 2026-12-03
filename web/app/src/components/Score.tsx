@@ -1,7 +1,7 @@
 import { useState } from 'preact/hooks';
 import type { Evaluation, Metric } from '../engine';
 import { num, score, signedScore, townOf } from '../lib/format';
-import { econ, scoring } from '../state';
+import { econ, fpsOverride, playMode, scoring, screenFps, simFps } from '../state';
 
 function fmt(v: unknown, digits = 2): string {
   if (typeof v === 'number') return Number.isInteger(v) ? num(v) : Math.abs(v) >= 100 ? v.toFixed(1) : v.toFixed(digits);
@@ -189,6 +189,7 @@ export function ScoringPanel() {
             onInput={(ev) => { const v = (ev.currentTarget as HTMLInputElement).value; set({ harvestsPerHour: v === '' ? null : Number(v) }); }} />
         </label>
       </div>
+      <FrameRate />
       <p class="hint"><b>Abilities not on yet:</b> a house's ability counts once its character is levelled enough to turn it on; counting the ones a level or two away (at half value) keeps a good spot free for them.</p>
       <p class="hint"><b>Harvests per hour:</b> how often you harvest, which sets how much one harvest is worth against income that ticks by the hour. {rateWhy}</p>
       {sc.harvestsPerHour != null && saveRate != null ? (
@@ -218,5 +219,53 @@ export function ScoringPanel() {
         </>
       ) : null}
     </section>
+  );
+}
+
+const FPS_FROM = {
+  yours: 'the rate you set',
+  helper: "your game's rate, as the helper measures it",
+  screen: "your screen's rate",
+} as const;
+
+/** The game's frame rate the harvests are simulated at (state.simFps), and a way to change it: bounce paths depend on
+ *  it, and it differs per PC (60, 120, 144, 165, 240 Hz screens, VSync, frame caps). */
+export function FrameRate() {
+  const f = simFps.value;
+  const auto = playMode.value === 'auto';
+  // the text being typed: kept as typed (not saved per keystroke) until Enter or leaving the field
+  const [draft, setDraft] = useState<string | null>(null);
+  const commit = () => {
+    if (draft === null) return;
+    const t = draft.trim();
+    if (t === '') fpsOverride.value = null; // empty: back to the screen's (or the game's) rate
+    else {
+      const v = Number(t);
+      if (Number.isFinite(v) && v >= 20 && v <= 1000) fpsOverride.value = v;
+    }
+    setDraft(null); // out of range: the field shows the current rate again
+  };
+  return (
+    <div class="framerate">
+      <p class="framerate-now" aria-live="polite">
+        {f ? <>Simulating at <b>{f.fps} fps</b>, {FPS_FROM[f.from]}.</> : <>Measuring your screen's frame rate…</>}
+        {f?.from === 'screen' && auto ? ' The helper has not reported the game\'s rate yet.' : null}
+      </p>
+      <label class="field small">
+        <span>Game frame rate (fps)</span>
+        <input type="number" min={20} max={1000} step={1} value={draft ?? f?.fps ?? ''} aria-describedby="fps-hint"
+          onInput={(ev) => setDraft((ev.currentTarget as HTMLInputElement).value)}
+          onKeyDown={(ev) => { if (ev.key === 'Enter') commit(); else if (ev.key === 'Escape') setDraft(null); }}
+          onBlur={commit} />
+      </label>
+      {fpsOverride.value ? (
+        <button type="button" class="btn btn-quiet" onClick={() => { fpsOverride.value = null; }}>
+          {auto ? "Use the game's rate" : `Use your screen's rate${screenFps.value ? ` (${screenFps.value})` : ''}`}
+        </button>
+      ) : null}
+      <p class="hint" id="fps-hint"><b>Frame rate:</b> the game moves the workers once per frame, so where they bounce depends
+        on your PC's frame rate (your screen's refresh rate with VSync on, or your frame cap). Set it to what the game runs at
+        if that differs from {auto ? 'what the helper reports' : 'your screen'}.</p>
+    </div>
   );
 }

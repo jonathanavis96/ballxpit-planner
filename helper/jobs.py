@@ -268,7 +268,25 @@ class Game:
         return {"version": VERSION, "mode": self.host.mode, "game_running": bool(snap.get("running")),
                 "save_path": self.save_path(), "save_mtime": save.get("mtime"), "save_sha1": save.get("sha1"),
                 "cloud_synced": synced, "backups": len(self.backups()),
-                "job": self.current.id if self.current and self.current.status == "running" else None}
+                "job": self.current.id if self.current and self.current.status == "running" else None,
+                "frame_rate": self.frame_rate()}
+
+    _frame_lock = threading.Lock()
+    FRAME_SETTINGS_TTL = 300  # s: the game's frame settings are read from the registry at most this often
+
+    def frame_rate(self):
+        """The player's frame rate for the simulator (helper/framerate.py): measured from the game's memory, else
+        from its settings and the monitor, else unknown (fps None)."""
+        from . import framerate
+        now = time.time()
+        try:
+            with self._frame_lock:                   # one registry read at a time; other requests wait for it
+                c = getattr(self, "_frame_settings", None)
+                if c is None or now - c[0] > self.FRAME_SETTINGS_TTL:
+                    c = self._frame_settings = (now, framerate.read_settings(self.host))
+            return framerate.resolve(framerate.load(), c[1], now)
+        except Exception as e:                       # never fail /api/status over the frame rate
+            return {"fps": None, "jitter": None, "source": "unknown", "error": str(e), "common": list(framerate.COMMON)}
 
     def read_save(self):
         return self.host.read_file(self.save_path())

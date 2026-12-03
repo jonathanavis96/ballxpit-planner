@@ -1,0 +1,2235 @@
+//! The harvest simulator of tools/harvest_sim.py (web/engine/src/harvest.ts, tools/harvest_core.c): Field, crew,
+//! pack, the reference loop `run` (bit-identical with run_py and the C core), aim spreads, sampled stock, ensembles,
+//! first hits. + - * / sqrt floor only in the Python order; launches through fdlibm; CPython's Mersenne Twister for
+//! the aim spread and the sampled stock; splitmix64 for Gold Mine rolls.
+
+use crate::economy::{bp_left, char_levels, house_ability, opts_with, EconOptsPartial, StockParam};
+use crate::fdlibm::{atan2, cos, radians, sin};
+use crate::gamedata::{GameData, NumOrList};
+use crate::geometry::{cells_of, centre, in_range, tkey, tx, ty, Bld, FxIndexMap, Tiles};
+use crate::town::{truthy, Town};
+use indexmap::IndexMap;
+use rustc_hash::FxHashMap;
+use serde_json::{json, Value};
+
+pub const TILE: f64 = 1.125;
+const HALF: f64 = TILE / 2.0;
+pub const BASE_CLOCK: f64 = 5.0;
+const CLOCK_PER_WORKER: f64 = 1.0;
+pub const LAUNCH_GAP: f64 = 0.3;
+const BASE_SPEED: f64 = 5.0;
+const ACCEL: f64 = 0.2;
+const MAX_SPEED: f64 = 100.0;
+const PICKUP: f64 = 0.125;
+pub const SKIN: f64 = 0.001;
+const MAX_SUBSTEPS: i32 = 10;
+const WHEAT_BOX: f64 = 0.9;
+const MASTER_SECS: f64 = 0.2;
+const MASTER_MAX: i32 = 20;
+/// The Road Keeper's BuildingType (58): CalculateBonuses adds its bonus x 0.01 to WorkerMoveSpeedMult.
+pub const ROAD_KEEPER: &str = "kCobbler";
+/// BuildingType 57: CalculateBonuses adds its bonus to HarvestLength.
+pub const WATCH_TOWER: &str = "kWatchTower";
+pub const EXCLUDED_WORKSTATIONS: [&str; 3] = ["kGoldMine", "kIdleLauncher", "kCrystalCavern"];
+pub const WALL: i32 = -1;
+pub const BOTTOM: i32 = -2;
+/// The scene's BottomCollider top face (box 106.6 x 7 centred at y -4.0): the bottom wall is the plane y = BOTTOM_Y.
+pub const BOTTOM_Y: f64 = -0.5;
+pub const EMPTY: i32 = -9;
+/// Frames per second: the game moves the workers by each frame's own delta (harvest_sim.py header).
+pub const DEFAULT_FPS: f64 = 230.0;
+/// Each frame lasts (1 / fps) x (1 + this x u), u uniform in [-1, 1) from the run's seed.
+pub const DEFAULT_FRAME_JITTER: f64 = 0.1;
+/// harvest_sim.FRAME_SALT: the frame-time stream is splitmix64 seeded with (run seed XOR this).
+pub const FRAME_SALT: u64 = 0xD1B54A32D192ED03;
+pub const JITTER_X: f64 = 0.15;
+pub const JITTER_DEG: f64 = 1.0;
+
+pub fn res_of_type(t: &str) -> Option<&'static str> {
+    match t {
+        "kWheatField" => Some("kWheat"),
+        "kForest" => Some("kWood"),
+        "kBoulder" => Some("kStone"),
+        "kCrystalMonolith" => Some("kGem"),
+        _ => None,
+    }
+}
+fn faster(r: i32) -> &'static str {
+    ["", "kFasterWheat", "kFasterWood", "kFasterStone", "kFasterCrystal"][r as usize]
+}
+fn master(r: i32) -> Option<&'static str> {
+    [None, Some("kWheatTime"), Some("kWoodTime"), Some("kStoneTime"), None][r as usize]
+}
+pub fn rcode(r: &str) -> i32 {
+    match r {
+        "kWheat" => 1,
+        "kWood" => 2,
+        "kStone" => 3,
+        "kGem" => 4,
+        _ => 0,
+    }
+}
+pub fn rname(c: i32) -> &'static str {
+    ["", "kWheat", "kWood", "kStone", "kGem"][c as usize]
+}
+
+// ---------------------------------------------------------------- Python's random.Random (MT19937)
+
+/// CPython's random.Random(int seed).
+#[derive(Clone)]
+pub struct PyRandom {
+    mt: [u32; 624],
+    mti: usize,
+}
+
+impl PyRandom {
+    pub fn new(seed: u64) -> Self {
+        let mut n = seed;
+        let mut key: Vec<u32> = Vec::new();
+        while n > 0 {
+            key.push((n & 0xffff_ffff) as u32);
+            n >>= 32;
+        }
+        if key.is_empty() {
+            key.push(0);
+        }
+        let mut r = PyRandom { mt: [0; 624], mti: 625 };
+        r.init_by_array(&key);
+        r
+    }
+    pub fn from_i64(seed: i64) -> Self {
+        Self::new(seed.unsigned_abs())
+    }
+    fn init_genrand(&mut self, s: u32) {
+        let mt = &mut self.mt;
+        mt[0] = s;
+        for i in 1..624 {
+            let p = mt[i - 1] ^ (mt[i - 1] >> 30);
+            mt[i] = 1812433253u32.wrapping_mul(p).wrapping_add(i as u32);
+        }
+        self.mti = 624;
+    }
+    fn init_by_array(&mut self, key: &[u32]) {
+        self.init_genrand(19650218);
+        let mt = &mut self.mt;
+        let (mut i, mut j) = (1usize, 0usize);
+        let mut k = 624.max(key.len());
+        while k > 0 {
+            let p = mt[i - 1] ^ (mt[i - 1] >> 30);
+            mt[i] = (mt[i] ^ p.wrapping_mul(1664525)).wrapping_add(key[j]).wrapping_add(j as u32);
+            i += 1;
+            j += 1;
+            if i >= 624 {
+                mt[0] = mt[623];
+                i = 1;
+            }
+            if j >= key.len() {
+                j = 0;
+            }
+            k -= 1;
+        }
+        let mut k = 623;
+        while k > 0 {
+            let p = mt[i - 1] ^ (mt[i - 1] >> 30);
+            mt[i] = (mt[i] ^ p.wrapping_mul(1566083941)).wrapping_sub(i as u32);
+            i += 1;
+            if i >= 624 {
+                mt[0] = mt[623];
+                i = 1;
+            }
+            k -= 1;
+        }
+        mt[0] = 0x80000000;
+    }
+    pub fn genrand(&mut self) -> u32 {
+        if self.mti >= 624 {
+            let mt = &mut self.mt;
+            let mag = |y: u32| if y & 1 == 1 { 0x9908b0dfu32 } else { 0 };
+            let mut kk = 0;
+            while kk < 624 - 397 {
+                let y = (mt[kk] & 0x80000000) | (mt[kk + 1] & 0x7fffffff);
+                mt[kk] = mt[kk + 397] ^ (y >> 1) ^ mag(y);
+                kk += 1;
+            }
+            while kk < 623 {
+                let y = (mt[kk] & 0x80000000) | (mt[kk + 1] & 0x7fffffff);
+                mt[kk] = mt[kk + 397 - 624] ^ (y >> 1) ^ mag(y);
+                kk += 1;
+            }
+            let y = (mt[623] & 0x80000000) | (mt[0] & 0x7fffffff);
+            mt[623] = mt[396] ^ (y >> 1) ^ mag(y);
+            self.mti = 0;
+        }
+        let mut y = self.mt[self.mti];
+        self.mti += 1;
+        y ^= y >> 11;
+        y ^= (y << 7) & 0x9d2c5680;
+        y ^= (y << 15) & 0xefc60000;
+        y ^= y >> 18;
+        y
+    }
+    pub fn random(&mut self) -> f64 {
+        let a = (self.genrand() >> 5) as f64;
+        let b = (self.genrand() >> 6) as f64;
+        (a * 67108864.0 + b) * (1.0 / 9007199254740992.0)
+    }
+    pub fn uniform(&mut self, a: f64, b: f64) -> f64 {
+        a + (b - a) * self.random()
+    }
+    pub fn getrandbits(&mut self, k: u32) -> u32 {
+        self.genrand() >> (32 - k)
+    }
+    pub fn randbelow(&mut self, n: u32) -> u32 {
+        let k = 32 - n.leading_zeros();
+        let mut r = self.getrandbits(k);
+        while r >= n {
+            r = self.getrandbits(k);
+        }
+        r
+    }
+    pub fn shuffle<T>(&mut self, x: &mut [T]) {
+        let mut i = x.len();
+        while i > 1 {
+            i -= 1;
+            let j = self.randbelow((i + 1) as u32) as usize;
+            x.swap(i, j);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- the field
+
+fn hat(v: &Option<NumOrList>, i: i64) -> Option<f64> {
+    match v {
+        Some(NumOrList::List(l)) if !l.is_empty() => Some(l[(i.max(0) as usize).min(l.len() - 1)]),
+        Some(NumOrList::List(_)) => None,
+        Some(NumOrList::Num(x)) => Some(*x),
+        None => None,
+    }
+}
+fn or_zero(v: Option<f64>) -> f64 {
+    v.filter(|x| *x != 0.0 && !x.is_nan()).unwrap_or(0.0)
+}
+
+/// HarvestUpgradeInfo.GetBonusAmt(lvl).
+pub fn hu_bonus(name: &str, lvl: f64) -> f64 {
+    if lvl == 0.0 || lvl.is_nan() {
+        return 0.0;
+    }
+    match name {
+        "kFasterWheat" | "kFasterWood" | "kFasterStone" | "kFasterCrystal" => lvl + 1.0,
+        "kExtraHarvestLength" => 2.0 * lvl,
+        "kHarvestSpeed" | "kFarmSpeed" | "kLumberyardSpeed" | "kStoneMineSpeed" => 20.0 * lvl,
+        "kWheatTime" | "kWoodTime" | "kStoneTime" | "kMoreBuildPts" | "kExtraGoldMined" | "kExtraCrystalMined" => lvl,
+        _ => 0.0,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Sq,
+    Circ,
+    Wheat,
+}
+
+#[derive(Clone, Debug)]
+pub enum Effect {
+    Mine { bonus: f64, who: String, limit: f64, gdig: f64 },
+    Haunt { bonus: f64, limit: f64 },
+    Monk { bonus: f64, limit: f64 },
+    Fort { bonus: f64, targets: Vec<usize> },
+}
+
+#[derive(Clone, Default)]
+pub struct FieldOpts {
+    pub staff: Option<std::collections::BTreeMap<i64, String>>,
+    pub fps: Option<f64>,
+    pub frame_jitter: Option<f64>,
+    pub player_y: Option<f64>,
+    pub open_bottom: bool,
+}
+
+/// harvest_sim.circle_overlay_cells: cells outside b's footprint its circle collider reaches into (the Guild Hall's and
+/// the Ball House's empty corner cells; another building may stand there, and both colliders count).
+pub fn circle_overlay_cells(gd: &GameData, b: &Bld, circ: (f64, f64, f64)) -> Vec<(i64, i64)> {
+    let (cx, cy, r) = circ;
+    let own: Vec<(i64, i64)> = cells_of(gd, b);
+    let mut out = Vec::new();
+    let xa = ((cx - r) / TILE + 0.5).floor() as i64;
+    let xb = ((cx + r) / TILE + 0.5).floor() as i64;
+    let ya = ((cy - r) / TILE + 0.5).floor() as i64;
+    let yb = ((cy + r) / TILE + 0.5).floor() as i64;
+    for x in xa..=xb {
+        for y in ya..=yb {
+            if own.contains(&(x, y)) {
+                continue;
+            }
+            let qx = cx.max((x as f64 - 0.5) * TILE).min((x as f64 + 0.5) * TILE);
+            let qy = cy.max((y as f64 - 0.5) * TILE).min((y as f64 + 0.5) * TILE);
+            if (qx - cx) * (qx - cx) + (qy - cy) * (qy - cy) < r * r - 1e-9 {
+                out.push((x, y));
+            }
+        }
+    }
+    out
+}
+
+/// harvest_sim.partial_circle: a circle building whose footprint does not fill its tile_size box.
+pub fn partial_circle(gd: &GameData, ty: &str) -> bool {
+    let rec = gd.def(ty);
+    let ts = rec.tile_size.unwrap_or([1, 1]);
+    rec.collider == Some(2) && (gd.footprint(ty, 0).cells.len() as i64) < ts[0] * ts[1]
+}
+
+/// Static geometry and per-building rules of one stage of a layout (harvest_sim.Field).
+pub struct Field {
+    pub n: usize,
+    pub stage: Vec<bool>,
+    pub fps: f64,
+    pub frame_jitter: f64,
+    pub minx: i64,
+    pub maxx: i64,
+    pub miny: i64,
+    pub maxy: i64,
+    pub player_y: f64,
+    pub oob_top: f64,
+    pub oob_left: f64,
+    pub oob_right: f64,
+    pub bottom_top: f64,
+    /// tile key -> shape (layout index or WALL; the bottom wall is the plane y = bottom_top).
+    pub cells: FxIndexMap<i64, i32>,
+    /// tile key -> a circle building whose circle reaches into the cell from outside its footprint.
+    pub ov: FxIndexMap<i64, usize>,
+    pub kind: Vec<Option<Kind>>,
+    pub circ: Vec<Option<(f64, f64, f64)>>,
+    pub boxes: Vec<Option<(f64, f64, f64, f64)>>,
+    pub res: Vec<Option<String>>,
+    pub cap: Vec<f64>,
+    pub name: Vec<String>,
+    pub wheat: Vec<usize>,
+    pub wheat_cells: FxIndexMap<i64, Vec<usize>>,
+    pub effect: Vec<Option<Effect>>,
+    /// The effect once the scaffold / upgrade in progress completes during a harvest (harvest_sim.Field.effect1).
+    pub effect1: Vec<Option<Effect>>,
+    /// Change of the town's worker speed multiplier when it completes (a Road Keeper).
+    pub rk1: Vec<f64>,
+    pub bp_need: Vec<f64>,
+    pub bp_state: Vec<i32>,
+}
+
+impl Field {
+    pub fn new(gd: &GameData, layout: &[Bld], tiles: &Tiles, town: &Town, stage: Option<Vec<bool>>, opts: &FieldOpts) -> Field {
+        let fps = opts.fps.unwrap_or(DEFAULT_FPS);
+        let frame_jitter = opts.frame_jitter.unwrap_or(DEFAULT_FRAME_JITTER);
+        let n = layout.len();
+        let stage = stage.unwrap_or_else(|| layout.iter().map(|b| !b.planned).collect());
+        let (mut minx, mut maxx, mut miny, mut maxy) = (i64::MAX, i64::MIN, i64::MAX, i64::MIN);
+        for &k in tiles {
+            minx = minx.min(tx(k));
+            maxx = maxx.max(tx(k));
+            miny = miny.min(ty(k));
+            maxy = maxy.max(ty(k));
+        }
+        let player_y = opts.player_y.unwrap_or((miny - 1) as f64 * TILE + 0.28125);
+        let mut cells: FxIndexMap<i64, i32> = FxIndexMap::default();
+        for x in minx - 1..maxx + 2 {
+            for y in miny - 1..maxy + 2 {
+                if !tiles.contains(&tkey(x, y)) {
+                    cells.insert(tkey(x, y), WALL);
+                }
+            }
+        }
+        // the bottom wall is the BottomCollider's face y = -0.5, tested as a plane (harvest_sim.Field)
+        let bottom_top = if opts.open_bottom { -1e300 } else { BOTTOM_Y };
+        for x in minx - 1..maxx + 2 {
+            if tiles.contains(&tkey(x, miny)) {
+                cells.shift_remove(&tkey(x, miny - 1));
+            }
+        }
+        let mut f = Field {
+            n,
+            stage,
+            fps,
+            frame_jitter,
+            minx,
+            maxx,
+            miny,
+            maxy,
+            player_y,
+            oob_top: maxy as f64 * TILE + 1.0,
+            oob_left: (minx - 1) as f64 * TILE - 1.0,
+            oob_right: maxx as f64 * TILE + 1.0,
+            bottom_top,
+            cells,
+            ov: FxIndexMap::default(),
+            kind: vec![None; n],
+            circ: vec![None; n],
+            boxes: vec![None; n],
+            res: vec![None; n],
+            cap: vec![0.0; n],
+            name: layout.iter().map(|b| format!("{}#{}", b.ty, b.id)).collect(),
+            wheat: Vec::new(),
+            wheat_cells: FxIndexMap::default(),
+            effect: vec![None; n],
+            effect1: vec![None; n],
+            rk1: vec![0.0; n],
+            bp_need: vec![0.0; n],
+            bp_state: vec![0; n],
+        };
+        let workers: FxHashMap<i64, &Value> = town.buildings.iter().map(|sb| (sb.id, &sb.worker_char)).collect();
+        let empty = std::collections::BTreeMap::new();
+        let staff = opts.staff.as_ref().unwrap_or(&empty);
+        let mut house_on: FxHashMap<String, i64> = FxHashMap::default();
+        let eopts = opts_with(&EconOptsPartial { lookahead_levels: Some(0.0), ..Default::default() });
+        let levels = char_levels(town);
+        let by_id: FxHashMap<i64, &crate::town::TownBuilding> = town.buildings.iter().map(|sb| (sb.id, sb)).collect();
+        // The bounce effect of b as a built building at level lvl (None when it has none).
+        let mut effect_at = |b: &Bld, lvl: i64| -> Option<Effect> {
+            let rec = gd.def(&b.ty);
+            if b.ty == "kGoldMine" {
+                let wc = workers.get(&b.id).copied();
+                let who: Option<String> = match wc {
+                    Some(v) if truthy(v) => Some(crate::town::js_str(v)),
+                    _ => staff.get(&b.id).cloned().filter(|s| !s.is_empty()),
+                };
+                let who = who?;
+                let ch = town.chars.iter().find(|c| c.ty == who);
+                let gdig = hu_bonus("kExtraGoldMined", ch.map(|c| c.upg("kExtraGoldMined")).unwrap_or(0.0));
+                let limit = hat(&rec.bounce_limit, lvl).filter(|x| *x != 0.0 && !x.is_nan()).unwrap_or(100.0);
+                return Some(Effect::Mine { bonus: hat(&rec.bonus_amt, lvl).unwrap_or(f64::NAN), who, limit, gdig });
+            }
+            if rec.houses_char.as_deref().map(|s| !s.is_empty()).unwrap_or(false) {
+                let tier = *house_on.entry(b.ty.clone()).or_insert_with(|| {
+                    let (w_, tier, _) = house_ability(gd, &b.ty, &levels, &eopts);
+                    if w_ >= 1.0 {
+                        tier
+                    } else {
+                        0
+                    }
+                });
+                if tier == 0 {
+                    return None;
+                }
+                let bonus = hat(&rec.bonus_amt, tier - 1).unwrap_or(f64::NAN);
+                let limit = hat(&rec.bounce_limit, tier - 1).unwrap_or(f64::NAN);
+                return match b.ty.as_str() {
+                    "kHauntedHouse" => Some(Effect::Haunt { bonus, limit }),
+                    "kMonastery" => Some(Effect::Monk { bonus: bonus / 100.0, limit }),
+                    "kBrickHouse" => Some(Effect::Fort { bonus, targets: vec![] }),
+                    _ => None,
+                };
+            }
+            None
+        };
+        for (i, b) in layout.iter().enumerate() {
+            if !f.stage[i] {
+                continue;
+            }
+            let rec = gd.def(&b.ty);
+            let res: Option<String> = res_of_type(&b.ty).map(String::from).or_else(|| {
+                if rec.flags.iter().any(|x| x == "IsResource") {
+                    rec.resource.clone()
+                } else {
+                    None
+                }
+            });
+            let res = res.filter(|s| !s.is_empty());
+            if let Some(r) = &res {
+                f.res[i] = Some(r.clone());
+                f.cap[i] = or_zero(hat(&rec.capacity, b.lvl));
+            }
+            let (cx, cy) = centre(gd, b);
+            let fp = gd.footprint(&b.ty, b.rot);
+            let (w, h) = (fp.w as f64, fp.h as f64);
+            if res.as_deref() == Some("kWheat") {
+                f.kind[i] = Some(Kind::Wheat);
+                let hx = (w * WHEAT_BOX) / 2.0;
+                let hy = (h * WHEAT_BOX) / 2.0;
+                f.boxes[i] = Some((cx - hx, cy - hy, cx + hx, cy + hy));
+                f.wheat.push(i);
+                continue;
+            }
+            if rec.collider == Some(2) {
+                f.kind[i] = Some(Kind::Circ);
+                let c = (cx, cy, rec.tile_size.unwrap_or([1, 1])[0] as f64 * HALF);
+                f.circ[i] = Some(c);
+                for (x, y) in circle_overlay_cells(gd, b, c) {
+                    f.ov.entry(tkey(x, y)).or_insert(i);
+                }
+            } else {
+                f.kind[i] = Some(Kind::Sq);
+            }
+            for (x, y) in cells_of(gd, b) {
+                f.cells.insert(tkey(x, y), i as i32);
+            }
+            let st = b.state.as_str();
+            if st == "kScaffold" || st == "kUpgrading" {
+                f.bp_need[i] = bp_left(gd, b, by_id.get(&b.id).copied());
+                f.bp_state[i] = if st == "kScaffold" { 1 } else { 2 };
+                // BuildingInst.AddUpgradePts: on completion the state becomes kNormal (an upgrade also gains a level) and
+                // CalculateBonuses runs at once (a Road Keeper speeds up the workers launched after it)
+                let lvl1 = b.lvl + if st == "kUpgrading" { 1 } else { 0 };
+                f.effect1[i] = effect_at(b, lvl1);
+                if b.ty == ROAD_KEEPER {
+                    let b0 = if st == "kScaffold" { 0.0 } else { hat(&rec.bonus_amt, b.lvl).unwrap_or(f64::NAN) };
+                    f.rk1[i] = (hat(&rec.bonus_amt, lvl1).unwrap_or(f64::NAN) - b0) / 100.0;
+                }
+            }
+            if st == "kScaffold" {
+                continue;
+            }
+            f.effect[i] = effect_at(b, b.lvl);
+        }
+        for eff in [&mut f.effect, &mut f.effect1] {
+            for i in 0..n {
+                if let Some(Effect::Fort { bonus, .. }) = eff[i] {
+                    let mut tg = Vec::new();
+                    for j in 0..n {
+                        if j != i && f.bp_state[j] != 0 && in_range(gd, &layout[i], &layout[j]) {
+                            tg.push(j);
+                        }
+                    }
+                    eff[i] = Some(Effect::Fort { bonus, targets: tg });
+                }
+            }
+        }
+        for wi in 0..f.wheat.len() {
+            let i = f.wheat[wi];
+            let (x0, y0, x1, y1) = f.boxes[i].unwrap();
+            let r = 0.125 + 2.0;
+            let xa = ((x0 - r) / TILE + 0.5).floor() as i64;
+            let xb = ((x1 + r) / TILE + 0.5).floor() as i64;
+            let ya = ((y0 - r) / TILE + 0.5).floor() as i64;
+            let yb = ((y1 + r) / TILE + 0.5).floor() as i64;
+            for x in xa..=xb {
+                for y in ya..=yb {
+                    f.wheat_cells.entry(tkey(x, y)).or_default().push(i);
+                }
+            }
+        }
+        f
+    }
+}
+
+// ---------------------------------------------------------------- crew
+
+#[derive(Clone, Debug)]
+pub struct Worker {
+    pub ch: String,
+    pub speed_mult: f64,
+    pub pickup: f64,
+    pub upg: IndexMap<String, f64>,
+    pub clock_bonus: f64,
+}
+
+/// harvest_sim.crew_from_save: the workers a harvest sends, in launch order.
+pub fn crew_from_save(town: &Town, exclude: &[String], order: Option<&[String]>) -> Vec<Worker> {
+    let chars: FxHashMap<&str, &crate::town::TownChar> = town.chars.iter().map(|c| (c.ty.as_str(), c)).collect();
+    let bl: FxHashMap<i64, &crate::town::TownBuilding> = town.buildings.iter().map(|b| (b.id, b)).collect();
+    let seq: &[String] = match order {
+        Some(o) if !o.is_empty() => o,
+        _ => &town.char_worker_order,
+    };
+    let mut out = Vec::new();
+    for ct in seq {
+        let c = match chars.get(ct.as_str()) {
+            Some(c) => c,
+            None => continue,
+        };
+        if !truthy(&c.unlocked) || exclude.contains(ct) {
+            continue;
+        }
+        let wb = if c.state_is("kWorking") { c.worker_building_id.and_then(|id| bl.get(&id)) } else { None };
+        if let Some(wb) = wb {
+            if EXCLUDED_WORKSTATIONS.contains(&wb.ty.as_str()) {
+                continue;
+            }
+        }
+        let up = &c.harvest_upgrades;
+        let g = |k: &str| up.get(k).copied().unwrap_or(0.0);
+        out.push(Worker {
+            ch: ct.clone(),
+            speed_mult: 1.0 + hu_bonus("kHarvestSpeed", g("kHarvestSpeed")) / 100.0,
+            pickup: PICKUP + 0.5 * g("kWheatRange"),
+            upg: up.clone(),
+            clock_bonus: hu_bonus("kExtraHarvestLength", g("kExtraHarvestLength")),
+        });
+    }
+    out
+}
+
+/// (Watch Tower clock seconds, Road Keeper speed multiplier) of the buildings in the stage that are not scaffolds
+/// (harvest_sim.town_bonuses; the Road Keeper's type is kCobbler).
+pub fn town_bonuses(gd: &GameData, layout: &[Bld], stage: Option<&[bool]>) -> (f64, f64) {
+    let mut clock = 0.0;
+    let mut mult = 1.0;
+    for (i, b) in layout.iter().enumerate() {
+        if let Some(s) = stage {
+            if !s[i] {
+                continue;
+            }
+        }
+        if b.state == "kScaffold" {
+            continue;
+        }
+        if b.ty == WATCH_TOWER {
+            clock += hat(&gd.def(&b.ty).bonus_amt, b.lvl).unwrap_or(f64::NAN);
+        } else if b.ty == ROAD_KEEPER {
+            mult += hat(&gd.def(&b.ty).bonus_amt, b.lvl).unwrap_or(f64::NAN) / 100.0;
+        }
+    }
+    (clock, mult)
+}
+
+// ---------------------------------------------------------------- packed harvest
+
+#[derive(Clone)]
+pub struct Pack {
+    pub gx0: i64,
+    pub gy0: i64,
+    pub gw: i64,
+    pub gh: i64,
+    pub grid: Vec<i32>,
+    pub n: usize,
+    pub kind: Vec<i32>,
+    pub cx: Vec<f64>,
+    pub cy: Vec<f64>,
+    pub cr: Vec<f64>,
+    pub bx0: Vec<f64>,
+    pub by0: Vec<f64>,
+    pub bx1: Vec<f64>,
+    pub by1: Vec<f64>,
+    pub res: Vec<i32>,
+    pub held: Vec<i32>,
+    pub bps: Vec<i32>,
+    pub need: Vec<i32>,
+    pub eff: Vec<i32>,
+    pub ea: Vec<f64>,
+    pub el: Vec<i32>,
+    pub ex: Vec<i32>,
+    pub eff1: Vec<i32>,
+    pub ea1: Vec<f64>,
+    pub el1: Vec<i32>,
+    pub ex1: Vec<i32>,
+    pub rk1: Vec<f64>,
+    pub f_off: Vec<usize>,
+    pub f_tg: Vec<usize>,
+    /// per grid cell: a circle reaching into it from outside its footprint, or -1.
+    pub ov: Vec<i32>,
+    pub w_off: Vec<usize>,
+    pub w_idx: Vec<usize>,
+    pub nw: usize,
+    pub w_speed: Vec<f64>,
+    pub w_mult: Vec<f64>,
+    pub town_mult: f64,
+    pub w_pick: Vec<f64>,
+    pub w_fast: Vec<i32>,
+    pub w_mast: Vec<i32>,
+    pub w_build: Vec<i32>,
+    pub w_pierce: Vec<i32>,
+    pub clock0: f64,
+    pub dt: f64,
+    pub jit: f64,
+    pub bottom_top: f64,
+    pub player_y: f64,
+    pub top: f64,
+    pub left: f64,
+    pub right: f64,
+    pub chars: Vec<String>,
+}
+
+/// JS Int32Array element conversion (ToInt32) of a float.
+#[inline]
+fn i32_of(v: f64) -> i32 {
+    if !v.is_finite() {
+        return 0;
+    }
+    (v.trunc() as i64) as i32
+}
+
+pub type Stock = FxHashMap<usize, f64>;
+
+/// One effect into a pack's effect arrays (harvest_sim.pack put); returns an Iron Fortress's targets, else None.
+fn put_effect(e: &Effect, eff: &mut [i32], ea: &mut [f64], el: &mut [i32], ex: &mut [i32], i: usize) -> Option<Vec<usize>> {
+    match e {
+        Effect::Mine { bonus, limit, gdig, .. } => {
+            eff[i] = 1;
+            ea[i] = *bonus;
+            el[i] = i32_of(*limit);
+            ex[i] = i32_of(*gdig);
+        }
+        Effect::Haunt { bonus, limit } => {
+            eff[i] = 2;
+            ea[i] = 1.0 + bonus / 100.0;
+            el[i] = i32_of(*limit);
+        }
+        Effect::Monk { bonus, limit } => {
+            eff[i] = 3;
+            ea[i] = *bonus;
+            el[i] = i32_of(*limit);
+        }
+        Effect::Fort { bonus, targets } => {
+            eff[i] = 4;
+            ea[i] = *bonus;
+            return Some(targets.clone());
+        }
+    }
+    None
+}
+
+/// harvest_sim.pack. stock: layout index -> units (default: full).
+pub fn pack(field: &Field, crew: &[Worker], stock: Option<&Stock>, clock_extra: f64, speed_mult: f64) -> Pack {
+    let gx0 = field.minx - 1;
+    let gy0 = field.miny - 1;
+    let gw = field.maxx - field.minx + 3;
+    let gh = field.maxy - field.miny + 3;
+    let mut grid = vec![EMPTY; (gw * gh) as usize];
+    for (&k, &s) in &field.cells {
+        let gx = tx(k) - gx0;
+        let gy = ty(k) - gy0;
+        if gx >= 0 && gx < gw && gy >= 0 && gy < gh {
+            grid[(gy * gw + gx) as usize] = s;
+        }
+    }
+    let n = field.n;
+    let nw = crew.len();
+    let mut p = Pack {
+        gx0,
+        gy0,
+        gw,
+        gh,
+        grid,
+        n,
+        kind: vec![0; n],
+        cx: vec![0.0; n],
+        cy: vec![0.0; n],
+        cr: vec![0.0; n],
+        bx0: vec![0.0; n],
+        by0: vec![0.0; n],
+        bx1: vec![0.0; n],
+        by1: vec![0.0; n],
+        res: vec![0; n],
+        held: vec![0; n],
+        bps: vec![0; n],
+        need: vec![0; n],
+        eff: vec![0; n],
+        ea: vec![0.0; n],
+        el: vec![0; n],
+        ex: vec![0; n],
+        eff1: vec![0; n],
+        ea1: vec![0.0; n],
+        el1: vec![0; n],
+        ex1: vec![0; n],
+        rk1: field.rk1.clone(),
+        f_off: vec![0; n + 1],
+        f_tg: vec![],
+        ov: vec![-1; (gw * gh) as usize],
+        w_off: vec![0; (gw * gh + 1) as usize],
+        w_idx: vec![],
+        nw,
+        w_speed: vec![0.0; nw],
+        w_mult: vec![0.0; nw],
+        town_mult: speed_mult,
+        w_pick: vec![0.0; nw],
+        w_fast: vec![0; nw * 5],
+        w_mast: vec![0; nw * 5],
+        w_build: vec![0; nw],
+        w_pierce: vec![0; nw * 5],
+        clock0: 0.0,
+        dt: 1.0 / field.fps,
+        jit: if field.frame_jitter != 0.0 && !field.frame_jitter.is_nan() { field.frame_jitter } else { 0.0 },
+        bottom_top: field.bottom_top,
+        player_y: field.player_y,
+        top: field.oob_top,
+        left: field.oob_left,
+        right: field.oob_right,
+        chars: crew.iter().map(|w| w.ch.clone()).collect(),
+    };
+    for (&k, &i) in &field.ov {
+        let gx = tx(k) - gx0;
+        let gy = ty(k) - gy0;
+        if gx >= 0 && gx < gw && gy >= 0 && gy < gh {
+            p.ov[(gy * gw + gx) as usize] = i as i32;
+        }
+    }
+    for i in 0..n {
+        p.kind[i] = match field.kind[i] {
+            None => 0,
+            Some(Kind::Sq) => 1,
+            Some(Kind::Circ) => 2,
+            Some(Kind::Wheat) => 3,
+        };
+        if let Some((a, b, c)) = field.circ[i] {
+            if field.kind[i] == Some(Kind::Circ) {
+                p.cx[i] = a;
+                p.cy[i] = b;
+                p.cr[i] = c;
+            }
+        }
+        if let Some((a, b, c, d)) = field.boxes[i] {
+            if field.kind[i] == Some(Kind::Wheat) {
+                p.bx0[i] = a;
+                p.by0[i] = b;
+                p.bx1[i] = c;
+                p.by1[i] = d;
+            }
+        }
+        if let Some(r) = &field.res[i] {
+            p.res[i] = rcode(r);
+            p.held[i] = match stock.and_then(|s| s.get(&i)) {
+                Some(v) => i32_of(v.trunc().max(0.0)),
+                None => i32_of(field.cap[i]),
+            };
+        }
+        p.bps[i] = field.bp_state[i];
+        p.need[i] = i32_of(field.bp_need[i]);
+        let mut tg: Option<Vec<usize>> = None;
+        if let Some(e) = &field.effect[i] {
+            tg = put_effect(e, &mut p.eff, &mut p.ea, &mut p.el, &mut p.ex, i);
+        }
+        if let Some(e1) = &field.effect1[i] {
+            let tg1 = put_effect(e1, &mut p.eff1, &mut p.ea1, &mut p.el1, &mut p.ex1, i);
+            if tg.is_none() {
+                tg = tg1; // a fort's targets do not depend on its level
+            }
+        }
+        if let Some(t) = tg {
+            p.f_tg.extend_from_slice(&t);
+        }
+        p.f_off[i + 1] = p.f_tg.len();
+    }
+    for gy in 0..gh {
+        for gx in 0..gw {
+            if let Some(a) = field.wheat_cells.get(&tkey(gx + gx0, gy + gy0)) {
+                let mut s = a.clone();
+                s.sort();
+                p.w_idx.extend(s);
+            }
+            p.w_off[(gy * gw + gx + 1) as usize] = p.w_idx.len();
+        }
+    }
+    let mut clock_sum = 0.0;
+    for (q, w) in crew.iter().enumerate() {
+        let up = &w.upg;
+        let g = |k: &str| up.get(k).copied().unwrap_or(0.0);
+        p.w_speed[q] = BASE_SPEED * speed_mult * w.speed_mult;
+        p.w_mult[q] = w.speed_mult;
+        p.w_pick[q] = w.pickup;
+        for c in 1..=4 {
+            let f = faster(c);
+            let fb = hu_bonus(f, g(f));
+            p.w_fast[q * 5 + c as usize] = if fb != 0.0 && !fb.is_nan() { i32_of(fb) } else { 1 };
+            p.w_mast[q * 5 + c as usize] = master(c).map(|m| i32_of(g(m))).unwrap_or(0);
+        }
+        p.w_build[q] = i32_of(1.0 + g("kMoreBuildPts"));
+        p.w_pierce[q * 5 + 2] = (g("kPierceWood") != 0.0) as i32;
+        p.w_pierce[q * 5 + 3] = (g("kPierceStone") != 0.0) as i32;
+        clock_sum += CLOCK_PER_WORKER + w.clock_bonus;
+    }
+    p.clock0 = BASE_CLOCK + clock_extra + clock_sum;
+    p
+}
+
+/// JS Math.min of two numbers (NaN when either is NaN).
+#[inline]
+fn js_min(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else {
+        a.min(b)
+    }
+}
+
+/// harvest_sim.wheat_region: grid indices (pack frame) whose pickup lookup lists a wheat field with this pickup box.
+pub fn wheat_region(bx: (f64, f64, f64, f64), gx0: i64, gy0: i64, gw: i64, gh: i64) -> Vec<usize> {
+    let (x0, y0, x1, y1) = bx;
+    let r = 0.125 + 2.0;
+    let mut out = Vec::new();
+    for x in ((x0 - r) / TILE + 0.5).floor() as i64..=((x1 + r) / TILE + 0.5).floor() as i64 {
+        for y in ((y0 - r) / TILE + 0.5).floor() as i64..=((y1 + r) / TILE + 0.5).floor() as i64 {
+            let (gx, gy) = (x - gx0, y - gy0);
+            if gx >= 0 && gx < gw && gy >= 0 && gy < gh {
+                out.push((gy * gw + gx) as usize);
+            }
+        }
+    }
+    out
+}
+
+fn wheat_box(gd: &GameData, b: &Bld) -> (f64, f64, f64, f64) {
+    let (cx, cy) = centre(gd, b);
+    let fp = gd.footprint(&b.ty, b.rot);
+    let hx = (fp.w as f64 * WHEAT_BOX) / 2.0;
+    let hy = (fp.h as f64 * WHEAT_BOX) / 2.0;
+    (cx - hx, cy - hy, cx + hx, cy + hy)
+}
+
+type PosKey = (usize, i64, i64, i64);
+
+fn pos_key(gd: &GameData, b: &Bld) -> PosKey {
+    (gd.tix(&b.ty).unwrap_or(usize::MAX), b.x, b.y, b.rot)
+}
+
+/// harvest_sim.PackBuilder: pack(Field::new(L, ...), crew, None, clock_extra, speed_mult) for the same buildings at
+/// other positions without a new Field: the grid, circle centres, wheat boxes and lists and Iron Fortress targets are
+/// redone, everything else is shared with the first pack.
+pub struct PackBuilder {
+    pub p0: Pack,
+    base_grid: Vec<i32>,
+    solid: Vec<usize>,
+    circ: Vec<usize>,
+    /// circle buildings whose circle reaches other cells (partial_circle).
+    pub ovb: Vec<usize>,
+    ov_memo: FxHashMap<PosKey, std::rc::Rc<Vec<usize>>>,
+    wheat: Vec<usize>,
+    forts: Vec<usize>,
+    bp_targets: Vec<usize>,
+    cell_memo: FxHashMap<PosKey, std::rc::Rc<Vec<usize>>>,
+    wreg_memo: FxHashMap<PosKey, std::rc::Rc<Vec<usize>>>,
+}
+
+impl PackBuilder {
+    pub fn new(gd: &GameData, field: &Field, layout: &[Bld], crew: &[Worker], clock_extra: f64, speed_mult: f64) -> PackBuilder {
+        let p0 = pack(field, crew, None, clock_extra, speed_mult);
+        let mut base_grid = vec![EMPTY; (p0.gw * p0.gh) as usize];
+        for (&k, &sh) in &field.cells {
+            let gx = tx(k) - p0.gx0;
+            let gy = ty(k) - p0.gy0;
+            if sh < 0 && gx >= 0 && gx < p0.gw && gy >= 0 && gy < p0.gh {
+                base_grid[(gy * p0.gw + gx) as usize] = sh;
+            }
+        }
+        let n = field.n;
+        let solid: Vec<usize> = (0..n).filter(|&i| matches!(field.kind[i], Some(Kind::Sq) | Some(Kind::Circ))).collect();
+        let circ: Vec<usize> = (0..n).filter(|&i| field.kind[i] == Some(Kind::Circ)).collect();
+        let ovb = circ.iter().copied().filter(|&i| partial_circle(gd, &layout[i].ty)).collect();
+        let is_fort = |e: &Option<Effect>| matches!(e, Some(Effect::Fort { .. }));
+        let forts = (0..n).filter(|&i| is_fort(&field.effect[i]) || is_fort(&field.effect1[i])).collect();
+        let bp_targets = (0..n).filter(|&j| field.bp_state[j] != 0).collect();
+        PackBuilder {
+            p0,
+            base_grid,
+            solid,
+            circ,
+            ovb,
+            ov_memo: FxHashMap::default(),
+            wheat: field.wheat.clone(),
+            forts,
+            bp_targets,
+            cell_memo: FxHashMap::default(),
+            wreg_memo: FxHashMap::default(),
+        }
+    }
+
+    fn cells(&mut self, gd: &GameData, b: &Bld) -> std::rc::Rc<Vec<usize>> {
+        let key = pos_key(gd, b);
+        let p0 = &self.p0;
+        self.cell_memo
+            .entry(key)
+            .or_insert_with(|| {
+                let mut out = Vec::new();
+                for (x, y) in cells_of(gd, b) {
+                    let (gx, gy) = (x - p0.gx0, y - p0.gy0);
+                    if gx >= 0 && gx < p0.gw && gy >= 0 && gy < p0.gh {
+                        out.push((gy * p0.gw + gx) as usize);
+                    }
+                }
+                std::rc::Rc::new(out)
+            })
+            .clone()
+    }
+
+    /// Pack grid indices of circle_overlay_cells(b).
+    pub fn overlay_of(&mut self, gd: &GameData, b: &Bld) -> std::rc::Rc<Vec<usize>> {
+        let key = pos_key(gd, b);
+        let p0 = &self.p0;
+        self.ov_memo
+            .entry(key)
+            .or_insert_with(|| {
+                let (cx, cy) = centre(gd, b);
+                let r = gd.def(&b.ty).tile_size.unwrap_or([1, 1])[0] as f64 * HALF;
+                let mut out = Vec::new();
+                for (x, y) in circle_overlay_cells(gd, b, (cx, cy, r)) {
+                    let (gx, gy) = (x - p0.gx0, y - p0.gy0);
+                    if gx >= 0 && gx < p0.gw && gy >= 0 && gy < p0.gh {
+                        out.push((gy * p0.gw + gx) as usize);
+                    }
+                }
+                std::rc::Rc::new(out)
+            })
+            .clone()
+    }
+
+    /// Pack grid indices whose pickup lookup lists wheat field b.
+    pub fn wheat_cells_of(&mut self, gd: &GameData, b: &Bld) -> std::rc::Rc<Vec<usize>> {
+        let key = pos_key(gd, b);
+        let p0 = &self.p0;
+        self.wreg_memo.entry(key).or_insert_with(|| std::rc::Rc::new(wheat_region(wheat_box(gd, b), p0.gx0, p0.gy0, p0.gw, p0.gh))).clone()
+    }
+
+    pub fn build(&mut self, gd: &GameData, l: &[Bld]) -> Pack {
+        let mut p = self.p0.clone();
+        let mut grid = self.base_grid.clone();
+        for k in 0..self.solid.len() {
+            let i = self.solid[k];
+            for &c in self.cells(gd, &l[i]).iter() {
+                grid[c] = i as i32;
+            }
+        }
+        p.grid = grid;
+        if !self.ovb.is_empty() {
+            let mut ov = vec![-1i32; (self.p0.gw * self.p0.gh) as usize];
+            for k in 0..self.ovb.len() {
+                let i = self.ovb[k];
+                for &q in self.overlay_of(gd, &l[i]).iter() {
+                    if ov[q] < 0 {
+                        ov[q] = i as i32;
+                    }
+                }
+            }
+            p.ov = ov;
+        }
+        for &i in &self.circ {
+            let (cx, cy) = centre(gd, &l[i]);
+            p.cx[i] = cx;
+            p.cy[i] = cy;
+        }
+        if !self.wheat.is_empty() {
+            let nc = (self.p0.gw * self.p0.gh) as usize;
+            let mut lists: Vec<Vec<usize>> = vec![Vec::new(); nc];
+            for k in 0..self.wheat.len() {
+                let i = self.wheat[k];
+                let (a, b, c, d) = wheat_box(gd, &l[i]);
+                p.bx0[i] = a;
+                p.by0[i] = b;
+                p.bx1[i] = c;
+                p.by1[i] = d;
+                for &q in self.wheat_cells_of(gd, &l[i]).iter() {
+                    lists[q].push(i);
+                }
+            }
+            let mut w_off = vec![0usize; nc + 1];
+            let mut w_idx = Vec::new();
+            for c in 0..nc {
+                w_idx.extend_from_slice(&lists[c]);
+                w_off[c + 1] = w_idx.len();
+            }
+            p.w_off = w_off;
+            p.w_idx = w_idx;
+        }
+        if !self.forts.is_empty() {
+            let n = self.p0.n;
+            let mut f_off = vec![0usize; n + 1];
+            let mut ftg = Vec::new();
+            for i in 0..n {
+                if self.forts.contains(&i) {
+                    for &j in &self.bp_targets {
+                        if j != i && in_range(gd, &l[i], &l[j]) {
+                            ftg.push(j);
+                        }
+                    }
+                }
+                f_off[i + 1] = ftg.len();
+            }
+            p.f_off = f_off;
+            p.f_tg = ftg;
+        }
+        p
+    }
+}
+
+/// harvest_sim.StockDraws: sample_stock(params, PyRandom(seed * 1000 + k + 1)) for run k with the draws kept, and the
+/// stock as ensemble_stock sets it (held(params, k, base): base = the pack's own held).
+#[derive(Default)]
+pub struct StockDraws {
+    pub seed: i64,
+    u: FxHashMap<usize, Vec<f64>>,
+}
+
+impl StockDraws {
+    pub fn new(seed: i64) -> Self {
+        StockDraws { seed, u: FxHashMap::default() }
+    }
+
+    pub fn held(&mut self, params: &[StockParam], k: usize, base: &[i32]) -> Vec<i32> {
+        let need = params.len();
+        let seed = self.seed;
+        let u = self.u.entry(k).or_default();
+        if u.len() < need || u.is_empty() {
+            let mut rnd = PyRandom::from_i64(seed * 1000 + k as i64 + 1);
+            *u = (0..need.max(64)).map(|_| rnd.random()).collect();
+        }
+        let mut out = base.to_vec();
+        let mut j = 0;
+        for &(i, cap, g, f) in params {
+            let v = if f == 0.0 || f.is_nan() {
+                // a fractional cap is rounded stochastically, as sample_stock
+                if cap.trunc() == cap {
+                    cap
+                } else {
+                    let x = (cap + u[j]).trunc();
+                    j += 1;
+                    x
+                }
+            } else {
+                let x = js_min(cap, ((g * u[j]) / f).trunc());
+                j += 1;
+                x
+            };
+            let t = v.trunc();
+            out[i] = i32_of(if t.is_nan() { f64::NAN } else { t.max(0.0) });
+        }
+        out
+    }
+}
+
+/// What one harvest read (harvest_sim run_py/run_c `seen`): grid cells its raycasts examined, grid cells its wheat
+/// pickup looked up, and layout indices whose state it read. Flags, one byte per cell / building (reuse.rs reuses a
+/// run when a layout change touches none of them).
+#[derive(Clone, Debug)]
+pub struct Seen {
+    pub ray: Vec<u8>,
+    pub pick: Vec<u8>,
+    pub shape: Vec<u8>,
+}
+
+impl Seen {
+    pub fn new(p: &Pack) -> Seen {
+        let nc = (p.gw * p.gh) as usize;
+        Seen { ray: vec![0; nc], pick: vec![0; nc], shape: vec![0; p.n.max(1)] }
+    }
+}
+
+/// One timed event of a traced harvest, for the replay: (t, worker, shape index (walls < 0), kind, amount). Kind 0 is a
+/// bounce (amount: speed after it), 1 units taken, 2 build points, 3 Gold Mine gold.
+pub type RunEvent = (f64, usize, i32, u8, f64);
+
+thread_local! {
+    static SIM_HARVESTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many single harvests `run` has simulated in this thread (for the search's live progress; never reset, so read
+/// it as a difference).
+pub fn sim_count() -> u64 {
+    SIM_HARVESTS.with(|c| c.get())
+}
+
+/// One harvest's raw result (run_py's tuple).
+#[derive(Clone, Debug)]
+pub struct RunResult {
+    pub bounces: Vec<i32>,
+    pub took: Vec<i32>,
+    pub bp: Vec<i32>,
+    pub gold: i64,
+    pub wall_bounces: i64,
+    pub duration: f64,
+    pub ends: Vec<f64>,
+    pub paths: Option<Vec<Vec<[f64; 3]>>>,
+    pub wb: Vec<i32>,
+    pub wt: Vec<i32>,
+}
+
+/// Scratch buffers reused across runs (no allocation in the hot loop).
+#[derive(Default)]
+pub struct RunScratch {
+    bx: Vec<f64>,
+    by: Vec<f64>,
+    bdx: Vec<f64>,
+    bdy: Vec<f64>,
+    bsp: Vec<f64>,
+    bflag: Vec<u8>,
+    bw: Vec<usize>,
+    btouch: Vec<Vec<usize>>,
+    now: Vec<usize>,
+    alive: Vec<u8>,
+    held: Vec<i32>,
+    need: Vec<i32>,
+    mast_n: Vec<i32>,
+    /// When Some, run_full appends every bounce as (t, worker, shape, x, y): run_py's ("at", ...) log, which the pocket
+    /// check (buy_next.pocket_spans) reads.
+    pub at_log: Option<Vec<(f64, usize, i32, f64, f64)>>,
+}
+
+/// harvest_sim.run_py: the harvest loop on a Pack.
+pub fn run(p: &Pack, lx: f64, ax: f64, ay: f64, seed: u64, trace: bool, held0: Option<&[i32]>) -> RunResult {
+    let mut s = RunScratch::default();
+    run_with(p, lx, ax, ay, seed, trace, held0, &mut s)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn run_with(p: &Pack, lx: f64, ax0: f64, ay0: f64, seed: u64, trace: bool, held0: Option<&[i32]>, sc: &mut RunScratch) -> RunResult {
+    run_full(p, lx, ax0, ay0, seed, trace, held0, sc, None, None)
+}
+
+#[inline]
+fn splitmix(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E3779B97F4A7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+    z ^ (z >> 31)
+}
+
+/// The harvest loop with what it read (`seen`) and its timeline (`events`) recorded when given.
+#[allow(clippy::too_many_arguments)]
+pub fn run_full(
+    p: &Pack,
+    lx: f64,
+    ax0: f64,
+    ay0: f64,
+    seed: u64,
+    trace: bool,
+    held0: Option<&[i32]>,
+    sc: &mut RunScratch,
+    mut seen: Option<&mut Seen>,
+    mut events: Option<&mut Vec<RunEvent>>,
+) -> RunResult {
+    SIM_HARVESTS.with(|c| c.set(c.get() + 1));
+    let mut at_log = sc.at_log.take();
+    let n = p.n;
+    let (gx0, gy0, gw, gh) = (p.gx0, p.gy0, p.gw, p.gh);
+    let grid = &p.grid;
+    let ovl = &p.ov;
+    let kind = &p.kind;
+    let res = &p.res;
+    let held = &mut sc.held;
+    held.clear();
+    held.extend_from_slice(held0.unwrap_or(&p.held));
+    let alive = &mut sc.alive;
+    alive.clear();
+    for i in 0..n {
+        alive.push(((kind[i] == 1 || kind[i] == 2) && (res[i] == 0 || held[i] > 0)) as u8);
+    }
+    let need = &mut sc.need;
+    need.clear();
+    need.extend_from_slice(&p.need);
+    // scaffold / upgrade state now (0 once complete); completed during this harvest: its effect is now eff1 / ...
+    let mut bst: Vec<i32> = p.bps.clone();
+    let mut done = vec![0u8; n];
+    let mut town_mult = p.town_mult;
+    let mut rk_on = false; // a Road Keeper completed: later launches use BASE_SPEED x town_mult x w_mult
+    let mut bounces = vec![0i32; n];
+    let mut took = vec![0i32; n];
+    let mut bp = vec![0i32; n];
+    let mut gold: i64 = 0;
+    let mut wallb: i64 = 0;
+    let mut rng: u64 = seed;
+    let mut frs: u64 = seed ^ FRAME_SALT; // frame-time stream (p.jit > 0)
+    let jit = p.jit;
+    let mut clock = p.clock0;
+    let dt0 = p.dt;
+    let an = (ax0 * ax0 + ay0 * ay0).sqrt();
+    let ax = ax0 / an;
+    let ay = ay0 / an;
+    let nw = p.nw;
+    let mast_n = &mut sc.mast_n;
+    mast_n.clear();
+    mast_n.resize(nw * 5, 0);
+    let (bx, by, bdx, bdy, bsp, bflag, bw, btouch) =
+        (&mut sc.bx, &mut sc.by, &mut sc.bdx, &mut sc.bdy, &mut sc.bsp, &mut sc.bflag, &mut sc.bw, &mut sc.btouch);
+    bx.clear();
+    by.clear();
+    bdx.clear();
+    bdy.clear();
+    bsp.clear();
+    bflag.clear();
+    bw.clear();
+    btouch.clear();
+    let now = &mut sc.now;
+    let mut ends = vec![0.0f64; nw];
+    let mut wb = vec![0i32; nw];
+    let mut wt = vec![0i32; nw * 5];
+    let mut paths: Option<Vec<Vec<[f64; 3]>>> = if trace { Some(vec![Vec::new(); nw]) } else { None };
+    let mut t = 0.0f64;
+    let mut nxt = 0usize;
+    let mut last = -999.0f64;
+    let bt = p.bottom_top;
+    loop {
+        // TimeMgr.MyUpdate: a frame faster than 60 fps runs one fixed update with that frame's own delta
+        let mut dt = dt0;
+        if jit > 0.0 {
+            let z = splitmix(&mut frs);
+            dt = dt0 * (1.0 + jit * ((z >> 11) as f64 * 1.1102230246251565e-16 * 2.0 - 1.0));
+        }
+        if nxt < nw && t - last >= LAUNCH_GAP {
+            bx.push(lx);
+            by.push(p.player_y);
+            bdx.push(ax);
+            bdy.push(ay);
+            bsp.push(if rk_on { BASE_SPEED * town_mult * p.w_mult[nxt] } else { p.w_speed[nxt] });
+            bflag.push(0);
+            btouch.push(Vec::new());
+            bw.push(nxt);
+            if let Some(ps) = paths.as_mut() {
+                ps[nxt].push([lx, p.player_y, t]);
+            }
+            last = t;
+            nxt += 1;
+        }
+        let mut k = 0usize;
+        while k < bx.len() {
+            let wi = bw[k];
+            let mut dist = bsp[k] * dt;
+            let mut sub = 0;
+            let mut removed = false;
+            while dist > 0.0 && sub < MAX_SUBSTEPS {
+                let (x, y, dx, dy) = (bx[k], by[k], bdx[k], bdy[k]);
+                let tx_ = x + dx * dist;
+                let ty_ = y + dy * dist;
+                // ---- raycast (grid DDA)
+                let mut hit_s = EMPTY;
+                let (mut th, mut hnx, mut hny) = (0.0f64, 0.0f64, 0.0f64);
+                let mut cx = (x / TILE + 0.5).floor() as i64;
+                let mut cy = (y / TILE + 0.5).floor() as i64;
+                let (sx, mut tmx, tdx): (i64, f64, f64);
+                if dx > 0.0 {
+                    sx = 1;
+                    tmx = ((cx as f64 + 0.5) * TILE - x) / dx;
+                    tdx = TILE / dx;
+                } else if dx < 0.0 {
+                    sx = -1;
+                    tmx = ((cx as f64 - 0.5) * TILE - x) / dx;
+                    tdx = -TILE / dx;
+                } else {
+                    sx = 0;
+                    tmx = 1e300;
+                    tdx = 1e300;
+                }
+                let (sy, mut tmy, tdy): (i64, f64, f64);
+                if dy > 0.0 {
+                    sy = 1;
+                    tmy = ((cy as f64 + 0.5) * TILE - y) / dy;
+                    tdy = TILE / dy;
+                } else if dy < 0.0 {
+                    sy = -1;
+                    tmy = ((cy as f64 - 0.5) * TILE - y) / dy;
+                    tdy = -TILE / dy;
+                } else {
+                    sy = 0;
+                    tmy = 1e300;
+                    tdy = 1e300;
+                }
+                let mut t_in = 0.0f64;
+                let mut axis = 0;
+                let mut first = true;
+                let skipb = y < bt;
+                while t_in <= dist {
+                    let gx = cx - gx0;
+                    let gy = cy - gy0;
+                    let s: i32;
+                    let mut o: i32 = -1;
+                    if gx >= 0 && gx < gw && gy >= 0 && gy < gh {
+                        let ci = (gy * gw + gx) as usize;
+                        s = grid[ci];
+                        o = ovl[ci];
+                        if let Some(sn) = seen.as_deref_mut() {
+                            sn.ray[ci] = 1;
+                            if s >= 0 {
+                                sn.shape[s as usize] = 1;
+                            }
+                            if o >= 0 {
+                                sn.shape[o as usize] = 1;
+                            }
+                        }
+                    } else {
+                        s = WALL;
+                    }
+                    let mut found = false;
+                    let t_out = if tmx < tmy { tmx } else { tmy };
+                    if s != EMPTY && (s < 0 || alive[s as usize] != 0) {
+                        if s >= 0 && kind[s as usize] == 2 {
+                            let su = s as usize;
+                            let ox = x - p.cx[su];
+                            let oy = y - p.cy[su];
+                            let r = p.cr[su];
+                            let bq = ox * dx + oy * dy;
+                            let cq = ox * ox + oy * oy - r * r;
+                            let disc = bq * bq - cq;
+                            if disc >= 0.0 {
+                                let tt = -bq - disc.sqrt();
+                                if tt >= 0.0 && tt >= t_in - 1e-9 && tt <= t_out && tt <= dist {
+                                    hit_s = s;
+                                    th = tt;
+                                    hnx = (x + dx * tt - p.cx[su]) / r;
+                                    hny = (y + dy * tt - p.cy[su]) / r;
+                                    found = true;
+                                }
+                            }
+                        } else if !first {
+                            hit_s = s;
+                            th = t_in;
+                            if axis == 1 {
+                                hnx = -(sx as f64);
+                                hny = 0.0;
+                            } else {
+                                hnx = 0.0;
+                                hny = -(sy as f64);
+                            }
+                            found = true;
+                        }
+                    }
+                    if o >= 0 && o != s && alive[o as usize] != 0 {
+                        // a circle reaching into this cell from outside its footprint
+                        let ou = o as usize;
+                        let ox = x - p.cx[ou];
+                        let oy = y - p.cy[ou];
+                        let r = p.cr[ou];
+                        let bq = ox * dx + oy * dy;
+                        let cq = ox * ox + oy * oy - r * r;
+                        let disc = bq * bq - cq;
+                        if disc >= 0.0 {
+                            let tt = -bq - disc.sqrt();
+                            if tt >= 0.0 && tt >= t_in - 1e-9 && tt <= t_out && tt <= dist && (!found || tt < th) {
+                                hit_s = o;
+                                th = tt;
+                                hnx = (x + dx * tt - p.cx[ou]) / r;
+                                hny = (y + dy * tt - p.cy[ou]) / r;
+                                found = true;
+                            }
+                        }
+                    }
+                    if found {
+                        break;
+                    }
+                    first = false;
+                    if tmx < tmy {
+                        t_in = tmx;
+                        tmx += tdx;
+                        cx += sx;
+                        axis = 1;
+                    } else {
+                        t_in = tmy;
+                        tmy += tdy;
+                        cy += sy;
+                        axis = 2;
+                    }
+                }
+                // ---- the bottom wall: the plane y = bt, unless the ray starts below it (inside the collider)
+                if !skipb && dy < 0.0 {
+                    let tb = (bt - y) / dy;
+                    if tb <= dist && (hit_s == EMPTY || tb < th) {
+                        hit_s = BOTTOM;
+                        th = tb;
+                        hnx = 0.0;
+                        hny = 1.0;
+                    }
+                }
+                // ---- hit handling
+                let (nx_, ny_);
+                if hit_s == EMPTY {
+                    nx_ = tx_;
+                    ny_ = ty_;
+                    dist = 0.0;
+                } else {
+                    let s = hit_s;
+                    let mut bounce = true;
+                    wb[wi] += 1;
+                    if s < 0 {
+                        wallb += 1;
+                    } else {
+                        let su = s as usize;
+                        let rc = res[su];
+                        if rc != 0 {
+                            if held[su] > 0 {
+                                let ri = wi * 5 + rc as usize;
+                                let mut amt = p.w_fast[ri];
+                                if amt > held[su] {
+                                    amt = held[su];
+                                }
+                                held[su] -= amt;
+                                took[su] += amt;
+                                if let Some(ev) = events.as_deref_mut() {
+                                    ev.push((t, wi, s, 1, amt as f64));
+                                }
+                                wt[ri] += amt;
+                                let ml = p.w_mast[ri];
+                                if ml != 0 && mast_n[ri] < MASTER_MAX {
+                                    mast_n[ri] += 1;
+                                    clock += MASTER_SECS * ml as f64;
+                                }
+                                if held[su] <= 0 {
+                                    alive[su] = 0;
+                                }
+                            }
+                            if p.w_pierce[wi * 5 + rc as usize] != 0 {
+                                bounce = false;
+                            }
+                        } else {
+                            // GetHitByWorker: an upgrade takes its points, then its effect (at the new level once
+                            // complete); a scaffold only takes its points and is an ordinary building from the next hit on
+                            let st = bst[su];
+                            if st != 0 {
+                                let mut add = p.w_build[wi];
+                                if add > need[su] {
+                                    add = need[su];
+                                }
+                                need[su] -= add;
+                                bp[su] += add;
+                                if let Some(ev) = events.as_deref_mut() {
+                                    ev.push((t, wi, s, 2, add as f64));
+                                }
+                                if need[su] <= 0 {
+                                    bst[su] = 0;
+                                    done[su] = 1;
+                                    if p.rk1[su] != 0.0 {
+                                        town_mult += p.rk1[su];
+                                        rk_on = true;
+                                    }
+                                }
+                            }
+                            let d = done[su] != 0;
+                            let (e, ea_, el_, ex_) =
+                                if d { (p.eff1[su], p.ea1[su], p.el1[su], p.ex1[su]) } else { (p.eff[su], p.ea[su], p.el[su], p.ex[su]) };
+                            if e != 0 && st != 1 {
+                                if e == 1 {
+                                    if bounces[su] < el_ {
+                                        let z = splitmix(&mut rng);
+                                        let m = ea_.trunc() as i64 as u64;
+                                        let g = 1 + (z % m) as i64 + ex_ as i64;
+                                        gold += g;
+                                        if let Some(ev) = events.as_deref_mut() {
+                                            ev.push((t, wi, s, 3, g as f64));
+                                        }
+                                    }
+                                } else if e == 2 {
+                                    if bounces[su] < el_ {
+                                        bsp[k] *= ea_;
+                                    }
+                                } else if e == 3 {
+                                    if bounces[su] < el_ {
+                                        clock += ea_;
+                                    }
+                                } else {
+                                    let a_ = ea_.trunc() as i32;
+                                    for q in p.f_off[su]..p.f_off[su + 1] {
+                                        let j = p.f_tg[q];
+                                        if bst[j] != 0 {
+                                            let add = if a_ < need[j] { a_ } else { need[j] };
+                                            need[j] -= add;
+                                            bp[j] += add;
+                                            if let Some(ev) = events.as_deref_mut() {
+                                                ev.push((t, wi, j as i32, 2, add as f64));
+                                            }
+                                            if need[j] <= 0 {
+                                                bst[j] = 0;
+                                                done[j] = 1;
+                                                if p.rk1[j] != 0.0 {
+                                                    town_mult += p.rk1[j];
+                                                    rk_on = true;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        bounces[su] += 1;
+                    }
+                    if !bounce {
+                        nx_ = tx_;
+                        ny_ = ty_;
+                        dist = 0.0;
+                    } else {
+                        let hx = x + dx * th;
+                        let hy = y + dy * th;
+                        let d2 = dx * hnx + dy * hny;
+                        let mut rx = dx - 2.0 * d2 * hnx;
+                        let mut ry = dy - 2.0 * d2 * hny;
+                        let rn = (rx * rx + ry * ry).sqrt();
+                        rx /= rn;
+                        ry /= rn;
+                        bdx[k] = rx;
+                        bdy[k] = ry;
+                        nx_ = hx + rx * SKIN;
+                        ny_ = hy + ry * SKIN;
+                        let ex_ = nx_ - x;
+                        let ey_ = ny_ - y;
+                        dist -= (ex_ * ex_ + ey_ * ey_).sqrt();
+                        let sp = bsp[k] + ACCEL;
+                        bsp[k] = if sp < MAX_SPEED { sp } else { MAX_SPEED };
+                        bflag[k] = 1;
+                    }
+                }
+                // ---- bounds (only while moving down)
+                if bdy[k] < 0.0 && (ny_ < p.player_y || ny_ > p.top || nx_ < p.left || nx_ > p.right) {
+                    removed = true;
+                    ends[wi] = -t - 1e-9;
+                    if let Some(ps) = paths.as_mut() {
+                        ps[wi].push([nx_, ny_, t]);
+                    }
+                    break;
+                }
+                // ---- wheat pickup at the position before this sub-step
+                let gx = (x / TILE + 0.5).floor() as i64 - gx0;
+                let gy = (y / TILE + 0.5).floor() as i64 - gy0;
+                let ci: i64 = if gx >= 0 && gx < gw && gy >= 0 && gy < gh { gy * gw + gx } else { -1 };
+                let lo = if ci >= 0 { p.w_off[ci as usize] } else { 0 };
+                let hi = if ci >= 0 { p.w_off[ci as usize + 1] } else { 0 };
+                if ci >= 0 {
+                    if let Some(sn) = seen.as_deref_mut() {
+                        sn.pick[ci as usize] = 1;
+                        for q in lo..hi {
+                            sn.shape[p.w_idx[q]] = 1;
+                        }
+                    }
+                }
+                if lo < hi || !btouch[k].is_empty() {
+                    let pr = p.w_pick[wi];
+                    now.clear();
+                    for q in lo..hi {
+                        let i = p.w_idx[q];
+                        let qx = if x < p.bx0[i] {
+                            p.bx0[i]
+                        } else if x > p.bx1[i] {
+                            p.bx1[i]
+                        } else {
+                            x
+                        };
+                        let qy = if y < p.by0[i] {
+                            p.by0[i]
+                        } else if y > p.by1[i] {
+                            p.by1[i]
+                        } else {
+                            y
+                        };
+                        if (x - qx) * (x - qx) + (y - qy) * (y - qy) <= pr * pr {
+                            now.push(i);
+                        }
+                    }
+                    for &i in now.iter() {
+                        if !btouch[k].contains(&i) || bflag[k] != 0 {
+                            bounces[i] += 1;
+                            if held[i] > 0 {
+                                let ri = wi * 5 + 1;
+                                let mut amt = p.w_fast[ri];
+                                if amt > held[i] {
+                                    amt = held[i];
+                                }
+                                held[i] -= amt;
+                                took[i] += amt;
+                                if let Some(ev) = events.as_deref_mut() {
+                                    ev.push((t, wi, i as i32, 1, amt as f64));
+                                }
+                                wt[ri] += amt;
+                                let ml = p.w_mast[ri];
+                                if ml != 0 && mast_n[ri] < MASTER_MAX {
+                                    mast_n[ri] += 1;
+                                    clock += MASTER_SECS * ml as f64;
+                                }
+                            }
+                            bflag[k] = 0;
+                        }
+                    }
+                    btouch[k].clear();
+                    btouch[k].extend_from_slice(now);
+                }
+                bx[k] = nx_;
+                by[k] = ny_;
+                if hit_s != EMPTY {
+                    if let Some(ps) = paths.as_mut() {
+                        ps[wi].push([nx_, ny_, t]);
+                    }
+                    if let Some(ev) = events.as_deref_mut() {
+                        ev.push((t, wi, hit_s, 0, bsp[k]));
+                    }
+                    if let Some(a) = at_log.as_mut() {
+                        a.push((t, wi, hit_s, nx_, ny_));
+                    }
+                }
+                sub += 1;
+            }
+            if removed {
+                bx.remove(k);
+                by.remove(k);
+                bdx.remove(k);
+                bdy.remove(k);
+                bsp.remove(k);
+                bflag.remove(k);
+                bw.remove(k);
+                btouch.remove(k);
+            } else {
+                k += 1;
+            }
+        }
+        t += dt;
+        clock -= dt;
+        if clock <= 0.0 {
+            for q in 0..bx.len() {
+                ends[bw[q]] = t;
+                if let Some(ps) = paths.as_mut() {
+                    ps[bw[q]].push([bx[q], by[q], t]);
+                }
+            }
+            break;
+        }
+        if nxt >= nw && bx.is_empty() {
+            break;
+        }
+    }
+    sc.at_log = at_log;
+    RunResult { bounces, took, bp, gold, wall_bounces: wallb, duration: t, ends, paths, wb, wt }
+}
+
+// ---------------------------------------------------------------- launches
+
+/// A launch: world x and aim vector (x right, y up).
+pub type LaunchXY = (f64, [f64; 2]);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Dist {
+    Uniform,
+    Normal,
+}
+impl Dist {
+    pub fn parse(s: &str) -> Option<Dist> {
+        match s {
+            "uniform" => Some(Dist::Uniform),
+            "normal" => Some(Dist::Normal),
+            _ => None,
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Dist::Uniform => "uniform",
+            Dist::Normal => "normal",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AimSpec {
+    pub deg: f64,
+    pub x: f64,
+    pub dist: Dist,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AimMode {
+    Human,
+    Scripted,
+}
+impl AimMode {
+    pub fn parse(s: &str) -> Option<AimMode> {
+        match s {
+            "human" => Some(AimMode::Human),
+            "scripted" => Some(AimMode::Scripted),
+            _ => None,
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AimMode::Human => "human",
+            AimMode::Scripted => "scripted",
+        }
+    }
+    pub fn spec(self) -> AimSpec {
+        match self {
+            // the helper's measured error: the first live scripted harvest (2 Dec) landed 0.000 tile and 0.24 degrees off
+            AimMode::Scripted => AimSpec { deg: 0.3, x: 0.03 * TILE, dist: Dist::Uniform },
+            AimMode::Human => AimSpec { deg: 6.0, x: 0.5 * TILE, dist: Dist::Uniform },
+        }
+    }
+}
+
+/// harvest_sim.jitter_launches: the launch itself, then uniform within +-jx units and +-jdeg degrees.
+pub fn jitter_launches(launch: LaunchXY, runs: usize, seed: i64, jx: Option<f64>, jdeg: Option<f64>) -> Vec<LaunchXY> {
+    let jx_ = jx.unwrap_or(JITTER_X);
+    let jd = jdeg.unwrap_or(JITTER_DEG);
+    let mut rnd = PyRandom::from_i64(seed * 7919 + 17);
+    let (x, [ax, ay]) = launch;
+    let a0 = atan2(ay, ax);
+    let mut out = vec![launch];
+    for _ in 0..runs.saturating_sub(1) {
+        let a = a0 + radians(rnd.uniform(-jd, jd));
+        out.push((x + rnd.uniform(-jx_, jx_), [cos(a), sin(a)]));
+    }
+    out
+}
+
+/// statistics.NormalDist().inv_cdf (Wichura AS241, as CPython).
+#[allow(clippy::excessive_precision)]
+pub fn norm_inv_cdf(p: f64) -> f64 {
+    let q = p - 0.5;
+    let (num, den);
+    if q.abs() <= 0.425 {
+        let r = 0.180625 - q * q;
+        num = (((((((2.5090809287301226727e+3 * r + 3.3430575583588128105e+4) * r + 6.7265770927008700853e+4) * r
+            + 4.5921953931549871457e+4)
+            * r
+            + 1.3731693765509461125e+4)
+            * r
+            + 1.9715909503065514427e+3)
+            * r
+            + 1.3314166789178437745e+2)
+            * r
+            + 3.3871328727963666080e+0)
+            * q;
+        den = ((((((5.2264952788528545610e+3 * r + 2.8729085735721942674e+4) * r + 3.9307895800092710610e+4) * r
+            + 2.1213794301586595867e+4)
+            * r
+            + 5.3941960214247511077e+3)
+            * r
+            + 6.8718700749205790830e+2)
+            * r
+            + 4.2313330701600911252e+1)
+            * r
+            + 1.0;
+        return 0.0 + (num / den) * 1.0;
+    }
+    let mut r = if q <= 0.0 { p } else { 1.0 - p };
+    r = (-r.ln()).sqrt();
+    if r <= 5.0 {
+        r -= 1.6;
+        num = ((((((7.74545014278341407640e-4 * r + 2.27238449892691845833e-2) * r + 2.41780725177450611770e-1) * r
+            + 1.27045825245236838258e+0)
+            * r
+            + 3.64784832476320460504e+0)
+            * r
+            + 5.76949722146069140550e+0)
+            * r
+            + 4.63033784615654529590e+0)
+            * r
+            + 1.42343711074968357734e+0;
+        den = ((((((1.05075007164441684324e-9 * r + 5.47593808499534494600e-4) * r + 1.51986665636164571966e-2) * r
+            + 1.48103976427480074590e-1)
+            * r
+            + 6.89767334985100004550e-1)
+            * r
+            + 1.67638483018380384940e+0)
+            * r
+            + 2.05319162663775882187e+0)
+            * r
+            + 1.0;
+    } else {
+        r -= 5.0;
+        num = ((((((2.01033439929228813265e-7 * r + 2.71155556874348757815e-5) * r + 1.24266094738807843860e-3) * r
+            + 2.65321895265761230930e-2)
+            * r
+            + 2.96560571828504891230e-1)
+            * r
+            + 1.78482653991729133580e+0)
+            * r
+            + 5.46378491116411436990e+0)
+            * r
+            + 6.65790464350110377720e+0;
+        den = ((((((2.04426310338993978564e-15 * r + 1.42151175831644588870e-7) * r + 1.84631831751005468180e-5) * r
+            + 7.86869131145613259100e-4)
+            * r
+            + 1.48753612908506148525e-2)
+            * r
+            + 1.36929880922735805310e-1)
+            * r
+            + 5.99832206555887937690e-1)
+            * r
+            + 1.0;
+    }
+    let mut x = num / den;
+    if q < 0.0 {
+        x = -x;
+    }
+    0.0 + x * 1.0
+}
+
+/// harvest_sim.aim_launches.
+pub fn aim_launches(launch: LaunchXY, runs: usize, s: AimSpec, seed: i64, stratified: bool) -> Vec<LaunchXY> {
+    let mut rnd = PyRandom::from_i64(seed * 7919 + 29);
+    let (x, [ax, ay]) = launch;
+    let a0 = atan2(ay, ax);
+    let (us, vs): (Vec<f64>, Vec<f64>);
+    if stratified {
+        us = (0..runs).map(|k| (k as f64 + 0.5) / runs as f64).collect();
+        let mut v = us.clone();
+        rnd.shuffle(&mut v);
+        vs = v;
+    } else {
+        us = (0..runs).map(|_| rnd.random()).collect();
+        vs = (0..runs).map(|_| rnd.random()).collect();
+    }
+    let mut out = Vec::with_capacity(runs);
+    for k in 0..runs {
+        let (u, v) = (us[k], vs[k]);
+        let off = if s.dist == Dist::Normal {
+            s.deg * norm_inv_cdf(u.clamp(1e-9, 1.0 - 1e-9))
+        } else {
+            s.deg * (2.0 * u - 1.0)
+        };
+        let a = a0 + radians(off);
+        out.push((x + s.x * (2.0 * v - 1.0), [cos(a), sin(a)]));
+    }
+    out
+}
+
+// ---------------------------------------------------------------- stock
+
+/// harvest_sim.sample_stock: units each tile holds at a harvest start (rnd None: the mean phase).
+pub fn sample_stock(model: &[StockParam], mut rnd: Option<&mut PyRandom>) -> Stock {
+    let mut out = Stock::default();
+    for &(i, cap, g, f) in model {
+        if f == 0.0 || f.is_nan() {
+            // a fractional cap (regrowth since the last harvest) is rounded stochastically: its mean stays cap
+            if cap.trunc() == cap {
+                out.insert(i, cap);
+            } else {
+                let u = match rnd.as_mut() {
+                    Some(r) => r.random(),
+                    None => 0.5,
+                };
+                out.insert(i, (cap + u).trunc());
+            }
+        } else {
+            let u = match rnd.as_mut() {
+                Some(r) => r.random(),
+                None => 0.5,
+            };
+            out.insert(i, cap.min(((g * u) / f).trunc()));
+        }
+    }
+    out
+}
+
+/// harvest_sim.stock_from_save: what the tiles hold according to the save.
+pub fn stock_from_save(layout: &[Bld], town: &Town) -> Stock {
+    let held: FxHashMap<i64, &Option<IndexMap<String, f64>>> = town.buildings.iter().map(|b| (b.id, &b.held_resources)).collect();
+    let mut out = Stock::default();
+    for (i, b) in layout.iter().enumerate() {
+        if let Some(r) = res_of_type(&b.ty) {
+            if let Some(h) = held.get(&b.id) {
+                out.insert(i, h.as_ref().and_then(|m| m.get(r)).copied().unwrap_or(0.0));
+            }
+        }
+    }
+    out
+}
+
+/// Mean results of an ensemble of harvests.
+#[derive(Clone, Debug)]
+pub struct Ensemble {
+    pub collected: IndexMap<String, f64>,
+    pub bp: f64,
+    pub gold: f64,
+    pub bounces: Vec<f64>,
+    pub took: Vec<f64>,
+    pub bp_by: Vec<f64>,
+    pub runs: usize,
+    /// Per building, the share of the runs that bounced on it (wheat: touched it) at least once.
+    pub hit: Vec<f64>,
+}
+
+impl Ensemble {
+    pub fn to_json(&self) -> Value {
+        json!({"collected": self.collected, "bp": self.bp, "gold": self.gold, "bounces": self.bounces,
+               "took": self.took, "bp_by": self.bp_by, "runs": self.runs, "hit": self.hit})
+    }
+}
+
+/// harvest_sim.ensemble_stock: packs once, then each run samples the tiles' stock and runs launch k.
+#[allow(clippy::too_many_arguments)]
+pub fn ensemble_stock(
+    field: &Field,
+    crew: &[Worker],
+    launch: LaunchXY,
+    stock_params: &[StockParam],
+    runs: usize,
+    seed: i64,
+    clock_extra: f64,
+    speed_mult: f64,
+    launches: Option<Vec<LaunchXY>>,
+    p0: Option<&Pack>,
+) -> Ensemble {
+    let ls = launches.unwrap_or_else(|| jitter_launches(launch, runs, seed, None, None));
+    let owned;
+    let p = match p0 {
+        Some(p) => p,
+        None => {
+            owned = pack(field, crew, None, clock_extra, speed_mult);
+            &owned
+        }
+    };
+    let n = field.n;
+    let mut held = vec![0i32; n];
+    let mut sc = RunScratch::default();
+    let mut results: Vec<RunCore> = Vec::with_capacity(ls.len());
+    for (k, &(lx, [ax, ay])) in ls.iter().enumerate() {
+        let mut r = PyRandom::from_i64(seed * 1000 + k as i64 + 1);
+        let stock = sample_stock(stock_params, Some(&mut r));
+        for i in 0..n {
+            held[i] = match stock.get(&i) {
+                Some(v) => i32_of(v.trunc().max(0.0)),
+                None => p.held[i],
+            };
+        }
+        let rr = run_with(p, lx, ax, ay, (seed * 1000 + k as i64) as u64, false, Some(&held), &mut sc);
+        results.push(RunCore { bounces: rr.bounces, took: rr.took, bp: rr.bp, gold: rr.gold });
+    }
+    aggregate_runs(&field.res, n, results.iter())
+}
+
+/// The parts of a run the ensemble means use.
+#[derive(Clone, Debug)]
+pub struct RunCore {
+    pub bounces: Vec<i32>,
+    pub took: Vec<i32>,
+    pub bp: Vec<i32>,
+    pub gold: i64,
+}
+
+/// harvest_sim.aggregate_runs: ensemble_stock's means over runs, in the order given (bit-identical to a fresh ensemble).
+pub fn aggregate_runs<'r>(res_of: &[Option<String>], n: usize, results: impl Iterator<Item = &'r RunCore>) -> Ensemble {
+    let mut acc_b = vec![0.0f64; n];
+    let mut acc_t = vec![0.0f64; n];
+    let mut acc_p = vec![0.0f64; n];
+    let mut acc_h = vec![0.0f64; n];
+    let mut gold = 0.0f64;
+    let mut m_ = 0usize;
+    for rr in results {
+        for i in 0..n {
+            acc_b[i] += rr.bounces[i] as f64;
+            acc_t[i] += rr.took[i] as f64;
+            acc_p[i] += rr.bp[i] as f64;
+            if rr.bounces[i] > 0 {
+                acc_h[i] += 1.0;
+            }
+        }
+        gold += rr.gold as f64;
+        m_ += 1;
+    }
+    let m = m_ as f64;
+    let mut coll: IndexMap<String, f64> = IndexMap::new();
+    for i in 0..n {
+        if acc_t[i] != 0.0 {
+            let r = res_of[i].clone().unwrap_or_default();
+            *coll.entry(r).or_insert(0.0) += acc_t[i] / m;
+        }
+    }
+    let mut bp_sum = 0.0;
+    for v in &acc_p {
+        bp_sum += v;
+    }
+    Ensemble {
+        collected: coll,
+        bp: bp_sum / m,
+        gold: gold / m,
+        bounces: acc_b.iter().map(|v| v / m).collect(),
+        took: acc_t.iter().map(|v| v / m).collect(),
+        bp_by: acc_p.iter().map(|v| v / m).collect(),
+        runs: m_,
+        hit: acc_h.iter().map(|v| v / m).collect(),
+    }
+}
+
+// ---------------------------------------------------------------- first hits
+
+/// harvest_sim.raycast_pack: (t, nx, ny, shape) of the first thing a ray from (x, y) hits.
+pub fn raycast_pack(p: &Pack, alive: &[u8], x: f64, y: f64, dx: f64, dy: f64, dist: f64) -> Option<(f64, f64, f64, i32)> {
+    let h = dda(p, alive, x, y, dx, dy, dist);
+    if y.partial_cmp(&p.bottom_top) != Some(std::cmp::Ordering::Less) && dy < 0.0 {
+        let tb = (p.bottom_top - y) / dy;
+        if tb <= dist && h.map(|h| tb < h.0).unwrap_or(true) {
+            return Some((tb, 0.0, 1.0, BOTTOM));
+        }
+    }
+    h
+}
+
+/// The grid part of raycast_pack (buildings, circles reaching into other cells, walls): harvest_sim._dda.
+fn dda(p: &Pack, alive: &[u8], x: f64, y: f64, dx: f64, dy: f64, dist: f64) -> Option<(f64, f64, f64, i32)> {
+    let mut cx = (x / TILE + 0.5).floor() as i64;
+    let mut cy = (y / TILE + 0.5).floor() as i64;
+    let sx: i64 = if dx > 0.0 { 1 } else if dx < 0.0 { -1 } else { 0 };
+    let sy: i64 = if dy > 0.0 { 1 } else if dy < 0.0 { -1 } else { 0 };
+    let mut tmx = if sx != 0 { ((cx as f64 + 0.5 * sx as f64) * TILE - x) / dx } else { 1e300 };
+    let mut tmy = if sy != 0 { ((cy as f64 + 0.5 * sy as f64) * TILE - y) / dy } else { 1e300 };
+    let tdx = if sx != 0 { TILE / dx.abs() } else { 1e300 };
+    let tdy = if sy != 0 { TILE / dy.abs() } else { 1e300 };
+    let mut t_in = 0.0;
+    let mut axis = 0;
+    let mut first = true;
+    let circ = |s: usize, t_in: f64, t_out: f64| -> Option<(f64, f64, f64, i32)> {
+        let (ox, oy, r) = (x - p.cx[s], y - p.cy[s], p.cr[s]);
+        let bq = ox * dx + oy * dy;
+        let disc = bq * bq - (ox * ox + oy * oy - r * r);
+        if disc >= 0.0 {
+            let tt = -bq - disc.sqrt();
+            if tt >= 0.0 && t_in - 1e-9 <= tt && tt <= t_out.min(dist) {
+                return Some((tt, (x + dx * tt - p.cx[s]) / r, (y + dy * tt - p.cy[s]) / r, s as i32));
+            }
+        }
+        None
+    };
+    while t_in <= dist {
+        let gx = cx - p.gx0;
+        let gy = cy - p.gy0;
+        let inside = gx >= 0 && gx < p.gw && gy >= 0 && gy < p.gh;
+        let s = if inside { p.grid[(gy * p.gw + gx) as usize] } else { WALL };
+        let o = if inside { p.ov[(gy * p.gw + gx) as usize] } else { -1 };
+        let t_out = tmx.min(tmy);
+        let mut h: Option<(f64, f64, f64, i32)> = None;
+        if s != EMPTY && (s < 0 || alive[s as usize] != 0) {
+            if s >= 0 && p.kind[s as usize] == 2 {
+                h = circ(s as usize, t_in, t_out);
+            } else if !first {
+                h = Some(if axis == 1 { (t_in, -(sx as f64), 0.0, s) } else { (t_in, 0.0, -(sy as f64), s) });
+            }
+        }
+        if o >= 0 && o != s && alive[o as usize] != 0 {
+            if let Some(h2) = circ(o as usize, t_in, t_out) {
+                if h.map(|h| h2.0 < h.0).unwrap_or(true) {
+                    h = Some(h2);
+                }
+            }
+        }
+        if h.is_some() {
+            return h;
+        }
+        first = false;
+        if tmx < tmy {
+            t_in = tmx;
+            tmx += tdx;
+            cx += sx;
+            axis = 1;
+        } else {
+            t_in = tmy;
+            tmy += tdy;
+            cy += sy;
+            axis = 2;
+        }
+    }
+    None
+}
+
+pub fn alive_of(p: &Pack) -> Vec<u8> {
+    (0..p.n).map(|i| ((p.kind[i] == 1 || p.kind[i] == 2) && (p.res[i] == 0 || p.held[i] > 0)) as u8).collect()
+}
+
+/// harvest_sim.first_hits: names ('wall', 'bottom', or `type#id`) of the first `count` things the first worker hits.
+pub fn first_hits(field: &Field, crew: &[Worker], launch: LaunchXY, stock: Option<&Stock>, count: usize) -> Vec<String> {
+    let p = pack(field, &crew[..crew.len().min(1)], stock, 0.0, 1.0);
+    let mut alive = alive_of(&p);
+    let mut x = launch.0;
+    let mut y = p.player_y;
+    let an = (launch.1[0].powi(2) + launch.1[1].powi(2)).sqrt();
+    let mut dx = launch.1[0] / an;
+    let mut dy = launch.1[1] / an;
+    let mut out = Vec::new();
+    for _ in 0..count {
+        let h = match raycast_pack(&p, &alive, x, y, dx, dy, 1e9) {
+            Some(h) => h,
+            None => break,
+        };
+        let (th, nx, ny, s) = h;
+        out.push(if s == BOTTOM {
+            "bottom".to_string()
+        } else if s < 0 {
+            "wall".to_string()
+        } else {
+            field.name[s as usize].clone()
+        });
+        if s >= 0 && p.res[s as usize] != 0 && p.held[s as usize] <= 1 {
+            alive[s as usize] = 0;
+        }
+        let hx = x + dx * th;
+        let hy = y + dy * th;
+        let d2 = dx * nx + dy * ny;
+        dx -= 2.0 * d2 * nx;
+        dy -= 2.0 * d2 * ny;
+        let rn = (dx * dx + dy * dy).sqrt();
+        dx /= rn;
+        dy /= rn;
+        x = hx + dx * SKIN;
+        y = hy + dy * SKIN;
+    }
+    out
+}
+
+/// harvest_sim.simulate's dict for one traced harvest (paths for the overlay).
+pub struct HarvestRun {
+    pub bounces: Vec<i32>,
+    pub took: Vec<i32>,
+    pub bp: Vec<i32>,
+    pub gold: i64,
+    pub wall_bounces: i64,
+    pub clock_start: f64,
+    pub duration: f64,
+    pub collected: IndexMap<String, f64>,
+    pub workers: Vec<Value>,
+    /// units each tile held at launch, build points each scaffold still needed, each worker's starting speed
+    pub held: Vec<i32>,
+    pub need: Vec<i32>,
+    pub speed: Vec<f64>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn simulate(
+    field: &Field,
+    crew: &[Worker],
+    launch: LaunchXY,
+    stock: Option<&Stock>,
+    seed: u64,
+    trace: bool,
+    clock_extra: f64,
+    speed_mult: f64,
+    events: Option<&mut Vec<RunEvent>>,
+) -> HarvestRun {
+    let p = pack(field, crew, stock, clock_extra, speed_mult);
+    let mut sc = RunScratch::default();
+    let r = run_full(&p, launch.0, launch.1[0], launch.1[1], seed, trace, None, &mut sc, None, events);
+    let mut collected: IndexMap<String, f64> = IndexMap::new();
+    for i in 0..field.n {
+        if r.took[i] != 0 {
+            *collected.entry(field.res[i].clone().unwrap_or_default()).or_insert(0.0) += r.took[i] as f64;
+        }
+    }
+    let workers = crew
+        .iter()
+        .enumerate()
+        .map(|(k, w)| {
+            let e = r.ends[k];
+            let mut tk = serde_json::Map::new();
+            for c in 1..=4 {
+                if r.wt[k * 5 + c] != 0 {
+                    tk.insert(rname(c as i32).into(), Value::from(r.wt[k * 5 + c]));
+                }
+            }
+            json!({"char": w.ch, "end": if e < 0.0 { "returned" } else { "clock" }, "tEnd": e.abs(), "bounces": r.wb[k],
+                   "took": tk, "path": r.paths.as_ref().map(|p| p[k].clone())})
+        })
+        .collect();
+    HarvestRun {
+        bounces: r.bounces,
+        took: r.took,
+        bp: r.bp,
+        gold: r.gold,
+        wall_bounces: r.wall_bounces,
+        clock_start: p.clock0,
+        duration: r.duration,
+        collected,
+        workers,
+        held: p.held.clone(),
+        need: p.need.clone(),
+        speed: p.w_speed.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// harvest_sim.py's selftest: Villa wheat at 25/h under a home drawing 24/h regrows 0.535 units between harvests
+    /// (1.87/h). The fractional stock cap is rounded stochastically, the same 64 draws as Python and TypeScript.
+    #[test]
+    fn fractional_stock_cap() {
+        let frac = (25.0 - 24.0) / 1.87;
+        let model: Vec<StockParam> = vec![(5, frac, 25.0, 0.0), (6, 3.0, 10.0, 0.0), (7, 9.0, 40.0, 20.0)];
+        let got: String = (0..64)
+            .map(|k| {
+                let mut r = PyRandom::from_i64(k + 1);
+                let s = sample_stock(&model, Some(&mut r));
+                assert_eq!(s[&6], 3.0);
+                format!("{}", s[&5] as i64)
+            })
+            .collect();
+        assert_eq!(got, "0100110001010010101101110110110011101100010001010101110101001101");
+        let mid = sample_stock(&model, None);
+        assert_eq!((mid[&5], mid[&6], mid[&7]), (1.0, 3.0, 1.0));
+    }
+}

@@ -1,22 +1,22 @@
-// What the app's engine does, on web/engine (the TypeScript port of tools/), with no adapter and no network. Runs in
-// a Web Worker (./engine.worker.ts); ./local.ts is the AppEngine over it. Every shape is the one the Python adapter
-// (./adapter.ts over web/app/adapter/adapter.py and tools/planner.py) returns, built the same way, so the numbers
-// match `python3 tools/layout.py --report` (tools/parity_check.py checks the engine against the Python tools).
-// Added on top (only here): the simulated harvest (Evaluation.sim, harvestView, aimView, bestLaunch).
+// What the app's engine does, on engine-rs compiled to WebAssembly (engine-rs/wasm, app.rs), with no adapter and no
+// network. Runs in a Web Worker (./engine.worker.ts); ./local.ts is the AppEngine over it. Every shape is the one the
+// Python adapter (./adapter.ts over web/app/adapter/adapter.py and tools/planner.py) returns, built the same way, so
+// the numbers match `python3 tools/layout.py --report` (tools/parity_check.py checks engine-rs against the Python
+// tools). Every number comes from engine-rs; this file builds the layout the editor shows (planner.build_layout) and
+// labels what the engine returns. Added on top (only here): the simulated harvest (Evaluation.sim, harvestView,
+// aimView, bestLaunch).
 
-import {
-  type Bld, type GameData, type Launch, type Town as EngineTown, type HarvestSummary as EngineHarvestSummary,
-  aimReport, assignStaff, cellsOf, centre, ctxFor, firstHit, footprint, fullLaunch, harvestCheck, harvestViewBlds,
-  launchExact, launchInfo, launchOnly, moved, occupancy, ownedTiles, pyHypot, pyRound, pyRoundTo, rangeWorld,
-  readSaveWithLaunch, roles, scoreBlds, search as engineSearch, simMode, totalScore, townFromSave, values, validateBlds, W, MOVE_COST,
-  withAim, GOAL_SITE_MIN_BP, harvestCadence, helperLaunch, buyNext as engineBuyNext,
-} from '@ballxpit/engine';
-import type { BuyResult, HarvestCadence, HarvestView, ScoreCtx, SearchRun } from '@ballxpit/engine';
+import type { Engine } from '@ballxpit/engine-wasm';
+import type {
+  Bld, BuyNextOut, BuyResult, GameData, HarvestCadence, HarvestCheck as EngineCheck, HarvestSummary as EngineHarvestSummary,
+  HarvestView, Launch, SearchRun, Town as EngineTown,
+} from './engine-types';
 import type {
   AimViewResult, BestLaunchResult, BuildingView, EconInfo, Evaluation, HarvestCheck, HarvestSummary, HarvestViewResult,
   Layout, MapInfo, Metric, PlannedBuilding, Ray, RangeBox, Rot, RuleProblem, ScoreOpts, ScoreResult, SimInfo, Town, TypeDef, WorldLaunch,
   BuyDetail, BuyNextRequest, BuyNextView, BuySide, Cell,
 } from './types';
+import { pyRoundTo } from '../lib/pyround';
 
 const TILE = 1.125;
 /** World units -> map units (tile x spans [x, x + 1]), planner._tu. */
@@ -24,29 +24,47 @@ const tu = (w: number) => w / TILE + 0.5;
 
 // ---------------------------------------------------------------- loaded save
 
+interface Constants {
+  W: Record<string, number>;
+  MOVE_COST: number;
+  GOAL_SITE_MIN_BP: Record<string, number>;
+}
+
+/** One building type's roles (planner._roles) and footprint per rotation, from the engine (typeDefs). */
+interface TypeShape { roles: Record<string, unknown>; fp: { cells: Cell[]; w: number; h: number }[] }
+
 export interface Loaded {
+  eng: Engine;
   gd: GameData;
   town: EngineTown;
   /** the save's last launch (LastHarvestX / LastHarvestAim), world units */
   launch: Launch;
+  /** the purchased tiles, (x + 1024) * 4096 + (y + 1024) */
   tiles: Set<number>;
   /** harvests per hour of play estimated from the save (layout.harvest_cadence, the lifetime average): the default rate */
   cadence: HarvestCadence;
+  shapes: Record<string, TypeShape>;
+  K: Constants;
 }
 
 const DEFAULT_LAUNCH: Launch = { x: 18.98130226135254, aim: [0.9053872227668762, 0.42458686232566833] };
 
-export function loadSave(gd: GameData, bytes: Uint8Array): Loaded {
+const tkey = (x: number, y: number) => (x + 1024) * 4096 + (y + 1024);
+
+/** The save in `bytes` on the engine `eng` (its town becomes the engine's cached one: setTown). */
+export function loadSave(eng: Engine, gd: GameData, bytes: Uint8Array): Loaded {
   let r;
   try {
     // a decoded save (data/fixtures/*.json, tools/decode_save.py's shape) loads too: tests and screenshots use them
-    r = bytes[0] === 0x7b ? decodedSave(bytes) : readSaveWithLaunch(bytes, gd);
+    r = bytes[0] === 0x7b ? decodedSave(bytes) : eng.readSaveWithLaunch(bytes);
   } catch (e) {
     throw new Error('This file could not be read as a BALL x PIT save (meta1.yankai). ' + (e as Error).message);
   }
-  const launch = r.launch && r.launch.x ? r.launch : DEFAULT_LAUNCH;
+  const launch: Launch = r.launch && r.launch.x ? r.launch : DEFAULT_LAUNCH;
   const town = { ...r.town, last_harvest: launch } as EngineTown;
-  return { gd, town, launch, tiles: ownedTiles(town), cadence: harvestCadence(town) };
+  eng.setTown(town);
+  const tiles = new Set(eng.ownedTiles('').map(([x, y]) => tkey(x, y)));
+  return { eng, gd, town, launch, tiles, cadence: eng.harvestCadence(''), shapes: eng.typeDefs(), K: eng.constants() };
 }
 
 function decodedSave(bytes: Uint8Array): { town: EngineTown; launch: Launch | null } {
@@ -55,37 +73,39 @@ function decodedSave(bytes: Uint8Array): { town: EngineTown; launch: Launch | nu
   return { town, launch: town.last_harvest ?? null };
 }
 
+/** layout.town_from_save: the save's buildings as the layout's Bld list (scaffold ids as scaffolds). */
+export function townFromSave(town: EngineTown, scaffold: Iterable<number> = []): Bld[] {
+  const sc = new Set(scaffold);
+  return town.buildings.map((b) => ({
+    id: b.id, type: String(b.type), x: b.x, y: b.y, rot: b.rotation, lvl: b.upgrade_lvl as number,
+    state: sc.has(b.id) ? 'kScaffold' : String(b.state), planned: false,
+  }));
+}
+
+const fpOf = (S: Loaded, t: string, rot: number) => S.shapes[t].fp[((rot % 4) + 4) % 4];
+const cellsOf = (S: Loaded, b: Bld): Cell[] => fpOf(S, b.type, b.rot).cells.map(([a, c]) => [b.x + a, b.y + c]);
+
 // ---------------------------------------------------------------- map (planner.state_payload)
 
 const ROLE_ORDER_HOUSE = 'kHousing';
 
 /** planner.role_of: one display role per building. */
-function roleOf(gd: GameData, b: Bld): BuildingView['role'] {
+function roleOf(S: Loaded, b: Bld): BuildingView['role'] {
   if (b.state === 'kScaffold') return 'scaffold';
-  const ro = roles(gd, b.type);
+  const ro = S.shapes[b.type].roles as { harvest?: [string, string]; aura?: string; cat?: string };
   if ('resource' in ro) return 'resource';
   if (ro.harvest && ro.harvest[1] === 'workstation') return 'workstation';
   if (ro.aura || 'regrow' in ro) return 'aura';
-  if (ro.cat === ROLE_ORDER_HOUSE || gd.buildings[b.type].cat === ROLE_ORDER_HOUSE) return 'house';
+  if (ro.cat === ROLE_ORDER_HOUSE || S.gd.buildings[b.type].cat === ROLE_ORDER_HOUSE) return 'house';
   return 'wall';
 }
 
-/** planner._roles: layout.roles(t) as plain JSON. */
-function rolesJson(gd: GameData, t: string): Record<string, unknown> {
-  const ro = roles(gd, t) as unknown as Record<string, unknown>;
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(ro)) if (v !== undefined) out[k] = Array.isArray(v) ? [...v] : v;
-  return out;
-}
-
-function typeDef(gd: GameData, t: string): TypeDef & { range: unknown; build_cost: Record<string, number> } {
-  const rec = gd.buildings[t];
+function typeDef(S: Loaded, t: string): TypeDef & { range: unknown; build_cost: Record<string, number> } {
+  const rec = S.gd.buildings[t];
+  const sh = S.shapes[t];
   return {
-    name: rec.name ?? t, cat: rec.cat, roles: rolesJson(gd, t), range: rec.range, build_cost: rec.build_cost ?? {},
-    fp: [0, 1, 2, 3].map((r) => {
-      const f = footprint(gd, t, r);
-      return { cells: f.cells.map((c) => [c[0], c[1]] as [number, number]), w: f.w, h: f.h };
-    }),
+    name: rec.name ?? t, cat: rec.cat, roles: sh.roles, range: rec.range, build_cost: rec.build_cost ?? {},
+    fp: sh.fp.map((f) => ({ cells: f.cells.map((c) => [c[0], c[1]] as [number, number]), w: f.w, h: f.h })),
   };
 }
 
@@ -119,12 +139,12 @@ export function cardText(gd: GameData, t: string, lvl: number): string[] {
   return nums.length ? [nums.join(' · ')] : [];
 }
 
-function bldView(gd: GameData, b: Bld): BuildingView {
-  const f = footprint(gd, b.type, b.rot);
+function bldView(S: Loaded, b: Bld): BuildingView {
+  const f = fpOf(S, b.type, b.rot);
   return {
-    id: b.id, type: b.type, name: gd.buildings[b.type].name ?? b.type, x: b.x, y: b.y, rot: (((b.rot % 4) + 4) % 4) as Rot,
-    w: f.w, h: f.h, lvl: b.lvl, state: b.state, planned: b.planned, role: roleOf(gd, b),
-    cells: cellsOf(gd, b).map((c) => [c[0], c[1]] as [number, number]), card: cardText(gd, b.type, b.lvl),
+    id: b.id, type: b.type, name: S.gd.buildings[b.type].name ?? b.type, x: b.x, y: b.y, rot: (((b.rot % 4) + 4) % 4) as Rot,
+    w: f.w, h: f.h, lvl: b.lvl, state: b.state, planned: b.planned, role: roleOf(S, b),
+    cells: cellsOf(S, b), card: cardText(S.gd, b.type, b.lvl),
   };
 }
 
@@ -132,7 +152,7 @@ export function mapInfo(S: Loaded, scaffold: number[] = []): MapInfo {
   const { gd, town } = S;
   const base = townFromSave(town, scaffold);
   const plannable = Object.keys(gd.buildings)
-    .filter((t) => gd.buildings[t].in_game && gd.buildings[t].tile_size && footprint(gd, t, 0).cells.length)
+    .filter((t) => gd.buildings[t].in_game && gd.buildings[t].tile_size && S.shapes[t]?.fp[0].cells.length)
     .sort((a, b) => cmpStr(gd.buildings[a].name ?? a, gd.buildings[b].name ?? b));
   const types = new Set([...base.map((b) => b.type), ...plannable]);
   const tiles = [...S.tiles].map((k) => [Math.floor(k / 4096) - 1024, (k % 4096) - 1024] as [number, number])
@@ -141,55 +161,31 @@ export function mapInfo(S: Loaded, scaffold: number[] = []): MapInfo {
     grid: [40, 30], tiles,
     chunks: town.chunks.map((c) => ({ cx: c.cx, cy: c.cy, owned: c.purchased })),
     launch: { x: tu(S.launch.x), aim: [S.launch.aim[0], S.launch.aim[1]] },
-    defs: Object.fromEntries([...types].map((t) => [t, typeDef(gd, t)])),
+    defs: Object.fromEntries([...types].map((t) => [t, typeDef(S, t)])),
     plannable: plannable.map((t) => ({ type: t, name: gd.buildings[t].name ?? t, cat: gd.buildings[t].cat })),
-    buildings: base.map((b) => bldView(gd, b)),
+    buildings: base.map((b) => bldView(S, b)),
   };
 }
 
 const cmpStr = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
-// ---------------------------------------------------------------- the Rust engine (engine-rs in WebAssembly)
+// ---------------------------------------------------------------- scoring options
 
-/** One stage's relations as the Rust engine returns them (evaluateBlds): metrics and reach [[source id, ids]]. */
-interface RustRel { metrics: Record<string, unknown>; reach: [number, number[]][] }
-/** evaluateBlds: layout.total_score of the layout and of the base, and with the simulated harvest the other aim mode's
- *  scores and score_blds' harvest summaries (engine-rs/wasm/src/lib.rs). */
-export interface RustEval {
-  s: number; r1: RustRel; r2: RustRel | null; s0: number; b1: RustRel; sim: boolean;
-  so?: number; so0?: number; harvest?: { stage1: EngineHarvestSummary | null; stage2: EngineHarvestSummary | null } | null;
-}
-/** The scoring and harvest calls the worker can run on engine-rs (the default, flags.ts): the same numbers as web/engine
- *  bit for bit (tools/parity_check.py --engines ts,rust), several times faster. The town is the loaded save's. */
-export interface RustCore {
-  evaluateBlds(L: Bld[], base: Bld[], opts: Record<string, unknown>, launch: Launch): RustEval;
-  harvestViewBlds(L: Bld[], base: Bld[], opts: Record<string, unknown>, launch: Launch, buildAll: boolean,
-    replay: 'save' | 'model' | null): HarvestView;
-}
-
-/** The options the Rust engine builds the same scoring context from: engineOpts with the staff assignStaff settled on.
- *  extraChunks is left out: core.ts scores on the save's own tiles (loadSave), and so does the Rust call. */
-function rustOpts(S: Loaded, o: ScoreOpts, ctx: ScoreCtx): Record<string, unknown> {
-  const { extraChunks: _x, ...eo } = engineOpts(S, o);
-  return { ...eo, staff: { ...ctx.staff } };
-}
-
-const relOf = (r: RustRel) => ({ metrics: r.metrics, reach: new Map(r.reach) });
-
-// ---------------------------------------------------------------- scoring context
-
+/** The options the engine builds the scoring context from (layout.py's flags; engine-rs ScoreOpts::from_json).
+ *  extraChunks is left out: the app scores on the save's own tiles (loadSave). */
 function engineOpts(S: Loaded, o: ScoreOpts) {
   return {
-    scaffold: o.scaffold, extraChunks: o.extraChunks, noReserve: o.noReserve,
+    scaffold: o.scaffold, noReserve: o.noReserve,
     lookaheadLevels: o.lookaheadLevels ?? 0, harvestsPerHour: o.harvestsPerHour ?? S.cadence.rate, values: o.values ?? {},
     launch: o.launch ? { x: o.launch.x, aim: o.launch.aim, order: o.launch.order } : S.launch, saveLaunch: S.launch,
     aim: o.aim ?? 'human', wheatTouch: o.wheatTouch, staffTypes: o.staffTypes, harvestRuns: o.harvestRuns, staff: o.staff,
-    goal: o.goal ?? 'build', siteMinBp: GOAL_SITE_MIN_BP[o.goal ?? 'build'],
+    goal: o.goal ?? 'build', siteMinBp: S.K.GOAL_SITE_MIN_BP[o.goal ?? 'build'],
+    // the player's frame rate (state.simFps: the helper's report, or this screen's rate): every simulated harvest runs
+    // at it. TODO(fps audit): if the code audit finds the score too sensitive to the frame rate (bounce paths that change
+    // between e.g. 144 and 165 fps), score each layout as the mean over several rates around this one (the player's
+    // rate and its neighbours, or 60 / 144 / 240 when it is unknown) instead of at one rate.
+    fps: o.fps, frameJitter: o.frameJitter,
   };
-}
-
-function ctxOf(S: Loaded, o: ScoreOpts): ScoreCtx {
-  return ctxFor(S.gd, S.town, engineOpts(S, o));
 }
 
 /** planner.build_layout: the editor's layout and planned buildings over the save's town (base). */
@@ -258,31 +254,16 @@ const INFO: [string, string][] = [
 const RATES = new Set(['wheat_h', 'wood_h', 'stone_h', 'gold_h', 'xp_h', 'bp_h']);
 const MOVED_LABEL = 'Buildings moved (each move costs a little, so the search keeps changes few)';
 
-/** planner.ray: the launch line from below row 0 to the first bouncing building or the edge (map units). */
-function ray(S: Loaded, L: Bld[], x0: number, aim: [number, number]): Ray {
-  const gd = S.gd;
-  const fh = firstHit(gd, occupancy(gd, L), S.tiles, x0, aim);
-  const n = pyHypot(aim[0], aim[1]);
-  const dx = aim[0] / n;
-  const dy = aim[1] / n;
-  let x = x0;
-  let y = -0.5 * TILE - 0.01;
-  let end: [number, number] | null = null;
-  const hit = fh.hit;
-  const hitCells = new Set(hit && hit !== 'edge' ? cellsOf(gd, hit).map((c) => `${c[0]},${c[1]}`) : []);
-  for (let i = 0; i < 400; i++) {
-    x += dx * 0.1;
-    y += dy * 0.1;
-    const c: [number, number] = [pyRound(x / TILE), pyRound(y / TILE)];
-    if (c[1] < 0) continue;
-    if (hitCells.has(`${c[0]},${c[1]}`) || !S.tiles.has((c[0] + 1024) * 4096 + (c[1] + 1024))) {
-      end = [x, y];
-      break;
-    }
-  }
-  if (end === null) end = [x, y];
-  return { from: [tu(x0), tu(-0.5 * TILE)], to: [tu(end[0]), tu(end[1])], hit: hit && hit !== 'edge' ? hit.id : hit,
-    path: fh.path.map((c) => [c[0], c[1]] as [number, number]) };
+/** One stage's relations as the engine returns them: metrics and reach [[source id, ids]]. */
+interface RustRel { metrics: Record<string, unknown>; reach: [number, number[]][] }
+/** appEvaluate (engine-rs/wasm/src/app.rs): the scores, ranges, rays, problems and launch of a layout. */
+interface AppEval {
+  s: number; r1: RustRel; r2: RustRel | null; s0: number; b1: RustRel; sim: boolean; aim: 'human' | 'scripted';
+  problems: string[]; moved: number[]; V: Record<string, number>;
+  ranges: { id: number; kind: RangeBox['kind']; sub: string | null; centre: [number, number]; r: number }[];
+  rays: { from: [number, number]; to: [number, number]; hit: number | 'edge' | null; path: [number, number][]; alt?: boolean }[];
+  so?: number; so0?: number; harvest?: { stage1?: EngineHarvestSummary | null; stage2?: EngineHarvestSummary | null } | null;
+  launch?: Launch; launchExact?: SimInfo['launchExact']; launchInfo?: SimInfo['launchInfo']; staff?: Record<number, string>;
 }
 
 const plain = (v: unknown) => (typeof v === 'number' && !Number.isInteger(v) ? pyRoundTo(v, 2) : v);
@@ -291,57 +272,29 @@ function summary(s: EngineHarvestSummary | null | undefined): HarvestSummary | n
   return s ? { ...s, buildings: s.buildings.map((b) => ({ ...b })) } : null;
 }
 
-export function evaluate(S: Loaded, layout: Layout, planned: PlannedBuilding[], o: ScoreOpts, R: RustCore | null = null): Evaluation {
-  const gd = S.gd;
-  const ctx = ctxOf(S, o);
-  const sim = simMode(ctx);
+const toRay = (r: AppEval['rays'][number]): Ray => ({
+  from: [tu(r.from[0]), tu(r.from[1])], to: [tu(r.to[0]), tu(r.to[1])], hit: r.hit, path: r.path,
+  ...(r.alt ? { alt: true } : {}),
+});
+
+export function evaluate(S: Loaded, layout: Layout, planned: PlannedBuilding[], o: ScoreOpts): Evaluation {
   const { base, L } = buildLayout(S, layout, planned, o.scaffold ?? []);
-  if (sim && L.some((b) => b.planned && b.type === 'kGoldMine')) assignStaff(ctx, L, S.tiles, ctx.launch, o.staffTypes ?? {});
-  const probs = validateBlds(gd, L, S.tiles).map((p) => p.message);
-  const launch = ctx.launch;
-  // the scores (every simulated harvest): on the Rust engine when the worker has it, else on web/engine
-  let s: number, s0: number;
-  let r1: { metrics: Record<string, unknown>; reach: Map<number, number[]> };
-  let r2: typeof r1 | null;
-  let b1: { metrics: Record<string, unknown> };
-  let rs: RustEval | null = null;
-  if (R) {
-    rs = R.evaluateBlds(L, base, rustOpts(S, o, ctx), launch);
-    ({ s, s0 } = rs);
-    r1 = relOf(rs.r1);
-    r2 = rs.r2 ? relOf(rs.r2) : null;
-    b1 = rs.b1;
-  } else {
-    const t = totalScore(ctx, L, S.tiles, base, launch);
-    const t0 = totalScore(ctx, base, S.tiles, base, launch);
-    ({ s, r1 } = t);
-    r2 = t.r2;
-    s0 = t0.s;
-    b1 = t0.r1;
-  }
-  const mv = moved(gd, L, base);
+  const e: AppEval = S.eng.appEvaluate('', L, base, engineOpts(S, o));
+  const { s, s0, sim } = e;
+  const r1 = { metrics: e.r1.metrics, reach: new Map(e.r1.reach) };
+  const b1 = e.b1;
   // ranges: every harvester, booster and aura, with what it reaches (stage 1, then stage 2's extra sources)
   const reach = new Map(r1.reach);
-  if (r2) for (const [k, v] of r2.reach) if (!reach.has(k)) reach.set(k, v);
-  const ranges: RangeBox[] = [];
-  for (const b of L) {
-    const ro = roles(gd, b.type);
-    const kind = ro.harvest ? 'harvest' : 'regrow' in ro ? 'regrow' : ro.aura ? 'aura' : null;
-    if (!kind) continue;
-    const [sx, sy] = centre(gd, b);
-    const r = rangeWorld(gd, b);
-    ranges.push({ id: b.id, kind, sub: ro.aura ?? (ro.harvest ? ro.harvest[0] : null) ?? ro.regrow ?? null,
-      box: [tu(sx - r), tu(sy - r), tu(sx + r), tu(sy + r)], reach: reach.get(b.id) ?? [], centre: [tu(sx), tu(sy)] });
-  }
-  const rays = [ray(S, L, launch.x, launch.aim)];
-  const lx = r1.metrics.launch_x as number | null;
-  if (lx !== null && lx !== undefined && Math.abs(lx - launch.x) > 1e-6) rays.push({ ...ray(S, L, lx, launch.aim), alt: true });
+  if (e.r2) for (const [k, v] of e.r2.reach) if (!reach.has(k)) reach.set(k, v);
+  const ranges: RangeBox[] = e.ranges.map(({ id, kind, sub, centre: [sx, sy], r }) => ({
+    id, kind, sub, box: [tu(sx - r), tu(sy - r), tu(sx + r), tu(sy + r)], reach: reach.get(id) ?? [], centre: [tu(sx), tu(sy)],
+  }));
   // metric rows with their points (adapter.with_points); with the simulated harvest the structural terms are 0
-  const V = values(ctx).V;
+  const V = e.V;
   const perUnit: Record<string, number> = { wheat_h: V.kWheat, wood_h: V.kWood, stone_h: V.kStone, gold_h: V.kGold, xp_h: V.xp, bp_h: V.bp };
-  const Wt = W as Record<string, number>;
-  const siteMin = GOAL_SITE_MIN_BP[o.goal ?? 'build']; // = the engines' site_min_bp (engineOpts), on Rust and web/engine
-  const pick = (which: 'now' | 'save', m1: Record<string, unknown>, total: number, nMoved: number): ScoreResult => {
+  const Wt = S.K.W;
+  const siteMin = S.K.GOAL_SITE_MIN_BP[o.goal ?? 'build']; // = the engine's site_min_bp (engineOpts)
+  const pick = (m1: Record<string, unknown>, total: number, nMoved: number): ScoreResult => {
     const metrics: Metric[] = [];
     for (const [k, label] of METRICS) {
       if (!(k in r1.metrics) || k === 'value') continue;
@@ -354,20 +307,26 @@ export function evaluate(S: Loaded, layout: Layout, planned: PlannedBuilding[], 
       const pts = group === 'part' ? v : f != null && typeof v === 'number' ? pyRoundTo(v * f, 3) : 0;
       metrics.push({ key: k, label, value: v, points: Math.round(Number(pts) * 100) / 100, group, unitValue: f });
     }
-    metrics.push({ key: 'moved', label: MOVED_LABEL, value: nMoved, points: nMoved ? -nMoved * MOVE_COST : 0, group: 'structure' });
-    void which;
+    metrics.push({ key: 'moved', label: MOVED_LABEL, value: nMoved, points: nMoved ? -nMoved * S.K.MOVE_COST : 0, group: 'structure' });
     return { total, metrics, town: townValue(m1), rules: ruleProblems(m1, siteMin) };
   };
   const info = INFO.map(([k, label]) => ({ key: k, label, now: plain(r1.metrics[k]), save: plain(b1.metrics[k]) }));
   const ev: Evaluation = {
-    score: pick('now', r1.metrics, s, mv.length), save: pick('save', b1.metrics, s0, 0), info, valid: !probs.length,
-    buildings: L.map((b) => bldView(gd, b)), econ: true,
-    relations: { ranges, rays, uncovered: [], moved: mv.map((b) => b.id), problems: probs },
+    score: pick(r1.metrics, s, e.moved.length), save: pick(b1.metrics, s0, 0), info, valid: !e.problems.length,
+    buildings: L.map((b) => bldView(S, b)), econ: true,
+    relations: { ranges, rays: e.rays.map(toRay), uncovered: [], moved: e.moved, problems: e.problems },
   };
   const reached = new Set<number>();
   for (const r of ranges) if (r.kind === 'harvest') r.reach.forEach((id) => reached.add(id));
   ev.relations.uncovered = ev.buildings.filter((b) => b.role === 'resource' && !b.planned && !reached.has(b.id)).map((b) => b.id);
-  if (sim) ev.sim = simInfo(ctx, S, L, base, launch, s, s0, rs);
+  if (sim) {
+    const both = (a: number, b: number) => (e.aim === 'human' ? { human: a, scripted: b } : { human: b, scripted: a });
+    ev.sim = {
+      aimMode: e.aim, scores: both(s, e.so!), saveScores: both(s0, e.so0!), launch: worldLaunch(e.launch!),
+      launchExact: e.launchExact!, launchInfo: e.launchInfo!,
+      harvest: { stage1: summary(e.harvest?.stage1), stage2: summary(e.harvest?.stage2) }, staff: { ...e.staff },
+    } satisfies SimInfo;
+  }
   return ev;
 }
 
@@ -401,37 +360,14 @@ export function ruleProblems(m: Record<string, unknown>, siteMinBp: number): Rul
   return out;
 }
 
-function simInfo(ctx: ScoreCtx, S: Loaded, L: Bld[], base: Bld[], launch: Launch, s: number, s0: number,
-  rs: RustEval | null): SimInfo {
-  const other = ctx.aim === 'human' ? 'scripted' : 'human';
-  let so: number, so0: number;
-  let hv: { stage1?: EngineHarvestSummary | null; stage2?: EngineHarvestSummary | null } | null | undefined;
-  if (rs) {
-    so = rs.so!;
-    so0 = rs.so0!;
-    hv = rs.harvest;
-  } else {
-    [so, so0] = withAim(ctx, other, () => [totalScore(ctx, L, S.tiles, base, launch).s, totalScore(ctx, base, S.tiles, base, launch).s]);
-    hv = scoreBlds(ctx, L, S.tiles, base, launch, false).harvest;
-  }
-  const both = (a: number, b: number) => (ctx.aim === 'human' ? { human: a, scripted: b } : { human: b, scripted: a });
-  const full = fullLaunch(S.town, launch);
-  return {
-    aimMode: ctx.aim, scores: both(s, so), saveScores: both(s0, so0), launch: worldLaunch(full),
-    launchExact: launchExact(ctx, S.tiles, full), launchInfo: launchInfo(ctx, full),
-    harvest: { stage1: summary(hv?.stage1), stage2: summary(hv?.stage2) }, staff: { ...ctx.staff },
-  };
-}
-
-const worldLaunch = (l: Launch): WorldLaunch => ({ x: l.x, aim: [l.aim[0], l.aim[1]], order: l.order ? [...l.order] : undefined });
+const worldLaunch = (l: Launch & { order?: string[] }): WorldLaunch => ({ x: l.x, aim: [l.aim[0], l.aim[1]], order: l.order ? [...l.order] : undefined });
 
 // ---------------------------------------------------------------- econ (adapter.econ_info)
 
 export function econ(S: Loaded, o: ScoreOpts): EconInfo {
-  const ctx = ctxOf(S, o);
-  const { V, why } = values(ctx);
+  const { values, rows } = S.eng.appEcon('', engineOpts(S, o));
   return {
-    values: { ...V }, rows: why.rows.map((r) => ({ ...r, value: r.value ?? 0 })),
+    values, rows,
     opts: { lookahead_levels: 0, harvests_per_hour: S.cadence.rate, harvests_per_hour_from: S.cadence.from,
       harvests_in_save: Number(S.town.num_harvests) || 0, play_hours: (Number((S.town.stats ?? {}).PlayTime) || 0) / 3600 },
   };
@@ -439,7 +375,7 @@ export function econ(S: Loaded, o: ScoreOpts): EconInfo {
 
 // ---------------------------------------------------------------- simulated-harvest views
 
-function checkOut(c: ReturnType<typeof harvestCheck>, L: Bld[]): HarvestCheck {
+function checkOut(c: EngineCheck, L: Bld[]): HarvestCheck {
   const bounces: Record<number, number> = {};
   const took: Record<number, number> = {};
   L.forEach((b, i) => {
@@ -450,13 +386,9 @@ function checkOut(c: ReturnType<typeof harvestCheck>, L: Bld[]): HarvestCheck {
     planned: c.planned, runs: c.runs };
 }
 
-export function harvestView(S: Loaded, layout: Layout, planned: PlannedBuilding[], o: ScoreOpts, buildAll = false,
-  R: RustCore | null = null): HarvestViewResult {
-  const ctx = ctxOf(S, o);
+export function harvestView(S: Loaded, layout: Layout, planned: PlannedBuilding[], o: ScoreOpts, buildAll = false): HarvestViewResult {
   const { base, L } = buildLayout(S, layout, planned, o.scaffold ?? []);
-  if (L.some((b) => b.planned && b.type === 'kGoldMine')) assignStaff(ctx, L, S.tiles, ctx.launch, o.staffTypes ?? {});
-  const v = R ? R.harvestViewBlds(L, base, rustOpts(S, o, ctx), ctx.launch, buildAll, o.replayStock ?? null)
-    : harvestViewBlds(ctx, L, S.tiles, base, ctx.launch, buildAll, o.replayStock ? { stockFrom: o.replayStock } : null);
+  const v: HarvestView = S.eng.appHarvestView('', L, base, engineOpts(S, o), buildAll, o.replayStock ?? null);
   return {
     launch: worldLaunch(v.launch), launchFrom: [tu(v.launch.x), tu(v.playerY)],
     paths: v.paths.map((p) => ({ ...p, points: p.points.map(([x, y, t]) => [tu(x), tu(y), t] as [number, number, number]) })),
@@ -466,21 +398,17 @@ export function harvestView(S: Loaded, layout: Layout, planned: PlannedBuilding[
 }
 
 export function aimView(S: Loaded, layout: Layout, planned: PlannedBuilding[], o: ScoreOpts): AimViewResult {
-  const ctx = ctxOf(S, o);
   const { base, L } = buildLayout(S, layout, planned, o.scaffold ?? []);
-  if (L.some((b) => b.planned && b.type === 'kGoldMine')) assignStaff(ctx, L, S.tiles, ctx.launch, o.staffTypes ?? {});
-  const sc = scoreBlds(ctx, L, S.tiles, base, ctx.launch);
-  const full = fullLaunch(S.town, ctx.launch);
-  const h = helperLaunch(ctx, L, S.tiles, base, full, sc.scores!.human);
-  return { aimMode: ctx.aim, scores: sc.scores!, launch: worldLaunch(full), launchExact: launchExact(ctx, S.tiles, full),
-    launchInfo: launchInfo(ctx, full), aim: aimReport(ctx, L, S.tiles, full, !!sc.stage2),
-    helper: { launch: worldLaunch(h.launch), launchExact: launchExact(ctx, S.tiles, h.launch), launchInfo: launchInfo(ctx, h.launch),
-      score: h.score, given: h.given } };
+  const r = S.eng.appAimView('', L, base, engineOpts(S, o));
+  return { aimMode: r.aimMode, scores: r.scores, launch: worldLaunch(r.launch), launchExact: r.launchExact,
+    launchInfo: r.launchInfo, aim: r.aim,
+    helper: { launch: worldLaunch(r.helper.launch), launchExact: r.helper.launchExact, launchInfo: r.helper.launchInfo,
+      score: r.helper.score, given: r.helper.given } };
 }
 
 export function bestLaunch(S: Loaded, layout: Layout, o: ScoreOpts): BestLaunchResult {
   const lay = Object.fromEntries(Object.entries(layout).map(([id, p]) => [id, { x: p.x, y: p.y, rot: p.rot }]));
-  const r = launchOnly(S.gd, S.town, lay, { ...engineOpts(S, o), noReserve: true, planned: [] });
+  const r = S.eng.launchOnly(S.town, lay, { ...engineOpts(S, o), noReserve: true, planned: [] });
   const ids = townFromSave(S.town);
   return { aimMode: r.aimMode, asSaved: r.asSaved, best: r.best, launch: worldLaunch(r.launch), launchExact: r.launchExact,
     valuePerHarvest: r.valuePerHarvest, checkAsSaved: checkOut(r.checkAsSaved, ids), checkBest: checkOut(r.checkBest, ids), aim: r.aim };
@@ -492,7 +420,7 @@ export interface SearchArgs {
   start: Layout;
   planned: PlannedBuilding[];
   /** iters: a fixed budget of trial moves instead of seconds (phase 2, the planned buildings, gets a third of it); the
-   *  same seed then gives the same result on every engine and machine (scripts/engine-check.mjs compares the two). */
+   *  same seed then gives the same result on every machine (scripts/engine-check.mjs). */
   opts: ScoreOpts & { seed: number; seconds: number; iters?: number; startFromEdits?: boolean };
   /** Wall-clock ends (Date.now() ms) set by the page: the main search, and the planned-building search after it. The
    *  search stops on them, so worker start-up and set-up come out of the budget instead of adding to it. */
@@ -500,11 +428,8 @@ export interface SearchArgs {
   planEndAt?: number;
 }
 
-/** A Date.now() time on this thread's performance.now() clock (the engine's). */
-const onEngineClock = (epochMs: number) => performance.now() + (epochMs - Date.now());
-
 /** planner.optimise_job for one seed: layout.py --seconds S [--plan T --plan-seconds max(5, S/3)] [--no-reserve]
- *  [--start-from the edits]: the search options both engines take (web/engine's search, engine-rs's WebAssembly one). */
+ *  [--start-from the edits]: the search options engine-rs takes. */
 export function searchOptions(S: Loaded, a: SearchArgs) {
   const o = a.opts;
   const secs = Math.max(5, Math.min(3600, o.seconds));
@@ -520,16 +445,25 @@ export function searchOptions(S: Loaded, a: SearchArgs) {
   return { ...engineOpts(S, o), seed: o.seed, ...budget, planned: plan, noReserve: !!o.noReserve, startFrom };
 }
 
-export function searchOne(S: Loaded, a: SearchArgs, onProgress: (p: { iters: number; best: number; current: number; elapsedMs: number; phase?: number }) => void,
-  signal: { aborted: boolean }): SearchRun {
-  // with the page's end times, the aim report (about a second of sensitivity runs) is left out: one search per seed
-  // runs here and only the best one's result is used, and the app works out the aim itself (aimView)
-  const timed = a.endAt !== undefined;
-  return engineSearch(S.gd, S.town, null, {
-    ...searchOptions(S, a), signal,
-    ...(timed ? { deadline: onEngineClock(a.endAt!), aimReport: false } : {}),
-    ...(a.planEndAt !== undefined ? { planDeadline: onEngineClock(a.planEndAt) } : {}),
-  }, onProgress);
+/** One search on engine-rs. With the page's end times the search runs for what is left of each phase (engine-rs has
+ *  no deadline of its own), without the aim report (about a second of sensitivity runs: only the best seed's result is
+ *  used and the app works out the aim itself, aimView), and a progress report past the last end stops it. A fixed
+ *  trial-move budget (opts.iters) runs in full. */
+export function searchOne(S: Loaded, a: SearchArgs, onProgress: (p: { iters: number; best: number; current: number; elapsedMs: number; phase?: number }) => void):
+  SearchRun & { staff?: Record<number, string> } {
+  let so: Record<string, unknown> = searchOptions(S, a);
+  const fixedIters = !!(a.opts.iters && a.opts.iters > 0);
+  const hardEnd = fixedIters ? undefined : a.planEndAt ?? a.endAt;
+  if (a.endAt !== undefined && !fixedIters) {
+    const now = Date.now();
+    so = { ...so, seconds: Math.max(0.05, (a.endAt - now) / 1000), aimReport: false,
+      ...(a.planEndAt !== undefined ? { planSeconds: Math.max(0.05, (a.planEndAt - Math.max(now, a.endAt)) / 1000) } : {}) };
+  }
+  const late = { aborted: false };
+  return S.eng.search('', null, { ...so, signal: late }, (p) => {
+    onProgress(p as never);
+    if (hardEnd !== undefined && Date.now() >= hardEnd + 250) late.aborted = true;
+  });
 }
 
 // ---------------------------------------------------------------- buy next
@@ -539,23 +473,25 @@ function buySide(r: BuyResult): BuySide {
   const rates: BuySide['rates'] = {};
   const rr = r.checkRates ?? r.rates;
   for (const k of ['kGold', 'kWheat', 'kWood', 'kStone'] as const) rates[k] = rr[k] ?? 0;
-  const hv = (r.checkRel ?? r.rel).harvest;
+  const hv = r.harvest;
   return { value: r.check ?? r.value, rates, harvest: hv ? { collected: { ...hv.collected }, gold: hv.gold, bp: hv.bp } : null,
     launch: { x: r.launch.x, aim: [r.launch.aim[0], r.launch.aim[1]] } };
 }
 
 const cellsKey = (c: [number, number][]) => c.map((x) => x.join(',')).sort().join(';');
 
-/** tools/buy_next.py in the worker, with the before / after of every ranked row (and the dismantle options). */
+/** tools/buy_next.py in the worker (engine-rs buynext.rs), with the before / after of every ranked row (and the
+ *  dismantle options). */
 export function buyNextView(S: Loaded, req: BuyNextRequest, progress: (done: number, what: string) => void): BuyNextView {
-  const out = engineBuyNext(S.gd, S.town, { aim: req.aim, harvestsPerHour: req.harvestsPerHour, harvestsPerHourSource: req.harvestsPerHourSource,
-    goldPerRun: req.goldPerRun ?? null, steps: req.steps ?? 5, progress: (done, _t, what) => progress(done, what) });
-  const base = out.baseResult!;
-  const before = buySide(base);
-  const b0 = new Map(base.town.buildings.map((b) => [b.id, b]));
+  const { out, results, base: baseResult } = S.eng.buyNext('', {
+    aim: req.aim, harvestsPerHour: req.harvestsPerHour, harvestsPerHourSource: req.harvestsPerHourSource,
+    goldPerRun: req.goldPerRun ?? null, steps: req.steps ?? 5, fps: req.fps, frameJitter: req.frameJitter,
+  }, (done, _t, what) => progress(done, what)) as { out: BuyNextOut; results: Record<string, BuyResult>; base: BuyResult };
+  const before = buySide(baseResult);
+  const b0 = new Map(baseResult.town.buildings.map((b) => [b.id, b]));
   const details: Record<string, BuyDetail> = {};
   for (const row of [...out.rows, ...out.dismantle]) {
-    const r = out.results?.[row.key];
+    const r = results[row.key];
     if (!r) continue;
     const b1 = new Map(r.town.buildings.map((b) => [b.id, b]));
     let removed: BuyDetail['removed'] = null;
@@ -570,11 +506,7 @@ export function buyNextView(S: Loaded, req: BuyNextRequest, progress: (done: num
     for (const [id, a] of b0) if (!b1.has(id)) removed = { id, type: String(a.type), cells: a.cells as Cell[] };
     details[row.key] = { key: row.key, added, moves, removed, upgraded, chunk: row.chunk ?? null, before, after: buySide(r) };
   }
-  const baseCells = out.relayout?.used ? Object.fromEntries(base.town.buildings.map((b) => [b.id, b.cells as Cell[]])) : null;
-  delete out.results;
-  delete out.baseTown;
-  delete out.nowTown;
-  delete out.baseResult;
+  const baseCells = out.relayout?.used ? Object.fromEntries(baseResult.town.buildings.map((b) => [b.id, b.cells as Cell[]])) : null;
   return { out, details, baseCells };
 }
 

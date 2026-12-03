@@ -76,23 +76,27 @@ with its token. Details, settings and the API: [helper/README.md](helper/README.
 
 ## Game data
 
-`web/engine/data/gamedata.json` and `web/app/src/data/appdata.json` hold only the numbers the planner computes with
+`web/app/src/data/gamedata.json` and `web/app/src/data/appdata.json` hold only the numbers the planner computes with
 (footprints, ranges, costs, levels, timers) and names, read from the game's files and code for version 1.308. To
 regenerate them after a game update, from your own copy of the game, follow
 [tools/README.md](tools/README.md#regenerating-the-game-data).
 
 ## Development
 
+    rustup target add wasm32-unknown-unknown
+    cargo install wasm-bindgen-cli --version 0.2.108
+    (cd engine-rs && cargo test --release && bash wasm/build.sh)   # the engine, as WebAssembly
     cd web && npm ci
     npm run dev            # http://localhost:5173
-    npm test               # typecheck + engine and app tests
+    npm test               # typecheck + app tests
     npm run build -w app   # static site in web/app/dist/
 
 The site is a static build served by Cloudflare Workers (`web/app/cloudflare.config.ts`; from `web/app`: `npm run fetch-helper` to copy the helper `.exe` from the latest
-release into `public/download/`, then `npm run build` and `npx cf deploy ./dist`). Layout: `web/engine` (the planner's
-engine in TypeScript: save reader and writer, scoring, harvest simulator, search), `web/app` (the Preact app),
-`helper/` (the local helper, Python standard library only), `tools/` (the Python originals the engine was ported
-from, the save writer the helper uses, and the data extraction), `docs/contracts.md` (the shapes shared by all three).
+release into `public/download/`, then `npm run build` and `npx cf deploy ./dist`). Layout: `engine-rs` (the planner's
+engine in Rust: save reader and writer, scoring, harvest simulator, search; `engine-rs/wasm` compiles it to
+WebAssembly for the site, `engine-rs/cli` is its command line), `web/app` (the Preact app), `helper/` (the local
+helper, Python standard library only), `tools/` (the Python originals the engine was ported from, the save writer
+the helper uses, and the data extraction), `docs/contracts.md` (the shapes shared by all three).
 
 Tests that need a real save look for one in `data/raw/save/meta1.yankai` (git-ignored) and skip without it.
 

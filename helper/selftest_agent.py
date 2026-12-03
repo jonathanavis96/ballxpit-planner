@@ -73,8 +73,10 @@ class AgentHarvestTests(AgentBase, st.HarvestTests):
 
 
 class NowTests(AgentBase, st.Base):
-    """The one command (helper/now.py) with a given plan, the game open or closed."""
+    """The one command (helper/now.py) with a given plan, the game open or closed. The town is pinned
+    (st.PINNED_SAVE): the plan launches from aim127's x and angle, which the newest backup's town may draw red."""
     X, ANG = st.HarvestTests.X, st.HarvestTests.ANG
+    save_src = st.PINNED_SAVE
 
     def nplan(self):
         """The launch of the harvest fixtures plus st.Base's free move (one building moved)."""

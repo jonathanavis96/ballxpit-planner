@@ -7,7 +7,7 @@ import { AimPanel, aimLine, HarvestReplayView, ReplayLegend } from '../component
 import { Scene, SimWait, Stage } from '../components/Stage';
 import { constructionLayout, wayBackFor, wayBackRecord, workerOrder, type WayBack } from '../lib/harvest';
 import { harvestFor, type HarvestBundle } from '../lib/replay';
-import { aimMode, commit, evaluation, go, layout, map, planned, saveLayout, scaffold, scoreOpts, selected, town } from '../state';
+import { aimMode, commit, evaluation, go, layout, map, planned, saveLayout, scaffold, scoreOpts, selected, simFps, town } from '../state';
 import { overlays } from './Town';
 
 const WAY_BACK = 'constructionWayBack';
@@ -38,7 +38,7 @@ export function Harvest() {
       .then(([now, save]) => { if (live) setReps({ now, save, error: null }); })
       .catch((e) => { if (live) setReps({ now: null, save: null, error: (e as Error).message }); });
     return () => { live = false; };
-  }, [layout.value, planned.value, aimMode.value, moved]);
+  }, [layout.value, planned.value, aimMode.value, moved, simFps.value]);
 
   const stored = localStorage.getItem(WAY_BACK);
   let rec: WayBack | null = null;

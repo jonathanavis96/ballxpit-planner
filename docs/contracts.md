@@ -3,13 +3,14 @@
 Three pieces are built in parallel (steps 1-3 of the web plan). This file is the agreement between them. Change it
 only together with every side that uses it, and say so in your report.
 
-## 1. Engine (`web/engine/`, TypeScript, no runtime dependencies)
+## 1. Engine (`engine-rs/`, Rust; in the browser as WebAssembly)
 
-Entry point `web/engine/index.ts` exports these names. Types live in `web/engine/types.ts`. Shapes follow the Python
-tools they port, so JSON from either side is interchangeable.
+Until 3 Dec this was the TypeScript engine `web/engine/`; it is removed, and `engine-rs/wasm/js/engine.mjs` gives the
+same names over the WebAssembly build (the game data is passed once to `createEngine` / `loadEngine` instead of as
+the `gd` argument). Shapes follow the Python tools they port, so JSON from either side is interchangeable.
 
 ```ts
-loadGameData(json: unknown): GameData                       // web/engine/data/gamedata.json
+loadGameData(json: unknown): GameData                       // web/app/src/data/gamedata.json
 readSave(bytes: Uint8Array): Town                           // same shape as data/save.json (decode_save.py)
 layoutOf(town: Town): Layout                                 // the save's own positions
 validate(gd: GameData, town: Town, layout: Layout): Problem[] // overlaps, off-land cells, bad rotations
@@ -70,9 +71,9 @@ upgrades(gd: GameData, town: Town): UpgradeRow[]                // upgrades_avai
   launch: MetaSaveData.LastHarvestX and LastHarvestAim are written at each launch and restored on the next.
   Determinism: seeds are fixed (0 in the search, 7 in the independent check); gold rolls use
   splitmix64, not `Math.random`.
-  **In web/engine (2 Dec, part 3).** `src/harvest.ts` and `src/sim.ts` implement all of this bit for bit
-  (`tools/parity_check.py harvest score aim`). Two Python details are part of the contract: launch angles use
-  fdlibm `sin`/`cos`/`atan2` on both sides (`tools/fdlibm.py`, `src/fdlibm.ts`), and the aim spread and sampled
+  **In the engine (2 Dec, part 3; engine-rs since 3 Dec).** `harvest.rs` and `sim.rs` implement all of this bit for
+  bit (`tools/parity_check.py harvest score aim`). Two Python details are part of the contract: launch angles use
+  fdlibm `sin`/`cos`/`atan2` on both sides (`tools/fdlibm.py`, `fdlibm.rs`), and the aim spread and sampled
   stock use CPython's Mersenne Twister (`PyRandom`). `ScoreOpts` also takes `saveLaunch` (the save's own launch:
   values are derived there, whatever `launch` is scored), `staffTypes` (`--staff TYPE=CHAR`) and `harvestRuns`;
   `launch` carries an optional `order`. `ScoreResult` gains `aimMode`, `scores: {human, scripted}`, `launch` and
@@ -130,6 +131,14 @@ Additions made when the helper was built (2 December, `web-helper`; all optional
 changed). Shapes as returned, with real examples in `helper/README.md`:
 
 - `GET /api/status` also returns `save_sha1` and `job` (the id of a running job, or `null`).
+- `GET /api/status` also returns `frame_rate`: `{ fps, jitter, source, vsync, refresh_hz, common, ... }`, the player's
+  frame rate for the harvest simulator (helper/framerate.py; the game steps a harvest once per rendered frame).
+  `source` is `memory` (measured from the game's own frame times by a memory-traced harvest or a mem-probe, with
+  `measured_at`), `settings` (the game's VSync setting and the monitor's refresh rate from the registry) or `unknown`
+  (`fps: null`: ask the player for their refresh rate, `common` lists the usual ones). Pass `fps` and `jitter` to the
+  engine as ScoreOpts `fps` / `frameJitter` (`bxp --fps / --frame-jitter`); left out, the engine uses its default
+  (`DEFAULT_FPS` / `DEFAULT_FRAME_JITTER`). `jitter` is in the engine's unit, the half-width of a uniform spread of the
+  frame time (a measured standard deviation over the mean, times sqrt 3).
   `cloud_synced` is `null` when the cloud check is turned off in the config.
 - `GET /api/save` sends the header `X-Save-Sha1` (exposed to CORS).
 - `POST /api/check` returns `{ ok: true, save_sha1, n_buildings, moved: [{ id, type, from: [x, y, rot],
@@ -164,5 +173,5 @@ Additions for the one-click helper (2 December, `site-helper`; optional for the 
   save plus their original as a backup, with plain instructions.
 - When the helper answers `/api/status` with a valid token, the app shows Refresh from game, Send to game and Restore,
   and uses the helper's jobs instead of the download.
-- Until `web/engine` lands, the app may read data through an adapter over the existing `tools/planner.py` JSON API;
-  the adapter implements the engine interface above, so the switch is one import.
+- The app runs the engine above in Web Workers (`web/app/src/engine/local.ts`); the adapter over `tools/planner.py`
+  (`web/app/adapter/`) implements the same interface for local work, so the switch is one import.

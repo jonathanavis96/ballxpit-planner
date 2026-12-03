@@ -36,6 +36,12 @@ def find_save_src():
     raise unittest.SkipTest("no save to test with (data/raw/save or data/backups/*)")
 
 
+# A fixed save folder (the backup of 2 Dec 15:54, written after the 15:30 launch from x 22.1809 at 126.496: the
+# launch the harvest fixtures show, drawn white in this town) for the tests that need that very launch to draw white.
+# The newest data/backups save changes with every live job, and three of the nine on 3 Dec draw it red.
+PINNED_SAVE = os.path.join(ROOT, "data", "fixtures", "save-2dec-1554")
+
+
 def free_move_plan(data):
     root = save_layout.parse(data)
     cur = save_layout.current_layout(root)
@@ -45,10 +51,11 @@ def free_move_plan(data):
 
 class Base(unittest.TestCase):
     game_side = False
+    save_src = None  # a save folder to test with; None: find_save_src() (data/raw/save, else the newest backup)
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="bxp-selftest-")
-        self.fake = FakeHost(find_save_src(), root=os.path.join(self.tmp, "pc"), game_side_backups=self.game_side,
+        self.fake = FakeHost(self.save_src or find_save_src(), root=os.path.join(self.tmp, "pc"), game_side_backups=self.game_side,
                              running=True)
         self.cfg = dict(DEFAULTS, mode="fake", token="t0k3n", cloud_wait=0.3, confirm_wait=0,
                         backup_dir=os.path.join(self.tmp, "backups"))
@@ -436,6 +443,30 @@ class HarvestTests(Base):
     """The harvest job against the pretend screen (real frames from data/fixtures/harvest). The frame in harvest
     mode is aim127: the preview of a launch from x 22.1809 at 126.496 degrees (what the game recorded)."""
     X, ANG = 22.1809024810791, 126.49593189633657
+
+    def setUp(self):
+        super().setUp()
+        self.X = self.white_launch_x(self.fake.meta())
+        if self.X is None:
+            self.skipTest("no white launch at aim127's angle in this town")
+
+    @classmethod
+    def white_launch_x(cls, meta):
+        """A launcher x for ANG that the game would draw white in the town of the save at meta (the fake's save is
+        the newest backup: its buildings change), nearest aim127's 22.1809: the first hit not the red case (a flat
+        face looking down right at the launcher, harvest_sim.preview_polyline) and at least 1.2 units away, so the
+        dots show. None when there is none."""
+        from .fakehost import preview_of
+        pred = preview_of(meta)
+        for k in range(0, 60):
+            for x in {HarvestTests.X + 0.28125 * k, HarvestTests.X - 0.28125 * k}:
+                if not 2.0 < x < 30.0:
+                    continue
+                pr = pred(x, cls.ANG)
+                (x0, y0), (x1, y1) = pr["pts"][:2]
+                if not pr["red"] and math.hypot(x1 - x0, y1 - y0) >= 1.2:
+                    return x
+        return None
 
     def hplan(self, ang=None, order=None):
         a = math.radians(self.ANG if ang is None else ang)
@@ -872,6 +903,7 @@ class PauseTests(Base):
 
     def test_harvest_takes_a_fresh_save_before_the_launch(self):
         h = HarvestTests("test_harvest_happy_path")
+        h.X = HarvestTests.white_launch_x(self.fake.meta()) or h.X  # a launch the game draws white in this town
         plan = h.hplan()
         self.run_job(self.game.start_harvest(plan, {"record": False, "dry_run": True}))  # the launch is in the save
         self.fake.events.clear()
@@ -1192,6 +1224,26 @@ class CliArgsTests(unittest.TestCase):
 
 from .gameart_test import GameArtTests  # noqa: E402,F401  (the art reader, on a Unity file built in the test)
 from .gamemodels_test import LiveTests, ModelTests  # noqa: E402,F401  (building models and the live view)
+
+
+class ModelAimTests(unittest.TestCase):
+    """--model-aim launches only on a frame with no readable preview line and no red one (helper.harvest)."""
+
+    def test_no_preview_line(self):
+        from . import harvest as hv
+        white, red = (lambda: {"ok": False}), (lambda: {"ok": False, "red": True})
+        few = hv.ha.BENT_MIN_DOTS - 1
+        self.assertTrue(hv._no_preview_line({"ok": False, "n_dots_seen": 0}, white), "straight read, no line")
+        self.assertFalse(hv._no_preview_line({"ok": False, "red": True}, white), "straight read, red line")
+        self.assertFalse(hv._no_preview_line({"ok": True}, white), "a line was read")
+        self.assertTrue(hv._no_preview_line({"ok": False, "method": "bent", "n_dots_seen": few}, white),
+                        "bent read, too few dots, nothing red on screen")
+        self.assertFalse(hv._no_preview_line({"ok": False, "method": "bent", "n_dots_seen": 0}, red),
+                         "bent read sees no white dots but the game drew a red preview: never launch")
+        self.assertFalse(hv._no_preview_line({"ok": False, "method": "bent", "n_dots_seen": few + 5}, white),
+                         "dots seen off the predicted bent line refuse")
+        self.assertFalse(hv._no_preview_line({"ok": False, "method": "bent", "plan_red": True, "n_dots_seen": 0},
+                                             white), "the plan's own preview is red")
 
 
 def main(argv=None):

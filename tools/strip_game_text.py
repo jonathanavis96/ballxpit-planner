@@ -11,7 +11,7 @@ What it changes, in place under --root (default: this repository):
   data/buildings.json        desc, build_desc, upgrade_desc emptied; extra_loc replaced by {"roles": "<keywords>"}
   data/characters.json       flavor, gameplay, housing_upgrade_text removed
   data/harvest_upgrades.json desc removed
-  web/engine/data/gamedata.json   ability_text -> role keywords, upgrade_desc removed, level text kept only where the
+  web/app/src/data/gamedata.json   ability_text -> role keywords, upgrade_desc removed, level text kept only where the
                                   planner wrote it from numbers ("Stat bonus: +5 Speed"), harvest upgrade desc removed;
                                   level params and each building's units ({"time": "min"}) kept, so the card can
                                   still say "Timer 5 min"
@@ -108,7 +108,7 @@ def strip(root):
             rec.pop("desc", None)
         dump(p, H, is_compact(p))
         changed.append(p)
-    p = os.path.join(root, "web", "engine", "data", "gamedata.json")
+    p = os.path.join(root, "web", "app", "src", "data", "gamedata.json")
     if os.path.exists(p):
         G = load(p)
         for d in G["buildings"].values():
@@ -158,7 +158,7 @@ def check(root):
             bad.append((f, path, x[:80]))
 
     for rel in ("data/buildings.json", "data/characters.json", "data/harvest_upgrades.json",
-                "web/engine/data/gamedata.json", "web/app/src/data/appdata.json"):
+                "web/app/src/data/gamedata.json", "web/app/src/data/appdata.json"):
         p = os.path.join(root, rel)
         if os.path.exists(p):
             d = load(p)

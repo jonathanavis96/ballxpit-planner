@@ -1,7 +1,6 @@
 // Where a 10 s Optimise spends its wall time in a real browser (the built app, Web Workers):
 //   (cd web/app/dist && python3 -m http.server 8791 --bind 127.0.0.1) &
 //   node web/app/scripts/optimise-timing.mjs [http://127.0.0.1:8791] [--save FILE] [--seconds 10] [--aim human|scripted]
-//     [--engine ts|rust] (the search engine, through the page's localStorage override; default: the page's own)
 // Loads the save through the file input, then calls the page's engine.search directly and timestamps: the first
 // progress report (worker start-up), the last report of the search loop, and the result. Prints JSON.
 import { chromium } from 'playwright-core';
@@ -28,11 +27,9 @@ function chromePath() {
 const browser = await chromium.launch({ executablePath: chromePath() });
 const page = await browser.newPage();
 const view = flag('--view', 'map');
-const engineFlag = flag('--engine', null);
-await page.addInitScript(([v, eng]) => {
+await page.addInitScript((v) => {
   localStorage.setItem('view', v);
-  if (eng) localStorage.setItem('ballxpit.searchEngine', eng);
-}, [view, engineFlag]);
+}, view);
 const errors = [];
 page.on('pageerror', (e) => errors.push(String(e)));
 await page.goto(`${base}/#/start`);
@@ -52,7 +49,7 @@ const out = await page.evaluate(async ({ seconds, aim }) => {
   }, ac.signal);
   const total = performance.now() - t0;
   return { first_report_s: first / 1000, last_report_s: lastLoop / 1000, total_s: total / 1000,
-    searches: lastP?.searches, engines: (r.searches ?? []).map((x) => x.engine ?? 'ts'), notes: (r.searches ?? []).map((x) => x.note).filter(Boolean), iters: r.iters, reports, reportedElapsed_s: lastP ? lastP.elapsedMs / 1000 : null, timing: r.timing ?? null };
+    searches: lastP?.searches, engines: (r.searches ?? []).map((x) => x.engine), iters: r.iters, reports, reportedElapsed_s: lastP ? lastP.elapsedMs / 1000 : null, timing: r.timing ?? null };
 }, { seconds, aim });
 const ui = { started: Date.now() };
 if (args.includes('--ui')) {
@@ -79,5 +76,5 @@ if (args.includes('--ui')) {
   ui.longTaskMs = ui.longTasks.reduce((n, [, d]) => n + d, 0);
   ui.longTasks = ui.longTasks.filter(([, d]) => d > 200).slice(0, 20);
 }
-console.log(JSON.stringify({ view, engine: engineFlag ?? 'page default', save: save.replace(root + '/', ''), seconds, aim, ...out, ui, errors }, null, 1));
+console.log(JSON.stringify({ view, save: save.replace(root + '/', ''), seconds, aim, ...out, ui, errors }, null, 1));
 await browser.close();

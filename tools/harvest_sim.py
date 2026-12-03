@@ -1475,6 +1475,56 @@ def first_hits(field, crew, launch, stock=None, count=3):
     return out
 
 
+PREVIEW_RANGE = 99.0    # BallPreview.GetRCHit: Physics2D.RaycastNonAlloc over 99 world units
+PREVIEW_NO_HIT = 2.0    # no second hit: the BounceLine is 2 units of the reflected direction
+PREVIEW_RED_STUB = 1.0  # a red preview's BounceLine: 1 unit of the reflected direction
+PREVIEW_RED_Y = -0.5    # a first hit below this (on a face looking straight down) makes the preview red
+
+
+def preview_polyline(P, x, aim, alive=None):
+    """The game's aim preview for a launch from x (world) along aim (a vector or an angle in degrees), as
+    BallPreview.SetAimDirWorker (data/raw/cpp2il, BallPreview.txt) draws it: StartLine from the launcher to the first
+    raycast hit; BounceLine from that hit along the reflected direction to the second hit (none: 2 units). When the
+    first hit is below y -0.5 (the bottom wall's face: right at the launcher) on a face that looks straight down
+    (normal y < 0, |normal x| <= 0.1) the preview turns red (0.9, 0.3, 0.3), input is disabled, and the BounceLine is
+    a 1-unit stub. (A flat bottom face higher up is an ordinary white preview: 15:30 on 2 Dec hit one and launched.) Uses raycast_pack (the
+    harvest's own raycast, the first worker of P). Returns {"pts": [(x, y) world, ...], "shapes": [shape per hit],
+    "normals": [...], "red": bool}."""
+    if not isinstance(aim, (tuple, list)):
+        aim = (math.cos(math.radians(aim)), math.sin(math.radians(aim)))
+    if alive is None:
+        alive = [1 if (P.kind[i] in (1, 2)) and (P.res[i] == 0 or P.held[i] > 0) else 0 for i in range(P.n)]
+    an = math.hypot(aim[0], aim[1])
+    dx, dy = aim[0] / an, aim[1] / an
+    X, Y = x, P.player_y
+    out = {"pts": [(X, Y)], "shapes": [], "normals": [], "red": False}
+    h = raycast_pack(P, alive, X, Y, dx, dy, PREVIEW_RANGE)
+    if h is None:
+        out["pts"].append((X + dx * PREVIEW_RANGE, Y + dy * PREVIEW_RANGE))
+        return out
+    th, nx, ny, s = h
+    hx, hy = X + dx * th, Y + dy * th
+    out["pts"].append((hx, hy))
+    out["shapes"].append(s)
+    out["normals"].append((nx, ny))
+    d2 = dx * nx + dy * ny
+    rx, ry = dx - 2 * d2 * nx, dy - 2 * d2 * ny
+    rn = math.hypot(rx, ry)
+    rx, ry = rx / rn, ry / rn
+    if hy < PREVIEW_RED_Y and ny < 0 and abs(nx) <= 0.1:
+        out["red"] = True
+        out["pts"].append((hx + rx * PREVIEW_RED_STUB, hy + ry * PREVIEW_RED_STUB))
+        return out
+    h2 = raycast_pack(P, alive, hx + rx * SKIN, hy + ry * SKIN, rx, ry, PREVIEW_RANGE)
+    if h2 is None:
+        out["pts"].append((hx + rx * PREVIEW_NO_HIT, hy + ry * PREVIEW_NO_HIT))
+    else:
+        out["pts"].append((hx + rx * (h2[0] + SKIN), hy + ry * (h2[0] + SKIN)))
+        out["shapes"].append(h2[3])
+        out["normals"].append((h2[1], h2[2]))
+    return out
+
+
 POCKET_BOX = 2 * TILE   # a worker whose bounces stay inside a box this size is trapped in a pocket
 POCKET_SECS = 4.0       # ... for longer than this (seconds of harvest clock)
 

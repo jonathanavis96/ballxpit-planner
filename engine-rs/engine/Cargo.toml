@@ -1,0 +1,24 @@
+[package]
+name = "bxp-engine"
+description = "BALL x PIT town engine: save reader/writer, geometry, economy, harvest simulator, annealing search"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "bxp_engine"
+
+[features]
+default = []
+# rayon threads for parallel searches (native only; WASM uses Web Workers instead)
+parallel = ["dep:rayon"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+indexmap = { version = "2", features = ["serde"] }
+rustc-hash = "2"
+rayon = { version = "1", optional = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"

@@ -1,0 +1,754 @@
+//! The contract's scoring entry points (web/engine/src/layout.ts): score, relations, search, harvest_view,
+//! aim_view, launch_only, fastcheck, over a Town and a Layout with layout.py's options.
+
+use crate::bits::bit;
+use crate::economy::{Goal, HarvestModel, Values};
+use crate::fastscore::FastScore;
+use crate::gamedata::GameData;
+use crate::geometry::{centre, first_hit, is_valid, occupancy, place_free, range_world, tx, ty, Bld, Hit, Tiles};
+use crate::harvest::{sample_stock, simulate, stock_from_save, town_bonuses, AimMode, Dist, Field, RunEvent, BOTTOM};
+use crate::rng::Rng;
+use crate::score::{build_start, make_ctx, moved, relations, repair_info, total_score, CtxOpts, Rel, ScoreCtx, StartOpts, VArg, LABELS};
+use crate::search::{anneal, screen_set, AnnealOpts, AnnealProgress, Scorer, Screen, Tune};
+use crate::sim::{
+    aim_report, assign_staff, full_launch, harvest_check, launch_exact, launch_info, launch_move, launch_range, score_runs, sim_mode,
+    stage_crew, stock_model, unstaffed_mines, with_aim,
+};
+use crate::town::{Launch, Layout, Plan, Town};
+use indexmap::IndexMap;
+use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+/// layout.py's options (docs/contracts.md ScoreOpts).
+#[derive(Clone, Debug, Default)]
+pub struct ScoreOpts {
+    pub scaffold: Vec<i64>,
+    pub planned: Vec<String>,
+    pub extra_chunks: Vec<(i64, i64)>,
+    pub no_reserve: bool,
+    pub lookahead_levels: Option<f64>,
+    pub harvests_per_hour: Option<f64>,
+    /// What the player is saving for (layout.py --goal) and its value multiplier (--goal-weight, default 4).
+    pub goal: Option<Goal>,
+    pub goal_weight: Option<f64>,
+    /// Build first (layout.py --site-min-bp): build points each build site should get per simulated harvest (0: off).
+    pub site_min_bp: Option<f64>,
+    pub values: Option<Values>,
+    pub start_from: Option<Plan>,
+    pub launch: Option<Launch>,
+    pub save_launch: Option<Launch>,
+    pub harvest_model: Option<HarvestModel>,
+    pub harvest_runs: Option<usize>,
+    pub aim: Option<AimMode>,
+    pub aim_deg: Option<f64>,
+    pub aim_x_tiles: Option<f64>,
+    pub aim_dist: Option<Dist>,
+    pub staff: Option<BTreeMap<i64, String>>,
+    pub staff_types: IndexMap<String, String>,
+    pub wheat_touch: Option<f64>,
+    /// --fps / --frame-jitter (JSON fps, frameJitter): the player's frame rate and frame time spread.
+    pub fps: Option<f64>,
+    pub frame_jitter: Option<f64>,
+    /// --no-reuse: simulate every run of every trial again (benchmarks).
+    pub no_reuse: bool,
+    /// --no-screen: score every trial on all the score's runs.
+    pub no_screen: bool,
+    /// --screen-z: screen margin in RMS screen errors (default 2).
+    pub screen_z: Option<f64>,
+    /// --px-per-tile: screen pixels per tile in the harvest view, for the aim report's cursor error (default 78).
+    pub px_per_tile: Option<f64>,
+}
+
+fn launch_from(v: &Value) -> Option<Launch> {
+    serde_json::from_value(v.clone()).ok()
+}
+
+impl ScoreOpts {
+    /// From the contract's camelCase JSON (the web app's ScoreOpts).
+    pub fn from_json(v: &Value) -> Result<ScoreOpts, String> {
+        let mut o = ScoreOpts::default();
+        let g = |k: &str| v.get(k).filter(|x| !x.is_null());
+        if let Some(a) = g("scaffold").and_then(|x| x.as_array()) {
+            o.scaffold = a.iter().filter_map(|x| x.as_i64()).collect();
+        }
+        if let Some(a) = g("planned").and_then(|x| x.as_array()) {
+            o.planned = a.iter().filter_map(|x| x.as_str().map(String::from)).collect();
+        }
+        if let Some(a) = g("extraChunks").and_then(|x| x.as_array()) {
+            o.extra_chunks = a.iter().filter_map(|c| Some((c.get(0)?.as_i64()?, c.get(1)?.as_i64()?))).collect();
+        }
+        o.no_reserve = g("noReserve").and_then(|x| x.as_bool()).unwrap_or(false);
+        o.lookahead_levels = g("lookaheadLevels").and_then(|x| x.as_f64());
+        o.harvests_per_hour = g("harvestsPerHour").and_then(|x| x.as_f64());
+        o.goal = g("goal").and_then(|x| x.as_str()).and_then(Goal::parse);
+        o.goal_weight = g("goalWeight").and_then(|x| x.as_f64());
+        o.site_min_bp = g("siteMinBp").and_then(|x| x.as_f64());
+        o.no_reuse = g("noReuse").and_then(|x| x.as_bool()).unwrap_or(false);
+        o.no_screen = g("noScreen").and_then(|x| x.as_bool()).unwrap_or(false);
+        o.screen_z = g("screenZ").and_then(|x| x.as_f64());
+        o.px_per_tile = g("pxPerTile").and_then(|x| x.as_f64());
+        o.fps = g("fps").and_then(|x| x.as_f64()).filter(|v| v.is_finite() && *v > 0.0);
+        o.frame_jitter = g("frameJitter").and_then(|x| x.as_f64()).filter(|v| v.is_finite() && *v >= 0.0);
+        if let Some(m) = g("values").and_then(|x| x.as_object()) {
+            o.values = Some(m.iter().filter_map(|(k, x)| Some((k.clone(), x.as_f64()?))).collect());
+        }
+        if let Some(p) = g("startFrom") {
+            o.start_from = Some(Plan::from_value(p)?);
+        }
+        o.launch = g("launch").and_then(launch_from);
+        o.save_launch = g("saveLaunch").and_then(launch_from);
+        o.harvest_model = g("harvestModel").and_then(|x| x.as_str()).and_then(HarvestModel::parse);
+        o.harvest_runs = g("harvestRuns").and_then(|x| x.as_u64()).map(|x| x as usize);
+        o.aim = g("aim").and_then(|x| x.as_str()).and_then(AimMode::parse);
+        o.aim_deg = g("aimDeg").and_then(|x| x.as_f64());
+        o.aim_x_tiles = g("aimXTiles").and_then(|x| x.as_f64());
+        o.aim_dist = g("aimDist").and_then(|x| x.as_str()).and_then(Dist::parse);
+        if let Some(m) = g("staff").and_then(|x| x.as_object()) {
+            o.staff = Some(m.iter().filter_map(|(k, x)| Some((k.parse::<i64>().ok()?, x.as_str()?.to_string()))).collect());
+        }
+        if let Some(m) = g("staffTypes").and_then(|x| x.as_object()) {
+            o.staff_types = m.iter().filter_map(|(k, x)| Some((k.clone(), x.as_str()?.to_string()))).collect();
+        }
+        o.wheat_touch = g("wheatTouch").and_then(|x| x.as_f64());
+        Ok(o)
+    }
+
+    pub fn start_opts(&self) -> StartOpts {
+        StartOpts {
+            scaffold: self.scaffold.clone(),
+            start_from: self.start_from.clone(),
+            extra_chunks: self.extra_chunks.clone(),
+            no_reserve: self.no_reserve,
+            planned: self.planned.clone(),
+        }
+    }
+}
+
+pub fn ctx_for(gd: Arc<GameData>, town: Arc<Town>, o: &ScoreOpts) -> ScoreCtx {
+    let mut ctx = make_ctx(
+        gd,
+        town,
+        &CtxOpts {
+            launch: o.launch.clone(),
+            save_launch: o.save_launch.clone(),
+            lookahead_levels: o.lookahead_levels,
+            harvests_per_hour: o.harvests_per_hour,
+            goal: o.goal,
+            goal_weight: o.goal_weight,
+            site_min_bp: o.site_min_bp,
+            values: o.values.clone(),
+            harvest_model: o.harvest_model,
+            harvest_runs: o.harvest_runs,
+            aim: o.aim,
+            aim_deg: o.aim_deg,
+            aim_x_tiles: o.aim_x_tiles,
+            aim_dist: o.aim_dist,
+            staff: o.staff.clone(),
+            wheat_touch: o.wheat_touch,
+            fps: o.fps,
+            frame_jitter: o.frame_jitter,
+        },
+    );
+    if o.no_reuse {
+        ctx.reuse = false;
+    }
+    if o.no_screen {
+        ctx.screen = false;
+    }
+    if o.px_per_tile.map(|v| v != 0.0 && !v.is_nan()).unwrap_or(false) {
+        ctx.px_per_tile = o.px_per_tile;
+    }
+    ctx
+}
+
+/// layout.search's screen default: on when the score averages at least 2 x 3 simulated runs (human aim), runs reused.
+pub fn screen_of(ctx: &ScoreCtx, z: Option<f64>) -> Option<Screen> {
+    if !ctx.screen || !ctx.reuse || !sim_mode(ctx) {
+        return None;
+    }
+    let runs = score_runs(ctx);
+    if runs >= 6 {
+        Some(Screen { runs: screen_set(runs, 3), z: z.unwrap_or(2.0), cal: 30 })
+    } else {
+        None
+    }
+}
+
+const POINTS: [&str; 6] = ["v_production", "v_xp", "v_bp", "v_structure", "v_wheat_penalty", "v_dead_penalty"];
+
+/// The simulated harvest of one stage as the score saw it.
+pub fn summary(l: &[Bld], r: Option<&Rel>) -> Value {
+    let r = match r {
+        Some(r) => r,
+        None => return Value::Null,
+    };
+    let hv = match &r.harvest {
+        Some(h) => h,
+        None => return Value::Null,
+    };
+    // the harvest covers the stage's buildings: past them (planned buildings left out of stage 1) layout.ts reads
+    // undefined, which the filter drops
+    let nz = |v: &[f64], i: usize| v.get(i).is_some_and(|x| *x != 0.0);
+    let buildings: Vec<Value> = l
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| nz(&hv.bounces, *i) || nz(&hv.took, *i) || nz(&hv.bp_by, *i))
+        .map(|(i, b)| {
+            json!({"id": b.id, "type": b.ty, "bounces": hv.bounces[i], "took": hv.took[i], "bp": hv.bp_by[i],
+                   "res": crate::harvest::res_of_type(&b.ty)})
+        })
+        .collect();
+    json!({"collected": hv.collected, "gold": hv.gold, "bp": hv.bp, "runs": hv.runs, "buildings": buildings,
+           "wheatUntouched": r.metrics.get("wheat_untouched").cloned().unwrap_or(json!(0)),
+           "deadTiles": r.metrics.get("dead").cloned().unwrap_or(json!([]))})
+}
+
+fn metrics_json(m: &crate::score::Metrics) -> Value {
+    Value::Object(m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+}
+
+/// ScoreResult of a layout of Bld (layout.total_score with its metric tables; both aim modes when simulated).
+pub fn score_blds(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, base: &[Bld], launch: &Launch, both_modes: bool) -> Value {
+    let (s, r1, r2) = total_score(ctx, l, tiles, base, launch);
+    let label: IndexMap<&str, &str> = LABELS.iter().copied().collect();
+    let metrics: Vec<Value> = r1
+        .metrics
+        .iter()
+        .map(|(k, v)| {
+            json!({"key": k, "label": label.get(k.as_str()).copied().unwrap_or(k.as_str()), "value": v,
+                   "points": if POINTS.contains(&k.as_str()) { v.clone() } else { json!(0) }})
+        })
+        .collect();
+    let mut out = Map::new();
+    out.insert("total".into(), json!(s));
+    out.insert("metrics".into(), Value::Array(metrics));
+    out.insert("stage1".into(), metrics_json(&r1.metrics));
+    out.insert("stage2".into(), r2.as_ref().map(|r| metrics_json(&r.metrics)).unwrap_or(Value::Null));
+    out.insert("moved".into(), json!(moved(&ctx.gd, l, base).iter().map(|&i| l[i].id).collect::<Vec<_>>()));
+    out.insert("aimMode".into(), json!(ctx.aim.get().as_str()));
+    out.insert("launch".into(), serde_json::to_value(full_launch(&ctx.town, launch)).unwrap());
+    if sim_mode(ctx) {
+        out.insert("harvest".into(), json!({"stage1": summary(l, Some(&r1)), "stage2": summary(l, r2.as_ref())}));
+        if both_modes {
+            let other = if ctx.aim.get() == AimMode::Human { AimMode::Scripted } else { AimMode::Human };
+            let so = with_aim(ctx, other, None, || total_score(ctx, l, tiles, base, launch).0);
+            out.insert(
+                "scores".into(),
+                if ctx.aim.get() == AimMode::Human { json!({"human": s, "scripted": so}) } else { json!({"human": so, "scripted": s}) },
+            );
+        }
+    }
+    Value::Object(out)
+}
+
+pub struct Blds {
+    pub l: Vec<Bld>,
+    pub base: Vec<Bld>,
+    pub tiles: Tiles,
+}
+
+/// The start layout of ScoreOpts (save + planned buildings + reserved houses) with `layout`'s positions applied.
+pub fn layout_blds(ctx: &ScoreCtx, layout: Option<&Layout>, opts: &ScoreOpts) -> Result<Blds, String> {
+    let st = build_start(ctx, &opts.start_opts())?;
+    let mut l = st.start;
+    if let Some(lay) = layout {
+        for b in l.iter_mut() {
+            if let Some(&(x, y, r)) = lay.get(&b.id) {
+                b.x = x;
+                b.y = y;
+                b.rot = r;
+            }
+        }
+    }
+    let mut nid = 2100;
+    for t in &st.late {
+        if let Some(&(x, y, r)) = layout.and_then(|lay| lay.get(&nid)) {
+            l.push(Bld { id: nid, ty: t.clone(), x, y, rot: r, lvl: 0, state: "kNormal".into(), planned: true });
+        } else if let Some(b) = place_free(&ctx.gd, &l, &st.tiles, t, nid) {
+            l.push(b);
+        }
+        nid += 1;
+    }
+    Ok(Blds { l, base: st.base, tiles: st.tiles })
+}
+
+/// Staff Gold Mines the options leave unstaffed (layout.assign_staff), when the score simulates the harvest.
+fn staff_planned(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, opts: &ScoreOpts, launch: &Launch, log: &mut dyn FnMut(String)) {
+    if sim_mode(ctx) && !unstaffed_mines(&ctx.town, l).is_empty() {
+        assign_staff(ctx, l, tiles, launch, &opts.staff_types, log);
+    }
+}
+
+/// score(gd, town, layout, opts).
+pub fn score(gd: Arc<GameData>, town: Arc<Town>, layout: &Layout, opts: &ScoreOpts) -> Result<Value, String> {
+    let ctx = ctx_for(gd, town, opts);
+    let b = layout_blds(&ctx, Some(layout), opts)?;
+    let launch = ctx.launch.clone();
+    staff_planned(&ctx, &b.l, &b.tiles, opts, &launch, &mut |_| {});
+    Ok(score_blds(&ctx, &b.l, &b.tiles, &b.base, &launch, true))
+}
+
+/// relations(gd, town, layout, opts): what the overlays draw for the layout as built now.
+pub fn relations_view(gd: Arc<GameData>, town: Arc<Town>, layout: &Layout, opts: &ScoreOpts) -> Result<Value, String> {
+    let ctx = ctx_for(gd.clone(), town, opts);
+    let b = layout_blds(&ctx, Some(layout), opts)?;
+    let launch = ctx.launch.clone();
+    staff_planned(&ctx, &b.l, &b.tiles, opts, &launch, &mut |_| {});
+    let l = &b.l;
+    let r = relations(&ctx, l, &b.tiles, false, VArg::Derived, &launch, false);
+    let srcs: Vec<(i64, String, Vec<i64>, Value)> = r
+        .active
+        .iter()
+        .map(|(k, h)| {
+            let (i, kind) = r.model.src[*k];
+            let bb = &l[i];
+            let (sx, sy) = centre(&gd, bb);
+            let rr = range_world(&gd, bb);
+            let hits: Vec<i64> = (0..l.len()).filter(|&j| bit(h, j)).map(|j| l[j].id).collect();
+            (bb.id, kind.as_str().to_string(), hits.clone(), json!({"id": bb.id, "type": bb.ty, "kind": kind.as_str(),
+                "square": [sx - rr, sy - rr, sx + rr, sy + rr], "hits": hits}))
+        })
+        .collect();
+    let harvested: std::collections::HashSet<i64> =
+        srcs.iter().filter(|s| s.1 == "ws" || s.1 == "house").flat_map(|s| s.2.iter().copied()).collect();
+    let fh = first_hit(&gd, l, &occupancy(&gd, l, false), &b.tiles, launch.x, launch.aim);
+    let e = &r.economy;
+    let m5 = |a: &[f64; 5]| Value::Object(crate::economy::RES.iter().enumerate().map(|(i, k)| (k.to_string(), json!(a[i]))).collect());
+    Ok(json!({
+        "sources": srcs.iter().map(|s| s.3.clone()).collect::<Vec<_>>(),
+        "launch": {"x": launch.x, "aim": launch.aim, "path": fh.path.iter().map(|p| json!([p.0, p.1])).collect::<Vec<_>>(),
+                   "firstHit": match fh.hit { Hit::None => Value::Null, Hit::Edge => json!("edge"), Hit::B(i) => json!(l[i].id) }},
+        "uncovered": l.iter().filter(|x| !x.planned && gd.roles(&x.ty).has_resource && !harvested.contains(&x.id)).map(|x| x.id).collect::<Vec<_>>(),
+        "metrics": metrics_json(&r.metrics),
+        "economy": {"hourly": m5(&e.hourly), "burst": m5(&e.burst), "xp_h": e.xp_h, "gold_h": e.gold_h, "stat": e.stat, "bp_h": e.bp_h},
+        "harvest": summary(l, Some(&r)),
+    }))
+}
+
+/// One traced harvest at the launch (worker paths), the score's means and harvest_check in both aim modes.
+/// replay: Some(stock_from_save) also records the traced harvest's timeline (events, stock at launch); with true it is
+/// traced with what each tile holds in the save instead of the economy model's mean stock. Neither changes any score.
+pub fn harvest_view_blds(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, base: &[Bld], launch: &Launch, build_all: bool, replay: Option<bool>) -> Value {
+    let gd = &*ctx.gd;
+    let full = full_launch(&ctx.town, launch);
+    let stage: Vec<bool> = l.iter().map(|b| build_all || !b.planned).collect();
+    let bmask = crate::sim::stage_mask(l, build_all);
+    let field = Field::new(gd, l, tiles, &ctx.town, Some(stage.clone()), &ctx.field_opts());
+    let crew = stage_crew(ctx, l, &bmask, &full);
+    let (ce, sm) = town_bonuses(gd, l, Some(&stage));
+    let from_save = replay == Some(true);
+    let stock = if from_save { stock_from_save(l, &ctx.town) } else { sample_stock(&stock_model(ctx, l, tiles, build_all), None) };
+    let mut ev: Vec<RunEvent> = Vec::new();
+    let h = simulate(&field, &crew, (full.x, full.aim), Some(&stock), 0, true, ce, sm, if replay.is_some() { Some(&mut ev) } else { None });
+    let (_, r1, r2) = total_score(ctx, l, tiles, base, &full);
+    let paths: Vec<Value> = h
+        .workers
+        .iter()
+        .map(|w| json!({"char": w["char"], "points": if w["path"].is_null() { json!([]) } else { w["path"].clone() },
+                        "bounces": w["bounces"], "end": w["end"], "took": w["took"]}))
+        .collect();
+    let traced: Vec<Value> = l
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| bit(&bmask, *i) && (h.bounces[*i] != 0 || h.took[*i] != 0 || h.bp[*i] != 0))
+        .map(|(i, b)| json!({"id": b.id, "type": b.ty, "bounces": h.bounces[i], "took": h.took[i], "bp": h.bp[i]}))
+        .collect();
+    let mut tr = json!({"buildings": traced, "collected": h.collected, "gold": h.gold, "wallBounces": h.wall_bounces,
+                        "clockStart": h.clock_start, "duration": h.duration});
+    if replay.is_some() {
+        let tag = |s: i32| if s >= 0 { json!(l[s as usize].id) } else if s == BOTTOM { json!("bottom") } else { json!("wall") };
+        let events: Vec<Value> = ev.iter().map(|&(t, w, s, k, a)| json!([t, w, tag(s), k, a])).collect();
+        let mut stock_m = Map::new();
+        let mut need_m = Map::new();
+        for (i, b) in l.iter().enumerate() {
+            if let Some(r) = &field.res[i] {
+                if bit(&bmask, i) {
+                    stock_m.insert(b.id.to_string(), json!({"held": h.held[i], "cap": field.cap[i], "res": r}));
+                }
+            }
+            if h.need[i] > 0 && bit(&bmask, i) {
+                need_m.insert(b.id.to_string(), json!(h.need[i]));
+            }
+        }
+        let o = tr.as_object_mut().unwrap();
+        o.insert("events".into(), Value::Array(events));
+        o.insert("stock".into(), Value::Object(stock_m));
+        o.insert("need".into(), Value::Object(need_m));
+        o.insert("speed".into(), json!(h.speed));
+        o.insert("stockFrom".into(), json!(if from_save { "save" } else { "model" }));
+    }
+    json!({
+        "launch": full,
+        "paths": paths,
+        "traced": tr,
+        "mean": {"stage1": summary(l, Some(&r1)), "stage2": summary(l, r2.as_ref())},
+        "check": {"human": harvest_check(ctx, l, tiles, &full, build_all, 64, 7, Some(AimMode::Human)).to_json(),
+                  "scripted": harvest_check(ctx, l, tiles, &full, build_all, 64, 7, Some(AimMode::Scripted)).to_json()},
+        "playerY": field.player_y,
+    })
+}
+
+pub fn harvest_view(gd: Arc<GameData>, town: Arc<Town>, layout: &Layout, opts: &ScoreOpts, build_all: bool) -> Result<Value, String> {
+    let ctx = ctx_for(gd, town, opts);
+    let b = layout_blds(&ctx, Some(layout), opts)?;
+    let launch = ctx.launch.clone();
+    staff_planned(&ctx, &b.l, &b.tiles, opts, &launch, &mut |_| {});
+    Ok(harvest_view_blds(&ctx, &b.l, &b.tiles, &b.base, &launch, build_all, None))
+}
+
+/// aimView: both aim scores, the exact launch, the landmark instruction and sensitivity tables.
+pub fn aim_view(gd: Arc<GameData>, town: Arc<Town>, layout: &Layout, opts: &ScoreOpts) -> Result<Value, String> {
+    let ctx = ctx_for(gd, town, opts);
+    let b = layout_blds(&ctx, Some(layout), opts)?;
+    let launch = ctx.launch.clone();
+    staff_planned(&ctx, &b.l, &b.tiles, opts, &launch, &mut |_| {});
+    let sc = score_blds(&ctx, &b.l, &b.tiles, &b.base, &launch, true);
+    let full = full_launch(&ctx.town, &launch);
+    let build_all = !sc["stage2"].is_null();
+    let h = crate::helper::helper_launch(&ctx, &b.l, &b.tiles, &b.base, &full, sc["scores"]["human"].as_f64());
+    Ok(json!({
+        "aimMode": ctx.aim.get().as_str(), "scores": sc["scores"], "launch": full,
+        "launchExact": launch_exact(&ctx, &b.tiles, &full), "launchInfo": launch_info(&ctx, &full),
+        "aim": aim_report(&ctx, &b.l, &b.tiles, &full, build_all).to_json(),
+        "helper": {"launch": h.launch, "launchExact": launch_exact(&ctx, &b.tiles, &h.launch),
+                   "launchInfo": launch_info(&ctx, &h.launch), "score": h.score, "given": h.given},
+    }))
+}
+
+/// layout.py --launch-only.
+pub fn launch_only(
+    gd: Arc<GameData>,
+    town: Arc<Town>,
+    layout: Option<&Layout>,
+    opts: &ScoreOpts,
+    log: &mut dyn FnMut(String),
+    step_tiles: f64,
+    step_deg: f64,
+) -> Result<Value, String> {
+    let ctx = ctx_for(gd, town, opts);
+    let mut o2 = opts.clone();
+    o2.planned = vec![];
+    let b = layout_blds(&ctx, layout, &o2)?;
+    let base: Vec<Bld> = b.l.iter().filter(|x| !x.planned).cloned().collect();
+    let launch = ctx.launch.clone();
+    let (best, value, given) = crate::sim::best_launch(&ctx, &base, &b.tiles, &launch, step_tiles, step_deg, None, log);
+    Ok(json!({
+        "aimMode": ctx.aim.get().as_str(), "asSaved": launch_info(&ctx, &launch), "best": launch_info(&ctx, &best),
+        "launch": best, "launchExact": launch_exact(&ctx, &b.tiles, &best),
+        "valuePerHarvest": {"asSaved": given, "best": value},
+        "checkAsSaved": harvest_check(&ctx, &base, &b.tiles, &launch, false, 64, 7, None).to_json(),
+        "checkBest": harvest_check(&ctx, &base, &b.tiles, &best, false, 64, 7, None).to_json(),
+        "aim": aim_report(&ctx, &base, &b.tiles, &best, false).to_json(),
+    }))
+}
+
+/// A full-score Scorer (layout.py's reference loop; the fallback when FastScore cannot model the layout).
+pub struct FullScorer<'a> {
+    ctx: &'a ScoreCtx,
+    tiles: &'a Tiles,
+    base: &'a [Bld],
+    launch: Option<Launch>,
+}
+impl<'a> Scorer for FullScorer<'a> {
+    fn update(&mut self, _l: &[Bld], _idxs: &[usize]) {}
+    fn total(&mut self, l: &[Bld], _subset: Option<&[usize]>) -> f64 {
+        let ln = self.launch.clone().unwrap_or_else(|| self.ctx.launch.clone());
+        total_score(self.ctx, l, self.tiles, self.base, &ln).0
+    }
+    fn set_launch(&mut self, l: &Launch) {
+        self.launch = Some(l.clone());
+    }
+}
+
+pub fn make_scorer<'a>(ctx: &'a ScoreCtx, tiles: &'a Tiles, base: &'a [Bld], l: &[Bld]) -> Box<dyn Scorer + 'a> {
+    let fs = FastScore::new(ctx, l, tiles, base, ctx.launch.clone());
+    if fs.supported {
+        Box::new(fs)
+    } else {
+        Box::new(FullScorer { ctx, tiles, base, launch: None })
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SearchOpts {
+    pub score: ScoreOpts,
+    pub seed: u32,
+    pub seconds: Option<f64>,
+    pub iters: Option<u64>,
+    pub plan_seconds: Option<f64>,
+    pub plan_iters: Option<u64>,
+    pub tune_launch: bool,
+    pub aim_report: bool,
+    pub abort: Option<Arc<std::sync::atomic::AtomicBool>>,
+}
+
+/// layout.search's harvest counters: simulated runs asked for / reused over the main search's evaluations.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HarvestCounts {
+    pub runs: u64,
+    pub reused: u64,
+    pub evals: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct SearchProgress {
+    pub iters: u64,
+    pub best: f64,
+    pub current: f64,
+    pub elapsed_ms: f64,
+    pub phase: u8,
+    /// single harvests simulated so far by this search
+    pub harvests: u64,
+    /// ids of the buildings the best layout so far has moved or turned from the save
+    pub changed: Vec<i64>,
+}
+
+pub struct SearchRun {
+    pub result: Value,
+    pub buildings: Vec<Bld>,
+    pub main_iters: u64,
+    pub main_elapsed_ms: f64,
+    pub main_score: f64,
+    /// The main search's simulated runs asked for / reused, and trials its screen rejected.
+    pub harvest: Option<HarvestCounts>,
+    pub screened: Option<u64>,
+}
+
+/// search(gd, town, start, opts, on_progress): layout.py's search for the town (whole budget, no early stop).
+pub fn search(
+    gd: Arc<GameData>,
+    town: Arc<Town>,
+    start: Option<&Layout>,
+    opts: &SearchOpts,
+    on_progress: &mut dyn FnMut(&SearchProgress),
+    log: &mut dyn FnMut(String),
+) -> Result<SearchRun, String> {
+    let so = &opts.score;
+    let ctx = ctx_for(gd.clone(), town.clone(), so);
+    let st = build_start(&ctx, &so.start_opts())?;
+    let base = st.base;
+    let tiles = st.tiles;
+    let late = st.late;
+    let mut l0 = st.start;
+    if let Some(s) = start {
+        for b in l0.iter_mut() {
+            if let Some(&(x, y, r)) = s.get(&b.id) {
+                b.x = x;
+                b.y = y;
+                b.rot = r;
+            }
+        }
+    }
+    let launch = ctx.launch.clone();
+    let plan = !late.is_empty() || l0.iter().any(|b| b.planned && b.id >= 2000);
+    staff_planned(&ctx, &l0, &tiles, so, &launch, log); // every Gold Mine without a worker, built or planned
+    let sim = sim_mode(&ctx);
+    let tune_of = |l: &Launch| {
+        if sim && opts.tune_launch {
+            Some(Tune { launch: full_launch(&town, l), xr: launch_range(&tiles), mv: launch_move })
+        } else {
+            None
+        }
+    };
+    let mut best: Vec<Bld>;
+    let mut launch_best = launch.clone();
+    let mut iters = 0u64;
+    let mut ms = 0.0;
+    let mut main_score = f64::NAN;
+    let mut harvest: Option<HarvestCounts> = None;
+    let mut screened: Option<u64> = None;
+    if opts.iters.unwrap_or(0) == 0 && opts.seconds.unwrap_or(0.0).partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+        best = l0.clone();
+    } else {
+        let res = anneal(
+            &gd,
+            &l0,
+            &tiles,
+            &base,
+            &mut |l| make_scorer(&ctx, &tiles, &base, l),
+            AnnealOpts {
+                seed: opts.seed,
+                iters: opts.iters.filter(|x| *x > 0),
+                seconds: if opts.iters.unwrap_or(0) > 0 { None } else { opts.seconds },
+                abort: opts.abort.clone(),
+                tune: tune_of(&launch),
+                screen: screen_of(&ctx, so.screen_z),
+                repair: Some(repair_info(&ctx, &l0)),
+                ..Default::default()
+            },
+            &mut |p: &AnnealProgress| {
+                on_progress(&SearchProgress {
+                    iters: p.iters,
+                    best: p.best,
+                    current: p.current,
+                    elapsed_ms: p.elapsed_ms,
+                    phase: 1,
+                    harvests: p.harvests,
+                    changed: p.changed.clone(),
+                })
+            },
+        );
+        harvest = res.harvest.map(|h| HarvestCounts { runs: h.runs, reused: h.reused, evals: h.evals });
+        screened = Some(res.screened);
+        best = res.layout;
+        launch_best = res.launch.unwrap_or(launch.clone());
+        iters = res.iters;
+        ms = res.elapsed_ms;
+        main_score = res.score;
+    }
+    let (main_iters, main_ms) = (iters, ms);
+    if plan {
+        let mut nid = 2100;
+        for t in &late {
+            let b = place_free(&gd, &best, &tiles, t, nid);
+            nid += 1;
+            match b {
+                Some(b) => best.push(b),
+                None => log(format!("note: no room left for planned {}", gd.def(t).name.clone().unwrap_or_default())),
+            }
+        }
+        staff_planned(&ctx, &best, &tiles, so, &launch_best, log);
+        let ids: Vec<i64> = best.iter().filter(|b| b.planned).map(|b| b.id).collect();
+        if !ids.is_empty() {
+            let r2 = anneal(
+                &gd,
+                &best,
+                &tiles,
+                &base,
+                &mut |l| make_scorer(&ctx, &tiles, &base, l),
+                AnnealOpts {
+                    seed: opts.seed.wrapping_add(99),
+                    movable: Some(ids),
+                    iters: opts.plan_iters.filter(|x| *x > 0),
+                    seconds: if opts.plan_iters.unwrap_or(0) > 0 { None } else { Some(opts.plan_seconds.unwrap_or(30.0)) },
+                    abort: opts.abort.clone(),
+                    tune: tune_of(&launch_best),
+                    screen: screen_of(&ctx, so.screen_z),
+                    repair: Some(repair_info(&ctx, &best)),
+                    ..Default::default()
+                },
+                &mut |p: &AnnealProgress| {
+                    on_progress(&SearchProgress {
+                        iters: p.iters,
+                        best: p.best,
+                        current: p.current,
+                        elapsed_ms: p.elapsed_ms,
+                        phase: 2,
+                        harvests: p.harvests,
+                        changed: p.changed.clone(),
+                    })
+                },
+            );
+            best = r2.layout;
+            launch_best = r2.launch.unwrap_or(launch_best);
+            iters += r2.iters;
+            ms += r2.elapsed_ms;
+        }
+    }
+    let mut layout = Map::new();
+    let mut planned = Vec::new();
+    for b in &best {
+        let rot = b.rot.rem_euclid(4);
+        if b.planned {
+            planned.push(json!({"id": b.id, "type": b.ty, "x": b.x, "y": b.y, "rot": rot}));
+        } else {
+            layout.insert(b.id.to_string(), json!({"x": b.x, "y": b.y, "rot": rot}));
+        }
+    }
+    let sc = score_blds(&ctx, &best, &tiles, &base, &launch_best, true);
+    let mut out = Map::new();
+    out.insert("layout".into(), Value::Object(layout));
+    out.insert("planned".into(), Value::Array(planned));
+    out.insert("iters".into(), json!(iters));
+    out.insert("movesPerSec".into(), json!(iters as f64 / (ms / 1000.0).max(1e-9)));
+    out.insert("main".into(), json!({"iters": main_iters, "elapsedMs": main_ms, "score": main_score}));
+    if let Some(h) = harvest {
+        out.insert("harvest".into(), json!({"runs": h.runs, "reused": h.reused, "evals": h.evals}));
+    }
+    if let Some(sc) = screened {
+        out.insert("screened".into(), json!(sc));
+    }
+    if sim {
+        let full = full_launch(&town, &launch_best);
+        out.insert("launchExact".into(), launch_exact(&ctx, &tiles, &full));
+        out.insert(
+            "aim".into(),
+            if opts.aim_report { aim_report(&ctx, &best, &tiles, &full, !sc["stage2"].is_null()).to_json() } else { Value::Null },
+        );
+        out.insert("staff".into(), json!(ctx.staff.borrow().iter().map(|(k, v)| (k.to_string(), Value::from(v.clone()))).collect::<Map<String, Value>>()));
+        out.insert("launch".into(), serde_json::to_value(&full).unwrap());
+    }
+    out.insert("score".into(), sc);
+    Ok(SearchRun { result: Value::Object(out), buildings: best, main_iters, main_elapsed_ms: main_ms, main_score, harvest, screened })
+}
+
+/// layout.selftest_fast's check: FastScore.total() == the full total score after each random valid move.
+pub fn fastcheck(ctx: &ScoreCtx, l: &mut [Bld], tiles: &Tiles, base: &[Bld], moves: usize, seed: u32) -> Value {
+    let gd = ctx.gd.clone();
+    let mut fs = FastScore::new(ctx, l, tiles, base, ctx.launch.clone());
+    if !fs.supported {
+        return json!({"supported": false, "checked": 0, "compared": 0, "bad": 1, "maxAbsDiff": 0, "min": 0, "max": 0});
+    }
+    let mut rnd = Rng::new(seed);
+    let mut tl: Vec<i64> = tiles.iter().copied().collect();
+    tl.sort_by(|a, b| tx(*a).cmp(&tx(*b)).then(ty(*a).cmp(&ty(*b))));
+    let (mut checked, mut compared, mut bad) = (0usize, 0usize, 0usize);
+    let (mut max_abs, mut mn, mut mx) = (0.0f64, f64::INFINITY, f64::NEG_INFINITY);
+    let launch = ctx.launch.clone();
+    let mut cmp = |fs: &mut FastScore, l: &[Bld]| {
+        let a = fs.total(l, None);
+        let b = total_score(ctx, l, tiles, base, &launch).0;
+        compared += 1;
+        if a != b {
+            bad += 1;
+        }
+        max_abs = max_abs.max((a - b).abs());
+        mn = mn.min(b);
+        mx = mx.max(b);
+    };
+    let n = l.len();
+    let idxs: Vec<usize> = (0..n).collect();
+    while checked < moves {
+        let ai = *rnd.choice(&idxs);
+        let grp: Vec<(usize, (i64, i64, i64))> = if rnd.random() < 0.6 {
+            let k = *rnd.choice(&tl);
+            vec![(ai, (tx(k), ty(k), rnd.randint(0, 3)))]
+        } else {
+            let bi = *rnd.choice(&idxs);
+            if bi != ai {
+                vec![(ai, (l[bi].x, l[bi].y, l[bi].rot)), (bi, (l[ai].x, l[ai].y, l[ai].rot))]
+            } else {
+                vec![(ai, (l[ai].x, l[ai].y, l[ai].rot))]
+            }
+        };
+        let old: Vec<(usize, (i64, i64, i64))> = grp.iter().map(|&(i, _)| (i, (l[i].x, l[i].y, l[i].rot))).collect();
+        for &(i, p) in &grp {
+            l[i].x = p.0;
+            l[i].y = p.1;
+            l[i].rot = p.2;
+        }
+        if !is_valid(&gd, l, tiles) {
+            for &(i, p) in &old {
+                l[i].x = p.0;
+                l[i].y = p.1;
+                l[i].rot = p.2;
+            }
+            continue;
+        }
+        let ix: Vec<usize> = grp.iter().map(|g| g.0).collect();
+        fs.update(l, &ix);
+        cmp(&mut fs, l);
+        checked += 1;
+        if rnd.random() < 0.3 {
+            for &(i, p) in &old {
+                l[i].x = p.0;
+                l[i].y = p.1;
+                l[i].rot = p.2;
+            }
+            fs.update(l, &ix);
+            cmp(&mut fs, l);
+        }
+    }
+    json!({"supported": true, "checked": checked, "compared": compared, "bad": bad, "maxAbsDiff": max_abs, "min": mn, "max": mx})
+}

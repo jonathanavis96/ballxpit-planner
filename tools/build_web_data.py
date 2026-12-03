@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Write web/engine/data/gamedata.json: the lean game-data bundle the TypeScript engine and the web app read.
+"""Write web/app/src/data/gamedata.json: the lean game-data bundle the Rust engine (CLI and WebAssembly) and the app read.
 
-Usage: python3 tools/build_web_data.py [--out web/engine/data/gamedata.json]
+Usage: python3 tools/build_web_data.py [--out web/app/src/data/gamedata.json]
 
 Reads data/buildings.json, data/characters.json, data/desc_params.json, data/native_values.json and
 data/harvest_upgrades.json (all from tools/extract_gamedata.py + the emulator scripts, game version 1.308) and keeps
@@ -168,7 +168,7 @@ def build():
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--out", default=os.path.join(ROOT, "web", "engine", "data", "gamedata.json"))
+    ap.add_argument("--out", default=os.path.join(ROOT, "web", "app", "src", "data", "gamedata.json"))
     a = ap.parse_args()
     data = build()
     os.makedirs(os.path.dirname(a.out), exist_ok=True)

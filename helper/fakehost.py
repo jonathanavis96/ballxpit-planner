@@ -5,6 +5,7 @@ Steam sync and main menu. Knobs make it misbehave: a game that will not close, S
 that arrives corrupted, a game started or a save changed in the middle of a write, a menu that never shows, a load
 error, a game that falls back to meta1_backup.yankai.
 """
+import json
 import os
 import posixpath
 import shutil
@@ -253,9 +254,9 @@ class FakeHost(NativeFiles, Host):
             d.polygon([tuple(p) for p in P], fill=(205, 140, 58))
         if self.zoom is not None:
             # the standard view: aim127's dots, warped from the 15:26 zoom, break up (3-px dots resampled); draw the
-            # same preview line instead, from the save's launcher at aim127's angle, through the model's camera of
-            # this view, as the game draws it: 3-px dots every 0.2 tile (aim127: 15 px apart at 15:26)
-            import math
+            # game's preview instead, from the save's launcher at aim127's angle, through the model's camera of this
+            # view: the simulator's StartLine + BounceLine in this save's town (harvest_sim.preview_polyline; red by
+            # the game's rule), 3-px dots every 0.2 tile (aim127: 15 px apart at 15:26), up to 3.4 tiles
             import harvest_model as hm
             a = np.asarray(im).copy()
             pink = np.all(np.abs(a.astype(int) - ha.DOT_RGB) < 45, axis=-1)
@@ -264,11 +265,15 @@ class FakeHost(NativeFiles, Host):
             d = ImageDraw.Draw(im)
             cal = hm.view_calib(hm.load_model(), self.zoom)
             x, _ = sl.current_launch(root)
-            th = math.radians(self.PREVIEW_ANGLE)
-            for k in range(2, 18):
-                t = 0.2 * k
-                px, py = ha.to_px(cal, ha.world_to_gx(x) + t * math.cos(th), ha.LAUNCH_GY + t * math.sin(th))
-                d.rectangle((round(px) - 1, round(py) - 1, round(px) + 1, round(py) + 1), fill=ha.DOT_RGB)
+            pr = preview_of(self.meta())(x, self.PREVIEW_ANGLE)
+            Q = np.array([ha.world_to_grid(p) for p in pr["pts"]])
+            col = (230, 77, 77) if pr["red"] else ha.DOT_RGB
+            for t in np.arange(0.4, 3.41, 0.2):
+                g = _along(Q, t)
+                if g is None:
+                    break
+                px, py = ha.preview_to_px(cal, *g)  # where the game draws it (the preview's scale)
+                d.rectangle((round(px) - 1, round(py) - 1, round(px) + 1, round(py) + 1), fill=col)
         buf = io.BytesIO()
         im.save(buf, "PNG")
         return buf.getvalue()
@@ -425,3 +430,40 @@ class FakeHost(NativeFiles, Host):
 def fake_sha(path):
     with open(path, "rb") as f:
         return sha1_bytes(f.read())
+
+
+_PREVIEWS = {}
+
+
+def preview_of(meta_path):
+    """predict(x, angle) -> the game's aim preview in the town of the save at meta_path (harvest_aim.bent_town),
+    cached by the save's bytes."""
+    import hashlib
+    import subprocess
+    import sys
+    import tempfile
+    from .config import ROOT
+    with open(meta_path, "rb") as f:
+        key = hashlib.sha1(f.read()).hexdigest()
+    if key not in _PREVIEWS:
+        sys.path.insert(0, os.path.join(ROOT, "tools"))
+        import harvest_aim as ha
+        with tempfile.TemporaryDirectory() as td:
+            out = os.path.join(td, "save.json")
+            subprocess.run([sys.executable, os.path.join(ROOT, "tools", "decode_save.py"), meta_path, "--out", out],
+                           check=True, capture_output=True, timeout=120)
+            with open(out) as f:
+                save = json.load(f)
+        _PREVIEWS[key] = ha.bent_town(save)[0]
+    return _PREVIEWS[key]
+
+
+def _along(Q, t):
+    """The point t (grid units) along the polyline Q, or None past its end."""
+    import numpy as np
+    for A, B in zip(Q[:-1], Q[1:]):
+        L = float(np.hypot(*(B - A)))
+        if t <= L:
+            return A + (B - A) * (t / L if L else 0.0)
+        t -= L
+    return None

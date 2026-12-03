@@ -13,11 +13,7 @@
     "isolatedModules": true,
     "skipLibCheck": true,
     "noEmit": true,
-    "types": ["vite/client"],
-    "paths": {
-      "@ballxpit/engine": ["../engine/index.ts"],
-      "@ballxpit/engine/data/gamedata.json": ["../engine/data/gamedata.json"]
-    }
+    "types": ["vite/client"]
   },
   "include": ["src", "vite.config.ts"]
 }

@@ -4,12 +4,11 @@
 // were shown as the town's value. The headline is now `town`; the rules it breaks are listed in plain words.
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import gamedata from '@ballxpit/engine/data/gamedata.json';
-import { loadGameData } from '@ballxpit/engine';
-import { evaluate, loadSave } from './core';
+import { evaluate } from './core';
+import { loadTest } from './test-engine';
 import { ruleCount, townOf } from '../lib/format';
 
-const S = loadSave(loadGameData(gamedata), new Uint8Array(readFileSync(new URL('./fixtures/town.yankai', import.meta.url))));
+const S = await loadTest(new Uint8Array(readFileSync(new URL('./fixtures/town.yankai', import.meta.url))));
 
 describe('town value per hour', () => {
   it('is resources + XP + build points, with the broken layout rules listed apart', () => {

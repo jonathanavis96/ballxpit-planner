@@ -1,0 +1,726 @@
+//! Layout scoring of tools/layout.py (web/engine/src/score.ts): `sources`, `relations`, `total_score`, `values`,
+//! `build_start`, over a ScoreCtx (layout.py's SAVE, CONF and caches).
+
+use crate::bits::{bit, bits_of, nwords, set_bit, Mask};
+use crate::decode::{default_launch, TILE};
+use crate::economy::{
+    build_model, derive_values, evaluate, needs_bp, opts_with, prepare_values, rates_per_hour, res_name, EconInfo, EconOptsPartial,
+    dead_penalty, dead_tiles, site_penalty, site_shortfall, Goal, HarvestModel, Model, SrcKind, Values, ValuesWhy, RES,
+};
+use crate::gamedata::{GameData, HarvKind};
+use crate::geometry::{
+    bounces, cells_of, exposed, first_hit, occupancy, owned_tiles, place_free, playfield, tkey, town_from_save, tx, Bld, Hit, Tiles,
+};
+use crate::harvest::{AimMode, Dist, Ensemble, FieldOpts, DEFAULT_FPS, DEFAULT_FRAME_JITTER};
+use crate::py::{py_round_to, py_sum};
+use crate::sim::{harvest_fn, sim_mode, wheat_penalty, wheat_untouched, with_aim, AimSpecOverride};
+use crate::town::{truthy, Launch, Plan, Town};
+use indexmap::IndexMap;
+use rustc_hash::FxHashMap;
+use serde_json::{json, Value};
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::sync::Arc;
+
+pub const W_HAS_ENTRY: f64 = 5.0;
+pub const W_LAUNCH_REACH: f64 = 2.0;
+pub const W_LAUNCH_FIRST: f64 = 1.5;
+pub const W_LAUNCH_ROW0: f64 = 0.5;
+pub const W_WALL_EXPOSED: f64 = 0.2;
+pub const W_EMPTY_IN_FIELD: f64 = -0.05;
+pub const MOVE_COST: f64 = 0.2;
+pub const STAGE2_WEIGHT: f64 = 0.5;
+
+pub type Metrics = IndexMap<String, Value>;
+
+/// The save and the scoring configuration (layout.py's SAVE, CONF and caches).
+pub struct ScoreCtx {
+    pub gd: Arc<GameData>,
+    pub town: Arc<Town>,
+    pub launch: Launch,
+    pub save_launch: Launch,
+    pub opts: EconOptsPartial,
+    pub values: Values,
+    pub aim: Cell<AimMode>,
+    pub aim_deg: Cell<Option<f64>>,
+    pub aim_x: Cell<Option<f64>>,
+    pub aim_dist: Cell<Option<Dist>>,
+    pub staff: RefCell<BTreeMap<i64, String>>,
+    pub wheat_touch: f64,
+    /// The player's frame rate and frame time spread: every simulated harvest steps once per frame of 1 / fps
+    /// (TimeMgr.MyUpdate; notes/frame-rate.md). DEFAULT_FPS / DEFAULT_FRAME_JITTER only when nothing is known.
+    pub fps: f64,
+    pub frame_jitter: f64,
+    pub model_cache: RefCell<FxHashMap<String, Rc<Model>>>,
+    pub values_cache: RefCell<Option<Rc<(Values, ValuesWhy)>>>,
+    pub hcache: RefCell<FxHashMap<Vec<u8>, Rc<Ensemble>>>,
+    /// Reuse simulated runs run by run in FastScore (default true; layout.py --no-reuse).
+    pub reuse: bool,
+    /// Screen search trials on a few runs first (default true where the score has >= 6 runs; --no-screen).
+    pub screen: bool,
+    /// Screen pixels per tile in the harvest view (the aim report's cursor error; layout.PX_PER_TILE).
+    pub px_per_tile: Option<f64>,
+    /// layout.checking(): every score is the independent check's (this many simulated harvests, seed CHECK_SEED,
+    /// launches not stratified); None: the score's own runs (score.ts checkRuns).
+    pub check_runs: Cell<Option<usize>>,
+    /// (harvest_runs, scripted_runs) in place of the options' for a while (buy_next.runs_as; sim::with_runs).
+    pub runs_override: Cell<Option<(usize, usize)>>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CtxOpts {
+    pub launch: Option<Launch>,
+    pub save_launch: Option<Launch>,
+    pub lookahead_levels: Option<f64>,
+    pub harvests_per_hour: Option<f64>,
+    /// economy.GOALS: what the player is saving for (layout.py --goal) and its value multiplier (--goal-weight).
+    pub goal: Option<Goal>,
+    pub goal_weight: Option<f64>,
+    /// Build first (layout.py --site-min-bp): build points each build site should get per harvest (0: off).
+    pub site_min_bp: Option<f64>,
+    pub values: Option<Values>,
+    pub harvest_model: Option<HarvestModel>,
+    pub harvest_runs: Option<usize>,
+    pub aim: Option<AimMode>,
+    pub aim_deg: Option<f64>,
+    pub aim_x_tiles: Option<f64>,
+    pub aim_dist: Option<Dist>,
+    pub staff: Option<BTreeMap<i64, String>>,
+    pub wheat_touch: Option<f64>,
+    /// The player's frame rate (helper status `fps`; default DEFAULT_FPS) and frame time spread (default
+    /// DEFAULT_FRAME_JITTER).
+    pub fps: Option<f64>,
+    pub frame_jitter: Option<f64>,
+}
+
+pub fn make_ctx(gd: Arc<GameData>, town: Arc<Town>, o: &CtxOpts) -> ScoreCtx {
+    let opts = EconOptsPartial {
+        lookahead_levels: o.lookahead_levels,
+        harvests_per_hour: o.harvests_per_hour,
+        harvest_model: o.harvest_model,
+        harvest_runs: o.harvest_runs.filter(|r| *r > 0),
+        goal: o.goal,
+        goal_weight: o.goal_weight,
+        site_min_bp: o.site_min_bp,
+    };
+    let launch = o.launch.clone().or_else(|| o.save_launch.clone()).or_else(|| town.last_harvest.clone()).unwrap_or_else(default_launch);
+    let save_launch =
+        o.save_launch.clone().or_else(|| town.last_harvest.clone()).or_else(|| o.launch.clone()).unwrap_or_else(default_launch);
+    ScoreCtx {
+        gd,
+        town,
+        launch,
+        save_launch,
+        opts,
+        values: o.values.clone().unwrap_or_default(),
+        aim: Cell::new(o.aim.unwrap_or(AimMode::Human)),
+        aim_deg: Cell::new(o.aim_deg),
+        aim_x: Cell::new(o.aim_x_tiles.map(|t| t * TILE)),
+        aim_dist: Cell::new(o.aim_dist),
+        staff: RefCell::new(o.staff.clone().unwrap_or_default()),
+        wheat_touch: o.wheat_touch.unwrap_or(0.0),
+        fps: o.fps.filter(|f| f.is_finite() && *f > 0.0).unwrap_or(DEFAULT_FPS),
+        frame_jitter: o.frame_jitter.filter(|j| j.is_finite() && *j >= 0.0).unwrap_or(DEFAULT_FRAME_JITTER),
+        model_cache: RefCell::new(FxHashMap::default()),
+        values_cache: RefCell::new(None),
+        hcache: RefCell::new(FxHashMap::default()),
+        reuse: true,
+        screen: true,
+        px_per_tile: None,
+        check_runs: Cell::new(None),
+        runs_override: Cell::new(None),
+    }
+}
+
+impl ScoreCtx {
+    /// The harvest field options every score and search harvest uses: the staff, the frame rate and its spread.
+    pub fn field_opts(&self) -> FieldOpts {
+        FieldOpts {
+            staff: Some(self.staff.borrow().clone()),
+            fps: Some(self.fps),
+            frame_jitter: Some(self.frame_jitter),
+            ..Default::default()
+        }
+    }
+
+    pub fn clear_caches(&self) {
+        self.model_cache.borrow_mut().clear();
+        *self.values_cache.borrow_mut() = None;
+        self.hcache.borrow_mut().clear();
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Src {
+    pub i: usize,
+    pub kind: SrcKind,
+    pub cand: Mask,
+    pub filt: bool,
+}
+
+/// layout.sources: every source of an in-range relation, in index order.
+pub fn sources(gd: &GameData, l: &[Bld]) -> Vec<Src> {
+    let ro: Vec<&crate::gamedata::Roles> = l.iter().map(|b| gd.roles(&b.ty)).collect();
+    let n = l.len();
+    let nw = nwords(n);
+    let mk = |pred: &dyn Fn(usize) -> bool| -> Mask {
+        let mut m = vec![0u32; nw];
+        for j in 0..n {
+            if pred(j) {
+                set_bit(&mut m, j);
+            }
+        }
+        m
+    };
+    let res_of = |j: usize| ro[j].resource.clone();
+    let mut out = Vec::new();
+    for (i, r) in ro.iter().enumerate() {
+        if let Some((res, kind)) = &r.harvest {
+            let res = Some(res.clone());
+            out.push(Src {
+                i,
+                kind: if *kind == HarvKind::Workstation { SrcKind::Ws } else { SrcKind::House },
+                cand: mk(&|j| res_of(j) == res),
+                filt: true,
+            });
+        }
+        if r.has_regrow {
+            let rg = r.regrow.clone();
+            out.push(Src { i, kind: SrcKind::Regrow, cand: mk(&|j| res_of(j) == rg), filt: true });
+        }
+        if let Some(a) = r.aura {
+            let (cand, filt) = match a {
+                crate::gamedata::Aura::House => (mk(&|j| ro[j].cat.as_deref() == Some("kHousing") && j != i), false),
+                crate::gamedata::Aura::Stat => (mk(&|j| ro[j].stat), false),
+                crate::gamedata::Aura::Any => (mk(&|j| j != i && !ro[j].has_resource), true),
+                crate::gamedata::Aura::Scaffold => (mk(&|j| needs_bp(&l[j].state)), true),
+            };
+            out.push(Src { i, kind: SrcKind::aura(a), cand, filt });
+        }
+    }
+    out
+}
+
+/// economy.build_model for layout L, cached on the buildings' identity, type, level, state and planned flag.
+pub fn model(ctx: &ScoreCtx, l: &[Bld], src: Option<&[Src]>) -> Rc<Model> {
+    let mut key = String::from("m:");
+    for (q, b) in l.iter().enumerate() {
+        if q > 0 {
+            key.push(';');
+        }
+        key.push_str(&format!("{},{},{},{},{}", b.id, b.ty, b.lvl, b.state, b.planned as u8));
+    }
+    if let Some(m) = ctx.model_cache.borrow().get(&key) {
+        return m.clone();
+    }
+    let owned;
+    let s = match src {
+        Some(s) => s,
+        None => {
+            owned = sources(&ctx.gd, l);
+            &owned
+        }
+    };
+    let m = Rc::new(build_model(&ctx.gd, l, &ctx.town, &ctx.opts, s.iter().map(|x| (x.i, x.kind)).collect()));
+    let mut c = ctx.model_cache.borrow_mut();
+    if c.len() > 64 {
+        c.clear();
+    }
+    c.insert(key, m.clone());
+    m
+}
+
+/// Weight of the launch-lane ability: the best launch-lane house built in this stage.
+pub fn lane_weight(ctx: &ScoreCtx, l: &[Bld], built: &[u32]) -> f64 {
+    let mut w = 0.0f64;
+    let m = model(ctx, l, None);
+    for (i, b) in l.iter().enumerate() {
+        if bit(built, i) && ctx.gd.roles(&b.ty).launch {
+            w = w.max(m.b[i].launch_w.unwrap_or(0.0));
+        }
+    }
+    w
+}
+
+/// Structural terms of the reach proxy; 0 with the simulated harvest.
+#[allow(clippy::too_many_arguments)]
+pub fn structure_value(entry: f64, reach: f64, first: f64, row0: f64, walls: f64, empty: f64, lane_w: f64, sim: bool) -> f64 {
+    if sim {
+        return 0.0;
+    }
+    W_HAS_ENTRY * entry + lane_w * (W_LAUNCH_REACH * reach + W_LAUNCH_FIRST * first + W_LAUNCH_ROW0 * row0)
+        + W_WALL_EXPOSED * walls
+        + W_EMPTY_IN_FIELD * empty
+}
+
+/// layout.values(): values derived from the save's own town, with overrides; cached.
+pub fn values(ctx: &ScoreCtx) -> Rc<(Values, ValuesWhy)> {
+    if let Some(v) = ctx.values_cache.borrow().as_ref() {
+        return v.clone();
+    }
+    let base = town_from_save(&ctx.town, &[]);
+    let tiles = owned_tiles(&ctx.town, &[]);
+    let sl = ctx.save_launch.clone();
+    let r = with_aim(ctx, AimMode::Human, Some(AimSpecOverride { deg: Some(None), x: Some(None), dist: Some(None) }), || {
+        relations(ctx, &base, &tiles, false, VArg::None, &sl, false)
+    });
+    let rates = rates_per_hour(&r.economy, r.model.opts.harvests_per_hour);
+    let v = Rc::new(derive_values(&ctx.gd, &ctx.town, &rates, &r.model.opts, &ctx.values));
+    *ctx.values_cache.borrow_mut() = Some(v.clone());
+    v
+}
+
+pub enum VArg<'a> {
+    Derived,
+    None,
+    Given(&'a Values),
+}
+
+pub struct Rel {
+    pub reach: IndexMap<i64, Vec<i64>>,
+    pub metrics: Metrics,
+    pub value: f64,
+    pub economy: EconInfo,
+    pub model: Rc<Model>,
+    pub active: Vec<(usize, Mask)>,
+    pub harvest: Option<Rc<Ensemble>>,
+}
+
+fn n(v: i64) -> Value {
+    Value::from(v)
+}
+
+/// layout.relations: everything the score and the overlays need about one stage of a layout.
+pub fn relations(ctx: &ScoreCtx, layout: &[Bld], tiles: &Tiles, build_all: bool, v: VArg, launch: &Launch, no_harvest: bool) -> Rel {
+    let gd = &*ctx.gd;
+    let nb = layout.len();
+    let nw = nwords(nb);
+    let is_built = |b: &Bld| build_all || !b.planned;
+    let mut bmask = vec![0u32; nw];
+    for (i, b) in layout.iter().enumerate() {
+        if is_built(b) {
+            set_bit(&mut bmask, i);
+        }
+    }
+    let occ = occupancy(gd, layout, build_all);
+    let res_tiles: Vec<usize> = (0..nb).filter(|&i| is_built(&layout[i]) && gd.roles(&layout[i].ty).has_resource).collect();
+    let houses: Vec<usize> = (0..nb).filter(|&i| gd.roles(&layout[i].ty).cat.as_deref() == Some("kHousing")).collect();
+    let mut reach: IndexMap<i64, Vec<i64>> = IndexMap::new();
+    let mut ws_cov: crate::geometry::FxIndexSet<i64> = Default::default();
+    let mut house_cov: crate::geometry::FxIndexSet<i64> = Default::default();
+    let mut regrow_cov: crate::geometry::FxIndexSet<i64> = Default::default();
+    let mut m: Metrics = IndexMap::new();
+    let mut aura: [i64; 4] = [0; 4];
+    let src = sources(gd, layout);
+    let mm = model(ctx, layout, Some(&src));
+    let mut active: Vec<(usize, Mask)> = Vec::new();
+    for (k, s) in src.iter().enumerate() {
+        if !bit(&bmask, s.i) {
+            continue;
+        }
+        let sb = &layout[s.i];
+        let mut h = vec![0u32; nw];
+        let rr = crate::geometry::range_world(gd, sb);
+        for j in 0..nb {
+            if bit(&s.cand, j) && crate::geometry::in_range_r(gd, sb, &layout[j], rr) {
+                set_bit(&mut h, j);
+            }
+        }
+        if s.filt {
+            for w in 0..nw {
+                h[w] &= bmask[w];
+            }
+        }
+        let hit: Vec<i64> = bits_of(&h).iter().map(|&j| layout[j].id).collect();
+        active.push((k, h));
+        let seen = reach.entry(sb.id).or_default();
+        for &x in &hit {
+            if !seen.contains(&x) {
+                seen.push(x);
+            }
+        }
+        match s.kind {
+            SrcKind::Ws => hit.iter().for_each(|x| {
+                ws_cov.insert(*x);
+            }),
+            SrcKind::House => hit.iter().for_each(|x| {
+                house_cov.insert(*x);
+            }),
+            SrcKind::Regrow => hit.iter().for_each(|x| {
+                regrow_cov.insert(*x);
+            }),
+            SrcKind::AuraHouse => aura[0] = aura[0].max(hit.len() as i64),
+            SrcKind::AuraStat => aura[1] = aura[1].max(hit.len() as i64),
+            SrcKind::AuraAny => aura[2] = aura[2].max(hit.len() as i64),
+            SrcKind::AuraScaffold => aura[3] = aura[3].max(hit.len() as i64),
+        }
+    }
+    m.insert("aura_house".into(), n(aura[0]));
+    m.insert("aura_stat".into(), n(aura[1]));
+    m.insert("aura_any".into(), n(aura[2]));
+    m.insert("aura_scaffold".into(), n(aura[3]));
+    m.insert("ws_cover".into(), n(ws_cov.len() as i64));
+    m.insert("house_cover".into(), n(house_cov.len() as i64));
+    m.insert("house_extra".into(), n(house_cov.iter().filter(|x| !ws_cov.contains(*x)).count() as i64));
+    m.insert(
+        "regrow_cover".into(),
+        n(regrow_cov.iter().filter(|x| ws_cov.contains(*x) || house_cov.contains(*x)).count() as i64),
+    );
+    let (field, entry) = playfield(gd, layout, &occ, tiles);
+    let has_entry = if entry.is_empty() { 0 } else { 1 };
+    m.insert("has_entry".into(), n(has_entry));
+    let mut entry_cols: Vec<i64> = entry.iter().map(|&k| tx(k)).collect();
+    entry_cols.sort();
+    m.insert("entry_cols".into(), json!(entry_cols));
+    let lane: Vec<usize> = (0..nb).filter(|&i| gd.roles(&layout[i].ty).launch && is_built(&layout[i])).collect();
+    let lx = launch.x;
+    let aim = launch.aim;
+    let fh = first_hit(gd, layout, &occ, tiles, lx, aim).hit;
+    m.insert(
+        "first_hit".into(),
+        match fh {
+            Hit::None => Value::Null,
+            Hit::Edge => Value::from("edge"),
+            Hit::B(i) => Value::from(format!("{}#{}", gd.def(&layout[i].ty).name.clone().unwrap_or_default(), layout[i].id)),
+        },
+    );
+    let launch_first = matches!(fh, Hit::B(i) if lane.contains(&i)) as i64;
+    m.insert("launch_first".into(), n(launch_first));
+    let mut launch_x: Option<f64> = None;
+    if !lane.is_empty() {
+        let mut xs: Vec<f64> = Vec::new();
+        for &c in &entry_cols {
+            for f in [-0.3, 0.0, 0.3] {
+                let x = py_round_to((c as f64 + f) * TILE, 3);
+                if !xs.contains(&x) {
+                    xs.push(x);
+                }
+            }
+        }
+        xs.sort_by(|a, b| (a - lx).abs().partial_cmp(&(b - lx).abs()).unwrap_or(std::cmp::Ordering::Equal));
+        for x in xs {
+            if let Hit::B(i) = first_hit(gd, layout, &occ, tiles, x, aim).hit {
+                if lane.contains(&i) {
+                    launch_x = Some(x);
+                    break;
+                }
+            }
+        }
+    }
+    m.insert("launch_x".into(), launch_x.map(Value::from).unwrap_or(Value::Null));
+    let launch_reach = launch_x.is_some() as i64;
+    m.insert("launch_reach".into(), n(launch_reach));
+    let launch_row0 = lane.iter().any(|&i| cells_of(gd, &layout[i]).iter().any(|c| c.1 == 0)) as i64;
+    m.insert("launch_row0".into(), n(launch_row0));
+    let walls: Vec<usize> = res_tiles.iter().copied().filter(|&i| bounces(gd, &layout[i].ty)).collect();
+    let scaff: Vec<usize> = (0..nb).filter(|&i| is_built(&layout[i]) && needs_bp(&layout[i].state)).collect();
+    let wall_exposed = walls.iter().filter(|&&i| exposed(gd, &layout[i], &field) != 0).count() as i64;
+    m.insert("wall_exposed".into(), n(wall_exposed));
+    m.insert("n_walls".into(), n(walls.len() as i64));
+    m.insert("scaffold_exposed".into(), n(scaff.iter().filter(|&&i| exposed(gd, &layout[i], &field) != 0).count() as i64));
+    m.insert("n_scaffolds".into(), n(scaff.len() as i64));
+    let empty_in = field.iter().filter(|c| !occ.contains_key(*c)).count() as i64;
+    m.insert("empty_in_field".into(), n(empty_in));
+    m.insert("field_cells".into(), n(field.len() as i64));
+    m.insert("empty_total".into(), n(tiles.len() as i64 - occ.len() as i64));
+    let res_of = |i: usize| gd.roles(&layout[i].ty).resource.clone().unwrap_or_default();
+    let mut rs: Vec<String> = res_tiles.iter().map(|&i| res_of(i)).collect();
+    rs.sort();
+    rs.dedup();
+    let mut n_res = serde_json::Map::new();
+    let mut ws_by = serde_json::Map::new();
+    for r in &rs {
+        n_res.insert(r.clone(), n(res_tiles.iter().filter(|&&t| res_of(t) == *r).count() as i64));
+        ws_by.insert(
+            r.clone(),
+            n(res_tiles.iter().filter(|&&t| ws_cov.contains(&layout[t].id) && res_of(t) == *r).count() as i64),
+        );
+    }
+    m.insert("n_res".into(), Value::Object(n_res));
+    m.insert("ws_cover_by_res".into(), Value::Object(ws_by));
+    let has_aura_house = houses.iter().any(|&h| gd.roles(&layout[h].ty).aura == Some(crate::gamedata::Aura::House));
+    m.insert("n_houses".into(), n(if has_aura_house { houses.len() as i64 - 1 } else { 0 }));
+    let mut reached = vec![0u32; nw];
+    for (i, b) in layout.iter().enumerate() {
+        if !bit(&bmask, i) {
+            continue;
+        }
+        for (cx, cy) in cells_of(gd, b) {
+            if field.contains(&tkey(cx, cy))
+                || field.contains(&tkey(cx + 1, cy))
+                || field.contains(&tkey(cx - 1, cy))
+                || field.contains(&tkey(cx, cy + 1))
+                || field.contains(&tkey(cx, cy - 1))
+            {
+                set_bit(&mut reached, i);
+                break;
+            }
+        }
+    }
+    let lane_w = lane_weight(ctx, layout, &bmask);
+    let vrc;
+    let vv: Option<&Values> = match v {
+        VArg::Derived => {
+            vrc = values(ctx);
+            Some(&vrc.0)
+        }
+        VArg::None => None,
+        VArg::Given(x) => Some(x),
+    };
+    let ks: Vec<usize> = active.iter().map(|(k, _)| *k).collect();
+    let mut hk: Vec<Mask> = vec![Vec::new(); src.len()];
+    for (k, h) in &active {
+        hk[*k] = h.clone();
+    }
+    let pv = vv.map(prepare_values);
+    let (val, info) = if no_harvest {
+        evaluate(&mm, &ks, &hk, &reached, &bmask, pv.as_ref(), true, true, None)
+    } else {
+        match harvest_fn(ctx, layout, tiles, &bmask, launch) {
+            Some(mut hf) => evaluate(&mm, &ks, &hk, &reached, &bmask, pv.as_ref(), true, true, Some(&mut *hf)),
+            None => evaluate(&mm, &ks, &hk, &reached, &bmask, pv.as_ref(), true, true, None),
+        }
+    };
+    let hv = info.harvest.clone();
+    if let Some(h) = &hv {
+        m.insert("wheat_untouched".into(), n(wheat_untouched(layout, &bmask, Some(&h.bounces)) as i64));
+        let mut keys: Vec<&String> = h.collected.keys().collect();
+        keys.sort();
+        let mut hm = serde_json::Map::new();
+        for r in keys {
+            let nm = match r.as_str() {
+                "kGold" | "kWheat" | "kWood" | "kStone" | "kGem" => res_name(r).to_string(),
+                _ => r.clone(),
+            };
+            hm.insert(nm, Value::from(py_round_to(h.collected[r], 2)));
+        }
+        hm.insert("gold".into(), Value::from(py_round_to(h.gold, 2)));
+        hm.insert("build_pts".into(), Value::from(py_round_to(h.bp, 2)));
+        m.insert("harvest".into(), Value::Object(hm));
+        m.insert(
+            "launch_used".into(),
+            json!([py_round_to(launch.x, 3), [py_round_to(launch.aim[0], 4), py_round_to(launch.aim[1], 4)]]),
+        );
+    }
+    let hph = mm.opts.harvests_per_hour;
+    let rates = rates_per_hour(&info, hph);
+    for (r, key) in [("kWheat", "wheat_h"), ("kWood", "wood_h"), ("kStone", "stone_h"), ("kGold", "gold_h")] {
+        m.insert(key.into(), Value::from(py_round_to(rates[r], 2)));
+    }
+    m.insert("xp_h".into(), Value::from(py_round_to(info.xp_h, 2)));
+    m.insert("bp_h".into(), Value::from(py_round_to(info.bp_h, 2)));
+    m.insert("lane_weight".into(), Value::from(lane_w));
+    let mut value = f64::NAN;
+    if let (Some(val), Some(vv)) = (val, vv) {
+        let sv = structure_value(
+            has_entry as f64,
+            launch_reach as f64,
+            launch_first as f64,
+            launch_row0 as f64,
+            wall_exposed as f64,
+            empty_in as f64,
+            lane_w,
+            sim_mode(ctx),
+        );
+        let prod = py_sum(&RES.iter().map(|r| vv.get(*r).copied().unwrap_or(0.0) * rates[*r]).collect::<Vec<_>>());
+        let g = |k: &str| vv.get(k).copied().unwrap_or(f64::NAN);
+        m.insert("v_production".into(), Value::from(py_round_to(prod, 3)));
+        m.insert("v_xp".into(), Value::from(py_round_to(g("xp") * info.xp_h, 3)));
+        m.insert("v_bp".into(), Value::from(py_round_to(g("bp") * info.bp_h + g("stat") * info.stat, 3)));
+        m.insert("v_structure".into(), Value::from(py_round_to(sv, 3)));
+        let mut pen = wheat_penalty(ctx, layout, &bmask, hv.as_ref().map(|h| &h.bounces[..]));
+        m.insert("v_wheat_penalty".into(), Value::from(py_round_to(-pen, 3)));
+        if mm.opts.site_min_bp != 0.0 && !mm.opts.site_min_bp.is_nan() {
+            let bpb = hv.as_ref().map(|h| &h.bp_by[..]);
+            let sp = site_penalty(&mm, &bmask, bpb);
+            m.insert("sites_short".into(), Value::from(site_shortfall(&mm, &bmask, bpb).1));
+            m.insert("v_site_penalty".into(), Value::from(py_round_to(-sp, 3)));
+            pen += sp;
+        }
+        if mm.opts.dead_penalty != 0.0 && !mm.opts.dead_penalty.is_nan() {
+            let bs = hv.as_ref().map(|h| &h.bounces[..]);
+            let dead = dead_tiles(&mm, &ks, &hk, &bmask, bs, &reached);
+            let dp = dead_penalty(&mm, &ks, &hk, &bmask, bs, &reached);
+            m.insert("dead_tiles".into(), Value::from(dead.len()));
+            m.insert("dead".into(), Value::from(dead.iter().map(|(t, _)| layout[*t].id).collect::<Vec<_>>()));
+            m.insert("v_dead_penalty".into(), Value::from(py_round_to(-dp, 3)));
+            pen += dp;
+        }
+        value = val + sv - pen;
+        m.insert("value".into(), Value::from(value));
+    }
+    Rel { reach, metrics: m, value, economy: info, model: mm, active, harvest: hv }
+}
+
+/// Buildings (not planned) whose cells differ from the base's.
+pub fn moved(gd: &GameData, layout: &[Bld], base: &[Bld]) -> Vec<usize> {
+    let bp: FxHashMap<i64, Vec<i64>> = base.iter().map(|b| (b.id, cell_key(gd, b))).collect();
+    (0..layout.len())
+        .filter(|&i| {
+            let b = &layout[i];
+            !b.planned && bp.get(&b.id).map(|k| *k != cell_key(gd, b)).unwrap_or(false)
+        })
+        .collect()
+}
+
+pub fn cell_key(gd: &GameData, b: &Bld) -> Vec<i64> {
+    let mut v: Vec<i64> = cells_of(gd, b).iter().map(|&(x, y)| tkey(x, y)).collect();
+    v.sort();
+    v
+}
+
+/// layout.total_score: (score, stage-1 relations, stage-2 relations or None).
+pub fn total_score(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, base: &[Bld], launch: &Launch) -> (f64, Rel, Option<Rel>) {
+    let r1 = relations(ctx, l, tiles, false, VArg::Derived, launch, false);
+    let mut s = r1.value - MOVE_COST * moved(&ctx.gd, l, base).len() as f64;
+    let mut r2 = None;
+    if l.iter().any(|b| b.planned) {
+        let r = relations(ctx, l, tiles, true, VArg::Derived, launch, false);
+        s += STAGE2_WEIGHT * r.value;
+        r2 = Some(r);
+    }
+    (s, r1, r2)
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct StartOpts {
+    pub scaffold: Vec<i64>,
+    pub start_from: Option<Plan>,
+    pub extra_chunks: Vec<(i64, i64)>,
+    pub no_reserve: bool,
+    pub planned: Vec<String>,
+}
+
+pub struct Start {
+    pub base: Vec<Bld>,
+    pub start: Vec<Bld>,
+    pub tiles: Tiles,
+    pub late: Vec<String>,
+    pub notes: Vec<String>,
+}
+
+/// layout.build_start: base town, start layout (planned first at 2000 + k, reserved house blueprints from 1000).
+pub fn build_start(ctx: &ScoreCtx, o: &StartOpts) -> Result<Start, String> {
+    let gd = &*ctx.gd;
+    let mut base = town_from_save(&ctx.town, &o.scaffold);
+    if let Some(sf) = &o.start_from {
+        let fin: FxHashMap<i64, [i64; 3]> = sf.final_.iter().filter(|f| !f.planned).map(|f| (f.id, f.pos)).collect();
+        for b in base.iter_mut() {
+            if let Some(p) = fin.get(&b.id) {
+                b.x = p[0];
+                b.y = p[1];
+                b.rot = p[2];
+            }
+        }
+    }
+    let tiles = owned_tiles(&ctx.town, &o.extra_chunks);
+    let mut l = base.clone();
+    let mut notes = Vec::new();
+    let plan: Vec<&String> = o.planned.iter().filter(|t| !t.is_empty()).collect();
+    for t in &plan {
+        if !gd.buildings.contains_key(*t) {
+            return Err(format!("unknown building type {}", t));
+        }
+    }
+    let mut late = Vec::new();
+    for (k, t) in plan.iter().enumerate() {
+        match place_free(gd, &l, &tiles, t, 2000 + k as i64) {
+            None => late.push(t.to_string()),
+            Some(b) => l.push(b),
+        }
+    }
+    let mut nid = 1000;
+    if !o.no_reserve {
+        let built: std::collections::HashSet<&str> = base.iter().map(|b| b.ty.as_str()).collect();
+        for bp in &ctx.town.blueprints {
+            let t = bp.ty.as_str();
+            if truthy(&bp.has)
+                && gd.buildings.contains_key(t)
+                && !built.contains(t)
+                && gd.def(t).cat.as_deref() == Some("kHousing")
+                && !gd.footprint(t, 0).cells.is_empty()
+            {
+                let b = place_free(gd, &l, &tiles, t, nid);
+                nid += 1;
+                match b {
+                    None => notes.push(format!("note: no free room to reserve {}", gd.def(t).name.clone().unwrap_or_default())),
+                    Some(b) => l.push(b),
+                }
+            }
+        }
+    }
+    Ok(Start { base, start: l, tiles, late, notes })
+}
+
+/// summary_md's labels for the metric table (layout.py LABELS).
+pub const LABELS: [(&str, &str); 24] = [
+    ("wheat_h", "Wheat per hour (idle harvesters + harvests, tools/economy.py)"),
+    ("wood_h", "Wood per hour"),
+    ("stone_h", "Stone per hour"),
+    ("gold_h", "Gold per hour from the town"),
+    ("xp_h", "Bonus XP per hour from active XP auras"),
+    ("bp_h", "Build points per hour on scaffolds the workers reach"),
+    ("harvest", "Per simulated harvest (tools/harvest_sim.py): units collected, gold, build points"),
+    ("launch_used", "Launch used: x (world), aim"),
+    ("ws_cover", "Resource tiles reached by a workstation (Farm, Lumberyard, ...)"),
+    ("ws_cover_by_res", "... by resource"),
+    ("aura_house", "Houses in range of the house-XP aura (Veteran's Hut)"),
+    ("n_houses", "... out of (other houses, incl. reserved)"),
+    ("regrow_cover", "Harvested tiles under a regrowth booster (Villa)"),
+    ("house_cover", "Tiles reached by harvesting houses (Cozy Home, Single Family Home)"),
+    ("house_extra", "... of which no workstation reaches (extra yield)"),
+    ("first_hit", "First building hit at the save's launch x and aim"),
+    ("launch_x", "Launch x (world) closest to the save's that hits the launch-lane house first"),
+    ("scaffold_exposed", "Scaffolds with a side on the harvest area"),
+    ("n_scaffolds", "... out of"),
+    ("wall_exposed", "Bouncing resource tiles with a side on the harvest area"),
+    ("n_walls", "... out of"),
+    ("empty_in_field", "Empty tiles inside the harvest area"),
+    ("dead_tiles", "Resource tiles breaking the rule (out of their harvester's range, or not drained and bounced below the threshold)"),
+    ("field_cells", "Harvest-area cells (wheat + empty, reachable from row 0)"),
+];
+
+pub fn sim_opts(ctx: &ScoreCtx) -> crate::economy::EconOpts {
+    opts_with(&ctx.opts)
+}
+
+/// What the search's repair move watches (layout.repair_pairs, layout.bounce_tiles, economy dead_min_hit).
+pub struct RepairInfo {
+    /// (tile, its harvesters ascending) for every wheat field, forest and boulder built whose resource has a harvester.
+    pub pairs: Vec<(usize, Vec<usize>)>,
+    /// Tiles built whose resource has no harvester (only the harvest's bounces take from them); empty without a
+    /// simulated harvest.
+    pub btiles: Vec<usize>,
+    /// Share of the simulated harvests each of those must be hit in.
+    pub thr_hit: f64,
+}
+
+/// layout.repair_pairs and layout.bounce_tiles for l (planned buildings excluded).
+pub fn repair_info(ctx: &ScoreCtx, l: &[Bld]) -> RepairInfo {
+    let m = model(ctx, l, None);
+    let mut harv: IndexMap<i32, Vec<usize>> = IndexMap::new();
+    for (i, b) in l.iter().enumerate() {
+        if let Some(h) = m.b[i].harv {
+            if !b.planned && ctx.gd.roles(&b.ty).harvest.is_some() && h.3 > 0.0 && h.2.map(|s| s != 0.0).unwrap_or(false) {
+                harv.entry(h.0).or_default().push(i);
+            }
+        }
+    }
+    let sim = sim_mode(ctx);
+    let (mut pairs, mut btiles) = (Vec::new(), Vec::new());
+    for (t, b) in l.iter().enumerate() {
+        let r = ctx.gd.roles(&b.ty).resource.clone();
+        let r = match r.as_deref() {
+            Some(r @ ("kWheat" | "kWood" | "kStone")) if !b.planned => r.to_string(),
+            _ => continue,
+        };
+        let ri = crate::economy::RES.iter().position(|x| *x == r).unwrap() as i32;
+        match harv.get(&ri) {
+            Some(hs) => pairs.push((t, hs.clone())),
+            None if sim => btiles.push(t),
+            None => {}
+        }
+    }
+    RepairInfo { pairs, btiles, thr_hit: m.opts.dead_min_hit }
+}

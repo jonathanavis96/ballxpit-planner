@@ -1,15 +1,29 @@
-// engine-rs/wasm/js/web.mjs (the Rust engine in WebAssembly; alias in vite.config.ts): the parts the workers use.
+// engine-rs/wasm/js/web.mjs (the Rust engine in WebAssembly; alias in vite.config.ts, node.mjs in tests): the calls the
+// app makes. engine-rs/wasm/js/engine.mjs wraps the wasm-bindgen class (engine-rs/wasm/src/lib.rs, app.rs): JSON in and
+// out; a town of '' is the one setTown cached (the workers set it once per save).
 declare module '@ballxpit/engine-wasm' {
-  /** The wasm-bindgen class (engine-rs/wasm/src/lib.rs): JSON strings in and out; a town of "" is the one setTown cached. */
-  export interface WasmRaw {
-    setTown(town: string): void;
-    evaluateBlds(town: string, blds: string, base: string, opts: string, launch: string): string;
-    harvestViewBlds(town: string, blds: string, base: string, opts: string, launch: string, buildAll: boolean, replay: string): string;
-  }
-  export interface WasmSearchEngine {
+  type J = any; // eslint-disable-line @typescript-eslint/no-explicit-any
+  export class PlanRefused extends Error {}
+  export interface Engine {
     name: string;
-    raw: WasmRaw;
-    search(town: unknown, start: unknown, opts: Record<string, unknown>, onProgress?: (p: unknown) => void): Record<string, unknown>;
+    readSaveWithLaunch(bytes: Uint8Array, source?: string): { town: J; launch: J };
+    writeSave(original: Uint8Array, plan: unknown): { bytes: Uint8Array; changes: J[]; nBuildings: number };
+    checkPlan(original: Uint8Array, plan: unknown): { ok: boolean; changes: J[]; nBuildings: number; reason?: string };
+    launchOnly(town: unknown, layout: unknown, opts?: unknown, stepTiles?: number, stepDeg?: number): J;
+    search(town: unknown, start: unknown, opts: Record<string, unknown>, onProgress?: (p: unknown) => void): J;
+    setTown(town: unknown): void;
+    constants(): J;
+    typeDefs(): J;
+    harvestCadence(town: unknown): J;
+    ownedTiles(town: unknown, extraChunks?: [number, number][]): [number, number][];
+    appEvaluate(town: unknown, L: unknown, base: unknown, opts: unknown): J;
+    validateBlds(town: unknown, L: unknown): string[];
+    appEcon(town: unknown, opts: unknown): J;
+    appHarvestView(town: unknown, L: unknown, base: unknown, opts: unknown, buildAll?: boolean, replay?: string | null): J;
+    appAimView(town: unknown, L: unknown, base: unknown, opts: unknown): J;
+    pocketCheck(town: unknown, L: unknown, opts: unknown, launch?: unknown, runs?: number, mode?: string, buildAll?: boolean): J;
+    pocketSpans(paths: [number, number, number][][], shapes?: number[][] | null, box?: number): [number, number, number, number[]][];
+    buyNext(town: unknown, opts: unknown, onProgress?: (done: number, total: number, what: string) => void): J;
   }
-  export function loadEngine(gamedata: unknown, wasmUrl?: string): Promise<WasmSearchEngine>;
+  export function loadEngine(gamedata: unknown, wasmUrl?: string): Promise<Engine>;
 }

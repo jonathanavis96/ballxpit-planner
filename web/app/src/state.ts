@@ -4,6 +4,7 @@ import { engine } from './engine';
 import type { AimMode, EconInfo, Evaluation, LaunchExact, Layout, MapInfo, PlannedBuilding, Plan, PlayerGoal, SearchOpts, SearchProgress, SearchResult, Town, WorldLaunch } from './engine';
 import { HelperError, helperBase, mockHelper, pairHelper, readPairLink, realHelper, type Helper, type HelperStatus, type Job } from './helper/client';
 import { localNetworkState, offlineMessage, type LocalNetworkState } from './lib/localNetwork';
+import { measureRefreshRate } from './lib/framerate';
 
 export type Route = 'start' | 'town' | 'optimise' | 'apply' | 'upgrades' | 'characters' | 'harvest';
 export const ROUTES: { id: Route; label: string }[] = [
@@ -44,6 +45,26 @@ export function setPlayMode(mode: 'manual' | 'auto'): void {
   playMode.value = mode;
   aimMode.value = mode === 'auto' ? 'scripted' : 'human';
 }
+
+// ---- the game's frame rate: the simulated bounce paths depend on it (lib/framerate.ts) ----
+/** This browser's refresh rate (requestAnimationFrame, median over about 1 s): Manual mode's default. */
+export const screenFps = signal<number | null>(null);
+void measureRefreshRate().then((r) => { if (r) screenFps.value = r; });
+/** The frame rate and frame-time jitter the helper reports for the player's game (its status; Fully automated). */
+export const helperFps = signal<{ fps: number; jitter: number | null } | null>(null);
+const storedFps = Number(localStorage.getItem('simFps'));
+/** The player's own frame rate, when they changed it (kept in this browser); null: automatic. */
+export const fpsOverride = signal<number | null>(storedFps > 0 ? storedFps : null);
+effect(() => { if (fpsOverride.value) localStorage.setItem('simFps', String(fpsOverride.value)); else localStorage.removeItem('simFps'); });
+/** The frame rate every harvest is simulated at, and where it came from: the player's choice, the helper's report of
+ *  the running game (Fully automated), or this screen's rate (Manual, and Fully automated until the helper reports).
+ *  null: none known yet (the engine's own default). */
+export const simFps = computed<{ fps: number; jitter?: number; from: 'yours' | 'helper' | 'screen' } | null>(() => {
+  if (fpsOverride.value) return { fps: fpsOverride.value, from: 'yours' };
+  const h = helperFps.value;
+  if (playMode.value === 'auto' && h) return { fps: h.fps, ...(h.jitter != null ? { jitter: h.jitter } : {}), from: 'helper' };
+  return screenFps.value ? { fps: screenFps.value, from: 'screen' } : null;
+});
 export const reducedMotion = signal(matchMedia('(prefers-reduced-motion: reduce)').matches);
 matchMedia('(prefers-reduced-motion: reduce)').addEventListener?.('change', (e) => { reducedMotion.value = e.matches; });
 
@@ -129,7 +150,7 @@ effect(() => { localStorage.setItem('goal', goal.value); });
 /** Score options without the tuned launch: what a search starts from (the save's launch, as layout.py does), in the
  *  chosen aim mode. */
 export const searchScoreOpts = () => ({ scaffold: scaffold.value, ...scoring.value, harvestsPerHour: scoring.value.harvestsPerHour ?? undefined,
-  aim: aimMode.value, goal: goal.value });
+  aim: aimMode.value, goal: goal.value, fps: simFps.value?.fps, frameJitter: simFps.value?.jitter });
 /** Score options for the layout being edited: at the tuned launch and Gold Mine staff when an accepted proposal
  *  brought them (state.tuned), so the editor scores it as the search did. */
 export const scoreOpts = () => {
@@ -161,9 +182,10 @@ export function reevaluate(delay = 0) {
 }
 effect(() => {
   void layout.value; void planned.value; void tuned.value; void scaffold.value; void scoring.value; void aimMode.value; void goal.value;
+  void simFps.value;
   reevaluate(0);
 });
-effect(() => { void scoring.value; void map.value; void refreshEcon(); });
+effect(() => { void scoring.value; void map.value; void simFps.value; void refreshEcon(); });
 
 /** Score a layout without touching the editor (drag preview). */
 export const preview = signal<Evaluation | null>(null);
@@ -184,8 +206,6 @@ export function proposalLaunch(p: SearchResult): TunedLaunch | null {
 }
 
 let searchRun: AbortController | null = null;
-/** Which engine ran the last finished search ('rust': engine-rs in WebAssembly, 'ts': web/engine), for the footer. */
-export const engineRan = signal<'rust' | 'ts' | null>(null);
 
 /** Search from the layout being edited. One search at a time: starting one stops the last. Its result becomes the
  *  proposal only while it is still the current search (not stopped, no other save loaded); a stopped search rejects
@@ -198,8 +218,6 @@ export async function runSearch(opts: SearchOpts, onProgress: (p: SearchProgress
     const res = await engine.search(layout.value, planned.value, opts, onProgress, ac.signal);
     if (ac.signal.aborted || searchRun !== ac) return null;
     proposal.value = res;
-    const ran = res.searches?.map((x) => x.engine).filter(Boolean) ?? [];
-    if (ran.length) engineRan.value = ran.includes('ts') ? 'ts' : 'rust';
     return res;
   } finally {
     if (searchRun === ac) searchRun = null;
@@ -301,6 +319,15 @@ export const helperPort = signal<number | null>(pairLink ? pairLink.port : store
 export const helperToken = signal<string>(localStorage.getItem('helperToken') ?? '');
 export const helperStatus = signal<HelperStatus | null>(null);
 export const helperError = signal<string | null>(null);
+// the game's frame rate as the helper reports it (HelperStatus.frame_rate, /api/status), for the simulation in Fully automated
+effect(() => {
+  const f = helperStatus.value?.frame_rate;
+  const fps = f && typeof f.fps === 'number' && f.fps > 0 ? f.fps : null;
+  const jitter = f && typeof f.jitter === 'number' && f.jitter >= 0 ? f.jitter : null;
+  const cur = helperFps.peek(); // read without subscribing: this effect writes it
+  if (fps === null) { if (cur) helperFps.value = null; }
+  else if (!cur || cur.fps !== fps || cur.jitter !== jitter) helperFps.value = { fps, jitter }; // new object only on change
+});
 /** true while a pairing link from the helper is being swapped for its token */
 export const helperPairing = signal(false);
 /** The browser's Local Network Access permission for this page (lib/localNetwork): Chrome and Edge block the fetch to

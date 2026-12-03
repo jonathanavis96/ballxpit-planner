@@ -614,7 +614,7 @@ def frag_cells(occ, tiles):
 
 
 RULE_KEYS = ("fort_site_penalty", "fort_hub_weight", "inert_bounce_penalty", "frag_penalty")
-# layout.py's command-line defaults for the maintainer's rules of 3 Dec (economy's are 0, so a bare configure() and the
+# layout.py's command-line defaults for the rules of 3 Dec (economy's are 0, so a bare configure() and the
 # engines' parity fixtures score as before): fortress hub at the tile rule's strength (400 per site out of range,
 # the potential at its full build-point value), 1 gold equivalent per inert bounce (a staffed Gold Mine bounce mines
 # 1..bonus gold: about half of one), 30 per free cell no 2 x 2 building fits
@@ -1553,7 +1553,7 @@ def first_hit_target():
 
 def min_first_leg():
     """The shortest first leg (tiles from the launcher to the first collision) a launch may have (--min-first-leg),
-    0 when off (the default since the maintainer's call of 3 Dec: a tight first leg is better, since the preview line bends
+    0 when off (the default since the call of 3 Dec: a tight first leg is better, since the preview line bends
     at the first hit and the job's aim check can measure both segments). Made for a checkable launch (3 Dec: the 02:30 plan's first hit, Boulder #58, sat next to the launcher, so the
     game's aim preview, drawn only up to the first collision, was too short for the harvest job's aim check, which
     refused to launch it twice)."""
@@ -3165,7 +3165,7 @@ def _selftest():
 
 
 def selftest_rules_3dec(path=os.path.join(ROOT, "data/fixtures/save-3dec-0122.json")):
-    """the maintainer's rules of 3 Dec on the 01:22 save with a stand-in harvest: compact (frag_cells on a 4 x 2 patch and
+    """the rules of 3 Dec on the 01:22 save with a stand-in harvest: compact (frag_cells on a 4 x 2 patch and
     FastScore's bit-grid version on the save), walls that earn (inert: the Guild Hall yes; a staffed Gold Mine, a
     boulder, a scaffold, the active Iron Fortress no) and fortress hub (a site moved into the Fortress's range leaves
     the out list and adds min(bounces x bonus, 30) - its points to the potential)."""

@@ -232,7 +232,17 @@ def to_main_menu(game, job, step, keep=_keep):
                 "(data/ref/pause_menu.json); an unknown screen stops the step without a click")
     before = h.sha1(game.save_path())
     fast = getattr(h, "agent", False)  # the job agent: a look costs ~0.4 s, so look again rather than wait long
-    r = h.desktop_steps([["key", "ESCAPE", 600], ["shot", "pause0"]])
+    esc = [["key", "ESCAPE", 600]]
+    try:  # harvest mode left open (a job stopped at its camera step, 3 Dec 05:09 / 05:18): Esc there only goes back to
+        # the town, so one Esc leaves it first
+        import harvest_aim as ha
+        look = h.desktop_steps([["shot", "pause-before"]])["shots"].get("pause-before")
+        if look and ha.screen_state(look)[0] in ("harvest", "harvest-moved"):
+            job.log("pause menu: harvest mode is open; Esc once to leave it first")
+            esc = [["key", "ESCAPE", 900]] + esc
+    except Exception as e:  # the look is a convenience: without it the step works as before
+        job.log(f"pause menu: no look before the Esc ({type(e).__name__}: {e})")
+    r = h.desktop_steps(esc + [["shot", "pause0"]])
     seen = []
     for i in range(MAX_SCREENS + 1):
         png = r["shots"].get(f"pause{i}")

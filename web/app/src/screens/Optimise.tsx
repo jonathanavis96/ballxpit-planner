@@ -17,7 +17,7 @@ import { overlapOrder, sequence, type MoveStep } from '../lib/sequence';
 import { groupSteps } from '../lib/steps';
 import {
   acceptProposal, aimMode, econ, evaluation, go, goal, map, noReserve, proposal, proposalLaunch, reducedMotion, runSearch, saveLayout, scaffold, scoreOpts,
-  optimiseTab, scoring, searchScoreOpts, selected, stopSearch, town,
+  optimiseTab, scoring, searchScoreOpts, selected, simFps, stopSearch, town,
 } from '../state';
 import { launchInfoOf } from '../components/Launch';
 import { BuildingPicker } from '../components/BuildingPicker';
@@ -202,10 +202,10 @@ export function Optimise() {
 
   // one traced harvest each, both aim scores and the aim report
   const opts = { ...scoreOpts(), aim: aimMode.value, launch: undefined, staff: undefined };
-  const repBefore = useAsync<HarvestBundle>(() => (prop ? harvestFor(saveLayout(), [], opts, town.value) : null), [prop, aimMode.value]);
-  const repAfter = useAsync<HarvestBundle>(() => (prop ? harvestFor(prop.layout, prop.planned, { ...opts, launch: prop.launch, staff: prop.evaluation.sim?.staff }, town.value) : null), [prop, aimMode.value]);
+  const repBefore = useAsync<HarvestBundle>(() => (prop ? harvestFor(saveLayout(), [], opts, town.value) : null), [prop, aimMode.value, simFps.value]);
+  const repAfter = useAsync<HarvestBundle>(() => (prop ? harvestFor(prop.layout, prop.planned, { ...opts, launch: prop.launch, staff: prop.evaluation.sim?.staff }, town.value) : null), [prop, aimMode.value, simFps.value]);
 
-  const saveEval = useAsync<Evaluation>(() => (prop ? engine.evaluate(saveLayout(), [], { ...scoreOpts(), launch: undefined, staff: undefined }) : null), [prop]);
+  const saveEval = useAsync<Evaluation>(() => (prop ? engine.evaluate(saveLayout(), [], { ...scoreOpts(), launch: undefined, staff: undefined }) : null), [prop, simFps.value]);
   const hb = repBefore.value?.view.check[aimMode.value], ha = repAfter.value?.view.check[aimMode.value];
   const vals = econ.value ? { ...econ.value.values, ...scoring.value.values } : null;
   // the demo's walk-through asks for a search of DEMO_SECONDS from the save (lib/demo.ts)

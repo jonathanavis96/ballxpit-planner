@@ -1,14 +1,13 @@
-// End-to-end check of the built app on web/engine (no adapter, no network), against a plain static server:
+// End-to-end check of the built app on engine-rs in WebAssembly (no adapter, no network), against a plain static server:
 //   python3 -m http.server 8791 --bind 127.0.0.1 --directory web/app/dist
-//   node web/app/scripts/engine-check.mjs http://127.0.0.1:8791 [--download out.yankai] [--shots] [--engine rust|ts]
-//                                         [--save FILE.yankai] [--iters N]
+//   node web/app/scripts/engine-check.mjs http://127.0.0.1:8791 [--download out.yankai] [--shots] [--save FILE.yankai]
+//                                         [--iters N]
 // Loads a save (default data/raw/save/meta1.yankai) through the file input, reads the score the page shows and the
-// engine's Evaluation.sim (both aim modes), the aim and harvest views, runs Optimise (10 s, searches in Web Workers; on
-// the search engine --engine names, src/engine/flags.ts, else the page's default), and downloads the new save; then one
-// 5 s search on each search engine (engine-rs in WebAssembly, web/engine) through the page's engine, and one search of
-// --iters trial moves (default 300, seed 1) on each, which must give the same layout, launch and score.
-// Prints JSON; fails on a page error, on any request that is not a file of the site, on a search that did not run on
-// the engine asked for, or when the two fixed-length searches differ.
+// engine's Evaluation.sim (both aim modes), the aim and harvest views, runs Optimise (10 s, searches in Web Workers),
+// and downloads the new save; then one 5 s search through the page's engine, and two searches of --iters trial moves
+// (default 300, seed 1), which must give the same layout, launch and score.
+// Prints JSON; fails on a page error, on any request that is not a file of the site, or when the two fixed-length
+// searches differ.
 import { chromium } from 'playwright-core';
 import { existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -23,7 +22,6 @@ const dl = args.includes('--download') ? args[args.indexOf('--download') + 1] : 
 const shots = args.includes('--shots');
 const opt = (k, d) => (args.includes(k) ? args[args.indexOf(k) + 1] : d);
 const save = resolve(opt('--save', join(root, 'data/raw/save/meta1.yankai')));
-const flag = opt('--engine', null);
 const ITERS = +opt('--iters', '300');
 const out = join(root, 'docs/web');
 mkdirSync(out, { recursive: true });
@@ -37,10 +35,9 @@ function chromePath() {
 
 const browser = await chromium.launch({ executablePath: chromePath() });
 const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, acceptDownloads: true });
-await ctx.addInitScript((eng) => {
+await ctx.addInitScript(() => {
   localStorage.setItem('theme', 'light');
-  if (eng) localStorage.setItem('ballxpit.searchEngine', eng);
-}, flag);
+});
 const page = await ctx.newPage();
 const errors = [];
 const foreign = [];
@@ -116,49 +113,32 @@ if (dl) {
   await d.saveAs(dl);
   res.downloaded = dl;
 }
-// the search engine (src/engine/flags.ts): one 5 s search, one worker, on each engine; which one ran and its result
-res.searchEngines = await page.evaluate(async () => {
+// one 5 s search, one worker
+res.search5 = await page.evaluate(async () => {
   const e = globalThis.ballxpitEngine;
-  const out = {};
-  for (const eng of ['rust', 'ts']) {
-    localStorage.setItem('ballxpit.searchEngine', eng);
-    const r = await e.search({}, [], { seconds: 5, seed: 1, jobs: 1 }, () => undefined, new AbortController().signal);
-    out[eng] = { searches: r.searches, iters: r.iters, movesPerSec: r.movesPerSec, total: r.evaluation.score.total };
-  }
-  return out;
+  const r = await e.search({}, [], { seconds: 5, seed: 1, jobs: 1 }, () => undefined, new AbortController().signal);
+  return { searches: r.searches, iters: r.iters, movesPerSec: r.movesPerSec, total: r.evaluation.score.total };
 });
-// the same search of a fixed number of trial moves on each engine: same seed, so the same result bit for bit
+// the same search of a fixed number of trial moves twice: same seed, so the same result bit for bit
 res.fixed = await page.evaluate(async (iters) => {
   const e = globalThis.ballxpitEngine;
-  const out = {};
-  for (const eng of ['rust', 'ts']) {
-    localStorage.setItem('ballxpit.searchEngine', eng);
+  const out = [];
+  for (let k = 0; k < 2; k++) {
     const t = performance.now();
     const r = await e.search({}, [], { seconds: 3600, iters, seed: 1, jobs: 1 }, () => undefined, new AbortController().signal);
-    out[eng] = { ms: Math.round(performance.now() - t), searches: r.searches, iters: r.iters, total: r.evaluation.score.total,
-      layout: r.layout, planned: r.planned, launch: r.launch, launchExact: r.launchExact };
+    out.push({ ms: Math.round(performance.now() - t), searches: r.searches, iters: r.iters, total: r.evaluation.score.total,
+      layout: r.layout, planned: r.planned, launch: r.launch, launchExact: r.launchExact });
   }
   return out;
 }, ITERS);
-await page.evaluate((eng) => {
-  if (eng) localStorage.setItem('ballxpit.searchEngine', eng);
-  else localStorage.removeItem('ballxpit.searchEngine');
-}, flag);
 const problems = [];
-const ranOn = (x) => x?.searches?.[0]?.engine;
-if (flag && !(res.optimiseSearches ?? []).every((x) => x.engine === flag)) problems.push(`Optimise asked for ${flag} ran on ${JSON.stringify(res.optimiseSearches)}`);
-for (const eng of ['rust', 'ts']) {
-  if (ranOn(res.searchEngines[eng]) !== eng) problems.push(`5 s search asked for ${eng} ran on ${ranOn(res.searchEngines[eng])}: ${res.searchEngines[eng]?.searches?.[0]?.note ?? ''}`);
-  if (ranOn(res.fixed[eng]) !== eng) problems.push(`fixed search asked for ${eng} ran on ${ranOn(res.fixed[eng])}`);
-}
-const { rust: fr, ts: ft } = res.fixed;
+const [fa, fb] = res.fixed;
 for (const k of ['iters', 'total', 'layout', 'planned', 'launch', 'launchExact']) {
-  if (JSON.stringify(fr[k]) !== JSON.stringify(ft[k])) problems.push(`fixed ${ITERS}-move search, seed 1: ${k} differs (rust ${JSON.stringify(fr[k]).slice(0, 120)}, ts ${JSON.stringify(ft[k]).slice(0, 120)})`);
+  if (JSON.stringify(fa[k]) !== JSON.stringify(fb[k])) problems.push(`fixed ${ITERS}-move search, seed 1: ${k} differs between two runs`);
 }
-if (JSON.stringify(fr.searches.map((x) => x.best)) !== JSON.stringify(ft.searches.map((x) => x.best))) problems.push('fixed search: best score differs');
-res.fixedEqual = !problems.some((p) => p.startsWith('fixed'));
-res.fixedSummary = { iters: ITERS, rust: { ms: fr.ms, best: fr.searches[0].best, total: fr.total }, ts: { ms: ft.ms, best: ft.searches[0].best, total: ft.total } };
-delete fr.layout; delete ft.layout;
+res.fixedEqual = !problems.length;
+res.fixedSummary = { iters: ITERS, ms: [fa.ms, fb.ms], best: fa.searches[0].best, total: fa.total };
+delete fa.layout; delete fb.layout;
 res.problems = problems;
 res.pageErrors = errors;
 res.foreignRequests = foreign;

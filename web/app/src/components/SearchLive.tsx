@@ -1,6 +1,6 @@
 // What the optimiser is doing, live: time budget, layouts tried and harvests simulated (with rates over the last few
 // seconds), cores in use, the best score and how it climbed, and which buildings the current best has moved. Every
-// number comes from the engine's own progress reports (web/engine anneal -> worker -> local.ts); none is estimated.
+// number comes from the engine's own progress reports (engine-rs search -> worker -> local.ts); none is estimated.
 import type { AimMode, MapInfo, SearchProgress } from '../engine';
 import { num, score } from '../lib/format';
 import { BuildingIcon } from './Icon';

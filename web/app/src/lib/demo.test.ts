@@ -3,8 +3,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
-import { checkPlan, loadGameData, readSave } from '@ballxpit/engine';
-import gamedata from '@ballxpit/engine/data/gamedata.json';
+import { newEngine } from '../engine/test-engine';
 
 const FIXTURE = fileURLToPath(new URL('../data/demo-town.yankai', import.meta.url));
 const bytes = new Uint8Array(readFileSync(FIXTURE));
@@ -38,12 +37,12 @@ describe('the sample town', () => {
     expect(textRuns(new TextEncoder().encode('xx C:\\Users\\someone\\x yy')).some((r) => PERSONAL.test(r.slice(0, -1)))).toBe(true);
   });
 
-  it('is a save the engine reads and the save writer accepts', () => {
-    loadGameData(gamedata as never);
-    const town = readSave(bytes);
+  it('is a save the engine reads and the save writer accepts', async () => {
+    const eng = await newEngine();
+    const town = eng.readSaveWithLaunch(bytes).town as { cur_day: number; buildings: { id: number; x: number; y: number; rotation: number }[] };
     expect(town.buildings.length).toBeGreaterThan(20);
     expect(town.cur_day).toBeGreaterThan(0);
-    const same = checkPlan(bytes, { final: town.buildings.map((b) => ({ id: b.id, pos: [b.x, b.y, b.rotation] as [number, number, number] })) });
+    const same = eng.checkPlan(bytes, { final: town.buildings.map((b) => ({ id: b.id, pos: [b.x, b.y, b.rotation] as [number, number, number] })) });
     expect(same.ok).toBe(true);
     expect(same.changes).toEqual([]);
   });

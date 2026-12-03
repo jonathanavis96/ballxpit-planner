@@ -14,9 +14,20 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: web/package-lock.json
+      # the engine is engine-rs compiled to WebAssembly: the wasm32 target and wasm-bindgen at the version
+      # engine-rs/wasm/Cargo.toml pins, then the engine's tests and both WebAssembly packages (Node for the app's
+      # tests, the browser for the site)
+      - name: Rust toolchain for WebAssembly
+        run: rustup target add wasm32-unknown-unknown && (wasm-bindgen --version 2>/dev/null | grep -q " 0.2.108" || cargo install wasm-bindgen-cli --version 0.2.108 --locked)
+      - name: engine tests (engine-rs)
+        run: cargo test --release
+        working-directory: engine-rs
+      - name: build the WebAssembly engine
+        run: bash wasm/build.sh
+        working-directory: engine-rs
       - run: npm ci
         working-directory: web
-      - name: typecheck and tests (engine and app)
+      - name: typecheck and tests (app)
         run: npm test
         working-directory: web
       - name: build the site

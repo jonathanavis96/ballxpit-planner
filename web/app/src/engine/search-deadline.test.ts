@@ -5,11 +5,10 @@
 // frozen save (fixtures/town.yankai: game state only); on the old code it takes over 6 s and fails.
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import gamedata from '@ballxpit/engine/data/gamedata.json';
-import { loadGameData } from '@ballxpit/engine';
-import { loadSave, searchOne } from './core';
+import { searchOne } from './core';
+import { loadTest } from './test-engine';
 
-const S = loadSave(loadGameData(gamedata), new Uint8Array(readFileSync(new URL('./fixtures/town.yankai', import.meta.url))));
+const S = await loadTest(new Uint8Array(readFileSync(new URL('./fixtures/town.yankai', import.meta.url))));
 
 describe('searchOne: ends on the page end time', () => {
   it('stops at endAt with its set-up included, and skips the aim report', () => {
@@ -18,7 +17,7 @@ describe('searchOne: ends on the page end time', () => {
     // proves the fix, and a loaded machine (load average 20-50 here on 2 Dec) cannot make this flaky.
     const endAt = t0 + 1500;
     const r = searchOne(S, { start: {}, planned: [], opts: { seed: 1, seconds: 10, aim: 'scripted' } as never, endAt },
-      () => undefined, { aborted: false });
+      () => undefined);
     const took = Date.now() - t0;
     expect(r.iters).toBeGreaterThanOrEqual(0);
     expect(r.layout).toBeTruthy();
@@ -29,7 +28,7 @@ describe('searchOne: ends on the page end time', () => {
   it('places planned buildings by planEndAt', () => {
     const t0 = Date.now();
     const r = searchOne(S, { start: {}, planned: [], opts: { seed: 2, seconds: 10, aim: 'scripted', planned: ['kWheatField'] } as never,
-      endAt: t0 + 1000, planEndAt: t0 + 1800 }, () => undefined, { aborted: false });
+      endAt: t0 + 1000, planEndAt: t0 + 1800 }, () => undefined);
     const took = Date.now() - t0;
     expect(took).toBeLessThan(1800 + 3000);
     expect(r.planned.length + Object.keys(r.layout).length).toBeGreaterThan(0);

@@ -25,8 +25,12 @@ Steps (each one is a job step; any failure stops the job before the launch click
   6. aim: in mode "keys" (the launch was not written) first move the launcher with the arrow keys in a closed loop
      until the preview's launcher x is within 0.1 tile; then put the cursor on the integer pixel near the far end of
      the plan's aim ray that the model's camera of the standard view says aims nearest the plan, and read the
-     preview line back from one screenshot as a guard: launcher x within 0.1 tile and the angle within
-     max(0.5, 2.5 sigma) degrees, or stop;
+     whole preview back from one screenshot as a guard: the first segment and the bounce line after the first hit
+     (tools/harvest_aim.read_bent), fitted against the simulator's preview of that launch in the town the game loaded
+     (harvest_sim.preview_polyline, as BallPreview draws it): launcher x within 0.1 tile, the angle within
+     max(0.5, 2.5 sigma) degrees and the dots on the fitted bent line (RMS 0.04 tile), or stop. A short first leg
+     does not weaken it: the bounce line turns with the aim. Without a simulator town it reads the first straight
+     segment only (detect / check);
   7. (--dry-run stops here) launch: start the recording (remote mode), click without moving the cursor (the click is
      skipped if the cursor moved since the check);
   8. summary: wait for the dialog, keep the "A Bountiful Harvest" summary, close it and any unlock notices;
@@ -153,6 +157,19 @@ def run(game, job, plan, o):
             job.result["agent_calls"] = game.host.stats()
 
 
+def _no_preview_line(d, straight):
+    """--model-aim may launch only when the frame shows no readable preview line and no red one.
+    d: the aim check's read (tools/harvest_aim.read_bent or detect). straight: a callable returning detect's read of
+    the same frame. read_bent looks for white dots only, so a red preview on screen reads as "no dots": after a bent
+    read the straight reader must also see no red chain. Dots seen off the predicted bent line are evidence against
+    the aim, not a short line, so they refuse too."""
+    if d.get("ok") or d.get("red") or d.get("plan_red"):
+        return False
+    if d.get("method") == "bent":
+        return d.get("n_dots_seen", 0) < ha.BENT_MIN_DOTS and not straight().get("red")
+    return True
+
+
 def _run(game, job, plan, o):
     h = game.host
     fast = getattr(h, "agent", False)  # the job agent (helper/agent.py): waits on the game PC, records there
@@ -274,22 +291,68 @@ def _run(game, job, plan, o):
     if not view["shows_pit"]:
         job.fail("camera", f"no view on the zoom ladder shows the whole pit {view['bounds']} (the town grew?): "
                            "tools/harvest_model.py standard")
-    png, st, det, _ = shot(game, job, "view", hm.wheel_steps(view) + [["move", *o["park"], 300]])
-    if st not in ("harvest", "harvest-moved"):
-        job.fail("camera", f"after the zoom the screen reads {st!r} ({det}); frame view.png kept with the job")
-    fields = hc.wheat_from_save(s0["root"])
-    fit_r = hc.fit(png, fields, hint=view["guard_camera"])
-    job.result["camera"] = {k: fit_r.get(k) for k in ("ok", "C", "zoom", "ncc", "n_seen", "n_partly", "max_field_px",
-                                                      "reason", "from_hint")}
-    if not fit_r["ok"]:
-        job.fail("camera", f"{ha._fit_text(fit_r)}. Not aimed; frame view.png kept with the job")
-    ok_view, vmsg, vinfo = hm.guard(model, view["zoom_dist"], fit_r["C"])
-    job.result["camera"]["guard"] = {"ok": ok_view, **vinfo}
+    # a refused view (a wheel notch the game dropped: 3 Dec 05:07) is wheeled again once, slowly: out to the limit,
+    # then the notches in, hm.WHEEL_SLOW_GAP_MS apart
+    bare: list = []
+    fields = hc.wheat_from_save(s0["root"], bare=bare)  # every field; bare: those holding no wheat in the save
+    ripe = [f for f in fields if f not in bare]
+    tries = []
+    for k, gap in enumerate((hm.WHEEL_GAP_MS, hm.WHEEL_SLOW_GAP_MS)):
+        frame = "view" if k == 0 else "view-slow"
+        png, st, det, _ = shot(game, job, frame, hm.wheel_steps(view, gap_ms=gap) + [["move", *o["park"], 300]])
+        if st not in ("harvest", "harvest-moved"):
+            job.fail("camera", f"after the zoom the screen reads {st!r} ({det}); frame {frame}.png kept with the job")
+        # the scenery outside the pit first (0.1 s): a match is the standard view. The wheat fit (about 2 s) only
+        # when there is no reference for this zoom or the scenery disagrees (a stale reference: then it decides)
+        sc_ok, sc_msg, sc_info = hm.scenery_check(png, view["zoom_dist"])
+        job.result["camera"] = {"scenery": {"ok": sc_ok, "message": sc_msg, **sc_info}}
+        if sc_ok:
+            fit_r = {"ok": False, "C": None, "reason": "not fitted: the scenery matched"}
+            ok_view, vmsg, by = True, sc_msg, "scenery"
+        else:
+            fit_r = hc.fit(png, fields, hint=view["guard_camera"])
+            if not fit_r["ok"] and bare and len(ripe) >= hc.MIN_FIELDS:  # an emptied field may be drawn bare (05:10)
+                fit_r = hc.fit(png, ripe, hint=view["guard_camera"])
+                job.log(f"camera: refitted without the fields holding no wheat {bare}: "
+                        + ("accepted" if fit_r["ok"] else "refused too"))
+            job.result["camera"].update({k2: fit_r.get(k2) for k2 in ("ok", "C", "zoom", "ncc", "n_seen", "n_partly",
+                                                                     "max_field_px", "reason", "from_hint")})
+            ok_view, vmsg, vinfo = (hm.guard(model, view["zoom_dist"], fit_r["C"]) if fit_r["ok"]
+                                    else (False, ha._fit_text(fit_r), {}))
+            job.result["camera"]["guard"] = {"ok": ok_view, **vinfo}
+            by = "wheat"
+            if ok_view and sc_ok is None and h.mode in ("local", "remote"):  # a zoom without a scenery reference:
+                # this real frame becomes it (never a test's pretend frame)
+                try:
+                    hm.scenery_write(png, view["zoom_dist"])
+                    job.log(f"camera: stored this view's scenery as the reference for {hm.zkey(view['zoom_dist'])}")
+                except Exception as e:  # a reference is a convenience
+                    job.log(f"camera: scenery reference not stored ({type(e).__name__}: {e})")
+            elif ok_view and sc_ok is False:
+                job.log(f"camera: the wheat fit accepted the view but {sc_msg}: the reference may be stale")
+            else:
+                vmsg = f"{vmsg}; {sc_msg}"
+        tries.append({"gap_ms": gap, "fit_ok": fit_r["ok"], "view_ok": ok_view, "by": by, "C": fit_r.get("C"),
+                      "message": vmsg})
+        if ok_view:
+            break
+        if k == 0:
+            job.log(f"camera: the view was refused ({vmsg}); wheeling again slowly, {hm.WHEEL_SLOW_GAP_MS} ms between "
+                    "notches (a dropped notch)")
+    job.result["camera"]["tries"] = tries
+    job.result["camera"]["by"] = by
+    if not ok_view and not fit_r["ok"]:
+        job.fail("camera", f"{ha._fit_text(fit_r)}"
+                           + (f"; wheat fields {bare} hold no wheat in the save and may be drawn bare (emptied by "
+                              "the last harvest): retry once they have regrown" if bare else "")
+                           + f" (after {len(tries)} tries, the last {tries[-1]['gap_ms']} ms "
+                           f"between notches). Not aimed; frame {frame}.png kept with the job")
     if not ok_view:
-        job.fail("camera", f"not the standard view: {vmsg}. Not aimed (a pan, or a wheel notch the game missed): "
-                           "frame view.png kept with the job")
+        job.fail("camera", f"not the standard view: {vmsg} (after {len(tries)} tries, the last {tries[-1]['gap_ms']} "
+                           f"ms between notches). Not aimed (a pan, or a wheel notch the game missed): frame "
+                           f"{frame}.png kept with the job")
     calib = hm.view_calib(model, view["zoom_dist"])
-    calib["camera"] = fit_r["C"]
+    calib["camera"] = fit_r["C"] if by == "wheat" else list(map(float, view["guard_camera"]))
     exp0 = calib["expected_error_deg"]
     # a view with no exact pair of its own: aimed only because the guard passed, and said loudly
     uncal = not ((model.get("views") or {}).get(hm.zkey(view["zoom_dist"])) or {}).get("pairs")
@@ -300,7 +363,9 @@ def _run(game, job, plan, o):
     job.ok("camera", f"standard view: {view['notches_out']} notches out, {view['notches_in']} in (ZoomDist "
                      f"{view['zoom_dist']:.2f}); {vmsg}; aiming with the model's camera of this view (expected error "
                      + (f"{exp0['loo_rms']:.3f}" if exp0.get("loo_rms") is not None else "UNKNOWN")
-                     + f" degrees: {exp0['source']})" + ("; UNCALIBRATED: no exact pair at this view yet" if uncal else ""))
+                     + f" degrees: {exp0['source']})" + ("; UNCALIBRATED: no exact pair at this view yet" if uncal else "")
+                     + f"; {len(tries)} {'try' if len(tries) == 1 else 'tries'}, {tries[-1]['gap_ms']} ms between "
+                       "notches")
 
     # 5. worker order: written with the launch (CharWorkerOrder, approved 2026-12-02 18:40); checked here on the save
     # the game loaded. Only --keys (no save write) can still meet a different order.
@@ -316,6 +381,7 @@ def _run(game, job, plan, o):
                + (" (written into the save with the launch)" if job.result.get("order_written") else ""))
 
     bounds = ha.town_bounds(s0["root"])
+    predict = _preview_predictor(job, data)
 
     # 6a. keys: move the launcher (only when the launch was not written)
     if o["mode"] == "keys":
@@ -331,17 +397,38 @@ def _run(game, job, plan, o):
     job.result["cursor"] = tg
     png, st, det, _ = shot(game, job, "aim", [["move", *tg["px"], 700]])
     # the camera must be where it was fitted (an edge pan or a wheel turn since then would move the aim)
-    again = hc.fit(png, fields, init=calib["camera"], quick=True)  # half resolution: ~0.05 tile, tolerance 0.25
-    moved = float(np.linalg.norm(np.subtract(again.get("C") or [1e9] * 3, calib["camera"])))
-    job.result["camera_at_aim"] = {"C": again.get("C"), "moved_tiles": moved, "ok": again["ok"]}
-    if not again["ok"] or moved > CAMERA_MOVE_TOL:
-        job.fail("aim", f"the camera moved between the fit and the aim ({moved:.3f} tile; {ha._fit_text(again)}). "
-                        "Not launched; frame aim.png kept with the job")
-    d = ha.detect(png, calib, expect_x=px_x)
-    ok, msg, info = ha.check(d, px_x, px_ang, o["x_tol_tiles"], o["angle_tol"])
-    job.result["check"] = {"ok": ok, "message": msg, **info,
-                           **{k: d.get(k) for k in ("x_world", "angle", "angle_sigma", "n_dots")}}
-    if not ok and o.get("model_aim") and o["mode"] == "save" and not d.get("ok") and not d.get("red"):
+    if by == "scenery":  # the view was known by its scenery: the aim frame's scenery must still match
+        sc_ok, sc_msg, sc_info = hm.scenery_check(png, view["zoom_dist"])
+        moved = 0.0 if sc_ok else float("inf")
+        job.result["camera_at_aim"] = {"by": "scenery", "ok": bool(sc_ok), "message": sc_msg, **sc_info}
+        if not sc_ok:
+            job.fail("aim", f"the camera moved between the view and the aim: {sc_msg}. Not launched; frames "
+                            "aim.png and the view frame kept with the job")
+    else:
+        again = hc.fit(png, fields, init=calib["camera"], quick=True)  # half resolution: ~0.05 tile, tolerance 0.25
+        moved = float(np.linalg.norm(np.subtract(again.get("C") or [1e9] * 3, calib["camera"])))
+        job.result["camera_at_aim"] = {"C": again.get("C"), "moved_tiles": moved, "ok": again["ok"]}
+        if not again["ok"] or moved > CAMERA_MOVE_TOL:
+            job.fail("aim", f"the camera moved between the fit and the aim ({moved:.3f} tile; {ha._fit_text(again)}). "
+                            "Not launched; frame aim.png kept with the job")
+    d = None
+    if predict is not None:  # the whole bent preview against the simulator's (tools/harvest_aim.read_bent)
+        try:
+            d = ha.read_bent(png, calib, predict, px_x, px_ang)
+            ok, msg, info = ha.check_bent(d, px_x, px_ang, o["x_tol_tiles"], o["angle_tol"])
+        except Exception as e:  # a reader bug must not decide the launch: the straight check instead, said loudly
+            job.log(f"NOTE: the bent-preview reader failed ({type(e).__name__}: {e}); checking the first straight "
+                    "segment only")
+            d = None
+    if d is None:  # no simulator town (or the reader failed): the first straight segment only
+        d = ha.detect(png, calib, expect_x=px_x)
+        ok, msg, info = ha.check(d, px_x, px_ang, o["x_tol_tiles"], o["angle_tol"])
+    job.result["check"] = {"ok": ok, "message": msg, **info, "method": d.get("method", "straight"),
+                           **{k: d.get(k) for k in ("x_world", "angle", "angle_sigma", "x_sigma_tiles", "n_dots",
+                                                    "rms_tiles", "dots_per_leg", "plan_preview", "fit_preview",
+                                                    "dots_px", "secs")}}
+    if (not ok and o.get("model_aim") and o["mode"] == "save"
+            and _no_preview_line(d, lambda: ha.detect(png, calib, expect_x=px_x))):
         job.result["check"]["model_aim"] = True
         job.ok("aim", f"MODEL AIM: no readable preview line ({msg}); launching on the camera model alone, launcher x "
                       "written into the save (--model-aim)")
@@ -354,7 +441,7 @@ def _run(game, job, plan, o):
                   f"pixel aims {tg['angle_at_pixel']:.3f} ({tg['angle_error']:+.3f} from the plan"
                   + (f", expected error {exp:.3f} degrees" if exp is not None else ", expected error UNKNOWN")
                   + f"); preview check: {msg}"
-                  + ("; NOTE: a short first segment, the preview check is weak" if info.get("weak") else "")
+                  + ("; NOTE: the preview check is weak (angle limit over 1 degree)" if info.get("weak") else "")
                   + ("; the preview was read from 1-px dots (far zoom)" if d.get("sparse") else ""))
     if o["dry_run"]:
         job.ok("dry run", "aimed and checked; not launched. Move the mouse to cancel, or click to launch by hand")
@@ -564,24 +651,47 @@ def forecast_secs(root_before, root_after, wall_secs, reload_at=None):
     return secs, offline, how
 
 
+def _sim_town(job, data, name):
+    """The simulator's town from save bytes (decoded under the job's folder NAME/): (harvest_sim, layout, L, save,
+    field)."""
+    import harvest_sim as hs
+    import layout as lay
+    d = os.path.join(job.dir, name)
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, "meta1.yankai"), "wb") as f:
+        f.write(data)
+    subprocess.run([sys.executable, os.path.join(ROOT, "tools", "decode_save.py"), os.path.join(d, "meta1.yankai"),
+                    "--out", os.path.join(d, "save.json")], check=True, capture_output=True, timeout=120)
+    save = lay.load_save(os.path.join(d, "save.json"))
+    lay.CONF["opts"] = {}
+    lay.configure(values={}, staff={})
+    L, tiles = lay.town_from_save(), lay.owned_tiles()
+    return hs, lay, L, save, hs.Field(L, tiles, save)
+
+
+def _preview_predictor(job, data):
+    """predict(x_world, angle_deg) -> the game's aim preview for that launch (harvest_sim.preview_polyline) in the
+    town of the save the game loaded, for the bent-preview check; None (with a NOTE) when the town cannot be built,
+    and the check falls back to the first straight segment."""
+    try:
+        t0 = time.monotonic()
+        hs, _, L, save, field = _sim_town(job, data, "save-aim")
+        crew = hs.crew_from_save(save, field)
+        P = hs.pack(field, crew[:1], hs.stock_from_save(L, save))
+        job.log(f"preview model: the simulator's town of the save the game loaded ({time.monotonic() - t0:.1f} s)")
+        return lambda x, a: hs.preview_polyline(P, x, a)
+    except Exception as e:
+        job.log(f"NOTE: no simulator town for the bent-preview check ({type(e).__name__}: {e}); checking the first "
+                "straight segment only")
+        return None
+
+
 def _forecast(job, data, launch, order, secs, offline=0.0, timing=""):
     """The simulator's forecast (median [10-90 %] over 64 seeded runs) for this harvest from the save before it: the
     tile stock projected `secs` town seconds on, the first `offline` of them offline (harvest_sim.project_stock), the
     launch the game recorded, the worker order (tools/replay.py's pattern). Never stops the job."""
     try:
-        import harvest_sim as hs
-        import layout as lay
-        d = os.path.join(job.dir, "save-before")
-        os.makedirs(d, exist_ok=True)
-        with open(os.path.join(d, "meta1.yankai"), "wb") as f:
-            f.write(data)
-        subprocess.run([sys.executable, os.path.join(ROOT, "tools", "decode_save.py"), os.path.join(d, "meta1.yankai"),
-                        "--out", os.path.join(d, "save.json")], check=True, capture_output=True, timeout=120)
-        save = lay.load_save(os.path.join(d, "save.json"))
-        lay.CONF["opts"] = {}
-        lay.configure(values={}, staff={})
-        L, tiles = lay.town_from_save(), lay.owned_tiles()
-        field = hs.Field(L, tiles, save)
+        hs, _, L, save, field = _sim_town(job, data, "save-before")
         crew = hs.crew_from_save(save, field, order=list(order) or None)
         ce, sm = hs.town_bonuses(L)
         stock = hs.project_stock(L, save, int(max(0.0, secs)), int(offline))
@@ -619,8 +729,19 @@ def _mem_finish(game, job):
         info, text = memtrace.stop(game.host)
         with open(os.path.join(job.dir, "memtrace.csv"), "w") as f:
             f.write(text)
-        sm = memtrace.summary(memtrace.parse(text))
+        parsed = memtrace.parse(text)
+        sm = memtrace.summary(parsed)
         job.result["mem_trace"] = dict(info, **sm, file="memtrace.csv")
+        from . import framerate
+        try:
+            fr = framerate.record([f["dt"] for f in parsed["frames"]], f"harvest job {job.id}")
+        except Exception as e:
+            fr = None
+            job.log(f"frame rate not recorded: {e}")
+        if fr:
+            job.result["frame_rate"] = fr
+            job.log(f"frame rate from the game's memory: {fr['fps']} fps, spread {fr['jitter']:.3%}, "
+                    f"{fr['long_frames']} frames of 1/60 s or longer")
         job.log(f"memory trace kept: memtrace.csv ({sm['frames']} frames, {sm['worker_bounces']} worker bounces, "
                 f"{sm['building_hits']} building hits, {info.get('torn')} torn samples"
                 + (f"; error: {info['error']}" if info.get("error") else "") + ")")

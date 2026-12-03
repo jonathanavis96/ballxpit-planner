@@ -1,5 +1,5 @@
 // Shapes from docs/contracts.md section 1 (the engine), plus the view the app draws. The adapter
-// (./adapter.ts) and the future TypeScript-engine binding (web/engine) both return these.
+// (./adapter.ts) and the in-browser engine (./local.ts, engine-rs in WebAssembly) both return these.
 
 export type Rot = 0 | 1 | 2 | 3;
 export type Res = 'kGold' | 'kWheat' | 'kWood' | 'kStone';
@@ -23,6 +23,11 @@ export interface Plan {
 }
 
 export interface ScoreOpts {
+  /** The player's game frame rate and frame-time jitter (each frame lasts (1 / fps) x (1 + frameJitter x u), u in
+   *  [-1, 1)) for every simulated harvest: bounce paths depend on it. Unset: the engine's defaults (state.simFps sets
+   *  fps from the helper's report or this screen's measured rate). */
+  fps?: number;
+  frameJitter?: number;
   scaffold?: number[];
   planned?: string[];
   extraChunks?: [number, number][];
@@ -32,7 +37,7 @@ export interface ScoreOpts {
   harvestsPerHour?: number;
   /** value overrides per unit: kGold, kWheat, kWood, kStone, xp, bp, stat */
   values?: Record<string, number>;
-  // ---- simulated harvest (web/engine src/harvest.ts; ignored by the Python adapter) ----
+  // ---- simulated harvest (engine-rs harvest.rs; ignored by the Python adapter) ----
   /** Which aim the score assumes: 'human' (default: a player aiming by eye, +-6 degrees, +-half a tile) or
    *  'scripted' (the helper aims exactly: +-0.5 degrees). Both scores are always reported (Evaluation.sim.scores). */
   aim?: AimMode;
@@ -113,7 +118,7 @@ export interface HarvestSummary {
   deadTiles: number[];
 }
 
-/** The simulated-harvest side of an evaluation (only with web/engine). */
+/** The simulated-harvest side of an evaluation (only with the in-browser engine). */
 export interface SimInfo {
   /** the aim mode score.total is in */
   aimMode: AimMode;
@@ -158,11 +163,9 @@ export interface HarvestCheck {
 }
 
 /** What the harvest overlays draw for one layout. */
-/** Which engine ran a call (local.ts workers): 'rust' engine-rs in WebAssembly, 'ts' web/engine; engineNote says why it
- *  fell back to web/engine, when it did. */
+/** Which engine ran a call (local.ts workers): engine-rs in WebAssembly, the only one. */
 export interface RanOn {
-  engine?: 'rust' | 'ts';
-  engineNote?: string;
+  engine?: 'rust';
 }
 
 export interface HarvestViewResult extends RanOn {
@@ -218,7 +221,7 @@ export interface BestLaunchResult {
 export interface EconInfo {
   values: Record<string, number>;
   rows: { res: string; need: number; have: number; short: number; share: number; income_h: number; value: number }[];
-  /** harvests_per_hour: the default rate, estimated from the save (web/engine: its lifetime average) or 0.5;
+  /** harvests_per_hour: the default rate, estimated from the save (layout.harvest_cadence: its lifetime average) or 0.5;
    *  harvests_per_hour_from says which, with the save's harvests and hours of play it came from */
   opts: { lookahead_levels: number | null; harvests_per_hour: number | null; harvests_per_hour_from?: 'history' | 'lifetime' | 'default';
     harvests_in_save?: number; play_hours?: number };
@@ -320,7 +323,7 @@ export interface Evaluation extends RanOn {
   valid: boolean;
   /** true when the score is the economy model's value per hour */
   econ: boolean;
-  /** the simulated harvest: both aim scores, the launch, per-building bounces and gold (web/engine only) */
+  /** the simulated harvest: both aim scores, the launch, per-building bounces and gold (in-browser engine only) */
   sim?: SimInfo;
 }
 
@@ -341,7 +344,7 @@ export interface SearchProgress {
   finishing?: boolean;
 }
 
-/** Where a search's wall time went (web/engine in Web Workers), measured on the page. */
+/** Where a search's wall time went (engine-rs in Web Workers), measured on the page. */
 export interface SearchTiming {
   /** the time asked for (main search, plus the planned-building search when there is one) */
   budgetMs: number;
@@ -358,12 +361,12 @@ export interface SearchResult {
   layout: Layout; planned: PlannedBuilding[];
   /** scored at the launch the search found (evaluation.sim.launch) */
   evaluation: Evaluation; iters: number; movesPerSec: number;
-  /** web/engine: the best search's launch, its exact form and the aim report (landmark, sensitivity) */
+  /** the in-browser engine: the best search's launch, its exact form and the aim report (landmark, sensitivity) */
   launch?: WorldLaunch; launchExact?: LaunchExact; aim?: AimReport | null;
   /** the best score of each search (one per seed / Web Worker) */
-  /** engine: 'rust' (engine-rs in WebAssembly) or 'ts' (web/engine); note: why a search fell back to web/engine */
-  searches?: { seed: number; best: number; iters: number; engine?: 'rust' | 'ts'; note?: string }[];
-  /** where the wall time went (web/engine only) */
+  /** engine: 'rust' (engine-rs in WebAssembly, the only engine) */
+  searches?: { seed: number; best: number; iters: number; engine?: 'rust' }[];
+  /** where the wall time went (in-browser engine only) */
   timing?: SearchTiming;
 }
 
@@ -377,9 +380,9 @@ export interface UpgradeRow {
   cost: Cost; shortBy: Cost; nextEffect: string;
 }
 
-/** Buy next (tools/buy_next.py, web/engine src/buynext.ts): the ranked purchases, their order and, per ranked row,
+/** Buy next (tools/buy_next.py, engine-rs buynext.rs): the ranked purchases, their order and, per ranked row,
  *  the town before and after it (what the detail view draws). */
-export type { BuyNextOut, BuyRow, BuyStep } from '@ballxpit/engine';
+export type { BuyNextOut, BuyRow, BuyStep } from './engine-types';
 export interface BuySide {
   /** gold equivalents per hour (the score) */
   value: number;
@@ -402,13 +405,15 @@ export interface BuyDetail {
   after: BuySide;
 }
 export interface BuyNextView {
-  out: import('@ballxpit/engine').BuyNextOut;
+  out: import('./engine-types').BuyNextOut;
   details: Record<string, BuyDetail>;
   /** The base every purchase is weighed on, when it is a re-layout of the town: its buildings' cells by id. */
   baseCells: Record<number, Cell[]> | null;
 }
 /** goldPerRun: the Upgrades sheet's "Gold per run" setting (null: the save's average, total gold ever / battles). */
-export interface BuyNextRequest { aim: AimMode; harvestsPerHour: number; harvestsPerHourSource: string; goldPerRun?: number | null; steps?: number }
+export interface BuyNextRequest { aim: AimMode; harvestsPerHour: number; harvestsPerHourSource: string; goldPerRun?: number | null; steps?: number;
+  /** the game's frame rate and frame-time jitter to simulate at (ScoreOpts.fps, frameJitter) */
+  fps?: number; frameJitter?: number }
 export interface BuyNextProgress { done: number; what: string }
 
 export class PlanRefused extends Error {}
@@ -425,10 +430,10 @@ export interface AppEngine {
   writeSave(original: Uint8Array, plan: Plan): Promise<WriteResult>;
   checkPlan(original: Uint8Array, plan: Plan): Promise<PlanCheck>;
   upgrades(town: Town): Promise<UpgradeRow[]>;
-  /** Buy next on the loaded save (its own worker; tens of seconds). Needs web/engine (the Python adapter rejects it). */
+  /** Buy next on the loaded save (its own worker; tens of seconds). Needs the in-browser engine (the Python adapter rejects it). */
   buyNext(req: BuyNextRequest, onProgress: (p: BuyNextProgress) => void, signal: AbortSignal): Promise<BuyNextView>;
   /** Worker paths of one traced harvest, per-building bounces and gold per harvest (both aim modes). buildAll: with the
-   *  planned buildings built. Needs web/engine (the Python adapter rejects it). */
+   *  planned buildings built. Needs the in-browser engine (the Python adapter rejects it). */
   harvestView(layout: Layout, planned: PlannedBuilding[], opts: ScoreOpts, buildAll?: boolean): Promise<HarvestViewResult>;
   /** Both aim scores, launch_exact, the landmark instruction and the sensitivity tables (about 0.5 s). */
   aimView(layout: Layout, planned: PlannedBuilding[], opts: ScoreOpts): Promise<AimViewResult>;

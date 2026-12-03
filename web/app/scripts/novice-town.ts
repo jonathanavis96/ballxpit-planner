@@ -21,10 +21,10 @@
 // A layout is kept only if it is legal (every cell on owned land, no overlap) and traps no worker (the pocket check:
 // 0 of 12 harvests over the human aim spread). Attempts use seeds seed, seed + 1, ...; the first that passes is the town
 // (most attempts fail because the town is 89 % built up and the shuffle leaves a building no room).
-import {
-  cellsOf, centre, ctxFor, DEFAULT_LAUNCH, distinctRots, loadGameData, ownedTiles, pocketCheck, Rng, sizeOf, tkey, townFromSave, validateBlds,
-} from '@ballxpit/engine';
-import type { Bld, GameData, Launch, Town } from '@ballxpit/engine';
+import { cellsOf, centre, DEFAULT_LAUNCH, distinctRots, gd as GD, newEngine, ownedTiles, sizeOf, tkey } from './engine-node';
+import { Rng } from './rng';
+import { townFromSave } from '../src/engine/core';
+import type { Bld, GameData, Launch, Town } from '../src/engine/engine-types';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -69,18 +69,21 @@ export function noviceTown(gd: GameData, town: Town, seed: number,
   o: { harvestsPerHour?: number; attempt?: number; tries?: number } = {}): Novice {
   const harvestsPerHour = o.harvestsPerHour;
   const first = o.attempt ?? 0, last = o.attempt ?? (o.tries ?? 1000) - 1;
-  const tiles = ownedTiles(town);
+  void gd;
+  const eng = newEngine();
+  eng.setTown(town);
+  const tiles = ownedTiles(eng, '');
   const fixed = blocks();
   const launch: Launch = (town as Town & { last_harvest?: Launch }).last_harvest ?? DEFAULT_LAUNCH;
-  const ctx = ctxFor(gd, town, { aim: 'human', goal: 'build', harvestsPerHour });
+  const opts = { aim: 'human', goal: 'build', harvestsPerHour };
   for (let attempt = first; attempt <= last; attempt++) {
     const rng = new Rng(seed + attempt);
     const base = townFromSave(town);
     const placed: Bld[] = [];
     const occ = new Set<number>();
     for (const [x, y] of ROAD) occ.add(tkey(x, y)); // kept free: the road from the lift
-    const fits = (b: Bld) => cellsOf(gd, b).every(([x, y]) => tiles.has(tkey(x, y)) && !occ.has(tkey(x, y)));
-    const put = (b: Bld) => { placed.push(b); for (const [x, y] of cellsOf(gd, b)) occ.add(tkey(x, y)); };
+    const fits = (b: Bld) => cellsOf(b).every(([x, y]) => tiles.has(tkey(x, y)) && !occ.has(tkey(x, y)));
+    const put = (b: Bld) => { placed.push(b); for (const [x, y] of cellsOf(b)) occ.add(tkey(x, y)); };
     const rest: Bld[] = [];
     const used: Record<string, number> = {};
     for (const b of [...base].sort((p, q) => p.id - q.id)) {
@@ -96,7 +99,7 @@ export function noviceTown(gd: GameData, town: Town, seed: number,
     }
     // houses wherever they fit: a seeded shuffle, then biggest first (a novice builds the big ones where there is room)
     for (let i = rest.length - 1; i > 0; i--) { const j = rng.randbelow(i + 1); [rest[i], rest[j]] = [rest[j], rest[i]]; }
-    const area = (b: Bld) => cellsOf(gd, b).length;
+    const area = (b: Bld) => cellsOf(b).length;
     rest.sort((p, q) => area(q) - area(p)); // stable: equal sizes keep the shuffled order
     const ys = [...tiles].map((k) => (k % 4096) - 1024), xs = [...tiles].map((k) => Math.floor(k / 4096) - 1024);
     let ok = true;
@@ -104,7 +107,7 @@ export function noviceTown(gd: GameData, town: Town, seed: number,
       let spot: Bld | null = null;
       for (let y = Math.max(...ys); y >= Math.min(...ys) && !spot; y--) {
         for (let x = Math.min(...xs); x <= Math.max(...xs) && !spot; x++) {
-          for (const rot of distinctRots(gd, b.type)) {
+          for (const rot of distinctRots(b.type)) {
             const nb = { ...b, x, y, rot };
             if (fits(nb)) { spot = nb; break; }
           }
@@ -114,14 +117,14 @@ export function noviceTown(gd: GameData, town: Town, seed: number,
       put(spot);
     }
     if (!ok) continue;
-    if (validateBlds(gd, placed, tiles).length) continue;
-    const pc = pocketCheck(ctx, placed, tiles, launch);
+    if (eng.validateBlds('', placed).length) continue;
+    const pc = eng.pocketCheck('', placed, opts, launch, 12, 'human', false) as { trapped: number; text: string };
     if (pc.trapped) continue;
     const at = new Map(placed.map((b) => [b.id, b]));
     const buildings = town.buildings.map((sb) => {
       const b = at.get(sb.id)!;
-      const [w, h] = sizeOf(gd, b);
-      return { ...sb, x: b.x, y: b.y, rotation: b.rot, w, h, world: centre(gd, b), cells: cellsOf(gd, b) };
+      const [w, h] = sizeOf(b);
+      return { ...sb, x: b.x, y: b.y, rotation: b.rot, w, h, world: centre(b), cells: cellsOf(b) };
     });
     return { town: { ...town, buildings, last_harvest: launch } as Town, seed, attempt, pocket: pc.text };
   }
@@ -136,8 +139,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const save = resolve(args.find((a) => a.endsWith('.json') && a !== opt('--out')) ?? join(root, NOVICE_SAVE));
   const seed = Number(opt('--seed') ?? NOVICE_SEED);
   const hph = opt('--harvests-per-hour');
-  const gd = loadGameData(JSON.parse(readFileSync(join(root, 'web/engine/data/gamedata.json'), 'utf8')));
-  const nv = noviceTown(gd, JSON.parse(readFileSync(save, 'utf8')) as Town, seed, { harvestsPerHour: hph ? Number(hph) : undefined });
+  const nv = noviceTown(GD, JSON.parse(readFileSync(save, 'utf8')) as Town, seed, { harvestsPerHour: hph ? Number(hph) : undefined });
   const out = opt('--out');
   if (out) writeFileSync(out, JSON.stringify({ ...nv.town, novice: { seed: nv.seed, attempt: nv.attempt } }));
   console.error(`novice town: seed ${nv.seed}, attempt ${nv.attempt}; pocket check: ${nv.pocket}${out ? `; wrote ${out}` : ''}`);

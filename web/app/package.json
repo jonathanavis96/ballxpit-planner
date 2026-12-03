@@ -5,13 +5,14 @@
   "description": "BALL x PIT Planner web app (unofficial fan tool).",
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "node scripts/ensure-wasm.mjs && vite",
     "build": "node scripts/ensure-wasm.mjs && tsc --noEmit && vite build",
     "wasm": "node scripts/ensure-wasm.mjs --force",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "appdata": "python3 scripts/build-appdata.py",
     "shots": "node scripts/shots.mjs",
+    "pretest": "node scripts/ensure-wasm.mjs",
     "test": "vitest run",
     "ui-shots": "node scripts/ui-shots.mjs",
     "fetch-helper": "sh scripts/fetch-helper.sh"
@@ -28,6 +29,7 @@
     "@preact/preset-vite": "^2.10.6",
     "@types/three": "^0.187.0",
     "playwright-core": "^1.65.2",
+    "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vite": "^8.4.1",
     "vitest": "^3.0.0"

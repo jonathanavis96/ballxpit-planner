@@ -113,7 +113,10 @@ def main(ssh_host, work, secs=0):
             time.sleep(secs)
             info, text = stop(h)
             print(json.dumps(info))
-            print(json.dumps(summary(parse(text))))
+            parsed = parse(text)
+            print(json.dumps(summary(parsed)))
+            from . import framerate
+            print(json.dumps({"frame_rate": framerate.record([f["dt"] for f in parsed["frames"]], "mem-probe")}))
             d = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "now")
             os.makedirs(d, exist_ok=True)
             path = os.path.join(d, time.strftime("memtrace-probe-%Y%m%d-%H%M%S.csv"))

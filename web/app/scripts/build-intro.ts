@@ -10,16 +10,16 @@
 // This script alone rebuilds the scene from the kept plan (scripts/intro-plan.json) with the current simulator:
 //   cd web && npx tsx app/scripts/build-intro.ts [--plan PLAN.json] [--dry] [SAVE.json]
 // It refuses (exit 1) a plan the search did not accept, a BEFORE or AFTER whose harvests trap a worker (the pocket check,
-// ported to TypeScript: web/engine/src/pocket.ts), or an AFTER whose shown harvest does not beat BEFORE: more bounces,
+// engine-rs pocket.rs, the port of tools/layout.py's), or an AFTER whose shown harvest does not beat BEFORE: more bounces,
 // and building hits, stone and gold each up by at least MARGIN (src/lib/intro.ts; with a novice BEFORE, otherwise just
 // more building hits); exit 3 when the workers cross fewer of the town's tiles than before (they crowd a corner:
 // build-intro.sh then searches again).
 import { readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ctxFor, loadGameData, ownedTiles, pocketCheck, pocketSpans, townFromSave, POCKET_SECS } from '@ballxpit/engine';
-import type { Launch, Town as EngineTown } from '@ballxpit/engine';
-import { evaluate, harvestView, mapInfo, type Loaded } from '../src/engine/core';
+import { evaluate, harvestView, loadSave, mapInfo, townFromSave } from '../src/engine/core';
+import type { Launch, Town as EngineTown } from '../src/engine/engine-types';
+import { gd, newEngine } from './engine-node';
 import { coverage, MARGIN } from '../src/lib/intro';
 import { NOVICE_SAVE, noviceTown } from './novice-town';
 import type { BuildingView, HarvestViewResult, Layout, MapInfo, Rot, ScoreOpts, WorldLaunch } from '../src/engine/types';
@@ -53,7 +53,6 @@ const fail = (m: string): never => { console.error(`build-intro: ${m}`); process
 if (plan.acceptable !== true) fail(`${planPath}: the search did not accept this plan (acceptable: ${plan.acceptable})`);
 if (plan.final.some((f) => f.planned)) fail('the plan places buildings the save does not have; the intro shows built ones only');
 
-const gd = loadGameData(JSON.parse(readFileSync(join(root, 'web/engine/data/gamedata.json'), 'utf8')));
 // the harvests per hour the search assumed (layout.py estimates it from the save's history): it sets the tiles' mean stock
 const harvestsPerHour = plan.search?.harvests_per_hour ?? 0.5;
 type SaveTown = EngineTown & { last_harvest?: { x: number; aim: [number, number] } };
@@ -63,7 +62,9 @@ if (novice) console.error(`BEFORE: the learning player's town, seed ${novice.see
 const town = (novice ? novice.town : saved) as SaveTown;
 const saveLaunch: Launch = town.last_harvest && town.last_harvest.x
   ? town.last_harvest : { x: 18.98130226135254, aim: [0.9053872227668762, 0.42458686232566833] };
-const S: Loaded = { gd, town: { ...town, last_harvest: saveLaunch } as EngineTown, launch: saveLaunch, tiles: ownedTiles(town) };
+const eng = newEngine();
+const S = loadSave(eng, gd, new TextEncoder().encode(JSON.stringify({ ...town, last_harvest: saveLaunch } as EngineTown)));
+const POCKET_SECS = eng.constants().POCKET_SECS as number;
 
 const le = plan.launch_exact;
 const launch: WorldLaunch = { x: le.x_world, aim: [le.aim[0], le.aim[1]], order: le.order };
@@ -73,13 +74,14 @@ const optsBefore: ScoreOpts = { aim: 'human', harvestsPerHour };
 const optsAfter: ScoreOpts = { aim: 'human', harvestsPerHour, launch, staff };
 
 // the pocket check on both layouts (12 harvests over the human aim spread, the tiles' mean stock)
-const ctxB = ctxFor(gd, S.town, { aim: 'human', goal: 'build', harvestsPerHour });
-const ctxA = ctxFor(gd, S.town, { aim: 'human', goal: 'build', harvestsPerHour, staff });
+type Pocket = { trapped: number; text: string; runs: number };
+const pocketOf = (L: unknown, o: Record<string, unknown>, ln: unknown) =>
+  eng.pocketCheck('', L, { aim: 'human', goal: 'build', harvestsPerHour, ...o }, ln, 12, 'human', false) as Pocket;
 const base = townFromSave(S.town);
 const placed = base.map((b) => (after[b.id] ? { ...b, x: after[b.id].x, y: after[b.id].y, rot: after[b.id].rot } : b));
 const pocket = {
-  before: pocketCheck(ctxB, base, S.tiles, saveLaunch),
-  after: pocketCheck(ctxA, placed, S.tiles, { x: launch.x, aim: launch.aim, order: launch.order }),
+  before: pocketOf(base, {}, saveLaunch),
+  after: pocketOf(placed, { staff }, { x: launch.x, aim: launch.aim, order: launch.order }),
 };
 console.error(`pocket check, before: ${pocket.before.text}\npocket check, after: ${pocket.after.text}`);
 if (pocket.after.trapped) fail('the planned layout traps a worker (pocket check); search again');
@@ -109,7 +111,7 @@ function slimH(v: HarvestViewResult) {
 }
 
 /** The shown harvest's longest stay of a worker in a 2 x 2 tile box (map units: one tile = 1). */
-const shownStay = (v: HarvestViewResult) => Math.max(0, ...pocketSpans(v.paths.map((p) => p.points), null, 2).map((s) => s[0]));
+const shownStay = (v: HarvestViewResult) => Math.max(0, ...eng.pocketSpans(v.paths.map((p) => p.points), null, 2).map((s) => s[0]));
 const stay = { before: shownStay(hvBefore), after: shownStay(hvAfter) };
 if (stay.after > POCKET_SECS) fail(`the shown harvest keeps a worker in one spot for ${stay.after.toFixed(1)} s`);
 

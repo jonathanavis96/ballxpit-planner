@@ -1,7 +1,7 @@
 # tools/
 
-The Python side of the planner. The web engine (`web/engine`) is a port of `layout.py`, `economy.py` and
-`harvest_sim.py`, and the helper uses `save_layout.py` to write saves.
+The Python side of the planner. The engine (`engine-rs`, Rust; the site runs it as WebAssembly) is a port of
+`layout.py`, `economy.py` and `harvest_sim.py`, and the helper uses `save_layout.py` to write saves.
 
 | file | what it is |
 |---|---|
@@ -11,7 +11,7 @@ The Python side of the planner. The web engine (`web/engine`) is a port of `layo
 | `layout.py`, `economy.py`, `harvest_sim.py`, `fdlibm.py`, `harvest_core.c` | the original layout search, economy model and harvest simulator |
 | `upgrades_available.py`, `cards.py` | upgrade costs; card text from a level's numbers |
 | `extract_gamedata.py`, `unity_assets.py`, `native_values.py`, `native_emu.py`, `desc_params.py`, `build_addrmap.py` | read the game's data and code (see below) |
-| `build_web_data.py`, `strip_game_text.py` | build `web/engine/data/gamedata.json`; strip the game's wording |
+| `build_web_data.py`, `strip_game_text.py` | build `web/app/src/data/gamedata.json`; strip the game's wording |
 
 Decode a save (your own copy, never the live file while the game runs):
 
@@ -40,7 +40,7 @@ the game, a Python venv with `UnityPy TypeTreeGeneratorAPI unicorn pefile capsto
         venv/bin/python tools/native_values.py      # emulated code values -> data/native_values.json
         venv/bin/python tools/desc_params.py        # emulated description numbers -> data/desc_params.json
         venv/bin/python tools/extract_gamedata.py   # merge the two above into buildings.json / characters.json
-        python3 tools/build_web_data.py             # -> web/engine/data/gamedata.json
+        python3 tools/build_web_data.py             # -> web/app/src/data/gamedata.json
         python3 web/app/scripts/build-appdata.py    # -> web/app/src/data/appdata.json
         python3 tools/strip_game_text.py            # remove the game's wording before committing
 

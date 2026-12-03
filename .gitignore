@@ -24,9 +24,9 @@ backups/
 jobs/
 config.json
 !helper/config.example.json
-web/engine/*.js
-web/engine/*.d.ts
-web/engine/src/*.js
-web/engine/src/*.d.ts
+# the Rust engine's build: cargo's target/ and the WebAssembly packages (engine-rs/wasm/build.sh)
+engine-rs/target/
+engine-rs/wasm/pkg-node/
+engine-rs/wasm/pkg-web/
 # the helper .exe copied in by `npm run fetch-helper` for the site to serve
 web/app/public/download/

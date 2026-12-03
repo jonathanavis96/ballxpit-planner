@@ -1,15 +1,15 @@
-// The AppEngine over web/engine (the TypeScript port of tools/), in Web Workers: no adapter, no network. The save is
-// decoded, scored and searched in the browser; the built dist/ works from any static server or a file folder.
+// The AppEngine over engine-rs compiled to WebAssembly, in Web Workers: no adapter, no network. The save is decoded,
+// scored and searched in the browser; the built dist/ works from any static server or a file folder.
 //   - one service worker: load (decode + map), evaluate, econ, harvestView, aimView, bestLaunch (serialised)
 //   - one worker per search seed (seed, seed + 1, ...; layout.py run_searches): the best result is scored again by
 //     the service worker at the launch and Gold Mine staff that search found. A search runs synchronously inside its
 //     worker, so it cannot read a message until it ends: Stop terminates the search workers (a SharedArrayBuffer flag
 //     would need cross-origin isolation, which a file folder or plain static server does not give)
-//   - writeSave / checkPlan / upgrades run on the page (fast, no scoring)
-// Numbers are layout.py's: tools/parity_check.py checks web/engine against the Python tools bit for bit.
+//   - writeSave / checkPlan / upgrades run on the page (fast, no scoring; the writer loads the engine on first use)
+// Numbers are layout.py's: tools/parity_check.py checks engine-rs against the Python tools bit for bit.
 
-import gamedata from '@ballxpit/engine/data/gamedata.json';
-import { checkPlan as engineCheckPlan, loadGameData, writeSave as engineWriteSave, PlanRefused as EnginePlanRefused } from '@ballxpit/engine';
+import gamedata from '../data/gamedata.json';
+import type { Engine } from '@ballxpit/engine-wasm';
 import type {
   AimViewResult, AppEngine, BestLaunchResult, EconInfo, Evaluation, HarvestViewResult, Layout, MapInfo, Plan, PlanCheck,
   PlannedBuilding, Rot, ScoreOpts, SearchOpts, SearchProgress, SearchResult, Town, UpgradeRow, WriteResult,
@@ -18,25 +18,16 @@ import type {
 import { PlanRefused } from './types';
 import { upgradeRows } from '../lib/upgrades';
 import { signal } from '@preact/signals';
-import { engineChoice } from './flags';
-import { type EngineStatus, engineLabel } from './rust';
 
-const gd = loadGameData(gamedata);
+/** The footer's "Engine: ..." text. */
+export const engineName = signal('engine-rs (Rust, WebAssembly) in this browser');
 
-/** The engine every worker is asked for (engine-rs in WebAssembly unless ?engine=ts; flags.ts). */
-const choice = engineChoice();
-/** What actually ran (the workers' replies): the footer shows engineName. */
-const status = signal<EngineStatus>({ choice });
-/** The footer's "Engine: ..." text, updated whenever a worker reports which engine ran (or that it fell back). */
-export const engineName = signal(engineLabel(status.value));
-function ranOn(part: 'score' | 'search', engine: 'rust' | 'ts' | undefined, note?: string) {
-  if (!engine) return;
-  status.value = { ...status.value, [part]: { engine, note } };
-  engineName.value = engineLabel(status.value);
-}
-function tagged<T extends { engine?: 'rust' | 'ts'; engineNote?: string }>(v: T): T {
-  ranOn('score', v.engine, v.engineNote);
-  return v;
+/** The engine on the page, for the save writer (loaded on first use: its own chunk and .wasm file). */
+let pageEngine: Promise<Engine> | null = null;
+function writer(): Promise<Engine> {
+  pageEngine ??= import('@ballxpit/engine-wasm').then((m) => m.loadEngine(gamedata));
+  pageEngine.catch(() => { pageEngine = null; });
+  return pageEngine;
 }
 
 type Reply = { id: number; ok?: boolean; value?: unknown; error?: string; progress?: unknown };
@@ -89,8 +80,7 @@ let lastTown: Town | null = null;
 async function service(): Promise<EngineWorker> {
   if (!svc) {
     svc = new EngineWorker();
-    const r = await svc.call<{ engine: 'rust' | 'ts'; note?: string }>('init', [gamedata, choice]).done;
-    ranOn('score', r.engine, r.note);
+    await svc.call('init', [gamedata]).done;
   }
   return svc;
 }
@@ -117,7 +107,7 @@ function newSearcher(): Searcher {
   const w = new EngineWorker();
   const bytes = bytesNow!;
   const ready = (async () => {
-    await w.call('init', [gamedata, choice]).done;
+    await w.call('init', [gamedata]).done;
     await w.call('load', [bytes]).done;
   })();
   ready.catch(() => undefined);
@@ -142,8 +132,6 @@ interface SearchReply {
   layout: Layout; planned: PlannedBuilding[]; total: number; iters: number; movesPerSec: number;
   launch?: SearchResult['launch']; launchExact?: SearchResult['launchExact']; aim?: SearchResult['aim'];
   staff?: Record<number, string>; aborted: boolean;
-  /** which engine ran it ('rust': engine-rs in WebAssembly, 'ts': web/engine) and why it fell back, if it did */
-  engine?: 'rust' | 'ts'; note?: string;
 }
 
 export const engine: AppEngine = {
@@ -155,8 +143,7 @@ export const engine: AppEngine = {
     const s = await service();
     loadGen++;
     const gen = loadGen;
-    const r = await s.call<{ town: Town; map: MapInfo; econ: EconInfo | null; engine?: 'rust' | 'ts'; engineNote?: string }>('load', [bytes]).done;
-    ranOn('score', r.engine, r.engineNote);
+    const r = await s.call<{ town: Town; map: MapInfo; econ: EconInfo | null }>('load', [bytes]).done;
     if (gen === loadGen) {
       bytesNow = bytes;
       bytesGen = gen;
@@ -172,7 +159,7 @@ export const engine: AppEngine = {
 
   econ: (opts: ScoreOpts) => call<EconInfo | null>('econ', [opts]),
 
-  evaluate: async (layout: Layout, planned: PlannedBuilding[], opts: ScoreOpts) => tagged(await call<Evaluation>('evaluate', [layout, planned, opts])),
+  evaluate: (layout: Layout, planned: PlannedBuilding[], opts: ScoreOpts) => call<Evaluation>('evaluate', [layout, planned, opts]),
 
   async search(start, planned, opts: SearchOpts, onProgress: (p: SearchProgress) => void, signal: AbortSignal) {
     if (!bytesNow) throw new Error('No save loaded yet.');
@@ -229,14 +216,13 @@ export const engine: AppEngine = {
         await sr.ready;
         if (++ready === jobs) startupMs = performance.now() - t0;
         const seed = opts.seed + k;
-        const { done: res } = sr.w.call<SearchReply>('search', [{ start, planned, opts: { ...opts, seed, seconds }, endAt, planEndAt }, choice], (p) => {
+        const { done: res } = sr.w.call<SearchReply>('search', [{ start, planned, opts: { ...opts, seed, seconds }, endAt, planEndAt }], (p) => {
           const q = p as P, was = prog.get(seed);
           let off = was?.off ?? { iters: 0, harvests: 0 };
           if (was && (was.phase ?? 1) === 1 && q.phase === 2) off = { iters: was.iters, harvests: was.harvests ?? 0 };
           prog.set(seed, { ...q, off });
         });
         const r = await res;
-        ranOn('search', r.engine, r.note);
         if (++done === jobs) { searchMs = performance.now() - t0; report(); }
         return { seed, r };
       }));
@@ -249,15 +235,15 @@ export const engine: AppEngine = {
       const r = best.r;
       const plannedOut: PlannedBuilding[] = r.planned.map((p) => ({ ...p, rot: (((p.rot % 4) + 4) % 4) as Rot }));
       // Stop while the best layout is scored settles at once too (the abort has terminated the search workers)
-      const evaluation = tagged(await Promise.race([call<Evaluation>('evaluate', [{ ...start, ...r.layout }, plannedOut,
-        { ...opts, launch: r.launch ?? opts.launch, staff: r.staff ?? opts.staff }]), aborted]));
+      const evaluation = await Promise.race([call<Evaluation>('evaluate', [{ ...start, ...r.layout }, plannedOut,
+        { ...opts, launch: r.launch ?? opts.launch, staff: r.staff ?? opts.staff }]), aborted]);
       if (stale()) throw stopped();
       const elapsedMs = performance.now() - t0;
       const secs = elapsedMs / 1000;
       return {
         layout: r.layout, planned: plannedOut, evaluation, iters, movesPerSec: iters ? Math.round(iters / secs) : 0,
         launch: r.launch, launchExact: r.launchExact, aim: r.aim,
-        searches: runs.map((x) => ({ seed: x.seed, best: x.r.total, iters: x.r.iters, engine: x.r.engine, note: x.r.note })),
+        searches: runs.map((x) => ({ seed: x.seed, best: x.r.total, iters: x.r.iters, engine: 'rust' as const })),
         timing: { budgetMs, elapsedMs, startupMs, searchMs, finishMs: elapsedMs - searchMs },
       } satisfies SearchResult;
     } finally {
@@ -278,17 +264,18 @@ export const engine: AppEngine = {
   },
 
   async writeSave(original, plan: Plan): Promise<WriteResult> {
+    const eng = await writer();
     try {
-      const r = engineWriteSave(original, plan, gd);
+      const r = eng.writeSave(original, plan);
       return { bytes: r.bytes, changes: r.changes };
     } catch (e) {
-      if (e instanceof EnginePlanRefused) throw new PlanRefused(e.message);
+      if ((e as Error).name === 'PlanRefused') throw new PlanRefused((e as Error).message);
       throw e;
     }
   },
 
   async checkPlan(original, plan): Promise<PlanCheck> {
-    const r = engineCheckPlan(original, plan, gd);
+    const r = (await writer()).checkPlan(original, plan);
     return { ok: r.ok, changes: r.changes, refused: r.reason };
   },
 
@@ -299,13 +286,12 @@ export const engine: AppEngine = {
   async buyNext(req: BuyNextRequest, onProgress: (p: BuyNextProgress) => void, signal: AbortSignal): Promise<BuyNextView> {
     if (!bytesNow) throw new Error('No save loaded yet.');
     if (signal.aborted) throw stopped();
-    // its own worker, so the map and the score stay responsive; Stop (or leaving the sheet) terminates it.
-    // Buy next runs on web/engine ('ts'): engine-rs has no buyNext (nor checkRuns) yet
+    // its own worker, so the map and the score stay responsive; Stop (or leaving the sheet) terminates it
     const w = new EngineWorker();
     const onAbort = () => w.terminate();
     signal.addEventListener('abort', onAbort, { once: true });
     try {
-      await w.call('init', [gamedata, 'ts']).done;
+      await w.call('init', [gamedata]).done;
       await w.call('load', [bytesNow]).done;
       return await w.call<BuyNextView>('buyNext', [req], (p) => onProgress(p as BuyNextProgress)).done;
     } finally {
@@ -314,7 +300,7 @@ export const engine: AppEngine = {
     }
   },
 
-  harvestView: async (layout, planned, opts, buildAll = false) => tagged(await call<HarvestViewResult>('harvestView', [layout, planned, opts, buildAll])),
+  harvestView: (layout, planned, opts, buildAll = false) => call<HarvestViewResult>('harvestView', [layout, planned, opts, buildAll]),
   aimView: (layout, planned, opts) => call<AimViewResult>('aimView', [layout, planned, opts]),
   bestLaunch: (layout, opts) => call<BestLaunchResult>('bestLaunch', [layout, opts]),
 };

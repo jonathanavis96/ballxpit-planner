@@ -14,7 +14,7 @@ import { AimGuideSteps, GuideLegend } from '../components/Replay';
 import { aimGuide, harvestFor } from '../lib/replay';
 import { useAsync } from '../lib/useAsync';
 import {
-  aimMode, canRedo, canUndo, commit, evalError, evaluation, layout, map, planned, redo, resetToSave, scoreOpts, selected, town, undo, view,
+  aimMode, canRedo, canUndo, commit, evalError, evaluation, layout, map, planned, redo, resetToSave, scoreOpts, selected, simFps, town, undo, view,
 } from '../state';
 
 export const overlays = signal<Overlays>({ reach: true, aura: true, launch: true, covered: true });
@@ -64,7 +64,7 @@ export function TownScreen() {
 
   const buildings = ev?.buildings ?? m.buildings;
   const bundle = useAsync(() => (showGuide.value ? harvestFor(layout.value, planned.value, { ...scoreOpts(), aim: aimMode.value }, town.value) : null),
-    [showGuide.value, layout.value, planned.value, aimMode.value], true);
+    [showGuide.value, layout.value, planned.value, aimMode.value, simFps.value], true);
   const guide = showGuide.value && bundle.value && !dragLayout ? aimGuide(bundle.value) : null;
   const sel = selected.value != null ? buildings.find((b) => b.id === selected.value) : undefined;
 

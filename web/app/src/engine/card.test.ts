@@ -1,8 +1,8 @@
 // The building card on data without the game's wording (tools/strip_game_text.py, the public build): one line of the
 // level's numbers, each with the unit the game's own description gives it (a farm's timer is minutes, not seconds).
 import { describe, expect, it } from 'vitest';
-import type { GameData } from '@ballxpit/engine';
-import gamedata from '@ballxpit/engine/data/gamedata.json';
+import type { GameData } from './engine-types';
+import gamedata from '../data/gamedata.json';
 import { cardText } from './core';
 
 /** The bundle as the public build ships it: no card text, everything else kept. */

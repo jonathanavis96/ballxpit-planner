@@ -1,23 +1,25 @@
 # The engine seam
 
-`index.ts` picks the engine in one line. Since 2 Dec it is `./local`: web/engine (the TypeScript port of tools/, checked
-against the Python tools bit for bit by `tools/parity_check.py`) running in this browser, in Web Workers, with no
-adapter and no network. Since 3 Dec the search, the score and the harvest view in those workers run on engine-rs in
-WebAssembly (the same numbers, `parity_check --engines ts,rust`), falling back to web/engine when it cannot load
-(`flags.ts`, `rust.ts`; engine-rs/README.md). `./adapter` (the Python adapter, `python3 web/app/adapter/adapter.py`) still works if the
-line is switched back; it rejects the three new views.
+`index.ts` picks the engine in one line: `./local`, engine-rs (the Rust engine, checked against the Python tools bit
+for bit by `tools/parity_check.py --engines rust`) compiled to WebAssembly, running in this browser in Web Workers, with
+no adapter and no network. Since 3 Dec it is the only engine: web/engine (the TypeScript port) is gone, and there is no
+fallback. `./adapter` (the Python adapter, `python3 web/app/adapter/adapter.py`) still works if the line is switched
+back; it rejects the simulated-harvest views and Buy next.
 
 | File | Does |
 |---|---|
 | `types.ts` | `AppEngine` and every shape the app sees |
-| `local.ts` | `AppEngine` over the workers; `writeSave` / `checkPlan` / `upgrades` run on the page |
-| `engine.worker.ts` | the worker: one service worker (load, evaluate, econ, views), one per search seed |
-| `core.ts` | what the worker computes: the adapter's shapes (planner.py `state_payload` / `score_payload` + adapter `with_points`), built on web/engine, plus the simulated harvest |
-| `flags.ts` / `rust.ts` | the engine the workers run on: engine-rs in WebAssembly by default (search, evaluate, harvest view), web/engine when it cannot load or a call fails; the footer's "Engine:" text |
-| `adapter.ts` | the Python adapter, unchanged apart from the three new methods (rejected) |
+| `engine-types.ts` | the game-data bundle, the decoded save and what engine-rs returns (types only) |
+| `local.ts` | `AppEngine` over the workers; `writeSave` / `checkPlan` (engine-rs on the page, loaded on first use) and `upgrades` run on the page |
+| `engine.worker.ts` | the worker: one service worker (load, evaluate, econ, views), one per search seed, one for Buy next |
+| `core.ts` | what the worker computes: the adapter's shapes (planner.py `state_payload` / `score_payload` + adapter `with_points`) from engine-rs's calls (`engine-rs/wasm/src/app.rs`), plus the simulated harvest |
+| `engine-wasm.d.ts` | the engine's JavaScript API (`engine-rs/wasm/js/engine.mjs`) |
+| `adapter.ts` | the Python adapter, unchanged apart from the newer methods (rejected) |
 
-Vite resolves `@ballxpit/engine` to `web/engine/index.ts` (alias in `vite.config.ts`, `paths` in `tsconfig.json`), so
-`npm run build` needs no separate engine build. `scripts/engine-check.mjs` drives the built site end to end.
+Vite resolves `@ballxpit/engine-wasm` to `engine-rs/wasm/js/web.mjs` (Vitest: `node.mjs`); `npm run build`, `npm run dev`
+and `npm test` build the WebAssembly package first when the Rust sources are newer (`scripts/ensure-wasm.mjs`: the
+Rust toolchain with the wasm32-unknown-unknown target and wasm-bindgen-cli 0.2.108, engine-rs/README.md). The game data
+is `src/data/gamedata.json` (`tools/build_web_data.py`). `scripts/engine-check.mjs` drives the built site end to end.
 
 ## What the simulated harvest adds (all optional fields; the old ones are unchanged)
 

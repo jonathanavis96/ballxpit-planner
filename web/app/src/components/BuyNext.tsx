@@ -1,4 +1,4 @@
-// Buy next: new buildings, upgrades and land in one ranked list (tools/buy_next.py, run by web/engine in its own
+// Buy next: new buildings, upgrades and land in one ranked list (tools/buy_next.py, run by engine-rs in WebAssembly in its own
 // worker), the order of the next purchases, and per row the town before and after it.
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { engine } from '../engine';
@@ -6,7 +6,7 @@ import type { BuyDetail, BuyNextProgress, BuyNextView, BuyRow, BuyStep, Cell, Co
 import { RES, RES_NAME } from '../lib/appdata';
 import { buyNextRequest, requestKey } from '../lib/buynext';
 import { costText, duration, num, num1 } from '../lib/format';
-import { aimMode, goldPerRun, map, reducedMotion, scoring, town } from '../state';
+import { aimMode, goldPerRun, map, reducedMotion, scoring, simFps, town } from '../state';
 import { BuildingIcon, ResIcon } from './Icon';
 import { AimSwitch } from './Replay';
 
@@ -27,7 +27,7 @@ function affordText(r: BuyRow): string {
 export function BuyNextPanel() {
   const t = town.value!;
   // the Upgrades sheet's "Gold per run" too: it sets the run gold in the income behind affordability and the order
-  const req = buyNextRequest(t, { aim: aimMode.value, harvestsPerHour: scoring.value.harvestsPerHour, goldPerRun: goldPerRun.value });
+  const req = buyNextRequest(t, { aim: aimMode.value, harvestsPerHour: scoring.value.harvestsPerHour, goldPerRun: goldPerRun.value, fps: simFps.value?.fps, frameJitter: simFps.value?.jitter });
   const { harvestsPerHour: hph, harvestsPerHourSource: hphSource } = req;
   const key = requestKey(req);
   const [view, setView] = useState<BuyNextView | null>(null);
