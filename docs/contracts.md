@@ -131,6 +131,24 @@ Additions made when the helper was built (2 December, `web-helper`; all optional
 changed). Shapes as returned, with real examples in `helper/README.md`:
 
 - `GET /api/status` also returns `save_sha1` and `job` (the id of a running job, or `null`).
+- Game controls in the site's top bar (3 December, `harvest-button`; `helper/control.py`):
+  - `GET /api/status` also returns `controls`: `{ new_layout, auto_harvest, video }`, which of the controls below this
+    helper offers (`new_layout` only where it can search: a source checkout, not the packaged helper; `auto_harvest`
+    only where the helper's own auto-harvest can run: `helper/autoharvest_player.py` supported). The site shows every
+    control and says why one is not offered.
+  - `POST /api/newlayout` `{ options: { dry_run } }`: job of kind `now` (`helper/now.py` with a search, as
+    `scripts/br-now.sh --search`): pause-menu save and quit, search a layout on that save, write it, start the game,
+    harvest. 400 where `new_layout` is false.
+  - `GET /api/autoharvest`: the helper's auto-harvest (`helper/autoharvest_player.py`): `{ on, supported,
+    why_unsupported, reason, detail, last_tick, next_look_at, harvest_due_at, last_harvest, fail_streak, recent,
+    away_secs }` (on the maintainer's the dev PC helper also `where: "devpc"`, `kill_switch_file`, `timer_active`, ...).
+    `POST /api/autoharvest` `{ on }` switches it (kept in `config.json` as `auto_harvest`; on the dev PC it also removes
+    or writes the kill-switch file `~/.config/bxp/autoharvest-off`) and answers the status; 409 where it cannot run
+    here, 404 where the helper has none. The top bar's switch and the Apply sheet's panel both use it.
+  - `GET /api/job/<id>/video`: the job's trimmed recording (`video/mp4`, Range requests), only a file in `recordings/`.
+  - On the maintainer's PC (`~/.cache/ballxpit/` exists) every job the web service starts also takes `~/bin/bxp-game`'s lock
+    without waiting: while the accuracy loop, the auto-harvest or a worker has the game, a job is refused with 409
+    `{ error: "the game is in use: <holder>" }` (no `job`). The command line paths do not take it (bxp-game does).
 - `GET /api/status` also returns `frame_rate`: `{ fps, jitter, double, triple, source, vsync, refresh_hz, common, ... }`, the player's
   frame rate for the harvest simulator (helper/framerate.py; the game steps a harvest once per rendered frame).
   `source` is `memory` (measured from the game's own frame times by a memory-traced harvest or a mem-probe, with

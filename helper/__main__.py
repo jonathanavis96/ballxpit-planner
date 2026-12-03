@@ -18,6 +18,12 @@
                                 layout + harvest in one command, game open or closed (helper/now.py)
   python3 -m helper agent-check [--inline] [--shot]
                                 start the job agent on the game PC, time a few read-only calls, close it
+  python3 -m helper autoharvest tick|job|status [--dry-run]
+                                the auto-harvest (helper/autoharvest.py, scripts/autoharvest.sh: the 60 s timer)
+  python3 -m helper newday [--look] [--unknown-wait S] [--waste-harvest] [--no-save]
+                                a new in-game day: start a pit run, abandon it, back to the town, a new harvest
+                                (helper/newday.py); --look: one screenshot classified, no input
+  python3 -m helper save-quit   save through the pause menu, then quit the game (nothing else)
   python3 -m helper mem-probe [--mem-secs N]
                                 check the read-only memory trace's layout on the running game (helper/memtrace.py)
 Options may come before or after PLAN.json. In remote mode the harvest and now jobs run through one agent connection
@@ -49,7 +55,7 @@ def make_parser():
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("cmd", nargs="?", default="serve",
                     choices=["serve", "selftest", "status", "backups", "fake", "harvest", "now", "agent-check",
-                             "mem-probe", "harvest-check"])
+                             "mem-probe", "harvest-check", "newday", "save-quit"])
     ap.add_argument("plan", nargs="?", help="harvest: the plan file (launch_exact from tools/layout.py)")
     ap.add_argument("--keys", action="store_true", help="harvest: move the launcher with the arrow keys instead of "
                                                          "writing the launch into the save")
@@ -75,8 +81,20 @@ def make_parser():
     ap.add_argument("--aim", help="now --search: scripted | human (default scripted: this job aims)")
     ap.add_argument("--inline", action="store_true", help="agent-check: run the agent in the ssh session (no desktop)")
     ap.add_argument("--shot", action="store_true", help="agent-check: also capture the game monitor once")
+    ap.add_argument("--look", action="store_true", help="newday: one screenshot, classified and kept; no input")
+    ap.add_argument("--unknown-wait", type=float, help="newday: seconds an unknown screen may last (a load) before "
+                                                       "the job stops (default 25)")
+    ap.add_argument("--waste-harvest", action="store_true", help="newday: go on although today's harvest is unused")
+    ap.add_argument("--no-save", action="store_true", help="newday: no pause-menu save + Continue at the end")
+    ap.add_argument("--no-run", action="store_true", help="newday: only wait for the harvest refresh (600 world s "
+                                                          "after the last harvest); no pit run")
+    ap.add_argument("--max-refresh-wait", type=float, help="newday: the longest wait in seconds for the harvest to "
+                                                           "come back (600 world s after the last; default 660)")
     ap.add_argument("--mem-trace", action="store_true", help="harvest/now: record the read-only memory trace of the "
                                                              "harvest (helper/memtrace.py) into the job")
+    ap.add_argument("--angle-tol", type=float, help="harvest/now: the aim check's angle floor in degrees (default "
+                                                    "0.5; the limit is max(this, 2.5 sigma)): for a view whose preview "
+                                                    "read is known to be biased")
     ap.add_argument("--mem-secs", type=float, default=0, help="mem-probe: also trace this many seconds")
     ap.add_argument("--jobs", "-j", type=int, help="selftest: worker processes (default one per CPU core, within the "
                                                    "free memory; 1 runs every test in this process)")
@@ -135,6 +153,9 @@ def bind(make, wait):
 
 def main(argv=None):
     raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv[:1] == ["autoharvest"]:  # its own options (helper/autoharvest.py)
+        from . import autoharvest
+        return autoharvest.main(raw_argv[1:])
     args = parse(argv)
 
     if args.cmd == "harvest-check":  # does this helper carry the harvest's screen reading? (plan: a frame to check)
@@ -150,6 +171,8 @@ def main(argv=None):
         return 0
     if args.cmd in ("harvest", "now"):
         return run_harvest_cli(args)
+    if args.cmd in ("newday", "save-quit"):
+        return run_newday_cli(args)
     if args.cmd == "agent-check":
         from os import environ
         from . import agent_check
@@ -191,6 +214,8 @@ def main(argv=None):
     from .window import StatusWindow, ask_running, open_site
     port = args.port or cfg.get("port") or 8766
     site = args.site or cfg.get("site_url") or config.DEFAULTS["site_url"]
+    from .control import SharedLock
+    game.shared_lock = SharedLock.default()  # the maintainer's PC: the site's jobs queue with the loop and the auto-harvest
     updater = update.Updater(cfg, args.config, sys.executable if config.FROZEN else os.path.join(config.HOME_DIR, update.EXE),
                              game.game_lock)
     updater.restart_args = relaunch_args(raw_argv)
@@ -221,6 +246,9 @@ def main(argv=None):
             updater.locked, updater.phase, restart_now = True, "restarting", True
             if args.open:  # a double-click: the new version opens the web app, as this start would have
                 updater.restart_args = updater.restart_args + ["--open"]
+
+    from .autoharvest_player import PlayerAutoHarvest  # OFF unless the player switches it on (Fully automated mode)
+    game.auto = PlayerAutoHarvest(game, cfg, args.config).start()
 
     def warm():  # find the save folder and Steam cache now, so the page's first /api/status is quick
         try:
@@ -331,6 +359,8 @@ def run_harvest_cli(args):
                 "any_order": args.any_order, "model_aim": args.model_aim, "record": not args.no_record, "trim": not args.no_trim,
                 "downloads": not args.no_downloads, "mem_trace": args.mem_trace or None, "force": args.force,
                 "harvest_wait": max(0.0, args.harvest_wait)}
+        if args.angle_tol is not None:
+            opts["angle_tol"] = args.angle_tol
         try:
             if args.cmd == "now":
                 from . import now
@@ -368,6 +398,60 @@ def run_harvest_cli(args):
             host.close()
 
 
+def run_newday_cli(args):
+    """newday and save-quit: one agent connection, the job's log as it goes, the timings at the end."""
+    import os
+    import time
+    if os.path.exists(args.config):
+        cfg = config.load(args.config)
+    elif os.environ.get("BALLXPIT_SSH_HOST"):
+        cfg = dict(config.DEFAULTS, mode="remote", ssh_host=os.environ["BALLXPIT_SSH_HOST"])
+    else:
+        print(f"No {args.config}: set BALLXPIT_SSH_HOST to the game PC's ssh host.", file=sys.stderr)
+        return 2
+    if os.environ.get("BALLXPIT_REMOTE_DIR"):
+        cfg["remote_work_dir"] = os.environ["BALLXPIT_REMOTE_DIR"]
+    if cfg["mode"] != "remote":
+        print("newday / save-quit drive the game PC through the job agent: remote mode only", file=sys.stderr)
+        return 2
+    from .agent import make_agent_host
+    from .jobs import Game
+    from . import newday
+    t_host = time.monotonic()
+    host = make_agent_host(cfg)
+    print(f"agent on {cfg.get('ssh_host')} ready in {time.monotonic() - t_host:.1f} s", flush=True)
+    try:
+        game = Game(cfg, host)
+        o = newday.options({"unknown_wait": args.unknown_wait, "waste_harvest": args.waste_harvest,
+                            "save": not args.no_save, "max_refresh_wait": args.max_refresh_wait,
+                            "run": not args.no_run})
+        if args.cmd == "save-quit":
+            def fn(j):
+                if game.host.game_running():
+                    newday.leave_harvest_mode(game, j, o)
+                game.step_quit(j, save_first=True)
+        elif args.look:
+            fn = lambda j: newday.look_only(game, j, o)  # noqa: E731
+        else:
+            fn = lambda j: newday.run(game, j, o)  # noqa: E731
+        job = game.start(args.cmd, fn, dict(o, look=args.look))
+        print(f"{args.cmd} job {job.id}; frames and job.json in {job.dir}", flush=True)
+        seen = 0
+        while job.thread.is_alive() or seen < len(job.log_lines):
+            lines = list(job.log_lines)
+            for ln in lines[seen:]:
+                print(ln, flush=True)
+            seen = len(lines)
+            time.sleep(0.3)
+        r = job.to_json()
+        print(newday.report(job))
+        print(f"agent: {json.dumps(host.stats())[:400]}")
+        print(f"status: {r['status']}")
+        return 0 if r["status"] == "done" else 1
+    finally:
+        host.close()
+
+
 def serve_fake(args):
     import os
     import tempfile
@@ -384,6 +468,8 @@ def serve_fake(args):
                # a local copy of the game's Balls_Data for the art and models (BALLXPIT_GAME_DIR), never shipped
                game_dir=os.environ.get("BALLXPIT_GAME_DIR") or None)
     game = Game(cfg, fake, sleep=lambda s: time.sleep(min(s, 0.5)), jobs_dir=os.path.join(tmp, "jobs"))
+    from .autoharvest_player import PlayerAutoHarvest  # the switch works; the pretend player is always at the PC
+    game.auto = PlayerAutoHarvest(game, cfg, unsupported=False, probe=lambda: {"fg_is_game": True, "idle_s": 0}).start()
     port = args.port or 8766
     srv = make_server(game, cfg["token"], port)
     print(f"FAKE game PC in {tmp} (nothing real is touched)")

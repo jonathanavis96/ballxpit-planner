@@ -42,6 +42,9 @@ public static class BxpAgent {
   [DllImport("user32.dll")] static extern void mouse_event(uint f, uint dx, uint dy, uint d, UIntPtr e);
   [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte sc, uint fl, UIntPtr e);
   [DllImport("user32.dll")] static extern uint MapVirtualKey(uint c, uint t);
+  [StructLayout(LayoutKind.Sequential)] public struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
+  [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LASTINPUTINFO p);
+  [DllImport("kernel32.dll")] static extern uint GetTickCount();
 
   public const string Version = "1";
   const string Game = "Balls";
@@ -55,6 +58,83 @@ public static class BxpAgent {
   static volatile bool Quit;
 
   static double Now() { return (DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds; }
+
+  // ------------------------------------------------------------------------------------------- the input guard
+  // The auto-harvest (helper/autoharvest.py) runs only while nobody has touched the PC for 10 minutes, and stops at the
+  // next input it would send once someone does. GetLastInputInfo is the session's last input of any kind (keyboard,
+  // mouse, and what Mouse Without Borders injects); the agent's own input is told apart by time: OwnTick is when it
+  // last sent input itself, and input more than GuardSlack ms after that (and after the guard was armed) is someone
+  // else's. A game controller is not in GetLastInputInfo: XInput pads are sampled (buttons, triggers, sticks past the
+  // dead zone) and any change since the guard was armed counts as someone. Armed by the "guard" op; while armed every
+  // injection first checks (PreInput) and throws UserActive, a click is refused when the cursor is no longer where the
+  // agent put it, and the agent never brings the game to the front over another window (Focus: GameNotFront).
+  public class UserActive : Exception { public UserActive(string m) : base(m) { } }
+  public class GameNotFront : Exception { public GameNotFront(string m) : base(m) { } }
+  static volatile bool GuardOn; static uint GuardSince, OwnTick; static uint TouchedTick; static bool Touched;
+  static string PadBase = "", PadBaseSlots = "";
+  static bool[] PadSlots = new bool[4];  // the slots connected when the guard was armed: read before every input
+  static IntPtr GameHwnd = IntPtr.Zero;  // the game window last seen in front (PreInput's fast path)
+  const uint GuardSlack = 40;   // ms: tick granularity and the input queue's latency for the agent's own input
+  static uint LastInput() {  // a failed read counts as input now (idle 0): never "away" by mistake
+    var li = new LASTINPUTINFO(); li.cbSize = (uint)Marshal.SizeOf(li);
+    return GetLastInputInfo(ref li) ? li.dwTime : GetTickCount();
+  }
+  static long Age(uint t, uint now) { long d = unchecked((int)(now - t)); return d < 0 ? 0 : d; }  // ms since t
+  static long IdleMs() { uint li = LastInput(); uint now = GetTickCount(); return Age(li, now); }  // li first
+
+  [StructLayout(LayoutKind.Sequential)] public struct XGAMEPAD { public ushort Buttons; public byte LT, RT; public short LX, LY, RX, RY; }
+  [StructLayout(LayoutKind.Sequential)] public struct XSTATE { public uint Packet; public XGAMEPAD Pad; }
+  [DllImport("xinput1_4.dll", EntryPoint = "XInputGetState")] static extern uint XInputGetState(int i, out XSTATE s);
+  static bool NoXInput;
+  static int Dir(short v) { return v > 12000 ? 1 : v < -12000 ? 2 : 0; }  // wide: a drifting stick stays 0
+  static string PadSig() { return PadSig(null); }
+  static string PadSig(bool[] only) {  // pads 0-3: "-" not connected, else buttons, triggers, stick directions past the
+    if (NoXInput) return "";               // dead zone; only: the slots to read (an empty slot's read is slow)
+    var sb = new StringBuilder();
+    try {
+      for (int i = 0; i < 4; i++) {
+        XSTATE x;
+        if (only != null && !only[i]) { sb.Append("-;"); continue; }
+        if (XInputGetState(i, out x) != 0) { sb.Append("-;"); continue; }
+        var g = x.Pad;
+        sb.Append(g.Buttons).Append(',').Append(g.LT > 30 ? 1 : 0).Append(g.RT > 30 ? 1 : 0)
+          .Append(Dir(g.LX)).Append(Dir(g.LY)).Append(Dir(g.RX)).Append(Dir(g.RY)).Append(';');
+      }
+    } catch (Exception) { NoXInput = true; return ""; }
+    return sb.ToString();
+  }
+  static int PadsConnected(string sig) { int n = 0; foreach (var p in sig.Split(';')) if (p != "" && p != "-") n++; return n; }
+
+  static bool SomeoneElse() {  // input since the guard was armed that is not the agent's own
+    if (Touched) return true;
+    uint li = LastInput(); uint now = GetTickCount();
+    long ageLi = Age(li, now), ageGuard = Age(GuardSince, now), ageOwn = Age(OwnTick, now);
+    if (ageLi < ageGuard && ageOwn - ageLi > GuardSlack) { Touched = true; TouchedTick = li; }
+    else if (PadSig(PadSlots) != PadBaseSlots) { Touched = true; TouchedTick = now; }
+    return Touched;
+  }
+  static void PreInput() {
+    if (GuardOn && SomeoneElse())
+      throw new UserActive("someone used the PC " + Age(TouchedTick, GetTickCount()) + " ms ago: stopped before sending input");
+    if (GuardOn) {  // a window that took the focus without input (a notification, a Steam popup), or no game window at
+      IntPtr fg = GetForegroundWindow();  // all (closed, crashed, loading), never gets our input
+      if (fg == IntPtr.Zero || fg != GameHwnd) {  // fast path: one call while the game stays in front
+        var w = GameWin();
+        if (w == null) throw new GameNotFront("no game window: stopped before sending input");
+        GameHwnd = w.Item1;
+        if (fg != GameHwnd) throw new GameNotFront("the game is no longer the foreground window: stopped before sending input");
+      }
+    }
+  }
+  static void PostInput() { OwnTick = GetTickCount(); }
+  // before a key or button UP: never refused (nothing may stay held down), but input by someone else during the hold
+  // is noted first, so the agent's own up event cannot hide it and the next PreInput stops the job
+  static void PreUp() { if (GuardOn) SomeoneElse(); }
+  static bool FgIsGame(Tuple<IntPtr, Rectangle> w) { return w != null && GetForegroundWindow() == w.Item1; }
+  static void Focus(Tuple<IntPtr, Rectangle> w) {  // SetForegroundWindow, refused while armed when another window is in front
+    if (GuardOn && !FgIsGame(w)) throw new GameNotFront("the game is not the foreground window: not brought to the front");
+    PreInput(); SetForegroundWindow(w.Item1); PostInput();
+  }
 
   static void Log(string s) {
     try { File.AppendAllText(LogPath, DateTime.Now.ToString("HH:mm:ss.fff") + " " + s + "\r\n"); } catch { }
@@ -142,7 +222,7 @@ public static class BxpAgent {
   static void Cleanup() {
     try { if (Rec != null && !Rec.HasExited) { StopRec(3000); } } catch { }
     try { MemStopAndClose(); } catch { }
-    try {
+    if (!string.IsNullOrEmpty(TaskName)) try {  // no task when the helper started the agent itself (local mode)
       var p = new ProcessStartInfo("schtasks.exe", "/delete /tn " + TaskName + " /f");
       p.CreateNoWindow = true; p.UseShellExecute = false; p.RedirectStandardOutput = true; p.RedirectStandardError = true;
       var x = Process.Start(p); x.WaitForExit(10000);
@@ -214,6 +294,47 @@ public static class BxpAgent {
       case "bye": Quit = true; return null;
       case "now": return null;
       case "running": r["running"] = Running(); return null;
+      case "idle": {  // the session's last input and the foreground window: no capture, no window titles
+        r["idle_ms"] = (double)IdleMs(); r["guard"] = GuardOn;
+        string allPads = PadSig();  // every slot (the guard's own check reads only those connected at arming)
+        if (GuardOn && !Touched) {   // a controller connected or woken since arming counts as input
+          var ap = allPads.Split(';');
+          for (int i = 0; i < 4 && i < ap.Length; i++)
+            if (!PadSlots[i] && ap[i] != "" && ap[i] != "-") { Touched = true; TouchedTick = GetTickCount(); }
+        }
+        r["touched"] = GuardOn && SomeoneElse();
+        r["touched_ms_ago"] = Touched ? (double)Age(TouchedTick, GetTickCount()) : (object)null;
+        r["pads"] = allPads; r["pads_connected"] = PadsConnected(allPads);
+        var w = GameWin(); r["running"] = Running(); r["fg_is_game"] = FgIsGame(w);
+        IntPtr fg = GetForegroundWindow(); RECT fr;
+        if (fg != IntPtr.Zero && GetWindowRect(fg, out fr)) {
+          var c = new Point((fr.L + fr.R) / 2, (fr.T + fr.B) / 2);
+          r["fg_on_game_monitor"] = Mon.Contains(c);  // where the foreground window is, never what it shows
+        }
+        if (w != null) r["game_on_game_monitor"] = Mon.Contains(w.Item2);
+        return null;
+      }
+      case "pads_watch": {  // watch the controllers for ms (50 ms samples): changed when two samples in a row differ
+        int ms = Math.Max(200, Math.Min(10000, Int(q, "ms", 2000)));  // from the first (a held stick or a
+        string pbase = PadSig(); int run = 0, n = 0; bool changed = false;  // drift never reads as a change)
+        var sw = Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < ms && !changed) {
+          Thread.Sleep(50); n++;
+          run = PadSig() != pbase ? run + 1 : 0;
+          if (run >= 2) changed = true;
+        }
+        r["changed"] = changed; r["samples"] = n; r["pads_connected"] = PadsConnected(pbase);
+        return null;
+      }
+      case "guard": {  // arm (on: true) or disarm the input guard; arming starts from now
+        r["idle_ms"] = (double)IdleMs(); PadBase = PadSig(); GameHwnd = IntPtr.Zero;
+        var parts = PadBase.Split(';');
+        for (int i = 0; i < 4; i++) PadSlots[i] = parts.Length > i && parts[i] != "" && parts[i] != "-";
+        PadBaseSlots = PadSig(PadSlots);
+        GuardOn = Bool(q, "on", true); GuardSince = GetTickCount(); OwnTick = GuardSince; Touched = false;
+        r["guard"] = GuardOn; r["pads_connected"] = PadsConnected(PadBase);
+        return null;
+      }
       case "window": {
         var w = GameWin(); r["running"] = Running();
         if (w != null) {
@@ -344,7 +465,7 @@ public static class BxpAgent {
         int cx = w.Item2.Left + Int(q, "x", 0), cy = w.Item2.Top + Int(q, "y", 0);
         if (!Mon.Contains(cx, cy) || !w.Item2.Contains(cx, cy))  // never input off the game monitor or the window
           throw new Exception("click " + cx + "," + cy + " is outside the game window " + w.Item2 + " or monitor " + Mon + ": refused");
-        SetForegroundWindow(w.Item1); Thread.Sleep(200);
+        Focus(w); Thread.Sleep(200);
         Click(cx, cy); r["out"] = "clicked"; return null;
       }
       case "set_template": {  // a grey template (float32, row-major) for wait_cool
@@ -355,6 +476,23 @@ public static class BxpAgent {
         return null;
       }
       case "wait_cool": return WaitCool(q, r);
+      case "screens_set": {  // named grey templates (float32, row-major, concatenated) with their search boxes, for screens_wait
+        NT.Clear();
+        foreach (var o in (ArrayList)q["templates"]) {
+          var d = (Dictionary<string, object>)o; var t = new NTpl();
+          t.W = Int(d, "w", 0); t.H = Int(d, "h", 0); int off = Int(d, "off", 0);
+          if (t.W <= 0 || t.H <= 0 || (off + t.W * t.H) * 4 > payload.Length) throw new Exception("template size");
+          t.T = new float[t.W * t.H]; Buffer.BlockCopy(payload, off * 4, t.T, 0, t.W * t.H * 4);
+          t.TD = Down(t.T, t.W, t.H, out t.DW, out t.DH); t.Search = Ints(d["search"]);
+          var sb = t.Search;
+          if (sb.Length != 4 || sb[0] < 0 || sb[1] < 0 || sb[2] > Mon.Width || sb[3] > Mon.Height)
+            throw new Exception("search box " + string.Join(",", sb) + " is not inside the game monitor " + Mon.Width + "x" + Mon.Height + ": refused");
+          if (sb[2] - sb[0] < t.W || sb[3] - sb[1] < t.H) throw new Exception("search box smaller than its template");
+          t.Min = Dbl(d, "min", 0.8); t.Bright = Dbl(d, "bright", 0); NT[Str(d, "name", "")] = t;
+        }
+        r["count"] = NT.Count; return null;
+      }
+      case "screens_wait": return ScreensWait(q, r);
       case "match": {  // the template's best match in a region of one capture, or of a PNG sent with it (tests)
         var reg = Ints(q["region"]); var b = payload.Length > 0 ? new Bitmap(new MemoryStream(payload)) : Grab(Mon);
         try { var g = Gray(b, reg[0], reg[1], reg[2] - reg[0], reg[3] - reg[1]); var m = Match(g, reg[2] - reg[0], reg[3] - reg[1]);
@@ -483,18 +621,22 @@ public static class BxpAgent {
     if (!Mon.Contains(pt) || !w.Item2.Contains(pt)) return "point off the game window";
     POINT c; GetCursorPos(out c);
     if (!Mon.Contains(new Point(c.X, c.Y))) return "cursor off the game monitor";
-    SetCursorPos(pt.X, pt.Y); Thread.Sleep(100);
+    PreInput(); SetCursorPos(pt.X, pt.Y); PostInput(); Thread.Sleep(100);
     GetCursorPos(out c); var w2 = GameWin();
     if (c.X != pt.X || c.Y != pt.Y) return "cursor moved";
     if (w2 == null || w2.Item1 != w.Item1 || w2.Item2 != w.Item2 || !GameAt(w, f)) return "window changed";
     GetCursorPos(out c);  // once more, right before the press
     if (c.X != pt.X || c.Y != pt.Y) return "cursor moved";
-    mouse_event(2, 0, 0, 0, UIntPtr.Zero); Thread.Sleep(80); mouse_event(4, 0, 0, 0, UIntPtr.Zero);
+    PreInput(); mouse_event(2, 0, 0, 0, UIntPtr.Zero); PostInput(); Thread.Sleep(80);
+    PreUp(); mouse_event(4, 0, 0, 0, UIntPtr.Zero); PostInput();
     return null;
   }
   static void Click(int x, int y) {
-    SetCursorPos(x, y); Thread.Sleep(300);
-    mouse_event(2, 0, 0, 0, UIntPtr.Zero); Thread.Sleep(80); mouse_event(4, 0, 0, 0, UIntPtr.Zero);
+    PreInput(); SetCursorPos(x, y); PostInput(); Thread.Sleep(300);
+    POINT p; GetCursorPos(out p);  // the click lands where the cursor is: refused if someone moved it meanwhile
+    if (GuardOn && (p.X != x || p.Y != y)) { Touched = true; TouchedTick = GetTickCount(); throw new UserActive("the cursor moved from " + x + "," + y + " to " + p.X + "," + p.Y + " before the click: not clicked"); }
+    PreInput(); mouse_event(2, 0, 0, 0, UIntPtr.Zero); PostInput(); Thread.Sleep(80);
+    PreUp(); mouse_event(4, 0, 0, 0, UIntPtr.Zero); PostInput();
   }
 
   // the main menu (host.py PS_MENU / BxpDesk.IsMenu), on a capture of the game window
@@ -571,7 +713,7 @@ public static class BxpAgent {
       if (MenuNow(m, out w)) {
         string lp = Str(q, "log_path", "");  // Player.log's loads just before the click: the next is this Continue's
         if (lp != "") r["log_count"] = File.Exists(lp) ? Count(ReadText(lp), Str(q, "log_text", "OnSaveLoaded")) : 0;
-        SetForegroundWindow(w.Item1); Thread.Sleep(300);
+        Focus(w); Thread.Sleep(300);
         var ca = Dbls(m["click_at"]);
         int cx = w.Item2.Left + (int)(ca[0] * w.Item2.Width), cy = w.Item2.Top + (int)(ca[1] * w.Item2.Height);
         Click(cx, cy); r["clicked"] = true; r["click"] = new int[] { cx, cy }; r["click_unix_ms"] = Now();
@@ -596,7 +738,8 @@ public static class BxpAgent {
   static void Key(string k, bool up) {
     byte c = VK[k]; byte sc = (byte)MapVirtualKey(c, 0); uint fl = 0;
     if (k == "LEFT" || k == "UP" || k == "RIGHT" || k == "DOWN") fl = 1; if (up) fl |= 2;
-    keybd_event(c, sc, fl, UIntPtr.Zero);
+    if (up) PreUp(); else PreInput();  // a key up always follows its key down
+    keybd_event(c, sc, fl, UIntPtr.Zero); PostInput();
   }
   static byte[] Steps(Dictionary<string, object> q, Dictionary<string, object> r) {
     var log = new List<string>(); var shots = new List<string>(); var sizes = new List<int>(); var times = new Dictionary<string, object>();
@@ -604,30 +747,34 @@ public static class BxpAgent {
     // every pointer step on the game monitor before any runs: the right monitor is his work desktop, never input there
     foreach (var o in (ArrayList)q["steps"]) {
       var s = (ArrayList)o; string op = Convert.ToString(s[0]);
-      if (op == "move" || op == "click" || op == "click_here" || op == "wheel") OnMon(Convert.ToInt32(s[1]), Convert.ToInt32(s[2]));
+      if (op == "move" || op == "click" || op == "click_here" || op == "wheel" || op == "tap") OnMon(Convert.ToInt32(s[1]), Convert.ToInt32(s[2]));
     }
     foreach (var o in (ArrayList)q["steps"]) {
       var s = (ArrayList)o; string op = Convert.ToString(s[0]);
       Func<int, int> I = delegate(int i) { return Convert.ToInt32(s[i]); };
-      if (op == "move") { SetCursorPos(Mon.Left + I(1), Mon.Top + I(2)); Thread.Sleep(I(3)); }
+      if (op == "move") { PreInput(); SetCursorPos(Mon.Left + I(1), Mon.Top + I(2)); PostInput(); Thread.Sleep(I(3)); }
       else if (op == "shot") {  // shot NAME [png|jpg]
         var b = Grab(Mon); byte[] png; try { png = Encode(b, s.Count > 2 ? Convert.ToString(s[2]) : "png"); } finally { b.Dispose(); }
         data.Write(png, 0, png.Length); shots.Add(Convert.ToString(s[1])); sizes.Add(png.Length);
       }
       else if (op == "click") { Click(Mon.Left + I(1), Mon.Top + I(2)); times["click"] = Now(); Thread.Sleep(I(3)); }
+      else if (op == "tap") {  // tap X Y HOVER_MS: a quick click (the new-day walker): the cursor there, HOVER_MS, press 40 ms
+        SetCursorPos(Mon.Left + I(1), Mon.Top + I(2)); Thread.Sleep(I(3));
+        mouse_event(2, 0, 0, 0, UIntPtr.Zero); Thread.Sleep(40); mouse_event(4, 0, 0, 0, UIntPtr.Zero); times["tap"] = Now();
+      }
       else if (op == "click_here") {
         POINT p; GetCursorPos(out p);
         if (p.X != Mon.Left + I(1) || p.Y != Mon.Top + I(2)) { stopped = "cursor-moved " + (p.X - Mon.Left) + " " + (p.Y - Mon.Top); break; }
-        mouse_event(2, 0, 0, 0, UIntPtr.Zero); times["click_here"] = Now(); Thread.Sleep(80); mouse_event(4, 0, 0, 0, UIntPtr.Zero);
+        PreInput(); mouse_event(2, 0, 0, 0, UIntPtr.Zero); PostInput(); times["click_here"] = Now(); Thread.Sleep(80); PreUp(); mouse_event(4, 0, 0, 0, UIntPtr.Zero); PostInput();
         Thread.Sleep(I(3));
       }
       else if (op == "key") { string k = Convert.ToString(s[1]); Key(k, false); Thread.Sleep(I(2)); Key(k, true); Thread.Sleep(80); }
       else if (op == "wheel") {  // wheel X Y DELTA MS: one wheel event at the point (120 = one notch up = zoom in)
-        var wp = OnMon(I(1), I(2)); SetCursorPos(wp.X, wp.Y); Thread.Sleep(30);
-        mouse_event(0x800, 0, 0, unchecked((uint)I(3)), UIntPtr.Zero); Thread.Sleep(I(4));
+        var wp = OnMon(I(1), I(2)); PreInput(); SetCursorPos(wp.X, wp.Y); PostInput(); Thread.Sleep(30);
+        PreInput(); mouse_event(0x800, 0, 0, unchecked((uint)I(3)), UIntPtr.Zero); PostInput(); Thread.Sleep(I(4));
       }
       else if (op == "wait") Thread.Sleep(I(1));
-      else if (op == "focus") { var w = GameWin(); if (w != null) { SetForegroundWindow(w.Item1); Thread.Sleep(300); } }
+      else if (op == "focus") { var w = GameWin(); if (w != null) { Focus(w); Thread.Sleep(300); } }
       else throw new Exception("unknown step " + op);
       var parts = new List<string>(); foreach (var v in s) parts.Add(Convert.ToString(v)); log.Add(string.Join(" ", parts));
     }
@@ -667,6 +814,9 @@ public static class BxpAgent {
   }
   static double[] Match(float[] g, int gw, int gh) {
     if (Tpl == null) throw new Exception("no template: set_template first");
+    return MatchWith(g, gw, gh, Tpl, TplW, TplH, TplD, TplDW, TplDH);
+  }
+  static double[] MatchWith(float[] g, int gw, int gh, float[] Tpl, int TplW, int TplH, float[] TplD, int TplDW, int TplDH) {
     int dw, dh; var gd = Down(g, gw, gh, out dw, out dh);
     var cand = new List<double[]>();
     for (int y = 0; y + TplDH <= dh; y++) for (int x = 0; x + TplDW <= dw; x++) cand.Add(new double[] { Ncc(gd, dw, TplD, TplDW, TplDH, x, y), x, y });
@@ -685,9 +835,61 @@ public static class BxpAgent {
     }
     return best;
   }
+  // screens_wait: look at every listed screen's template (and its buttons) in its own small box of the game monitor,
+  // every every_ms, until one shows (NCC at least its min, 95th-percentile grey at least its bright), then answer with
+  // its name and its buttons' centres; "not" is skipped for its first not_ms (the screen just acted on, still fading).
+  // Nothing found within timeout_ms: found false and (png "miss") a capture of the game monitor for the caller.
+  class NTpl { public float[] T, TD; public int W, H, DW, DH; public int[] Search; public double Min, Bright; }
+  static Dictionary<string, NTpl> NT = new Dictionary<string, NTpl>();
+  static double[] MatchNamed(string name, Dictionary<string, double[]> cache) {
+    double[] got; if (cache.TryGetValue(name, out got)) return got;
+    NTpl t; if (!NT.TryGetValue(name, out t)) throw new Exception("no template " + name + ": screens_set first");
+    var sb = t.Search; var b = Grab(new Rectangle(Mon.Left + sb[0], Mon.Top + sb[1], sb[2] - sb[0], sb[3] - sb[1]));
+    float[] g; int gw = b.Width, gh = b.Height;
+    try { g = Gray(b, 0, 0, gw, gh); } finally { b.Dispose(); }
+    var m = MatchWith(g, gw, gh, t.T, t.W, t.H, t.TD, t.DW, t.DH);
+    int x = Math.Max(0, (int)m[1]), y = Math.Max(0, (int)m[2]); var v = new float[t.W * t.H]; int k = 0;
+    for (int j = 0; j < t.H && y + j < gh; j++) for (int i = 0; i < t.W && x + i < gw; i++) v[k++] = g[(y + j) * gw + x + i];
+    Array.Sort(v, 0, k); double p95 = k > 0 ? v[(int)(0.95 * (k - 1))] : 0;
+    got = new double[] { m[0], sb[0] + x, sb[1] + y, p95 }; cache[name] = got; return got;
+  }
+  static byte[] ScreensWait(Dictionary<string, object> q, Dictionary<string, object> r) {
+    var screens = (ArrayList)q["screens"]; string not = Str(q, "not", ""); int notMs = Int(q, "not_ms", 0);
+    int every = Int(q, "every_ms", 50), timeout = Int(q, "timeout_ms", 3000); string png = Str(q, "png", "miss");
+    var sw = Stopwatch.StartNew(); int looks = 0; var best = new Dictionary<string, object>();
+    while (true) {
+      looks++; var cache = new Dictionary<string, double[]>();
+      foreach (var o in screens) {
+        var sc = (Dictionary<string, object>)o; string name = Str(sc, "name", ""), tpl = Str(sc, "tpl", "");
+        if (name == not && sw.ElapsedMilliseconds < notMs) continue;
+        var m = MatchNamed(tpl, cache); var t = NT[tpl];
+        best[name] = new double[] { Math.Round(m[0], 3), Math.Round(m[3]) };
+        if (m[0] < t.Min || m[3] < t.Bright) continue;
+        var btns = new Dictionary<string, object>(); bool ok = true;
+        if (sc.ContainsKey("buttons") && sc["buttons"] != null)
+          foreach (var bo in (ArrayList)sc["buttons"]) {
+            var bd = (Dictionary<string, object>)bo; string bn = Str(bd, "name", ""), bt = Str(bd, "tpl", "");
+            var bm = MatchNamed(bt, cache); var tt = NT[bt];
+            btns[bn] = new object[] { Math.Round(bm[0], 3), (int)bm[1] + tt.W / 2, (int)bm[2] + tt.H / 2, Math.Round(bm[3]) };
+            if (bm[0] < tt.Min || bm[3] < tt.Bright) ok = false;
+          }
+        r["found"] = true; r["screen"] = name; r["score"] = Math.Round(m[0], 4); r["at"] = new int[] { (int)m[1], (int)m[2] };
+        r["p95"] = Math.Round(m[3], 1); r["buttons"] = btns; r["buttons_ok"] = ok; r["waited_ms"] = sw.ElapsedMilliseconds;
+        r["looks"] = looks; r["seen_unix_ms"] = Now();
+        if (png != "always") return null;
+        var f1 = Grab(Mon); try { return Png(f1); } finally { f1.Dispose(); }
+      }
+      if (sw.ElapsedMilliseconds >= timeout) break;
+      Thread.Sleep(every);
+    }
+    r["found"] = false; r["waited_ms"] = sw.ElapsedMilliseconds; r["looks"] = looks; r["scores"] = best;
+    if (png == "never") return null;
+    var f = Grab(Mon); try { return Png(f); } finally { f.Dispose(); }
+  }
+
   static byte[] WaitCool(Dictionary<string, object> q, Dictionary<string, object> r) {
     var reg = Ints(q["region"]); double min = Dbl(q, "min", 0.8); int every = Int(q, "every_ms", 200);
-    if (q.ContainsKey("park") && q["park"] != null) { var pk = Ints(q["park"]); var pp = OnMon(pk[0], pk[1]); SetCursorPos(pp.X, pp.Y); }
+    if (q.ContainsKey("park") && q["park"] != null) { var pk = Ints(q["park"]); var pp = OnMon(pk[0], pk[1]); PreInput(); SetCursorPos(pp.X, pp.Y); PostInput(); }
     var sw = Stopwatch.StartNew(); double[] m = new double[] { -1, 0, 0 }; int looks = 0;
     var area = new Rectangle(Mon.Left + reg[0], Mon.Top + reg[1], reg[2] - reg[0], reg[3] - reg[1]);
     while (true) {

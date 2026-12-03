@@ -114,6 +114,10 @@ DEFAULT_OPTS = {
     "market": "save",             # Market for the value floor: 'save' (the save's own, built), 'none', or a shown
     #                               level 1-3 (what-if: as if the town owned one at that level)
     "market_sell_share": 1.0,     # share of the next unit's sell price the floor uses (a what-if; see Market below)
+    "value_basis": "next",        # what the resource values weigh (derive_values): 'next' (the shopping list: the next
+    #                               level of every building, owned blueprints not built) or 'plan' (the full plan:
+    #                               every owned building maxed, every blueprint not owned built and raised; plan_values)
+    "plan_p": 4,                  # plan values: the smooth max's power, a whole number (plan_values)
     "dead_penalty": 400.0,        # ... gold equivalents per hour off per tile out of range + x the bounce share missed
     #                               (200 until 3 Dec: the search traded the rule for a few points of production)
     "dead_min_hit": 0.875,        # ... and must be bounced (wheat: touched) in at least this share of the simulated
@@ -864,6 +868,74 @@ def shopping_list(save):
     return need, items
 
 
+PLAN_RES = ("kGold", "kWheat", "kWood", "kStone")
+PLAN_OWNED_CAP = 30            # levels counted for an owned building (to its max: every one tops out well below)
+PLAN_BLUEPRINT_LEVELS = 10     # ... and for a blueprint not owned yet (built, then raised this many levels at most)
+
+
+def plan_demand(save):
+    """{resource: amount} the full plan needs (3 Dec: value a resource by what it unlocks): every owned
+    building raised to its max level, and every blueprint the save does not own yet (in the game) built and raised
+    PLAN_BLUEPRINT_LEVELS levels (or to its max). Upgrade costs as upgrades_available.next_cost reads them."""
+    import upgrades_available as U
+    d = dict.fromkeys(PLAN_RES, 0.0)
+
+    def ups(bdef, lvl, cap):
+        while lvl < cap and U.can_upgrade(bdef, lvl):
+            for k, v in U.next_cost(bdef, lvl).items():
+                if k in d:
+                    d[k] += v
+            lvl += 1
+    for b in save["buildings"]:
+        if b["type"] in B:
+            ups(B[b["type"]], b["upgrade_lvl"], PLAN_OWNED_CAP)
+    for bp in save["blueprints"]:
+        t = bp["type"]
+        if bp.get("has") or t not in B or not B[t].get("in_game"):
+            continue
+        for k, v in (B[t].get("build_cost") or {}).items():
+            if k in d:
+                d[k] += v
+        ups(B[t], 0, PLAN_BLUEPRINT_LEVELS)
+    return d
+
+
+def plan_hours(demand, stock, income, net_cost=None):
+    """(hours until the full plan, {resource: hours it holds the plan up}): each resource's cover time is
+    max(demand - stock + net_cost, 0) / income (inf when it has no income and is short), the plan's time their max."""
+    nc = net_cost or {}
+    hs = {}
+    for r in PLAN_RES:
+        left = max(demand[r] - stock.get(r, 0.0) + nc.get(r, 0.0), 0.0)
+        hs[r] = left / income[r] if income.get(r, 0.0) > 0 else (math.inf if left > 0 else 0.0)
+    return max(hs.values()), hs
+
+
+def _ipow(x, n):
+    """x ** n for a whole n >= 0 by repeated multiplication (bit-identical in engine-rs, native and wasm)."""
+    out = 1.0
+    for _ in range(n):
+        out *= x
+    return out
+
+
+def plan_values(demand, stock, income, p):
+    """Needs-based values (a shadow price, smoothed): what one more unit of each resource takes off the time until
+    the full plan. With the plan's time the p-norm of the resources' cover times h_r (plan_hours), d T / d stock_r is
+    proportional to (h_r / T_max)^(p-1) / income_r (the common factor cancels in derive_values' rescale). The
+    bottleneck's weight is 1; a resource the plan needs less of than stock and income cover by then weighs
+    (its hours / T_max)^(p-1), near 0 for p 4 (surplus counts for almost nothing). p: a whole number >= 1 (1: every
+    short resource by its hours of income alone). None when no resource holds the plan up (nothing left to buy) or
+    one is short with no income. Returns ({resource: weight / income}, {resource: weight}, T_max)."""
+    T, hs = plan_hours(demand, stock, income)
+    if not T or math.isinf(T):
+        return None, None, T
+    n = max(int(p) - 1, 0)
+    w = {r: _ipow(hs[r] / T, n) for r in PLAN_RES}
+    lam = {r: (w[r] / income[r] if income.get(r, 0.0) > 0 else 0.0) for r in PLAN_RES}
+    return lam, w, T
+
+
 def derive_values(save, rates, opts=None, overrides=None):
     """Gold-equivalent value per unit of each resource, and the table that explains it.
     income_r: town production per hour (rates) and, for gold, what runs pay: total gold ever / battles played x
@@ -891,6 +963,21 @@ def derive_values(save, rates, opts=None, overrides=None):
         v = raw[r] if raw[r] is not None else (max(known) if known else 1.0)  # no income at all: as scarce as the scarcest
         V[r] = v / g if g else 1.0
     V["kGem"] = 0.0
+    plan = None
+    if opts.get("value_basis") == "plan":
+        # needs-based (plan_values), on the same scale: the town's income is worth what the shopping-list values make
+        # it, so gains stay in familiar gold equivalents while their mix follows the plan's bottleneck
+        inc = {row["res"]: row["income_h"] for row in rows}
+        dem = plan_demand(save)
+        stock = {r: float(have.get(r, 0)) for r in PLAN_RES}
+        lam, w, T = plan_values(dem, stock, inc, opts.get("plan_p") or 4)
+        _, hs = plan_hours(dem, stock, inc)
+        if lam is not None:
+            k = sum(inc[r] * V[r] for r in PLAN_RES) / sum(inc[r] * lam[r] for r in PLAN_RES)
+            for r in PLAN_RES:
+                V[r] = lam[r] * k
+        plan = {"demand": dem, "stock": stock, "income_h": inc, "hours": hs, "plan_h": T, "weights": w,
+                "p": int(opts.get("plan_p") or 4), "used": lam is not None}
     keys = GOALS[opts["goal"]]
     for key in keys:
         V[key] *= opts["goal_weight"]
@@ -903,7 +990,7 @@ def derive_values(save, rates, opts=None, overrides=None):
         row["raised"] = row["res"] in raised
     for k, v in (overrides or {}).items():
         V[k] = v
-    return V, {"rows": rows, "items": items, "run_gold_h": run_gold_h, "goal": opts["goal"],
+    return V, {"rows": rows, "items": items, "run_gold_h": run_gold_h, "goal": opts["goal"], "plan": plan,
                "goal_weight": opts["goal_weight"] if keys else 1.0, "market_lvl": mlvl, "market_sell": sell}
 
 

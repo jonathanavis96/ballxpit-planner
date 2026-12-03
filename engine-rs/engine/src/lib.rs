@@ -38,6 +38,7 @@ pub mod towntick;
 pub mod upgrades;
 pub mod wedge;
 pub mod writer;
+pub mod zones;
 
 pub use gamedata::GameData;
 pub use town::{Launch, Town};

@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'preact/hooks';
 import { engine, PlanRefused } from '../engine';
 import type { Evaluation, PlanCheck } from '../engine';
-import { HARVEST_NOW, HelperError, type Backup, type CheckResult, type Helper, type Job } from '../helper/client';
+import { HARVEST_NOW, HelperError, type Backup, type CheckResult, type Helper } from '../helper/client';
 import { setDemoMode } from '../lib/demo';
 import { currentPlan, demo, evaluation, fileName, go, helperJob, helperStatus, jobToFollow, layout, loadSave, map, original, originalSha1, planned, playMode, readyHelper, refreshHelper, setPlayMode, trackJob, tuned } from '../state';
 import { LaunchPanel, launchInfoOf } from '../components/Launch';
+import { AutoHarvest } from '../components/AutoHarvest';
 import { failureNote } from '../lib/jobOutcome';
-import { fmtSecs, forecastVsActual, harvestBlocker, harvestPlan, jobSeconds, recordingOf } from '../lib/harvestJob';
+import { fmtSecs, harvestBlocker, harvestPlan, jobSeconds } from '../lib/harvestJob';
+import { HarvestJob, JobSteps } from '../components/HarvestJob';
 import { score as fmtScore, townOf, when } from '../lib/format';
 
 const SAVE_DIR = '%USERPROFILE%\\AppData\\LocalLow\\Kenny Sun\\BALL x PIT';
@@ -204,7 +206,9 @@ function HelperApply({ h, ok }: { h: Helper; ok: boolean }) {
         <div class="row"><button type="button" class="btn" disabled={!ok || remote?.ok === false || job?.status === 'running'} onClick={() => setConfirm('send')}>Send to game</button>
           <span class="hint">Writes the layout and starts the game, without harvesting.</span></div>
       )}
-      {job && job.kind !== 'harvest' ? (
+      {job && job.kind === 'now' ? (
+        <HarvestJob h={h} job={job} loaded={!!tracked?.loaded} title="New layout + harvest" />
+      ) : job && (job.kind === 'apply' || job.kind === 'restore') ? (
         <div class="job" aria-live="polite">
           <h3>{job.kind === 'restore' ? 'Restore' : 'Send to game'}: {job.status === 'running' ? 'working' : job.status === 'done' ? 'done' : 'stopped'}</h3>
           <JobSteps job={job} />
@@ -233,29 +237,6 @@ function HelperApply({ h, ok }: { h: Helper; ok: boolean }) {
         </table>
       ) : <p class="muted">No backups yet. The helper makes one before every write.</p>}
     </section>
-  );
-}
-
-/** A helper job's steps as they come in, each with the time it took (helper/jobs.py stamps every step). */
-function JobSteps({ job }: { job: Job }) {
-  const last = [...job.steps].reverse().find((s) => s.at != null)?.at ?? 0;
-  const total = jobSeconds(job);
-  const current = job.status === 'running' && total != null ? Math.max(0, total - last) : null;
-  return (
-    <ol class="job-steps">
-      {job.steps.map((s, i) => (
-        <li key={`${i}${s.name}`} class={s.ok === true ? 'is-ok' : s.ok === false ? 'is-fail' : 'is-wait'}>
-          <span class="step-state">{s.ok === true ? 'Done' : s.ok === false ? 'Failed' : 'Waiting'}</span>
-          <span class="step-name">{s.name.charAt(0).toUpperCase() + s.name.slice(1)}</span>
-          {s.secs != null ? <span class="step-time" title={s.at != null ? `${fmtSecs(s.at)} from the start` : undefined}>{fmtSecs(s.secs)}</span> : null}
-          {s.detail ? <span class="step-detail">{s.detail}</span> : null}
-        </li>
-      ))}
-      {job.status === 'running' ? (
-        <li class="is-wait is-now"><span class="step-state">Working</span><span class="step-name">Next step…</span>
-          {current != null ? <span class="step-time">{fmtSecs(current)}</span> : null}</li>
-      ) : null}
-    </ol>
   );
 }
 
@@ -317,10 +298,6 @@ function HarvestNow({ h, check, ev }: { h: Helper | null; check: PlanCheck | nul
     });
   };
 
-  const rows = forecastVsActual(mine);
-  const rec = recordingOf(mine);
-  const failed = mine?.status === 'failed' ? mine.steps.find((s) => s.ok === false) : null;
-  const rl = mine?.result?.recorded_launch;
   const total = mine ? jobSeconds(mine) : null;
   return (
     <section class={`harvest-now${auto && h ? ' is-ready' : ''}`} aria-labelledby="hn-h">
@@ -366,55 +343,10 @@ function HarvestNow({ h, check, ev }: { h: Helper | null; check: PlanCheck | nul
       ) : null}
       {starting ? <p class="muted" role="status">Handing the job to the helper…</p> : null}
       {mine ? (
-        <div class="job hn-job" aria-live="polite">
-          <h3>Harvest: {mine.status === 'running' ? 'working' : mine.status === 'done' ? 'done' : 'stopped'}
-            {mine.status !== 'running' && total != null ? <span class="muted"> in {fmtSecs(total)}</span> : null}</h3>
-          {mine.status === 'running' ? <JobSteps job={mine} /> : null}
-          {failed ? (
-            <div class="error hn-fail" role="alert">
-              <p><b>The helper stopped at “{failed.name}”:</b> {failed.detail}</p>
-              <p>{failureNote(mine)}</p>
-            </div>
-          ) : null}
-          {rows.length ? (
-            <>
-              <h3>Forecast against what came in</h3>
-              <div class="hn-table">
-                <table class="moves fva">
-                  <thead><tr><th scope="col">Resource</th><th scope="col">Forecast</th><th scope="col">10–90 %</th><th scope="col">Actual</th><th scope="col">Difference</th></tr></thead>
-                  <tbody>
-                    {rows.map((r) => (
-                      <tr key={r.key}>
-                        <th scope="row">{r.label}</th>
-                        <td class="num">{r.forecast ? Math.round(r.forecast.median) : '–'}</td>
-                        <td class="num muted">{r.forecast ? `${Math.round(r.forecast.p10)}–${Math.round(r.forecast.p90)}` : '–'}</td>
-                        <td class="num"><b>{r.actual ?? '–'}</b></td>
-                        <td class={`num ${r.inRange ? 'ok' : 'muted'}`}>{r.diff == null ? '–' : `${r.diff > 0 ? '+' : r.diff < 0 ? '−' : '±'}${Math.abs(Math.round(r.diff))}`}
-                          {r.inRange == null ? null : <span class="fva-tag">{r.inRange ? 'in range' : r.diff! > 0 ? 'above range' : 'below range'}</span>}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              <p class="hint">Forecast: the simulator's median over 64 runs from the save before the launch, at the launch
-                the game recorded. Actual: the save after the harvest minus the save before.{h?.mock ? ' The demo\'s numbers are made up.' : ''}</p>
-            </>
-          ) : mine.status === 'done' ? <p class="muted">The helper did not report a forecast for this harvest.</p> : null}
-          {rl ? <p class="muted">The game recorded the launch {rl.dx_tiles >= 0 ? '+' : '−'}{Math.abs(rl.dx_tiles).toFixed(3)} tile and {rl.dangle >= 0 ? '+' : '−'}{Math.abs(rl.dangle).toFixed(2)}° from the plan.</p> : null}
-          {rec ? (
-            <p class="hn-rec">Recording: {rec.href ? <a href={rec.href} target="_blank" rel="noopener">watch the harvest</a>
-              : <><code>{rec.path}</code> <span class="muted">in the helper's folder on its PC</span></>}</p>
-          ) : null}
-          {mine.status === 'done' && tracked?.loaded ? <p class="ok" role="status">Loaded the save the game wrote after the harvest, so every sheet shows it.</p> : null}
-          {mine.status !== 'running' ? (
-            <details class="hn-steps" open={mine.status === 'failed'}>
-              <summary>Every step and its time ({mine.steps.length} steps{total != null ? `, ${fmtSecs(total)}` : ''})</summary>
-              <JobSteps job={mine} />
-            </details>
-          ) : null}
-        </div>
+        <HarvestJob h={h} job={mine} loaded={!!tracked?.loaded} title="Harvest" />
       ) : null}
       {error ? <p class="error" role="alert">{error}</p> : null}
+      {auto && h ? <AutoHarvest h={h} /> : null}
     </section>
   );
 }

@@ -122,9 +122,15 @@ def run(game, job, plan, o, search=None):
     # 3. the harvest job: write layout + launch + order, relaunch, Continue, aim, check, launch, report
     harvest.validate(plan, o)
     harvest.run(game, job, plan, o)
+    note_forecast_vs_actual(job)
+
+
+def note_forecast_vs_actual(job):
+    """job.result["forecast_vs_actual"] from the harvest job's forecast, when it has one (also helper/autoharvest*.py)."""
     fc = job.result.get("forecast") or {}
     if fc:
         job.result["forecast_vs_actual"] = forecast_vs_actual(fc, job.result)
+    return job.result.get("forecast_vs_actual")
 
 
 SAVE_KEYS = {"gold": "kGold", "stone": "kStone", "wheat": "kWheat", "wood": "kWood"}

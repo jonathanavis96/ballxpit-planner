@@ -18,10 +18,13 @@ Steps (each one is a job step; any failure stops the job before the launch click
      menu (the Continue click did not register: ask, never loop) or anything unknown;
   4. camera: normalise the view (tools/harvest_model.py, "the standard view"): the mouse wheel at the screen centre
      NOTCHES_OUT notches out to the zoom-out limit, then the standard view's notches in (the nearest view on that
-     ladder that shows the whole pit). The aim uses the game-camera model's camera of that view. The frame's camera
-     is fitted from the save's wheat fields (tools/harvest_camera.py) only as a guard: stop when the fit is refused or
-     the fitted camera is not the standard view (a pan, a missed notch). The aim frame is fitted again: it must not
-     have moved;
+     ladder that shows the whole pit). A 30-row pit opens past the limit (its default zoom 92.99) and stays there:
+     that is its standard view, and 90 (harvest mode already turned in) is accepted too, aimed in as itself. The aim uses the game-camera model's camera of that view (its zoom, and the pan
+     the game sets from the pit's rows). Whether the frame is that view is decided from what every town has: the
+     scenery outside the pit (a reference stored per view from the first accepted frame) or else the pit's rim
+     (tools/harvest_camera.pit_fit: the purchased area's outline, any plots, any buildings or none); the town fit
+     (buildings, boulders, free cells) only cross-checks and can refuse, never accept. Stop when the view is not the
+     standard one (a pan, a missed notch). The aim frame is checked again the same way: it must not have moved;
   5. worker order: the game's order must be the plan's (it is not written through the save); otherwise stop and say
      which order to set by hand (--any-order goes on);
   6. aim: in mode "keys" (the launch was not written) first move the launcher with the arrow keys in a closed loop
@@ -51,6 +54,7 @@ import math
 import os
 import subprocess
 import sys
+import threading
 import time
 
 from . import pause
@@ -98,6 +102,8 @@ DEFAULTS = {
                              # 600-world-second clock; a cycle may relaunch the game just before it is due)
     "mem_trace": None,       # the read-only memory trace of the harvest (helper/memtrace.py; agent only). None: on
                              # when BXP_MEM_TRACE=1 in the environment
+    "evidence": True,        # keep this harvest as calibration evidence: a new zoom's scenery reference, the aim log,
+                             # the refit (off for a player's auto-harvest: their helper's files stay as shipped)
 }
 
 
@@ -271,9 +277,61 @@ def shot(game, job, name, steps=None, fmt="png"):
     return png, st, det, r
 
 
+def pit_fit_safe(png, tiles, init, starts=None):
+    """harvest_camera.pit_fit, with any error turned into a refused fit (the job stops cleanly at its camera step)."""
+    try:
+        return hc.pit_fit(png, tiles, init=init, starts=starts)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "by": "pit", "C": None, "reason": f"the pit fit failed: {type(e).__name__}: {e}"}
+
+
+def _view_pairs(model, key):
+    """The exact pairs the model has at the view `key` (0: an uncalibrated view)."""
+    return ((model.get("views") or {}).get(key) or {}).get("pairs") or 0
+
+
+def _reference_guard(vinfo):
+    """May a frame this far from its view (guard details: across, along) become the view's scenery reference? Only
+    within hm.REF_GUARD, which no override of the guard's limits changes."""
+    pan, zoom = hm.REF_GUARD
+    return (vinfo.get("across") is not None and vinfo.get("along") is not None
+            and vinfo["across"] <= pan and abs(vinfo["along"]) <= zoom)
+
+
+def _set_aside_reference(job, key):
+    """Rename a view's scenery reference out of use (KEY-NAME.png -> KEY-NAME.png.suspect-JOBID), kept as evidence.
+    Returns the new name pattern, or None when nothing was moved."""
+    moved = []
+    for name in hm.SCENERY_BOXES:
+        src = os.path.join(hm.SCENERY_DIR, f"{key}-{name}.png")
+        if os.path.exists(src):
+            try:
+                os.replace(src, f"{src}.suspect-{job.id}")
+                moved.append(name)
+            except OSError as e:
+                job.log(f"camera: could not set {src} aside ({e})")
+    return f"{key}-*.png.suspect-{job.id}" if moved else None
+
+
+def _scenery_any(png, views, rows):
+    """The scenery check against each accepted view's reference: (ok, message, info, the view that matched or the
+    standard one, {key: (ok, message)} for every view). ok None when no view has a reference."""
+    res = {}
+    for v in views:
+        ok, msg, info = hm.scenery_check(png, v["zoom_dist"], rows)
+        res[v["key"]] = (ok, msg)
+        if ok:
+            return ok, msg, info, v, {**res, **{w["key"]: (None, "not checked") for w in views if w["key"] not in res}}
+        if v is views[0]:
+            first = (ok, msg, info)
+    ok, msg, info = first
+    msg = "; ".join(m for _, m in res.values()) if len(res) > 1 else msg
+    return ok, msg, info, views[0], res
+
+
 def town_fit_safe(png, root, init):
     """harvest_camera.town_fit, with any error (a missing or unreadable appearance, a building type it does not know)
-    a refusal instead of a crash: the job then stops cleanly at its camera step."""
+    a failed result instead of a crash. The job uses it only as a cross-check, so a failure skips the check."""
     try:
         return hc.town_fit(png, root, init=init)
     except Exception as e:
@@ -285,13 +343,26 @@ def run(game, job, plan, o):
     try:
         _run(game, job, plan, o)
     finally:
+        _after_launch_keep(game, job, o)
+        launched = getattr(job, "launched", None)
+        if getattr(job, "mem_on", False) and not launched:  # a trace started for a click that never went out
+            try:
+                from . import memtrace
+                memtrace.stop(game.host)
+                job.mem_on = False
+                job.log("memory trace stopped and dropped (not launched)")
+            except Exception as e:
+                job.log(f"memory trace not stopped: {e}")
         rec = getattr(job, "rec", None)
-        if rec and not rec.get("stopped"):  # a job that stopped before the summary: no recording left running
+        if rec and not rec.get("stopped"):  # no recording left running; deleted only when nothing was launched
             try:
                 game.host.rec_stop()
                 rec["stopped"] = True
-                game.host.remove(rec["path"])  # nothing left behind on the game PC
-                job.log("recording stopped and deleted (the job ended before the summary)")
+                if launched:
+                    job.log(f"recording stopped and left on the game PC: {rec.get('path')} (launched; not copied)")
+                else:
+                    game.host.remove(rec["path"])  # nothing left behind on the game PC
+                    job.log("recording stopped and deleted (the job ended before the launch)")
             except Exception as e:
                 job.log(f"recording not stopped or not deleted: {e}")
         t = getattr(job, "rec_thread", None)
@@ -300,6 +371,29 @@ def run(game, job, plan, o):
         job.result["timings"] = [{"step": n, "secs": s, "at": a} for n, s, a in job.timings()]
         if getattr(game.host, "agent", False):
             job.result["agent_calls"] = game.host.stats()
+
+
+def _after_launch_keep(game, job, o):
+    """A job that stops after its launch click (e.g. at the summary) still keeps what the harvest made: the memory
+    trace stopped and copied here (memtrace.csv), the recording kept, trimmed and sent to Downloads like a finished
+    job's, and the save the launch started from (save-before.yankai). Live 3 Dec 05:53: a summary the job did not
+    recognise lost both the trace and the recording of a good launch. Never raises."""
+    launched = getattr(job, "launched", None)
+    if not launched:
+        return
+    try:
+        if getattr(job, "mem_on", False):
+            _mem_finish(game, job)
+        rec = getattr(job, "rec", None)
+        if rec and not rec.get("stopped"):
+            _agent_rec_finish(game, job, o)
+        elif launched.get("rec_name") and "recording" not in job.result:
+            _record_fetch(game, job, launched["rec_name"])
+        if "saves" not in job.result and launched.get("save_before"):
+            _keep_saves(job, launched["save_before"], None)
+            job.result["saves"] = ["save-before.yankai"]
+    except Exception as e:
+        job.log(f"after the launch: not everything kept: {type(e).__name__}: {e}")
 
 
 def _no_preview_line(d, straight):
@@ -482,19 +576,27 @@ def _run(game, job, plan, o):
     if fast and o["record"] and not o["dry_run"]:  # started now so it is running by the launch click; trimmed after
         _agent_rec_start(game, job, o)
 
-    # 4. camera: the standard view (the wheel out to the limit, then the view's notches in), its camera from the model;
-    # the frame's wheat fit only checks that the view is that one
+    # 4. camera: the standard view (the wheel out to the limit, then the view's notches in), its camera from the model
+    # (the zoom, and the pan the game sets from the pit's rows). Whether the frame is that view is decided from what every
+    # town has, whatever stands in it: the fixed scenery outside the pit (a reference stored per view) and the pit's own
+    # rim (hc.pit_fit). The town fit (buildings, boulders, free cells) only cross-checks: it can refuse a view, never
+    # accept one, so no building, field or resource is ever needed to aim (3 Dec: "aim would need to work
+    # with any tile layout").
     model = hm.load_model()
     view = hm.standard_view(model, ha.town_bounds(s0["root"]))
-    job.result["view"] = {k: view[k] for k in ("notches_out", "notches_in", "zoom_dist", "shows_pit", "hidden_under_ui")}
+    rows = view["rows"]
+    job.result["view"] = {k: view[k] for k in ("notches_out", "notches_in", "zoom_dist", "rows", "key", "shows_pit",
+                                               "hidden_under_ui")}
     if not view["shows_pit"]:
         job.fail("camera", f"no view on the zoom ladder shows the whole pit {view['bounds']} (the town grew?): "
                            "tools/harvest_model.py standard")
-    # a refused view (a wheel notch the game dropped: 3 Dec 05:07) is wheeled again once, slowly: out to the limit,
-    # then the notches in, hm.WHEEL_SLOW_GAP_MS apart
-    bare: list = []
-    fields = hc.wheat_from_save(s0["root"], bare=bare)  # every field; bare: those holding no wheat in the save
-    ripe = [f for f in fields if f not in bare]
+    tiles = sorted(save_layout.purchased_tiles(s0["root"]))
+    pit_starts = [v["guard_camera"] for v in view["ladder"]]  # every other view: a dropped notch is found, not guessed
+    views = [view] + list(view.get("also") or [])  # the views the job accepts (a pit opened past 90: 90 as well)
+    if view.get("also"):
+        job.log(f"camera: harvest mode opens this {rows}-row pit at ZoomDist {view['opens_at']:.2f}, past the zoom-out "
+                f"limit {hm.ZOOM_MAX:.0f}: the wheel out leaves it there (standard view {view['key']}); "
+                f"{', '.join(a_['key'] for a_ in view['also'])} accepted too")
     tries = []
     # every notch out, quickly, then the same slowly if refused. Turning only the 4 that reach the limit from the
     # default zoom after a load was refused in 2 of 4 live runs (3 Dec 10:50, 11:08: the view left zoomed in, the first
@@ -502,74 +604,118 @@ def _run(game, job, plan, o):
     ladder = [(hm.WHEEL_GAP_MS, view["notches_out"], "view"),
               (hm.WHEEL_SLOW_GAP_MS, view["notches_out"], "view-slow")]
     for k, (gap, n_out, frame) in enumerate(ladder):
+        t_cam = time.time()
         png, st, det, _ = shot(game, job, frame, hm.wheel_steps(view, gap_ms=gap, notches_out=n_out)
                                + [["move", *o["park"], PARK_MS]], "jpg")
         if st not in ("harvest", "harvest-moved"):
             job.fail("camera", f"after the zoom the screen reads {st!r} ({det}); frame {fr(job, frame)} kept with the job")
-        # the scenery outside the pit first (0.1 s): a match is the standard view. The wheat fit (about 2 s) only
-        # when there is no reference for this zoom or the scenery disagrees (a stale reference: then it decides)
-        sc_ok, sc_msg, sc_info = hm.scenery_check(png, view["zoom_dist"])
+        # the scenery outside the pit first (0.1 s a view): a match is the standard view (or a view it accepts too,
+        # view["also"]). The pit fit (about 1 s) when there is no reference for this view yet (then the pit decides,
+        # and its frame becomes the reference) or the scenery disagrees (the view moved: refused, whatever the fits say)
+        sc_ok, sc_msg, sc_info, sc_view, sc_all = _scenery_any(png, views, rows)
         job.result["camera"] = {"scenery": {"ok": sc_ok, "message": sc_msg, **sc_info}}
-        if not sc_ok:  # the wheat fit (and a new scenery reference) read a lossless frame: the same view, no input
+        if not sc_ok:  # the pit fit (and a new scenery reference) read a lossless frame: the same view, no input
             png, st, det, _ = shot(game, job, frame)
             if st not in ("harvest", "harvest-moved"):
                 job.fail("camera", f"after the zoom the screen reads {st!r} ({det}); frame {fr(job, frame)} kept with "
                                    "the job")
-            sc_ok, sc_msg, sc_info = hm.scenery_check(png, view["zoom_dist"])  # the guard decides on the PNG
+            sc_ok, sc_msg, sc_info, sc_view, sc_all = _scenery_any(png, views, rows)  # the guard decides on the PNG
             job.result["camera"] = {"scenery": {"ok": sc_ok, "message": sc_msg, **sc_info}}
+        seen_view = view
         if sc_ok:
             fit_r = {"ok": False, "C": None, "reason": "not fitted: the scenery matched"}
-            ok_view, vmsg, by = True, sc_msg, "scenery"
-            if h.mode in ("local", "remote") and not FROZEN:  # kinds of cell the town fit has not seen yet, from
-                # this real frame (the .exe: its bundle is deleted when it exits, so nothing is learned there)
+            ok_view, vmsg, by, seen_view = True, sc_msg, "scenery", sc_view
+            if h.mode in ("local", "remote") and o["evidence"] and not FROZEN:  # kinds of cell the town fit has
+                # not seen yet, from this real frame (the .exe: its bundle is deleted when it exits; a player's
+                # auto-harvest keeps no evidence)
                 t_tl = time.time()
                 try:
-                    new = hc.town_learn(png, s0["root"], view["guard_camera"], only_new=True)
+                    new = hc.town_learn(png, s0["root"], sc_view["guard_camera"], only_new=True)
                     if new:
                         job.log(f"camera: stored how {len(new)} new kinds of cell look, for the town fit "
                                 f"({', '.join(sorted(new))}; {time.time() - t_tl:.1f} s)")
                 except Exception as e:  # the appearances are a convenience
                     job.log(f"camera: town appearances not stored ({type(e).__name__}: {e})")
+            if not _view_pairs(model, sc_view["key"]):
+                # a view without pairs: its reference only says the frame is the one that was stored, which may itself
+                # have been taken for the wrong view (3 Dec 19:51: a 92.99 frame stored as Z90.00-R30 by a run with
+                # the guard relaxed, then aimed with 90's camera). The pit's rim says which view it is, and gives the
+                # camera the aim may need (FIT_AIM_ALONG)
+                fit_r = pit_fit_safe(png, tiles, sc_view["guard_camera"], pit_starts)
+                ok2, msg2, vinfo2, matched = (hm.match_view(model, view, fit_r["C"]) if fit_r["ok"]
+                                              else (False, ha._fit_text(fit_r), {}, None))
+                job.result["camera"].update({k2: fit_r.get(k2) for k2 in ("ok", "C", "zoom", "inliers", "seen",
+                                                                         "max_side_shift", "secs", "reason")})
+                job.result["camera"]["guard"] = {"ok": ok2, "view": (matched or view)["key"], **vinfo2}
+                if not ok2:
+                    ok_view, vmsg = False, (f"the scenery matched {sc_view['key']} (a view without pairs), but the "
+                                            f"pit fit does not take the frame for any accepted view: {msg2}")
+                elif matched["key"] != sc_view["key"]:
+                    if sc_all.get(matched["key"], (None,))[0] is False:
+                        ok_view, vmsg = False, (f"the scenery matched {sc_view['key']} and the pit fit says "
+                                                f"{matched['key']}, whose own reference disagrees: {msg2}")
+                    else:
+                        moved_to = (_set_aside_reference(job, sc_view["key"])
+                                    if h.mode in ("local", "remote") and o["evidence"] and not FROZEN else None)
+                        job.log(f"SUSPECT SCENERY REFERENCE: {sc_view['key']} matched, but the pit fit puts the frame "
+                                f"at {matched['key']} ({msg2}); the reference was stored for the wrong view"
+                                + (f", set aside as {moved_to}" if moved_to else "") + f"; aiming in {matched['key']}")
+                        seen_view, by, vmsg = matched, "pit", msg2
         else:
-            fit_r = hc.fit(png, fields, hint=view["guard_camera"])
-            if not fit_r["ok"] and bare and len(ripe) >= hc.MIN_FIELDS:  # an emptied field may be drawn bare (05:10)
-                fit_r = hc.fit(png, ripe, hint=view["guard_camera"])
-                job.log(f"camera: refitted without the fields holding no wheat {bare}: "
-                        + ("accepted" if fit_r["ok"] else "refused too"))
-            if not fit_r["ok"]:  # the town: buildings, boulders and free cells (an emptied field never blocks it)
+            by = "pit"
+            fit_r = pit_fit_safe(png, tiles, view["guard_camera"], pit_starts)
+            job.result["camera"].update({k2: fit_r.get(k2) for k2 in ("ok", "C", "zoom", "start", "seen", "inliers",
+                                                                     "frac", "rms_px", "sides", "max_side_shift",
+                                                                     "secs", "reason")})
+            ok_view, vmsg, vinfo, matched = (hm.match_view(model, view, fit_r["C"]) if fit_r["ok"]
+                                             else (False, ha._fit_text(fit_r), {}, None))
+            seen_view = matched or view
+            job.result["camera"]["guard"] = {"ok": ok_view, "view": seen_view["key"], **vinfo}
+            job.log(f"camera: the pit fit {'accepted' if fit_r['ok'] else 'refused'} the frame "
+                    f"({fit_r.get('reason') or 'rim found'}: {fit_r.get('inliers')} of {fit_r.get('seen')} rim points, "
+                    f"sides within {fit_r.get('max_side_shift')} tile, {fit_r.get('secs')} s); "
+                    f"guard: {'standard view' if ok_view else 'not the standard view'}")
+            if ok_view:  # the cross-check from the layout: it can only refuse (an accepted town fit off the view)
                 t_tw = time.time()
-                tw = town_fit_safe(png, s0["root"], view["guard_camera"])
-                job.result["camera"]["town"] = {k2: tw.get(k2) for k2 in ("ok", "C", "ncc", "n_known", "max_quad_shift",
-                                                                          "reason")}
-                job.log(f"camera: the wheat fit was refused ({fit_r.get('reason')}); the town fit "
-                        + ("accepted it" if tw["ok"] else f"refused it too ({tw.get('reason')})")
-                        + f": camera {tw.get('C')}, NCC {tw.get('ncc')}, {tw.get('n_known')} cells of known kinds, "
-                          f"quarters within {tw.get('max_quad_shift')} tile ({time.time() - t_tw:.1f} s)")
-                if tw["ok"]:
-                    fit_r = tw
-                else:  # the failure message names both
-                    fit_r = {**fit_r, "reason": f"{fit_r.get('reason')}; the town fit: {tw.get('reason')}"}
-            job.result["camera"].update({k2: fit_r.get(k2) for k2 in ("ok", "C", "zoom", "ncc", "n_seen", "n_partly",
-                                                                     "max_field_px", "reason", "from_hint", "n_known",
-                                                                     "max_quad_shift")})
-            ok_view, vmsg, vinfo = (hm.guard(model, view["zoom_dist"], fit_r["C"]) if fit_r["ok"]
-                                    else (False, ha._fit_text(fit_r), {}))
-            job.result["camera"]["guard"] = {"ok": ok_view, **vinfo}
-            by = fit_r.get("by", "wheat")
-            if ok_view and sc_ok is None and h.mode in ("local", "remote") and not FROZEN:  # a zoom without a
-                # scenery reference (the .exe: its bundle is deleted when it exits, so nothing is stored there):
-                # this real frame becomes it (never a test's pretend frame)
+                tw = town_fit_safe(png, s0["root"], fit_r["C"])
+                okx, msgx, _ = (hm.guard(model, seen_view["zoom_dist"], tw["C"], rows) if tw.get("ok")
+                                else (None, f"no cross-check: {tw.get('reason')}", {}))
+                job.result["camera"]["town"] = {**{k2: tw.get(k2) for k2 in ("ok", "C", "ncc", "n_known",
+                                                                          "max_quad_shift", "reason")},
+                                                "agrees": okx, "secs": round(time.time() - t_tw, 2)}
+                job.log("camera: town cross-check " + ("agrees" if okx else "DISAGREES" if okx is False else "skipped")
+                        + f" ({msgx if okx is not None else tw.get('reason')}; {time.time() - t_tw:.1f} s)")
+                if okx is False:
+                    ok_view, vmsg = False, f"the pit fit's view, but the town fit disagrees: {msgx}"
+            sc_ok, sc_msg = sc_all[seen_view["key"]][:2]  # the scenery of the view the pit fit found
+            if ok_view and sc_ok is False:
+                # the view's own scenery reference disagrees (a shift of 2 px or more): the scenery outside the pit is
+                # fixed (a pit with other rows has its own key), so the view moved. The pit and town fits do not see a
+                # y pan under ~0.1 tile towards the launcher (46 px a tile at Z72.90-R24: -3 px passed both), so they
+                # never overrule the reference
+                ok_view, vmsg = False, ("the scenery differs from this view's reference, though the pit fit "
+                                        "accepted the frame. If the scenery itself changed (a game update), delete "
+                                        f"data/ref/standard-view/{seen_view['key']}-*.png and run again")
+            ref_ok = _reference_guard(vinfo)
+            if ok_view and sc_ok is None and h.mode in ("local", "remote") and not ref_ok:
+                job.log(f"camera: scenery reference for {seen_view['key']} NOT stored: the frame is "
+                        f"{vinfo.get('across', 0):.3f} tile across and {vinfo.get('along', 0):+.2f} along from it, "
+                        f"outside the built-in limits {hm.REF_GUARD} (a relaxed guard must never store one)")
+            if ok_view and sc_ok is None and h.mode in ("local", "remote") and ref_ok and o["evidence"] and not FROZEN:
+                # a view without a scenery reference: this real frame becomes it (never a test's pretend frame), only
+                # when it is within the built-in guard limits whatever GUARD_PAN / GUARD_ZOOM are set to (19:08: a run
+                # with the guard at 3 tiles stored a 92.99 frame as Z90.00-R30)
                 try:
-                    hm.scenery_write(png, view["zoom_dist"])
-                    job.log(f"camera: stored this view's scenery as the reference for {hm.zkey(view['zoom_dist'])}")
+                    hm.scenery_write(png, seen_view["zoom_dist"], rows)
+                    job.log(f"camera: stored this view's scenery as the reference for {seen_view['key']}")
                 except Exception as e:  # a reference is a convenience
                     job.log(f"camera: scenery reference not stored ({type(e).__name__}: {e})")
-            elif ok_view and sc_ok is False:
-                job.log(f"camera: the {by} fit accepted the view but {sc_msg}: the reference may be stale")
-            else:
+            if not ok_view:
                 vmsg = f"{vmsg}; {sc_msg}"
+        job.result["camera"]["secs"] = round(time.time() - t_cam, 2)
         tries.append({"gap_ms": gap, "notches_out": n_out, "fit_ok": fit_r["ok"], "view_ok": ok_view, "by": by,
-                      "C": fit_r.get("C"), "message": vmsg})
+                      "view": seen_view["key"] if ok_view else None, "C": fit_r.get("C"), "message": vmsg,
+                      "secs": round(time.time() - t_cam, 2)})
         if ok_view:
             break
         if k + 1 < len(ladder):
@@ -578,27 +724,38 @@ def _run(game, job, plan, o):
     job.result["camera"]["tries"] = tries
     job.result["view"]["notches_out"] = tries[-1]["notches_out"]  # as turned (the view's own: from the zoom-in limit)
     job.result["camera"]["by"] = by
-    if not ok_view and not fit_r["ok"]:
-        job.fail("camera", f"{ha._fit_text(fit_r)}"
-                           + (f"; wheat fields {bare} hold no wheat in the save and may be drawn bare (emptied by "
-                              "the last harvest): retry once they have regrown" if bare else "")
-                           + f" (after {len(tries)} tries, the last {tries[-1]['gap_ms']} ms "
-                           f"between notches). Not aimed; frame {fr(job, frame)} kept with the job")
+    if ok_view and seen_view is not view:  # a view the standard one accepts too (the zoom-out limit after a turn in)
+        job.log(f"camera: the frame is {seen_view['key']}, not {view['key']}: {seen_view['why']}; aiming in that view")
+        view = {**view, **{k: seen_view[k] for k in ("notches_in", "zoom_dist", "key", "guard_camera")}}
+        job.result["view"].update({k: view[k] for k in ("notches_in", "zoom_dist", "key")}, also_view=True)
     if not ok_view:
         job.fail("camera", f"not the standard view: {vmsg} (after {len(tries)} tries, the last {tries[-1]['gap_ms']} "
                            f"ms between notches). Not aimed (a pan, or a wheel notch the game missed): frame "
                            f"{fr(job, frame)} kept with the job")
-    calib = hm.view_calib(model, view["zoom_dist"])
-    calib["camera"] = fit_r["C"] if by in ("wheat", "town") else list(map(float, view["guard_camera"]))
-    exp0 = calib["expected_error_deg"]
     # a view with no exact pair of its own: aimed only because the guard passed, and said loudly
-    uncal = not ((model.get("views") or {}).get(hm.zkey(view["zoom_dist"])) or {}).get("pairs")
+    uncal = not _view_pairs(model, view["key"])
+    calib = hm.view_calib(model, view["zoom_dist"], rows)
+    along = (job.result["camera"].get("guard") or {}).get("along") if fit_r.get("ok") else None
+    if uncal and along is not None and abs(along) > hm.FIT_AIM_ALONG:
+        # the frame's own camera, where it is farther from the view than the pit fit's error (3 Dec 19:08: the view
+        # expected at 90, the game at 92.99, the dots 0.16-0.20 tile off with the view's camera): the model's camera
+        # at the zoom the pit fit measured. The view keeps its name (its pairs and scenery)
+        z_fit = hm.fitted_zoom(model, view["zoom_dist"], fit_r["C"], rows)
+        calib = {**hm.view_calib(model, z_fit, rows), "view": view["key"], "zoom_dist": view["zoom_dist"],
+                 "aim_zoom": z_fit}
+        job.log(f"camera: aiming from the fitted camera, ZoomDist {z_fit:.2f} ({along:+.2f} tile along the axis from "
+                f"{view['key']}, over {hm.FIT_AIM_ALONG}; no pair at this view yet)")
+    job.result["view"]["aim_zoom"] = calib.get("aim_zoom", view["zoom_dist"])
+    calib["camera"] = fit_r["C"] if by == "pit" else list(map(float, view["guard_camera"]))
+    exp0 = calib["expected_error_deg"]
     job.result["view"]["uncalibrated"] = uncal
     if uncal:
-        job.log(f"UNCALIBRATED VIEW: no exact pair at ZoomDist {view['zoom_dist']:.2f} yet; aiming with the model "
+        job.log(f"UNCALIBRATED VIEW: no exact pair at {view['key']} yet; aiming with the model "
                 "alone (the camera guard passed). This harvest's pair calibrates it")
     job.ok("camera", f"standard view: {tries[-1]['notches_out']} notches out, {view['notches_in']} in (ZoomDist "
-                     f"{view['zoom_dist']:.2f}); {vmsg}; aiming with the model's camera of this view (expected error "
+                     f"{view['zoom_dist']:.2f}); {vmsg}; aiming with the model's camera of "
+                     + (f"the fitted zoom {calib['aim_zoom']:.2f}" if "aim_zoom" in calib else "this view")
+                     + " (expected error "
                      + (f"{exp0['loo_rms']:.3f}" if exp0.get("loo_rms") is not None else "UNKNOWN")
                      + f" degrees: {exp0['source']})" + ("; UNCALIBRATED: no exact pair at this view yet" if uncal else "")
                      + f"; {len(tries)} {'try' if len(tries) == 1 else 'tries'}, {tries[-1]['gap_ms']} ms between "
@@ -641,23 +798,17 @@ def _run(game, job, plan, o):
         png, st, det, _ = shot(game, job, name, [["move", *tg["px"], AIM_SETTLE_MS]])
         # the camera must be where it was fitted (an edge pan or a wheel turn since then would move the aim)
         if by == "scenery":  # the view was known by its scenery: the aim frame's scenery must still match
-            sc_ok, sc_msg, sc_info = hm.scenery_check(png, view["zoom_dist"])
+            sc_ok, sc_msg, sc_info = hm.scenery_check(png, view["zoom_dist"], rows)
             moved = 0.0 if sc_ok else float("inf")
             job.result["camera_at_aim"] = {"by": "scenery", "ok": bool(sc_ok), "message": sc_msg, **sc_info}
             if not sc_ok:
                 job.fail("aim", f"the camera moved between the view and the aim: {sc_msg}. Not launched; frames "
                                 f"{name}.png and the view frame kept with the job")
-        elif by == "town":
-            again = town_fit_safe(png, s0["root"], calib["camera"])
+        else:  # the pit fit from the fitted camera: the zoom on the harvest line, each side's pan (~0.2 s)
+            again = pit_fit_safe(png, tiles, calib["camera"])
             moved = float(np.linalg.norm(np.subtract(again.get("C") or [1e9] * 3, calib["camera"])))
-            job.result["camera_at_aim"] = {"by": "town", "C": again.get("C"), "moved_tiles": moved, "ok": again["ok"]}
-            if not again["ok"] or moved > CAMERA_MOVE_TOL:
-                job.fail("aim", f"the camera moved between the fit and the aim ({moved:.3f} tile; "
-                                f"{ha._fit_text(again)}). Not launched; frame {name}.png kept with the job")
-        else:
-            again = hc.fit(png, fields, init=calib["camera"], quick=True)  # half resolution: ~0.05 tile, tol 0.25
-            moved = float(np.linalg.norm(np.subtract(again.get("C") or [1e9] * 3, calib["camera"])))
-            job.result["camera_at_aim"] = {"C": again.get("C"), "moved_tiles": moved, "ok": again["ok"]}
+            job.result["camera_at_aim"] = {"by": "pit", "C": again.get("C"), "moved_tiles": moved, "ok": again["ok"],
+                                           "max_side_shift": again.get("max_side_shift")}
             if not again["ok"] or moved > CAMERA_MOVE_TOL:
                 job.fail("aim", f"the camera moved between the fit and the aim ({moved:.3f} tile; "
                                 f"{ha._fit_text(again)}). Not launched; frame {name}.png kept with the job")
@@ -772,12 +923,17 @@ def _run(game, job, plan, o):
     # 7. launch
     rec = None if fast else _record_start(game, job, o)
     mem = _mem_start(game, job, o) if fast and not o["dry_run"] else None
+    job.mem_on = bool(mem)
+    # marked launched BEFORE the click goes out: a call that fails after sending it (a timeout in the wait or the shot)
+    # must keep the trace and the recording; only a click the agent did not send (mouse moved) clears it
+    job.launched = {"rec_name": rec, "save_before": data}  # from here on a stop keeps the trace and the recording
     r = h.desktop_steps([["click_here", *tg["px"], 1500], ["shot", "launched"]])
     if r.get("stopped"):
+        job.launched = None
         job.fail("launch", f"not launched: {r['stopped']} (someone moved the mouse after the check)")
     if getattr(job, "rec", None):
         job.rec["launch_unix_ms"] = (r.get("times") or {}).get("click_here")
-    keep(job, "launched", r["shots"].get("launched"))
+    keep(job, "launched", (r.get("shots") or {}).get("launched"))
     t_launch = time.monotonic()
     job.ok("launch", f"clicked at {tg['px']}")
     data_before, secs_before = data, t_launch - t_save
@@ -787,9 +943,12 @@ def _run(game, job, plan, o):
     # keeps the memory trace and the recording, the evidence of what the game did
     try:
         png, st, det = _summary(game, job, h, o, fast, t_launch)
-    except BaseException:
+    except Exception:
         job.log("the summary step failed: keeping the memory trace and the recording anyway")
-        _keep_harvest_evidence(game, job, o, mem, fast, rec)
+        try:
+            _keep_harvest_evidence(game, job, o, mem, fast, rec)
+        except Exception as e:  # never in place of the summary step's own failure
+            job.log(f"evidence not kept: {type(e).__name__}: {e}")
         raise
     _keep_harvest_evidence(game, job, o, mem, fast, rec)
 
@@ -806,6 +965,7 @@ def _run(game, job, plan, o):
         game.sleep(10)
     if new is None:
         job.fail("save after the harvest", f"meta1.yankai did not change within {o['save_timeout']} s")
+    _keep_saves(job, data_before, new)
     s1 = save_facts(new)
     gathered = {k: s1["resources"].get(k, 0) - s0["resources"].get(k, 0) for k in s1["resources"]}
     dx = (s1["x"] - px_x) / ha.TILE
@@ -828,7 +988,7 @@ def _run(game, job, plan, o):
         # when it exits; its calibration is the one it was built with (packaging/helper.spec)
         job.log(f"exact pair not logged (ballxpit-helper.exe keeps the calibration it was built with): cursor "
                 f"{tg['px']} -> {s1['angle']:.4f} degrees, aim error {s1['angle'] - tg['angle_at_pixel']:+.4f}")
-    elif game.host.mode in ("local", "remote") or getattr(h, "log_pairs", False):  # the selftest: its own files
+    elif o["evidence"] and (game.host.mode in ("local", "remote") or getattr(h, "log_pairs", False)):  # selftest: own files
         _log_evidence(job, d, s1, tg, ha.AIM_LOG_PATH, calib.get("camera"), job.result.get("view"), model)
         _refit(job)
 
@@ -871,10 +1031,12 @@ def _keep_harvest_evidence(game, job, o, mem, fast, rec):
     """The memory trace (memtrace.csv) and the recording, kept after a launch whether the summary step passed or not."""
     if mem:
         _mem_finish(game, job)
+        job.mem_on = False  # kept: run()'s _after_launch_keep does not stop it again
     if fast:
         _agent_rec_finish(game, job, o)
     else:
         _record_fetch(game, job, rec)
+        job.launched["rec_name"] = None  # fetched (or tried): not again at the end
 
 
 NOTICE_NAMES = {"away": "While You Were Gone", "unlock": "a new character unlocked", "summary": "the harvest summary"}
@@ -917,6 +1079,16 @@ def close_notices(game, job, png, st, det, o, step, after_launch=False, most=6):
     if st == "dialog":
         job.fail(step, f"still a dialog after closing {most} notices; frame kept")
     return png, st, det
+
+
+def _keep_saves(job, before, after):
+    """The exact saves of this harvest into the job's folder (local, git-ignored): the save the launch started from and
+    the first one the game wrote after it, for the reference harvests (tools/trace_check.py collect --before/--after)."""
+    for name, data in (("save-before.yankai", before), ("save-after.yankai", after)):
+        if data:
+            with open(os.path.join(job.dir, name), "wb") as f:
+                f.write(data)
+    job.result["saves"] = ["save-before.yankai", "save-after.yankai"]
 
 
 def _same_dialog(a, b):
@@ -1027,6 +1199,28 @@ def forecast_secs(root_before, root_after, wall_secs, reload_at=None, earning=No
     return secs, offline, how
 
 
+_DECODE_LOCK = threading.Lock()
+
+
+def decode_to_json(src, out):
+    """tools/decode_save.py SRC --out OUT: in a subprocess from source; in the frozen helper (.exe) in this process,
+    since there sys.executable is the helper itself, not Python."""
+    if not getattr(sys, "frozen", False):
+        subprocess.run([sys.executable, os.path.join(ROOT, "tools", "decode_save.py"), src, "--out", out],
+                       check=True, capture_output=True, timeout=120)
+        return
+    import contextlib
+    import io
+    import decode_save
+    with _DECODE_LOCK, contextlib.redirect_stdout(io.StringIO()):
+        old = sys.argv
+        sys.argv = ["decode_save.py", src, "--out", out]
+        try:
+            decode_save.main()
+        finally:
+            sys.argv = old
+
+
 def _sim_town(job, data, name):
     """The simulator's town from save bytes (decoded under the job's folder NAME/): (harvest_sim, layout, L, save,
     field)."""
@@ -1036,8 +1230,7 @@ def _sim_town(job, data, name):
     os.makedirs(d, exist_ok=True)
     with open(os.path.join(d, "meta1.yankai"), "wb") as f:
         f.write(data)
-    subprocess.run([sys.executable, os.path.join(ROOT, "tools", "decode_save.py"), os.path.join(d, "meta1.yankai"),
-                    "--out", os.path.join(d, "save.json")], check=True, capture_output=True, timeout=120)
+    decode_to_json(os.path.join(d, "meta1.yankai"), os.path.join(d, "save.json"))
     save = lay.load_save(os.path.join(d, "save.json"))
     lay.CONF["opts"] = {}
     lay.configure(values={}, staff={})
@@ -1231,6 +1424,7 @@ def _mem_start(game, job, o):
 def _mem_finish(game, job):
     """Stop the memory trace and keep it with the job (memtrace.csv) and as a summary in the job's result."""
     from . import memtrace
+    job.mem_on = False
     try:
         info, text = memtrace.stop(game.host)
         with open(os.path.join(job.dir, "memtrace.csv"), "w") as f:
@@ -1368,9 +1562,14 @@ def _log_evidence(job, det, s1, tg, path, camera=None, view=None, model=None):
     try:
         rec = {"job": job.id, "launch": job.id, "time": time.strftime("%Y-%m-%d %H:%M"),
                "cursor": list(tg["px"]), "camera_ok": True, "camera": camera,
-               "view": ({"zoom_dist": view["zoom_dist"],
+               # a pixel picked through the fitted zoom (FIT_AIM_ALONG: the frame was off its view) is a pair of
+               # that camera, not the view's
+               "view": ({"zoom_dist": view.get("aim_zoom") or view["zoom_dist"], "rows": view.get("rows"),
                          "notches_out": (job.result.get("view") or {}).get("notches_out", view["notches_out"]),
-                         "notches_in": view["notches_in"], "how": "standard view (the job's wheel)"}
+                         "notches_in": view["notches_in"], "how": "standard view (the job's wheel)",
+                         # the view the job wheeled to, when the pixel was picked through the fitted zoom
+                         **({"view_zoom": view["zoom_dist"], "view_key": view.get("key")}
+                            if abs((view.get("aim_zoom") or view["zoom_dist"]) - view["zoom_dist"]) > 1e-9 else {})}
                         if view else None),
                "planned_pixel_angle": tg["angle_at_pixel"], "aim_error_deg": err,
                "read": {k: det.get(k) for k in ("x_world", "angle", "angle_sigma", "n_dots")},
@@ -1399,7 +1598,7 @@ def _refit(job):
             job.log(f"REFIT REFUSED, the camera model is kept as it was: {r['refused']}. Check the new pair "
                     "(tools/harvest_model.py refit; --write --force to accept it)")
         v = job.result.get("view") or {}
-        vd = r["views"].get(hm.zkey(v["zoom_dist"])) if v.get("zoom_dist") is not None else None
+        vd = r["views"].get(hm.zkey(v["zoom_dist"], v.get("rows"))) if v.get("zoom_dist") is not None else None
         bad = [k for k, d in r["views"].items() if d["status"] != "ok"]
         job.log(f"camera model refitted on {r['pairs']} exact pairs; standard view: "
                 + (f"{vd['pairs']} pairs, fitted within {vd['fit_max']:.4f}"

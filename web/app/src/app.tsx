@@ -6,6 +6,7 @@ import { lazyScreen } from './lib/lazyScreen';
 import { Glyph, UIIcon } from './components/Icon';
 import { AUTHOR_URL, HOST_URL, SOURCE_URL } from './lib/links';
 import { CrtToggle } from './components/CrtToggle';
+import { GameControls } from './components/GameControls';
 
 // every sheet but the start page, and the demo's walk-through, in chunks of their own (lib/lazyScreen)
 const DemoTour = lazyScreen(() => import('./components/DemoTour'), (m) => m.DemoTour, { quiet: true });
@@ -74,6 +75,7 @@ export function App() {
           ) : null}
           <CrtToggle />
         </div>
+        <GameControls />
       </header> : null}
       {loaded ? <DemoTour /> : null}
 

@@ -850,7 +850,10 @@ SCREEN_Z = 2.0       # full evaluation when the screen estimate is within SCREEN
 SCREEN_CAL = 30      # full evaluations of changed harvests before the screen may reject anything
 KEEP_BESTS = 40      # best states a search keeps for the final pick (the last ones it found)
 KEEP_CLEAN = 20      # ... and the last best ones with no tile breaking the resource-tile rule
-FEASIBLE_PER_SEARCH = 4  # acceptable ones (build sites reached, no pocket) each search hands back
+FEASIBLE_PER_SEARCH = 1  # acceptable ones (build sites reached, no pocket) each search hands back: its bests are
+                         # assessed in check-score order, so the first acceptable one is that search's best acceptable
+SCREEN_MAX_ASSESS = 8    # assessments (12 harvests each) per search when none is acceptable: the final screen of 12
+                         # searches x 40 bests took 244 s of a 120 s search's 364 s (3 Dec, nothing acceptable)
 REPAIR_P = 0.3       # share of building moves that repair a tile out of its harvesters' range, while one is
 REPAIR_WIN = 7       # the repair move looks for slots within this many tiles of the harvester's origin
 
@@ -2271,6 +2274,15 @@ STRATEGY_SEEDS = False
 # fit) on two of the seeds mixed_starts gave the save, when the Fortress is active and the town has build sites
 # (fort-hub, 3 Dec: the Python fortress start needs every site in range and never ran on the 14:48 save's 13 sites)
 HUB_SEEDS = {}
+# {seed: "zone"}: seeds whose start engine-rs builds from scratch, zoned (engine-rs/engine/src/zones.rs zone_start: a
+# launch lane with the Fortress as first hit and its sites round it, a field per harvester, every inert building in
+# one block; variant k for the k-th; caps zone_seeds). main() gives --zone-seeds N of the seeds that would start from
+# the save (then from a random layout) a zoned start (branch zones, 3 Dec; notes/search-research-zones.md).
+ZONE_SEEDS = {}
+# Ruin-and-recreate moves in the engine-rs search (zones.rs ruin_move / block_move; caps ruin): the share of trial
+# moves that lift every building touching a random rectangle and put them back by role, and the share that move a
+# group of inert buildings as one piece. (0, 0): the loop as before. main() sets it from --ruin / --block-move.
+RUIN = {"ruin_p": 0.0, "block_p": 0.0}
 # With --iters, the seed source's piece table runs this many trial moves (bxp anneal strategy_table_trials) instead of
 # its 3 s, so a seeded run gives the same starts on the dev PC and the game PC (the dev PC scores 130-280 in its 3 s).
 STRATEGY_TABLE_TRIALS = 120
@@ -2621,7 +2633,11 @@ def _run_searches_rust(start, tiles, base, launch, seconds, seeds, jobs, iters, 
         req["strategy_seeds"] = True
         req["start"] = _blds_json(start)
         starts = {}
-    named = {} if strat or not rust_caps().get("named_seeds") else HUB_SEEDS
+    named = {} if strat or not rust_caps().get("named_seeds") else dict(HUB_SEEDS)
+    if not strat and rust_caps().get("zone_seeds"):
+        named.update(ZONE_SEEDS)
+    if (RUIN["ruin_p"] or RUIN["block_p"]) and rust_caps().get("ruin"):
+        req.update(RUIN)
     if named:
         req["start"] = _blds_json(start)  # a named seed whose strategy does not fit searches from the save
     if (named or strat) and iters:  # the piece table by count, not time: the same starts on any machine
@@ -3358,16 +3374,37 @@ SYM = {"kWheatField": "w", "kForest": "f", "kBoulder": "o", "kIdleFarm": "M", "k
        "kIdleStoneMine": "X", "kVeteranHut": "T", "kVilla": "U", "kCozyHome": "G", "kSingleFamilyHome": "S",
        "kHauntedHouse": "L", "kSheriffOffice": "Q", "kMausoleum": "Z", "kAdventurersGuild": "Y", "kAlchemist": "A",
        "kBarracks": "B", "kBattlefieldIdol": "C", "kClinic": "D", "kConsulate": "E", "kDesertIdol": "I",
-       "kGraveyardIdol": "J", "kGunsmith": "K", "kSchoolhouse": "P", "kShoemaker": "R", "kWheelwright": "V"}
+       "kGraveyardIdol": "J", "kGunsmith": "K", "kSchoolhouse": "P", "kShoemaker": "R", "kWheelwright": "V",
+       "kDenseWheat": "w", "kGrandTree": "f", "kGraniteSlab": "o"}  # the top-level tiles share their tile's letter
+
+
+def _more_symbols():
+    """One-character symbols after the ASCII ones: a town with every building type (the pro towns,
+    notes/pro-layouts.md) has more types than letters and digits."""
+    yield from "abcdeghijklmnpqrstuvxyzHOW0123456789"
+    used = set(SYM.values())
+    for c in range(0x100, 0x250):  # Latin Extended: left-to-right letters only
+        ch = chr(c)
+        if ch.isalpha() and ch not in used:
+            yield ch
 
 
 def symbols(layout):
-    free = iter("abcdeghijklmnpqrstuvxyzHOW0123456789")
+    free = _more_symbols()
     out = {}
     for b in layout:
-        if b.type not in out:
-            out[b.type] = SYM.get(b.type) or next(free)
+        if b.type not in out:  # a town with more types than symbols shares "?" (pro-apo-zarcos raised StopIteration)
+            out[b.type] = SYM.get(b.type) or next(free, "?")
     return out
+
+
+def png_label(sym, t):
+    """The symbol as the picture writes it: Pillow's default font has ASCII only, so a symbol past the ASCII ones
+    is written as '#n' (n: its place among them, the same in the text legend's order)."""
+    s = sym[t]
+    if s.isascii():
+        return s
+    return "#" + str(sorted(v for v in sym.values() if not v.isascii()).index(s) + 1)
 
 
 def render_txt(layout, tiles, launch, title=""):
@@ -3395,8 +3432,9 @@ def render_txt(layout, tiles, launch, title=""):
     for b in layout:
         k = (sym[b.type], b.name + (" (planned)" if b.planned else "") + (" [scaffold]" if b.state == "kScaffold" else ""))
         seen[k] = seen.get(k, 0) + 1
+    lbl = {v: png_label(sym, t) for t, v in sym.items()}
     for (s, n), k in sorted(seen.items()):
-        lines.append(f"  {s} = {n} x{k}")
+        lines.append(f"  {s} = {n} x{k}" + ("" if s.isascii() else f"  ({lbl[s]} in the picture)"))
     return "\n".join(lines) + "\n"
 
 
@@ -3440,7 +3478,7 @@ def render_png(layout, tiles, path, launch, title=""):
                 d.rectangle([a + 1, b_ - 2, a + S - 2, b_ + 1], fill=col)
         cx, cy = min(cs, key=lambda c: (-c[1], c[0]))
         a, b_ = px(cx, cy)
-        d.text((a + 4, b_ + 3), sym[b.type] + ("?" if b.planned else "") + ("s" if b.state == "kScaffold" else ""),
+        d.text((a + 4, b_ + 3), png_label(sym, b.type) + ("?" if b.planned else "") + ("s" if b.state == "kScaffold" else ""),
                fill=(0, 0, 0) if not b.planned else (230, 230, 230))
     for b in layout:
         if roles(b.type).get("aura") == "house" and not b.planned:
@@ -4202,8 +4240,9 @@ class _StubB:
 
 def selftest_screen_seeds(trials=200):
     """screen_seeds (every seed at once, a seed stops at its first acceptable best) picks what the serial screen
-    (screen_bests, FEASIBLE_PER_SEARCH each) picks, on random check scores and acceptability (assess and check_score
-    stubbed); with want = FEASIBLE_PER_SEARCH its rows are the serial screen's, row for row."""
+    (screen_bests, 4 acceptable each, no cap) picks, on random check scores and acceptability (assess and check_score
+    stubbed); with screen_bests' want and cap (FEASIBLE_PER_SEARCH, SCREEN_MAX_ASSESS) its rows are the serial
+    screen's, row for row."""
     g = globals()
     saved = {k: g[k] for k in ("assess", "check_reach", "FirstBounce")}
     rnd = random.Random(5)
@@ -4236,8 +4275,12 @@ def selftest_screen_seeds(trials=200):
                     table[uid]["a"]["check"] = table[uid]["check"]
                     bests.append(([_StubB(uid)], 0.0, (1.0, (1.0, 0.0))))
                 per.append(bests)
+            # the pick: a seed stopping at its first acceptable best picks what the serial screen with 4 picks (no
+            # assessment cap on either side); the rows: with the same want and cap, screen_seeds' rows are the serial
+            # screen's (screen_bests' defaults: FEASIBLE_PER_SEARCH, SCREEN_MAX_ASSESS)
+            ser_pick = [screen_bests(b, None, None, want=4, max_assess=10 ** 9) for b in per]
+            par = screen_seeds(per, None, None, jobs=1 + t % 3, want=1, log=lambda m: None, max_assess=10 ** 9)
             ser = [screen_bests(b, None, None) for b in per]
-            par = screen_seeds(per, None, None, jobs=1 + t % 3, want=1, log=lambda m: None)
             par4 = screen_seeds(per, None, None, jobs=1 + t % 4, want=FEASIBLE_PER_SEARCH, log=lambda m: None)
             ids = lambda xs: [[r["layout"][0].id for r in o] for o in xs]  # noqa: E731
             lab = lambda xs: [dict(r, label=f"seed {k}") for k, o in enumerate(xs) for r in o]  # noqa: E731
@@ -4246,7 +4289,7 @@ def selftest_screen_seeds(trials=200):
                     return pick_final(lab(xs), tiles=set(), log=lambda m: None) if any(xs) else (None, False)
                 except SystemExit:  # no candidate's launch passes
                     return None, False
-            pa, aa = pick(ser)
+            pa, aa = pick(ser_pick)
             pb, ab = pick(par)
             same = (pa is None and pb is None) or (pa is not None and pb is not None and
                                                    pa["layout"][0].id == pb["layout"][0].id)
@@ -4265,7 +4308,7 @@ def selftest_screen_seeds(trials=200):
     finally:
         g.update(saved)
     print(("OK   " if ok else "FAIL ") + f"screen_seeds: {trials} random screens, the pick == the serial screen's "
-          "(want 1), the rows == its rows (want 4, every launch allowed)")
+          "(want 1), the rows == its rows (same want and cap, every launch allowed)")
     return ok
 
 
@@ -5721,10 +5764,10 @@ def tiles_text(rows):
     return "; ".join(r["text"] for r in show) + (f"; {rest} other boulders bounced enough" if rest else "")
 
 
-def screen_bests(bests, tiles, base, want=FEASIBLE_PER_SEARCH):
-    """A search's last best states (layout, score, launch), assessed newest-check-first until `want` acceptable ones
-    are found (each assess runs 12 Python harvests for the pocket check, so not all of them): [row] with the
-    search score, the check score and the assessment."""
+def screen_bests(bests, tiles, base, want=FEASIBLE_PER_SEARCH, max_assess=SCREEN_MAX_ASSESS):
+    """A search's last best states (layout, score, launch), assessed best-check-first until `want` acceptable ones
+    are found, or `max_assess` were assessed and none was acceptable (each assess runs 12 Python harvests for the
+    pocket check, so not all of them): [row] with the search score, the check score and the assessment."""
     rows, seen = [], set()
     for L, s, ln in bests:
         key = (tuple(b.pos() for b in L), ln[0], tuple(ln[1]), tuple(ln[2]) if len(ln) > 2 else ())
@@ -5738,7 +5781,7 @@ def screen_bests(bests, tiles, base, want=FEASIBLE_PER_SEARCH):
         r.update(assess(r["layout"], tiles, base, r["launch"]))
         out.append(r)
         n_ok += r["ok"]
-        if n_ok >= want:
+        if n_ok >= want or (not n_ok and len(out) >= max_assess):
             break
     return out
 
@@ -5776,14 +5819,15 @@ def sites_unreached_of(L, r1):
     return sum(1 for r in site_rows(L, hv, M) if r["bp"] < min(SITE_REACH_BP, r["left"]) - 1e-9)
 
 
-def screen_seeds(per_seed, tiles, base, jobs=None, deadline=None, want=SCREEN_WANT, log=print):
+def screen_seeds(per_seed, tiles, base, jobs=None, deadline=None, want=SCREEN_WANT, log=print,
+                 max_assess=SCREEN_MAX_ASSESS):
     """screen_bests for every seed at once, on `jobs` processes (default every core), until `deadline` (time.time();
     None: no limit). per_seed: [bests or None] (bests: [(layout, score, launch)]); returns [[row] or None] alike.
 
     Each seed's candidates are deduplicated and ordered by check score as screen_bests does (check scores computed in
     parallel), then assessed in that order, several per seed per round (the free processes shared among the seeds
     still screening), until the seed has `want` acceptable rows whose launch pick_final keeps (no red preview,
-    --first-hit). Rows assessed past that point in a round are dropped, so a seed's rows are exactly the serial
+    --first-hit), or `max_assess` rows and none acceptable. Rows assessed past that point in a round are dropped, so a seed's rows are exactly the serial
     screen's. With want 1 the final pick is the serial screen's (FEASIBLE_PER_SEARCH 4): pick_final takes the best
     check among acceptable rows, and a seed's first acceptable row in check order is its best. What changes: the
     plan's per-seed counts (screened, acceptable) and, past the deadline, the rows of the seeds not finished (logged).
@@ -5826,7 +5870,9 @@ def screen_seeds(per_seed, tiles, base, jobs=None, deadline=None, want=SCREEN_WA
         n_ok = [0] * len(rows_of)
         rounds = n_assessed = 0
         while True:
-            live = [k for k, rows in enumerate(rows_of) if rows and n_ok[k] < want and nxt[k] < len(rows)]
+            # a seed stops at `want` acceptable rows, or after max_assess rows with none acceptable (as screen_bests)
+            live = [k for k, rows in enumerate(rows_of) if rows and n_ok[k] < want and nxt[k] < len(rows)
+                    and (n_ok[k] or len(out[k]) < max_assess)]
             if not live:
                 break
             # the first round always runs: the check scores above take their time before it, and a deadline that
@@ -5843,8 +5889,8 @@ def screen_seeds(per_seed, tiles, base, jobs=None, deadline=None, want=SCREEN_WA
             rounds += 1
             n_assessed += len(batch)
             for k, r in batch:
-                if n_ok[k] >= want:  # this seed already has its rows: speculative work, dropped
-                    continue
+                if n_ok[k] >= want or (not n_ok[k] and len(out[k]) >= max_assess):  # this seed already has its
+                    continue  # rows (or gave up as screen_bests does): speculative work, dropped
                 out[k].append(r)
                 nxt[k] += 1
                 if r["ok"] and FirstBounce(r["layout"], tiles).ok(r["layout"], r["launch"], target):
@@ -6764,6 +6810,16 @@ def main():
     ap.add_argument("--strategy-seeds", action="store_true",
                     help="engine-rs's seed source (engine-rs/engine/src/seeds.rs) picks each seed's start and launch "
                          "(bxp caps strategy_seeds; with an older bxp a note and the usual starts)")
+    ap.add_argument("--zone-seeds", type=int, default=0, metavar="N",
+                    help="N seeds that would start from the save (then from a random layout) start from a zoned start "
+                         "engine-rs builds from scratch (zones.rs; caps zone_seeds): Fortress lane, harvester fields, "
+                         "one inert block")
+    ap.add_argument("--ruin", type=float, default=0.0, metavar="P",
+                    help="share of the search's trial moves that ruin a rectangle and recreate it by role (zones.rs "
+                         "ruin_move; caps ruin; default 0)")
+    ap.add_argument("--block-move", type=float, default=0.0, metavar="P",
+                    help="share of the search's trial moves that move a group of inert buildings as one piece "
+                         "(zones.rs block_move; caps ruin; default 0)")
     ap.add_argument("--no-trap-rules", action="store_true",
                     help="the search's score without the trap check and cover slots (engine-rs opts trap_bounces, "
                          "cover_slot_share; the final pick keeps both)")
@@ -6964,6 +7020,26 @@ def main():
                 if r_ is not None:
                     mix[sd] = r_
                     starts[sd] = (r_[0], r_[1])
+        ZONE_SEEDS.clear()
+        if ENGINE == "rust" and not STRATEGY_SEEDS and a.zone_seeds > 0 and rust_caps().get("zone_seeds"):
+            def _origin(sd):
+                return mix.get(sd, (0, 0, "the save"))[2]
+            free = [sd for sd in seeds if sd not in aims and sd not in HUB_SEEDS]
+            pick = ([sd for sd in free if _origin(sd) == "the save"]
+                    + [sd for sd in free if _origin(sd).startswith("random layout")])[:a.zone_seeds]
+            for sd in sorted(pick):
+                ZONE_SEEDS[sd] = "zone"
+                mix[sd] = (start, full_launch(launch),
+                           f"zoned start {len(ZONE_SEEDS) - 1} (engine-rs zones.rs; the save if it does not fit)")
+                starts[sd] = (mix[sd][0], mix[sd][1])  # not the replaced seed's random layout (review, 3 Dec)
+        elif a.zone_seeds > 0:
+            print("note: --zone-seeds: this bxp has no zoned starts (caps zone_seeds) or the search is not engine-rs; "
+                  "the seeds start as before", flush=True)
+        a.ruin, a.block_move = min(max(a.ruin, 0.0), 0.5), min(max(a.block_move, 0.0), 0.5)  # leave normal moves
+        RUIN["ruin_p"], RUIN["block_p"] = a.ruin, a.block_move
+        if (a.ruin or a.block_move) and not rust_caps().get("ruin"):
+            print("note: --ruin / --block-move: this bxp has no ruin-and-recreate moves (caps ruin); the search runs "
+                  "without them", flush=True)
         for sd, (L, ln, origin) in mix.items():
             if sd in aims:
                 mix[sd] = (L, ln, origin + f", searched in {aims[sd]} aim")
@@ -7024,6 +7100,14 @@ def main():
                                   "best_check": max((r["check"] for r in scr), default=None),
                                   "best_ok_check": max(okc) if okc else None,
                                   "screened": len(scr), "acceptable": len(okc)})
+                if os.environ.get("LAYOUT_DUMP_SEEDS"):  # diagnostics: each seed's screened bests, positions and rows
+                    os.makedirs(os.environ["LAYOUT_DUMP_SEEDS"], exist_ok=True)
+                    json.dump({"seed": sd, "origin": origin, "best_score": s, "rows": [
+                        {**{k: v for k, v in r.items() if k not in ("layout", "launch") and not callable(v)
+                            and isinstance(v, (int, float, str, bool, type(None), list, dict))},
+                         "final": [{"id": b.id, "pos": [b.x, b.y, b.rot], "planned": b.planned} for b in r["layout"]],
+                         "launch_json": _launch_json(r["launch"])} for r in scr]},
+                        open(os.path.join(os.environ["LAYOUT_DUMP_SEEDS"], f"seed-{sd}.json"), "w"), default=str)
                 print(f"  seed {sd}: from {origin}: start {s0:.1f} -> best {s:.1f}; {len(okc)} of {len(scr)} screened "
                       f"bests acceptable" + (f", best acceptable check {max(okc):.1f}" if okc else ""), flush=True)
             for r in known:

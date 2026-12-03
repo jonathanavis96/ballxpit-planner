@@ -302,6 +302,61 @@ def _start_agent(ssh_host, work_name, max_secs, inline, idle_secs, ready_timeout
     return conn, token
 
 
+def connect_local(work_dir, max_secs=7200, idle_secs=120, ready_timeout=60):
+    """The agent on THIS PC, for a helper that runs in the player's own desktop session (local mode on Windows: the
+    player auto-harvest, helper/autoharvest_player.py): the agent's files copied into work_dir\\bxp-agent (under
+    %USERPROFILE%), agent.ps1 started hidden (no scheduled task, no window), connected on 127.0.0.1. Returns
+    (Conn, token)."""
+    d = os.path.join(work_dir, "bxp-agent")
+    os.makedirs(d, exist_ok=True)
+    for name in AGENT_FILES:
+        shutil.copy(os.path.join(AGENT_DIR, name), d)
+    log = os.path.join(d, "agent.log")
+    try:  # one old log kept: the log never grows without end
+        if os.path.getsize(log) > 1_000_000:
+            os.replace(log, log + ".1")
+    except OSError:
+        pass
+    token = secrets.token_hex(16)
+    port = _free_port()
+    ready = os.path.join(d, f"ready-{port}.txt")
+    args_file = os.path.join(d, "agent-args.json")
+    try:
+        os.remove(ready)
+    except OSError:
+        pass
+    with open(args_file, "w") as f:  # agent.ps1 reads and deletes it: the token never
+        json.dump({"port": port, "token": token, "task": "", "max_secs": int(max_secs),  # goes on a command line
+                   "idle_secs": int(idle_secs), "ready": os.path.basename(ready)}, f)
+    kw = {"creationflags": 0x08000000} if os.name == "nt" else {}  # CREATE_NO_WINDOW
+    proc = subprocess.Popen(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                             "-WindowStyle", "Hidden", "-File", os.path.join(d, "agent.ps1")],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kw)
+    t0 = time.monotonic()
+    ok = False
+    try:
+        while not os.path.exists(ready):
+            if proc.poll() is not None or time.monotonic() - t0 > ready_timeout:
+                raise HostError(f"the agent did not start (see {log})")
+            time.sleep(0.05)
+        time.sleep(0.02)
+        sock = socket.create_connection(("127.0.0.1", port), timeout=15)
+        ok = True
+    finally:
+        for p in (ready, args_file):  # agent.ps1 deletes the args itself; a failed start leaves no token behind
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+        if not ok and proc.poll() is None:
+            proc.kill()
+    sock.settimeout(None)
+    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    conn = Conn(sock.makefile("rb", buffering=0), sock.makefile("wb", buffering=0), proc)
+    conn.sock = sock
+    return conn, token
+
+
 class AgentHost(RemoteHost):
     """RemoteHost over the job agent: the same interface (helper/jobs.py and helper/harvest.py use it unchanged), one
     connection, plus waits that run on the game PC (wait_dialog, wait_file_change, wait_text) and the recorder.

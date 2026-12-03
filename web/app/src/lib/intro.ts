@@ -71,6 +71,11 @@ export function afterLine(b: Totals, a: Totals): string {
   return `The workers spread over the town: ${parts.join(', ')}.`;
 }
 
+/** The intro map's width over its height (MapView, compact: the land's columns plus 0.35 + 0.35 of margin over its rows
+ *  plus 0.3 + 0.9), for the bundled town. The start page reserves the map's box from it before intro.json arrives, so
+ *  nothing moves when it does; introSize.test.ts checks it against the data. */
+export const INTRO_AR = 18.7 / 20.2;
+
 /** Replay speed in the intro: a 14 s harvest plays in about 6 s. */
 export const RATE = 2.4;
 export const MOVE = 4.2;

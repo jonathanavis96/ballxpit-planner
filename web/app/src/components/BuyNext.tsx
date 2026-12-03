@@ -12,7 +12,7 @@ import { AimSwitch } from './Replay';
 
 export { cadence } from '../lib/buynext';
 
-const KIND: Record<string, string> = { upgrade: 'Upgrade', build: 'Build', land: 'Land', bundle: 'Bundle' };
+const KIND: Record<string, string> = { upgrade: 'Upgrade', build: 'Build', land: 'Land', bundle: 'Bundle', replace: 'Replace', level: 'Level' };
 
 function signedH(v: number): string {
   return `${v >= 0 ? '+' : '−'}${num1(Math.abs(v))}`;
@@ -88,6 +88,21 @@ export function BuyNextPanel() {
             {RES.map((r) => <span key={r} class="chip chip-soft"><ResIcon res={r} size={14} /> {num((out.income_h[r] ?? 0) / out.harvests_per_hour)}</span>)}
             <span class="muted">(gold includes a run's)</span>
           </p>
+          {out.plan && (() => {
+            const pl = out.plan;
+            // null hours: never (a resource the plan is short of with no income)
+            const hrs = (r: Res) => pl.hours[r] ?? Infinity;
+            const top = [...RES].sort((a, b) => (hrs(a) === hrs(b) ? 0 : hrs(b) > hrs(a) ? 1 : -1))[0];
+            // never (no income for a resource it is short of): no line, as a duration it says nothing useful
+            if (pl.plan_h == null || pl.plan_h_now == null) return null;
+            return (
+              <p class="hint buy-plan">
+                Values by need: everything you own maxed and every blueprint you do not own built takes about {duration(pl.plan_h ?? Infinity)} of
+                play{out.relayout?.used ? ` re-laid (${duration(pl.plan_h_now ?? Infinity)} as the town stands)` : ''}. {RES_NAME[top][0].toUpperCase()}{RES_NAME[top].slice(1)} holds
+                it up most, so a unit of it is worth most; a resource you will have plenty of counts for little.
+              </p>
+            );
+          })()}
           {out.rows.length ? (
             <ol class="buy-rank">
               {out.rows.map((r, i) => (
@@ -127,6 +142,13 @@ export function BuyNextPanel() {
               <ul>{out.harvesters.map((h) => <li key={h.id} class={h.saturated ? 'sat' : ''}>{h.text}</li>)}</ul>
             </details>
           )}
+          {(out.levels?.length ?? 0) > 0 && (
+            <details class="buy-more">
+              <summary>House abilities at their next tier ({out.levels!.length})</summary>
+              <p class="hint">Not bought: each tier comes with the resident's level. The gain is on today's layout, so you know whose levels pay.</p>
+              <ul>{out.levels!.map((r) => <li key={r.key}><span>{r.label ?? r.name}</span>: <b class="gain">{signedH(r.gain_h ?? 0)}/h</b></li>)}</ul>
+            </details>
+          )}
           {out.unranked.length > 0 && (
             <details class="buy-more">
               <summary>Not ranked ({out.unranked.length})</summary>
@@ -152,18 +174,19 @@ function Working({ p }: { p: BuyNextProgress }) {
 function BuyItem({ r, i, open, onToggle, detail, mapInfo, baseCells }: { r: BuyRow; i: number; open: boolean; onToggle: () => void; detail?: BuyDetail;
   mapInfo: MapInfo | null; baseCells: Record<number, Cell[]> | null }) {
   const id = `buy-d-${i}`;
-  const icon = r.type ?? 'kLand';
+  const icon = r.type ?? r.from_type ?? 'kLand';
   return (
     <li class={`buy-row kind-${r.kind}${open ? ' is-open' : ''}${r.unlock ? ' is-unlock' : ''}`} style={reducedMotion.value ? undefined : { animationDelay: `${Math.min(i, 12) * 40}ms` }}>
       <button type="button" class="buy-main" aria-expanded={open} aria-controls={id} onClick={onToggle}>
         <span class="rank-no">{i + 1}</span>
         <span class="buy-what">
-          <span class="buy-label">{r.type ? <BuildingIcon type={icon} size={22} /> : <span class="land-glyph" aria-hidden="true" />}{r.label}</span>
+          <span class="buy-label">{r.type || r.from_type ? <BuildingIcon type={icon} size={22} /> : <span class="land-glyph" aria-hidden="true" />}{r.label}</span>
           <span class="buy-why">{r.why}</span>
         </span>
         <span class={`tag tag-kind`}>{r.unlock ? 'Unlock first' : KIND[r.kind]}</span>
         <span class="buy-cost">{costText(r.cost as Cost)}</span>
-        <span class="buy-gain"><b>{signedH(r.gain_h ?? 0)}</b><small>/h</small></span>
+        <span class="buy-gain"><b>{signedH(r.gain_h ?? 0)}</b><small>/h</small>
+          {r.gain_now_h !== undefined && <small class="buy-today" title="On today's layout; the big number is after re-laying the town with it">today {signedH(r.gain_now_h)}</small>}</span>
         <span class="buy-pay">{r.payback_h == null ? 'never' : duration(r.payback_h)}<small> payback</small></span>
         <span class={`tag ${r.afford_now ? 'tag-afford' : 'tag-short'}`}>{affordText(r)}</span>
       </button>
@@ -233,9 +256,9 @@ function MiniMap({ m, d, baseCells }: { m: MapInfo; d: BuyDetail; baseCells: Rec
         const [cx, cy] = d.chunk!;
         return <rect class="bm-land" x={X(cx * 8)} y={Y(cy * 6 + 5)} width={8 * S} height={6 * S} />;
       })()}
-      {m.buildings.filter((b) => !moved.has(b.id) && b.id !== d.removed?.id).map((b) =>
+      {m.buildings.filter((b) => !moved.has(b.id) && !d.removed.some((x) => x.id === b.id)).map((b) =>
         <g key={b.id} class={`bm-b${d.upgraded.includes(b.id) ? ' bm-up' : ''}`}>{cellRects(baseCells?.[b.id] ?? b.cells, 'bm-cell', RES_FILL[b.type] ?? ROLE_FILL[b.role] ?? 'var(--r-other)')}</g>)}
-      {d.removed && <g class="bm-removed">{cellRects(d.removed.cells, 'bm-cell')}</g>}
+      {d.removed.length > 0 && <g class="bm-removed">{d.removed.map((x) => cellRects(x.cells, 'bm-cell'))}</g>}
       {d.moves.map((mv) => (
         <g key={`mv${mv.id}`}>
           <g class="bm-ghost">{cellRects(mv.from, 'bm-cell')}</g>

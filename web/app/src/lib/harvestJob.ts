@@ -6,12 +6,12 @@ import type { ForecastRange, Helper, Job } from '../helper/client';
 
 /** Why "Harvest now" cannot run, in plain words, or null when it can. The first reason that applies wins. */
 export function harvestBlocker(o: {
-  helper: Helper | null; mode: 'manual' | 'auto'; plan: Plan | null; check: PlanCheck | null; running: boolean;
+  helper: Helper | null; mode: 'manual' | 'auto'; plan: Plan | null; check: PlanCheck | null; running: boolean; noSave?: boolean;
 }): string | null {
   if (o.mode !== 'auto') return 'Manual mode: you launch the harvest yourself. Switch to Fully automated to let the helper do it.';
   if (!o.helper) return 'The helper is not connected. Connect it on the PC with the game to harvest from here.';
   if (o.running) return 'The helper is busy with a job: wait for it to finish.';
-  if (!o.check) return 'Checking the layout against your save…';
+  if (!o.check) return o.noSave ? 'Open your save first: the layout is checked against it.' : 'Checking the layout against your save…';
   if (!o.check.ok) return `The save writer refuses this layout (${o.check.refused}), so the helper cannot write it.`;
   if (!o.plan?.launch_exact) return 'This layout has no exact launch yet: wait for its score to finish.';
   return null;

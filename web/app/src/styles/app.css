@@ -411,7 +411,7 @@ tfoot th, tfoot td { font-weight: 700; border-bottom: 0; color: var(--gold-2); }
 .screen-start { padding-top: var(--s4); padding-bottom: var(--s4); }
 .hero { display: grid; grid-template-columns: minmax(0, 820px) minmax(0, 680px); justify-content: space-between; gap: var(--s6); align-items: center; }
 /* the intro no taller than the text beside it, so the hero is one block with no empty band above or below the text */
-.hero .intro .map svg { max-height: min(50vh, 420px); }
+.hero .intro .map svg { max-height: min(50vh, 420px); } /* below 1280 px; a wide window sizes the map below */
 .hero-copy { display: flex; flex-direction: column; }
 /* the brand bar: wordmark left, CRT switch right, a seam under both, so the switch never sits in the headline */
 .hero-brand { display: flex; align-items: center; justify-content: space-between; gap: var(--s3);
@@ -439,6 +439,39 @@ tfoot th, tfoot td { font-weight: 700; border-bottom: 0; color: var(--gold-2); }
 .hero-notes .hero-helper { display: inline; color: var(--gold-2); text-decoration: underline; text-underline-offset: 3px;
   font-weight: 600; padding: 12px 4px; margin: -12px -4px; min-height: 0; min-width: 0; }
 .hero-copy > .error { margin: var(--s2) 0 0; }
+/* A wide window: the text in its own column, the intro filling the rest of the row, its caption and counts in a column
+   beside the map (not over it). The map is 26rem tall, more on a window over 1040 px high (40vh, up to 30rem) and never so wide that
+   the column beside it falls under 17rem; its box comes from that height and the map's shape (--map-ar, set by
+   Intro.tsx), so the panel is the same size before intro.json arrives as after (no layout shift). */
+@media (min-width: 1280px) {
+  .hero { container-type: inline-size; grid-template-columns: min(44rem, 46%) minmax(0, 1fr); justify-content: stretch; gap: var(--s6);
+    margin-bottom: calc(var(--s4) - var(--s5)); }
+  .hero .lede, .hero-notes { max-width: none; }
+  .hero h1 { font-size: clamp(2rem, 1.3rem + 2.2vw, 3.5rem); }
+  .hero .intro {
+    --panel-w: calc(100cqw - min(44rem, 46cqw) - var(--s6));
+    --map-h: min(clamp(26rem, 40vh, 30rem), (var(--panel-w) - 17rem - 2px) / var(--map-ar));
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto minmax(0, 1fr);
+    height: calc(var(--map-h) + 2px); /* the map and the panel's border: the same before the data arrives as after */
+  }
+  .hero .intro-stage { grid-column: 2; grid-row: 1 / -1; min-height: 0; height: var(--map-h); width: calc(var(--map-h) * var(--map-ar));
+    border-left: 1px solid var(--seam); background: var(--pit-0); }
+  .hero .intro.is-loading .intro-stage { aspect-ratio: auto; }
+  .hero .intro .map, .hero .intro .map svg { width: 100%; height: 100%; max-height: none; }
+  .hero .intro-cap { position: static; grid-column: 1; grid-row: 1; max-width: none; gap: 4px; padding: var(--s4) var(--s4) var(--s3);
+    background: none; border: 0; border-radius: 0; box-shadow: none; }
+  .hero .intro-cap b { font-size: var(--t-l); }
+  .hero .intro-foot { grid-column: 1; grid-row: 2; align-self: end; flex-wrap: wrap; align-items: flex-end; gap: var(--s2) var(--s3);
+    padding: var(--s3) var(--s3) var(--s3) var(--s4); }
+  .hero .intro-counts, .hero .intro-compare { flex: 1 1 100%; gap: 6px 14px; }
+  .hero .intro-dots { margin-right: auto; align-self: center; }
+}
+/* wider still: the counts one to a line, the caption's title and text a size up */
+@media (min-width: 1600px) {
+  .hero .intro-counts, .hero .intro-compare { flex-direction: column; align-items: flex-start; }
+  .hero .intro-cap b { font-size: var(--t-xl); }
+  .hero .intro-sub { font-size: var(--t-m); }
+}
 .pit-art { width: 100%; height: auto; display: block; border-radius: 10px; background: #120d09; border: 1px solid var(--seam); box-shadow: var(--shadow-1); }
 .modes { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s3) var(--s4); }
 .modes-h { grid-column: 1 / -1; font-size: var(--t-xl); margin: 0; }
@@ -967,6 +1000,7 @@ tfoot th, tfoot td { font-weight: 700; border-bottom: 0; color: var(--gold-2); }
 .buy-cost { color: var(--bone-2); }
 .buy-gain { font: 700 var(--t-l) / 1 var(--f-label); color: var(--ok); text-align: right; font-variant-numeric: tabular-nums; }
 .buy-gain small, .buy-pay small { font-size: var(--t-xs); color: var(--bone-3); font-weight: 600; }
+.buy-gain .buy-today { display: block; margin-top: 2px; font-weight: 500; white-space: nowrap; }
 .buy-pay { text-align: right; font: 600 var(--t-s) / 1.2 var(--f-label); color: var(--bone); font-variant-numeric: tabular-nums; }
 .buy-main .tag { justify-self: end; }
 .land-glyph { width: 22px; height: 22px; display: inline-block; background: repeating-linear-gradient(45deg, var(--dirt), var(--dirt) 3px, var(--seam-2) 3px, var(--seam-2) 6px); border: 1px solid var(--seam-2); }
@@ -1042,3 +1076,61 @@ tfoot th, tfoot td { font-weight: 700; border-bottom: 0; color: var(--gold-2); }
 /* a sheet whose chunk is still on its way (lib/lazyScreen): hold its room so the footer does not jump */
 .lazy-wait { min-height: 60vh; }
 .lazy-failed { margin: var(--s6) auto; max-width: 40rem; color: var(--bad); }
+
+/* The auto-harvest switch (components/AutoHarvest.tsx), inside the Harvest now card's column */
+.auto-harvest { margin-top: var(--s4); border: 1px solid var(--seam-2); border-radius: var(--radius); padding: var(--s4); background: var(--pit-2); }
+.ah-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s4); align-items: center; }
+.auto-harvest h3 { margin: 0 0 var(--s2); font-size: var(--t-l); }
+.ah-lede { margin: 0; max-width: 62ch; color: var(--bone-2); font-size: var(--t-s); }
+.ah-line { margin: var(--s3) 0 0; color: var(--bone-2); font-size: var(--t-s); }
+.ah-switch { display: inline-flex; align-items: center; gap: 10px; min-width: 7rem; padding: 8px 14px 8px 8px; border-radius: 999px; border: 1px solid var(--seam-2); background: var(--pit-1); color: var(--bone-2); font: 700 var(--t-s) / 1 var(--f-label); cursor: pointer; }
+.ah-switch .ah-knob { width: 34px; height: 20px; border-radius: 999px; background: var(--pit-3); position: relative; transition: background 0.15s; }
+.ah-switch .ah-knob::after { content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--bone-3); transition: transform 0.15s, background 0.15s; }
+.ah-switch.is-on { border-color: rgba(233, 184, 75, 0.6); color: var(--gold-2); }
+.ah-switch.is-on .ah-knob { background: rgba(233, 184, 75, 0.35); }
+.ah-switch.is-on .ah-knob::after { transform: translateX(14px); background: var(--gold); }
+.ah-switch:disabled { opacity: 0.55; cursor: not-allowed; }
+.ah-switch:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .ah-switch .ah-knob, .ah-switch .ah-knob::after { transition: none; } }
+@media (max-width: 640px) { .ah-head { grid-template-columns: 1fr; } }
+
+/* ---------------------------------------------------------------- game controls (components/GameControls.tsx) */
+/* a row of its own under the sheets, right-aligned: only while a helper is connected */
+.game-controls { order: 4; flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--s2);
+  border-top: 1px solid var(--seam); padding-top: var(--s2); }
+.gc-btn { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 14px; border-radius: var(--radius);
+  font: 600 var(--t-m) / 1 var(--f-label); color: var(--bone); background: var(--pit-3); border: 1px solid var(--seam-2); cursor: pointer; white-space: nowrap; }
+.gc-btn:hover:not(:disabled) { border-color: var(--gold); color: var(--gold-2); }
+.gc-btn:disabled { opacity: 0.55; cursor: default; }
+.gc-btn.gc-primary { color: var(--gold-ink); background: linear-gradient(var(--gold-2), var(--gold)); border-color: transparent; box-shadow: inset 0 -3px 0 rgba(0, 0, 0, 0.22); }
+.gc-btn.gc-primary:hover:not(:disabled) { color: var(--gold-ink); filter: brightness(1.06); }
+.gc-btn.gc-primary:disabled { opacity: 0.8; }
+.gc-clock { font-variant-numeric: tabular-nums; opacity: 0.8; }
+.gc-short { display: none; }
+.gc-job.is-done { color: var(--ok); } .gc-job.is-failed { color: var(--bad); }
+.gc-auto { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding-left: var(--s2); border-left: 1px solid var(--seam); }
+.gc-switch { display: inline-flex; align-items: center; gap: 8px; min-height: 28px; padding: 0; background: none; border: 0; color: var(--bone); cursor: pointer;
+  font: 600 var(--t-m) / 1 var(--f-label); }
+.gc-switch:disabled { opacity: 0.55; cursor: default; }
+.gc-knob { position: relative; width: 40px; height: 22px; border-radius: 999px; background: var(--pit-3); border: 1px solid var(--seam-2); flex: none; }
+.gc-knob::after { content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--bone-3); transition: left 0.15s; }
+.gc-switch[aria-checked='true'] .gc-knob { background: #4a6a33; border-color: #6c8f4c; }
+.gc-switch[aria-checked='true'] .gc-knob::after { left: 20px; background: var(--bone); }
+.gc-auto-line { font: 600 var(--t-xs) / 1.2 var(--f-label); color: var(--bone-3); max-width: 22ch; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gc-auto-line.is-on { color: var(--ok); }
+.gc-panel { position: absolute; top: calc(100% + 4px); right: var(--s5); z-index: 30; width: min(620px, calc(100vw - 16px)); max-height: 75vh; overflow: auto;
+  padding: var(--s4); padding-top: var(--s5); background: var(--pit-1); border: 1px solid var(--seam-2); border-radius: var(--radius); box-shadow: var(--shadow-float); }
+.gc-panel .gc-close { position: absolute; top: 6px; right: 6px; }
+.gc-panel .confirm { margin: 0; }
+.gc-panel .hn-job { margin-top: 0; }
+.hn-video { display: block; width: 100%; margin-top: var(--s2); border-radius: var(--radius); background: #000; }
+@media (max-width: 900px) { .gc-panel { right: 8px; } }
+@media (max-width: 560px) {
+  .game-controls { justify-content: space-between; gap: 6px; flex-wrap: nowrap; }
+  .gc-clock { display: none; }
+  .gc-btn { padding: 0 10px; font-size: var(--t-s); gap: 6px; }
+  .gc-long { display: none; } .gc-short { display: inline; }
+  .gc-auto { padding-left: 6px; }
+  .gc-switch { font-size: var(--t-s); }
+  .gc-auto-line { max-width: 14ch; }
+}

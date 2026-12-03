@@ -464,10 +464,11 @@ export async function followJob(h: Helper, id: string, onJob: (j: Job) => void):
     if (j.status !== 'running') {
       let loaded = false;
       // a finished harvest changed the save too (the game wrote it after the harvest), whether or not it wrote first
-      if (j.status === 'done' && (j.kind === 'restore' || j.kind === 'harvest' || j.result?.written) && !h.mock) {
+      if (j.status === 'done' && (j.kind === 'restore' || j.kind === 'harvest' || j.kind === 'now' || j.result?.written) && !h.mock) {
         const bytes = await h.save();
         if (!current()) return null;
-        await (j.kind === 'restore' ? loadSave(bytes, 'meta1.yankai') : loadAppliedSave(bytes)).catch(() => undefined);
+        // New layout + harvest ('now') wrote a layout this page never saw: read it as a fresh save, as after a restore
+        await (j.kind === 'restore' || j.kind === 'now' ? loadSave(bytes, 'meta1.yankai') : loadAppliedSave(bytes)).catch(() => undefined);
         loaded = true;
       }
       void refreshHelper();

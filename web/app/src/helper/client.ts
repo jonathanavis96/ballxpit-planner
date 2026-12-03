@@ -17,8 +17,19 @@ export interface HelperStatus {
   /** the player's frame rate for the simulator (helper/framerate.py resolve): fps and frame-time jitter measured from
    *  the game's memory, else from its settings and the monitor; fps null: unknown. Absent: an older helper. */
   frame_rate?: HelperFrameRate | null;
+  /** which game controls this helper offers (helper/control.py capabilities); absent: an older helper, Harvest now only */
+  controls?: HelperControls;
   /** the helper .exe's self-update (helper/update.py Updater.status). Absent: a helper from before it. */
   update?: HelperUpdate | null;
+}
+export interface HelperControls {
+  /** New layout + harvest: the helper can search a layout itself (a source checkout, not the packaged helper) */
+  new_layout: boolean;
+  /** the helper's own auto-harvest can run on its PC (helper/autoharvest_player.py): its switch and status
+   *  (GET/POST /api/autoharvest) */
+  auto_harvest: boolean;
+  /** GET /api/job/<id>/video serves a harvest's recording */
+  video?: boolean;
 }
 /** The self-update as the helper reports it. `active` false: a run from source, which never updates itself. */
 export interface HelperUpdate {
@@ -41,7 +52,8 @@ export interface JobStep { name: string; ok: boolean | null; detail: string; at?
 /** One resource in the harvest job's forecast (tools/harvest_sim.forecast: 64 seeded runs). */
 export interface ForecastRange { median: number; p10: number; p90: number }
 export interface Job {
-  id: string; kind: 'apply' | 'restore' | 'harvest'; status: 'running' | 'done' | 'failed'; steps: JobStep[]; log: string[];
+  /** 'now': New layout + harvest (search, write, harvest: helper/now.py) */
+  id: string; kind: 'apply' | 'restore' | 'harvest' | 'now'; status: 'running' | 'done' | 'failed'; steps: JobStep[]; log: string[];
   result?: {
     backup?: string; moved?: unknown[]; written?: boolean; restored?: string; pre_restore_backup?: string;
     /** the job replaced at least one save file (a restore that failed part way included) */
@@ -80,6 +92,19 @@ export interface Helper {
    *  needs them, start the game, Continue, harvest mode, aim, check, launch, read the save back. Resolves to the job's
    *  id; a plan without launch_exact, or one the helper refuses outright, rejects before anything is touched. */
   harvest(plan: Plan, options: HarvestOptions): Promise<string>;
+  /** New layout + harvest (POST /api/newlayout, helper/control.py): the game saved and closed, a layout searched on
+   *  that save, written, the game started and harvested. Resolves to the job's id (kind 'now'). Only when
+   *  status().controls.new_layout. */
+  newLayout(options: { dry_run?: boolean }): Promise<string>;
+  /** The auto-harvest switch and what it is doing (GET /api/autoharvest, helper/autoharvest_player.py). OFF unless the
+   *  player turns it on; status().controls.auto_harvest says whether it can run on that helper. Older helpers answer
+   *  404: HelperError 'other'. */
+  autoHarvest(): Promise<AutoHarvestStatus>;
+  /** Turn it on or off (POST /api/autoharvest); the helper keeps the choice. HelperError 'busy' (409) when it cannot
+   *  run on that helper (its message says why). */
+  setAutoHarvest(on: boolean): Promise<AutoHarvestStatus>;
+  /** A harvest's recording as an object URL (GET /api/job/<id>/video, with the token); revoke it when done. */
+  video(id: string): Promise<string>;
   backups(): Promise<Backup[]>;
   restore(id: string, relaunch: boolean): Promise<string>;
   /** The game's own character art, read by the helper from the install on its PC: character type -> object URL of a
@@ -101,6 +126,22 @@ export interface Helper {
   /** The self-update: switch automatic updates on or off, or install the available version now (between jobs; the
    *  helper restarts, which takes a few seconds). Resolves to the new update status. */
   update(change: { auto?: boolean; install?: boolean; check?: boolean }): Promise<HelperUpdate>;
+}
+
+/** GET /api/autoharvest (helper/autoharvest_player.py status()). */
+export interface AutoHarvestStatus {
+  on: boolean;
+  supported: boolean;
+  why_unsupported?: string | null;
+  /** off, on, waiting, not in front, you are here, not ready, busy, harvested, harvest failed, no save, unsupported */
+  reason?: string;
+  detail?: string;
+  last_tick?: string | null;
+  next_look_at?: string | null;
+  harvest_due_at?: string | null;
+  last_harvest?: { at: string; job: string; status: string; gathered?: Record<string, number> | null } | null;
+  fail_streak?: number;
+  away_secs?: number;
 }
 
 /** The options the page sends with a harvest (helper/harvest.py DEFAULTS; the helper ignores any others). */
@@ -184,6 +225,7 @@ export function realHelper(token: string, base = HELPER_URL): Helper {
     if (r.status === 400 && body.refused === 'not_acceptable') throw new HelperError(why, 'refused');
     if (r.status === 401) throw new HelperError('The helper refused the token. Copy it again from the helper window.', 'token');
     if (r.status === 403) throw new HelperError(`The helper does not accept requests from this page (${why}).`, 'origin');
+    if (r.status === 409 && !body.job && /^the game is in use/i.test(why)) throw new HelperError(`Not started: ${why}. Try again when it is free.`, 'busy');
     if (r.status === 409) throw new HelperError(`The helper is busy with another job (${why}).`, 'busy', body.job);
     if (r.status === 502) throw new HelperError(`The helper cannot reach the game PC (${why}).`, 'unreachable');
     throw new HelperError(`The helper said: ${why}`, 'other');
@@ -200,6 +242,10 @@ export function realHelper(token: string, base = HELPER_URL): Helper {
     job: (id) => json(`/api/job/${encodeURIComponent(id)}`),
     screenshot: async (id) => URL.createObjectURL(await (await req(`/api/job/${encodeURIComponent(id)}/screenshot`)).blob()),
     harvest: async (plan, options) => (await post<{ job: string }>('/api/harvest', harvestBody(plan, options))).job,
+    newLayout: async (options) => (await post<{ job: string }>('/api/newlayout', { options: { dry_run: options.dry_run === true } })).job,
+    autoHarvest: () => json('/api/autoharvest'),
+    setAutoHarvest: (on) => post('/api/autoharvest', { on }),
+    video: async (id) => URL.createObjectURL(await (await req(`/api/job/${encodeURIComponent(id)}/video`)).blob()),
     backups: () => json('/api/backups'),
     restore: async (id, relaunch) => (await post<{ job: string }>('/api/restore', { id, relaunch })).job,
     characterArt: async () => {
@@ -264,18 +310,27 @@ const HARVEST_STEPS: [string, string, number][] = [
 const DEMO_FORECAST = { gold: { median: 412, p10: 380, p90: 446 }, stone: { median: 96, p10: 84, p90: 109 },
   wheat: { median: 233, p10: 211, p90: 252 }, wood: { median: 151, p10: 137, p90: 166 } };
 const DEMO_GATHERED = { kGold: 425, kStone: 91, kWheat: 238, kWood: 148 };
+// New layout + harvest (helper/now.py with a search): the steps before the harvest's own
+const NEW_LAYOUT_STEPS: [string, string, number][] = [
+  ['game window', 'running, window on the game monitor', 300],
+  ['save and quit', 'saved through the pause menu; Balls.exe closed', 1400],
+  ['copy the save', 'meta1.yankai copied', 400],
+  ['search', '120 s budget, goal build, scripted aim: done (simulated)', 2600],
+  ...HARVEST_STEPS.filter(([n]) => n !== 'quit the game' && n !== 'read the save'),
+];
 
 export function mockHelper(bytes: () => Uint8Array | null): Helper {
-  const jobs = new Map<string, { t0: number; kind: 'apply' | 'restore' | 'harvest'; steps: string[][]; ms?: number[] }>();
+  const jobs = new Map<string, { t0: number; kind: Job['kind']; steps: string[][]; ms?: number[] }>();
   const files = ['meta1.yankai', 'meta1_backup.yankai', 'saveslotinfo.balls', 'SHA1SUMS.txt', 'plan.json'];
   const backups: Backup[] = [
     { id: '20261202-111602', time: '2026-12-02T11:16:02', files, note: 'before layout write', verified: true },
     { id: '20261202-043110', time: '2026-12-02T04:31:10', files, note: 'before layout write', verified: true },
   ];
+  let auto: AutoHarvestStatus = { on: false, supported: true, reason: 'off', detail: 'switched off', away_secs: 600 };
   const pad = (n: number) => String(n).padStart(2, '0');
   const local = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
   const ts = () => local().replace(/[-:]/g, '').replace('T', '-');
-  const start = (kind: 'apply' | 'restore' | 'harvest', steps: string[][], ms?: number[]) => {
+  const start = (kind: Job['kind'], steps: string[][], ms?: number[]) => {
     const id = `${ts()}-${kind}-${Math.random().toString(16).slice(2, 8)}`;
     jobs.set(id, { t0: Date.now(), kind, steps, ms });
     return id;
@@ -283,7 +338,8 @@ export function mockHelper(bytes: () => Uint8Array | null): Helper {
   return {
     mock: true,
     status: async () => ({ version: 'demo', mode: 'local', game_running: true, save_path: 'C:\\Users\\you\\AppData\\LocalLow\\Kenny Sun\\BALL x PIT\\meta1.yankai',
-      save_mtime: 1796203124, save_sha1: 'demo', cloud_synced: true, backups: backups.length, job: null }),
+      save_mtime: 1796203124, save_sha1: 'demo', cloud_synced: true, backups: backups.length, job: null,
+      controls: { new_layout: true, auto_harvest: true, video: false } }),
     save: async () => { const b = bytes(); if (!b) throw new HelperError('No save in the demo yet.', 'other'); return b; },
     check: async (plan) => {
       // the demo answers what the real helper would: the save writer's own check, on the save loaded here
@@ -308,6 +364,8 @@ export function mockHelper(bytes: () => Uint8Array | null): Helper {
       return start('harvest', HARVEST_STEPS.map(([name, d]) => [name, d.replace('{ts}', id).replace('{n}', String(n)).replace('{moved}', String(c?.changes.length ?? 0))]),
         HARVEST_STEPS.map((x) => x[2]));
     },
+    newLayout: async () => start('now', NEW_LAYOUT_STEPS.map(([n, d]) => [n, d]), NEW_LAYOUT_STEPS.map((x) => x[2])),
+    video: async () => { throw new HelperError('The demo records no video.', 'other'); },
     job: async (id) => {
       const j = jobs.get(id);
       if (!j) throw new HelperError('No such job.', 'other');
@@ -318,7 +376,7 @@ export function mockHelper(bytes: () => Uint8Array | null): Helper {
       const steps: JobStep[] = j.steps.map(([name, detail], i) => (i < done
         ? { name, ok: true, detail, at: ends[i] / 1000, secs: ms[i] / 1000 } : { name, ok: null, detail: '' }));
       const finished = done >= j.steps.length;
-      const result: Job['result'] = !finished ? undefined : j.kind === 'harvest'
+      const result: Job['result'] = !finished ? undefined : j.kind === 'harvest' || j.kind === 'now'
         ? { written: true, save_changed: true, forecast: DEMO_FORECAST, gathered: DEMO_GATHERED,
           timings: steps.map((x) => ({ step: x.name, secs: x.secs ?? null, at: x.at ?? null })) }
         : { written: j.kind === 'apply' };
@@ -337,6 +395,12 @@ export function mockHelper(bytes: () => Uint8Array | null): Helper {
     scene: async () => { throw new HelperError('The demo has no game scene.', 'other'); },
     liveInfo: async () => ({ available: false, reason: 'the demo has no game to watch', max_fps: 0 }),
     liveFrame: async () => { throw new HelperError('The demo has no game to watch.', 'other'); },
+    autoHarvest: async () => ({ ...auto }),
+    setAutoHarvest: async (on) => {
+      auto = { ...auto, on, reason: on ? 'you are here' : 'off',
+        detail: on ? 'The demo player is always at the PC: it would harvest 10 minutes after the last key or mouse move.' : 'switched off' };
+      return { ...auto };
+    },
     update: async () => { throw new HelperError('The demo helper does not update.', 'other'); },
   };
 }

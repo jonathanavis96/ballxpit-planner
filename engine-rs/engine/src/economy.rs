@@ -133,6 +133,11 @@ pub struct EconOpts {
     pub market: String,
     /// Share of the next unit's sell price the floor uses.
     pub market_sell_share: f64,
+    /// What the resource values weigh (derive_values): "next" (the shopping list) or "plan" (the full plan: every
+    /// owned building maxed, every blueprint not owned built and raised; plan_values).
+    pub value_basis: String,
+    /// Plan values: the smooth max's power, a whole number.
+    pub plan_p: f64,
     /// TRAPS (layout.TRAP_BOUNCES; 0: off): a simulated harvest in which a worker passes this many bounces (walls
     /// included) has a worker wedged for the rest of the harvest (the game has no anti-stuck rule). When such runs
     /// lift the mean value of the score's runs, the score's harvest is the mean of the other runs (harvest::TrapRule;
@@ -226,6 +231,8 @@ impl Default for EconOpts {
             frag_penalty: 0.0,
             market: "save".into(),
             market_sell_share: 1.0,
+            value_basis: "next".into(),
+            plan_p: 4.0,
             trap_bounces: 0.0,
             cover_slot_share: 0.0,
         }
@@ -261,6 +268,8 @@ pub struct RuleOpts {
     pub frag_penalty: Option<f64>,
     pub market: Option<String>,
     pub market_sell_share: Option<f64>,
+    pub value_basis: Option<String>,
+    pub plan_p: Option<f64>,
     pub trap_bounces: Option<f64>,
     pub cover_slot_share: Option<f64>,
 }
@@ -287,6 +296,8 @@ impl RuleOpts {
                 _ => None,
             }),
             market_sell_share: f("market_sell_share"),
+            value_basis: o.get("value_basis").and_then(|x| x.as_str()).map(|x| x.to_string()),
+            plan_p: f("plan_p"),
             trap_bounces: f("trap_bounces"),
             cover_slot_share: f("cover_slot_share"),
         }
@@ -308,6 +319,8 @@ impl RuleOpts {
             "frag_penalty" => self.frag_penalty = x(),
             "market" => self.market = Some(v.to_string()),
             "market_sell_share" => self.market_sell_share = x(),
+            "value_basis" => self.value_basis = Some(v.to_string()),
+            "plan_p" => self.plan_p = x(),
             "trap_bounces" => self.trap_bounces = x(),
             "cover_slot_share" => self.cover_slot_share = x(),
             _ => return false,
@@ -315,9 +328,10 @@ impl RuleOpts {
         true
     }
 
-    pub const KEYS: [&'static str; 14] = [
+    pub const KEYS: [&'static str; 16] = [
         "dead_penalty", "dead_min_bounces", "dead_min_hit", "site_range_harvests", "fort_site_penalty", "fort_hub_weight",
         "fort_site_potential", "inert_bounce_penalty", "site_job_penalty", "frag_penalty", "market", "market_sell_share",
+        "value_basis", "plan_p",
         "trap_bounces", "cover_slot_share",
     ];
 }
@@ -358,6 +372,7 @@ pub fn opts_with(o: &EconOptsPartial) -> EconOpts {
         (&mut d.site_job_penalty, r.site_job_penalty),
         (&mut d.frag_penalty, r.frag_penalty),
         (&mut d.market_sell_share, r.market_sell_share),
+        (&mut d.plan_p, r.plan_p),
         (&mut d.trap_bounces, r.trap_bounces),
         (&mut d.cover_slot_share, r.cover_slot_share),
     ] {
@@ -367,6 +382,9 @@ pub fn opts_with(o: &EconOptsPartial) -> EconOpts {
     }
     if let Some(m) = &r.market {
         d.market = m.clone();
+    }
+    if let Some(m) = &r.value_basis {
+        d.value_basis = m.clone();
     }
     d
 }
@@ -1332,6 +1350,116 @@ pub struct ValuesWhy {
     pub market_sell: IndexMap<String, f64>,
     /// The resources the floor raised.
     pub raised: Vec<String>,
+    /// value_basis "plan": the full plan the values were weighed on (None otherwise, or when nothing is left to plan).
+    pub plan: Option<PlanInfo>,
+}
+
+pub const PLAN_RES: [&str; 4] = ["kGold", "kWheat", "kWood", "kStone"];
+/// economy.PLAN_OWNED_CAP / PLAN_BLUEPRINT_LEVELS: levels counted for an owned building (to its max) and for a
+/// blueprint not owned yet (built, then raised this many levels at most).
+pub const PLAN_OWNED_CAP: i64 = 30;
+pub const PLAN_BLUEPRINT_LEVELS: i64 = 10;
+
+/// The full plan derive_values weighed (economy.py derive_values' info["plan"]).
+#[derive(Clone, Debug)]
+pub struct PlanInfo {
+    pub demand: IndexMap<String, f64>,
+    pub stock: IndexMap<String, f64>,
+    pub income_h: IndexMap<String, f64>,
+    pub hours: IndexMap<String, f64>,
+    pub plan_h: f64,
+    pub weights: IndexMap<String, f64>,
+    pub p: i64,
+    pub used: bool,
+}
+
+/// economy.plan_demand: {resource: amount} the full plan needs: every owned building raised to its max level, and
+/// every blueprint the save does not own yet (in the game) built and raised PLAN_BLUEPRINT_LEVELS levels (or to its
+/// max).
+pub fn plan_demand(gd: &GameData, town: &Town) -> IndexMap<String, f64> {
+    use crate::upgrades::{can_upgrade, next_cost};
+    let mut d: IndexMap<String, f64> = PLAN_RES.iter().map(|r| (r.to_string(), 0.0)).collect();
+    let ups = |d: &mut IndexMap<String, f64>, t: &str, mut lvl: i64, cap: i64| {
+        let def = gd.buildings.get(t);
+        while lvl < cap && can_upgrade(def, lvl) == Some(true) {
+            for (k, v) in &next_cost(def, lvl) {
+                if let Some(x) = d.get_mut(k.as_str()) {
+                    *x += v;
+                }
+            }
+            lvl += 1;
+        }
+    };
+    for b in &town.buildings {
+        if gd.buildings.contains_key(b.ty.as_str()) {
+            ups(&mut d, &b.ty, b.upgrade_lvl, PLAN_OWNED_CAP);
+        }
+    }
+    for bp in &town.blueprints {
+        let t = bp.ty.as_str();
+        if truthy(&bp.has) || !gd.buildings.contains_key(t) || gd.def(t).in_game != Some(true) {
+            continue;
+        }
+        for (k, v) in &gd.def(t).build_cost {
+            if let Some(x) = d.get_mut(k.as_str()) {
+                *x += v;
+            }
+        }
+        ups(&mut d, t, 0, PLAN_BLUEPRINT_LEVELS);
+    }
+    d
+}
+
+/// economy.plan_hours: (hours until the full plan, {resource: hours it holds the plan up}).
+pub fn plan_hours(
+    demand: &IndexMap<String, f64>,
+    stock: &IndexMap<String, f64>,
+    income: &IndexMap<String, f64>,
+    net_cost: Option<&IndexMap<String, f64>>,
+) -> (f64, IndexMap<String, f64>) {
+    let mut hs = IndexMap::new();
+    for r in PLAN_RES {
+        let nc = net_cost.and_then(|c| c.get(r)).copied().unwrap_or(0.0);
+        let left = (demand[r] - stock.get(r).copied().unwrap_or(0.0) + nc).max(0.0);
+        let inc = income.get(r).copied().unwrap_or(0.0);
+        let h = if inc > 0.0 { left / inc } else if left > 0.0 { f64::INFINITY } else { 0.0 };
+        hs.insert(r.to_string(), h);
+    }
+    let t = hs.values().copied().fold(f64::NEG_INFINITY, f64::max);
+    (t, hs)
+}
+
+fn ipow(x: f64, n: i64) -> f64 {
+    let mut out = 1.0;
+    for _ in 0..n {
+        out *= x;
+    }
+    out
+}
+
+/// economy.plan_values: ({resource: weight / income}, {resource: weight}, T_max), weight = (hours / T_max)^(p-1);
+/// None when nothing holds the plan up or a short resource has no income.
+#[allow(clippy::type_complexity)]
+pub fn plan_values(
+    demand: &IndexMap<String, f64>,
+    stock: &IndexMap<String, f64>,
+    income: &IndexMap<String, f64>,
+    p: f64,
+) -> (Option<(IndexMap<String, f64>, IndexMap<String, f64>)>, f64) {
+    let (t, hs) = plan_hours(demand, stock, income, None);
+    if t == 0.0 || t.is_infinite() || t.is_nan() {
+        return (None, t);
+    }
+    let n = ((p as i64) - 1).max(0);
+    let mut w = IndexMap::new();
+    let mut lam = IndexMap::new();
+    for r in PLAN_RES {
+        let wr = ipow(hs[r] / t, n);
+        let inc = income.get(r).copied().unwrap_or(0.0);
+        lam.insert(r.to_string(), if inc > 0.0 { wr / inc } else { 0.0 });
+        w.insert(r.to_string(), wr);
+    }
+    (Some((lam, w)), t)
 }
 
 // ---------------------------------------------------------------- Market (economy.py, read from the game's code 3 Dec)
@@ -1463,6 +1591,32 @@ pub fn derive_values(gd: &GameData, town: &Town, rates: &IndexMap<String, f64>, 
         v.insert(r.to_string(), if let Some(gv) = gg { val / gv } else { 1.0 });
     }
     v.insert("kGem".into(), 0.0);
+    let mut plan = None;
+    if opts.value_basis == "plan" {
+        // needs-based (plan_values), on the same scale: the town's income is worth what the shopping-list values make it
+        let inc: IndexMap<String, f64> = rows.iter().map(|r| (r.res.clone(), r.income_h)).collect();
+        let dem = plan_demand(gd, town);
+        let stock: IndexMap<String, f64> = PLAN_RES.iter().map(|r| (r.to_string(), have.get(*r).copied().unwrap_or(0.0))).collect();
+        let pp = if opts.plan_p != 0.0 && !opts.plan_p.is_nan() { opts.plan_p } else { 4.0 };
+        let (pv, t) = plan_values(&dem, &stock, &inc, pp);
+        let (_, hs) = plan_hours(&dem, &stock, &inc, None);
+        let used = pv.is_some();
+        let mut weights = IndexMap::new();
+        if let Some((lam, w)) = pv {
+            let mut num = 0.0;
+            let mut den = 0.0;
+            for r in PLAN_RES {
+                num += inc[r] * v[r];
+                den += inc[r] * lam[r];
+            }
+            let k = num / den;
+            for r in PLAN_RES {
+                v.insert(r.to_string(), lam[r] * k);
+            }
+            weights = w;
+        }
+        plan = Some(PlanInfo { demand: dem, stock, income_h: inc, hours: hs, plan_h: t, weights, p: pp as i64, used });
+    }
     let gk = opts.goal.keys();
     for k in gk {
         if let Some(x) = v.get_mut(*k) {
@@ -1483,7 +1637,7 @@ pub fn derive_values(gd: &GameData, town: &Town, rates: &IndexMap<String, f64>, 
         v.insert(k.clone(), *x);
     }
     let goal_weight = if gk.is_empty() { 1.0 } else { opts.goal_weight };
-    (v, ValuesWhy { rows, items, run_gold_h, goal: opts.goal, goal_weight, market_lvl, market_sell, raised })
+    (v, ValuesWhy { rows, items, run_gold_h, goal: opts.goal, goal_weight, market_lvl, market_sell, raised, plan })
 }
 
 /// economy.site_shortfall: build first (opts site_min_bp > 0): (shortfall, sites short) of one stage's simulated

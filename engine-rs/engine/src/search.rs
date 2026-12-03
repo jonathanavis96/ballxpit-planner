@@ -112,11 +112,13 @@ pub struct AnnealOpts {
     /// Also keep the last this many best states with no tile breaking the resource-tile rule (layout.KEEP_CLEAN, for
     /// the final pick; needs Scorer::accepted_dead); 0: none.
     pub keep_clean: usize,
+    /// Ruin-and-recreate moves (zones.rs): None keeps the loop's draws exactly as before (parity with layout.search).
+    pub ruin: Option<crate::zones::RuinOpts>,
 }
 
 impl Default for AnnealOpts {
     fn default() -> Self {
-        AnnealOpts { seed: 1, iters: None, seconds: None, t0: 30.0, t1: 0.3, movable: None, progress_ms: 250.0, abort: None, tune: None, screen: None, keep_bests: 0, repair: None, keep_clean: 0 }
+        AnnealOpts { seed: 1, iters: None, seconds: None, t0: 30.0, t1: 0.3, movable: None, progress_ms: 250.0, abort: None, tune: None, screen: None, keep_bests: 0, repair: None, keep_clean: 0, ruin: None }
     }
 }
 
@@ -149,6 +151,8 @@ pub struct AnnealResult {
     pub bests: Vec<(Vec<Bld>, f64, Option<Launch>)>,
     /// How many of bests are the rule-clean ones (at the end).
     pub clean: usize,
+    /// Ruin-and-recreate trials made and accepted, block moves made and accepted (0 without AnnealOpts.ruin).
+    pub ruin: [u64; 4],
 }
 
 /// Buildings b wants to be near (layout.partners).
@@ -317,6 +321,8 @@ pub fn anneal<'s>(
         b
     };
     let tune = opts.tune;
+    let ruin = opts.ruin;
+    let mut n_ruin = [0u64; 4];
     let mut launch: Option<Launch> = tune.as_ref().map(|t| t.launch.clone());
     if let Some(l) = &launch {
         scorer.set_launch(l);
@@ -460,6 +466,28 @@ pub fn anneal<'s>(
             }
             continue;
         }
+        // ruin and recreate (zones.rs, AnnealOpts.ruin): a rectangle rebuilt, or a group of inert buildings moved as
+        // one piece; drawn only when ruin is on, so the loop without it is unchanged
+        let mut rr: Option<Vec<(usize, i64, i64, i64)>> = None;
+        let mut rr_kind = 0usize;
+        if let Some(ru) = &ruin {
+            let u = rnd.random();
+            if u < ru.p() {
+                let lx = launch.as_ref().map(|l| l.x).unwrap_or((gx0 + wd / 2) as f64 * crate::decode::TILE);
+                let mut g = crate::zones::Grid { owner: &owner, gx0, gy0, wd, hd, is_tile: &is_tile, mask: &mut mask };
+                rr_kind = if u < ru.p_rect { 0 } else { 2 };
+                rr = if rr_kind == 0 {
+                    crate::zones::ruin_move(gd, &cur, &tix, &drot, &mov_t, ru, &mut g, &mut rnd, lx)
+                } else {
+                    crate::zones::block_move(gd, &cur, &tix, &drot, &mov_t, ru, &mut g, &mut rnd, lx)
+                };
+                if rr.is_none() {
+                    continue;
+                }
+                n_ruin[rr_kind] += 1;
+            }
+        }
+        let is_rr = rr.is_some();
         // a move: relocate ai to (x, y, rot), or swap ai and bi (sh: a repair swap must bring ai into its range)
         let ai: usize;
         let mut rel: Option<(i64, i64, i64)> = None;
@@ -498,7 +526,10 @@ pub fn anneal<'s>(
                 }
             }
         }
-        if (!broken.is_empty() || !weak.is_empty()) && rnd.random() < REPAIR_P {
+        if let Some(mv) = rr {
+            ai = mv[0].0;
+            multi = Some(mv);
+        } else if (!broken.is_empty() || !weak.is_empty()) && rnd.random() < REPAIR_P {
             let cand: Vec<usize> = broken.iter().chain(weak.iter()).copied().collect();
             let t = *rnd.choice(&cand);
             ai = t;
@@ -706,6 +737,9 @@ pub fn anneal<'s>(
         }
         scorer.update(&cur, &moved);
         let (ok, s, s3) = judge(&mut scorer, &cur, &mut rnd, temp, cur_s, cur_scr);
+        if ok && is_rr {
+            n_ruin[rr_kind + 1] += 1;
+        }
         if ok {
             cur_s = s;
             cur_scr = s3;
@@ -755,6 +789,7 @@ pub fn anneal<'s>(
         screened: n_scr,
         full_evals: n_full,
         clean: clean.len(),
+        ruin: n_ruin,
         bests: bests.into_iter().chain(clean).collect(),
     }
 }

@@ -497,7 +497,7 @@ export interface Harvester { id: number; name: string; level: number; res: strin
 
 export interface BuyRow {
   key: string;
-  kind: "upgrade" | "build" | "land" | "bundle";
+  kind: "upgrade" | "build" | "land" | "bundle" | "replace" | "level";
   type: string | null;
   name: string;
   label?: string;
@@ -519,6 +519,10 @@ export interface BuyRow {
   bounces?: number | null;
   value?: number;
   gain_h?: number;
+  /** Re-laid with the purchase (buynext.rs relaid): the gain on today's layout; gain_h is then the gain after it. */
+  gain_now_h?: number;
+  /** Buildings the re-layout with the purchase moved (0: none better found). */
+  relaid_moves?: number;
   /** The gain on the runs the spot was picked with (biased up by the pick; gain_h is the independent check's). */
   screen_gain_h?: number;
   rates_delta?: Record<string, number>;
@@ -541,6 +545,31 @@ export interface BuyRow {
   parts?: string[];
   upgraded?: number[];
   tile_type?: string;
+  /** Values by need: the full plan's hours after this purchase (its cost paid from the stock), and the hours it saves. */
+  plan_h?: number;
+  plan_saved_h?: number | null;
+  /** A replacement: the tiles it dismantles, what the game refunds for them, their type and level, where the new tiles go. */
+  dismantles?: number[];
+  /** A swap: the harvester whose reach its group is. */
+  reach?: number;
+  refund?: ResourceMap;
+  from_type?: string;
+  from_level?: number;
+  where?: string;
+  /** A plot bought and filled: what is built on it, in order (the first: the plot with it alone). */
+  fill?: { type: string; name: string; at: [number, number, number]; gain_h: number; cost: ResourceMap }[];
+  fill_types?: string[];
+  /** Land: the bare plot's gain (more room, a bigger harvest area). */
+  bare_gain_h?: number | null;
+}
+
+/** The full plan the values by need were weighed on (every owned building maxed, every blueprint not owned built and raised). */
+export interface BuyPlan {
+  demand: Record<string, number>; stock: Record<string, number>; income_h: Record<string, number>;
+  /** Hours of income each resource is short of the plan. */
+  hours: Record<string, number | null>; weights: Record<string, number>; p: number;
+  /** null: never (a resource it is short of has no income). */
+  plan_h_now: number | null; plan_h: number | null;
 }
 
 export interface BuyStep {
@@ -575,9 +604,14 @@ export interface BuyNextOut {
   now: { value: number; rates: Record<string, number>; launch: [number, [number, number]]; trapped: number };
   relayout: RelayoutInfo | null;
   rows: BuyRow[]; dismantle: BuyRow[]; unvalued: BuyRow[]; unranked: BuyRow[]; order: BuyStep[];
+  /** Each house's next ability tier (its resident's level; not bought), by gain. */
+  levels?: BuyRow[];
   /** Per harvester of the town now: saturated (its tiles drawn as fast as they regrow) or not. */
   harvesters: Harvester[];
   seconds: number;
+  /** Resource values: "plan" (by need) or "next" (the shopping list's); the plan they were weighed on, or null. */
+  values_basis?: string;
+  plan?: BuyPlan | null;
   /** Not in the Python JSON: the towns behind the rows (by key) and the town now, for before/after views. */
   results?: Record<string, BuyResult>;
   /** The base every row is scored on (its re-layout when one is used): baseResult.town. */

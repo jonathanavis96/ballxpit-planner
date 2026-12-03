@@ -11,7 +11,7 @@
 // motion (the still before/after frame).
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { BuildingView } from '../engine';
-import { afterLine, beforeLine, cleared, clearedLine, gains, MOVE, moveShare, moveSteps, movePoses, poseOf, RATE, sceneAt, timeline, totals, type IntroData } from '../lib/intro';
+import { afterLine, beforeLine, cleared, clearedLine, gains, INTRO_AR, MOVE, moveShare, moveSteps, movePoses, poseOf, RATE, sceneAt, timeline, totals, type IntroData } from '../lib/intro';
 import { drawMoving, fitOf, svgX, svgY, type MapFrame } from '../lib/introDraw';
 import { replayFrame, toReplay, type Replay, type ReplayFrame } from '../lib/replay';
 import { bbox, centre, viewBox, type Layers } from '../lib/scene';
@@ -20,6 +20,8 @@ import { reducedMotion } from '../state';
 import { ResIcon, UIIcon } from './Icon';
 import { MapView, poseTransform } from './MapView';
 
+/** the map's width over its height, for the layout that reserves its box before the data arrives (intro.css) */
+const AR = { '--map-ar': String(INTRO_AR) };
 const OFF = { reach: false, aura: false, launch: false, covered: false };
 /** Build points in a player's words: bounces on a building under construction or being upgraded. */
 const BUILD_TIP = 'Building hits: bounces on a building under construction or being upgraded. Each one moves the work along.';
@@ -273,15 +275,15 @@ function IntroPlayer({ d }: { d: IntroData }) {
 
   const restart = () => { tRef.current = 0; setScene(0); setPlaying(true); };
   return (
-    <figure class={`intro scene-${scene}`} aria-label="Opening animation: a real town before and after the planner, from above">
+    <figure class={`intro scene-${scene}`} style={AR} aria-label="Opening animation: a real town before and after the planner, from above">
+      <figcaption class="intro-cap" aria-live="off">
+        <span class="intro-step">{scene === 0 ? 'Before' : scene === 1 ? 'Moving' : 'After'}</span>
+        <b>{caption}</b>
+        {sub ? <span class="intro-sub">{sub}</span> : null}
+      </figcaption>
       <div class="intro-stage" ref={stageRef}>
         <MapView key={scene} map={d.map} buildings={view.buildings} overlays={OFF} layers={view.layers} compact label="A real town seen from above" />
         <canvas ref={canvasRef} class="intro-canvas" aria-hidden="true" />
-        <figcaption class="intro-cap" aria-live="off">
-          <span class="intro-step">{scene === 0 ? 'Before' : scene === 1 ? 'Moving' : 'After'}</span>
-          <b>{caption}</b>
-          {sub ? <span class="intro-sub">{sub}</span> : null}
-        </figcaption>
       </div>
       <div class="intro-foot">
         {scene === 3 ? (
@@ -311,6 +313,6 @@ export function Intro() {
     import('../data/intro.json').then((m) => { if (live) setD(m.default as unknown as IntroData); }).catch(() => undefined);
     return () => { live = false; };
   }, []);
-  if (!d) return <figure class="intro is-loading" aria-hidden="true"><div class="intro-stage" /></figure>;
+  if (!d) return <figure class="intro is-loading" style={AR} aria-hidden="true"><div class="intro-stage" /></figure>;
   return <IntroPlayer d={d} />;
 }

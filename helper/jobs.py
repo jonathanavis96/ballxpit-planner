@@ -134,6 +134,7 @@ class Job:
         self.thread = None
         os.makedirs(self.dir, exist_ok=True)
         self.lock = threading.Lock()
+        self.save_lock = threading.Lock()
         self.save()
 
     def to_json(self):
@@ -144,11 +145,15 @@ class Job:
                     "screenshot": os.path.exists(os.path.join(self.dir, "screenshot.png"))}
 
     def save(self):
-        d = self.to_json()
-        tmp = os.path.join(self.dir, "job.json.tmp")
-        with open(tmp, "w") as f:
-            json.dump(d, f, indent=1)
-        os.replace(tmp, os.path.join(self.dir, "job.json"))
+        # Several threads save the same job (the job's own steps, the memory trace, the recording): each write goes
+        # to its own temporary file and the writes are serialised, so one save can never rename away another's file
+        # (3 Dec 21:09: FileNotFoundError on job.json.tmp marked a harvest that worked as failed).
+        with self.save_lock:  # snapshot inside the lock too, so an older snapshot can never land after a newer one
+            d = self.to_json()  # takes self.lock; nothing takes save_lock while holding self.lock, so no cycle
+            tmp = os.path.join(self.dir, f"job.json.{os.getpid()}.{threading.get_ident()}.tmp")
+            with open(tmp, "w") as f:
+                json.dump(d, f, indent=1)
+            os.replace(tmp, os.path.join(self.dir, "job.json"))
 
     def log(self, msg):
         with self.lock:
@@ -353,12 +358,19 @@ class Game:
         return out
 
     # jobs
+    shared_lock = None  # helper/control.SharedLock: the web service's jobs also take ~/bin/bxp-game's lock (the maintainer's)
+
     def start(self, kind, fn, params):
         if not self.game_lock.acquire(blocking=False):
             raise Busy(self.current.id if self.current else "?")
+        held = None
         try:
+            if self.shared_lock:
+                held = self.shared_lock.acquire(kind)  # control.GameInUse when another user has the game
             job = Job(kind, params, self.jobs_dir)
         except Exception:
+            if held:
+                self.shared_lock.release(held)
             self.game_lock.release()
             raise
         self.jobs[job.id] = job
@@ -377,11 +389,22 @@ class Game:
                 job.log(traceback.format_exc())
                 job.end("failed")
             finally:
+                if held:
+                    self.shared_lock.release(held)
                 self.game_lock.release()
 
         t = threading.Thread(target=run, name=f"job-{job.id}", daemon=True)
         job.thread = t
-        t.start()
+        try:
+            t.start()
+        except Exception:  # no thread: run() never releases the locks, nor ends the job
+            job.end("failed")
+            if self.current is job:
+                self.current = None
+            if held:
+                self.shared_lock.release(held)
+            self.game_lock.release()
+            raise
         return job
 
     def job(self, job_id):

@@ -6,6 +6,7 @@ import json
 import math
 import os
 import shutil
+import sys
 import tempfile
 import threading
 import time
@@ -69,6 +70,17 @@ class Base(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="bxp-selftest-")
+        # the job's scenery references: a folder of the test's own (data/ref's are real frames; the pretend frames are
+        # drawn, and a reference that disagrees refuses the view)
+        sys.path.insert(0, os.path.join(ROOT, "tools"))
+        try:
+            import harvest_model as hm
+        except ImportError:  # a plain Python without numpy (BarePythonTests): no harvest camera there
+            hm = None
+        if hm is not None:
+            self.addCleanup(setattr, hm, "SCENERY_DIR", hm.SCENERY_DIR)
+            hm.SCENERY_DIR = os.path.join(self.tmp, "standard-view")
+            os.makedirs(hm.SCENERY_DIR)
         self.fake = FakeHost(self.save_src or find_save_src(), root=os.path.join(self.tmp, "pc"), game_side_backups=self.game_side,
                              running=True)
         self.cfg = dict(DEFAULTS, mode="fake", token="t0k3n", cloud_wait=0.3, confirm_wait=0,
@@ -841,8 +853,8 @@ class HarvestTests(Base):
 
     def test_exact_pair_logged_and_refitted(self):
         """After the launch the job appends the exact pair (with its view and measured aim error) and refits the
-        camera model (on copies). The standard view had no pair: the job says so loudly (UNCALIBRATED) and aims only
-        because the camera guard passed."""
+        camera model (on copies). A view with no pair is said loudly (UNCALIBRATED); the job aims only because the
+        camera guard passed."""
         import harvest_aim as ha
         import harvest_model as hm
         restore, log0 = self.on_copies()
@@ -850,9 +862,11 @@ class HarvestTests(Base):
             self.fake.log_pairs = True
             j = self.harvest()
             self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
-            self.assertTrue(j["result"]["view"]["uncalibrated"])
+            # the standard view got its first exact pair on 3 Dec 06:10 (data/harvest-aim-log.jsonl), so whether it is
+            # still "uncalibrated" depends on the log: the job's word for it must match its log line either way
+            unc = j["result"]["view"]["uncalibrated"]
             self.assertTrue(j["result"]["camera"]["guard"]["ok"])
-            self.assertTrue(any("UNCALIBRATED VIEW" in x for x in j["log"]), j["log"])
+            self.assertEqual(any("UNCALIBRATED VIEW" in x for x in j["log"]), bool(unc), j["log"])
             lines = [json.loads(x) for x in open(ha.AIM_LOG_PATH) if x.strip()]
             self.assertEqual(len(lines), len(log0.splitlines()) + 1)
             last = lines[-1]
@@ -865,10 +879,14 @@ class HarvestTests(Base):
             self.assertTrue(cal["written"], cal)
             self.assertIsNone(cal["refused"])
             self.assertEqual(cal["pairs"], len(lines))
-            self.assertEqual(cal["views"][hm.zkey(hm.ladder_zoom(2))]["pairs"], 1)
+            z = hm.ladder_zoom(2)
+            n0 = sum(1 for x in log0.decode().splitlines() if x.strip()
+                     and abs(((json.loads(x).get("view") or {}).get("zoom_dist") or -1) - z) < 1e-6)
+            self.assertEqual(cal["views"][hm.zkey(z)]["pairs"], n0 + 1)
             self.assertTrue(all(v["status"] == "ok" for v in cal["views"].values()), cal["views"])
             e = hm.current_aim_error()
-            self.assertEqual(e["measured"], [last["aim_error_deg"]])
+            self.assertIn(last["aim_error_deg"], e["measured"])
+            self.assertEqual(len(e["measured"]), min(n0 + 1, 5))  # the last `recent` (5) harvests at the view
             self.assertTrue(e["known"] and not e["uncalibrated"], e)
             # a second harvest at the view, now calibrated: no UNCALIBRATED line
             self.fake.events.clear()
@@ -1077,21 +1095,31 @@ class HarvestTests(Base):
         self.assertIsNone(self.fake.launched_aim)
 
     def test_town_fit_error_stops_cleanly(self):
-        """An error inside the town fit (a missing appearance file, a building type it does not know) is a refusal:
-        the job stops at its camera step, nothing launched."""
+        """An error inside the pit fit (which decides the view) is a refusal: the job stops at its camera step, nothing
+        launched. An error inside the town fit (only a cross-check) is no refusal: the job goes on, saying so."""
         from . import harvest as harvestmod
 
         def boom(*a, **k):
             raise FileNotFoundError("data/ref/town/kX.png")
-        self.fake.pan = (14.0, 10.0, 0.0)  # no wheat in view: the wheat fit is refused, the town fit runs
-        orig = harvestmod.hc.town_fit
+        orig, orig_sc = harvestmod.hc.town_fit, harvestmod.hm.scenery_check
         harvestmod.hc.town_fit = boom
+        harvestmod.hm.scenery_check = lambda *a, **k: (None, "no scenery reference (test)", {})  # the fits decide
+        self.addCleanup(setattr, harvestmod.hm, "scenery_check", orig_sc)
+        try:
+            j = self.harvest(dry_run=True)
+        finally:
+            harvestmod.hc.town_fit = orig
+        self.assertNotEqual(self.failed_at(j), "camera", json.dumps(j["steps"], indent=1))
+        self.assertIn("town cross-check skipped (the town fit failed (FileNotFoundError", json.dumps(j.get("log", [])))
+        self.fake.screen = "harvest"
+        orig = harvestmod.hc.pit_fit
+        harvestmod.hc.pit_fit = boom
         try:
             j = self.harvest()
         finally:
-            harvestmod.hc.town_fit = orig
+            harvestmod.hc.pit_fit = orig
         self.assertEqual((j["status"], self.failed_at(j)), ("failed", "camera"))
-        self.assertIn("the town fit failed (FileNotFoundError", j["steps"][-1]["detail"])
+        self.assertIn("the pit fit failed: FileNotFoundError", j["steps"][-1]["detail"])
         self.assertIsNone(self.fake.launched_aim)
 
     def stale_plan(self):
@@ -1127,6 +1155,208 @@ class HarvestTests(Base):
             with self.assertRaises(save_layout.SaveError):
                 self.game.start_harvest(plan, {})
         self.assertEqual(self.fake.events, [])
+
+
+class GrownViewTests(Base):
+    """The grown town of 3 Dec (a 16 x 24 pit: its standard view Z72.90-R24, the camera panned 3 tiles by its rows):
+    the camera step and the aim frame's check by the same view key. 3 Dec 15:28 the real harvest passed the camera
+    step on the stored scenery and stopped at the aim: the aim frame's scenery was looked up as "Z72.90", without
+    the rows."""
+    save_src = os.path.join(ROOT, "data", "fixtures", "save-3dec-grown")
+
+    def setUp(self):
+        super().setUp()
+        import harvest_model as hm
+        self.hm = hm  # Base gave the test its own scenery folder
+        x, aim = save_layout.current_launch(save_layout.parse(open(self.fake.meta(), "rb").read()))
+        self.hplan = {"launch_exact": {"x_world": x, "aim": list(aim)}}  # the save's own launch: nothing written
+
+    def harvest(self):
+        self.fake.screen = "harvest"
+        return self.run_job(self.game.start_harvest(self.hplan, {"record": False, "dry_run": True}))
+
+    def test_grown_view_camera_and_aim_check(self):
+        hm = self.hm
+        self.assertEqual(self.fake.rows(), 24)
+        j = self.harvest()  # no reference for the view yet: the pit's rim decides, then the aim frame's pit fit
+        cam = j["result"].get("camera") or {}
+        self.assertEqual(cam.get("by"), "pit", json.dumps(j["steps"], indent=1))
+        self.assertTrue(cam["guard"]["ok"], json.dumps(cam, default=str)[:2000])
+        at = j["result"].get("camera_at_aim") or {}
+        self.assertEqual((at.get("by"), at.get("ok")), ("pit", True), json.dumps(at, default=str))
+        self.assertLess(at["moved_tiles"], 0.25)
+        steps = [s for s in j["steps"] if s["name"] == "camera"]
+        self.assertTrue(steps and steps[0]["ok"] and "ZoomDist 72.90" in steps[0]["detail"], steps)
+        self.assertLess(steps[0]["secs"], 10.0)  # the camera step's budget
+        # the scenery reference the real job stores from that frame (a pretend frame is never stored by the job), by
+        # the view's key with its rows
+        view = os.path.join(self.tmp, "jobs", j["id"], "view.png")
+        self.assertTrue(os.path.exists(view), os.listdir(os.path.dirname(view)))
+        hm.scenery_write(view, hm.ladder_zoom(1), 24)
+        self.assertTrue(all(f.startswith("Z72.90-R24-") for f in os.listdir(hm.SCENERY_DIR)))
+        j = self.harvest()  # now the scenery decides the view, and the aim frame is checked on the same reference
+        cam = j["result"].get("camera") or {}
+        self.assertEqual(cam.get("by"), "scenery", json.dumps(cam, default=str)[:2000])
+        at = j["result"].get("camera_at_aim") or {}
+        self.assertEqual((at.get("by"), at.get("ok")), ("scenery", True), json.dumps(at, default=str))
+        self.assertIn("Z72.90-R24", at["message"])
+        self.assertNotIn("the camera moved", json.dumps(j["steps"]))
+        # a pan of 0.065 tile towards the launcher (3 px): the pit fit and the town fit both accept a real frame panned
+        # so (3 Dec 15:40), the scenery reference does not. The pretend frame's desert is not tied to the world, so the
+        # mismatch is given: the pit fit accepts this frame, the job still refuses, keeps the reference, never launches
+        from . import harvest as harvestmod
+        refs = {f: open(os.path.join(hm.SCENERY_DIR, f), "rb").read() for f in os.listdir(hm.SCENERY_DIR)}
+        orig = harvestmod.hm.scenery_check
+        harvestmod.hm.scenery_check = lambda *a, **k: (False, "scenery does not match (test: shift [0, 3] px)", {})
+        self.addCleanup(setattr, harvestmod.hm, "scenery_check", orig)
+        j = self.harvest()
+        harvestmod.hm.scenery_check = orig
+        self.assertTrue(j["result"]["camera"].get("ok"), "the pit fit should accept: " + json.dumps(j["steps"][-1]))
+        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "camera"), json.dumps(j["steps"], indent=1))
+        self.assertIn("differs from this view's reference", j["steps"][-1]["detail"])
+        self.assertEqual(refs, {f: open(os.path.join(hm.SCENERY_DIR, f), "rb").read() for f in refs})
+
+
+class ThirtyRowViewTests(Base):
+    """The 30-row town of 3 Dec 19:05-19:08 (a 16 x 30 L-shaped pit, 9 plots; the save the 19:08 job aimed in): harvest mode opens it at its default zoom
+    92.99 (GetDefaultZoomDistForBase, unclamped), past the zoom-out limit 90, and the wheel out cannot leave that zoom.
+    The 19:05 job expected 90 and refused the view twice (2.34 and 2.37 tile along the view axis)."""
+    save_src = os.path.join(ROOT, "data", "fixtures", "save-3dec-30rows")
+
+    def setUp(self):
+        super().setUp()
+        import harvest_model as hm
+        self.hm = hm
+        x, aim = save_layout.current_launch(save_layout.parse(open(self.fake.meta(), "rb").read()))
+        self.hplan = {"launch_exact": {"x_world": x, "aim": list(aim)}}  # the save's own launch: nothing written
+        # the pretend game draws its preview towards the cursor through its own camera, so the aim check fails when the
+        # job aimed through another camera (the fake's default is aim127's fixed angle, which tests no camera)
+        self.fake.preview_follows_cursor = True
+
+    def harvest(self):
+        self.fake.screen = "harvest"
+        return self.run_job(self.game.start_harvest(self.hplan, {"record": False, "dry_run": True}))
+
+    def test_opens_past_the_zoom_out_limit(self):
+        hm = self.hm
+        self.assertEqual(self.fake.rows(), 30)
+        D = hm.default_zoom(30, 16)
+        j = self.harvest()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertAlmostEqual(self.fake.zoom, D, places=9)  # 12 notches out left it where harvest mode opened it
+        v = j["result"]["view"]
+        self.assertEqual((v["key"], v["notches_in"], v.get("also_view")), ("Z92.99-R30", 0, None))
+        cam = j["result"]["camera"]
+        self.assertEqual(cam["by"], "pit")
+        self.assertEqual((cam["guard"]["ok"], cam["guard"]["view"]), (True, "Z92.99-R30"))
+        self.assertEqual(len(cam["tries"]), 1)
+        steps = [s_ for s_ in j["steps"] if s_["name"] == "camera"]
+        self.assertTrue(steps[0]["ok"] and "ZoomDist 92.99" in steps[0]["detail"], steps)
+        self.assertLess(steps[0]["secs"], 10.0)
+        self.assertTrue(any("past the zoom-out limit" in line for line in j["log"]), j["log"])
+        at = j["result"].get("camera_at_aim") or {}
+        self.assertEqual((at.get("by"), at.get("ok")), ("pit", True), json.dumps(at, default=str))
+        self.assertTrue(j["result"]["check"]["ok"], json.dumps(j["result"]["check"], default=str)[:1500])
+
+    def test_already_turned_in_ends_at_the_limit(self):
+        """Harvest mode already zoomed in (the wheel turned in since it opened): out stops at 90. The job takes that
+        frame as the view it is (Z90.00-R30, accepted for this pit) and aims in it."""
+        hm = self.hm
+        self.fake.zoom = hm.ZOOM_MAX * hm.NOTCH
+        j = self.harvest()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertAlmostEqual(self.fake.zoom, hm.ZOOM_MAX, places=9)
+        v = j["result"]["view"]
+        self.assertEqual((v["key"], v["zoom_dist"], v.get("also_view")), ("Z90.00-R30", hm.ZOOM_MAX, True))
+        self.assertEqual(j["result"]["camera"]["guard"]["view"], "Z90.00-R30")
+        self.assertTrue(any("not Z92.99-R30" in line for line in j["log"]), j["log"])
+        steps = [s_ for s_ in j["steps"] if s_["name"] == "camera"]
+        self.assertIn("ZoomDist 90.00", steps[0]["detail"])
+        self.assertTrue(j["result"]["check"]["ok"])
+
+    def test_uncalibrated_view_aims_from_the_fitted_camera(self):
+        """3 Dec 19:08 exactly: the job expected the view at 90 (before the game's rule was known), the guard relaxed
+        to 3 tiles let the frame pass 2.3 tiles along the axis from it, and the aim used the view's camera: the preview
+        dots were 0.16-0.20 tile off the plan's. On a view without pairs, a pit fit that far from the view is aimed
+        from (harvest_model.fitted_zoom). Why the any-town tests passed then: the pretend game zoomed by the job's own
+        rule (out to 90) and drew its pit and preview through the model's camera of its zoom, so it was never at a zoom
+        the job did not expect; the guard refused any other before the aim. Checked both ways: with the fitted-camera
+        aim switched off, the same run stops at the aim."""
+        hm = self.hm
+        from . import harvest as harvestmod
+        orig_sv, orig_g, orig_f = hm.standard_view, hm.GUARD_ZOOM, hm.FIT_AIM_ALONG
+
+        def at_90(model, bounds):  # the view as the 19:08 job had it
+            v = orig_sv(model, bounds)
+            return {**v, "zoom_dist": hm.ZOOM_MAX, "key": hm.zkey(hm.ZOOM_MAX, v["rows"]), "also": [],
+                    "guard_camera": hm.guard_camera(model, hm.ZOOM_MAX, v["rows"]).tolist()}
+
+        def restore():
+            harvestmod.hm.standard_view, harvestmod.hm.GUARD_ZOOM, harvestmod.hm.FIT_AIM_ALONG = orig_sv, orig_g, orig_f
+        self.addCleanup(restore)
+        harvestmod.hm.standard_view, harvestmod.hm.GUARD_ZOOM = at_90, 3.0
+        runs = {}
+        for name, fit_aim in (("fitted", orig_f), ("view", 99.0)):
+            harvestmod.hm.FIT_AIM_ALONG = fit_aim
+            self.fake.zoom, self.fake.launched_aim = None, None
+            runs[name] = self.harvest()
+        restore()
+        j = runs["fitted"]
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertLess(abs(self.fake.zoom - hm.default_zoom(30, 16)), 1e-9)
+        v = j["result"]["view"]
+        self.assertEqual((v["key"], v["uncalibrated"]), ("Z90.00-R30", True))
+        self.assertLess(abs(v["aim_zoom"] - hm.default_zoom(30, 16)), 0.3, v)  # the zoom the pit fit measured
+        self.assertTrue(any("aiming from the fitted camera" in line for line in j["log"]), j["log"])
+        self.assertTrue(j["result"]["check"]["ok"], json.dumps(j["result"]["check"], default=str)[:1500])
+        j = runs["view"]  # the 19:08 behaviour: the view's camera, 2.3 tiles off
+        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "aim"), json.dumps(j["steps"], indent=1))
+        self.assertIsNone(self.fake.launched_aim)
+
+    def test_reference_stored_for_the_wrong_view(self):
+        """3 Dec 19:51: a 92.99 frame stored as the Z90.00-R30 reference (by the 19:08 run with the guard relaxed to 3
+        tiles) matched, the job took the frame for 90 and aimed with 90's camera: dots 0.18-0.19 tile off. On a view
+        without pairs the pit fit runs after a scenery match, and says Z92.99-R30: the job aims there. And a frame
+        that far from its view never becomes a reference, whatever the guard's limits are set to."""
+        hm = self.hm
+        from . import harvest as harvestmod
+        j = self.harvest()  # a frame at 92.99 (no reference: the pit decides)
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        view = os.path.join(self.tmp, "jobs", j["id"], "view.png")
+        hm.scenery_write(view, hm.ZOOM_MAX, 30)  # stored under the wrong view, as 19:08 did
+        self.fake.zoom = None
+        j = self.harvest()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertEqual(j["result"]["view"]["key"], "Z92.99-R30", json.dumps(j["result"]["camera"], default=str)[:1500])
+        self.assertTrue(any("SUSPECT SCENERY REFERENCE" in line for line in j["log"]), j["log"])
+        self.assertTrue(j["result"]["check"]["ok"])
+        # the reference guard: the 19:08 frame (2.34 tile along from 90) never; the 19:05 frames at 92.99 (+0.40) do
+        self.assertFalse(harvestmod._reference_guard({"across": 0.0, "along": -2.34}))
+        self.assertTrue(harvestmod._reference_guard({"across": 0.0, "along": 0.40}))
+        self.assertFalse(harvestmod._reference_guard({}))
+
+    def test_wrong_views_still_refused(self):
+        """A pan (0.4 tile across) and a view a notch in from where the pit opens are neither accepted view."""
+        hm = self.hm
+        self.fake.pan = (0.4, 0.0, 0.0)
+        j = self.harvest()
+        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "camera"), json.dumps(j["steps"], indent=1))
+        self.assertIsNone(self.fake.launched_aim)
+        self.fake.pan = (0.0, 0.0, 0.0)
+        self.fake.lost_wheels = 0
+        self.fake.zoom = None
+        self.fake.opened_zoom = hm.default_zoom(30, 16)
+        orig = hm.standard_view
+
+        def one_in(model, bounds):  # the job told to wheel one notch in: from 92.99 that is 75.33, never accepted
+            v = orig(model, bounds)
+            return {**v, "notches_in": 1}
+        from . import harvest as harvestmod
+        harvestmod.hm.standard_view = one_in
+        self.addCleanup(setattr, harvestmod.hm, "standard_view", orig)
+        j = self.harvest()
+        harvestmod.hm.standard_view = orig
+        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "camera"), json.dumps(j["steps"], indent=1))
 
 
 class PauseTests(Base):
@@ -1231,6 +1461,28 @@ class PauseTests(Base):
         self.assertIn("not one the pause-menu step knows", j["steps"][-1]["detail"])
         clicks = [e for e in self.fake.events if isinstance(e, tuple) and e[:2] == ("step", "click")]
         self.assertEqual(clicks, [], "nothing clicked on a screen it does not know")
+        self.assert_untouched()
+
+    def test_harvest_mode_left_open_goes_to_the_town_first(self):
+        """A game left in harvest mode (a dry run stopped at its aim): one Esc back to the town, a look that confirms the
+        town, then the pause-menu save as usual."""
+        self.fake.screen = "harvest"
+        j = self.apply()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertEqual(len(self.keys()), 2)   # harvest mode -> town, town -> pause menu
+        self.assertIn("pause -> confirm -> menu", j["steps"][0]["detail"])
+        self.assertTrue(any("harvest mode is open" in ln for ln in j["log"]))
+
+    def test_unknown_screen_before_esc_presses_nothing(self):
+        """Job 20261203-195738: an Esc while the game was entering a level started the battle ("Layer 7, The Heavenly
+        Gates", frame battle1957). A screen the step does not know gets no key at all."""
+        self.fake.screen = "entering"
+        j = self.apply()
+        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "save through the pause menu"))
+        self.assertIn("does not know", j["steps"][-1]["detail"])
+        self.assertIn("no key pressed", j["steps"][-1]["detail"])
+        self.assertEqual(self.keys(), [])
+        self.assertEqual(self.fake.screen, "entering")
         self.assert_untouched()
 
     def test_no_save_written_stops(self):
@@ -1825,6 +2077,7 @@ from .update_test import (ApiTests as UpdateApiTests, Ed25519Tests, ManifestTest
 from .gameart_test import GameArtTests  # noqa: E402,F401  (the art reader, on a Unity file built in the test)
 from .gamemodels_test import LiveTests, ModelTests, RemoteTests  # noqa: E402,F401  (building models, the game PC, the live view)
 from .gamescene_test import CoverTests, EffectTests, SceneTests  # noqa: E402,F401  (town scene, covers, effects)
+from .control_test import CapabilityTests, ControlRecordingTests, ControlServerTests, SharedLockTests  # noqa: E402,F401  (site controls)
 from .harvest_check_test import FrozenPathsTests, HarvestCheckTests, ToolScriptTests  # noqa: E402,F401  (what a helper .exe build carries for the harvest)
 
 

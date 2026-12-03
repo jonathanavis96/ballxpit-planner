@@ -241,20 +241,56 @@ def to_main_menu(game, job, step, keep=_keep):
     before = h.sha1(game.save_path())
     fast = getattr(h, "agent", False)  # the job agent: a look costs ~0.4 s, so look again rather than wait long
     esc = [["key", "ESCAPE", CLICK_WAIT_MS if fast else 600]]  # a look before the menu is up is looked at again
-    try:  # harvest mode left open (a job stopped at its camera step, 3 Dec 05:09 / 05:18): Esc there only goes back to
-        # the town, so one Esc leaves it first
+    # Look before any key. Esc is BaseMgr.OnBPressed: in harvest mode (kAimWorkers, kAimLauncher) it goes back to the
+    # town; while a level is being entered (kEnteringLvl) it completes the entry and starts the battle (job
+    # 20261203-195738: an Esc on a screen nobody looked at, then "Layer 7, The Heavenly Gates"). So a key is pressed only
+    # on a screen this step knows: the town, harvest mode, or the pause screens themselves.
+    r = None
+    try:
         import harvest_aim as ha
         look = h.desktop_steps([["shot", "pause-before", "jpg"]])["shots"].get("pause-before")
-        if look and classify(look, cfg)[0] == "menu":  # idle on its main menu (3 Dec 18:18): it saved on the way there
-            return _at_main_menu(game, job, step, keep, look, "no key pressed")
-        if look and ha.screen_state(look)[0] in ("harvest", "harvest-moved"):
-            job.log("pause menu: harvest mode is open; Esc once to leave it first")
-            esc = [["key", "ESCAPE", 900]] + esc
-    except Exception as e:  # the look is a convenience: without it the step works as before
-        job.log(f"pause menu: no look before the Esc ({type(e).__name__}: {e})")
+    except Exception as e:  # no look: the step cannot tell where an Esc would land
+        job.fail(step, f"no look at the screen before the Esc ({type(e).__name__}: {e}); no key pressed")
+        return None
+    if keep and look:
+        keep(job, "pause-before", look)
+    known = classify(look, cfg)[0] if look else None
+    if known == "menu":  # idle on its main menu (3 Dec 18:18): it saved on the way there
+        return _at_main_menu(game, job, step, None, None, "no key pressed")
+    if known in ("pause", "confirm"):  # already paused: an Esc would close the menu; carry on from here
+        job.log(f"pause menu: the {known} screen is already showing; no Esc")
+        r = {"shots": {"pause0": look}}
+    else:
+        st0 = ha.screen_state(look)[0] if look else "unknown"
+        if st0 in ("harvest", "harvest-moved"):  # left open by a job that stopped (3 Dec 05:09, 05:18, 19:51)
+            job.log("pause menu: harvest mode is open; Esc once to go back to the town first")
+            r = h.desktop_steps([["key", "ESCAPE", 900], ["shot", "pause-town", "jpg"]])
+            town = r["shots"].get("pause-town")
+            st1 = ha.screen_state(town)[0] if town else "unknown"
+            t_esc = time.monotonic()
+            while st1 != "town" and time.monotonic() - t_esc < 3:  # still fading to the town: look again, no key
+                r = h.desktop_steps([["wait", 400], ["shot", "pause-town", "jpg"]])
+                town = r["shots"].get("pause-town")
+                st1 = ha.screen_state(town)[0] if town else "unknown"
+            if keep and town:
+                keep(job, "pause-town", town)
+            if st1 != "town":
+                job.fail(step, f"Esc in harvest mode did not lead back to the town (the screen reads {st1!r}); no "
+                               "further key pressed. Frames pause-before and pause-town kept")
+                return None
+        elif st0 == "dialog":
+            job.fail(step, "a notice is open in the game (a dialog with a Cool button, e.g. While You Were Gone): close "
+                           "it and run this again; no key pressed. Frame pause-before kept")
+            return None
+        elif st0 != "town":
+            job.fail(step, f"the game shows a screen this step does not know (it reads {st0!r}: not the town, harvest "
+                           "mode, the pause menu or the main menu); no key pressed, since an Esc there can start a "
+                           "level (it completes a level entry). Frame pause-before kept")
+            return None
     # every look here is JPEG (helper/agent/BxpAgent.cs Jpg: 25 ms and 1 MB against 0.35 s and 8 MB for a PNG); the
     # templates score it within 0.005 NCC of the PNG (3 Dec, the pause, confirm and main-menu frames of three jobs)
-    r = h.desktop_steps(esc + [["shot", "pause0", "jpg"]])
+    if r is None or "pause0" not in r["shots"]:
+        r = h.desktop_steps(esc + [["shot", "pause0", "jpg"]])
     seen = []
     last, t_act = None, time.monotonic()  # the screen last acted on, and when (from after the Esc and its look)
     for i in range(MAX_SCREENS + 1):

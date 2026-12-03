@@ -44,7 +44,19 @@ pub fn cmd_buy_next(args: &[String]) -> i32 {
         frame_double: opt(args, "--frame-double").filter(|s| !s.is_empty()).map(pf),
         frame_triple: opt(args, "--frame-triple").filter(|s| !s.is_empty()).map(pf),
         group: !has(args, "--no-group"),
+        relaid: !has(args, "--no-relayout-with"),
+        levels: !has(args, "--no-levels"),
+        values: opt_or(args, "--values", "plan").to_string(),
+        replace: !has(args, "--no-replace"),
+        trap_veto: has(args, "--trap-veto"),
+        swaps: !has(args, "--no-swap"),
+        dead_penalty: opt(args, "--dead-penalty").and_then(|v| v.parse().ok()),
+        trap_bounces: opt_or(args, "--trap-bounces", "1500").parse().unwrap_or(bxp_engine::buynext::TRAP_BOUNCES),
     };
+    if opts.values != "plan" && opts.values != "next" {
+        eprintln!("--values plan|next");
+        return 2;
+    }
     // --jobs N: threads the tasks run on (default: every core; the result is the same for any N). --wire: every batch
     // and result through the site's JSON wire both ways (a check that the Web Workers get the same result).
     let jobs = opt(args, "--jobs").filter(|s| !s.is_empty()).map(|s| pi(s).max(1) as usize).unwrap_or(0);

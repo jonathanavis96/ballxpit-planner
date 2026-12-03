@@ -514,7 +514,7 @@ function buyNextViewOf(raw: unknown): BuyNextView {
     const r = results[row.key];
     if (!r) continue;
     const b1 = new Map(r.town.buildings.map((b) => [b.id, b]));
-    let removed: BuyDetail['removed'] = null;
+    const removed: BuyDetail['removed'] = [];
     const added: BuyDetail['added'] = [], upgraded: number[] = [];
     const moves: BuyDetail['moves'] = [];
     for (const [id, b] of b1) {
@@ -523,7 +523,7 @@ function buyNextViewOf(raw: unknown): BuyNextView {
       else if (cellsKey(a.cells) !== cellsKey(b.cells)) moves.push({ id, type: String(b.type), name: String(b.name), from: a.cells as Cell[], to: b.cells as Cell[] });
       if (a && a.upgrade_lvl !== b.upgrade_lvl) upgraded.push(id);
     }
-    for (const [id, a] of b0) if (!b1.has(id)) removed = { id, type: String(a.type), cells: a.cells as Cell[] };
+    for (const [id, a] of b0) if (!b1.has(id)) removed.push({ id, type: String(a.type), cells: a.cells as Cell[] });
     details[row.key] = { key: row.key, added, moves, removed, upgraded, chunk: row.chunk ?? null, before, after: buySide(r) };
   }
   const baseCells = out.relayout?.used ? Object.fromEntries(baseResult.town.buildings.map((b) => [b.id, b.cells as Cell[]])) : null;

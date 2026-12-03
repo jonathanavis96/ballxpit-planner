@@ -6,10 +6,13 @@ connection) is checked against the same expectations. The C# agent itself is che
 `python3 -m helper agent-check` (read-only)."""
 import io
 import json
+import math
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 
 from . import selftest as st
@@ -112,6 +115,32 @@ class AgentHarvestTests(AgentBase, st.HarvestTests):
         j = self.harvest(self.hplan(ang=self.ANG + 2.0), record=True)
         self.assertEqual(j["status"], "failed")
         self.assertIn("rec_stop", self.fake.events)
+        self.assertFalse(os.path.exists(self.game.host.server.recording), "the stray recording is deleted")
+
+
+    def test_stop_after_the_launch_keeps_trace_recording_and_save(self):
+        """Live 3 Dec 05:53: a summary the job did not know stopped it after a good launch, and the memory trace and
+        the recording were lost with it. A stop after the launch keeps both, and the save the launch started from."""
+        self.harvest(dry_run=True)
+        self.fake.events.clear()
+        self.fake.after_launch = "unknown"
+        job = self.game.start_harvest(self.hplan(), {"record": True, "trim": False, "mem_trace": True})
+        j, jd = self.run_job(job), job.dir
+        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "summary"), json.dumps(j["steps"], indent=1))
+        self.assertIn("mem_trace_stop", self.fake.events)
+        self.assertTrue(os.path.exists(os.path.join(jd, "memtrace.csv")), "the trace is kept")
+        self.assertEqual(j["result"]["mem_trace"]["frames"], 2)
+        self.assertEqual(j["result"].get("recording"), f"recordings/harvest-{j['id']}.mp4", "the recording is kept")
+        self.assertTrue(os.path.exists(os.path.join(st.ROOT, j["result"]["recording"])))
+        self.assertTrue(os.path.exists(os.path.join(jd, "save-before.yankai")), "the save before is kept")
+        self.assertNotIn("recording stopped and deleted", json.dumps(j))
+
+    def test_stop_before_the_launch_keeps_nothing(self):
+        """A stop before the launch click still deletes its recording and never starts the trace."""
+        j = self.harvest(self.hplan(ang=self.ANG + 2.0), record=True, mem_trace=True)
+        self.assertEqual(j["status"], "failed")
+        self.assertNotIn("mem_trace_start", self.fake.events)
+        self.assertIsNone(j["result"].get("recording"))
         self.assertFalse(os.path.exists(self.game.host.server.recording), "the stray recording is deleted")
 
 
@@ -346,3 +375,612 @@ class CliTests(unittest.TestCase):
             m.run_harvest_cli = real
         self.assertEqual(seen, [("harvest", "p.json", True, True)] * 3)
         self.assertTrue(argparse)
+
+
+class AutoHarvestTests(AgentBase, st.Base):
+    """helper/autoharvest.py on the pretend game PC through the pretend agent: every refusal sends no input, a dry run
+    makes the plan and presses nothing, a harvest runs with the input guard armed, and input from someone else
+    during the job stops it before the next input."""
+
+    def setUp(self):
+        super().setUp()
+        from unittest import mock
+        from . import autoharvest as ah
+        self.ah = ah
+        self.root = os.path.join(self.tmp, "root")
+        os.makedirs(os.path.join(self.root, "data", "now"))
+        env = mock.patch.dict(os.environ, {"BXP_AUTOHARVEST_STATE": os.path.join(self.tmp, "state")})
+        for p in (env, mock.patch.object(ah, "ROOT", self.root), mock.patch.object(ah, "loops_running", lambda: []),
+                  mock.patch.object(ah, "OFF_FILE", os.path.join(self.tmp, "autoharvest-off")),
+                  mock.patch.object(ah, "plan_dirs", lambda: [os.path.join(self.root, "data", "now")])):
+            p.start()
+            self.addCleanup(p.stop)
+        self.agent = self.game.host.server
+        self.due = mock.patch.object(ah, "due_in", lambda c, age: 0)
+        self.due.start()
+        self.addCleanup(self.due.stop)
+
+    INPUT = {"steps", "click", "menu_continue", "quit", "launch", "wait_cool"}
+
+    def pressed(self):
+        return [op for op in self.agent.ops if op in self.INPUT]
+
+    def state(self):
+        return self.ah.load_state()
+
+    def white_plan(self):
+        x = st.HarvestTests.white_launch_x(self.fake.meta())
+        if x is None:
+            self.skipTest("no white launch at aim127's angle in this town")
+        a = math.radians(st.HarvestTests.ANG)
+        return {"kind": "asis", "launch_exact": {"x_world": x, "aim": [math.cos(a), math.sin(a)]},
+                "launch": {"x_tile": 0, "angle_deg": st.HarvestTests.ANG}}
+
+    def test_refusals_press_nothing(self):
+        ag = self.agent
+        cases = [("he is there", dict(idle_ms=120000)), ("not in front", dict(fg_is_game=False)),
+                 ("not in town", dict(base_state=4)), ("not in town", dict(base_state=None))]
+        for reason, knobs in cases:
+            for k, v in {"idle_ms": 10 ** 7, "fg_is_game": True, "base_state": 0, **knobs}.items():
+                setattr(ag, k, v)
+            self.assertEqual(self.ah.job_main(game=self.game), 3, reason)
+            self.assertEqual(self.state()["last_check"]["reason"], reason)
+        self.assertEqual(self.pressed(), [], "a refusal sends no input")
+        # he was there 120 s ago: the next look waits until he could have been away 10 minutes (480 s more)
+        ag.idle_ms, ag.fg_is_game, ag.base_state = 120000, True, 0
+        self.ah.job_main(game=self.game)
+        self.assertAlmostEqual(self.state()["next_ask_at"] - time.time(), 485, delta=5)
+
+    def test_not_due_presses_nothing(self):
+        self.due.stop()
+        from unittest import mock
+        with mock.patch.object(self.ah, "due_in", lambda c, age: 300):
+            self.assertEqual(self.ah.job_main(game=self.game), 3)
+        self.assertEqual(self.state()["last_check"]["reason"], "not due")
+        self.assertEqual(self.pressed(), [])
+
+    def test_job_refuses_without_the_game_lock(self):
+        import fcntl
+        from unittest import mock
+        lock = os.path.join(self.tmp, "game.lock")
+        with mock.patch.object(self.ah, "LOCK_FILE", lock):
+            self.assertEqual(self.ah.job_main(), 3)  # nobody holds the lock: refused before any agent starts
+            self.assertEqual(self.state()["last_check"]["reason"], "no game lock")
+            self.assertFalse(self.ah.lock_inherited())
+            r, w = os.pipe()
+            pid = os.fork()
+            if pid == 0:  # someone else holds it: still not this job's lock
+                with open(lock, "a") as f:
+                    fcntl.flock(f, fcntl.LOCK_EX)
+                    os.write(w, b"x")
+                    time.sleep(3)
+                os._exit(0)
+            os.read(r, 1)
+            try:
+                self.assertFalse(self.ah.lock_free())
+                self.assertFalse(self.ah.lock_inherited(), "held by another process: not ours")
+                self.assertEqual(self.ah.job_main(), 3)
+            finally:
+                os.kill(pid, 9)
+                os.waitpid(pid, 0)
+            with open(lock, "a") as f:  # held on an fd of this process (as bxp-game's fd 9 is inherited)
+                fcntl.flock(f, fcntl.LOCK_EX)
+                self.assertTrue(self.ah.lock_inherited())
+
+    def test_kill_switch(self):
+        open(self.ah.OFF_FILE, "w").close()
+        self.assertEqual(self.ah.job_main(game=self.game), 3)
+        self.assertEqual(self.state()["last_check"]["reason"], "off")
+        self.assertEqual(self.agent.ops, ["hello"], "nothing asked of the game PC")
+
+    def test_dry_run_makes_the_plan_and_presses_nothing(self):
+        self.assertEqual(self.ah.job_main(dry_run=True, game=self.game), 0)
+        self.assertEqual(self.pressed(), [])
+        self.assertEqual(self.agent.ops.count("guard"), 2, "armed for the checks, disarmed at the end")
+        d = [n for n in os.listdir(os.path.join(self.root, "data", "now")) if n.endswith("-auto")]
+        self.assertEqual(len(d), 1)
+        plan = json.load(open(os.path.join(self.root, "data", "now", d[0], "plan.json")))
+        self.assertEqual(plan["kind"], "asis")
+        root = st.save_layout.parse(open(self.fake.meta(), "rb").read())
+        x, _ = st.save_layout.current_launch(root)
+        self.assertAlmostEqual(plan["launch_exact"]["x_world"], x, places=4, msg="the save's own last launch")
+        self.assertEqual(self.state()["last_check"]["reason"], "dry run")
+
+    def _harvest(self, **knobs):
+        from unittest import mock
+        for k, v in knobs.items():
+            setattr(self.agent, k, v)
+        plan = self.white_plan()
+        sys.path.insert(0, os.path.join(st.ROOT, "tools"))
+        import cycle_plan
+        with mock.patch.object(cycle_plan, "make", lambda kind, data: plan), \
+                mock.patch.dict(os.environ, {"BXP_AUTOHARVEST_RECORD": "0"}):
+            rc = self.ah.job_main(game=self.game)
+        log = open(os.path.join(self.tmp, "state", "harvests.log")).read().splitlines()
+        return rc, log
+
+    def test_harvest_with_the_guard_armed(self):
+        rc, log = self._harvest()
+        self.assertEqual(rc, 0, log)
+        ops = self.agent.ops
+        self.assertLess(ops.index("guard"), ops.index("steps"), "the guard is armed before the first input")
+        self.assertEqual(ops.count("guard"), 2, "armed, then disarmed at the end")
+        self.assertEqual(len(log), 1)
+        self.assertIn(" done ", log[0])
+        self.assertIn("as is", log[0])
+        self.assertIn("gold ", log[0], "forecast vs actual in the log line")
+        self.assertEqual(self.state()["last_check"]["reason"], "harvested")
+        self.assertAlmostEqual(self.state()["next_ask_at"] - time.time(), self.ah.REFRESH_LEN - 30, delta=5)
+
+    def test_someone_touches_the_pc_mid_job(self):
+        rc, log = self._harvest(touch_at_op=3)
+        self.assertEqual(rc, 1)
+        self.assertNotIn("click_here", [e if isinstance(e, str) else e[1] for e in self.fake.events],
+                         "never launched")
+        self.assertIn("UserActive", log[0])
+        self.assertEqual(self.state()["last_check"]["reason"], "he is there")
+
+
+    def test_touch_during_the_checks(self):
+        """Input after the guard was armed but before the first press (while the plan is made): nothing pressed."""
+        def hook(op):
+            if op == "mem_probe":
+                self.agent.touched = True
+        rc, log = self._harvest(hook=hook)
+        self.assertEqual(rc, 1)
+        self.assertNotIn("click_here", [e if isinstance(e, str) else e[1] for e in self.fake.events])
+        self.assertEqual(self.pressed(), [], "not even a mouse move")
+        self.assertEqual(self.state()["last_check"]["reason"], "he is there")
+
+    def test_switched_off_mid_job(self):
+        def hook(op):
+            if op == "mem_probe":
+                open(self.ah.OFF_FILE, "w").close()
+        rc, log = self._harvest(hook=hook)
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.pressed(), [])
+        self.assertEqual(self.state()["last_check"]["reason"], "off")
+
+    def test_game_leaves_the_front_mid_job(self):
+        seen = []
+
+        def hook(op):
+            seen.append(op)
+            if op == "read" and len(seen) > 6:  # after the checks: a popup takes the focus
+                self.agent.fg_is_game = False
+        self.agent.hook = hook
+        self.assertEqual(self.ah.job_main(game=self.game), 1)
+        st = self.state()
+        self.assertEqual(st["last_check"]["reason"], "not in front")
+        self.assertEqual(st.get("fail_streak", 0), 0, "no failure streak")
+        self.assertNotIn("click_here", [e if isinstance(e, str) else e[1] for e in self.fake.events], "never launched")
+
+    def test_controller_in_use(self):
+        self.agent.pads_connected, self.agent.pads_moving = 1, True
+        self.assertEqual(self.ah.job_main(game=self.game), 3)
+        self.assertEqual(self.state()["last_check"]["reason"], "controller")
+        self.assertEqual(self.pressed(), [])
+        self.assertIn("pads_watch", self.agent.ops)
+
+    def test_unforeseen_error_backs_off(self):
+        from unittest import mock
+        with mock.patch.object(self.ah, "gated_plan_today", side_effect=OSError("disk gone")):
+            self.assertEqual(self.ah.job_main(game=self.game), 1)
+        st_ = self.state()
+        self.assertEqual(st_["last_check"]["reason"], "harvest failed")
+        self.assertEqual(st_["fail_streak"], 1)
+        self.assertGreater(st_["next_ask_at"] - time.time(), 250)
+        self.assertEqual(self.agent.ops.count("guard"), 2, "the guard is disarmed again")
+
+
+class AutoHarvestUnitTests(unittest.TestCase):
+    """The parts of helper/autoharvest.py that need no game PC."""
+
+    def setUp(self):
+        from unittest import mock
+        from . import autoharvest as ah
+        self.ah = ah
+        self.tmp = tempfile.mkdtemp(prefix="bxp-ah-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        for p in (mock.patch.dict(os.environ, {"BXP_AUTOHARVEST_STATE": os.path.join(self.tmp, "state")}),
+                  mock.patch.object(ah, "OFF_FILE", os.path.join(self.tmp, "off")),
+                  mock.patch.object(ah, "LOCK_FILE", os.path.join(self.tmp, "game.lock")),
+                  mock.patch.object(ah, "loops_running", lambda: [])):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_due_in(self):
+        due = self.ah.due_in
+        self.assertEqual(due({"harvested": False}, 0), 0)
+        self.assertEqual(due({"harvested": True, "world": 1000, "last_harvest": 900}, 0), 500)
+        self.assertEqual(due({"harvested": True, "world": 1000, "last_harvest": 900}, 200), 310)  # 0.95 of the age
+        self.assertEqual(due({"harvested": True, "world": 1000, "last_harvest": 300}, 0), 0)
+        self.assertIsNone(due({"harvested": True, "world": None, "last_harvest": 300}, 0))
+
+    def test_tick_stages(self):
+        from unittest import mock
+        import fcntl
+        ah = self.ah
+        calls = []
+        peek = {"running": True, "mtime_ms": 1000, "size": 1, "now_ms": 0}
+
+        def fake_peek(host):
+            calls.append("peek")
+            return dict(peek, now_ms=int(time.time() * 1000), mtime_ms=int(time.time() * 1000) - 100000)
+
+        def fake_copy(host, dst):
+            calls.append("scp")
+            open(dst, "wb").close()
+        jobs = []
+        clk = {"harvested": True, "world": 1000, "last_harvest": 400}
+        with mock.patch.object(ah, "peek", fake_peek), mock.patch.object(ah, "copy_save", fake_copy), \
+                mock.patch.object(ah, "clocks", lambda data: dict(clk)):
+            run = lambda dry: (jobs.append(dry), (0, None))[1]  # noqa: E731
+            open(ah.OFF_FILE, "w").close()
+            self.assertEqual(ah.tick(run_job=run), "off")
+            os.remove(ah.OFF_FILE)
+            with mock.patch.object(ah, "loops_running", lambda: ["loop2"]):
+                self.assertEqual(ah.tick(run_job=run), "loop running")
+            with open(ah.LOCK_FILE, "a") as f:
+                fcntl.flock(f, fcntl.LOCK_EX)
+                self.assertEqual(ah.tick(run_job=run), "game lock held")
+            self.assertEqual(calls, [], "no ssh before the local checks pass")
+            # 600 world s since the last harvest: due -> one ssh, the save copied, the job runs
+            ah.tick(run_job=run)
+            self.assertEqual(calls, ["peek", "scp"])
+            self.assertEqual(jobs, [False])
+            # the save just written by a harvest: not due for ~600 s; the next ticks wait without any ssh
+            clk.update(world=1000, last_harvest=1000)
+            calls.clear()
+            ah.save_state(dict(ah.load_state(), save={}))
+            self.assertEqual(ah.tick(run_job=run), "not due")
+            self.assertEqual(calls, ["peek", "scp"])
+            calls.clear()
+            self.assertEqual(ah.tick(run_job=run), "waiting")
+            self.assertEqual(calls, [], "no ssh while waiting")
+            self.assertEqual(jobs, [False])
+            peek["running"] = False
+            self.assertEqual(ah.tick(run_job=run, force=True), "game closed")
+            self.assertEqual(ah.load_state()["last_check"]["reason"], "game closed")
+            self.assertEqual(ah.tick(run_job=run), "waiting")
+            self.assertEqual(ah.load_state()["last_check"]["reason"], "game closed", "waiting keeps the reason")
+            # the job: the lock taken meanwhile (bxp-game NOWAIT exit 75), or a job that died without a word
+            peek["running"] = True
+            clk.update(world=1000, last_harvest=0)
+            self.assertEqual(ah.tick(run_job=lambda dry: (75, None), force=True), "game lock held")
+            self.assertEqual(ah.tick(run_job=lambda dry: (1, None), force=True), "job failed")
+            self.assertGreater(ah.load_state()["next_ask_at"] - time.time(), 250)
+
+    def test_status_json(self):
+        from unittest import mock
+        ah = self.ah
+        with mock.patch.object(ah, "timer_active", lambda: True):
+            s = ah.status_dict()
+            self.assertTrue(s["on"] and s["active"])
+            open(ah.OFF_FILE, "w").close()  # the phone switch writes the kill switch file: the only on/off
+            s = ah.status_dict()
+            self.assertFalse(s["on"] or s["active"])
+            self.assertEqual(s["why_not"], "switched off")
+            os.remove(ah.OFF_FILE)
+            st = {"last_check": {"at": "x", "reason": "he is there", "detail": "last input 30 s ago"},
+                  "next_ask_at": time.time() + 570,
+                  "save": {"clocks": {"harvested": True, "world": 1000, "last_harvest": 900},
+                           "mtime_ms": int(time.time() * 1000), "clock_offset_ms": 0}}
+            ah.save_state(st)
+            s = ah.status_dict()
+            self.assertEqual(s["why_not"], "last input 30 s ago")
+            self.assertFalse(s["harvest_due_now"])
+            self.assertIsNotNone(s["next_look_at"])
+            json.dumps(s)
+
+    def test_prune_videos(self):
+        from unittest import mock
+        d = os.path.join(self.tmp, "recordings")
+        os.makedirs(d)
+        names = []
+        for i in range(25):
+            jid = f"20261203-{i:06d}-autoharvest-abc{i:03d}"
+            for n in (f"harvest-{jid}.mp4", f"harvest-{jid}-trimmed.mp4"):
+                open(os.path.join(d, n), "w").close()
+                names.append(n)
+        open(os.path.join(d, "harvest-20261203-000001-now-zzz.mp4"), "w").close()  # not an auto-harvest: kept
+        with mock.patch.object(self.ah, "ROOT", self.tmp):
+            self.ah.prune_videos(keep=20)
+        left = sorted(os.listdir(d))
+        self.assertIn("harvest-20261203-000001-now-zzz.mp4", left)
+        auto = [n for n in left if "-autoharvest-" in n]
+        self.assertEqual(len(auto), 20)
+        self.assertTrue(all(n.endswith("-trimmed.mp4") for n in auto), "the untrimmed copy goes once trimmed")
+        self.assertIn("harvest-20261203-000024-autoharvest-abc024-trimmed.mp4", auto)
+        self.assertNotIn("harvest-20261203-000004-autoharvest-abc004-trimmed.mp4", auto)
+
+    def test_gated_plan_today(self):
+        from unittest import mock
+        import datetime
+        now_dir = os.path.join(self.tmp, "now")
+        today = datetime.date.today().strftime("%Y%m%d")
+        good = {"pocket": {"proposed": {"trapped": 0}}, "sites_unreached": 0, "aim_mode": "scripted",
+                "launch_exact": {"x_world": 1, "aim": [0, 1]}}
+        for name, plan in ((f"{today}-100000", good), (f"{today}-110000", dict(good, sites_unreached=1)),
+                           (f"{today}-113000", dict(good, acceptable=False)),  # harvest.validate would refuse it
+                           (f"{today}-120000-auto", dict(good)), ("20200101-100000", good),
+                           (f"{today}-090000", dict(good, kind="asis"))):
+            os.makedirs(os.path.join(now_dir, name))
+            with open(os.path.join(now_dir, name, "plan.json"), "w") as f:
+                json.dump(plan, f)
+        with mock.patch.object(self.ah, "plan_dirs", lambda: [now_dir]):
+            got = self.ah.gated_plan_today(0)
+            self.assertEqual(os.path.basename(os.path.dirname(got[0])), f"{today}-100000")
+            self.assertIsNone(self.ah.gated_plan_today(time.time() + 10), "made before the last harvest: not used")
+            self.assertIsNone(self.ah.gated_plan_today(0, used=[os.path.realpath(got[0])]), "used once already")
+
+
+class AutoHarvestImportsOnWindowsTests(unittest.TestCase):
+    def test_no_fcntl_needed(self):
+        """A player's Windows helper imports helper.autoharvest (clocks, due_in, Skip, guard_host): no fcntl there.
+        In a child process, so this process's modules stay as they are."""
+        code = ("import sys; sys.modules['fcntl'] = None\n"
+                "import helper.autoharvest, helper.autoharvest_player\n")
+        r = subprocess.run([sys.executable, "-c", code], cwd=st.ROOT, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+
+class PlayerAutoHarvestTests(AgentBase, st.Base):
+    """helper/autoharvest_player.py: the switch in the helper (OFF by default), the minute look, and the harvest on
+    the pretend game PC through a pretend local agent, with the same guard as the maintainer's own auto-harvest."""
+
+    def setUp(self):
+        super().setUp()
+        from unittest import mock
+        from . import autoharvest as ah
+        from .autoharvest_player import PlayerAutoHarvest
+        self.probe = {"fg_is_game": True, "idle_s": 10 ** 4}
+        self.agents = []
+
+        def start_agent():
+            h = FakeAgentHost(self.fake)
+            for k, v in self.knobs.items():
+                setattr(h.server, k, v)
+            self.agents.append(h.server)
+            return h
+        self.knobs = {}
+        self.now = [time.time()]
+        self.cfg_path = os.path.join(self.tmp, "config.json")
+        self.auto = PlayerAutoHarvest(self.game, self.cfg, self.cfg_path, probe=lambda: dict(self.probe),
+                                      start_agent=start_agent, clock=lambda: self.now[0], unsupported=False)
+        self.due = mock.patch.object(ah, "due_in", lambda c, age: 0)
+        self.due.start()
+        self.addCleanup(self.due.stop)
+
+    def plan_patch(self):
+        from unittest import mock
+        x = st.HarvestTests.white_launch_x(self.fake.meta())
+        if x is None:
+            self.skipTest("no white launch at aim127's angle in this town")
+        a = math.radians(st.HarvestTests.ANG)
+        plan = {"kind": "asis", "launch_exact": {"x_world": x, "aim": [math.cos(a), math.sin(a)]},
+                "launch": {"x_tile": 0, "angle_deg": st.HarvestTests.ANG}}
+        from . import autoharvest_player
+        return mock.patch.object(autoharvest_player, "asis_plan", lambda data: plan)
+
+    def pressed(self):
+        return [op for a in self.agents for op in a.ops if op in AutoHarvestTests.INPUT]
+
+    def test_off_by_default_and_does_nothing(self):
+        self.assertFalse(self.auto.on)
+        self.assertFalse(st.DEFAULTS["auto_harvest"])
+        self.assertEqual(self.auto.tick(), "off")
+        self.assertEqual(self.agents, [], "no agent while off")
+        self.assertEqual(self.auto.status()["on"], False)
+
+    def test_switch_is_kept_in_the_config(self):
+        from . import config
+        self.auto.set(True)
+        self.assertTrue(config.load(self.cfg_path)["auto_harvest"])
+        self.auto.set(False)
+        self.assertFalse(config.load(self.cfg_path)["auto_harvest"])
+        from .autoharvest_player import PlayerAutoHarvest
+        nope = PlayerAutoHarvest(self.game, dict(self.cfg), unsupported="no screen-reading packages")
+        with self.assertRaises(ValueError):
+            nope.set(True)
+        self.assertFalse(nope.status()["supported"])
+
+    def test_refusals_press_nothing(self):
+        self.auto.set(True)
+        self.probe["fg_is_game"] = False
+        self.assertEqual(self.auto.tick(), "not in front")
+        self.assertEqual(self.auto.tick(), "waiting")
+        self.now[0] += 1000
+        self.probe.update(fg_is_game=True, idle_s=100)
+        self.assertEqual(self.auto.tick(), "you are here")
+        self.assertAlmostEqual(self.auto.state["next_look_at"] - self.now[0], 505, delta=1)
+        self.now[0] += 1000
+        self.probe["idle_s"] = 10 ** 4
+        self.due.stop()
+        from unittest import mock
+        from . import autoharvest as ah
+        with mock.patch.object(ah, "due_in", lambda c, age: 200):
+            self.assertEqual(self.auto.tick(), "not ready")
+        self.due.start()
+        self.assertEqual(self.agents, [], "no agent until everything holds")
+
+    def test_harvest(self):
+        self.auto.set(True)
+        with self.plan_patch():
+            self.assertEqual(self.auto.tick(), "harvested", json.dumps(self.auto.status(), indent=1))
+        ops = self.agents[0].ops
+        self.assertLess(ops.index("guard"), ops.index("steps"))
+        self.assertNotIn("mem_probe", ops, "no memory reads for players")
+        self.assertNotIn("mem_trace_start", ops)
+        self.assertNotIn("rec_start", ops, "no recording for players")
+        s = self.auto.status()
+        self.assertEqual(s["last_harvest"]["status"], "done")
+        self.assertIn("gold", s["last_harvest"]["forecast_vs_actual"])
+
+    def test_player_touches_mid_harvest(self):
+        self.auto.set(True)
+        self.knobs = {"touch_at_op": 3}
+        with self.plan_patch():
+            self.assertEqual(self.auto.tick(), "you are here")
+        self.assertNotIn("click_here", [e if isinstance(e, str) else e[1] for e in self.fake.events])
+
+    def test_switched_off_mid_harvest(self):
+        self.auto.set(True)
+
+        def hook(op):
+            if op == "read":
+                self.auto.cfg["auto_harvest"] = False
+        self.knobs = {"hook": hook}
+        with self.plan_patch():
+            self.assertEqual(self.auto.tick(), "off")
+        self.assertEqual(self.pressed(), [])
+
+    def test_endpoints(self):
+        from .server import make_server
+        import threading
+        import urllib.request
+        self.game.auto = self.auto
+        srv = make_server(self.game, self.cfg["token"], port=0, quiet=True)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+
+        def req(method, body=None, token="t0k3n"):
+            r = urllib.request.Request(f"http://127.0.0.1:{srv.server_address[1]}/api/autoharvest",
+                                       data=json.dumps(body).encode() if body is not None else None, method=method,
+                                       headers={"X-Helper-Token": token, "Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(r, timeout=10) as resp:
+                    return resp.status, json.loads(resp.read())
+            except urllib.error.HTTPError as e:
+                return e.code, json.loads(e.read() or b"null")
+        self.assertEqual(req("GET")[1]["on"], False)
+        self.assertEqual(req("GET", token="wrong")[0], 401)
+        self.assertEqual(req("POST", {"on": "yes"})[0], 400)
+        code, s = req("POST", {"on": True})
+        self.assertEqual((code, s["on"]), (200, True))
+        self.assertEqual(req("GET")[1]["on"], True)
+        self.assertEqual(req("POST", {"on": False})[1]["on"], False)
+        self.auto._unsupported = "the screen reading needs NumPy, SciPy and Pillow"
+        code, s = req("POST", {"on": True})
+        self.assertEqual(code, 409)
+
+    def test_asis_plan_matches_cycle_plan(self):
+        """The player's plan is tools/cycle_plan.py's asis plan, without its red-preview subprocess (the harvest job
+        checks the preview itself)."""
+        from unittest import mock
+        from .autoharvest_player import asis_plan
+        sys.path.insert(0, os.path.join(st.ROOT, "tools"))
+        import cycle_plan
+        with open(self.fake.meta(), "rb") as f:
+            raw = f.read()
+        with mock.patch.object(cycle_plan, "preview_red", lambda *a: False):
+            self.assertEqual(asis_plan(raw), cycle_plan.make("asis", raw))
+
+    def test_devpc_switch_runs_the_timer_tick(self):
+        """Remote mode with ~/bin/bxp-game (the maintainer's helper on the dev PC): the site's switch runs
+        helper/autoharvest.py's tick, holding the helper's one-job lock; its status comes from that tick's state."""
+        from unittest import mock
+        from . import autoharvest as ah
+        from .autoharvest_player import PlayerAutoHarvest
+        cfg = dict(self.cfg, mode="remote", ssh_host="gamepc")
+        bxp = os.path.join(self.tmp, "bxp-game")
+        open(bxp, "w").close()
+        auto = PlayerAutoHarvest(self.game, cfg)
+        held = []
+
+        def tick():
+            held.append(self.game.game_lock.locked())
+            return "he is there"
+        off = os.path.join(self.tmp, "autoharvest-off")
+        with mock.patch.object(ah, "BXP_GAME", bxp), mock.patch.object(ah, "tick", tick), \
+                mock.patch.object(ah, "OFF_FILE", off), \
+                mock.patch.object(ah, "status_dict", lambda: {"on": True, "reason": "he is there", "detail": "x",
+                                                              "last_tick": "2026-12-03 14:00:00", "fail_streak": 0,
+                                                              "last_harvest": {"at": "2026-12-03 13:00:00",
+                                                                               "job": "j1"}}):
+            self.assertIsNone(auto.unsupported())
+            self.assertEqual(auto.tick(), "off", "off by default")
+            open(off, "w").close()
+            auto.set(True)
+            self.assertFalse(os.path.exists(off), "on: the kill-switch file is removed")
+            self.assertEqual(auto.tick(), "he is there")
+            self.assertEqual(held, [True], "under the helper's own job lock")
+            self.assertFalse(self.game.game_lock.locked())
+            self.assertEqual(os.environ.get("BALLXPIT_SSH_HOST"), "gamepc")
+            s = auto.status()
+            self.assertEqual((s["on"], s["reason"], s["where"]), (True, "you are here", "devpc"))
+            self.assertEqual(s["last_tick"], "2026-12-03T14:00:00")
+            self.assertEqual(s["last_harvest"]["at"], "2026-12-03T13:00:00")
+            with self.game.game_lock:
+                self.assertEqual(auto.tick(), "busy")
+            self.assertEqual(len(held), 1)
+            auto.set(False)  # off writes the file the running job's guard and the timer watch
+            self.assertTrue(os.path.exists(off))
+            self.assertEqual(auto.tick(), "off")
+            self.assertEqual(len(held), 1)
+        os.environ.pop("BALLXPIT_SSH_HOST", None)
+        auto2 = PlayerAutoHarvest(self.game, cfg)  # remote mode without bxp-game: a player's helper, not supported
+        with mock.patch.object(ah, "BXP_GAME", os.path.join(self.tmp, "none")):
+            self.assertIn("local mode", auto2.unsupported())
+
+    def test_job_folders_are_pruned(self):
+        from .autoharvest_player import KEEP_JOBS
+        for i in range(KEEP_JOBS + 3):
+            os.makedirs(os.path.join(self.game.jobs_dir, f"20261203-0000{i:02d}-autoharvest-aaaaa{i}"))
+        os.makedirs(os.path.join(self.game.jobs_dir, "20261203-000000-harvest-bbbbbb"))
+        self.auto._prune_jobs()
+        left = sorted(os.listdir(self.game.jobs_dir))
+        self.assertEqual(len([d for d in left if "-autoharvest-" in d]), KEEP_JOBS)
+        self.assertIn("20261203-000000-harvest-bbbbbb", left, "other jobs untouched")
+        self.assertIn(f"20261203-0000{KEEP_JOBS + 2:02d}-autoharvest-aaaaa{KEEP_JOBS + 2}", left, "the newest kept")
+
+    def test_refused_attempt_keeps_no_folder(self):
+        self.auto.set(True)
+        self.knobs = {"idle_ms": 1000}  # the agent sees input a second ago
+        with self.plan_patch():
+            self.assertEqual(self.auto.tick(), "you are here")
+        self.assertEqual([d for d in os.listdir(self.game.jobs_dir) if "-autoharvest-" in d], [])
+
+    def test_player_harvest_writes_no_evidence(self):
+        from unittest import mock
+        from . import harvest
+        self.auto.set(True)
+        with self.plan_patch(), mock.patch.object(harvest, "_log_evidence") as ev, \
+                mock.patch.object(harvest, "_refit") as rf:
+            self.assertEqual(self.auto.tick(), "harvested", json.dumps(self.auto.status(), indent=1))
+        ev.assert_not_called()
+        rf.assert_not_called()
+
+    def test_small_screen_starts_no_agent(self):
+        self.auto.set(True)
+        self.probe["screen"] = [1920, 1080]
+        self.assertEqual(self.auto.tick(), "unsupported screen")
+        self.assertIn("1920 x 1080", self.auto.status()["detail"])
+        self.assertEqual(self.agents, [])
+
+    def test_devpc_status_says_the_timer_still_runs(self):
+        from unittest import mock
+        from . import autoharvest as ah
+        from .autoharvest_player import PlayerAutoHarvest
+        bxp = os.path.join(self.tmp, "bxp-game")
+        open(bxp, "w").close()
+        auto = PlayerAutoHarvest(self.game, dict(self.cfg, mode="remote"))
+        d = {"on": True, "timer_active": True, "reason": "not due", "detail": "", "fail_streak": 0}
+        with mock.patch.object(ah, "BXP_GAME", bxp), mock.patch.object(ah, "status_dict", lambda: dict(d)):
+            self.assertEqual(auto.status()["reason"], "timer")
+            d["timer_active"] = False
+            self.assertEqual(auto.status()["reason"], "off")
+
+    def test_data_now_prune_touches_only_its_own_folders(self):
+        from .autoharvest_player import PlayerAutoHarvest
+        now = os.path.join(self.tmp, "now[1]")  # a [ in the path: escaped, still pruned
+        names = [f"20261203-12{i:02d}00-auto" for i in range(22)] + ["my-plan-auto", "20261203-120000"]
+        for n in names:
+            os.makedirs(os.path.join(now, n))
+        gone = PlayerAutoHarvest._prune_dirs(now, "*-auto", 20, name_re=r"\d{8}-\d{6}-auto")
+        self.assertEqual(sorted(os.path.basename(d) for d in gone), names[:2])
+        left = os.listdir(now)
+        self.assertIn("my-plan-auto", left)
+        self.assertIn("20261203-120000", left)
+        self.assertEqual(len(left), 22)

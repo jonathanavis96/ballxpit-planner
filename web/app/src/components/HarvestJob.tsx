@@ -1,0 +1,115 @@
+// A harvest job as the helper reports it (helper/harvest.py, helper/now.py): its live steps with their times, and once
+// it ends the forecast against what came in, the launch the game recorded and the recording. Shared by the Apply
+// sheet's Harvest now card and the top bar's game controls (components/GameControls.tsx).
+import { useEffect, useRef, useState } from 'preact/hooks';
+import type { Helper, Job } from '../helper/client';
+import { failureNote } from '../lib/jobOutcome';
+import { fmtSecs, forecastVsActual, jobSeconds, recordingOf } from '../lib/harvestJob';
+import { helperStatus } from '../state';
+
+export function JobSteps({ job }: { job: Job }) {
+  const last = [...job.steps].reverse().find((s) => s.at != null)?.at ?? 0;
+  const total = jobSeconds(job);
+  const current = job.status === 'running' && total != null ? Math.max(0, total - last) : null;
+  return (
+    <ol class="job-steps">
+      {job.steps.map((s, i) => (
+        <li key={`${i}${s.name}`} class={s.ok === true ? 'is-ok' : s.ok === false ? 'is-fail' : 'is-wait'}>
+          <span class="step-state">{s.ok === true ? 'Done' : s.ok === false ? 'Failed' : 'Waiting'}</span>
+          <span class="step-name">{s.name.charAt(0).toUpperCase() + s.name.slice(1)}</span>
+          {s.secs != null ? <span class="step-time" title={s.at != null ? `${fmtSecs(s.at)} from the start` : undefined}>{fmtSecs(s.secs)}</span> : null}
+          {s.detail ? <span class="step-detail">{s.detail}</span> : null}
+        </li>
+      ))}
+      {job.status === 'running' ? (
+        <li class="is-wait is-now"><span class="step-state">Working</span><span class="step-name">Next step…</span>
+          {current != null ? <span class="step-time">{fmtSecs(current)}</span> : null}</li>
+      ) : null}
+    </ol>
+  );
+}
+
+/** The recording, played here when the helper serves it (GET /api/job/<id>/video), else its path on the helper's PC. */
+function Recording({ h, job }: { h: Helper | null; job: Job }) {
+  const rec = recordingOf(job);
+  const [url, setUrl] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const alive = useRef(true);
+  useEffect(() => () => { alive.current = false; }, []);
+  useEffect(() => () => { if (url) URL.revokeObjectURL(url); }, [url]);
+  if (!rec) return null;
+  const served = !!h && !h.mock && !!helperStatus.value?.controls?.video;
+  const watch = async () => {
+    if (!h) return;
+    setBusy(true); setError(null);
+    try {
+      const u = await h.video(job.id);
+      if (alive.current) setUrl(u); else URL.revokeObjectURL(u); // closed while it loaded: nothing holds it
+    } catch (e) { if (alive.current) setError((e as Error).message); } finally { if (alive.current) setBusy(false); }
+  };
+  return (
+    <div class="hn-rec">
+      {url ? <video class="hn-video" src={url} controls playsInline autoPlay muted /> : (
+        <p>Recording: {rec.href ? <a href={rec.href} target="_blank" rel="noopener">watch the harvest</a>
+          : served ? <button type="button" class="btn btn-s" disabled={busy} onClick={watch}>{busy ? 'Loading the video…' : 'Watch the harvest'}</button>
+            : <><code>{rec.path}</code> <span class="muted">in the helper's folder on its PC</span></>}</p>
+      )}
+      {error ? <p class="error" role="alert">{error}</p> : null}
+    </div>
+  );
+}
+
+/** One harvest job (kind 'harvest' or 'now'): the live steps while it runs, then the result. */
+export function HarvestJob({ h, job, loaded, title }: { h: Helper | null; job: Job; loaded: boolean; title: string }) {
+  const rows = forecastVsActual(job);
+  const failed = job.status === 'failed' ? job.steps.find((s) => s.ok === false) : null;
+  const rl = job.result?.recorded_launch;
+  const total = jobSeconds(job);
+  return (
+    <div class="job hn-job" aria-live="polite">
+      <h3>{title}: {job.status === 'running' ? 'working' : job.status === 'done' ? 'done' : 'stopped'}
+        {job.status !== 'running' && total != null ? <span class="muted"> in {fmtSecs(total)}</span> : null}</h3>
+      {job.status === 'running' ? <JobSteps job={job} /> : null}
+      {failed ? (
+        <div class="error hn-fail" role="alert">
+          <p><b>The helper stopped at “{failed.name}”:</b> {failed.detail}</p>
+          <p>{failureNote(job)}</p>
+        </div>
+      ) : null}
+      {rows.length ? (
+        <>
+          <h3>Forecast against what came in</h3>
+          <div class="hn-table">
+            <table class="moves fva">
+              <thead><tr><th scope="col">Resource</th><th scope="col">Forecast</th><th scope="col">10–90 %</th><th scope="col">Actual</th><th scope="col">Difference</th></tr></thead>
+              <tbody>
+                {rows.map((r) => (
+                  <tr key={r.key}>
+                    <th scope="row">{r.label}</th>
+                    <td class="num">{r.forecast ? Math.round(r.forecast.median) : '–'}</td>
+                    <td class="num muted">{r.forecast ? `${Math.round(r.forecast.p10)}–${Math.round(r.forecast.p90)}` : '–'}</td>
+                    <td class="num"><b>{r.actual ?? '–'}</b></td>
+                    <td class={`num ${r.inRange ? 'ok' : 'muted'}`}>{r.diff == null ? '–' : `${r.diff > 0 ? '+' : r.diff < 0 ? '−' : '±'}${Math.abs(Math.round(r.diff))}`}
+                      {r.inRange == null ? null : <span class="fva-tag">{r.inRange ? 'in range' : r.diff! > 0 ? 'above range' : 'below range'}</span>}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p class="hint">Forecast: the simulator's median over 64 runs from the save before the launch, at the launch
+            the game recorded. Actual: the save after the harvest minus the save before.{h?.mock ? ' The demo\'s numbers are made up.' : ''}</p>
+        </>
+      ) : job.status === 'done' ? <p class="muted">The helper did not report a forecast for this harvest.</p> : null}
+      {rl ? <p class="muted">The game recorded the launch {rl.dx_tiles >= 0 ? '+' : '−'}{Math.abs(rl.dx_tiles).toFixed(3)} tile and {rl.dangle >= 0 ? '+' : '−'}{Math.abs(rl.dangle).toFixed(2)}° from the plan.</p> : null}
+      <Recording key={job.id} h={h} job={job} />
+      {job.status === 'done' && loaded ? <p class="ok" role="status">Loaded the save the game wrote after the harvest, so every sheet shows it.</p> : null}
+      {job.status !== 'running' ? (
+        <details class="hn-steps" open={job.status === 'failed'}>
+          <summary>Every step and its time ({job.steps.length} steps{total != null ? `, ${fmtSecs(total)}` : ''})</summary>
+          <JobSteps job={job} />
+        </details>
+      ) : null}
+    </div>
+  );
+}

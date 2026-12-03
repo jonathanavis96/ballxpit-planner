@@ -5,14 +5,20 @@ import type { Job } from '../helper/client';
 export function failureNote(job: Job): string {
   const r = job.result ?? {};
   const changed = r.save_changed ?? (!!r.written || !!r.restored);
-  if (job.kind === 'harvest' && job.steps.some((s) => s.name === 'launch' && s.ok === true)) {
+  if ((job.kind === 'harvest' || job.kind === 'now') && job.steps.some((s) => s.name === 'launch' && s.ok === true)) {
     return 'The harvest was already launched when this step failed, so it happened in the game: check the game. '
       + 'The forecast against what came back may be missing below. Nothing is tried again on its own.';
   }
-  if (!changed) return job.kind === 'harvest'
-    ? 'Nothing was written and nothing was launched: your save is as it was. Nothing is tried again on its own.'
-    : 'Nothing was written: your save is as it was.';
-  if (job.kind === 'harvest') {
+  if (!changed) {
+    // a new layout run saves the game through its pause menu and closes it first: the save is then the game's own
+    const closed = job.kind === 'now' && job.steps.some((s) => s.name === 'quit the game' && s.ok === true && s.detail !== 'not running');
+    if (closed) return 'Nothing was written and nothing was launched. The game saved through its pause menu and closed '
+      + 'before this step, so your save is the game\'s own from then: start the game again to carry on. Nothing is tried again on its own.';
+    return job.kind === 'harvest' || job.kind === 'now'
+      ? 'Nothing was written and nothing was launched: your save is as it was. Nothing is tried again on its own.'
+      : 'Nothing was written: your save is as it was.';
+  }
+  if (job.kind === 'harvest' || job.kind === 'now') {
     return 'The new layout and launch were already written when this step failed, and nothing was launched. Check the '
       + 'game; Restore below puts the backup back. Nothing is tried again on its own.';
   }

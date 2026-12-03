@@ -401,7 +401,8 @@ export interface BuyDetail {
   /** New buildings (a harvester bundle adds several). */
   added: { id: number; type: string; cells: Cell[] }[];
   moves: { id: number; type: string; name: string; from: Cell[]; to: Cell[] }[];
-  removed: { id: number; type: string; cells: Cell[] } | null;
+  /** Buildings dismantled (a replacement may take several). */
+  removed: { id: number; type: string; cells: Cell[] }[];
   /** Buildings a level up (a bundle may upgrade several). */
   upgraded: number[];
   chunk: [number, number] | null;

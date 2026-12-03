@@ -1,7 +1,8 @@
 /* The start page's opening animation (components/Intro.tsx): the town from above in a framed slab, a caption over
-   its top left, running counts and a pause button under it. */
+   its top left, running counts and a pause button under it. On a wide start page the caption and counts stand in a
+   column beside the map instead (app.css, "start"). */
 .intro {
-  margin: 0; min-width: 0; display: flex; flex-direction: column;
+  position: relative; margin: 0; min-width: 0; display: flex; flex-direction: column;
   background: #120d09; border: 1px solid var(--seam); border-radius: 10px; box-shadow: var(--shadow-1); overflow: hidden;
 }
 .intro-stage { position: relative; min-height: 220px; }
@@ -15,7 +16,7 @@
 .intro .map svg { display: block; width: 100%; height: auto; max-height: 62vh; }
 
 .intro-cap {
-  position: absolute; left: 10px; top: 10px; right: 10px; max-width: 30ch;
+  position: absolute; z-index: 1; left: 10px; top: 10px; right: 10px; max-width: 30ch; /* over the map's layers */
   display: flex; flex-direction: column; gap: 2px; padding: 8px 12px 9px;
   background: rgba(14, 10, 7, 0.86); border: 1px solid var(--seam); border-radius: 6px;
   color: var(--bone); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
@@ -53,6 +54,6 @@
 @media (max-width: 560px) {
   .intro-cap { position: static; max-width: none; border: 0; border-bottom: 1px solid var(--seam); border-radius: 0; box-shadow: none; }
   .intro-cap b { font-size: var(--t-m); }
-  .intro-stage { min-height: 0; display: flex; flex-direction: column-reverse; }
+  .intro-stage { min-height: 0; }
   .intro-dots { display: none; }
 }

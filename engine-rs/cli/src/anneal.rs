@@ -53,7 +53,7 @@ use std::time::Instant;
 /// before choosing Rust). frame_rate: the request's opts fps / frame_jitter are scored with (ScoreCtx.fps).
 pub(crate) fn cmd_caps() -> i32 {
     println!("{}", json!({"protocol": PROTOCOL, "rules": RULES, "multi_seed": true, "strategy_seeds": seed_hook::AVAILABLE, "named_seeds": seed_hook::AVAILABLE,
-        "frame_rate": true}));
+        "frame_rate": true, "zone_seeds": seed_hook::AVAILABLE, "ruin": true}));
     0
 }
 
@@ -195,6 +195,16 @@ fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog
             keep_bests: rq["keep_bests"].as_u64().unwrap_or(40) as usize,
             keep_clean: rq["keep_clean"].as_u64().unwrap_or(20) as usize,
             repair: Some(bxp_engine::score::repair_info(&ctx, &start)),
+            ruin: {
+                // ruin-and-recreate moves (zones.rs): the request's ruin_p / block_p (a seed's own opts override)
+                let p = |k: &str| o.get(k).or_else(|| rq.get(k)).and_then(|x| x.as_f64()).unwrap_or(0.0);
+                let (pr, pb) = (p("ruin_p"), p("block_p"));
+                if pr > 0.0 || pb > 0.0 {
+                    Some(bxp_engine::zones::RuinOpts::new(&ctx, &start, &tiles, pr, pb))
+                } else {
+                    None
+                }
+            },
             ..Default::default()
         },
         &mut |p| {
@@ -224,6 +234,9 @@ fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog
             extra += &format!("; screen rejected {} of {} scored trials", r.screened, r.screened + r.full_evals);
         }
     }
+    if r.ruin[0] + r.ruin[2] > 0 {
+        extra += &format!("; ruin-and-recreate {} tried, {} accepted; block moves {} tried, {} accepted", r.ruin[0], r.ruin[1], r.ruin[2], r.ruin[3]);
+    }
     let done = format!(
         "  done: {} iterations, best {} ({} trial moves/s{}) [rust]",
         r.iters,
@@ -238,6 +251,7 @@ fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog
         "layout": pos_json(&r.layout), "score": r.score, "launch": launch_json(&r.launch), "iters": r.iters, "seconds": secs,
         "harvest": {"runs": hs.runs, "reused": hs.reused, "evals": hs.evals}, "screened": r.screened, "full_evals": r.full_evals,
         "clean": r.clean,
+        "ruin": r.ruin,
         "bests": r.bests.iter().map(|(l, s, ln)| json!({"pos": pos_json(l), "score": s, "launch": launch_json(ln)})).collect::<Vec<_>>(),
         "staff": ctx.staff.borrow().iter().map(|(k, v)| (k.to_string(), Value::from(v.clone()))).collect::<Map<String, Value>>(),
     });

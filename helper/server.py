@@ -15,13 +15,15 @@ from . import VERSION
 from .gameart import CharacterArt
 from .gamemodels import Models
 from .host import HostError
+from . import control
 from .jobs import Busy, save_layout
 from .live import LiveError, LiveView
 
 ALLOWED_ORIGINS = {"https://ballxpit.alldonesites.com"}
 LOCAL_ORIGIN = re.compile(r"^http://(localhost|127\.0\.0\.1)(:\d{1,5})?$")
 MAX_BODY = 2 * 1024 * 1024
-JOB_PATH = re.compile(r"^/api/job/([0-9A-Za-z_-]+)(/screenshot)?$")
+JOB_PATH = re.compile(r"^/api/job/([0-9A-Za-z_-]+)(/screenshot|/video)?$")
+RANGE = re.compile(r"^bytes=(\d{0,15})-(\d{0,15})$")
 ART_PATH = re.compile(r"^/api/art/character/(k[A-Za-z0-9]{1,40})\.png$")
 MODEL_PATH = re.compile(r"^/api/assets/model/(k[A-Za-z0-9]{1,40})\.glb$")
 TEXTURE_PATH = re.compile(r"^/api/assets/texture/([A-Za-z0-9_.-]{1,80})\.png$")
@@ -134,7 +136,7 @@ class Handler(BaseHTTPRequestHandler):
         if origin and origin_allowed(origin):
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
-            self.send_header("Access-Control-Expose-Headers", "X-Save-Sha1, X-Live-Window")
+            self.send_header("Access-Control-Expose-Headers", "X-Save-Sha1, X-Live-Window, Content-Range")
 
     def send(self, code, body=b"", ctype="application/json", extra=None):
         if isinstance(body, (dict, list)):
@@ -149,6 +151,53 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
+
+    def send_file_range(self, path, ctype):
+        """A file with HTTP Range support (a video element seeks with it)."""
+        size = os.path.getsize(path)
+        start, end, code = 0, size - 1, 200
+        m = RANGE.match(self.headers.get("Range") or "")
+        if m and (m.group(1) or m.group(2)):
+            if m.group(1):
+                start = int(m.group(1))
+                end = min(int(m.group(2)), size - 1) if m.group(2) else size - 1
+            else:
+                start = max(0, size - int(m.group(2)))
+            if start > end or start >= size:
+                return self.send(416, b"", "video/mp4", {"Content-Range": f"bytes */{size}"})
+            code = 206
+        f = open(path, "rb")  # before the headers: a file gone now is a JSON error, not a broken video
+        try:
+            self._send_range_headers(code, ctype, start, end, size)
+        except OSError:  # the player already went away
+            f.close()
+            self.close_connection = True
+            return
+        with f:
+            if self.command == "HEAD":
+                return
+            f.seek(start)
+            left = end - start + 1
+            try:
+                while left > 0:
+                    chunk = f.read(min(1 << 18, left))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+            except OSError:  # the player closed or seeked the video: never a JSON error after the headers
+                self.close_connection = True
+
+    def _send_range_headers(self, code, ctype, start, end, size):
+        self.send_response(code)
+        self.cors()
+        self.send_header("Content-Type", ctype)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(end - start + 1))
+        if code == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
 
     def error(self, code, msg, **kw):
         self.send(code, dict({"error": msg}, **kw))
@@ -211,7 +260,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(204)
         self.cors()
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Helper-Token")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Helper-Token, Range")
         self.send_header("Access-Control-Allow-Private-Network", "true")
         self.send_header("Access-Control-Max-Age", "600")
         self.send_header("Content-Length", "0")
@@ -225,7 +274,7 @@ class Handler(BaseHTTPRequestHandler):
         g = self.game
         try:
             if path == "/api/status":
-                st = g.status()
+                st = dict(g.status(), controls=control.capabilities(g))
                 if self.updater:
                     st["update"] = self.updater.status()
                 return self.send(200, st)
@@ -241,6 +290,12 @@ class Handler(BaseHTTPRequestHandler):
                                   "X-Save-Sha1": hashlib.sha1(data).hexdigest()})
             if path == "/api/backups":
                 return self.send(200, g.backups())
+            if path == "/api/autoharvest":  # the auto-harvest switch and what it is doing (helper/autoharvest_player.py)
+                auto = getattr(g, "auto", None)
+                if auto is None:
+                    return self.send(200, {"on": False, "supported": False,
+                                           "why_unsupported": "this helper has no auto-harvest"})
+                return self.send(200, auto.status())
             if path == "/api/art/characters":
                 return self.send(200, self.art.manifest())
             m = ART_PATH.match(path)
@@ -288,6 +343,11 @@ class Handler(BaseHTTPRequestHandler):
                 job = g.job(m.group(1))
                 if not job:
                     return self.error(404, "no such job")
+                if m.group(2) == "/video":
+                    p = control.recording(job)
+                    if not p:
+                        return self.error(404, "no recording for this job")
+                    return self.send_file_range(p, "video/mp4")
                 if m.group(2):
                     p = os.path.join(g.jobs_dir, m.group(1), "screenshot.png")
                     if not os.path.exists(p):
@@ -349,6 +409,18 @@ class Handler(BaseHTTPRequestHandler):
                     return self.error(400, "body needs a plan")
                 job = g.start_harvest(body["plan"], body.get("options") or {})
                 return self.send(202, {"job": job.id})
+            if path == "/api/autoharvest":  # {"on": true|false}: OFF unless the player switches it on
+                auto = getattr(g, "auto", None)
+                if auto is None or not isinstance(body.get("on"), bool):
+                    return self.error(400 if auto else 404, "body needs \"on\": true or false"
+                                      if auto else "this helper has no auto-harvest")
+                try:
+                    return self.send(200, auto.set(body["on"]))
+                except ValueError as e:  # cannot run here (not the game PC, or the screen-reading packages missing)
+                    return self.error(409, str(e))
+            if path == "/api/newlayout":
+                job = control.start_new_layout(g, body.get("options") or {})
+                return self.send(202, {"job": job.id})
             if path == "/api/update":
                 return self.post_update(body)
             if path == "/api/restore":
@@ -357,6 +429,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.error(404, "not found")
         except Busy as e:
             return self.error(409, "another job is running", job=str(e))
+        except control.GameInUse as e:
+            return self.error(409, str(e))
         except save_layout.SaveError as e:
             if type(e).__name__ == "PlanRefused":  # harvest.PlanRefused: the page offers "run anyway" (force), but not
                 # for a build-first / unlock-first failure, which force true cannot override (refused "hard_rule")

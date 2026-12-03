@@ -71,6 +71,8 @@ pub struct TownBuilding {
     /// CurTaskSecs: a resource tile's regrowth timer, a harvester's visit timer (seconds; None when missing).
     pub cur_task_secs: Option<f64>,
     pub worker_char: Value,
+    /// Everything spent on it (decode_save's "resources_spent": its build and upgrades), what dismantling it refunds.
+    pub resources_spent: Option<IndexMap<String, f64>>,
     /// LauncherAimDir (decode_save's launcher_aim: [x, y] or {"$items": [x, y]}); None when missing.
     pub launcher_aim: Option<[f64; 2]>,
     /// The tiles it covers (decode_save's "cells"; empty when the save JSON has none).
@@ -80,6 +82,9 @@ pub struct TownBuilding {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TownChar {
     pub ty: String,
+    /// its name in the game ("The Shieldbearer")
+    #[serde(default)]
+    pub name: Option<String>,
     pub unlocked: Value,
     pub lvl: Option<f64>,
     pub num_battles: Option<f64>,
@@ -153,6 +158,7 @@ impl Town {
                     held_resources: b.get("held_resources").map(|h| resmap(Some(h))),
                     cur_task_secs: f(b.get("cur_task_secs")),
                     worker_char: b.get("worker_char").cloned().unwrap_or(Value::Null),
+                    resources_spent: b.get("resources_spent").filter(|h| !h.is_null()).map(|h| resmap(Some(h))),
                     launcher_aim: b.get("launcher_aim").and_then(|v| v.get("$items").or(Some(v))).and_then(|v| v.as_array()).and_then(|a| {
                         Some([a.first()?.as_f64()?, a.get(1)?.as_f64()?])
                     }),
@@ -175,6 +181,7 @@ impl Town {
                 a.iter()
                     .map(|c| TownChar {
                         ty: js_str(c.get("type").unwrap_or(&Value::Null)),
+                        name: c.get("name").and_then(|x| x.as_str()).map(String::from),
                         unlocked: c.get("unlocked").cloned().unwrap_or(Value::Null),
                         lvl: f(c.get("lvl")),
                         num_battles: f(c.get("num_battles")),

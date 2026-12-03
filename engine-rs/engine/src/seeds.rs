@@ -47,6 +47,8 @@ pub enum Strategy {
     Pocket,
     Stone,
     Table,
+    /// A zoned start built from scratch (zones.rs zone_start): its own launch, no piece table.
+    Zone,
 }
 
 impl Strategy {
@@ -56,6 +58,7 @@ impl Strategy {
             Strategy::Pocket => "Gold Mine pocket",
             Strategy::Stone => "compact stone",
             Strategy::Table => "piece table",
+            Strategy::Zone => "zoned",
         }
     }
 }
@@ -1008,6 +1011,10 @@ pub fn strategy_start(ctx: &ScoreCtx, kind: Strategy, start: &[Bld], tiles: &Til
             let (l3, done) = place_by_table(ctx, &l2, tiles, base, launch, tab, &hs, None, &[], 8);
             (l3, format!("compact stone, {} boulders onto the bounce area's wall", nw), done)
         }
+        Strategy::Zone => {
+            let (l, _, what) = crate::zones::zone_start(ctx, start, tiles, launch, variant)?;
+            (l, what, vec![])
+        }
         Strategy::Table => {
             let (l1, done) = place_by_table(ctx, start, tiles, base, launch, tab, &none, None, &[], 8);
             let (l2, _, _) = swap_pack(ctx, &l1, tiles, &none);
@@ -1083,6 +1090,7 @@ pub fn strategy_named(name: &str) -> Option<Strategy> {
         "pocket" => Some(Strategy::Pocket),
         "stone" => Some(Strategy::Stone),
         "table" => Some(Strategy::Table),
+        "zone" => Some(Strategy::Zone),
         _ => None,
     }
 }
@@ -1107,6 +1115,23 @@ pub fn named_starts(
     let mut nvar: FxHashMap<&'static str, usize> = FxHashMap::default();
     let mut out = Vec::new();
     for &(seed, s) in kinds {
+        if s == Strategy::Zone {
+            let v = nvar.entry(s.name()).or_insert(0);
+            let variant = *v;
+            *v += 1;
+            match crate::zones::zone_start(ctx, start, tiles, launch, variant) {
+                Some((l, ln, what)) => {
+                    let origin = format!("strategy {}", what);
+                    log(format!("seed {} starts from {}", seed, origin));
+                    out.push(Some(SeedStart { seed, layout: l, launch: ln, origin }));
+                }
+                None => {
+                    log(format!("seed {}: strategy zoned {} does not fit this town; it starts from the request's start", seed, variant));
+                    out.push(None);
+                }
+            }
+            continue;
+        }
         if tab.is_none() {
             let t = piece_table(ctx, start, tiles, base, launch, table_ms, table_trials, seed, 2);
             log(format!("piece values: {} spots scored in {:.0} ms on {} (baseline {:.1})", t.evals, t.ms, t.base, t.baseline));

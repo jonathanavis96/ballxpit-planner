@@ -86,7 +86,7 @@ pub fn named_starts(
                 kinds.push((*seed, s));
                 at.push(k);
             }
-            None => log(format!("seed {}: no strategy {:?} (hub, pocket, stone, table); it starts from the request's start", seed, name)),
+            None => log(format!("seed {}: no strategy {:?} (hub, pocket, stone, table, zone); it starts from the request's start", seed, name)),
         }
     }
     let ss = crate::seeds::named_starts(ctx, start, tiles, base, launch, &kinds, table_ms, table_trials, log);

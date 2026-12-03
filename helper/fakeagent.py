@@ -19,6 +19,14 @@ class FakeAgent(threading.Thread):
         self.client = (os.fdopen(r2, "rb", 0), os.fdopen(w1, "wb", 0))
         self.ops = []        # every op served, in order (tests read it)
         self.recording = None
+        # the auto-harvest's view of the PC (ops idle, guard, mem_probe; helper/autoharvest.py): the tests set these
+        self.idle_ms, self.fg_is_game, self.base_state = 10 ** 7, True, 0
+        self.guard, self.touched = False, False
+        self.touch_at_op = None  # someone touches the PC when this op (counted from the guard) is served
+        self.guarded_ops = 0
+        self.pads_connected = 0
+        self.pads_moving = False  # pads_watch: a controller in use
+        self.hook = None  # tests: called with each op before it is served (someone at the PC, a switch flipped)
         self.start()
 
     def conn(self):
@@ -33,6 +41,12 @@ class FakeAgent(threading.Thread):
                 q, payload = m
                 op = q.get("op")
                 self.ops.append(op)
+                if self.hook:
+                    self.hook(op)
+                if self.guard and op in self.INPUT_OPS:
+                    self.guarded_ops += 1
+                    if self.touch_at_op is not None and self.guarded_ops >= self.touch_at_op:
+                        self.touched = True
                 r = {"id": q.get("id"), "ok": True, "t_unix_ms": 0}
                 try:
                     data = self.dispatch(op, q, payload, r) or b""
@@ -45,8 +59,33 @@ class FakeAgent(threading.Thread):
         finally:
             self.wout.close()
 
+    INPUT_OPS = ("steps", "click", "menu_continue", "wait_cool")  # ops whose real version sends input (PreInput)
+
     def dispatch(self, op, q, payload, r):
         f = self.fake
+        if self.guard and self.touched and op in self.INPUT_OPS:  # the agent's PreInput
+            raise RuntimeError("UserActive: someone used the PC 5 ms ago: stopped before sending input")
+        if self.guard and not self.fg_is_game and op in self.INPUT_OPS:  # PreInput's foreground check
+            raise RuntimeError("GameNotFront: the game is no longer the foreground window: stopped before sending input")
+        if op == "idle":
+            r.update(idle_ms=self.idle_ms, guard=self.guard, touched=self.guard and self.touched,
+                     touched_ms_ago=5 if self.touched else None, running=f.game_running(), fg_is_game=self.fg_is_game,
+                     fg_on_game_monitor=True, game_on_game_monitor=True, pads_connected=self.pads_connected,
+                     pads="")
+            return None
+        if op == "pads_watch":
+            r.update(changed=self.pads_moving, samples=int(q.get("ms", 2000)) // 50, pads_connected=self.pads_connected)
+            return None
+        if op == "guard":
+            self.guard, self.touched, self.guarded_ops = bool(q.get("on", True)), False, 0
+            r.update(guard=self.guard, idle_ms=self.idle_ms)
+            return None
+        if op == "mem_probe":
+            if self.base_state is None:
+                raise RuntimeError("BaseMgr: no instance")
+            r.update(base_state=self.base_state, remaining_secs=0.0, game_time=1.0, game_dt=0.004, game_fixed_dt=0.02,
+                     balls=0, buildings=0, building_ids=[], read_ms=1.0, classes=[])
+            return None
         if op == "hello":
             if q.get("token") != self.token:
                 raise PermissionError("not authorised")
@@ -145,6 +184,13 @@ class FakeAgent(threading.Thread):
             open(q["out"], "wb").close()
             f.events.append("rec_start")
             r.update(spawn_unix_ms=1000.0, start_unix_ms=1500.0, out=q["out"])
+        elif op == "mem_trace_start":  # the read-only memory trace: a pretend one of two frames
+            f.events.append("mem_trace_start")
+            r.update(buildings=99, t0_unix_ms=0)
+        elif op == "mem_trace_stop":
+            f.events.append("mem_trace_stop")
+            r.update(samples=2, torn=0, error=None, t0_unix_ms=0, stop_unix_ms=1000)
+            return (b"# fake trace\nF,0,0.0,0.0166,0.02,1,30,2\nF,16,0.0166,0.0166,0.02,1,29.98,2\n")
         elif op == "rec_stop":
             f.events.append("rec_stop")
             r.update(exit=0, start_unix_ms=1500.0, spawn_unix_ms=1000.0, stop_unix_ms=90000.0, out=self.recording,

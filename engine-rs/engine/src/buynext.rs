@@ -8,13 +8,13 @@
 //! MAX_DISPLACE one-tile buildings aside; the best spots get a small launch re-tune and a pocket check.
 
 use crate::decode::{default_launch, TILE};
-use crate::economy::{rates_per_hour, Goal, Values, ValuesWhy};
+use crate::economy::{plan_hours, rates_per_hour, tier_of, Goal, PlanInfo, Values, ValuesWhy, HOUSE_TIER_LVLS};
 use crate::fdlibm::{atan2, cos, radians, sin};
-use crate::gamedata::{GameData, NumOrList, ResourceMap};
-use crate::geometry::{in_range, tkey, Bld, Tiles};
+use crate::gamedata::{at, GameData, NumOrList, ResourceMap};
+use crate::geometry::{in_range, tkey, tx, ty, Bld, Tiles};
 use crate::harvest::{aim_launches, pack, run_full, sample_stock, town_bonuses, AimMode, Field, RunScratch, EXCLUDED_WORKSTATIONS};
 use crate::layout::{make_scorer, screen_of};
-use crate::py::{js_num, py_fmt_f};
+use crate::py::{js_num, py_fmt_f, py_fmt_g};
 use crate::score::{make_ctx, relations, values, CtxOpts, Rel, ScoreCtx, VArg};
 use crate::search::{anneal, now_ms, AnnealOpts, Tune};
 use serde::{Deserialize, Serialize};
@@ -53,6 +53,18 @@ pub const POCKET_BOX: f64 = 2.0 * TILE;
 pub const POCKET_SECS: f64 = 4.0;
 pub const RELAYOUT_ITERS: u64 = 2000;
 pub const RELAYOUT_SEEDS: [u32; 4] = [1, 2, 3, 4];
+/// Re-laid with the purchase (BuyNextOpts::relaid): around each chosen purchase (the buildings within RELAID_RADIUS
+/// tiles of what it adds or upgrades) the town is searched again, the launch kept, and so is the base over the same
+/// buildings: the same seeds and trial moves for each (a fair comparison), on every core.
+pub const RELAID_SEEDS: [u32; 4] = [101, 102, 103, 104];
+pub const RELAID_ITERS: u64 = 600;
+pub const RELAID_RADIUS: i64 = 6;
+/// The candidates re-laid: the best RELAID_TOP ranked rows, and every new building or land plot whose gain on today's
+/// layout is above -RELAID_MARGIN of the base's value (one that pays only once the town moves around it), RELAID_MAX
+/// in all.
+pub const RELAID_TOP: usize = 8;
+pub const RELAID_MARGIN: f64 = 0.03;
+pub const RELAID_MAX: usize = 24;
 pub const TILE_BUNDLE: i64 = 3;
 pub const CLIMB_ROUNDS: usize = 6;
 
@@ -214,7 +226,43 @@ pub struct BuyRow {
     /// one scored first), how many, and where each stands (the click hints).
     pub ids: Option<Vec<i64>>,
     pub count: Option<usize>,
+    /// Re-laid with the purchase: the gain on today's layout (gain_h is then the gain after the re-layout with it),
+    /// and the buildings that re-layout moves (the new one not counted).
+    pub gain_now_h: Option<f64>,
+    pub relaid_moves: Option<usize>,
     pub ats: Option<Vec<[i64; 2]>>,
+    /// Values by need (economy.plan_values): the full plan's hours after this purchase, its cost paid from the stock,
+    /// and the hours it saves (None when either is infinite). Absent when the save has nothing left to plan.
+    pub plan_h: Option<f64>,
+    #[serde(with = "dopt")]
+    pub plan_saved_h: Option<Option<f64>>,
+    /// A replacement (kind "replace"): the tiles it dismantles, what the game refunds for them, their type and level
+    /// (1-based), and where the new tiles go ("its cells", "its best spot", "the cells of #a, #b").
+    pub dismantles: Option<Vec<i64>>,
+    /// A swap (a replacement grouped by a harvester's reach): the harvester's id; its group is the tiles of that
+    /// type and level in its reach.
+    pub reach: Option<i64>,
+    pub refund: Option<ResourceMap>,
+    pub from_type: Option<String>,
+    pub from_level: Option<i64>,
+    pub where_: Option<String>,
+    /// A plot bought and filled (key "landfill:cx,cy"): what is built on it, in order, the types it was filled from,
+    /// and the bare plot's gain.
+    pub fill: Option<Vec<FillItem>>,
+    pub fill_types: Option<Vec<String>>,
+    #[serde(with = "dopt")]
+    pub bare_gain_h: Option<Option<f64>>,
+}
+
+/// One building of a land fill: type, name, where (x, y, rotation), what it adds (the first: the plot with it alone,
+/// by the check; the others: by the score's own runs) and its cost (the first's with the land).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FillItem {
+    pub ty: String,
+    pub name: String,
+    pub at: [i64; 3],
+    pub gain_h: f64,
+    pub cost: ResourceMap,
 }
 
 fn opt_f(v: Option<f64>) -> Value {
@@ -357,6 +405,52 @@ impl BuyRow {
         }
         if let Some(v) = &self.ats {
             put("ats", json!(v));
+        }
+        if let Some(v) = self.gain_now_h {
+            put("gain_now_h", json!(v));
+        }
+        if let Some(v) = self.relaid_moves {
+            put("relaid_moves", json!(v));
+        }
+        if let Some(v) = self.plan_h {
+            put("plan_h", json!(v));
+        }
+        if let Some(v) = self.plan_saved_h {
+            put("plan_saved_h", opt_f(v));
+        }
+        if let Some(v) = &self.dismantles {
+            put("dismantles", json!(v));
+        }
+        if let Some(v) = self.reach {
+            put("reach", json!(v));
+        }
+        if let Some(v) = &self.refund {
+            put("refund", resmap_json(v));
+        }
+        if let Some(v) = &self.from_type {
+            put("from_type", json!(v));
+        }
+        if let Some(v) = self.from_level {
+            put("from_level", json!(v));
+        }
+        if let Some(v) = &self.where_ {
+            put("where", json!(v));
+        }
+        if let Some(v) = &self.fill {
+            put(
+                "fill",
+                Value::Array(
+                    v.iter()
+                        .map(|f| json!({"type": f.ty, "name": f.name, "at": f.at, "gain_h": f.gain_h, "cost": resmap_json(&f.cost)}))
+                        .collect(),
+                ),
+            );
+        }
+        if let Some(v) = &self.fill_types {
+            put("fill_types", json!(v));
+        }
+        if let Some(v) = self.bare_gain_h {
+            put("bare_gain_h", opt_f(v));
         }
         Value::Object(m)
     }
@@ -690,7 +784,35 @@ pub struct BuyNextOpts {
     pub frame_triple: Option<f64>,
     /// Upgrades of one building type and level are one row (tools/buy_next.py upgrade_groups; false: --no-group).
     pub group: bool,
+    /// Score the chosen candidates again after a short re-layout with the purchase in it (RELAID_*; false:
+    /// --no-relayout-with, as tools/buy_next.py scores them: on today's layout only).
+    pub relaid: bool,
+    /// Also score each house's next ability tier (its resident's level; not bought: BuyNextOut::levels; false:
+    /// --no-levels, as tools/buy_next.py).
+    pub levels: bool,
+    /// Resource values: "plan" (by need: the full plan's bottleneck, economy.plan_values) or "next" (the shopping
+    /// list's, before 3 Dec). tools/buy_next.py --values.
+    pub values: String,
+    /// Score replacements: dismantle a resource tile, build another (false: --no-replace).
+    pub replace: bool,
+    /// The trap veto of before 3 Dec (--trap-veto): a candidate or re-layout may trap a worker in no more of the 12
+    /// pocket harvests than the base. Off by default (the maintainer's rule: rank purely by the check score; the score's trap
+    /// rule, trap_bounces, takes a wedged worker's lift out of it); the trapped harvests are still reported per row.
+    pub trap_veto: bool,
+    /// The score's trap rule (EconOpts trap_bounces, layout.TRAP_BOUNCES): a simulated harvest whose worker passes this
+    /// many bounces is left out when it lifts the score, in the screen and the check alike. 0: off.
+    pub trap_bounces: f64,
+    /// The tile rule's penalty per dead tile and share (EconOpts dead_penalty; None: the economy's default, 400): a
+    /// search-steering weight, not an hourly cost (--dead-penalty 0 ranks by what a purchase makes alone).
+    pub dead_penalty: Option<f64>,
+    /// Score swaps (a harvester's reach group to another tile type of its resource; false: --no-swap).
+    pub swaps: bool,
 }
+
+/// layout.TRAP_BOUNCES: Buy next's default trap rule.
+pub const TRAP_BOUNCES: f64 = 1500.0;
+/// No trap limit (the veto off): more than any count of the 12 pocket harvests, small enough for a JSON number.
+pub const NO_TRAP_LIMIT: i64 = 1_000_000;
 
 impl Default for BuyNextOpts {
     fn default() -> Self {
@@ -707,6 +829,15 @@ impl Default for BuyNextOpts {
             frame_double: None,
             frame_triple: None,
             group: true,
+            // off here (the reference scoring, as tools/buy_next.py --python); bxp and the site turn it on
+            relaid: false,
+            levels: false,
+            values: "plan".into(),
+            replace: true,
+            trap_veto: false,
+            trap_bounces: TRAP_BOUNCES,
+            dead_penalty: None,
+            swaps: true,
         }
     }
 }
@@ -722,14 +853,21 @@ pub struct Fixed {
     run_gold_h: f64,
     /// Harvests (of 12) that trap a worker on the base: a candidate may trap no more (set once the base is chosen).
     pocket0: i64,
+    /// The base's own trapped harvests (whatever the veto): a row's why names its traps only when it has more.
+    trapped0: i64,
     opts: CtxOpts,
     group: bool,
+    levels: bool,
+    replace: bool,
+    values_basis: String,
+    trap_veto: bool,
+    swaps: bool,
 }
 
 impl Fixed {
     /// The values derived from the save (held fixed: one scale for every candidate) and the options.
     pub fn new(gd: Arc<GameData>, town: &Town, opts: &BuyNextOpts) -> Fixed {
-        let ctx_opts = CtxOpts {
+        let mut ctx_opts = CtxOpts {
             aim: Some(opts.aim),
             harvests_per_hour: Some(opts.harvests_per_hour),
             goal: Some(opts.goal),
@@ -741,13 +879,34 @@ impl Fixed {
             frame_triple: opts.frame_triple,
             ..Default::default()
         };
+        ctx_opts.rules.value_basis = Some(opts.values.clone());
+        ctx_opts.rules.trap_bounces = Some(opts.trap_bounces);
+        if opts.dead_penalty.is_some() {
+            ctx_opts.rules.dead_penalty = opts.dead_penalty;
+        }
         let ctx0 = make_ctx(gd.clone(), Arc::new(town.clone()), &ctx_opts);
         let vw = values(&ctx0);
         let run_gold_h = match opts.gold_per_run {
             Some(g) => g * opts.harvests_per_hour,
             None => vw.1.run_gold_h,
         };
-        Fixed { gd, vw, hph: opts.harvests_per_hour, aim: opts.aim, goal: opts.goal, run_gold_h, pocket0: 0, opts: ctx_opts, group: opts.group }
+        Fixed {
+            gd,
+            vw,
+            hph: opts.harvests_per_hour,
+            aim: opts.aim,
+            goal: opts.goal,
+            run_gold_h,
+            pocket0: 0,
+            trapped0: 0,
+            opts: ctx_opts,
+            group: opts.group,
+            levels: opts.levels,
+            replace: opts.replace,
+            values_basis: opts.values.clone(),
+            trap_veto: opts.trap_veto,
+            swaps: opts.swaps,
+        }
     }
 }
 
@@ -804,6 +963,7 @@ fn add_building(gd: &GameData, vs: &mut Town, t: &str, bid: i64, x: i64, y: i64,
         held_resources: Some(IndexMap::new()),
         cur_task_secs: None,
         worker_char: staff.map(Value::from).unwrap_or(Value::Null),
+        resources_spent: None,
         cells: Vec::new(),
     };
     set_pos(gd, &mut sb, x, y, rot);
@@ -819,6 +979,7 @@ fn add_building(gd: &GameData, vs: &mut Town, t: &str, bid: i64, x: i64, y: i64,
             if !vs.chars.iter().any(|c| c.ty == hc) {
                 vs.chars.push(TownChar {
                     ty: hc.to_string(),
+                    name: None,
                     unlocked: Value::Bool(false),
                     lvl: Some(0.0),
                     num_battles: Some(0.0),
@@ -890,7 +1051,12 @@ fn buy_chunk(vs: &mut Town, c: (i64, i64)) {
 // ---------------------------------------------------------------- scoring
 
 fn ctx_of<'v>(g: &G, vs: &'v Vs) -> &'v ScoreCtx {
-    let ctx = vs.ctx.get_or_init(|| make_ctx(g.gd.clone(), vs.town.clone(), &g.opts));
+    let ctx = vs.ctx.get_or_init(|| {
+        let c = make_ctx(g.gd.clone(), vs.town.clone(), &g.opts);
+        // the check's harvests without a wedged worker's lift (keep::assess's pick score)
+        c.check_trap.set(true);
+        c
+    });
     if ctx.values_cache.borrow().is_none() {
         *ctx.values_cache.borrow_mut() = Some(g.vw.clone());
     }
@@ -1482,12 +1648,17 @@ fn apply_layout(gd: &GameData, vs: &Town, pos: &[[i64; 4]]) -> Town {
 }
 
 /// One seed of buy_next.search_relayout: the layout search (this engine's own) from the town as it stands.
-fn relayout_seed(g: &G, town: &Arc<Town>, launch: &Launch, seed: u32) -> (Vec<[i64; 4]>, Launch) {
+/// `movable`: only these buildings move and the launch stays (Re-laid with the purchase); None: all, the launch tuned.
+fn relayout_seed(g: &G, town: &Arc<Town>, launch: &Launch, seed: u32, iters: u64, movable: Option<&[i64]>) -> (Vec<[i64; 4]>, Launch) {
     let vs = Vs::of(town.clone());
     let ctx = ctx_of(g, &vs);
     let l = layout_of(&vs.town);
     let tiles = tiles_of(&vs.town);
     let ln = fit_launch(&vs.town, launch);
+    if movable.map(|m| m.len() < 2).unwrap_or(false) {
+        // nothing to move around (a purchase alone in its corner): the town as it is
+        return (l.iter().map(|b| [b.id, b.x, b.y, b.rot.rem_euclid(4)]).collect(), ln);
+    }
     let r = anneal(
         &g.gd,
         &l,
@@ -1496,8 +1667,9 @@ fn relayout_seed(g: &G, town: &Arc<Town>, launch: &Launch, seed: u32) -> (Vec<[i
         &mut |x| make_scorer(ctx, &tiles, &l, x),
         AnnealOpts {
             seed,
-            iters: Some(RELAYOUT_ITERS),
-            tune: Some(Tune { launch: ln.clone(), xr: launch_range(&tiles), mv: launch_move }),
+            iters: Some(iters),
+            tune: if movable.is_some() { None } else { Some(Tune { launch: ln.clone(), xr: launch_range(&tiles), mv: launch_move }) },
+            movable: movable.map(|m| m.to_vec()),
             screen: screen_of(ctx, None),
             ..Default::default()
         },
@@ -1505,6 +1677,26 @@ fn relayout_seed(g: &G, town: &Arc<Town>, launch: &Launch, seed: u32) -> (Vec<[i
     );
     let rl = r.launch.clone().unwrap_or(ln);
     (r.layout.iter().map(|b| [b.id, b.x, b.y, b.rot.rem_euclid(4)]).collect(), rl)
+}
+
+/// The buildings of `old` that stand elsewhere in `new` (buildings only in `new`, a purchase, are not moves).
+fn moves_between(old: &Town, new: &Town) -> Vec<Move> {
+    let at: FxHashMap<i64, &TownBuilding> = old.buildings.iter().map(|b| (b.id, b)).collect();
+    let mut moves = Vec::new();
+    for b in &new.buildings {
+        if let Some(o) = at.get(&b.id) {
+            if o.x != b.x || o.y != b.y || o.rotation != b.rotation {
+                moves.push(Move {
+                    id: b.id,
+                    ty: b.ty.clone(),
+                    name: b.name.clone().unwrap_or_else(|| "undefined".into()),
+                    from: [o.x, o.y, o.rotation],
+                    to: [b.x, b.y, b.rotation],
+                });
+            }
+        }
+    }
+    moves
 }
 
 fn dead_count(rel: &Rel) -> f64 {
@@ -1518,13 +1710,15 @@ fn rates4_delta(a: &IndexMap<String, f64>, b: &IndexMap<String, f64>) -> IndexMa
 /// buy_next.choose_relayout: of the valid re-layouts (fewer harvests trapping a worker than now, or none; no more dead
 /// tiles than now; better than the town as it stands) one that traps no worker if any, then the best by the check;
 /// else the town as it stands. `states`: each seed's town, its base state.
-fn choose_relayout(now: &State, found: &RelayoutFound, states: Vec<State>) -> (State, RelayoutInfo) {
+/// Without the trap veto (`veto` false, the default) a re-layout's trapped harvests do not rule it out or rank it: the
+/// check (with the score's trap rule) decides.
+fn choose_relayout(now: &State, found: &RelayoutFound, states: Vec<State>, veto: bool) -> (State, RelayoutInfo) {
     let dead0 = now.sum.dead;
     let mut best: Option<(usize, State)> = None;
     let mut tried = Vec::new();
     for (fi, ((seed, _, _), st2)) in found.seeds.iter().zip(states).enumerate() {
         let dead = st2.sum.dead;
-        let why = if st2.trapped != 0 && st2.trapped >= now.trapped {
+        let why = if veto && st2.trapped != 0 && st2.trapped >= now.trapped {
             Some(format!("it traps a worker in a pocket in {} of 12 harvests ({} now)", st2.trapped, now.trapped))
         } else if dead > dead0 {
             Some(format!("it leaves {} resource tile{} dead (the tile rule; {} now)", js_num(dead), if dead != 1.0 { "s" } else { "" }, js_num(dead0)))
@@ -1538,7 +1732,7 @@ fn choose_relayout(now: &State, found: &RelayoutFound, states: Vec<State>) -> (S
             let better = match &best {
                 None => true,
                 Some((_, b)) => {
-                    let (t2, tb) = ((st2.trapped > 0) as i32, (b.trapped > 0) as i32);
+                    let (t2, tb) = if veto { ((st2.trapped > 0) as i32, (b.trapped > 0) as i32) } else { (0, 0) };
                     t2 < tb || (t2 == tb && st2.check > b.check)
                 }
             };
@@ -1572,20 +1766,7 @@ fn choose_relayout(now: &State, found: &RelayoutFound, states: Vec<State>) -> (S
         }
         Some(b) => b,
     };
-    let old: FxHashMap<i64, &TownBuilding> = now.town.buildings.iter().map(|b| (b.id, b)).collect();
-    let mut moves = Vec::new();
-    for b in &st2.town.buildings {
-        let o = old[&b.id];
-        if o.x != b.x || o.y != b.y || o.rotation != b.rotation {
-            moves.push(Move {
-                id: b.id,
-                ty: b.ty.clone(),
-                name: b.name.clone().unwrap_or_else(|| "undefined".into()),
-                from: [o.x, o.y, o.rotation],
-                to: [b.x, b.y, b.rotation],
-            });
-        }
-    }
+    let moves = moves_between(&now.town, &st2.town);
     info.seed = Some(found.seeds[fi].0);
     info.gain_h = st2.check - now.check;
     info.value = Some(st2.check);
@@ -1646,10 +1827,31 @@ fn row_common(g: &G, mut row: BuyRow, st: &State, res: &mut Res, limit: Option<i
     row.rates_delta = Some(rates4_delta(res.check_rates.as_ref().unwrap(), &st.check_rates));
     let cg = cost_ge(g, &row.cost);
     row.cost_ge = Some(cg);
-    row.payback_h = Some(if gain > 0.0 { Some(cg / gain) } else { None });
+    // a replacement's refund can make the net cost negative: it pays back at once
+    row.payback_h = Some(if gain > 0.0 { Some(cg.max(0.0) / gain) } else { None });
     row.launch = Some(res.launch.clone());
     row.trapped = Some(res.trapped);
+    if let Some(p) = plan_of(g) {
+        // buy_next.plan_cols
+        let t0 = plan_h_of(g, p, &st.check_rates, None);
+        // an upgrade of an owned building is part of the plan: its cost is in the demand already (paying it takes as
+        // much from the stock as from what is still needed), so only the income it brings counts
+        let in_plan = row.kind == "upgrade" || (row.kind == "bundle" && row.places.as_ref().map(|p| p.is_empty()).unwrap_or(true));
+        let t1 = plan_h_of(g, p, res.check_rates.as_ref().unwrap(), if in_plan { None } else { Some(&row.cost) });
+        row.plan_h = Some(t1).filter(|x| x.is_finite());
+        row.plan_saved_h = Some(if t0.is_finite() && t1.is_finite() { Some(t0 - t1) } else { None });
+    }
     row
+}
+
+/// The full plan the values were weighed on (buy_next G["plan"]): None with values "next" or nothing left to plan.
+fn plan_of<'a>(g: &'a G) -> Option<&'a PlanInfo> {
+    g.vw.1.plan.as_ref().filter(|p| p.used)
+}
+
+/// buy_next.plan_h_of: hours until the full plan at these rates (plus run gold), a cost paid from the stock first.
+fn plan_h_of(g: &G, p: &PlanInfo, rates: &IndexMap<String, f64>, cost: Option<&ResourceMap>) -> f64 {
+    plan_hours(&p.demand, &p.stock, &income(g, rates), cost).0
 }
 
 fn tick(g: &G, what: &str) {
@@ -1688,6 +1890,25 @@ fn upgradable(gd: &GameData, sb: &TownBuilding) -> bool {
 /// buy_next.upgrade_groups: the upgrades to score, one list of ids per building type and level (the same purchase
 /// whichever of them is upgraded: the re-layout moves them anyway), ids ascending, in order of the first id; with
 /// grouping off (--no-group) one list per building.
+/// A group's members in the order its one scored member is taken from: first the tiles a harvester draws from (in
+/// a harvester's reach on the base's check, State.sum.reach, harvesters only), then the one the town's harvest bounces on most, then
+/// the lowest id; no simulation. (Granite Slabs, 3 Dec: 22 slabs round the Theater and one out of every reach, none
+/// bounced: by bounces and id alone the group was scored on the dead one, +0.0/h.)
+fn order_group(g: &G, st: &State, vs: &Town, ids: &mut [i64]) {
+    let l = layout_of(vs);
+    // the reach of harvesters only (State.sum.reach also holds regrow and aura sources)
+    let harv: FxHashSet<i64> = vs.buildings.iter().filter(|b| g.gd.roles(&b.ty).harvest.is_some()).map(|b| b.id).collect();
+    let drawn: FxHashSet<i64> = st.sum.reach.iter().filter(|(h, _)| harv.contains(h)).flat_map(|(_, v)| v.iter().copied()).collect();
+    let bo: FxHashMap<i64, f64> = ids.iter().map(|&i| (i, bounces_of(&st.sum, i, &l).unwrap_or(0.0))).collect();
+    ids.sort_by(|a, b| {
+        drawn
+            .contains(b)
+            .cmp(&drawn.contains(a))
+            .then(bo[b].partial_cmp(&bo[a]).unwrap_or(std::cmp::Ordering::Equal))
+            .then(a.cmp(b))
+    });
+}
+
 fn upgrade_groups(g: &G, vs: &Town) -> Vec<Vec<i64>> {
     let mut bs: Vec<&TownBuilding> = vs.buildings.iter().collect();
     bs.sort_by_key(|b| b.id);
@@ -1702,7 +1923,7 @@ fn upgrade_groups(g: &G, vs: &Town) -> Vec<Vec<i64>> {
 }
 
 /// buy_next.score_upgrade: the next level of a building, or of one of the buildings `ids` (one type and level), scored
-/// ONCE, on the one the town's harvest bounces on most (the base's check; ties: the lowest id): one row "Upgrade N
+/// ONCE, on the first by order_group (a harvester's tile, then the most bounced, then the lowest id): one row "Upgrade N
 /// <type>s level a -> b (each)" whose cost, gain and payback are one upgrade's, with every member's position.
 fn score_upgrade(g: &G, st: &State, ids: &[i64]) -> Option<Scored> {
     let gd = &*g.gd;
@@ -1719,10 +1940,7 @@ fn score_upgrade(g: &G, st: &State, ids: &[i64]) -> Option<Scored> {
         b.ty == t && b.upgrade_lvl == lvl && upgradable(gd, b)
     });
     if ids.len() > 1 {
-        // the one the town's harvest (its check) bounces on most first, then by id: no simulation
-        let l = layout_of(vs);
-        let bo: FxHashMap<i64, f64> = ids.iter().map(|&i| (i, bounces_of(&st.sum, i, &l).unwrap_or(0.0))).collect();
-        ids.sort_by(|a, b| bo[b].partial_cmp(&bo[a]).unwrap_or(std::cmp::Ordering::Equal).then(a.cmp(b)));
+        order_group(g, st, vs, &mut ids);
     }
     let bid = ids[0];
     let sb = by_id[&bid];
@@ -1757,7 +1975,11 @@ fn score_upgrade(g: &G, st: &State, ids: &[i64]) -> Option<Scored> {
         return Some((row, None));
     }
     let mut v2t = vs.as_ref().clone();
-    v2t.buildings.iter_mut().find(|b| b.id == bid).unwrap().upgrade_lvl = lvl + 1;
+    {
+        let b = v2t.buildings.iter_mut().find(|b| b.id == bid).unwrap();
+        b.upgrade_lvl = lvl + 1;
+        b.resources_spent = None; // its spend record is stale: a refund counts its build and upgrades
+    }
     let v2 = Vs::new(v2t);
     let mut res = if evaluate(g, &v2, &st.launch).v == st.value {
         // the next level changes nothing the model scores: no re-tune, no check
@@ -1784,6 +2006,68 @@ fn score_upgrade(g: &G, st: &State, ids: &[i64]) -> Option<Scored> {
     });
     tick(g, row.label.as_deref().unwrap_or(""));
     let row = row_common(g, row, st, &mut res, None);
+    Some((row, Some(res)))
+}
+
+/// A house's next ability tier, as if its resident had the level (economy.HOUSE_TIER_LVLS: shown 4, 7, 9): not bought
+/// (the resident's experience) but worth knowing: an Iron Fortress at +4 instead of +3 build points per hit to every
+/// site in range (its worth is the build points the sites in range still need, at the goal's value of a build
+/// point: the simulated harvest caps them), a Villa's faster regrowth, ... The resident's level and the house's own
+/// UpgradeLvl (its tier - 1) both rise. Scored on today's layout as an upgrade is.
+fn score_level(g: &G, st: &State, house: i64) -> Option<Scored> {
+    let gd = &*g.gd;
+    let vs = &st.town;
+    let sb = vs.buildings.iter().find(|b| b.id == house)?;
+    let d = gd.bdef(&sb.ty)?;
+    let ch = d.houses_char.clone().filter(|c| !c.is_empty())?;
+    let c = vs.chars.iter().find(|c| c.ty == ch && crate::town::truthy(&c.unlocked))?;
+    let lv = c.lvl?;
+    let tier = tier_of(Some(lv));
+    if tier as usize >= HOUSE_TIER_LVLS.len() || sb.state != "kNormal" {
+        return None;
+    }
+    let next = HOUSE_TIER_LVLS[tier as usize];
+    let bonus = |t: i64| if t == 0 { "off".to_string() } else { at(&d.bonus_amt, t - 1).map(js_num).unwrap_or_else(|| "?".into()) };
+    let who = c.name.clone().unwrap_or_else(|| ch.trim_start_matches('k').to_string());
+    let mut row = BuyRow {
+        key: format!("level:{}:{}:{}", sb.ty, sb.id, tier + 1),
+        kind: "level".into(),
+        ty: Some(sb.ty.clone()),
+        name: d.name.clone().unwrap_or_else(|| sb.ty.clone()),
+        id: Some(sb.id),
+        level: Some(tier + 1),
+        at: Some((sb.x, sb.y)),
+        unlock: Some(false),
+        label: Some(format!(
+            "{} #{} ability {} -> {}: {} to level {} (now {})",
+            bname(gd, &sb.ty),
+            sb.id,
+            bonus(tier),
+            bonus(tier + 1),
+            who,
+            js_num(next + 1.0),
+            js_num(lv + 1.0)
+        )),
+        text: Some(card_text(gd, &sb.ty, tier + 1)),
+        ..Default::default()
+    };
+    let mut v2t = vs.as_ref().clone();
+    for c2 in v2t.chars.iter_mut().filter(|c2| c2.ty == ch) {
+        c2.lvl = Some(next);
+    }
+    // and the house's own level, which its effects read (GetStatBonusAmt: the Fortress's points per hit, ...):
+    // UpgradeLvl = the resident's tier - 1 (BaseGridMgr.OnHousingBuilt; notes/economy-model.md)
+    if let Some(hb) = v2t.buildings.iter_mut().find(|b| b.id == house) {
+        hb.upgrade_lvl = hb.upgrade_lvl.max(tier);
+    }
+    let v2 = Vs::new(v2t);
+    // always its own check: a house's harvest effects (the Fortress's points per hit, the Haunted House's speed) show
+    // in the simulated harvest, not in the model's value, so an unchanged value is no unchanged town
+    let tn = tune(g, &v2, &st.launch, false);
+    let mut res = Res::of(v2, tn.launch, tn.v, tn.rates);
+    tick(g, row.label.as_deref().unwrap_or(""));
+    row = row_common(g, row, st, &mut res, None);
+    row.payback_h = Some(None);
     Some((row, Some(res)))
 }
 
@@ -1920,11 +2204,11 @@ fn score_land_bare(g: &G, st: &State, chunk: (i64, i64), check_pocket: bool) -> 
         ..Default::default()
     };
     tick(g, &label);
-    if check_pocket && res.trapped.unwrap_or(0) > st.trapped {
+    if check_pocket && res.trapped.unwrap_or(0) > g.pocket0 {
         row.skip = Some("the bigger harvest area traps a worker in a pocket".into());
         return (row, None);
     }
-    let row = row_common(g, row, st, &mut res, Some(st.trapped));
+    let row = row_common(g, row, st, &mut res, Some(g.pocket0));
     (row, Some(res))
 }
 
@@ -1966,9 +2250,9 @@ fn land_pick(g: &G, st: &State, chunk: (i64, i64), opts: &[LandOpt]) -> Scored {
         }
         for (k, (rr, info)) in tries.iter_mut().enumerate() {
             let tr = pocket(g, &rr.vs, &rr.launch);
-            if tr <= st.trapped {
+            if tr <= g.pocket0 {
                 rr.trapped = Some(tr);
-                let mut row = row_common(g, o.row.clone(), st, rr, Some(st.trapped));
+                let mut row = row_common(g, o.row.clone(), st, rr, Some(g.pocket0));
                 if k > 0 {
                     let info = info.unwrap();
                     let (nid, nx, ny, nrot) = info.new;
@@ -2005,6 +2289,541 @@ fn owned_blueprints(vs: &Town) -> Vec<String> {
     v
 }
 
+// ---------------------------------------------------------------- replacements (dismantle a resource tile, build another)
+
+fn is_resource_tile(gd: &GameData, t: &str) -> bool {
+    gd.bdef(t).map(|d| d.flags.iter().any(|f| f == "IsResource")).unwrap_or(false)
+}
+
+/// buy_next.resource_tile_types: owned resource-tile blueprints of a valued resource (Econ), by type name.
+fn resource_tile_types(g: &G, vs: &Town) -> Vec<String> {
+    owned_blueprints(vs)
+        .into_iter()
+        .filter(|t| g.gd.bdef(t).is_some() && is_resource_tile(&g.gd, t) && build_kind(g, vs, t) == Some(Kind::Econ))
+        .collect()
+}
+
+/// buy_next.replace_groups: the resource tiles a replacement may dismantle, one list of ids per type and level
+/// (kNormal), ids ascending, in order of the first id.
+fn replace_groups(g: &G, vs: &Town) -> Vec<Vec<i64>> {
+    let mut bs: Vec<&TownBuilding> = vs.buildings.iter().collect();
+    bs.sort_by_key(|b| b.id);
+    let mut out: IndexMap<(String, i64), Vec<i64>> = IndexMap::new();
+    for sb in bs {
+        if sb.state == "kNormal" && is_resource_tile(&g.gd, &sb.ty) {
+            out.entry((sb.ty.clone(), sb.upgrade_lvl)).or_default().push(sb.id);
+        }
+    }
+    out.into_values().collect()
+}
+
+/// buy_next.refund_of: what dismantling a building gives back: everything spent on it (BuildingInst.GetRefundAmt
+/// returns ResourcesSpent; Cost::Refund adds each amount unscaled).
+/// A building without the record (one built earlier in the order) gives back its build and upgrades.
+fn refund_of(gd: &GameData, sb: &TownBuilding) -> ResourceMap {
+    let spent = match &sb.resources_spent {
+        Some(s) => s.clone(),
+        None => levels_cost(gd, &sb.ty, sb.upgrade_lvl),
+    };
+    spent.into_iter().filter(|(r, a)| *a != 0.0 && RES4.contains(&r.as_str())).collect()
+}
+
+/// buy_next.fill_cells: vs with as many new t as fit inside `cells` ((y, x, rotation) order, first fit), each at
+/// upgrade_lvl lvl: (town, [[id, x, y, rotation]]).
+fn fill_cells(gd: &GameData, vs: &Town, t: &str, cells: &[(i64, i64)], bid: i64, lvl: i64) -> (Town, Vec<[i64; 4]>) {
+    let mut v2 = vs.clone();
+    let mut free: FxHashSet<(i64, i64)> = cells.iter().copied().collect();
+    let mut ys: Vec<i64> = cells.iter().map(|c| c.1).collect();
+    ys.sort();
+    ys.dedup();
+    let mut xs: Vec<i64> = cells.iter().map(|c| c.0).collect();
+    xs.sort();
+    xs.dedup();
+    let rots = gd.def(t).distinct.clone();
+    let mut placed: Vec<[i64; 4]> = Vec::new();
+    for &y in &ys {
+        for &x in &xs {
+            for &rot in &rots {
+                let fp: Vec<(i64, i64)> = gd.footprint(t, rot).cells.iter().map(|(a, b)| (x + a, y + b)).collect();
+                if fp.iter().all(|c| free.contains(c)) {
+                    let k = add_building(gd, &mut v2, t, bid + placed.len() as i64, x, y, rot, None);
+                    v2.buildings[k].upgrade_lvl = lvl;
+                    for c in &fp {
+                        free.remove(c);
+                    }
+                    placed.push([v2.buildings[k].id, x, y, rot]);
+                    break;
+                }
+            }
+        }
+    }
+    (v2, placed)
+}
+
+/// buy_next.levels_cost: t's build cost plus its upgrades up to upgrade_lvl lvl.
+fn levels_cost(gd: &GameData, t: &str, lvl: i64) -> ResourceMap {
+    let mut c = build_cost(gd, t);
+    for lv in 0..lvl {
+        add_cost(&mut c, &next_cost(gd.bdef(t), lv));
+    }
+    c
+}
+
+fn max_lvl(gd: &GameData, t: &str, cap: i64) -> i64 {
+    let mut lv = 0;
+    while lv < cap && can_upgrade(gd.bdef(t), lv) == Some(true) {
+        lv += 1;
+    }
+    lv
+}
+
+/// buy_next.windows_of: every spot of a new t (x, y, rotation, ids) whose cells are owned and each free or a kNormal
+/// tile of type xt at upgrade_lvl xl (the group's own tiles), with at least one such tile (ids: those tiles,
+/// ascending), in (y, x, rotation) order.
+fn windows_of(gd: &GameData, vs: &Town, t: &str, xt: &str, xl: i64) -> Vec<(i64, i64, i64, Vec<i64>)> {
+    let tiles = tiles_of(vs);
+    let mut occ: FxHashMap<i64, usize> = FxHashMap::default();
+    for (bi, sb) in vs.buildings.iter().enumerate() {
+        for &(x, y) in &sb.cells {
+            occ.insert(tkey(x, y), bi);
+        }
+    }
+    let (mut x0, mut x1, mut y0, mut y1) = (i64::MAX, i64::MIN, i64::MAX, i64::MIN);
+    for &k in &tiles {
+        let (x, y) = (k.div_euclid(4096) - 1024, k.rem_euclid(4096) - 1024);
+        x0 = x0.min(x);
+        x1 = x1.max(x);
+        y0 = y0.min(y);
+        y1 = y1.max(y);
+    }
+    let rots = gd.def(t).distinct.clone();
+    let mut out = Vec::new();
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            for &rot in &rots {
+                let fp: Vec<i64> = gd.footprint(t, rot).cells.iter().map(|(a, b)| tkey(x + a, y + b)).collect();
+                if fp.iter().any(|c| !tiles.contains(c)) {
+                    continue;
+                }
+                let mut gone: Vec<i64> = Vec::new();
+                let mut ok = true;
+                for c in &fp {
+                    if let Some(&bi) = occ.get(c) {
+                        let sb = &vs.buildings[bi];
+                        if sb.ty != xt || sb.state != "kNormal" || sb.upgrade_lvl != xl {
+                            ok = false;
+                            break;
+                        }
+                        if !gone.contains(&sb.id) {
+                            gone.push(sb.id);
+                        }
+                    }
+                }
+                if ok && !gone.is_empty() {
+                    gone.sort();
+                    out.push((x, y, rot, gone));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// buy_next.score_replace: dismantle one resource tile of the group `ids` (one type and level; the one the town's
+/// harvest bounces on most) and build t instead (None: nothing): as many t as fit on its cells, new (like false) or at
+/// the dismantled tile's level (like true, capped at t's max); when one t fits there, also its best spot anywhere,
+/// the better kept; when none fits, the best spot of t whose cells are free or tiles of this type (all dismantled).
+/// Cost: the new tiles' build and upgrades minus the refund of everything spent on what it dismantles.
+fn score_replace(g: &G, st: &State, ids: &[i64], t: Option<&str>, like: bool, reach: Option<i64>) -> Option<Scored> {
+    let gd = &*g.gd;
+    let vs = st.town.as_ref();
+    let by_id: FxHashMap<i64, &TownBuilding> = vs.buildings.iter().map(|b| (b.id, b)).collect();
+    let mut ids: Vec<i64> = ids.iter().copied().filter(|i| by_id.contains_key(i)).collect();
+    if ids.is_empty() {
+        return None;
+    }
+    if ids.len() > 1 {
+        order_group(g, st, vs, &mut ids);
+    }
+    let x = by_id[&ids[0]].clone();
+    let (xt, xl) = (x.ty.clone(), x.upgrade_lvl);
+    let lvl = match t {
+        Some(t) if like => xl.min(max_lvl(gd, t, xl)),
+        _ => 0,
+    };
+    if t.is_some() && like && lvl == 0 {
+        return None; // the same as the new-tile row
+    }
+    let mut bare = vs.clone();
+    bare.buildings.retain(|b| b.id != x.id);
+    let bid = next_id(vs);
+    let mut refund = refund_of(gd, &x);
+    let mut cost = ResourceMap::new();
+    let mut moves: Vec<Move> = Vec::new();
+    let mut where_ = "its cells".to_string();
+    let mut gone: Vec<i64> = vec![x.id];
+    let mut window = false;
+    let (v2, placed) = match t {
+        None => (bare.clone(), Vec::new()),
+        Some(t) => {
+            let (mut v2, mut placed) = fill_cells(gd, &bare, t, &x.cells, bid, lvl);
+            if placed.is_empty() && reach.is_some() {
+                return None; // a swap stays on the tile's own cells (in its harvester's reach)
+            }
+            if placed.is_empty() {
+                // t is bigger than the tile: the best spot whose cells are free or tiles of this type, screened as
+                // best_placement screens spots
+                let mut best: Option<(f64, Town, [i64; 4], Vec<i64>)> = None;
+                for (wx, wy, wr, gn) in windows_of(gd, vs, t, &xt, xl) {
+                    let mut v3 = vs.clone();
+                    v3.buildings.retain(|b| !gn.contains(&b.id));
+                    let k = add_building(gd, &mut v3, t, bid, wx, wy, wr, None);
+                    v3.buildings[k].upgrade_lvl = lvl;
+                    let v3s = Vs::new(v3);
+                    let v = with_runs(ctx_of(g, &v3s), None, Some((SCREEN_RUNS, SCREEN_RUNS)), || evaluate(g, &v3s, &st.launch)).v;
+                    if best.as_ref().map(|b| v > b.0).unwrap_or(true) {
+                        best = Some((v, v3s.town.as_ref().clone(), [bid, wx, wy, wr], gn));
+                    }
+                }
+                let (_, v3, p, gn) = best?;
+                v2 = v3;
+                placed = vec![p];
+                refund = ResourceMap::new();
+                for i in &gn {
+                    add_cost(&mut refund, &refund_of(gd, by_id[i]));
+                }
+                where_ = format!("the cells of {}", gn.iter().map(|i| format!("#{}", i)).collect::<Vec<_>>().join(", "));
+                gone = gn;
+                window = true;
+            }
+            if placed.len() == 1 && !window && reach.is_none() {
+                if let Placement::Found(p, _, _) = best_placement(g, &bare, t, bid, None, &st.launch, None, false, false, None) {
+                    let nb = p.vs.town.buildings.iter().find(|b| b.id == bid).unwrap().clone();
+                    if (nb.x, nb.y) != (placed[0][1], placed[0][2]) {
+                        let mut v3 = p.vs.town.as_ref().clone();
+                        v3.buildings.iter_mut().find(|b| b.id == bid).unwrap().upgrade_lvl = lvl;
+                        let a = evaluate(g, &Vs::new(v2.clone()), &st.launch).v;
+                        let b = evaluate(g, &Vs::new(v3.clone()), &st.launch).v;
+                        if b > a {
+                            v2 = v3;
+                            placed = vec![[bid, nb.x, nb.y, nb.rotation]];
+                            where_ = "its best spot".into();
+                            moves = p.info.moves.clone();
+                        }
+                    }
+                }
+            }
+            for (r, a) in &levels_cost(gd, t, lvl) {
+                *cost.entry(r.clone()).or_insert(0.0) += a * placed.len() as f64;
+            }
+            (v2, placed)
+        }
+    };
+    for (r, a) in &refund {
+        *cost.entry(r.clone()).or_insert(0.0) -= a;
+    }
+    cost.retain(|_, a| *a != 0.0);
+    let v2s = Vs::new(v2);
+    let tn = tune(g, &v2s, &st.launch, false);
+    let mut res = Res::of(v2s.clone(), tn.launch.clone(), tn.v, tn.rates.clone());
+    res.trapped = Some(pocket(g, &v2s, &tn.launch));
+    let xn = bname(gd, &xt);
+    let tname = t.map(|t| bname(gd, t));
+    let n = placed.len();
+    let what = match &tname {
+        None => "nothing".to_string(),
+        Some(tn) => {
+            format!("{} {}", n, if n != 1 { plural(tn) } else { tn.clone() })
+                + &if lvl > 0 { format!(" at level {}", lvl + 1) } else { String::new() }
+        }
+    };
+    let mut row = BuyRow {
+        key: match reach {
+            Some(h) => format!("swap:{}:{}:{}:{}:{}", h, xt, xl + 1, t.unwrap_or("none"), lvl + 1),
+            None => format!("replace:{}:{}:{}:{}", xt, xl + 1, t.unwrap_or("none"), lvl + 1),
+        },
+        kind: "replace".into(),
+        ty: t.map(String::from),
+        name: tname.clone().unwrap_or_else(|| xn.clone()),
+        dismantles: Some(gone.clone()),
+        reach,
+        id: Some(x.id),
+        at: Some((x.x, x.y)),
+        from_type: Some(xt.clone()),
+        from_level: Some(xl + 1),
+        level: Some(lvl + 1),
+        count: Some(n),
+        places: Some(placed),
+        where_: Some(where_),
+        refund: Some(refund),
+        cost,
+        unlock: Some(false),
+        moves: Some(moves),
+        build_points: Some(json!(0)),
+        ..Default::default()
+    };
+    // a swap's group: "in Theater #86's reach"
+    let in_reach = reach
+        .and_then(|h| vs.buildings.iter().find(|b| b.id == h))
+        .map(|hb| format!(" in {} #{}'s reach", gd.bdef(&hb.ty).and_then(|d| d.name.clone()).unwrap_or_else(|| hb.ty.clone()), hb.id))
+        .unwrap_or_default();
+    if window {
+        // the tiles it dismantles are its own, whichever tile the group was scored on
+        let g0 = by_id[&gone[0]];
+        row.id = Some(g0.id);
+        row.at = Some((g0.x, g0.y));
+        row.label = Some(if gone.len() > 1 {
+            format!("Replace {} {} (level {}) at ({},{}) with {} on their cells", gone.len(), plural(&xn), xl + 1, g0.x, g0.y, what)
+        } else {
+            format!("Replace {} #{} at ({},{}) with {} on its cell and free cells", xn, g0.id, g0.x, g0.y, what)
+        });
+    } else if ids.len() > 1 {
+        row.ats = Some(ids.iter().map(|i| [by_id[i].x, by_id[i].y]).collect());
+        row.label = Some(if t.is_some() && reach.is_some() {
+            format!("Swap one of {} {} (level {}){} for {}", ids.len(), plural(&xn), xl + 1, in_reach, what)
+        } else if t.is_some() {
+            format!("Replace one of {} {} (level {}) with {}", ids.len(), plural(&xn), xl + 1, what)
+        } else {
+            format!("Dismantle one of {} {} (level {})", ids.len(), plural(&xn), xl + 1)
+        });
+        row.ids = Some(ids);
+    } else {
+        row.label = Some(if t.is_some() && reach.is_some() {
+            format!("Swap {} #{} at ({},{}){} for {}", xn, x.id, x.x, x.y, in_reach, what)
+        } else if t.is_some() {
+            format!("Replace {} #{} at ({},{}) with {}", xn, x.id, x.x, x.y, what)
+        } else {
+            format!("Dismantle {} #{} at ({},{})", xn, x.id, x.x, x.y)
+        });
+    }
+    tick(g, row.label.as_deref().unwrap());
+    if res.trapped.unwrap() > g.pocket0 {
+        row.skip = Some("it traps a worker in a pocket".into());
+        return Some((row, None));
+    }
+    let row = row_common(g, row, st, &mut res, Some(g.pocket0));
+    Some((row, Some(res)))
+}
+
+/// buy_next.replace_tasks: (ids, t, like) per replacement to score: every resource-tile group (nothing, and every
+/// other owned valued resource-tile type, new and at the group's level).
+/// Then the swaps: per harvester, the tiles of its resource in its reach by type and level, each to every other
+/// owned tile type of that resource, new and at the group's level (Boulders in the Theater's reach to Granite Slabs).
+fn replace_tasks(g: &G, st: &State) -> Vec<(Vec<i64>, Option<String>, bool, Option<i64>)> {
+    let vs = st.town.as_ref();
+    let types = resource_tile_types(g, vs);
+    let mut out = Vec::new();
+    for ids in replace_groups(g, vs) {
+        let xt = vs.buildings.iter().find(|b| b.id == ids[0]).unwrap().ty.clone();
+        out.push((ids.clone(), None, false, None));
+        for t in &types {
+            if *t != xt {
+                out.push((ids.clone(), Some(t.clone()), false, None));
+                out.push((ids.clone(), Some(t.clone()), true, None));
+            }
+        }
+    }
+    let plain: FxHashSet<Vec<i64>> = replace_groups(g, vs).into_iter().collect();
+    let sw = if g.swaps { swap_groups(g, st) } else { Vec::new() };
+    for (hid, xt, ids) in sw {
+        if plain.contains(&ids) {
+            continue; // every tile of its type and level is in this reach: the replacement rows are the same purchase
+        }
+        let res = g.gd.roles(&xt).resource.clone();
+        for t in &types {
+            if *t != xt && g.gd.roles(t).resource == res {
+                out.push((ids.clone(), Some(t.clone()), false, Some(hid)));
+                out.push((ids.clone(), Some(t.clone()), true, Some(hid)));
+            }
+        }
+    }
+    out
+}
+
+/// The swap groups: (harvester id, tile type, ids ascending) per harvester and (type, level) of the kNormal resource
+/// tiles of its resource in its reach (the town's check: State.sum.reach), harvesters by id.
+fn swap_groups(g: &G, st: &State) -> Vec<(i64, String, Vec<i64>)> {
+    let vs = st.town.as_ref();
+    let by_id: FxHashMap<i64, &TownBuilding> = vs.buildings.iter().map(|b| (b.id, b)).collect();
+    let mut hs: Vec<(&i64, &Vec<i64>)> = st.sum.reach.iter().collect();
+    hs.sort_by_key(|h| *h.0);
+    let mut out = Vec::new();
+    for (hid, tiles) in hs {
+        let Some(hb) = by_id.get(hid) else { continue };
+        let Some((hres, _)) = g.gd.roles(&hb.ty).harvest.as_ref() else { continue };
+        let mut grp: IndexMap<(String, i64), Vec<i64>> = IndexMap::new();
+        let mut ts: Vec<i64> = tiles.clone();
+        ts.sort();
+        for t in ts {
+            let Some(b) = by_id.get(&t) else { continue };
+            if b.state == "kNormal" && is_resource_tile(&g.gd, &b.ty) && g.gd.roles(&b.ty).resource.as_deref() == Some(hres.as_str()) {
+                grp.entry((b.ty.clone(), b.upgrade_lvl)).or_default().push(b.id);
+            }
+        }
+        for ((xt, _), ids) in grp {
+            out.push((*hid, xt, ids));
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------- land fill
+
+/// Land fill: buildings placed on a plot at most (the first included) ...
+pub const FILL_MAX: usize = 8;
+/// ... each paying back its own cost within this many hours of play.
+pub const FILL_PAYBACK_H: f64 = 24.0;
+/// The runs a fill's spots are ranked on (the order only: each step's candidates are judged on the score's own runs).
+pub const FILL_SCREEN_RUNS: usize = 1;
+
+/// buy_next.score_land_fill: a plot bought and FILLED: from land_pick's choice (row, res: the plot with its best
+/// building), more buildings of `types` on the plot's free cells, one at a time, each the best next one by the
+/// score's own runs, from each type's free spots ranked once by the screen; each must add MIN_GAIN, pay back its cost
+/// within FILL_PAYBACK_H, add no dead tiles and keep the whole fill affordable from the stock; at most FILL_MAX. The
+/// fill is tuned and pocket-checked (the last buildings taken off until it traps no more workers than the town); the
+/// fill row when it beats its first building by the check, else (row, res) with the bare plot's gain added.
+fn score_land_fill(g: &G, st: &State, chunk: (i64, i64), mut row: BuyRow, res: Option<Res>, types: &[String], bare_gain: Option<f64>) -> Scored {
+    let res = match res {
+        Some(r) if row.ty.is_some() => r,
+        other => return (row, other),
+    };
+    let gd = &*g.gd;
+    let fx = g.f;
+    let region: FxHashSet<i64> = chunk_cells(chunk).into_iter().collect();
+    let stock: IndexMap<String, f64> = RES4.iter().map(|r| (r.to_string(), st.town.resources.get(*r).copied().unwrap_or(0.0))).collect();
+    let launch = res.launch.clone();
+    let e0 = evaluate(g, &res.vs, &launch);
+    let mut cur: Arc<Town> = res.vs.town.clone();
+    let mut cur_v = e0.v;
+    let cur_dead = dead_count(&e0.rel);
+    let mut ranked_: Vec<(String, Vec<Spot>)> = Vec::new();
+    for t in types {
+        if build_kind(g, &cur, t) != Some(Kind::Econ) || is_mine_like(t) || is_idle_harvester(gd, t) {
+            continue;
+        }
+        // only free cells: the plot's own room
+        let sps: Vec<(usize, Spot)> = spots(g, &cur, t, Some(&region), false, None).into_iter().enumerate().filter(|(_, sp)| sp.3.is_empty()).collect();
+        let (c2, l2) = (cur.clone(), launch.clone());
+        let mut sc: Vec<(f64, usize, Spot)> = par_map(sps, |(k, sp)| {
+            let g = G::new(fx);
+            let (v2, _) = place(&g, &c2, t, NEW_ID + 900, &sp, None)?;
+            let v2 = Vs::new(v2);
+            let v = with_runs(ctx_of(&g, &v2), None, Some((FILL_SCREEN_RUNS, FILL_SCREEN_RUNS)), || evaluate(&g, &v2, &l2)).v;
+            Some((-v, k, sp))
+        })
+        .into_iter()
+        .flatten()
+        .collect();
+        sc.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1)));
+        ranked_.push((t.clone(), sc.into_iter().map(|x| x.2).collect()));
+    }
+    let t0 = row.ty.clone().unwrap();
+    let mut items = vec![FillItem { name: bname(gd, &t0), ty: t0, at: row.place.unwrap(), gain_h: row.gain_h.unwrap(), cost: row.cost.clone() }];
+    let mut total = row.cost.clone();
+    let mut towns: Vec<Arc<Town>> = vec![cur.clone()];
+    while items.len() < FILL_MAX {
+        let occ: FxHashSet<(i64, i64)> = cur.buildings.iter().flat_map(|b| b.cells.iter().copied()).collect();
+        let mut cands: Vec<(String, Spot, ResourceMap)> = Vec::new();
+        for (t, sps) in &ranked_ {
+            let Some(sp) = sps.iter().find(|p| gd.footprint(t, p.2).cells.iter().all(|(a, b)| !occ.contains(&(p.0 + a, p.1 + b)))) else {
+                continue;
+            };
+            let c = build_cost(gd, t);
+            if c.iter().any(|(r, a)| total.get(r).copied().unwrap_or(0.0) + a > stock.get(r).copied().unwrap_or(0.0)) {
+                continue;
+            }
+            cands.push((t.clone(), sp.clone(), c));
+        }
+        // each candidate on the score's own runs (the screen's 3 miss the tile rule), in parallel: the same result
+        let (c2, l2) = (cur.clone(), launch.clone());
+        let evs: Vec<Option<(f64, f64, Town)>> = par_map(cands.clone(), |(t, sp, _)| {
+            let g = G::new(fx);
+            let (v2, _) = place(&g, &c2, &t, next_id(&c2), &sp, None)?;
+            let v2s = Vs::new(v2);
+            let e = evaluate(&g, &v2s, &l2);
+            Some((e.v, dead_count(&e.rel), v2s.town.as_ref().clone()))
+        });
+        let mut best: Option<(f64, usize)> = None;
+        for (i, e) in evs.iter().enumerate() {
+            let Some((v, dead, _)) = e else { continue };
+            let gn = v - cur_v;
+            let pb = if gn > 0.0 { cost_ge(g, &cands[i].2) / gn } else { f64::INFINITY };
+            if gn >= MIN_GAIN && pb <= FILL_PAYBACK_H && *dead <= cur_dead && best.map(|b| gn > b.0).unwrap_or(true) {
+                best = Some((gn, i));
+            }
+        }
+        let Some((gn, i)) = best else { break };
+        let (t, sp, c) = cands.swap_remove(i);
+        let (v, _, town) = evs.into_iter().nth(i).unwrap().unwrap();
+        items.push(FillItem { name: bname(gd, &t), ty: t, at: [sp.0, sp.1, sp.2], gain_h: gn, cost: c.clone() });
+        add_cost(&mut total, &c);
+        cur = Arc::new(town);
+        cur_v = v;
+        towns.push(cur.clone());
+    }
+    if bare_gain.is_some() {
+        row.bare_gain_h = Some(bare_gain);
+    }
+    if items.len() == 1 {
+        return (row, Some(res));
+    }
+    let mut fin: Option<(Tuned, i64)> = None;
+    while items.len() > 1 {
+        let cv = Vs::of(cur.clone());
+        let tn = tune(g, &cv, &launch, false);
+        let tr = pocket(g, &cv, &tn.launch);
+        if tr <= g.pocket0 {
+            fin = Some((tn, tr));
+            break;
+        }
+        items.pop();
+        towns.pop();
+        cur = towns.last().unwrap().clone();
+    }
+    let Some((tn, tr)) = fin else { return (row, Some(res)) };
+    let mut total = ResourceMap::new();
+    for it in &items {
+        add_cost(&mut total, &it.cost);
+    }
+    total.entry("kGold".into()).or_insert(0.0);
+    let mut counts: IndexMap<String, usize> = IndexMap::new();
+    for it in &items {
+        *counts.entry(it.ty.clone()).or_insert(0) += 1;
+    }
+    let what = counts
+        .iter()
+        .map(|(t, n)| format!("{} {}", n, if *n != 1 { plural(&bname(gd, t)) } else { bname(gd, t) }))
+        .collect::<Vec<_>>()
+        .join(" + ");
+    let r2 = BuyRow {
+        key: format!("landfill:{},{}", chunk.0, chunk.1),
+        kind: row.kind.clone(),
+        chunk: row.chunk,
+        unlock: row.unlock,
+        staff: row.staff.clone(),
+        staff_loss_h: row.staff_loss_h,
+        staff_table: row.staff_table.clone(),
+        ty: row.ty.clone(),
+        name: row.name.clone(),
+        cost: total,
+        fill: Some(items),
+        place: row.place,
+        moves: Some(row.moves.clone().unwrap_or_default()),
+        build_points: row.build_points.clone(),
+        fill_types: Some(types.to_vec()),
+        label: Some(format!("Buy land ({},{}) and fill it with {}", chunk.0, chunk.1, what)),
+        ..Default::default()
+    };
+    let mut rr = Res { trapped: Some(tr), ..Res::of(Vs::of(cur.clone()), tn.launch.clone(), tn.v, tn.rates.clone()) };
+    let mut r2 = row_common(g, r2, st, &mut rr, Some(g.pocket0));
+    r2.bare_gain_h = Some(bare_gain);
+    if r2.gain_h.unwrap() <= row.gain_h.unwrap() {
+        // by the check the fill is no better than its first building: that row
+        return (row, Some(res));
+    }
+    (r2, Some(rr))
+}
+
 fn add_cost(cost: &mut ResourceMap, c: &ResourceMap) {
     for (r, a) in c {
         *cost.entry(r.clone()).or_insert(0.0) += a;
@@ -2025,7 +2844,11 @@ fn score_bundle(g: &G, st: &State, hid: i64, k: i64) -> Option<Scored> {
     let res_t = gd.roles(&t).harvest.as_ref().unwrap().0.clone();
     let mut cost = next_cost(Some(d), lvl);
     let mut v2 = vs.as_ref().clone();
-    v2.buildings.iter_mut().find(|b| b.id == hid).unwrap().upgrade_lvl = lvl + 1;
+    {
+        let b = v2.buildings.iter_mut().find(|b| b.id == hid).unwrap();
+        b.upgrade_lvl = lvl + 1;
+        b.resources_spent = None; // its spend record is stale: a refund counts its build and upgrades
+    }
     let near = Bld { id: hid, ty: t.clone(), x: hb.x, y: hb.y, rot: hb.rotation, lvl: lvl + 1, state: "kNormal".into(), planned: false };
     let head = format!("Upgrade {} #{} to level {}", bname(gd, &t), hid, lvl + 2);
     let mut row = BuyRow {
@@ -2054,6 +2877,7 @@ fn score_bundle(g: &G, st: &State, hid: i64, k: i64) -> Option<Scored> {
                 if in_range(gd, &near, &tb) {
                     add_cost(&mut cost, &next_cost(gd.bdef(&b.ty), b.upgrade_lvl));
                     b.upgrade_lvl += 1;
+                    b.resources_spent = None;
                     up.push(b.id);
                 }
             }
@@ -2120,13 +2944,65 @@ fn why(g: &G, row: &BuyRow) -> String {
     if let Some(Some(b)) = row.bounces {
         parts.push(format!("{} bounces a harvest on it", py_fmt_f(b, 0)));
     }
+    if let Some(Some(s)) = row.plan_saved_h {
+        parts.push(format!("the full plan {} h ({} h)", fmt_s1(-s), py_fmt_f(row.plan_h.unwrap(), 0)));
+    }
+    if let Some(Some(t)) = row.trapped {
+        // no veto (3 Dec): reported; the check's trap rule already takes a wedged worker's lift out
+        if t > g.trapped0 && !g.trap_veto {
+            parts.push(format!("traps a worker in a pocket in {} of 12 harvests, {} now (ranked by the check all the same)", t, g.trapped0));
+        }
+    }
     if row.kind == "bundle" {
         parts.push(format!("together: {}", row.parts.as_ref().unwrap().join("; ")));
     }
-    if let Some(ids) = row.ids.as_ref().filter(|v| !v.is_empty()) {
+    if let Some(f) = row.fill.as_ref().filter(|f| !f.is_empty()) {
+        let s0 = |v: f64| {
+            let plus = v >= 0.0 && !(v == 0.0 && v.is_sign_negative());
+            format!("{}{}", if plus { "+" } else { "" }, py_fmt_f(v, 0))
+        };
+        parts.push(format!(
+            "build {} at ({},{}) (the plot with it alone {}/h), then {}",
+            f[0].name,
+            f[0].at[0],
+            f[0].at[1],
+            s0(f[0].gain_h),
+            f[1..].iter().map(|x| format!("{} at ({},{}) {}/h", x.name, x.at[0], x.at[1], s0(x.gain_h))).collect::<Vec<_>>().join(", ")
+        ));
+    }
+    if row.kind == "land" {
+        if let Some(Some(b)) = row.bare_gain_h {
+            parts.push(format!("the plot alone (more room, a bigger harvest area): {}/h", fmt_s1(b)));
+        }
+    }
+    if row.kind == "replace" {
+        let gone = row.dismantles.clone().unwrap_or_default();
+        let mut s = format!(
+            "dismantle {} {} (the game refunds everything spent on it: {})",
+            bname(&g.gd, row.from_type.as_deref().unwrap()),
+            gone.iter().map(|i| format!("#{}", i)).collect::<Vec<_>>().join(", "),
+            fmt_cost(row.refund.as_ref().unwrap())
+        );
+        if row.ty.is_some() {
+            s += &format!(
+                ", then build on {}: {}",
+                row.where_.as_deref().unwrap_or(""),
+                row.places.iter().flatten().map(|p| format!("({},{})", p[1], p[2])).collect::<Vec<_>>().join(", ")
+            );
+        }
+        parts.push(s);
+    }
+    if let (true, Some(ids)) = (row.kind == "replace", row.ids.as_ref().filter(|v| !v.is_empty())) {
         let ats = row.ats.clone().unwrap_or_default();
         parts.push(format!(
-            "cost, gain and payback are one upgrade's, scored once on #{}, the one the town's harvest bounces on most (which one is \
+            "scored once on #{} (a harvester's tile first, then the one the town's harvest bounces on most); the others: {}",
+            row.id.unwrap_or(0),
+            ids.iter().zip(ats.iter()).skip(1).map(|(i, a)| format!("#{} ({},{})", i, a[0], a[1])).collect::<Vec<_>>().join(", ")
+        ));
+    } else if let Some(ids) = row.ids.as_ref().filter(|v| !v.is_empty()) {
+        let ats = row.ats.clone().unwrap_or_default();
+        parts.push(format!(
+            "cost, gain and payback are one upgrade's, scored once on #{} (a harvester's tile first, then the one the town's harvest bounces on most; which one is \
              re-layout noise: the re-layout moves them anyway); click any of {}",
             row.id.unwrap_or(0),
             ids.iter().zip(ats.iter()).map(|(i, a)| format!("#{} ({},{})", i, a[0], a[1])).collect::<Vec<_>>().join(", ")
@@ -2259,7 +3135,7 @@ fn rank_cmp(a: &BuyRow, b: &BuyRow) -> std::cmp::Ordering {
 pub fn ranked(rows: &[BuyRow]) -> Vec<BuyRow> {
     let mut v: Vec<BuyRow> = rows
         .iter()
-        .filter(|r| r.gain_h.is_some() && (r.gain_h.unwrap() >= MIN_GAIN || r.unlocks()) && !r.dismantles() && r.skip.is_none())
+        .filter(|r| r.gain_h.is_some() && (r.gain_h.unwrap() >= MIN_GAIN || r.unlocks()) && !r.dismantles() && r.skip.is_none() && r.kind != "level")
         .cloned()
         .collect();
     v.sort_by(rank_cmp);
@@ -2270,7 +3146,7 @@ fn ranked_idx(rows: &[BuyRow]) -> Vec<usize> {
     let mut v: Vec<usize> = (0..rows.len())
         .filter(|&i| {
             let r = &rows[i];
-            r.gain_h.is_some() && (r.gain_h.unwrap() >= MIN_GAIN || r.unlocks()) && !r.dismantles() && r.skip.is_none()
+            r.gain_h.is_some() && (r.gain_h.unwrap() >= MIN_GAIN || r.unlocks()) && !r.dismantles() && r.skip.is_none() && r.kind != "level"
         })
         .collect();
     v.sort_by(|&a, &b| rank_cmp(&rows[a], &rows[b]));
@@ -2303,6 +3179,21 @@ fn rescore(g: &G, st: &State, row: &BuyRow) -> Option<Scored> {
     if row.kind == "bundle" {
         return score_bundle(g, st, row.id.unwrap(), row.tiles_added.unwrap());
     }
+    if row.kind == "replace" {
+        // another of the same type and level, if the town still has one
+        let (ft, fl) = (row.from_type.as_deref().unwrap(), row.from_level.unwrap() - 1);
+        // a swap: only those in its harvester's reach on this town
+        let inr: Option<FxHashSet<i64>> = row.reach.map(|h| st.sum.reach.get(&h).map(|v| v.iter().copied().collect()).unwrap_or_default());
+        let mut ids: Vec<i64> = st
+            .town
+            .buildings
+            .iter()
+            .filter(|b| b.ty == ft && b.upgrade_lvl == fl && b.state == "kNormal" && inr.as_ref().map(|s| s.contains(&b.id)).unwrap_or(true))
+            .map(|b| b.id)
+            .collect();
+        ids.sort();
+        return if ids.is_empty() { None } else { score_replace(g, st, &ids, row.ty.as_deref(), row.level.unwrap() > 1, row.reach) };
+    }
     let own = owned_chunks(&st.town);
     if row.kind == "land" {
         let c = row.chunk.flatten().unwrap();
@@ -2312,12 +3203,20 @@ fn rescore(g: &G, st: &State, row: &BuyRow) -> Option<Scored> {
         }
         let cells: FxHashSet<i64> = chunk_cells(c).into_iter().collect();
         if own.contains(&c) {
+            if row.fill.is_some() {
+                return None;
+            }
             return strip(score_build(g, st, row.ty.as_deref().unwrap(), Some(&cells), false, None, true));
         }
         if !buyable {
             return None;
         }
-        return strip(score_build(g, st, row.ty.as_deref().unwrap(), Some(&cells), false, Some(c), true));
+        return match score_build(g, st, row.ty.as_deref().unwrap(), Some(&cells), false, Some(c), true) {
+            Some((r, Some(res), _, _)) if row.fill.is_some() => {
+                Some(score_land_fill(g, st, c, r, Some(res), row.fill_types.as_deref().unwrap_or(&[]), row.bare_gain_h.flatten()))
+            }
+            other => strip(other),
+        };
     }
     strip(score_build(g, st, row.ty.as_deref().unwrap(), None, false, None, true))
 }
@@ -2366,7 +3265,8 @@ pub fn bundle_for(gd: Arc<GameData>, town: &Town, opts: &BuyNextOpts, hid: i64, 
     let mut f = Fixed::new(gd, town, opts);
     let l0 = full_launch(town, &town.last_harvest.clone().unwrap_or_else(default_launch));
     let st = base_state(&G::new(&f), Vs::new(town.clone()), &l0);
-    f.pocket0 = st.trapped;
+    f.pocket0 = f.limit_of(st.trapped);
+    f.trapped0 = st.trapped;
     score_bundle(&G::new(&f), &st, hid, k).map(done)
 }
 
@@ -2415,6 +3315,8 @@ pub struct BuyNextOut {
     pub dismantle: Vec<BuyRow>,
     pub unvalued: Vec<BuyRow>,
     pub unranked: Vec<BuyRow>,
+    /// Each house's next ability tier, by gain (not bought: its resident's level; BuyNextOpts::levels).
+    pub levels: Vec<BuyRow>,
     pub order: Vec<BuyStep>,
     pub harvesters: Vec<Harvester>,
     pub seconds: f64,
@@ -2424,13 +3326,18 @@ pub struct BuyNextOut {
     pub base_result: BuyResult,
     /// The town as it stands.
     pub now_town: Arc<Town>,
+    /// The resource values' basis ("plan" or "next") and, for "plan", the full plan they were weighed on (tools/
+    /// buy_next.py plan_out: demand, stock, income, hours each resource holds it up, weights, p, the plan's hours for
+    /// the town now and re-laid).
+    pub values_basis: String,
+    pub plan: Option<Value>,
 }
 
 impl BuyNextOut {
     /// tools/buy_next.py's JSON (without the towns).
     pub fn to_json(&self) -> Value {
         let rows = |v: &[BuyRow]| Value::Array(v.iter().map(|r| r.to_json()).collect());
-        json!({
+        let mut j = json!({
             "aim": self.aim.as_str(), "goal": self.goal.as_str(), "harvests_per_hour": self.harvests_per_hour,
             "harvests_per_hour_source": self.harvests_per_hour_source, "values": resmap_json(&self.values), "market": self.market,
             "stock": resmap_json(&self.stock), "income_h": resmap_json(&self.income_h), "run_gold_h": self.run_gold_h,
@@ -2438,7 +3345,13 @@ impl BuyNextOut {
             "rows": rows(&self.rows), "dismantle": rows(&self.dismantle), "unvalued": rows(&self.unvalued), "unranked": rows(&self.unranked),
             "order": self.order.iter().map(|s| s.to_json()).collect::<Vec<_>>(),
             "harvesters": self.harvesters.iter().map(|h| h.to_json()).collect::<Vec<_>>(), "seconds": self.seconds,
-        })
+            "values_basis": self.values_basis, "plan": self.plan.clone().unwrap_or(Value::Null),
+        });
+        // only when scored (BuyNextOpts::levels): tools/buy_next.py's JSON has none
+        if !self.levels.is_empty() {
+            j.as_object_mut().unwrap().insert("levels".into(), rows(&self.levels));
+        }
+        j
     }
 
     /// What the web app's before / after views read, per row key and for "base": the town's buildings (id, type, name,
@@ -2491,7 +3404,7 @@ pub enum Task {
     /// The pocket check (12 harvests) there.
     Pocket { town: usize, launch: Launch },
     /// One seed of the re-layout.
-    Seed { town: usize, launch: Launch, seed: u32 },
+    Seed { town: usize, launch: Launch, seed: u32, iters: u64, movable: Option<Vec<i64>> },
     Upgrade { st: usize, ids: Vec<i64> },
     Build { st: usize, ty: String, dismantle: bool },
     Bare { st: usize, chunk: (i64, i64) },
@@ -2499,6 +3412,11 @@ pub enum Task {
     LandBuild { st: usize, chunk: (i64, i64), ty: String },
     Pick { st: usize, chunk: (i64, i64), opts: Vec<LandOpt> },
     Rescore { st: usize, row: BuyRow },
+    Replace { st: usize, ids: Vec<i64>, ty: Option<String>, like: bool, reach: Option<i64> },
+    /// A chunk's choice (Pick's result) filled with more buildings.
+    Fill { st: usize, chunk: (i64, i64), row: BuyRow, res: Option<BuyResult>, types: Vec<String>, bare: Option<f64> },
+    /// A house's next ability tier (score_level).
+    Level { st: usize, house: i64 },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -2525,7 +3443,8 @@ pub struct Batch {
     pub towns: Vec<Arc<Town>>,
     pub states: Vec<Arc<State>>,
     pub tasks: Vec<Task>,
-    /// Fixed::pocket0 for these tasks.
+    /// The base's trapped harvests for these tasks (Fixed::with_pocket0 makes the trap limit of it: the same under
+    /// the veto, none without).
     pub pocket0: i64,
 }
 
@@ -2566,6 +3485,15 @@ impl Task {
             Task::LandBuild { chunk, ty, .. } => format!("land {:?} {}", chunk, ty),
             Task::Pick { chunk, .. } => format!("pick {:?}", chunk),
             Task::Rescore { row, .. } => format!("rescore {}", row.key),
+            Task::Replace { ids, ty, like, reach, .. } => format!(
+                "{} #{} {}{}",
+                if reach.is_some() { "swap" } else { "replace" },
+                ids[0],
+                ty.as_deref().unwrap_or("none"),
+                if *like { " (like)" } else { "" }
+            ),
+            Task::Fill { chunk, .. } => format!("fill {:?}", chunk),
+            Task::Level { house, .. } => format!("level #{}", house),
         }
     }
 }
@@ -2578,8 +3506,8 @@ pub fn run_task(f: &Fixed, b: &Batch, i: usize) -> Done {
         Task::Check { town, launch } => ev(check(&g, &Vs::of(b.towns[*town].clone()), launch)),
         Task::Eval { town, launch } => ev(evaluate(&g, &Vs::of(b.towns[*town].clone()), launch)),
         Task::Pocket { town, launch } => Out::Trapped(pocket(&g, &Vs::of(b.towns[*town].clone()), launch)),
-        Task::Seed { town, launch, seed } => {
-            let (layout, launch) = relayout_seed(&g, &b.towns[*town], launch, *seed);
+        Task::Seed { town, launch, seed, iters, movable } => {
+            let (layout, launch) = relayout_seed(&g, &b.towns[*town], launch, *seed, *iters, movable.as_deref());
             Out::Seed { layout, launch, secs: (now_ms() - t0) / 1000.0 }
         }
         Task::Upgrade { st, ids } => Out::Scored(score_upgrade(&g, &b.states[*st], ids).map(done)),
@@ -2592,14 +3520,27 @@ pub fn run_task(f: &Fixed, b: &Batch, i: usize) -> Done {
         Task::LandBuild { st, chunk, ty } => Out::Land(land_build(&g, &b.states[*st], *chunk, ty)),
         Task::Pick { st, chunk, opts } => Out::Scored(Some(done(land_pick(&g, &b.states[*st], *chunk, opts)))),
         Task::Rescore { st, row } => Out::Scored(rescore(&g, &b.states[*st], row).map(done)),
+        Task::Replace { st, ids, ty, like, reach } => Out::Scored(score_replace(&g, &b.states[*st], ids, ty.as_deref(), *like, *reach).map(done)),
+        Task::Fill { st, chunk, row, res, types, bare } => {
+            Out::Scored(Some(done(score_land_fill(&g, &b.states[*st], *chunk, row.clone(), res.as_ref().map(|r| r.res()), types, *bare))))
+        }
+        Task::Level { st, house } => Out::Scored(score_level(&g, &b.states[*st], *house).map(done)),
     };
     let ticks = g.ticks.take();
     Done { out, ticks, ms: now_ms() - t0 }
 }
 
 impl Fixed {
+    /// The trap limit for candidates: the base's trapped harvests under the veto, else none.
     pub fn with_pocket0(&self, pocket0: i64) -> Fixed {
-        Fixed { pocket0, ..self.clone() }
+        Fixed { pocket0: self.limit_of(pocket0), trapped0: pocket0, ..self.clone() }
+    }
+    fn limit_of(&self, trapped: i64) -> i64 {
+        if self.trap_veto {
+            trapped
+        } else {
+            NO_TRAP_LIMIT
+        }
     }
 }
 
@@ -2666,7 +3607,7 @@ impl Future for Wait<'_> {
     }
 }
 
-/// run with the batch's pocket0 (the base's trapped harvests: candidates may trap no more).
+/// run with the batch's pocket0 (the base's trapped harvests: under the trap veto candidates may trap no more).
 async fn run_p(ch: &Chan, mut b: Batch, pocket0: i64) -> Vec<Out> {
     b.pocket0 = pocket0;
     run(ch, b).await
@@ -2824,6 +3765,7 @@ async fn candidates(ch: &Chan, g: &G<'_>, st: &Arc<State>, log: &dyn Fn(String))
     let bund: Vec<(i64, i64)> =
         harvesters(g, st).iter().filter(|h| h.saturated).flat_map(|h| (1..=TILE_BUNDLE).chain(std::iter::once(0)).map(move |k| (h.id, k))).collect();
     let ups = upgrade_groups(g, vs);
+    let reps = if g.replace { replace_tasks(g, st) } else { Vec::new() };
     // the slowest kinds first
     let mut b = Batch::default();
     let si = b.state(st);
@@ -2836,15 +3778,40 @@ async fn candidates(ch: &Chan, g: &G<'_>, st: &Arc<State>, log: &dyn Fn(String))
     for (hid, k) in &bund {
         b.tasks.push(Task::Bundle { st: si, hid: *hid, k: *k });
     }
+    for (ids, t, like, reach) in &reps {
+        b.tasks.push(Task::Replace { st: si, ids: ids.clone(), ty: t.clone(), like: *like, reach: *reach });
+    }
     for ids in &ups {
         b.tasks.push(Task::Upgrade { st: si, ids: ids.clone() });
     }
+    // each built house whose resident is below its top ability tier (score_level)
+    let houses: Vec<i64> = if g.levels {
+        let mut v: Vec<&TownBuilding> = vs
+            .buildings
+            .iter()
+            .filter(|sb| {
+                sb.state == "kNormal"
+                    && g.gd.bdef(&sb.ty).and_then(|d| d.houses_char.as_deref()).map(|ch| {
+                        vs.chars.iter().any(|c| c.ty == ch && crate::town::truthy(&c.unlocked) && c.lvl.map(|l| (tier_of(Some(l)) as usize) < HOUSE_TIER_LVLS.len()).unwrap_or(false))
+                    }) == Some(true)
+            })
+            .collect();
+        v.sort_by_key(|sb| sb.id);
+        v.into_iter().map(|sb| sb.id).collect()
+    } else {
+        Vec::new()
+    };
+    for h in &houses {
+        b.tasks.push(Task::Level { st: si, house: *h });
+    }
     let n1 = b.tasks.len();
-    let mut outs = run_p(ch, b, g.pocket0).await.into_iter();
+    let mut outs = run_p(ch, b, g.trapped0).await.into_iter();
     let builds: Vec<ScoredD> = econ.iter().map(|_| scored_of(outs.next().unwrap()).unwrap()).collect();
     let bares: Vec<LandOpt> = chunks.iter().map(|_| land_of(outs.next().unwrap()).unwrap()).collect();
     let bundled: Vec<Option<ScoredD>> = bund.iter().map(|_| scored_of(outs.next().unwrap())).collect();
+    let replaced: Vec<Option<ScoredD>> = reps.iter().map(|_| scored_of(outs.next().unwrap())).collect();
     let upgraded: Vec<Option<ScoredD>> = ups.iter().map(|_| scored_of(outs.next().unwrap())).collect();
+    let leveled: Vec<Option<ScoredD>> = houses.iter().map(|_| scored_of(outs.next().unwrap())).collect();
     log(format!(
         "  upgrades ({} lines), new buildings, bare land, harvester bundles scored ({:.1} s, {} tasks)",
         ups.len(),
@@ -2878,7 +3845,7 @@ async fn candidates(ch: &Chan, g: &G<'_>, st: &Arc<State>, log: &dyn Fn(String))
             b.tasks.push(Task::LandBuild { st: si, chunk: *c, ty: t.clone() });
         }
     }
-    let mut outs = run_p(ch, b, g.pocket0).await.into_iter();
+    let mut outs = run_p(ch, b, g.trapped0).await.into_iter();
     let dismantled: FxHashMap<String, Option<ScoredD>> = dis.iter().map(|t| (t.clone(), scored_of(outs.next().unwrap()))).collect();
     let mut b = Batch::default();
     let si = b.state(st);
@@ -2891,7 +3858,20 @@ async fn candidates(ch: &Chan, g: &G<'_>, st: &Arc<State>, log: &dyn Fn(String))
         }
         b.tasks.push(Task::Pick { st: si, chunk: *c, opts });
     }
-    let picked: Vec<ScoredD> = run_p(ch, b, g.pocket0).await.into_iter().map(|o| scored_of(o).unwrap()).collect();
+    let picked: Vec<ScoredD> = run_p(ch, b, g.trapped0).await.into_iter().map(|o| scored_of(o).unwrap()).collect();
+    // each plot filled, from its best single building on (buy_next.score_land_fill)
+    let mut ftypes: Vec<String> = Vec::new();
+    for t in bundle.iter().cloned().chain(resource_tile_types(g, vs)) {
+        if !ftypes.contains(&t) {
+            ftypes.push(t);
+        }
+    }
+    let mut b = Batch::default();
+    let si = b.state(st);
+    for ((c, bare), (row, res)) in chunks.iter().zip(&bares).zip(picked) {
+        b.tasks.push(Task::Fill { st: si, chunk: *c, row, res, types: ftypes.clone(), bare: bare.row.gain_h });
+    }
+    let picked: Vec<ScoredD> = run_p(ch, b, g.trapped0).await.into_iter().map(|o| scored_of(o).unwrap()).collect();
     log(format!("  land scored ({:.1} s)", (now_ms() - t0) / 1000.0));
 
     let mut rows: Vec<BuyRow> = Vec::new();
@@ -2941,6 +3921,23 @@ async fn candidates(ch: &Chan, g: &G<'_>, st: &Arc<State>, log: &dyn Fn(String))
     for x in bundled {
         add(&mut rows, x);
     }
+    // a swap scored on the same tile with the same result as a replacement row (or an earlier swap, of another
+    // harvester's reach) is that row: kept once (the replacement, else the first swap)
+    let same = |r: &BuyRow| (r.dismantles.clone(), r.places.clone(), r.ty.clone(), r.level);
+    let mut seen: Vec<_> = replaced.iter().flatten().filter(|x| x.0.reach.is_none()).map(|x| same(&x.0)).collect();
+    for x in replaced {
+        if let Some(y) = x.as_ref().filter(|y| y.0.reach.is_some()) {
+            let k = same(&y.0);
+            if seen.contains(&k) {
+                continue;
+            }
+            seen.push(k);
+        }
+        add(&mut rows, x);
+    }
+    for x in leveled {
+        add(&mut rows, x);
+    }
     let stock: IndexMap<String, f64> = vs.resources.clone();
     let inc = income(g, &st.check_rates);
     let hv: FxHashMap<i64, Harvester> = harvesters(g, st).into_iter().map(|h| (h.id, h)).collect();
@@ -2978,6 +3975,310 @@ async fn candidates(ch: &Chan, g: &G<'_>, st: &Arc<State>, log: &dyn Fn(String))
         r.why = Some(w);
     }
     (rows, results)
+}
+
+/// Re-laid with the purchase: a purchase that pays only once the town is arranged around it (a Forest a wood harvester
+/// is moved next to, a Farm among wheat, a land plot filled) is scored on today's layout as if nothing else moved. The
+/// chosen candidates (RELAID_TOP ranked, and every new building or land plot within RELAID_MARGIN of the base value
+/// below zero, RELAID_MAX in all) are searched again around what they add or upgrade: the buildings within
+/// RELAID_RADIUS tiles move, the rest and the launch stay (RELAID_SEEDS x RELAID_ITERS trial moves, on every core), and
+/// so is the base over the same buildings with the same seeds. Each re-laid town is checked (64 harvests) and its
+/// pockets (12) at its start's launch; it counts when it traps a worker in no more harvests and leaves no more dead
+/// tiles than where it started, and beats it. The gain after re-layout = the best of the purchase's town and its
+/// re-layouts - the best layout the base reaches without it that moves only buildings the purchase's search may move:
+/// the base, its re-layouts over each candidate's region, and each purchase's re-layout with the purchase taken away
+/// again (the control; not for land, whose cells the base does not own). A re-layout the base would gain anyway is no
+/// purchase's gain, and one region's lucky seed counts for every purchase whose region holds it. On a land plot its
+/// cells are searched too (the buildings near it may move onto it). Rows get gain_now_h (today's layout), gain_h and the payback from the re-laid gain; a
+/// purchase whose re-layout wins takes that town (the order goes on from it), its moves and its new building's place.
+async fn relaid(ch: &Chan, g: &G<'_>, st: &Arc<State>, rows: &mut [BuyRow], results: &mut IndexMap<String, BuyResult>) {
+    let t0 = now_ms();
+    let margin = RELAID_MARGIN * st.check.abs();
+    let has = |r: &BuyRow| results.get(&r.key).map(|x| x.check.is_some() && x.sum.is_some()).unwrap_or(false);
+    // a row that dismantles (a replacement or a swap, #101) keeps today's gain: its control (the purchase taken out) would
+    // keep the dismantle, a town the base cannot reach without buying
+    let dis = |r: &BuyRow| r.dismantles() || r.dismantles.as_ref().is_some_and(|d| !d.is_empty());
+    let mut sel: Vec<usize> = ranked_idx(rows).into_iter().filter(|&i| has(&rows[i]) && !dis(&rows[i])).take(RELAID_TOP).collect();
+    let mut more: Vec<usize> = (0..rows.len())
+        .filter(|&i| {
+            let r = &rows[i];
+            matches!(r.kind.as_str(), "build" | "land")
+                && !sel.contains(&i)
+                && !dis(r)
+                && r.skip.is_none()
+                && r.gain_h.map(|x| x >= -margin).unwrap_or(false)
+                && has(r)
+        })
+        .collect();
+    more.sort_by(|&a, &b| rows[b].gain_h.unwrap().partial_cmp(&rows[a].gain_h.unwrap()).unwrap_or(std::cmp::Ordering::Equal).then(a.cmp(&b)));
+    sel.extend(more);
+    sel.truncate(RELAID_MAX);
+    if sel.is_empty() {
+        return;
+    }
+    // per purchase: the buildings near what it adds (in its town, not the base's) or upgrades; they move, the rest stay
+    let near = |t: &Town, focus: &[(i64, i64)]| -> Vec<i64> {
+        let mut v: Vec<i64> = t
+            .buildings
+            .iter()
+            .filter(|b| focus.iter().any(|f| (b.x - f.0).abs().max((b.y - f.1).abs()) <= RELAID_RADIUS))
+            .map(|b| b.id)
+            .collect();
+        v.sort_unstable();
+        v
+    };
+    struct Start {
+        town: Arc<Town>,
+        launch: Launch,
+        check: f64,
+        trapped: i64,
+        dead: f64,
+        movable: Vec<i64>,
+        /// a purchase's: its re-laid town without it is the control (ids to take away, (id, level) to restore)
+        strip: Option<(Vec<i64>, Vec<(i64, i64)>)>,
+    }
+    let old_ids: FxHashSet<i64> = st.town.buildings.iter().map(|b| b.id).collect();
+    let mut starts: Vec<Start> = Vec::new();
+    // each candidate's start, and the base's start over the same buildings (shared when two have the same)
+    let mut pair: Vec<(usize, usize)> = Vec::new();
+    let mut base_of: FxHashMap<Vec<i64>, usize> = FxHashMap::default();
+    let mut is_base: FxHashSet<usize> = FxHashSet::default();
+    for &i in &sel {
+        let r = &rows[i];
+        let res = &results[&r.key];
+        let up: FxHashSet<i64> = r.ids.iter().flatten().chain(r.upgraded.iter().flatten()).copied().chain(if r.kind == "upgrade" { r.id } else { None }).collect();
+        let mut focus: Vec<(i64, i64)> =
+            res.town.buildings.iter().filter(|b| !old_ids.contains(&b.id) || up.contains(&b.id)).map(|b| (b.x, b.y)).collect();
+        // land: its cells too (the buildings near it may move onto it)
+        let land = r.chunk.flatten();
+        if let Some(c) = land {
+            focus.extend(chunk_cells(c).into_iter().map(|k| (tx(k), ty(k))));
+        }
+        // the control: no land (its cells are not the base's), and something to take away or restore
+        let lv0: FxHashMap<i64, i64> = st.town.buildings.iter().map(|b| (b.id, b.upgrade_lvl)).collect();
+        let strip = if land.is_some() {
+            None
+        } else {
+            let rm: Vec<i64> = res.town.buildings.iter().filter(|b| !old_ids.contains(&b.id)).map(|b| b.id).collect();
+            let lv: Vec<(i64, i64)> =
+                res.town.buildings.iter().filter_map(|b| lv0.get(&b.id).filter(|l| **l != b.upgrade_lvl).map(|l| (b.id, *l))).collect();
+            if rm.is_empty() && lv.is_empty() {
+                None
+            } else {
+                Some((rm, lv))
+            }
+        };
+        let mv = near(&res.town, &focus);
+        let bmv: Vec<i64> = mv.iter().copied().filter(|id| old_ids.contains(id)).collect();
+        let bi = *base_of.entry(bmv.clone()).or_insert_with(|| {
+            starts.push(Start {
+                town: st.town.clone(),
+                launch: st.launch.clone(),
+                check: st.check,
+                trapped: st.trapped,
+                dead: st.sum.dead,
+                movable: bmv,
+                strip: None,
+            });
+            is_base.insert(starts.len() - 1);
+            starts.len() - 1
+        });
+        starts.push(Start {
+            town: res.town.clone(),
+            launch: res.launch.clone(),
+            check: res.check.unwrap(),
+            trapped: res.trapped.unwrap_or(st.trapped),
+            dead: res.sum.as_ref().unwrap().dead,
+            movable: mv,
+            strip,
+        });
+        pair.push((starts.len() - 1, bi));
+    }
+    let mut b = Batch::default();
+    for s0 in &starts {
+        let ti = b.town(&s0.town);
+        for seed in RELAID_SEEDS {
+            b.tasks.push(Task::Seed { town: ti, launch: s0.launch.clone(), seed, iters: RELAID_ITERS, movable: Some(s0.movable.clone()) });
+        }
+    }
+    let found: Vec<(Vec<[i64; 4]>, Launch)> = run(ch, b)
+        .await
+        .into_iter()
+        .map(|o| match o {
+            Out::Seed { layout, launch, .. } => (layout, launch),
+            _ => panic!("buy next: a seed task gave another kind of result"),
+        })
+        .collect();
+    let t1 = now_ms();
+    let towns: Vec<Arc<Town>> =
+        found.iter().enumerate().map(|(k, (l, _))| Arc::new(apply_layout(&g.gd, &starts[k / RELAID_SEEDS.len()].town, l))).collect();
+    // each re-laid town checked (64 harvests) and its pockets (12) at its start's launch, the start's own measure
+    let mut b = Batch::default();
+    for (k, t) in towns.iter().enumerate() {
+        let ti = b.town(t);
+        let ln = starts[k / RELAID_SEEDS.len()].launch.clone();
+        b.tasks.push(Task::Check { town: ti, launch: ln.clone() });
+        b.tasks.push(Task::Pocket { town: ti, launch: ln });
+    }
+    // the controls: each purchase's re-laid town without the purchase, at the base's launch
+    let mut ctl: Vec<(usize, usize)> = Vec::new();
+    for (k, t) in towns.iter().enumerate() {
+        if let Some((rm, lv)) = &starts[k / RELAID_SEEDS.len()].strip {
+            let mut c = t.as_ref().clone();
+            c.buildings.retain(|b| !rm.contains(&b.id));
+            for (id, l) in lv {
+                if let Some(b) = c.buildings.iter_mut().find(|b| b.id == *id) {
+                    b.upgrade_lvl = *l;
+                }
+            }
+            let ti = b.town(&Arc::new(c));
+            ctl.push((k, b.tasks.len()));
+            b.tasks.push(Task::Check { town: ti, launch: st.launch.clone() });
+            b.tasks.push(Task::Pocket { town: ti, launch: st.launch.clone() });
+        }
+    }
+    let all: Vec<Out> = run(ch, b).await;
+    // the layouts the base reaches without any purchase (its regions' re-layouts, the controls): (value, the buildings
+    // it moved). A purchase is measured against the best of them that moves only buildings its own search may move.
+    let pos0: FxHashMap<i64, (i64, i64, i64)> = st.town.buildings.iter().map(|b| (b.id, (b.x, b.y, b.rotation))).collect();
+    let moved_of = |t: &Town| -> FxHashSet<i64> {
+        t.buildings.iter().filter(|b| pos0.get(&b.id).map(|p| *p != (b.x, b.y, b.rotation)).unwrap_or(false)).map(|b| b.id).collect()
+    };
+    let pocket_of = |o: &Out| match o {
+        Out::Trapped(t) => *t,
+        _ => panic!("buy next: a pocket task gave another kind of result"),
+    };
+    let mut equiv: Vec<(f64, FxHashSet<i64>)> = Vec::new();
+    let mut controls = 0;
+    for (k, ti) in &ctl {
+        let e = ev_of(all[*ti].clone());
+        if pocket_of(&all[ti + 1]) <= st.trapped && e.2.dead <= st.sum.dead && e.0 > st.check {
+            controls += 1;
+            equiv.push((e.0, moved_of(&towns[*k])));
+        }
+    }
+    for k in 0..towns.len() {
+        if is_base.contains(&(k / RELAID_SEEDS.len())) {
+            let e = ev_of(all[2 * k].clone());
+            if pocket_of(&all[2 * k + 1]) <= st.trapped && e.2.dead <= st.sum.dead && e.0 > st.check {
+                equiv.push((e.0, moved_of(&towns[k])));
+            }
+        }
+    }
+    let base_for = |si: usize| -> f64 {
+        let mv: FxHashSet<i64> = starts[si].movable.iter().copied().collect();
+        equiv.iter().filter(|(_, m)| m.is_subset(&mv)).map(|(v, _)| *v).fold(st.check, f64::max)
+    };
+    let mut outs = all.into_iter();
+    // per start: the best valid town (None: where it started)
+    let mut best: Vec<Option<(usize, EvD, i64, Launch)>> = (0..starts.len()).map(|_| None).collect();
+    let prof = profile_on();
+    for k in 0..towns.len() {
+        let e = ev_of(outs.next().unwrap());
+        let tr = match outs.next().unwrap() {
+            Out::Trapped(t) => t,
+            _ => panic!("buy next: a pocket task gave another kind of result"),
+        };
+        let si = k / RELAID_SEEDS.len();
+        let s0 = &starts[si];
+        let ok = tr <= s0.trapped && e.2.dead <= s0.dead && e.0 > best[si].as_ref().map(|x| x.1 .0).unwrap_or(s0.check);
+        if prof {
+            ch.log(format!(
+                "  [profile] re-laid start {} ({} movable) seed {}: {:.1} (start {:.1}), trapped {} ({}), dead {} ({}){}",
+                si,
+                s0.movable.len(),
+                RELAID_SEEDS[k % RELAID_SEEDS.len()],
+                e.0,
+                s0.check,
+                tr,
+                s0.trapped,
+                e.2.dead,
+                s0.dead,
+                if ok { " counts" } else { "" }
+            ));
+        }
+        if ok {
+            best[si] = Some((k, e, tr, s0.launch.clone()));
+        }
+    }
+    let val = |si: usize| best[si].as_ref().map(|x| x.1 .0).unwrap_or(starts[si].check);
+    let mut moved = 0;
+    for (n, &i) in sel.iter().enumerate() {
+        let (si, _) = pair[n];
+        let r = &mut rows[i];
+        // the purchase re-laid around it, against the best layout the base reaches without it over those buildings
+        let gain = val(si) - base_for(si);
+        r.gain_now_h = r.gain_h;
+        r.gain_h = Some(gain);
+        r.value = Some(val(si));
+        let cg = r.cost_ge.unwrap_or_else(|| cost_ge(g, &r.cost));
+        r.payback_h = Some(if gain > 0.0 { Some(cg.max(0.0) / gain) } else { None }); // a refund can make it negative
+        r.relaid_moves = Some(0);
+        if let Some((k, (v, rates, sum), tr, ln)) = best[si].clone() {
+            moved += 1;
+            let t = towns[k].clone();
+            let mv = moves_between(&st.town, &t);
+            r.relaid_moves = Some(mv.len());
+            // the new buildings' places on the re-laid town (and in the label)
+            let at: FxHashMap<i64, &TownBuilding> = t.buildings.iter().map(|b| (b.id, b)).collect();
+            if let (Some(id), Some(p)) = (r.id, r.place) {
+                if let Some(nb) = at.get(&id).filter(|_| !st.town.buildings.iter().any(|b| b.id == id)) {
+                    if let Some(l) = &r.label {
+                        r.label = Some(l.replacen(&format!(" at ({},{})", p[0], p[1]), &format!(" at ({},{})", nb.x, nb.y), 1));
+                    }
+                    r.place = Some([nb.x, nb.y, nb.rotation]);
+                }
+            }
+            if let Some(ps) = r.places.as_mut() {
+                for p in ps.iter_mut() {
+                    if let Some(nb) = at.get(&p[0]) {
+                        if let Some(l) = &r.label {
+                            r.label = Some(l.replacen(&format!("({},{})", p[1], p[2]), &format!("({},{})", nb.x, nb.y), 1));
+                        }
+                        *p = [p[0], nb.x, nb.y, nb.rotation];
+                    }
+                }
+            }
+            r.moves = Some(mv);
+            r.trapped = Some(Some(tr));
+            r.launch = Some(ln.clone());
+            let res = results.get_mut(&r.key).unwrap();
+            res.town = t;
+            res.launch = ln;
+            res.value = v;
+            res.rates = rates.clone();
+            res.trapped = Some(tr);
+            res.check = Some(v);
+            res.check_rates = Some(rates);
+            res.sum = Some(sum);
+        }
+        let w = r.why.clone().unwrap_or_default();
+        r.why = Some(format!(
+            "{}{}on today's layout {}/h, re-laid with it {}/h{}",
+            w,
+            if w.is_empty() { "" } else { "; " },
+            fmt_s1(r.gain_now_h.unwrap()),
+            fmt_s1(gain),
+            match r.relaid_moves {
+                Some(0) | None => " (no better layout found)".to_string(),
+                Some(n) => format!(" ({} building{} moved)", n, if n != 1 { "s" } else { "" }),
+            }
+        ));
+    }
+    let bases: Vec<usize> = base_of.values().copied().collect();
+    ch.log(format!(
+        "  re-laid with the purchase: {} candidates and {} base regions (within {} tiles), {} seeds x {} trial moves each ({:.1} s search, {:.1} s in all); {} gain by it, {} base regions by their own, {} controls count",
+        sel.len(),
+        bases.len(),
+        RELAID_RADIUS,
+        RELAID_SEEDS.len(),
+        RELAID_ITERS,
+        (t1 - t0) / 1000.0,
+        (now_ms() - t0) / 1000.0,
+        moved,
+        bases.iter().filter(|&&b| best[b].is_some()).count(),
+        controls
+    ));
 }
 
 /// buy_next.order: the next purchases: at each step the candidate that has paid for itself soonest from now (wait +
@@ -3070,7 +4371,7 @@ async fn order(ch: &Chan, g: &G<'_>, st0: &Arc<State>, rows: &[BuyRow], results:
         }
         let n = cur.len();
         let mut nxt = Vec::new();
-        for o in run_p(ch, b, g.pocket0).await {
+        for o in run_p(ch, b, g.trapped0).await {
             if let Some((mut row, Some(res))) = scored_of(o) {
                 if row.gain_h.is_some() {
                     row.why = Some(why(g, &row));
@@ -3110,7 +4411,7 @@ async fn flow(ch: Rc<Chan>, f0: Arc<Fixed>, town: Arc<Town>, opts: BuyNextOpts, 
             let mut b = Batch::default();
             let ti = b.town(&now.town);
             for seed in RELAYOUT_SEEDS {
-                b.tasks.push(Task::Seed { town: ti, launch: now.launch.clone(), seed });
+                b.tasks.push(Task::Seed { town: ti, launch: now.launch.clone(), seed, iters: RELAYOUT_ITERS, movable: None });
             }
             let mut seeds = Vec::new();
             for (seed, o) in RELAYOUT_SEEDS.iter().zip(run(ch, b).await) {
@@ -3129,7 +4430,7 @@ async fn flow(ch: Rc<Chan>, f0: Arc<Fixed>, town: Arc<Town>, opts: BuyNextOpts, 
                     let starts =
                         fd.seeds.iter().map(|(_, l, ln)| (Arc::new(apply_layout(&f0.gd, &now.town, l)), ln.clone())).collect();
                     let states = base_states(ch, starts).await;
-                    let (s, i) = choose_relayout(&now, &fd, states);
+                    let (s, i) = choose_relayout(&now, &fd, states, f0.trap_veto);
                     (s, Some(i))
                 }
             };
@@ -3150,7 +4451,7 @@ async fn flow(ch: Rc<Chan>, f0: Arc<Fixed>, town: Arc<Town>, opts: BuyNextOpts, 
     ch.log(format!("base: {} gold eq./h ({} aim, {} harvests/h)", py_fmt_f(st.value, 1), g.aim.as_str(), py_fmt_f(g.hph, 2)));
     let used = rl.as_ref().map(|r| r.used).unwrap_or(false);
     let st = if used { Arc::new(st) } else { now_a.clone() };
-    let (rows, results) = match spec {
+    let (mut rows, mut results) = match spec {
         Some(x) if !used => {
             for m in spec_log.take() {
                 ch.log(m);
@@ -3159,6 +4460,9 @@ async fn flow(ch: Rc<Chan>, f0: Arc<Fixed>, town: Arc<Town>, opts: BuyNextOpts, 
         }
         _ => candidates(ch, &g, &st, &|m| ch.log(m)).await,
     };
+    if opts.relaid {
+        relaid(ch, &g, &st, &mut rows, &mut results).await;
+    }
     let t1 = now_ms();
     let ords = order(ch, &g, &st, &rows, &results, opts.steps).await;
     ch.log(format!("  order ({:.1} s); {:.1} s in all", (now_ms() - t1) / 1000.0, (now_ms() - t0) / 1000.0));
@@ -3205,13 +4509,32 @@ async fn flow(ch: Rc<Chan>, f0: Arc<Fixed>, town: Arc<Town>, opts: BuyNextOpts, 
         rows: rk.iter().map(|&i| rows[i].clone()).collect(),
         dismantle: rows.iter().filter(|r| is_dis(r)).cloned().collect(),
         unvalued: unval.into_iter().cloned().collect(),
-        unranked: rows.iter().enumerate().filter(|(i, r)| !rk.contains(i) && r.unvalued != Some(true) && !is_dis(r)).map(|(_, r)| r.clone()).collect(),
+        unranked: rows
+            .iter()
+            .enumerate()
+            .filter(|(i, r)| !rk.contains(i) && r.unvalued != Some(true) && !is_dis(r) && r.kind != "level")
+            .map(|(_, r)| r.clone())
+            .collect(),
+        levels: {
+            let mut v: Vec<BuyRow> = rows.iter().filter(|r| r.kind == "level").cloned().collect();
+            v.sort_by(|a, b| b.gain_h.unwrap_or(0.0).partial_cmp(&a.gain_h.unwrap_or(0.0)).unwrap_or(std::cmp::Ordering::Equal).then(a.key.cmp(&b.key)));
+            v
+        },
         order: ords,
         harvesters: hs,
         seconds: (now_ms() - t0) / 1000.0,
         results,
         base_result: st.result(),
         now_town: now.town.clone(),
+        values_basis: g.values_basis.clone(),
+        plan: plan_of(&g).map(|p| {
+            // hours: each resource's at the town's own income now, as plan_h_now (the values were weighed on the
+            // derivation's income, p.income_h)
+            let (t_now, hours) = plan_hours(&p.demand, &p.stock, &income(&g, &now.check_rates), None);
+            json!({"demand": resmap_json(&p.demand), "stock": resmap_json(&p.stock), "income_h": resmap_json(&p.income_h),
+                   "hours": resmap_json(&hours), "weights": resmap_json(&p.weights), "p": p.p,
+                   "plan_h_now": t_now, "plan_h": plan_h_of(&g, p, &st.check_rates, None)})
+        }),
     }
 }
 
@@ -3621,6 +4944,22 @@ pub fn buy_next_text(out: &BuyNextOut, top: usize) -> String {
             py_fmt_f(hph, 2),
             py_fmt_f(out.base.value, 0)
         ),
+    ];
+    if let Some(pl) = &out.plan {
+        // null is never (infinite): JSON has no infinity
+        let h = |r: &str| pl["hours"][r].as_f64().unwrap_or(f64::INFINITY);
+        let mut rs: Vec<&str> = RES4.to_vec();
+        rs.sort_by(|a, b| h(b).partial_cmp(&h(a)).unwrap_or(std::cmp::Ordering::Equal));
+        lines.push(format!(
+            "Values by need (the full plan: every building you own maxed, every blueprint you do not own built and raised): {} of \
+             income short; a unit is worth {}. The full plan takes {} h of play now, {} h re-laid.",
+            rs.iter().map(|r| format!("{} {} h", rname(r), py_fmt_f(h(r), 0))).collect::<Vec<_>>().join(", "),
+            RES4.iter().map(|r| format!("{} ({})", py_fmt_g(out.values[*r], 3), rname(r))).collect::<Vec<_>>().join(", "),
+            py_fmt_f(pl["plan_h_now"].as_f64().unwrap_or(f64::INFINITY), 0),
+            py_fmt_f(pl["plan_h"].as_f64().unwrap_or(f64::INFINITY), 0)
+        ));
+    }
+    lines.extend([
         format!(
             "Stock: {}; income per harvest: {}",
             RES4.iter().map(|r| format!("{} {}", js_num(out.stock[*r]), rname(r))).collect::<Vec<_>>().join(", "),
@@ -3630,10 +4969,21 @@ pub fn buy_next_text(out: &BuyNextOut, top: usize) -> String {
             "Costs valued at the model's values ({}).",
             if out.market { "a Market is built, but its prices are not extracted yet" } else { "no Market: nothing can be bought for gold" }
         ),
-    ];
+    ]);
     lines.extend(trap_lines(out));
     lines.push(String::new());
-    lines.push(format!("{} {} {} {} {} {}", padl("#", 2), pad("buy", 52), pad("cost", 26), padl("gain/h", 7), padl("payback", 8), padl("afford", 12)));
+    // re-laid with the purchase (relaid): its gain on today's layout too, next to the gain after the re-layout
+    let today = out.rows.iter().take(top).any(|r| r.gain_now_h.is_some());
+    lines.push(format!(
+        "{} {} {} {}{} {} {}",
+        padl("#", 2),
+        pad("buy", 52),
+        pad("cost", 26),
+        padl("gain/h", 7),
+        if today { format!(" {}", padl("today/h", 8)) } else { String::new() },
+        padl("payback", 8),
+        padl("afford", 12)
+    ));
     for (i, r) in out.rows.iter().take(top).enumerate() {
         let af = if r.afford_now == Some(true) {
             "now".to_string()
@@ -3644,11 +4994,12 @@ pub fn buy_next_text(out: &BuyNextOut, top: usize) -> String {
             }
         };
         lines.push(format!(
-            "{} {} {} {} {} {}",
+            "{} {} {} {}{} {} {}",
             padl(&(i + 1).to_string(), 2),
             pad(&cut(r.label.as_deref().unwrap_or(""), 52), 52),
             pad(&cut(&fmt_cost(&r.cost), 26), 26),
             padl(&fmt_s1(r.gain_h.unwrap()), 7),
+            if today { format!(" {}", padl(&r.gain_now_h.map(fmt_s1).unwrap_or_default(), 8)) } else { String::new() },
             padl(&fmt_h(r.payback()), 8),
             padl(&af, 12)
         ));
@@ -3674,6 +5025,13 @@ pub fn buy_next_text(out: &BuyNextOut, top: usize) -> String {
             if !s.also.is_empty() {
                 lines.push(format!("     also scored: {}", s.also.iter().map(|a| format!("{} {}/h", a.label, fmt_s1(a.gain_h))).collect::<Vec<_>>().join("; ")));
             }
+        }
+    }
+    if !out.levels.is_empty() {
+        lines.push(String::new());
+        lines.push("House abilities at their next tier (not bought: the resident's level; gain on today's layout):".into());
+        for r in &out.levels {
+            lines.push(format!("  {}: {}/h", r.label.clone().unwrap_or_default(), fmt_s1(r.gain_h.unwrap_or(0.0))));
         }
     }
     if !out.dismantle.is_empty() {
@@ -3756,6 +5114,37 @@ mod tests {
     fn gd() -> Arc<GameData> {
         Arc::new(GameData::from_json_str(&repo("web/app/src/data/gamedata.json")).unwrap())
     }
+    #[test]
+    fn house_levels_are_scored_apart_from_what_is_bought() {
+        // each built house below its top tier: one "level" row, the resident's level and the house's UpgradeLvl raised
+        // (UpgradeLvl = tier - 1), never in the ranking, the order or the other lists; none without opts.levels
+        let g = gd();
+        let mut town = fixture();
+        let opts = BuyNextOpts { aim: AimMode::Human, harvests_per_hour: 1.0, steps: 2, gold_per_run: Some(500.0), ..Default::default() };
+        let off = buy_next(g.clone(), &town, &opts, &mut |_| {}, &mut |_, _, _| {});
+        assert!(off.levels.is_empty() && off.to_json().get("levels").is_none());
+        // a resident one tier short of the top, in a house that is built
+        let house = town.buildings.iter().find(|b| b.state == "kNormal" && g.bdef(&b.ty).and_then(|d| d.houses_char.clone()).filter(|c| !c.is_empty()).is_some()).cloned();
+        let house = house.expect("the fixture has a built house with a resident");
+        let ch = g.bdef(&house.ty).unwrap().houses_char.clone().unwrap();
+        if let Some(c) = town.chars.iter_mut().find(|c| c.ty == ch) {
+            c.unlocked = serde_json::Value::Bool(true);
+            c.lvl = Some(HOUSE_TIER_LVLS[1]);
+        }
+        let on = buy_next(g.clone(), &town, &BuyNextOpts { levels: true, ..opts.clone() }, &mut |_| {}, &mut |_, _, _| {});
+        let r = on.levels.iter().find(|r| r.id == Some(house.id)).expect("a level row for the house");
+        assert_eq!(r.kind, "level");
+        assert_eq!(r.key, format!("level:{}:{}:3", house.ty, house.id));
+        let t = &on.results[&r.key].town;
+        assert_eq!(t.chars.iter().find(|c| c.ty == ch).unwrap().lvl, Some(HOUSE_TIER_LVLS[2]));
+        assert_eq!(t.buildings.iter().find(|b| b.id == house.id).unwrap().upgrade_lvl, house.upgrade_lvl.max(2));
+        for l in [&on.rows, &on.unranked, &on.dismantle, &on.unvalued] {
+            assert!(l.iter().all(|x| x.kind != "level"));
+        }
+        assert!(on.order.iter().all(|s| !s.key.starts_with("level:")));
+        assert_eq!(on.to_json()["levels"].as_array().unwrap().len(), on.levels.len());
+    }
+
     fn fixture() -> Town {
         Town::from_json_str(&repo("data/fixtures/save-2dec-1531.json")).unwrap()
     }
@@ -3837,7 +5226,7 @@ mod tests {
             assert_eq!((l.x, l.aim), (res.launch.x, res.launch.aim));
             let tr = trapped_at(g.clone(), &town, &opts, &res.town, &res.launch);
             assert_eq!((r.key.as_str(), r.trapped.flatten()), (r.key.as_str(), Some(tr)));
-            assert!(tr <= out.base.trapped);
+            // no trap veto (the default): a row may trap more harvests than the base; it is ranked by its check
         }
 
         // every gain is measured against the town re-laid out with no purchase, reported once (PR #13 round 2)
@@ -3846,7 +5235,8 @@ mod tests {
         assert!(rl.used);
         assert_eq!(Some(out.base.value), rl.value);
         assert!(rl.value.unwrap() > out.now.value);
-        assert!(rl.trapped == Some(0) || rl.trapped.unwrap() < rl.now_trapped);
+        // no trap veto: a used re-layout beats the town by its check, whatever it traps
+        assert!(!rl.used || rl.value.unwrap_or(f64::NEG_INFINITY) > rl.now_value);
         assert!(rl.dead.unwrap() <= rl.now_dead);
         for r in &out.rows {
             assert!((r.value.unwrap() - out.base.value - r.gain_h.unwrap()).abs() < 1e-9);
@@ -3902,6 +5292,38 @@ mod tests {
             Err(e) => e,
         };
         assert_eq!(e.downcast_ref::<&str>().copied(), Some("a task failed"));
+    }
+
+    #[test]
+    fn relaid_with_the_purchase_scores_the_chosen_rows_after_their_re_layout() {
+        // the gain after a re-layout with the purchase, against the base re-laid the same way: one result however the
+        // batches run; every re-laid row keeps its gain on today's layout, its payback follows the new gain
+        let g = gd();
+        let town = fixture();
+        let opts = BuyNextOpts { aim: AimMode::Human, harvests_per_hour: 1.0, steps: 1, relaid: true, ..Default::default() };
+        let a = buy_next(g.clone(), &town, &opts, &mut |_| {}, &mut |_, _, _| {});
+        let base = Arc::new(town.clone());
+        let b = run_job(BuyJob::new(g.clone(), &town, &opts, false), &mut |f, bt| wire::run_batch_wire(f, bt, &base), &mut |_| {}, &mut |_, _, _| {});
+        let strip = |o: &BuyNextOut| {
+            let mut j = o.to_json();
+            j.as_object_mut().unwrap().remove("seconds");
+            (j, o.results_json())
+        };
+        assert_eq!(strip(&a), strip(&b));
+        let all: Vec<&BuyRow> = a.rows.iter().chain(a.unranked.iter()).collect();
+        let re: Vec<&&BuyRow> = all.iter().filter(|r| r.gain_now_h.is_some()).collect();
+        assert!(!re.is_empty(), "no row was re-laid");
+        assert!(re.len() <= RELAID_MAX);
+        for r in re {
+            let gain = r.gain_h.unwrap();
+            assert!(r.relaid_moves.is_some());
+            assert!(!r.dismantles() && r.dismantles.as_ref().is_none_or(|d| d.is_empty()), "{}: a row that dismantles was re-laid", r.key);
+            match r.payback() {
+                Some(p) => assert!(gain > 0.0 && (p - r.cost_ge.unwrap().max(0.0) / gain).abs() < 1e-9, "{}: payback {} for gain {}", r.key, p, gain),
+                None => assert!(gain <= 0.0, "{}: no payback for a gain of {}", r.key, gain),
+            }
+            assert!(r.why.as_deref().unwrap_or("").contains("re-laid with it"));
+        }
     }
 
     #[test]

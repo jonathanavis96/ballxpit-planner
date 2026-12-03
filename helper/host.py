@@ -46,7 +46,7 @@ class HostError(Exception):
 
 
 GAME_MON = (2560, 1509)   # the game monitor: the left 2560 x 1509 of the virtual desktop (the right one is his work
-POINTER_OPS = ("move", "click", "click_here", "wheel")   # desktop, never input there): the steps that put the cursor
+POINTER_OPS = ("move", "click", "click_here", "wheel", "tap")   # desktop, never input there): the steps that put the cursor
 
 
 def check_steps(steps, mon=GAME_MON):

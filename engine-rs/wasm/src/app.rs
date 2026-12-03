@@ -293,7 +293,9 @@ impl WasmEngine {
     /// buyNext(town, opts, onProgress): tools/buy_next.py (engine-rs buynext.rs) on the town, in this worker alone:
     /// {out (the ranked rows, the order, ...), results (per row key: the town, launch, value, rates and the 64-harvest
     /// check), base (the town every row is scored on)}. opts: aim, harvestsPerHour, harvestsPerHourSource, goldPerRun,
-    /// steps, goal, fps, frameJitter, frameDouble, frameTriple. onProgress(done, total, what) after each candidate.
+    /// steps, goal, fps, frameJitter, frameDouble, frameTriple, group, relaid and levels (both on unless false),
+    /// values ("plan" | "next"), replace, trapVeto, deadPenalty, swaps, trapBounces. onProgress(done, total, what) after
+    /// each candidate.
     /// (The site runs the same job on several workers: buyNextStart.)
     #[wasm_bindgen(js_name = buyNext)]
     pub fn buy_next_js(&self, town_json: &str, opts_json: &str, on_progress: &js_sys::Function) -> Result<String, JsValue> {
@@ -481,6 +483,14 @@ fn buy_opts(opts_json: &str) -> Result<bxp_engine::buynext::BuyNextOpts, JsValue
         frame_double: g("frameDouble").and_then(|v| v.as_f64()).filter(|v| (0.0..1.0).contains(v)),
         frame_triple: g("frameTriple").and_then(|v| v.as_f64()).filter(|v| (0.0..1.0).contains(v)),
         group: g("group").and_then(|v| v.as_bool()).unwrap_or(d.group),
+        relaid: g("relaid").and_then(|v| v.as_bool()).unwrap_or(true),
+        levels: g("levels").and_then(|v| v.as_bool()).unwrap_or(true),
+        values: g("values").and_then(|v| v.as_str()).filter(|v| *v == "plan" || *v == "next").map(String::from).unwrap_or_else(|| d.values.clone()),
+        replace: g("replace").and_then(|v| v.as_bool()).unwrap_or(d.replace),
+        trap_veto: g("trapVeto").and_then(|v| v.as_bool()).unwrap_or(d.trap_veto),
+        dead_penalty: g("deadPenalty").and_then(|v| v.as_f64()).or(d.dead_penalty),
+        swaps: g("swaps").and_then(|v| v.as_bool()).unwrap_or(d.swaps),
+        trap_bounces: g("trapBounces").and_then(|v| v.as_f64()).unwrap_or(d.trap_bounces),
         ..d
     })
 }

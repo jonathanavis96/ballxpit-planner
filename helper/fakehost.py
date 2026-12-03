@@ -94,6 +94,10 @@ class FakeHost(NativeFiles, Host):
         # (after the wheel normalised the view: its first frame in that view)
         self.zoom = None                 # ZoomDist once the wheel turned (harvest mode keeps the camera on the harvest
         self.pan = (0.0, 0.0, 0.0)       # line, harvest_model.guard_camera, plus this pan); None: self.camera as is
+        self.preview_follows_cursor = False  # the preview drawn towards the cursor through the pretend camera (as
+        # the game does) instead of at aim127's angle: an aim check that tests the camera the job aimed with
+        self.opened_zoom = None          # the zoom before the first wheel turn (None: the camera's, or the pit's default
+        # zoom where that is past the zoom-out limit, as harvest mode opens there)
         self.launch_bias_deg = 0.0       # the pretend game launches this many degrees off the cursor's aim (an outlier)
         self.pause_flow = "known"        # Esc in the town: "known" pause menu, "unknown" screen, "no-save" (no write),
         # "stuck" (the Return to Main Menu click does not take),
@@ -203,9 +207,10 @@ class FakeHost(NativeFiles, Host):
 
     # --- the harvest job: a pretend game screen, built from the real frames in data/fixtures/harvest
     FRAMES = {"town": "hvB.jpg", "harvest": "aim127.png", "running": "launchedF.jpg", "dialog": "sum2.jpg",
+              "entering": "battle1957.jpg",
               "dialog-short": "sum1844.jpg",
               "town-done": "after.jpg", "menu": "cont4.jpg", "away": "notice.jpg", "unlock": "hv18.jpg",
-              "unknown": "base1.jpg", "pause": "hvB.jpg", "pause-unknown": "hvB.jpg",
+              "unknown": "base1.jpg", "battle": "battle1957.jpg", "pause": "hvB.jpg", "pause-unknown": "hvB.jpg",
               "pause-confirm": "hvB.jpg"}  # the pause screens are drawn by pause_frame
     COOLS = {"away": (1278, 1002), "unknown": (1278, 1002), "unlock": (1278, 862), "dialog": (1278, 1142),
              "dialog-short": (1278, 982)}
@@ -265,7 +270,8 @@ class FakeHost(NativeFiles, Host):
                tuple(float(v) for v in self.current_camera()), self.zoom)
         if self.zoom is not None:
             with open(hm.MODEL_PATH, "rb") as f:
-                key += (sha1_bytes(f.read()), self.cover_beyond, self.cursor if self.cover_beyond is not None else None)
+                key += (sha1_bytes(f.read()), self.cover_beyond,
+                        self.cursor if self.cover_beyond is not None or self.preview_follows_cursor else None)
         png = _FRAMES.get(key)
         if png is None:
             if len(_FRAMES) > 32:  # ~2 MB a frame
@@ -287,12 +293,16 @@ class FakeHost(NativeFiles, Host):
         C = self.current_camera()
         im = Image.open(io.BytesIO(data)).convert("RGB")
         if np.linalg.norm(C - cam["C_base"]) > 1e-9:
-            T = np.linalg.inv(hc.transfer(cam, C))   # output pixel -> source pixel
-            T = T / T[2, 2]
-            warped = im.transform(im.size, Image.Transform.PERSPECTIVE, tuple(T.ravel()[:8]), Image.Resampling.NEAREST)
+            # any other camera: the pit of this save drawn by the camera model (harvest_camera.render_pit: the rim, the
+            # desert, the floor; the job's pit fit reads the rim), the UI panels of the 15:26 frame pasted on top. A
+            # warp of the 15:26 frame through the ground plane would put the rim (2.3 tiles above it) wrong
+            with open(self.meta(), "rb") as f:
+                tiles = sorted(sl.purchased_tiles(_parsed(f.read())))
+            g = hc.render_pit(tiles, C, cam, seed=1).astype(np.uint8)
+            drawn = Image.fromarray(np.stack([g, g, g], -1))
             for box in [ha.CLOCK_BOX, *ha.UI_BOXES]:
-                warped.paste(im.crop(box), box[:2])
-            im = warped
+                drawn.paste(im.crop(box), box[:2])
+            im = drawn
         d = ImageDraw.Draw(im)
         with open(self.meta(), "rb") as f:
             root = _parsed(f.read())
@@ -310,9 +320,13 @@ class FakeHost(NativeFiles, Host):
             a[pink] = 0
             im = Image.fromarray(a)
             d = ImageDraw.Draw(im)
-            cal = hm.view_calib(hm.load_model(), self.zoom)
+            cal = hm.view_calib(hm.load_model(), self.zoom, self.rows())
             x, _ = sl.current_launch(root)
-            pr = preview_of(self.meta())(x, self.PREVIEW_ANGLE)
+            # aim127's angle, or (preview_follows_cursor) the angle the cursor aims at through this camera, the
+            # pretend game's own: the direction from the launcher to where the cursor's ray meets the ground
+            ang = (min(ha.AIM_MAX, max(ha.AIM_MIN, ha.pixel_angle(cal, self.cursor, x))) if self.preview_follows_cursor
+                   else self.PREVIEW_ANGLE)
+            pr = preview_of(self.meta())(x, ang)
             Q = np.array([ha.world_to_grid(p) for p in pr["pts"]])
             col = (230, 77, 77) if pr["red"] else ha.DOT_RGB
             covered = False
@@ -350,12 +364,23 @@ class FakeHost(NativeFiles, Host):
         import harvest_camera as hc
         import harvest_model as hm
         if self.zoom is not None:
-            return hm.guard_camera(hm.load_model(), self.zoom) + np.asarray(self.pan, dtype=float)
+            return hm.guard_camera(hm.load_model(), self.zoom, self.rows()) + np.asarray(self.pan, dtype=float)
         return hc.load_camera()["C_base"] if self.camera is None else np.asarray(self.camera, dtype=float)
+
+    def rows(self):
+        """The pit's rows in the pretend save (harvest mode pans the camera with them)."""
+        import sys
+        from .config import ROOT
+        sys.path.insert(0, os.path.join(ROOT, "tools"))
+        import harvest_aim as ha
+        import harvest_model as hm
+        with open(self.meta(), "rb") as f:
+            return hm.pit_rows(ha.town_bounds(_parsed(f.read())))
 
     def wheel(self, delta):
         """One wheel event in harvest mode: two zoom steps a notch (BaseCamMgr.ZoomIn / ZoomOut, x 0.9 / x 1/0.9,
-        each clamped to 20 .. 90), about the harvest line."""
+        each clamped to 20 .. 90 and acting only from inside that range), about the harvest line. A pit whose default
+        zoom is past 90 (harvest_model.zoom_out_view) is at that zoom before the first turn, as harvest mode opens."""
         import sys
         import numpy as np
         from .config import ROOT
@@ -368,9 +393,17 @@ class FakeHost(NativeFiles, Host):
             a = hc.axis(hc.load_camera())
             self.zoom = float(np.clip((np.asarray(g["P0"]) - self.current_camera()) @ a / g["kz"], hm.ZOOM_MIN,
                                       hm.ZOOM_MAX))
+            import harvest_aim as ha
+            with open(self.meta(), "rb") as f:
+                b = ha.town_bounds(_parsed(f.read()))
+            if self.opened_zoom is not None or hm.zoom_out_view(hm.pit_rows(b), hm.pit_cols(b)) > hm.ZOOM_MAX:
+                self.zoom = (self.opened_zoom if self.opened_zoom is not None
+                             else hm.default_zoom(hm.pit_rows(b), hm.pit_cols(b)))
         for _ in range(hm.STEPS_PER_NOTCH * abs(int(delta)) // 120):
-            f = hm.ZOOM_STEP if delta > 0 else 1 / hm.ZOOM_STEP
-            self.zoom = min(hm.ZOOM_MAX, max(hm.ZOOM_MIN, self.zoom * f))
+            if delta > 0 and self.zoom > hm.ZOOM_MIN:      # ZoomIn
+                self.zoom = max(hm.ZOOM_MIN, self.zoom * hm.ZOOM_STEP)
+            elif delta < 0 and self.zoom < hm.ZOOM_MAX:    # ZoomOut
+                self.zoom = min(hm.ZOOM_MAX, self.zoom / hm.ZOOM_STEP)
 
     def frame(self, name):
         from .config import ROOT
@@ -416,7 +449,11 @@ class FakeHost(NativeFiles, Host):
                 self.cursor = (int(st[1]), int(st[2]))
                 if self.screen == "harvest" and not lost:
                     self.wheel(int(st[3]))
-            elif op == "key" and st[1] == "ESCAPE" and self.screen in ("town", "town-done", "harvest"):
+            elif op == "key" and st[1] == "ESCAPE" and self.screen == "harvest":
+                self.screen = "town"   # BaseMgr.OnBPressed: harvest mode (kAimWorkers) -> the town (kNormal)
+            elif op == "key" and st[1] == "ESCAPE" and self.screen == "entering":
+                self.screen = "battle"   # kEnteringLvl: CompleteEnterLvl, the battle starts (job 20261203-195738)
+            elif op == "key" and st[1] == "ESCAPE" and self.screen in ("town", "town-done"):
                 self.screen = "pause-unknown" if self.pause_flow == "unknown" else "pause"
             elif op == "shot":
                 if self.screen == "running":
@@ -484,7 +521,7 @@ class FakeHost(NativeFiles, Host):
                     import harvest_model as hm
                     cal = ha.load_calib()
                     if self.zoom is not None:  # the model's camera of that view (the pan is the job's guard's)
-                        cal = hm.view_calib(hm.load_model(), self.zoom)
+                        cal = hm.view_calib(hm.load_model(), self.zoom, self.rows())
                     elif self.camera is not None:
                         cal = hc.frame_calib(hc.load_camera(), self.camera, cal)
                     g = ha.to_grid(cal, [self.cursor])[0]
