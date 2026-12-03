@@ -2,7 +2,9 @@
 
 `index.ts` picks the engine in one line. Since 2 Dec it is `./local`: web/engine (the TypeScript port of tools/, checked
 against the Python tools bit for bit by `tools/parity_check.py`) running in this browser, in Web Workers, with no
-adapter and no network. `./adapter` (the Python adapter, `python3 web/app/adapter/adapter.py`) still works if the
+adapter and no network. Since 3 Dec the search, the score and the harvest view in those workers run on engine-rs in
+WebAssembly (the same numbers, `parity_check --engines ts,rust`), falling back to web/engine when it cannot load
+(`flags.ts`, `rust.ts`; engine-rs/README.md). `./adapter` (the Python adapter, `python3 web/app/adapter/adapter.py`) still works if the
 line is switched back; it rejects the three new views.
 
 | File | Does |
@@ -11,6 +13,7 @@ line is switched back; it rejects the three new views.
 | `local.ts` | `AppEngine` over the workers; `writeSave` / `checkPlan` / `upgrades` run on the page |
 | `engine.worker.ts` | the worker: one service worker (load, evaluate, econ, views), one per search seed |
 | `core.ts` | what the worker computes: the adapter's shapes (planner.py `state_payload` / `score_payload` + adapter `with_points`), built on web/engine, plus the simulated harvest |
+| `flags.ts` / `rust.ts` | the engine the workers run on: engine-rs in WebAssembly by default (search, evaluate, harvest view), web/engine when it cannot load or a call fails; the footer's "Engine:" text |
 | `adapter.ts` | the Python adapter, unchanged apart from the three new methods (rejected) |
 
 Vite resolves `@ballxpit/engine` to `web/engine/index.ts` (alias in `vite.config.ts`, `paths` in `tsconfig.json`), so

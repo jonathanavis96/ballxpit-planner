@@ -2,17 +2,26 @@
 // the harvest and aim views) and one worker per search seed. Messages: {id, op, args}; replies {id, ok, value | error}
 // and, for a search, {id, progress}. A search runs synchronously and reads no message until it ends, so the page stops
 // it by terminating this worker (local.ts).
-// A search runs on engine-rs in WebAssembly when the page asks for it (args[1] 'rust', src/engine/flags.ts: off by
-// default), on web/engine otherwise or when the WebAssembly engine cannot load (the reply says which ran).
+// The engine (init's args[1], src/engine/flags.ts) is engine-rs in WebAssembly by default: the search, the score
+// (evaluate) and the harvest view run on it. When it cannot load, or a call on it fails, the worker runs the call on
+// web/engine (the same numbers) and the reply says which ran ({engine, note}; rust.ts). Buy next always runs on
+// web/engine (its worker is started with 'ts', local.ts).
 
 import { loadGameData } from '@ballxpit/engine';
 import type { GameData } from '@ballxpit/engine';
-import { type Loaded, type SearchArgs, aimView, bestLaunch, econ, evaluate, harvestView, loadSave, mapInfo, searchOne, searchOptions } from './core';
+import { type Loaded, type RustCore, type SearchArgs, aimView, bestLaunch, buyNextView, econ, evaluate, harvestView, loadSave, mapInfo, searchOne, searchOptions } from './core';
 import type { WasmSearchEngine } from '@ballxpit/engine-wasm';
+import type { EngineName } from './flags';
+import { fallbackNote, pickEngine, rustCore, withFallback } from './rust';
 
 let gd: GameData | null = null;
 let gdRaw: unknown = null;
 let wasm: Promise<WasmSearchEngine> | null = null;
+/** the engine init asked for, and what loading it gave (engine 'ts' + note when the WebAssembly engine failed) */
+let want: EngineName = 'ts';
+let ran: { engine: EngineName; note?: string } = { engine: 'ts' };
+/** the scoring calls on the Rust engine for the loaded save (null: web/engine) */
+let R: RustCore | null = null;
 
 /** engine-rs in WebAssembly, loaded once per worker (its own chunk and .wasm file, fetched on first use). */
 function wasmEngine(): Promise<WasmSearchEngine> {
@@ -20,6 +29,16 @@ function wasmEngine(): Promise<WasmSearchEngine> {
   return wasm;
 }
 let S: Loaded | null = null;
+
+/** A call's value with the engine that ran it. */
+function tagged<T extends object>(r: { value: T; engine: EngineName; note?: string }): T & { engine: EngineName; engineNote?: string } {
+  if (r.note) {
+    // a call failed on the WebAssembly engine: the rest run on web/engine (a failed instance may be left broken)
+    ran = { engine: r.engine, note: r.note };
+    R = null;
+  }
+  return { ...r.value, engine: r.engine, ...(r.note ?? ran.note ? { engineNote: r.note ?? ran.note } : {}) };
+}
 
 type Msg = { id: number; op: string; args: unknown[] };
 
@@ -33,25 +52,41 @@ self.onmessage = async (e: MessageEvent<Msg>) => {
   try {
     let value: unknown;
     switch (op) {
-      case 'init':
+      case 'init': {
         gdRaw = args[0];
         gd = loadGameData(args[0]);
-        value = true;
-        break;
-      case 'load': {
-        S = loadSave(gd!, args[0] as Uint8Array);
-        const { town } = S;
-        value = { town, map: mapInfo(S), econ: econ(S, {}) };
+        want = (args[1] as EngineName | undefined) ?? 'ts';
+        // load the WebAssembly engine now, so the first score already runs on it (or the fallback is known)
+        const c = await pickEngine(want, wasmEngine);
+        ran = { engine: c.engine, note: c.note };
+        value = ran;
         break;
       }
-      case 'evaluate':
-        value = evaluate(need(), args[0] as never, args[1] as never, args[2] as never);
+      case 'load': {
+        S = loadSave(gd!, args[0] as Uint8Array);
+        R = null;
+        if (want === 'rust' && ran.engine === 'rust') {
+          try {
+            R = rustCore(await wasmEngine(), S.town);
+          } catch (err) {
+            ran = { engine: 'ts', note: fallbackNote(err) };
+          }
+        }
+        const { town } = S;
+        value = { town, map: mapInfo(S), econ: econ(S, {}), engine: ran.engine, engineNote: ran.note };
         break;
+      }
+      case 'evaluate': {
+        const [l, p, o] = args as never[];
+        value = tagged(withFallback(R, (r) => evaluate(need(), l, p, o, r), () => evaluate(need(), l, p, o)));
+        break;
+      }
       case 'econ':
         value = econ(need(), args[0] as never);
         break;
       case 'harvestView':
-        value = harvestView(need(), args[0] as never, args[1] as never, args[2] as never, args[3] as boolean);
+        value = tagged(withFallback(R, (r) => harvestView(need(), args[0] as never, args[1] as never, args[2] as never, args[3] as boolean, r),
+          () => harvestView(need(), args[0] as never, args[1] as never, args[2] as never, args[3] as boolean)));
         break;
       case 'aimView':
         value = aimView(need(), args[0] as never, args[1] as never, args[2] as never);
@@ -59,6 +94,17 @@ self.onmessage = async (e: MessageEvent<Msg>) => {
       case 'bestLaunch':
         value = bestLaunch(need(), args[0] as never, args[1] as never);
         break;
+      case 'buyNext': {
+        let last = -Infinity;
+        value = buyNextView(need(), args[0] as never, (done, what) => {
+          const t = performance.now();
+          if (t - last >= 150) {
+            last = t;
+            (self as unknown as Worker).postMessage({ id, progress: { done, what } });
+          }
+        });
+        break;
+      }
       case 'search': {
         const signal = { aborted: false };
         // throttled by wall time (each phase's elapsedMs starts again at 0); a phase change always goes through
@@ -79,7 +125,7 @@ self.onmessage = async (e: MessageEvent<Msg>) => {
         let note: string | undefined;
         let r: { layout: unknown; planned: unknown; score: { total: number }; iters: number; movesPerSec: number; launch?: unknown;
           launchExact?: unknown; aim?: unknown; staff?: unknown } | null = null;
-        if (args[1] === 'rust') {
+        if ((args[1] ?? want) === 'rust') {
           try {
             const eng = await wasmEngine();
             const S0 = need();
@@ -103,7 +149,7 @@ self.onmessage = async (e: MessageEvent<Msg>) => {
             }) as never;
             engineUsed = 'rust';
           } catch (err) {
-            note = `WebAssembly engine unavailable, searched with web/engine: ${(err as Error).message ?? String(err)}`;
+            note = fallbackNote(err);
             r = null;
           }
         }

@@ -72,21 +72,23 @@ export function Start() {
     <div class="start">
       <input ref={fileInput} type="file" accept=".yankai,application/octet-stream" class="visually-hidden" tabIndex={-1} aria-hidden="true"
         onChange={(e) => { const i = e.currentTarget as HTMLInputElement; void readFile(i.files?.[0]); i.value = ''; }} />
+      {/* the brand bar, across the page: before a save is loaded there is no masthead */}
+      {!map.value ? (
+        <div class="hero-brand">
+          <a class="wordmark" href="#/start" aria-label="BALL x PIT Planner, fan made: start">
+            <Glyph name="ball" size={26} />
+            <span class="wm-text"><span class="wm-main">BALL x PIT Planner</span><span class="wm-sub">fan made</span></span>
+          </a>
+          <CrtToggle />
+        </div>
+      ) : null}
       <section class="hero">
         <div class="hero-copy">
-          {!map.value ? (
-            <div class="hero-brand">
-              <a class="wordmark" href="#/start" aria-label="BALL x PIT Planner, fan made: start">
-                <Glyph name="ball" size={26} />
-                <span class="wm-text"><span class="wm-main">BALL x PIT Planner</span><span class="wm-sub">fan made</span></span>
-              </a>
-              <CrtToggle />
-            </div>
-          ) : null}
-          <h1>Plan a better town at the bottom of your pit</h1>
+          <h1>Lay out your town for bigger harvests</h1>
           <p class="lede">
-            Load your save and see New Ballbylon as it stands. The planner finds a layout that harvests more, shows every
-            move, replays the harvest before and after, and puts the new layout back into your game.
+            Open your save to see your town as it stands. The planner rearranges your buildings so the bouncing workers
+            bring in more each harvest, shows every move, replays the harvest before and after, and puts the new layout
+            back into your game.
           </p>
           <div class="hero-cta">
             {t && map.value ? (
@@ -102,9 +104,6 @@ export function Start() {
                 <UIIcon name="play" /> {demoBusy.value ? 'Opening the sample town…' : 'Try the demo'}
               </button></span>
             ) : null}
-            <button type="button" class="btn btn-l btn-quiet hero-helper" onClick={() => { pick('auto'); document.getElementById('m2-h')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); }}>
-              <UIIcon name="bolt" /> Get the helper
-            </button>
           </div>
           {last && !(t && map.value) ? (
             <p class="reload-last">
@@ -114,11 +113,15 @@ export function Start() {
               <span>the save you opened last time, read again from disk</span>
             </p>
           ) : null}
-          <p class="privacy"><UIIcon name="check" /> <span><b>Nothing is uploaded.</b> Your save is read in this browser and stays on your computer.</span></p>
-          {noDemo ? (
-            <p class="demo-cta-note">The demo is a sample town, no file needed: the whole flow {playMode.value === 'auto'
-              ? <>Fully automated, with a <b>simulated helper</b></> : 'the Manual way'}. Pick the other way below to see that one.</p>
-          ) : null}
+          <ul class="hero-notes">
+            <li class="hn-ok"><UIIcon name="check" /><span><b>Nothing is uploaded.</b> Your save stays on your computer.</span></li>
+            {noDemo ? (
+              <li><UIIcon name="play" /><span><b>The demo</b> is a sample town, no file needed, played {playMode.value === 'auto'
+                ? 'Fully automated, with a simulated helper' : 'the Manual way'}. Pick a way below to switch.</span></li>
+            ) : null}
+            <li><UIIcon name="bolt" /><span><b>Fully automated</b> needs the free helper on your gaming PC.{' '}
+              <button type="button" class="linkish hero-helper" onClick={() => { pick('auto'); document.getElementById('m2-h')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); }}>Get the helper</button></span></li>
+          </ul>
           {loadError.value ? <p class="error" role="alert">{loadError.value}</p> : null}
         </div>
         <Intro />

@@ -1,7 +1,7 @@
 // The demo's walk-through: a strip under the masthead that takes the sample town through the whole flow, one step at
 // a time, and switches between Manual and Fully automated (with the simulated helper). src/lib/demo.ts has the state.
 import type { ComponentChildren } from 'preact';
-import { aimMode, demo, playMode, proposal, town } from '../state';
+import { aimMode, demo, playMode, proposal, route, ROUTES, town } from '../state';
 import {
   DEMO_SECONDS, DEMO_STEPS, demoApplied, demoFolded, demoStep, goDemoStep, leaveDemo, setDemoMode, type DemoStep,
 } from '../lib/demo';
@@ -65,6 +65,11 @@ function aimNote(s: DemoStep): ComponentChildren {
     score here is for the other aim: go back to step 2 and search again to fit {aimMode.value === 'human' ? 'aiming by hand' : 'the helper'}.</span></>;
 }
 
+/** The sheet each walk-through step stands on. */
+const STEP_SHEET: Record<DemoStep['id'], string> = {
+  town: 'town', search: 'optimise', compare: 'optimise', steps: 'optimise', harvest: 'optimise', apply: 'apply',
+};
+
 export function DemoTour() {
   if (!demo.value) return null;
   const i = demoStep.value;
@@ -75,9 +80,12 @@ export function DemoTour() {
   // the proposal's tabs need a proposal: until the search is done the walk-through waits on its search step
   const blocked = s.id === 'search' && !proposal.value;
   const next = DEMO_STEPS[i + 1];
+  // the player opened another sheet from the masthead: the strip says so, and offers the way back, rather than
+  // describing a step that is not on screen
+  const away = route.value !== STEP_SHEET[s.id] ? ROUTES.find((x) => x.id === route.value) : undefined;
 
   return (
-    <section class={`demo-tour${demoFolded.value ? ' is-folded' : ''}`} aria-label="Demo walk-through">
+    <section class={`demo-tour${demoFolded.value ? ' is-folded' : ''}${i > 0 || away ? ' is-later' : ''}`} aria-label="Demo walk-through">
       <div class="demo-bar">
         <span class="demo-tag"><UIIcon name="play" size={14} /> Demo</span>
         <ol class="demo-progress" aria-label="Demo steps">
@@ -106,18 +114,32 @@ export function DemoTour() {
       </div>
       {demoFolded.value ? null : (
         <div class="demo-body" aria-live="polite">
-          <div class="demo-copy">
-            <h2><span class="demo-of">Step {i + 1} of {DEMO_STEPS.length}</span> {c.title}</h2>
-            <p>{c.body}{aimNote(s)}</p>
-          </div>
-          <div class="demo-actions">
-            <button type="button" class="btn" disabled={i === 0} onClick={() => goDemoStep(i - 1)}>Back</button>
-            {last
-              ? <button type="button" class="btn btn-primary" onClick={leaveDemo}>Done: open my own save</button>
-              : <button type="button" class="btn btn-primary" disabled={blocked} onClick={() => goDemoStep(i + 1)}>
-                  {blocked ? 'Searching…' : <>Next: {next.label} <UIIcon name="play" /></>}
-                </button>}
-          </div>
+          {away ? (
+            <>
+              <div class="demo-copy">
+                <h2><span class="demo-of">Off the walk-through</span> {away.label}, on the sample town</h2>
+                <p>Look round freely: every sheet works on the sample town. The walk-through waits at step {i + 1}, {s.label}.</p>
+              </div>
+              <div class="demo-actions">
+                <button type="button" class="btn btn-primary" onClick={() => goDemoStep(i)}>Back to step {i + 1}: {s.label} <UIIcon name="play" /></button>
+              </div>
+            </>
+          ) : (
+            <>
+              <div class="demo-copy">
+                <h2><span class="demo-of">Step {i + 1} of {DEMO_STEPS.length}</span> {c.title}</h2>
+                <p>{c.body}{aimNote(s)}</p>
+              </div>
+              <div class="demo-actions">
+                <button type="button" class="btn" disabled={i === 0} onClick={() => goDemoStep(i - 1)}>Back</button>
+                {last
+                  ? <button type="button" class="btn btn-primary" onClick={leaveDemo}>Done: open my own save</button>
+                  : <button type="button" class="btn btn-primary" disabled={blocked} onClick={() => goDemoStep(i + 1)}>
+                      {blocked ? 'Searching…' : <>Next: {next.label} <UIIcon name="play" /></>}
+                    </button>}
+              </div>
+            </>
+          )}
         </div>
       )}
     </section>

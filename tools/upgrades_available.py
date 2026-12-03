@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
-"""List every building's next upgrade from data/save.json: cost, whether it is affordable now, or why not.
+"""What to buy next, ranked (tools/buy_next.py: new buildings, upgrades and land by simulated gain per hour, payback
+and when it is affordable, with the order of the next purchases); --list: the plain list of every building's next
+upgrade from data/save.json: cost, whether it is affordable now, or why not (no ranking).
 
-Usage: python3 tools/upgrades_available.py [--fetch]   (--fetch copies and decodes the live save first)
+Usage: python3 tools/upgrades_available.py [--fetch] [buy_next.py options]   (--fetch copies and decodes the live save)
+       python3 tools/upgrades_available.py --list [--fetch]
 Cost rules are in notes/game-data.md ("Upgrade cost"): a building's own native UpgradeCost table when it has
 one, otherwise base_upgrade_cost x multiplier (stat-scaling buildings lvl^2+1, the rest 1+0.5*lvl ... ).
 """
@@ -69,6 +72,10 @@ def classify(save, defs):
 
 
 def main():
+    if "--list" not in sys.argv:
+        sys.path.insert(0, os.path.join(ROOT, "tools"))
+        import buy_next
+        return buy_next.main()
     if "--fetch" in sys.argv:
         sys.path.insert(0, os.path.join(ROOT, "tools"))
         from apply_layout import fetch_and_decode

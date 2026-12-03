@@ -63,6 +63,9 @@ export interface ScoreCtx {
   reuse?: boolean;
   /** Screen search trials on a few runs first (default true where the score has >= 6 runs; --no-screen). */
   screen?: boolean;
+  /** layout.checking(): every score is the independent check's (this many simulated harvests, seed CHECK_SEED, launches
+   *  not stratified); unset: the score's own runs. */
+  checkRuns?: number;
   /** Screen pixels per tile in the harvest view (the aim report's cursor error; layout.PX_PER_TILE). */
   pxPerTile?: number;
 }
@@ -344,6 +347,9 @@ export function relations(ctx: ScoreCtx, layout: Bld[], tiles: Set<number>, buil
   }
   m.xp_h = pyRoundTo(info!.xp_h, 2);
   m.bp_h = pyRoundTo(info!.bp_h, 2);
+  const sf: Record<string, number> = {};
+  for (const r of RES) if (info!.site_h[r]) sf[RES_NAME[r] ?? r] = pyRoundTo(info!.site_h[r], 2);
+  m.site_future_h = sf;
   m.lane_weight = laneW;
   if (val !== null && Vv) {
     const sv = structureValue(m.has_entry as number, m.launch_reach as number, m.launch_first as number,
@@ -352,6 +358,7 @@ export function relations(ctx: ScoreCtx, layout: Bld[], tiles: Set<number>, buil
     m.v_production = pyRoundTo(prod, 3);
     m.v_xp = pyRoundTo(Vv.xp * info!.xp_h, 3);
     m.v_bp = pyRoundTo(Vv.bp * info!.bp_h + Vv.stat * info!.stat, 3);
+    m.v_site_future = pyRoundTo(pySum(RES.map((r) => (Vv[r] ?? 0.0) * info!.site_h[r])), 3);
     m.v_structure = pyRoundTo(sv, 3);
     let pen = wheatPenalty(ctx, layout, bmask, hv);
     m.v_wheat_penalty = pyRoundTo(-pen, 3);
@@ -482,3 +489,41 @@ export const LABELS: [string, string][] = [
   ["field_cells", "Harvest-area cells (wheat + empty, reachable from row 0)"],
 ];
 
+
+/** What the search's repair move watches (layout.repair_pairs, layout.bounce_tiles, economy dead_min_hit). */
+export interface RepairInfo {
+  /** [tile, its harvesters (ascending)] for every wheat field, forest and boulder built whose resource has a harvester. */
+  pairs: [number, number[]][];
+  /** Tiles built whose resource has no harvester (only the harvest's bounces take from them); empty without a simulated harvest. */
+  btiles: number[];
+  /** Share of the simulated harvests each of those must be hit in. */
+  thrHit: number;
+}
+
+const REPAIR_RES = new Set(["kWheat", "kWood", "kStone"]);
+
+/** layout.repair_pairs and layout.bounce_tiles for L (planned buildings excluded). */
+export function repairInfo(ctx: ScoreCtx, L: Bld[]): RepairInfo {
+  const M = model(ctx, L);
+  const bm = M.b;
+  const harv = new Map<number, number[]>();
+  L.forEach((b, i) => {
+    const h = bm[i].harv;
+    if (!b.planned && roles(ctx.gd, b.type).harvest && h && h[2] && (h[3] > 0 || bm[i].harv_built)) {
+      let a = harv.get(h[0]);
+      if (!a) harv.set(h[0], (a = []));
+      a.push(i);
+    }
+  });
+  const pairs: [number, number[]][] = [];
+  const btiles: number[] = [];
+  const sim = simMode(ctx);
+  L.forEach((b, t) => {
+    const r = roles(ctx.gd, b.type).resource;
+    if (b.planned || !r || !REPAIR_RES.has(r)) return;
+    const hs = harv.get(RES.indexOf(r as (typeof RES)[number]));
+    if (hs) pairs.push([t, hs]);
+    else if (sim) btiles.push(t);
+  });
+  return { pairs, btiles, thrHit: M.opts.dead_min_hit };
+}

@@ -7,6 +7,9 @@ __pycache__/
 build/
 # your own save and anything decoded from it
 *.yankai
+# except the frozen demo/test town the site and its tests use (checked by web/app/scripts/make-demo-save.mjs)
+!web/app/src/data/demo-town.yankai
+!web/app/src/engine/fixtures/town.yankai
 data/raw/
 data/save*.json
 data/backups/

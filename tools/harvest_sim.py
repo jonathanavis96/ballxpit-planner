@@ -705,13 +705,17 @@ def _splitmix(state):
     return state, z ^ (z >> 31)
 
 
-def run_py(P, lx, ax, ay, seed=0, trace=False, seen=None, log=None):
+def run_py(P, lx, ax, ay, seed=0, trace=False, seen=None, log=None, frames=None):
     """The harvest loop on a Pack (reference implementation of harvest_core.c). Returns
     (bounces, took, bp, gold, wall_bounces, duration, ends, paths). seen: a list that receives [ray cells, pickup
     cells, shapes] as bit sets (Python ints) of what the harvest read (see run_seen). log: a list that receives
     ('launch', t, worker, speed), ('hit', t, worker, shape), ('at', t, worker, shape, x, y) (every bounce, walls
-    included, with the position after it), ('complete', t, shape) and ('fort', t, worker, fortress, target, points)
-    (build points an Iron Fortress bounce gave a site in its range) events (tests, pocket check, fortress_check)."""
+    included, with the position after it), ('complete', t, shape), ('fort', t, worker, fortress, target, points)
+    (build points an Iron Fortress bounce gave a site in its range) and ('take', t, worker, shape, units, bounces)
+    (resource units taken, by a bounce or a wheat pickup, with the worker's bounce count so far) events (tests, pocket
+    check, fortress_check, tools/trace_check.py). frames: the game's own frame times (seconds, from the first launch's
+    frame on: a memory trace, helper/memtrace.py) used in place of 1 / fps and its jitter while they last (Python
+    only; the C core and Rust do not take them yet)."""
     n = P.n
     s_ray = s_pick = s_shape = 0
     gx0, gy0, gw, gh, grid, ovl = P.gx0, P.gy0, P.gw, P.gh, P.grid, P.ov
@@ -757,11 +761,16 @@ def run_py(P, lx, ax, ay, seed=0, trace=False, seen=None, log=None):
     last = -999.0
     bt = P.bottom_top
     own, mini = P.own, P.mini
+    nf = len(frames) if frames else 0
+    fi = 0
     while True:
         # TimeMgr.MyUpdate 0x1803EF210: a frame shorter than the fixed step (1/60) runs ONE fixed update with that
         # frame's own delta, so MoveBalls (speed x TimeMgr._gameFixedDeltaTime) and the harvest clock
         # (RemainingHarvestSecs -= TimeMgr._gameDeltaTime, <_LaunchWorkers>d__52) both advance by the frame time
-        if jit > 0.0:
+        if fi < nf:
+            dt = frames[fi]
+            fi += 1
+        elif jit > 0.0:
             frs, z = _splitmix(frs)
             dt = dt0 * (1.0 + jit * ((z >> 11) * 1.1102230246251565e-16 * 2.0 - 1.0))
         else:
@@ -908,6 +917,8 @@ def run_py(P, lx, ax, ay, seed=0, trace=False, seen=None, log=None):
                                 held[s] -= amt
                                 took[s] += amt
                                 wt[wi * 5 + rc] += amt
+                                if log is not None:
+                                    log.append(("take", t, wi, s, amt, wb[wi]))
                                 ml = P.w_mast[wi * 5 + rc]
                                 if ml and not mini and mast_n[wi * 5 + rc] < MASTER_MAX:
                                     mast_n[wi * 5 + rc] += 1
@@ -1021,6 +1032,8 @@ def run_py(P, lx, ax, ay, seed=0, trace=False, seen=None, log=None):
                                 held[i] -= amt
                                 took[i] += amt
                                 wt[wi * 5 + 1] += amt
+                                if log is not None:
+                                    log.append(("take", t, wi, i, amt, wb[wi]))
                                 ml = P.w_mast[wi * 5 + 1]
                                 if ml and not mini and mast_n[wi * 5 + 1] < MASTER_MAX:
                                     mast_n[wi * 5 + 1] += 1
@@ -1412,14 +1425,17 @@ def fmt_range(q, nd=0):
 
 def aggregate_runs(res, n, results):
     """ensemble_stock's means over the runs' results (bounces, took, bp, gold, ...) in the order given: the same
-    float operations in the same order, so a mean assembled from reused runs equals a fresh ensemble bit for bit."""
-    acc_b, acc_t, acc_p = [0.0] * n, [0.0] * n, [0.0] * n
+    float operations in the same order, so a mean assembled from reused runs equals a fresh ensemble bit for bit.
+    hit: per building, the share of the runs that bounced on it (wheat: touched it) at least once."""
+    acc_b, acc_t, acc_p, acc_h = [0.0] * n, [0.0] * n, [0.0] * n, [0] * n
     gold = 0.0
     for r in results:
         for i in range(n):
             acc_b[i] += r[0][i]
             acc_t[i] += r[1][i]
             acc_p[i] += r[2][i]
+            if r[0][i] > 0:
+                acc_h[i] += 1
         gold += r[3]
     m = len(results)
     coll = {}
@@ -1427,7 +1443,8 @@ def aggregate_runs(res, n, results):
         if acc_t[i]:
             coll[res[i]] = coll.get(res[i], 0.0) + acc_t[i] / m
     return {"collected": coll, "bp": sum(acc_p) / m, "gold": gold / m, "bounces": [v / m for v in acc_b],
-            "took": [v / m for v in acc_t], "bp_by": [v / m for v in acc_p], "runs": m}
+            "took": [v / m for v in acc_t], "bp_by": [v / m for v in acc_p], "runs": m,
+            "hit": [v / m for v in acc_h]}
 
 
 def first_hits(field, crew, launch, stock=None, count=3):
@@ -1609,7 +1626,9 @@ def _selftest(verbose=True):
                 b = run_c(P, ln[0], ln[1][0], ln[1][1], k, seen=sb)
                 bad += a[:7] != b[:7] or a[8:] != b[8:] or sa != sb
             say(not bad, f"C core == Python loop, 6 harvests on {sv} (results and seen sets)")
-        r = simulate(f, crew, lay.launch_params(), stock=st)
+        # the 2 Dec launch these recordings were made with (launch_params() falls back to it; for a save without
+        # last_harvest it reads the live raw save, which moves on: on 3 Dec its x 17.24 sent workers home early)
+        r = simulate(f, crew, (18.98130226135254, (0.9053872227668762, 0.42458686232566833)), stock=st)
         say(all(w["end"] == "clock" for w in r["workers"]),
             f"{sv}: every worker stays out until the clock ends (the bottom is a wall; recordings of 2 Dec)")
         l1235 = os.path.join(ROOT, "data/launch-1235.json")
@@ -2010,7 +2029,7 @@ def project_stock(L, save, secs, offline=0, stage_mask=None, detail=False):
                             held[j] -= a
                             took[i] += a
     if detail:
-        return held, {"tiles": tiles, "harvesters": harv, "timer": timer, "took": took}
+        return held, {"tiles": tiles, "harvesters": harv, "timer": timer, "htimer": htimer, "took": took}
     return held
 
 

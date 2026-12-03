@@ -45,6 +45,26 @@ class HostError(Exception):
     pass
 
 
+GAME_MON = (2560, 1509)   # the game monitor: the left 2560 x 1509 of the virtual desktop (the right one is his work
+POINTER_OPS = ("move", "click", "click_here", "wheel")   # desktop, never input there): the steps that put the cursor
+
+
+def check_steps(steps, mon=GAME_MON):
+    """Refuse a step list (HostError, nothing run) with a pointer step outside the game monitor: x in 0 .. w-1, y in
+    0 .. h-1 of the monitor shot. The right monitor (x >= 2560) is the player's work desktop and never gets input.
+    PS_STEPS and the agent (helper/agent/BxpAgent.cs) check the same again on the game PC."""
+    w, h = mon
+    for i, st in enumerate(steps):
+        if st and st[0] in POINTER_OPS:
+            try:
+                x, y = int(st[1]), int(st[2])
+            except (IndexError, TypeError, ValueError):
+                raise HostError(f"step {i} {list(st)}: no integer point; refused, nothing run")
+            if not (0 <= x < w and 0 <= y < h):
+                raise HostError(f"step {i} {list(st)}: ({x}, {y}) is outside the game monitor {w} x {h}; "
+                                "refused, nothing run")
+
+
 def psq(s):
     """A PowerShell single-quoted string literal."""
     return "'" + str(s).replace("'", "''") + "'"
@@ -183,6 +203,7 @@ if ($w) { 'window' } else { 'screen' }
 # desktop, as scripts/act.ps1 and the harvest calibration use). Shots capture only that monitor, never the right one.
 #   move X Y MS | shot NAME | click X Y MS | click_here X Y MS (only if the cursor is still at X Y, else stop)
 #   key NAME MS (hold MS) | wait MS | focus (bring the game window to the front)
+#   wheel X Y DELTA MS (the cursor to X Y, one wheel event: 120 = one notch up / zoom in, -120 out; then wait MS)
 PS_STEPS = r"""
 $cfg = ConvertFrom-Json __CFG__
 $v = [System.Windows.Forms.SystemInformation]::VirtualScreen
@@ -191,6 +212,10 @@ $ext = @('LEFT','UP','RIGHT','DOWN')
 function KEv($k, $up) { $c = [byte]$vk[$k]; $sc = [byte][BxpDesk]::MapVirtualKey($c, 0); $fl = 0; if ($ext -contains $k) { $fl = 1 }; if ($up) { $fl = $fl -bor 2 }; [BxpDesk]::keybd_event($c, $sc, $fl, [UIntPtr]::Zero) }
 New-Item -ItemType Directory -Force $cfg.dir | Out-Null
 $log = New-Object System.Collections.ArrayList; $shots = New-Object System.Collections.ArrayList; $stopped = $null
+foreach ($s in $cfg.steps) {  # every pointer step on the game monitor (2560 x 1509) before any runs
+  if (@('move', 'click', 'click_here', 'wheel') -contains $s[0]) {
+    $x = [int]$s[1]; $y = [int]$s[2]
+    if ($x -lt 0 -or $y -lt 0 -or $x -ge 2560 -or $y -ge 1509) { throw "step $($s -join ' ') is outside the game monitor 2560 x 1509: refused, nothing run" } } }
 foreach ($s in $cfg.steps) {
   $op = $s[0]
   if ($op -eq 'move') { [void][BxpDesk]::SetCursorPos($v.Left + [int]$s[1], $v.Top + [int]$s[2]); Start-Sleep -Milliseconds ([int]$s[3]) }
@@ -202,6 +227,8 @@ foreach ($s in $cfg.steps) {
     [BxpDesk]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 80; [BxpDesk]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
     Start-Sleep -Milliseconds ([int]$s[3]) }
   elseif ($op -eq 'key') { KEv $s[1] $false; Start-Sleep -Milliseconds ([int]$s[2]); KEv $s[1] $true; Start-Sleep -Milliseconds 80 }
+  elseif ($op -eq 'wheel') { [void][BxpDesk]::SetCursorPos($v.Left + [int]$s[1], $v.Top + [int]$s[2]); Start-Sleep -Milliseconds 30
+    [BxpDesk]::mouse_event(0x800, 0, 0, [BitConverter]::ToUInt32([BitConverter]::GetBytes([int]$s[3]), 0), [UIntPtr]::Zero); Start-Sleep -Milliseconds ([int]$s[4]) }
   elseif ($op -eq 'wait') { Start-Sleep -Milliseconds ([int]$s[1]) }
   elseif ($op -eq 'focus') { $w = BxpWin; if ($w) { [void][BxpDesk]::SetForegroundWindow($w.h); Start-Sleep -Milliseconds 300 } }
   [void]$log.Add(($s -join ' '))
@@ -225,8 +252,12 @@ if ($w) { $win = @($w.x, $w.y, $w.w, $w.ht)
 PS_CLICK = r"""
 $w = BxpWin
 if (-not $w) { 'no-window'; return }
+$v = [System.Windows.Forms.SystemInformation]::VirtualScreen
+$cx = $w.x + __X__; $cy = $w.y + __Y__
+# never input off the game monitor (the left 2560 x 1509 of the desktop) or outside the game window
+if ($cx -lt $v.Left -or $cy -lt $v.Top -or $cx -ge $v.Left + 2560 -or $cy -ge $v.Top + 1509 -or $cx -ge $w.x + $w.w -or $cy -ge $w.y + $w.ht -or $cx -lt $w.x -or $cy -lt $w.y) { "refused: click $cx,$cy is off the game monitor or window"; return }
 [void][BxpDesk]::SetForegroundWindow($w.h); Start-Sleep -Milliseconds 200
-[BxpDesk]::Click($w.x + __X__, $w.y + __Y__); 'clicked'
+[BxpDesk]::Click($cx, $cy); 'clicked'
 """
 
 
@@ -573,6 +604,7 @@ class LocalHost(NativeFiles, Host):
 
     def desktop_steps(self, steps, timeout=300):
         d = os.path.join(self.scratch(), "steps")
+        check_steps(steps)
         cfg = {"steps": [[str(v) for v in st] for st in steps], "dir": self.to_win(d)}
         out = self.run_desktop_ps(_sub(PS_STEPS, cfg=psq(json.dumps(cfg))), timeout=timeout)
         return self._steps_result(out, lambda n: self.read_file(os.path.join(d, n + ".png")),
@@ -793,6 +825,7 @@ Remove-Item (Join-Path $w 'bxp-task.ps1'), $out, $done -ErrorAction SilentlyCont
 
     def desktop_steps(self, steps, timeout=300):
         d = self.join(self.work_dir(), "bxp-steps")
+        check_steps(steps)
         cfg = {"steps": [[str(v) for v in st] for st in steps], "dir": d}
         out = self.run_desktop_ps(_sub(PS_STEPS, cfg=psq(json.dumps(cfg))), timeout=timeout)
         return self._steps_result(out, lambda n: self.read_file(self.join(d, n + ".png")),

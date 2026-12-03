@@ -22,6 +22,10 @@
  *   aim [--layout PLAN] [--json]                                  both aim scores, launch_exact, the aim report
  *   launch-only [--json]                                          layout.py --launch-only (best launch, no moves)
  *   paths [--layout PLAN] [--json]                                one traced harvest: worker paths, per-building hits
+ *   buy-next --harvests-per-hour H [--save ...] [--aim A] [--goal G] [--gold-per-run N] [--relayout FILE | --no-relayout]
+ *            [--steps 5] [--top 10] [--json] [--out FILE]
+ *            (--relayout: tools/buy_next.py --relayout-out's file, the re-layout purchases are weighed on; default: search)
+ *                                                                 tools/buy_next.py: ranked purchases and their order
  * Scoring options (report, score, fastcheck, search, aim, launch-only) as layout.py: --lookahead N,
  * --harvests-per-hour H, --goal build|stone|gold|balanced, --goal-weight W, --site-min-bp N, --value RES=V (repeatable),
  * --scaffold ID,ID, --plan TYPE,TYPE, --no-reserve,
@@ -48,6 +52,7 @@ import { assignStaff, fullLaunch, simMode } from "./src/sim.js";
 import { FastScore } from "./src/fastscore.js";
 import { parseOdin } from "./src/odin.js";
 import { pyFloatStr, pyFmtF, pyFmtG, pyRoundTo, pyStr } from "./src/py.js";
+import { buyNext, buyNextText } from "./src/buynext.js";
 import { type ScoreCtx, buildStart, makeCtx, totalScore, values } from "./src/score.js";
 import type { Launch, Plan, ScoreOpts } from "./types.js";
 
@@ -235,6 +240,30 @@ function cmdUpgrades(args: string[]): number {
   if (args.includes("--classify")) process.stdout.write(JSON.stringify(classify(town, gd)) + "\n");
   else if (args.includes("--json")) process.stdout.write(JSON.stringify(upgrades(gd, town), null, 1) + "\n");
   else process.stdout.write(upgradesText(town, gd));
+  return 0;
+}
+
+function cmdBuyNext(args: string[]): number {
+  const gd = gameData();
+  const { town } = loadTown(args);
+  const h = opt(args, "--harvests-per-hour");
+  if (!h) {
+    console.error("buy-next needs --harvests-per-hour (tools/buy_next.py takes it from the save's history)");
+    return 2;
+  }
+  const out = buyNext(gd, town, { harvestsPerHour: Number(h), aim: (opt(args, "--aim", "human") as "human" | "scripted"),
+    goal: opt(args, "--goal", "mixed") as never, steps: Number(opt(args, "--steps", "5")),
+    goldPerRun: opt(args, "--gold-per-run") ? Number(opt(args, "--gold-per-run")) : null,
+    relayout: args.includes("--no-relayout") ? null : opt(args, "--relayout") ? JSON.parse(readFileSync(opt(args, "--relayout")!, "utf8")) : undefined,
+    log: (m) => process.stderr.write(m + "\n") });
+  delete out.results;
+  delete out.baseTown;
+  delete out.nowTown;
+  delete out.baseResult;
+  const file = opt(args, "--out");
+  if (file) writeFileSync(file, JSON.stringify(out));
+  if (args.includes("--json")) process.stdout.write(JSON.stringify(out) + "\n");
+  else process.stdout.write(buyNextText(out, Number(opt(args, "--top", "10"))) + "\n");
   return 0;
 }
 
@@ -701,6 +730,7 @@ function main(argv: string[]): number {
     case "aim": return cmdAim(args);
     case "launch-only": return cmdLaunchOnly(args);
     case "paths": return cmdPaths(args);
+    case "buy-next": return cmdBuyNext(args);
     default:
       console.error("usage: cli.ts decode|write|check|upgrades|roles|geom|report|score|fastcheck|search ... (see the header of web/engine/cli.ts)");
       return 2;

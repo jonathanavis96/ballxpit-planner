@@ -1,48 +1,42 @@
 {
- "save": "data/fixtures/save-2dec-morning.json",
+ "save": "data/fixtures/save-3dec-0122.json",
  "aim_mode": "human",
  "goal": "mixed",
- "check_score": 555.6934329239457,
+ "check_score": 4983.673244419238,
  "acceptable": true,
  "pocket_text": "0 of 12 simulated harvests (human aim) trap a worker in a pocket for more than 4 s",
  "sites_unreached": 0,
  "dead_tiles": [],
  "launch_exact": {
-  "x_world": 17.46935392535559,
+  "x_world": 17.08116048209509,
   "aim": [
-   -0.5071381580369287,
-   0.8618647740004873
+   0.3246113836347083,
+   0.9458474769299542
   ],
-  "angle_deg": 120.47339120004739,
+  "angle_deg": 71.05796754714747,
   "player_y_world": -0.84375,
   "order": [
+   "kShade",
+   "kRecaller",
+   "kCohabitants",
    "kEmbedded",
-   "kEmptyNester",
    "kDefault",
+   "kBrickHead",
    "kItchyFinger",
    "kCogitator",
-   "kRecaller",
-   "kCohabitants"
+   "kSpendthrift",
+   "kSisyphus",
+   "kEmptyNester"
   ]
  },
  "staff": {},
  "final": [
   {
-   "id": 0,
-   "type": "kWheatField",
-   "pos": [
-    16,
-    3,
-    0
-   ],
-   "planned": false
-  },
-  {
    "id": 1,
    "type": "kForest",
    "pos": [
+    11,
     14,
-    4,
     0
    ],
    "planned": false
@@ -51,9 +45,9 @@
    "id": 2,
    "type": "kSheriffOffice",
    "pos": [
-    19,
+    20,
     8,
-    1
+    0
    ],
    "planned": false
   },
@@ -61,8 +55,8 @@
    "id": 5,
    "type": "kBoulder",
    "pos": [
-    21,
-    3,
+    8,
+    2,
     0
    ],
    "planned": false
@@ -71,8 +65,8 @@
    "id": 6,
    "type": "kForest",
    "pos": [
-    16,
     9,
+    8,
     0
    ],
    "planned": false
@@ -81,8 +75,8 @@
    "id": 7,
    "type": "kForest",
    "pos": [
-    21,
-    9,
+    10,
+    6,
     0
    ],
    "planned": false
@@ -91,8 +85,8 @@
    "id": 8,
    "type": "kBoulder",
    "pos": [
-    15,
-    0,
+    13,
+    7,
     0
    ],
    "planned": false
@@ -101,8 +95,8 @@
    "id": 9,
    "type": "kGraveyardIdol",
    "pos": [
-    17,
-    2,
+    20,
+    15,
     0
    ],
    "planned": false
@@ -111,8 +105,8 @@
    "id": 10,
    "type": "kHauntedHouse",
    "pos": [
-    22,
-    5,
+    16,
+    14,
     3
    ],
    "planned": false
@@ -121,8 +115,8 @@
    "id": 11,
    "type": "kBarracks",
    "pos": [
-    12,
-    3,
+    21,
+    14,
     0
    ],
    "planned": false
@@ -131,8 +125,8 @@
    "id": 12,
    "type": "kGunsmith",
    "pos": [
-    22,
-    3,
+    19,
+    10,
     0
    ],
    "planned": false
@@ -142,7 +136,7 @@
    "type": "kClinic",
    "pos": [
     8,
-    4,
+    10,
     0
    ],
    "planned": false
@@ -151,8 +145,8 @@
    "id": 14,
    "type": "kShoemaker",
    "pos": [
-    10,
-    2,
+    20,
+    16,
     0
    ],
    "planned": false
@@ -161,18 +155,8 @@
    "id": 15,
    "type": "kSchoolhouse",
    "pos": [
-    20,
-    6,
-    0
-   ],
-   "planned": false
-  },
-  {
-   "id": 16,
-   "type": "kWheatField",
-   "pos": [
-    18,
-    4,
+    17,
+    10,
     0
    ],
    "planned": false
@@ -181,8 +165,8 @@
    "id": 17,
    "type": "kConsulate",
    "pos": [
-    22,
-    1,
+    9,
+    14,
     0
    ],
    "planned": false
@@ -191,8 +175,8 @@
    "id": 18,
    "type": "kWheatField",
    "pos": [
-    20,
-    1,
+    22,
+    4,
     0
    ],
    "planned": false
@@ -201,8 +185,8 @@
    "id": 19,
    "type": "kBoulder",
    "pos": [
-    21,
-    0,
+    17,
+    4,
     0
    ],
    "planned": false
@@ -211,8 +195,8 @@
    "id": 20,
    "type": "kBoulder",
    "pos": [
-    18,
-    9,
+    15,
+    4,
     0
    ],
    "planned": false
@@ -221,7 +205,7 @@
    "id": 21,
    "type": "kBoulder",
    "pos": [
-    16,
+    15,
     8,
     0
    ],
@@ -231,8 +215,8 @@
    "id": 22,
    "type": "kVeteranHut",
    "pos": [
-    23,
-    9,
+    15,
+    15,
     0
    ],
    "planned": false
@@ -241,8 +225,8 @@
    "id": 23,
    "type": "kCozyHome",
    "pos": [
-    10,
-    4,
+    13,
+    13,
     0
    ],
    "planned": false
@@ -251,7 +235,7 @@
    "id": 24,
    "type": "kIdleFarm",
    "pos": [
-    18,
+    20,
     2,
     0
    ],
@@ -261,8 +245,8 @@
    "id": 25,
    "type": "kWheatField",
    "pos": [
-    20,
-    4,
+    19,
+    0,
     0
    ],
    "planned": false
@@ -271,9 +255,9 @@
    "id": 26,
    "type": "kAlchemist",
    "pos": [
-    9,
-    0,
-    0
+    22,
+    15,
+    1
    ],
    "planned": false
   },
@@ -281,8 +265,8 @@
    "id": 27,
    "type": "kBattlefieldIdol",
    "pos": [
-    18,
-    7,
+    23,
+    6,
     0
    ],
    "planned": false
@@ -293,7 +277,7 @@
    "pos": [
     18,
     6,
-    3
+    2
    ],
    "planned": false
   },
@@ -301,8 +285,8 @@
    "id": 29,
    "type": "kIdleLumberyard",
    "pos": [
-    19,
-    10,
+    8,
+    5,
     0
    ],
    "planned": false
@@ -311,18 +295,8 @@
    "id": 30,
    "type": "kForest",
    "pos": [
-    22,
-    7,
-    0
-   ],
-   "planned": false
-  },
-  {
-   "id": 31,
-   "type": "kWheatField",
-   "pos": [
-    18,
-    0,
+    16,
+    16,
     0
    ],
    "planned": false
@@ -331,8 +305,8 @@
    "id": 32,
    "type": "kWheatField",
    "pos": [
-    16,
-    5,
+    22,
+    2,
     0
    ],
    "planned": false
@@ -341,9 +315,9 @@
    "id": 33,
    "type": "kWheelwright",
    "pos": [
-    12,
-    0,
-    1
+    8,
+    16,
+    0
    ],
    "planned": false
   },
@@ -351,9 +325,9 @@
    "id": 34,
    "type": "kSingleFamilyHome",
    "pos": [
-    8,
+    12,
     1,
-    2
+    3
    ],
    "planned": false
   },
@@ -361,8 +335,8 @@
    "id": 35,
    "type": "kBoulder",
    "pos": [
-    17,
-    8,
+    12,
+    6,
     0
    ],
    "planned": false
@@ -371,8 +345,8 @@
    "id": 36,
    "type": "kDesertIdol",
    "pos": [
-    23,
-    0,
+    11,
+    4,
     0
    ],
    "planned": false
@@ -381,8 +355,638 @@
    "id": 37,
    "type": "kMausoleum",
    "pos": [
+    11,
+    16,
+    1
+   ],
+   "planned": false
+  },
+  {
+   "id": 38,
+   "type": "kMilitaryAcademy",
+   "pos": [
+    21,
+    7,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 39,
+   "type": "kMatchMaker",
+   "pos": [
+    21,
+    9,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 40,
+   "type": "kBoulder",
+   "pos": [
+    13,
+    13,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 41,
+   "type": "kGoldMine",
+   "pos": [
+    8,
+    3,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 42,
+   "type": "kCobbler",
+   "pos": [
+    16,
+    8,
+    3
+   ],
+   "planned": false
+  },
+  {
+   "id": 43,
+   "type": "kBoulder",
+   "pos": [
+    10,
+    5,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 44,
+   "type": "kBoulder",
+   "pos": [
+    13,
+    6,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 45,
+   "type": "kBoulder",
+   "pos": [
+    12,
+    7,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 46,
+   "type": "kJeweler",
+   "pos": [
+    22,
+    11,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 47,
+   "type": "kDiplomacyHall",
+   "pos": [
+    18,
+    13,
+    2
+   ],
+   "planned": false
+  },
+  {
+   "id": 48,
+   "type": "kRockyHill",
+   "pos": [
+    18,
+    15,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 49,
+   "type": "kShroomIdol",
+   "pos": [
+    16,
+    1,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 50,
+   "type": "kGuildHall",
+   "pos": [
+    8,
+    0,
+    2
+   ],
+   "planned": false
+  },
+  {
+   "id": 51,
+   "type": "kBrickHouse",
+   "pos": [
+    13,
+    4,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 52,
+   "type": "kCasino",
+   "pos": [
+    8,
+    12,
+    3
+   ],
+   "planned": false
+  },
+  {
+   "id": 53,
+   "type": "kBoulder",
+   "pos": [
+    11,
+    5,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 54,
+   "type": "kBoulder",
+   "pos": [
+    19,
+    12,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 55,
+   "type": "kBoulder",
+   "pos": [
+    16,
+    4,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 56,
+   "type": "kBoulder",
+   "pos": [
+    16,
+    11,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 57,
+   "type": "kBoulder",
+   "pos": [
+    13,
+    10,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 58,
+   "type": "kBoulder",
+   "pos": [
+    9,
+    7,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 59,
+   "type": "kBoulder",
+   "pos": [
+    12,
+    11,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 60,
+   "type": "kBoulder",
+   "pos": [
+    15,
+    6,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 61,
+   "type": "kMansion",
+   "pos": [
+    9,
+    0,
+    2
+   ],
+   "planned": false
+  },
+  {
+   "id": 62,
+   "type": "kBoulder",
+   "pos": [
+    8,
+    7,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 63,
+   "type": "kBoulder",
+   "pos": [
+    16,
+    3,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 64,
+   "type": "kBoulder",
+   "pos": [
+    15,
+    7,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 65,
+   "type": "kGoldMine",
+   "pos": [
+    16,
+    7,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 66,
+   "type": "kGoldMine",
+   "pos": [
+    11,
+    8,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 69,
+   "type": "kNecromancer",
+   "pos": [
+    14,
+    9,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 70,
+   "type": "kGoldMine",
+   "pos": [
+    11,
+    12,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 71,
+   "type": "kAdventurersGuild",
+   "pos": [
+    17,
+    2,
+    1
+   ],
+   "planned": false
+  },
+  {
+   "id": 72,
+   "type": "kAbbey",
+   "pos": [
+    20,
+    4,
+    2
+   ],
+   "planned": false
+  },
+  {
+   "id": 73,
+   "type": "kForest",
+   "pos": [
+    15,
+    12,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 74,
+   "type": "kForest",
+   "pos": [
+    10,
+    10,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 75,
+   "type": "kDenseWheat",
+   "pos": [
+    15,
+    0,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 76,
+   "type": "kDenseWheat",
+   "pos": [
+    23,
+    1,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 77,
+   "type": "kDenseWheat",
+   "pos": [
+    14,
+    3,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 78,
+   "type": "kDenseWheat",
+   "pos": [
+    14,
+    2,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 79,
+   "type": "kDenseWheat",
+   "pos": [
+    14,
+    0,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 80,
+   "type": "kDenseWheat",
+   "pos": [
+    23,
+    0,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 81,
+   "type": "kDenseWheat",
+   "pos": [
+    18,
+    0,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 82,
+   "type": "kDenseWheat",
+   "pos": [
+    10,
+    4,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 83,
+   "type": "kDenseWheat",
+   "pos": [
+    15,
+    2,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 84,
+   "type": "kDenseWheat",
+   "pos": [
+    13,
+    3,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 85,
+   "type": "kSavannaIdol",
+   "pos": [
+    12,
+    4,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 86,
+   "type": "kHovel",
+   "pos": [
+    17,
+    0,
+    1
+   ],
+   "planned": false
+  },
+  {
+   "id": 87,
+   "type": "kDenseWheat",
+   "pos": [
     14,
     1,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 88,
+   "type": "kDenseWheat",
+   "pos": [
+    10,
+    2,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 89,
+   "type": "kDenseWheat",
+   "pos": [
+    15,
+    3,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 90,
+   "type": "kDenseWheat",
+   "pos": [
+    12,
+    3,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 91,
+   "type": "kDenseWheat",
+   "pos": [
+    11,
+    3,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 92,
+   "type": "kDenseWheat",
+   "pos": [
+    18,
+    2,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 93,
+   "type": "kDenseWheat",
+   "pos": [
+    18,
+    1,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 94,
+   "type": "kDenseWheat",
+   "pos": [
+    13,
+    4,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 95,
+   "type": "kIdleFarm",
+   "pos": [
+    13,
+    8,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 96,
+   "type": "kBoulder",
+   "pos": [
+    12,
+    10,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 97,
+   "type": "kBoulder",
+   "pos": [
+    8,
+    9,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 98,
+   "type": "kBoulder",
+   "pos": [
+    16,
+    6,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 99,
+   "type": "kBoulder",
+   "pos": [
+    17,
+    6,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 100,
+   "type": "kBoulder",
+   "pos": [
+    16,
+    2,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 101,
+   "type": "kBoulder",
+   "pos": [
+    14,
+    7,
+    0
+   ],
+   "planned": false
+  },
+  {
+   "id": 102,
+   "type": "kForest",
+   "pos": [
+    13,
+    11,
     0
    ],
    "planned": false
@@ -394,10 +998,16 @@
   "aim": "human",
   "seconds": 120.0,
   "seeds": [
-   1,
-   8
+   201,
+   204
   ],
-  "harvests_per_hour": 1.8574948677253773,
-  "pick": "seed 1 (from the save): score 561.8"
+  "harvests_per_hour": 1.9215536197732597,
+  "pick": "seed 202 (from Iron Fortress cluster 0 (Fortress at 13,4)): score 5161.2",
+  "start": "the save's own layout"
+ },
+ "novice": {
+  "generator": "web/app/scripts/novice-town.ts",
+  "seed": 50,
+  "attempt": 193
  }
 }

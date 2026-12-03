@@ -19,6 +19,8 @@ export {
   tkey, tx, ty, CELL_HALF,
 } from "./src/geometry.js";
 export type { Bld, Roles, Footprint, RayHit } from "./src/geometry.js";
+export { buyNext, buyNextText, chunkPrice, buyableChunks, pocketTrapped, ranked as rankedBuys } from "./src/buynext.js";
+export type { BuyNextOpts, BuyNextOut, BuyRow, BuyStep, BuyResult, Move as BuyMove } from "./src/buynext.js";
 export { upgrades, classify, upgradesText, nextCost, canUpgrade, maxLevel, nextLevelGives, mult } from "./src/upgrades.js";
 export { pyRound, pyRoundTo, pyHypot, pySum } from "./src/py.js";
 export { Rng } from "./src/rng.js";

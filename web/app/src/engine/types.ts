@@ -158,7 +158,14 @@ export interface HarvestCheck {
 }
 
 /** What the harvest overlays draw for one layout. */
-export interface HarvestViewResult {
+/** Which engine ran a call (local.ts workers): 'rust' engine-rs in WebAssembly, 'ts' web/engine; engineNote says why it
+ *  fell back to web/engine, when it did. */
+export interface RanOn {
+  engine?: 'rust' | 'ts';
+  engineNote?: string;
+}
+
+export interface HarvestViewResult extends RanOn {
   launch: WorldLaunch;
   /** map units, like WorkerPath points */
   launchFrom: [number, number];
@@ -303,7 +310,7 @@ export interface Relations {
 }
 
 /** Score of one layout, with the save's own numbers alongside for the comparison table. */
-export interface Evaluation {
+export interface Evaluation extends RanOn {
   score: ScoreResult;
   save: ScoreResult;
   /** layout.py info values (first hit, launch x ...), not scored */
@@ -370,10 +377,45 @@ export interface UpgradeRow {
   cost: Cost; shortBy: Cost; nextEffect: string;
 }
 
+/** Buy next (tools/buy_next.py, web/engine src/buynext.ts): the ranked purchases, their order and, per ranked row,
+ *  the town before and after it (what the detail view draws). */
+export type { BuyNextOut, BuyRow, BuyStep } from '@ballxpit/engine';
+export interface BuySide {
+  /** gold equivalents per hour (the score) */
+  value: number;
+  /** resources per hour of play (production + harvests), gold without the runs' gold */
+  rates: Partial<Record<Res, number>>;
+  /** one simulated harvest (means over the aim mode's runs): units, gold, build points */
+  harvest: { collected: Record<string, number>; gold: number; bp: number } | null;
+  launch: { x: number; aim: [number, number] };
+}
+export interface BuyDetail {
+  key: string;
+  /** New buildings (a harvester bundle adds several). */
+  added: { id: number; type: string; cells: Cell[] }[];
+  moves: { id: number; type: string; name: string; from: Cell[]; to: Cell[] }[];
+  removed: { id: number; type: string; cells: Cell[] } | null;
+  /** Buildings a level up (a bundle may upgrade several). */
+  upgraded: number[];
+  chunk: [number, number] | null;
+  before: BuySide;
+  after: BuySide;
+}
+export interface BuyNextView {
+  out: import('@ballxpit/engine').BuyNextOut;
+  details: Record<string, BuyDetail>;
+  /** The base every purchase is weighed on, when it is a re-layout of the town: its buildings' cells by id. */
+  baseCells: Record<number, Cell[]> | null;
+}
+/** goldPerRun: the Upgrades sheet's "Gold per run" setting (null: the save's average, total gold ever / battles). */
+export interface BuyNextRequest { aim: AimMode; harvestsPerHour: number; harvestsPerHourSource: string; goldPerRun?: number | null; steps?: number }
+export interface BuyNextProgress { done: number; what: string }
+
 export class PlanRefused extends Error {}
 
 /** The engine as the app uses it: async, so the HTTP adapter and Web Workers fit the same shape. */
 export interface AppEngine {
+  /** What runs the numbers, for the footer ("Engine: ..."): after a load or a call, the engine that actually ran. */
   readonly name: string;
   load(bytes: Uint8Array): Promise<{ town: Town; map: MapInfo; econ: EconInfo | null }>;
   econ(opts: ScoreOpts): Promise<EconInfo | null>;
@@ -383,6 +425,8 @@ export interface AppEngine {
   writeSave(original: Uint8Array, plan: Plan): Promise<WriteResult>;
   checkPlan(original: Uint8Array, plan: Plan): Promise<PlanCheck>;
   upgrades(town: Town): Promise<UpgradeRow[]>;
+  /** Buy next on the loaded save (its own worker; tens of seconds). Needs web/engine (the Python adapter rejects it). */
+  buyNext(req: BuyNextRequest, onProgress: (p: BuyNextProgress) => void, signal: AbortSignal): Promise<BuyNextView>;
   /** Worker paths of one traced harvest, per-building bounces and gold per harvest (both aim modes). buildAll: with the
    *  planned buildings built. Needs web/engine (the Python adapter rejects it). */
   harvestView(layout: Layout, planned: PlannedBuilding[], opts: ScoreOpts, buildAll?: boolean): Promise<HarvestViewResult>;

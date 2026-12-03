@@ -4,7 +4,7 @@ import type { Evaluation } from '../engine';
 import { Delta } from '../components/Delta';
 import { Panel } from '../components/Plan';
 import { AimPanel, aimLine, HarvestReplayView, ReplayLegend } from '../components/Replay';
-import { Scene, Stage } from '../components/Stage';
+import { Scene, SimWait, Stage } from '../components/Stage';
 import { constructionLayout, wayBackFor, wayBackRecord, workerOrder, type WayBack } from '../lib/harvest';
 import { harvestFor, type HarvestBundle } from '../lib/replay';
 import { aimMode, commit, evaluation, go, layout, map, planned, saveLayout, scaffold, scoreOpts, selected, town } from '../state';
@@ -72,7 +72,7 @@ export function Harvest() {
               ...(reps.save ? [{ key: 'save', label: 'The save', rep: reps.save.replay, buildings: m.buildings }] : []),
               { key: 'now', label: reps.save ? 'Your edits' : 'Your town', rep: reps.now.replay, buildings },
             ]} />
-          ) : <p class="muted pad">Simulating a harvest…</p>}
+          ) : <SimWait map={m} buildings={buildings} overlays={{ ...overlays.value, reach: false, aura: false }} label="Your town" text="Simulating a harvest…" />}
         </Stage>
         <aside class="side">
           <Panel title="Aim">

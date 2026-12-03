@@ -7,7 +7,7 @@ import { SearchLive, type Sample } from '../components/SearchLive';
 import { Legend } from '../components/Legend';
 import { BeforeAfter, gainCallouts, StatStrip, StepList, StepPlayer, Tabs } from '../components/Plan';
 import { AimGuideSteps, AimPanel, AimSwitch, GuideLegend, HarvestReplayView } from '../components/Replay';
-import { Scene, Stage } from '../components/Stage';
+import { Scene, SimWait, Stage } from '../components/Stage';
 import { BuildingIcon, UIIcon } from '../components/Icon';
 import { bdef } from '../lib/appdata';
 import { num, plural, ruleCount, score, signedScore, townOf } from '../lib/format';
@@ -328,7 +328,8 @@ export function Optimise() {
                 { key: 'before', label: 'Now', rep: repBefore.value.replay, buildings: m.buildings },
                 { key: 'after', label: 'Proposal', rep: repAfter.value.replay, buildings: pe.buildings },
               ]} />
-            ) : <p class={repBefore.error || repAfter.error ? 'error' : 'muted pad'}>{repBefore.error ?? repAfter.error ?? 'Simulating both harvests…'}</p>
+            ) : repBefore.error || repAfter.error ? <p class="error">{repBefore.error ?? repAfter.error}</p>
+              : <SimWait map={m} buildings={pe.buildings} overlays={{ ...overlays.value, reach: false, aura: false }} label="The proposal" text="Simulating both harvests…" />
           )}
         </Stage>
 

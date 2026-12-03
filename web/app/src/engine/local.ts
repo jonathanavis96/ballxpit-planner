@@ -13,12 +13,31 @@ import { checkPlan as engineCheckPlan, loadGameData, writeSave as engineWriteSav
 import type {
   AimViewResult, AppEngine, BestLaunchResult, EconInfo, Evaluation, HarvestViewResult, Layout, MapInfo, Plan, PlanCheck,
   PlannedBuilding, Rot, ScoreOpts, SearchOpts, SearchProgress, SearchResult, Town, UpgradeRow, WriteResult,
+  BuyNextProgress, BuyNextRequest, BuyNextView,
 } from './types';
 import { PlanRefused } from './types';
 import { upgradeRows } from '../lib/upgrades';
-import { searchEngine } from './flags';
+import { signal } from '@preact/signals';
+import { engineChoice } from './flags';
+import { type EngineStatus, engineLabel } from './rust';
 
 const gd = loadGameData(gamedata);
+
+/** The engine every worker is asked for (engine-rs in WebAssembly unless ?engine=ts; flags.ts). */
+const choice = engineChoice();
+/** What actually ran (the workers' replies): the footer shows engineName. */
+const status = signal<EngineStatus>({ choice });
+/** The footer's "Engine: ..." text, updated whenever a worker reports which engine ran (or that it fell back). */
+export const engineName = signal(engineLabel(status.value));
+function ranOn(part: 'score' | 'search', engine: 'rust' | 'ts' | undefined, note?: string) {
+  if (!engine) return;
+  status.value = { ...status.value, [part]: { engine, note } };
+  engineName.value = engineLabel(status.value);
+}
+function tagged<T extends { engine?: 'rust' | 'ts'; engineNote?: string }>(v: T): T {
+  ranOn('score', v.engine, v.engineNote);
+  return v;
+}
 
 type Reply = { id: number; ok?: boolean; value?: unknown; error?: string; progress?: unknown };
 
@@ -70,7 +89,8 @@ let lastTown: Town | null = null;
 async function service(): Promise<EngineWorker> {
   if (!svc) {
     svc = new EngineWorker();
-    await svc.call('init', [gamedata]).done;
+    const r = await svc.call<{ engine: 'rust' | 'ts'; note?: string }>('init', [gamedata, choice]).done;
+    ranOn('score', r.engine, r.note);
   }
   return svc;
 }
@@ -97,7 +117,7 @@ function newSearcher(): Searcher {
   const w = new EngineWorker();
   const bytes = bytesNow!;
   const ready = (async () => {
-    await w.call('init', [gamedata]).done;
+    await w.call('init', [gamedata, choice]).done;
     await w.call('load', [bytes]).done;
   })();
   ready.catch(() => undefined);
@@ -127,13 +147,16 @@ interface SearchReply {
 }
 
 export const engine: AppEngine = {
-  name: `web/engine in this browser (Web Workers, no adapter; search: ${searchEngine() === 'rust' ? 'engine-rs in WebAssembly' : 'web/engine'})`,
+  get name() {
+    return engineName.value;
+  },
 
   async load(bytes) {
     const s = await service();
     loadGen++;
     const gen = loadGen;
-    const r = await s.call<{ town: Town; map: MapInfo; econ: EconInfo | null }>('load', [bytes]).done;
+    const r = await s.call<{ town: Town; map: MapInfo; econ: EconInfo | null; engine?: 'rust' | 'ts'; engineNote?: string }>('load', [bytes]).done;
+    ranOn('score', r.engine, r.engineNote);
     if (gen === loadGen) {
       bytesNow = bytes;
       bytesGen = gen;
@@ -149,7 +172,7 @@ export const engine: AppEngine = {
 
   econ: (opts: ScoreOpts) => call<EconInfo | null>('econ', [opts]),
 
-  evaluate: (layout: Layout, planned: PlannedBuilding[], opts: ScoreOpts) => call<Evaluation>('evaluate', [layout, planned, opts]),
+  evaluate: async (layout: Layout, planned: PlannedBuilding[], opts: ScoreOpts) => tagged(await call<Evaluation>('evaluate', [layout, planned, opts])),
 
   async search(start, planned, opts: SearchOpts, onProgress: (p: SearchProgress) => void, signal: AbortSignal) {
     if (!bytesNow) throw new Error('No save loaded yet.');
@@ -206,13 +229,14 @@ export const engine: AppEngine = {
         await sr.ready;
         if (++ready === jobs) startupMs = performance.now() - t0;
         const seed = opts.seed + k;
-        const { done: res } = sr.w.call<SearchReply>('search', [{ start, planned, opts: { ...opts, seed, seconds }, endAt, planEndAt }, searchEngine()], (p) => {
+        const { done: res } = sr.w.call<SearchReply>('search', [{ start, planned, opts: { ...opts, seed, seconds }, endAt, planEndAt }, choice], (p) => {
           const q = p as P, was = prog.get(seed);
           let off = was?.off ?? { iters: 0, harvests: 0 };
           if (was && (was.phase ?? 1) === 1 && q.phase === 2) off = { iters: was.iters, harvests: was.harvests ?? 0 };
           prog.set(seed, { ...q, off });
         });
         const r = await res;
+        ranOn('search', r.engine, r.note);
         if (++done === jobs) { searchMs = performance.now() - t0; report(); }
         return { seed, r };
       }));
@@ -225,8 +249,8 @@ export const engine: AppEngine = {
       const r = best.r;
       const plannedOut: PlannedBuilding[] = r.planned.map((p) => ({ ...p, rot: (((p.rot % 4) + 4) % 4) as Rot }));
       // Stop while the best layout is scored settles at once too (the abort has terminated the search workers)
-      const evaluation = await Promise.race([call<Evaluation>('evaluate', [{ ...start, ...r.layout }, plannedOut,
-        { ...opts, launch: r.launch ?? opts.launch, staff: r.staff ?? opts.staff }]), aborted]);
+      const evaluation = tagged(await Promise.race([call<Evaluation>('evaluate', [{ ...start, ...r.layout }, plannedOut,
+        { ...opts, launch: r.launch ?? opts.launch, staff: r.staff ?? opts.staff }]), aborted]));
       if (stale()) throw stopped();
       const elapsedMs = performance.now() - t0;
       const secs = elapsedMs / 1000;
@@ -272,7 +296,25 @@ export const engine: AppEngine = {
     return upgradeRows(town ?? lastTown!);
   },
 
-  harvestView: (layout, planned, opts, buildAll = false) => call<HarvestViewResult>('harvestView', [layout, planned, opts, buildAll]),
+  async buyNext(req: BuyNextRequest, onProgress: (p: BuyNextProgress) => void, signal: AbortSignal): Promise<BuyNextView> {
+    if (!bytesNow) throw new Error('No save loaded yet.');
+    if (signal.aborted) throw stopped();
+    // its own worker, so the map and the score stay responsive; Stop (or leaving the sheet) terminates it.
+    // Buy next runs on web/engine ('ts'): engine-rs has no buyNext (nor checkRuns) yet
+    const w = new EngineWorker();
+    const onAbort = () => w.terminate();
+    signal.addEventListener('abort', onAbort, { once: true });
+    try {
+      await w.call('init', [gamedata, 'ts']).done;
+      await w.call('load', [bytesNow]).done;
+      return await w.call<BuyNextView>('buyNext', [req], (p) => onProgress(p as BuyNextProgress)).done;
+    } finally {
+      signal.removeEventListener('abort', onAbort);
+      w.terminate();
+    }
+  },
+
+  harvestView: async (layout, planned, opts, buildAll = false) => tagged(await call<HarvestViewResult>('harvestView', [layout, planned, opts, buildAll])),
   aimView: (layout, planned, opts) => call<AimViewResult>('aimView', [layout, planned, opts]),
   bestLaunch: (layout, opts) => call<BestLaunchResult>('bestLaunch', [layout, opts]),
 };

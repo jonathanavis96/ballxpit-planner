@@ -44,13 +44,19 @@ export function aimSet(ctx: ScoreCtx, launch: Launch, runs: number, mode?: AimMo
 
 /** layout.score_runs: simulated harvests per evaluation: harvest_runs in human aim, scripted_runs (8) in scripted aim
  * (the helper's measured error, +-0.3 degrees, +-0.03 tile). */
+/** layout.CHECK_RUNS / CHECK_SEED: the independent check (harvest_check, check_score, buy next's gains). */
+export const CHECK_RUNS = 64;
+export const CHECK_SEED = 7;
+
 export function scoreRuns(ctx: ScoreCtx): number {
+  if (ctx.checkRuns) return ctx.checkRuns;
   const o = optsWith(ctx.opts);
   return ctx.aim === "scripted" ? o.scripted_runs : o.harvest_runs;
 }
 
 /** layout.score_launches: aimSet(launch, runs), stratified over the aim mode's spread. */
 export function scoreLaunches(ctx: ScoreCtx, launch: Launch, runs?: number): LaunchXY[] {
+  if (ctx.checkRuns) return aimSet(ctx, launch, runs ?? scoreRuns(ctx), undefined, CHECK_SEED, false);
   return aimSet(ctx, launch, runs ?? scoreRuns(ctx));
 }
 
@@ -91,14 +97,14 @@ export function harvestFn(ctx: ScoreCtx, L: Bld[], tiles: Set<number>, bmask: Ui
     const parts: string[] = [];
     L.forEach((b, i) => { if (bit(bmask, i)) parts.push(`${b.id},${b.type},${b.x},${b.y},${b.rot},${b.lvl},${b.state}`); });
     const key = `${spec.deg}|${spec.x}|${spec.dist}|${parts.join(";")}|${launch.x}|${launch.aim[0]}|${launch.aim[1]}|`
-      + `${(launch.order ?? []).join(",")}|${stockParams.map((p) => p.join(",")).join(";")}|${runs}|${JSON.stringify(ctx.staff)}`;
+      + `${(launch.order ?? []).join(",")}|${stockParams.map((p) => p.join(",")).join(";")}|${runs}|${JSON.stringify(ctx.staff)}|${ctx.checkRuns ? 1 : 0}`;
     let r = ctx.hcache.get(key);
     if (!r) {
       const stage = stageOf(L, bmask);
       const field = new Field(ctx.gd, L, tiles, ctx.town, stage, { staff: ctx.staff });
       const crew = stageCrew(ctx, L, bmask, launch);
       const [ce, sm] = townBonuses(ctx.gd, L, stage);
-      r = ensembleStock(field, crew, [launch.x, launch.aim], stockParams, runs, 0, ce, sm, scoreLaunches(ctx, launch, runs));
+      r = ensembleStock(field, crew, [launch.x, launch.aim], stockParams, runs, ctx.checkRuns ? CHECK_SEED : 0, ce, sm, scoreLaunches(ctx, launch, runs));
       if (ctx.hcache.size > 5000) ctx.hcache.clear();
       ctx.hcache.set(key, r);
     }

@@ -14,14 +14,17 @@ Steps (each one is a job step; any failure stops the job before the launch click
   3. harvest mode: close any known notice (While You Were Gone, a character unlock, a harvest summary:
      close_notices), then click the Harvest (scythe) button when it is lit; refuse on an unknown dialog, the main
      menu (the Continue click did not register: ask, never loop) or anything unknown;
-  4. camera: fit the camera of the harvest-mode frame from the save's wheat fields (tools/harvest_camera.py: any
-     zoom, any pan) and carry the calibration to it; stop when the fit is refused (too few fields in view, a poor
-     match, a field off its predicted place). The aim frame is fitted again from that camera: it must not have moved;
+  4. camera: normalise the view (tools/harvest_model.py, "the standard view"): the mouse wheel at the screen centre
+     NOTCHES_OUT notches out to the zoom-out limit, then the standard view's notches in (the nearest view on that
+     ladder that shows the whole pit). The aim uses the game-camera model's camera of that view. The frame's camera
+     is fitted from the save's wheat fields (tools/harvest_camera.py) only as a guard: stop when the fit is refused or
+     the fitted camera is not the standard view (a pan, a missed notch). The aim frame is fitted again: it must not
+     have moved;
   5. worker order: the game's order must be the plan's (it is not written through the save); otherwise stop and say
      which order to set by hand (--any-order goes on);
   6. aim: in mode "keys" (the launch was not written) first move the launcher with the arrow keys in a closed loop
      until the preview's launcher x is within 0.1 tile; then put the cursor on the integer pixel near the far end of
-     the plan's aim ray that the calibration (data/harvest-calib.json) says aims nearest the plan, and read the
+     the plan's aim ray that the model's camera of the standard view says aims nearest the plan, and read the
      preview line back from one screenshot as a guard: launcher x within 0.1 tile and the angle within
      max(0.5, 2.5 sigma) degrees, or stop;
   7. (--dry-run stops here) launch: start the recording (remote mode), click without moving the cursor (the click is
@@ -30,10 +33,10 @@ Steps (each one is a job step; any failure stops the job before the launch click
   9. read the save again once the game has written it: the launch it recorded against the plan, and the resources
      gathered (the save's NumResources before and after), next to the forecast from the save before (harvest_sim
      project_stock + forecast at the recorded launch, when this branch has them);
- 10. log the exact pair (cursor pixel -> recorded launch) in data/harvest-aim-log.jsonl and refit the calibration on
-     every pair (guarded; tools/harvest_aim.refit), reporting the expected aim error.
+ 10. log the exact pair (cursor pixel -> recorded launch, its view and the measured aim error: recorded angle minus
+     the angle the pixel was to aim) in data/harvest-aim-log.jsonl and refit the camera model on every pair
+     (tools/harvest_model.refit: per-view residual check and leave-one-out), reporting the expected aim error.
 """
-import json
 import datetime
 import math
 import os
@@ -48,6 +51,7 @@ from .host import HostError, sha1_bytes
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 import harvest_aim as ha  # noqa: E402
 import harvest_camera as hc  # noqa: E402
+import harvest_model as hm  # noqa: E402
 import numpy as np  # noqa: E402
 import save_layout  # noqa: E402
 from decode_save import arr, enum_name, res as res_of  # noqa: E402
@@ -59,6 +63,7 @@ DEFAULTS = {
     "mode": "save",          # "save": write LastHarvestX / LastHarvestAim first; "keys": move the launcher with keys
     "apply_layout": False,   # also write the plan's building positions when the town differs
     "any_order": False,      # launch even when the game's worker order differs from the plan's
+    "model_aim": False,      # no readable preview line: launch on the camera model alone (save mode only)
     "dry_run": False,        # aim and check, never click to launch
     "record": True,          # record the harvest (scripts/br-rec.sh, remote mode only)
     "x_tol_tiles": 0.1,
@@ -71,6 +76,8 @@ DEFAULTS = {
     "launch_if_closed": False,  # the save already holds the plan and the game is closed: start it (helper/now.py)
     "trim": True,            # cut the recording to 1 s before the launch .. 1 s after the summary shows (agent only)
     "downloads": False,      # copy the trimmed recording to Downloads (~/bin/to-downloads)
+    "mem_trace": None,       # the read-only memory trace of the harvest (helper/memtrace.py; agent only). None: on
+                             # when BXP_MEM_TRACE=1 in the environment
 }
 
 
@@ -149,8 +156,6 @@ def run(game, job, plan, o):
 def _run(game, job, plan, o):
     h = game.host
     fast = getattr(h, "agent", False)  # the job agent (helper/agent.py): waits on the game PC, records there
-    base_calib = ha.load_calib()
-    calib = base_calib
     px_x, px_aim, px_ang = plan_launch(plan)
     le = plan.get("launch_exact") or {}
     want_order = list(le.get("order") or [])
@@ -261,15 +266,41 @@ def _run(game, job, plan, o):
     if fast and o["record"] and not o["dry_run"]:  # started now so it is running by the launch click; trimmed after
         _agent_rec_start(game, job, o)
 
-    # 4. camera: fitted from this frame's wheat fields (the game keeps its zoom; the wheel and the screen edges move it),
-    # starting from the last harvest's camera when that fits (harvest_camera.fit hint), else the zoom sweep
+    # 4. camera: the standard view (the wheel out to the limit, then the view's notches in), its camera from the model;
+    # the frame's wheat fit only checks that the view is that one
+    model = hm.load_model()
+    view = hm.standard_view(model, ha.town_bounds(s0["root"]))
+    job.result["view"] = {k: view[k] for k in ("notches_out", "notches_in", "zoom_dist", "shows_pit", "hidden_under_ui")}
+    if not view["shows_pit"]:
+        job.fail("camera", f"no view on the zoom ladder shows the whole pit {view['bounds']} (the town grew?): "
+                           "tools/harvest_model.py standard")
+    png, st, det, _ = shot(game, job, "view", hm.wheel_steps(view) + [["move", *o["park"], 300]])
+    if st not in ("harvest", "harvest-moved"):
+        job.fail("camera", f"after the zoom the screen reads {st!r} ({det}); frame view.png kept with the job")
     fields = hc.wheat_from_save(s0["root"])
-    calib, fit_r = ha.frame_calibration(png, fields, base_calib, hint=ha.last_camera())
+    fit_r = hc.fit(png, fields, hint=view["guard_camera"])
     job.result["camera"] = {k: fit_r.get(k) for k in ("ok", "C", "zoom", "ncc", "n_seen", "n_partly", "max_field_px",
                                                       "reason", "from_hint")}
-    if calib is None:
-        job.fail("camera", f"{ha._fit_text(fit_r)}. Not aimed; the frame is kept with the job")
-    job.ok("camera", ha._fit_text(fit_r) + (" (the 15:26 camera)" if ha.camera_check(png)[0] else ""))
+    if not fit_r["ok"]:
+        job.fail("camera", f"{ha._fit_text(fit_r)}. Not aimed; frame view.png kept with the job")
+    ok_view, vmsg, vinfo = hm.guard(model, view["zoom_dist"], fit_r["C"])
+    job.result["camera"]["guard"] = {"ok": ok_view, **vinfo}
+    if not ok_view:
+        job.fail("camera", f"not the standard view: {vmsg}. Not aimed (a pan, or a wheel notch the game missed): "
+                           "frame view.png kept with the job")
+    calib = hm.view_calib(model, view["zoom_dist"])
+    calib["camera"] = fit_r["C"]
+    exp0 = calib["expected_error_deg"]
+    # a view with no exact pair of its own: aimed only because the guard passed, and said loudly
+    uncal = not ((model.get("views") or {}).get(hm.zkey(view["zoom_dist"])) or {}).get("pairs")
+    job.result["view"]["uncalibrated"] = uncal
+    if uncal:
+        job.log(f"UNCALIBRATED VIEW: no exact pair at ZoomDist {view['zoom_dist']:.2f} yet; aiming with the model "
+                "alone (the camera guard passed). This harvest's pair calibrates it")
+    job.ok("camera", f"standard view: {view['notches_out']} notches out, {view['notches_in']} in (ZoomDist "
+                     f"{view['zoom_dist']:.2f}); {vmsg}; aiming with the model's camera of this view (expected error "
+                     + (f"{exp0['loo_rms']:.3f}" if exp0.get("loo_rms") is not None else "UNKNOWN")
+                     + f" degrees: {exp0['source']})" + ("; UNCALIBRATED: no exact pair at this view yet" if uncal else ""))
 
     # 5. worker order: written with the launch (CharWorkerOrder, approved 2026-12-02 18:40); checked here on the save
     # the game loaded. Only --keys (no save write) can still meet a different order.
@@ -310,13 +341,19 @@ def _run(game, job, plan, o):
     ok, msg, info = ha.check(d, px_x, px_ang, o["x_tol_tiles"], o["angle_tol"])
     job.result["check"] = {"ok": ok, "message": msg, **info,
                            **{k: d.get(k) for k in ("x_world", "angle", "angle_sigma", "n_dots")}}
+    if not ok and o.get("model_aim") and o["mode"] == "save" and not d.get("ok") and not d.get("red"):
+        job.result["check"]["model_aim"] = True
+        job.ok("aim", f"MODEL AIM: no readable preview line ({msg}); launching on the camera model alone, launcher x "
+                      "written into the save (--model-aim)")
+        ok = True
     if not ok:
         job.fail("aim", f"cursor at {tg['px']}: {msg}. Not launched; frame aim.png kept with the job")
     exp = tg.get("expected_error_deg")
     job.ok("aim", f"cursor at {tg['px']} ({tg['dist_tiles']:.1f} tiles along the aim; camera {calib['camera']}, "
                   f"unchanged at the aim frame within {moved:.3f} tile): the calibration says this "
                   f"pixel aims {tg['angle_at_pixel']:.3f} ({tg['angle_error']:+.3f} from the plan"
-                  + (f", expected error {exp:.3f} degrees" if exp is not None else "") + f"); preview check: {msg}"
+                  + (f", expected error {exp:.3f} degrees" if exp is not None else ", expected error UNKNOWN")
+                  + f"); preview check: {msg}"
                   + ("; NOTE: a short first segment, the preview check is weak" if info.get("weak") else "")
                   + ("; the preview was read from 1-px dots (far zoom)" if d.get("sparse") else ""))
     if o["dry_run"]:
@@ -325,6 +362,7 @@ def _run(game, job, plan, o):
 
     # 7. launch
     rec = None if fast else _record_start(game, job, o)
+    mem = _mem_start(game, job, o) if fast and not o["dry_run"] else None
     r = h.desktop_steps([["click_here", *tg["px"], 1500], ["shot", "launched"]])
     if r.get("stopped"):
         job.fail("launch", f"not launched: {r['stopped']} (someone moved the mouse after the check)")
@@ -364,6 +402,8 @@ def _run(game, job, plan, o):
     if not any(n["kind"] == "summary" for n in seen[-6:]):
         keep(job, "summary", first)
     job.ok("summary", f"summary kept (summary.png); closed {[n['kind'] for n in seen]}; screen now {st!r}")
+    if mem:
+        _mem_finish(game, job)
     if fast:
         _agent_rec_finish(game, job, o)
     else:
@@ -398,7 +438,7 @@ def _run(game, job, plan, o):
                                                       if fc else ""))
     # 10. the exact pair (cursor pixel -> recorded launch) goes into the log, and the calibration is refitted on it
     if game.host.mode in ("local", "remote") or getattr(h, "log_pairs", False):  # the selftest: its own files
-        _log_evidence(job, d, s1, tg, ha.AIM_LOG_PATH, calib.get("camera"))
+        _log_evidence(job, d, s1, tg, ha.AIM_LOG_PATH, calib.get("camera"), job.result.get("view"), model)
         _refit(job)
 
 
@@ -555,6 +595,39 @@ def _forecast(job, data, launch, order, secs, offline=0.0, timing=""):
         return None
 
 
+def _mem_start(game, job, o):
+    """Start the read-only memory trace (helper/memtrace.py) just before the launch click. Never stops the job."""
+    on = o.get("mem_trace")
+    if on is None:
+        on = os.environ.get("BXP_MEM_TRACE") == "1"
+    if not on:
+        return False
+    from . import memtrace
+    try:
+        info = memtrace.start(game.host, o["summary_timeout"] + 30)
+        job.log(f"memory trace started ({info['buildings']} buildings, read-only)")
+        return True
+    except Exception as e:
+        job.log(f"memory trace not started: {e}")
+        return False
+
+
+def _mem_finish(game, job):
+    """Stop the memory trace and keep it with the job (memtrace.csv) and as a summary in the job's result."""
+    from . import memtrace
+    try:
+        info, text = memtrace.stop(game.host)
+        with open(os.path.join(job.dir, "memtrace.csv"), "w") as f:
+            f.write(text)
+        sm = memtrace.summary(memtrace.parse(text))
+        job.result["mem_trace"] = dict(info, **sm, file="memtrace.csv")
+        job.log(f"memory trace kept: memtrace.csv ({sm['frames']} frames, {sm['worker_bounces']} worker bounces, "
+                f"{sm['building_hits']} building hits, {info.get('torn')} torn samples"
+                + (f"; error: {info['error']}" if info.get("error") else "") + ")")
+    except Exception as e:
+        job.log(f"memory trace not kept: {e}")
+
+
 def _agent_rec_start(game, job, o):
     """Start the agent's recorder (ffmpeg on the game PC, game monitor only); it runs until the summary shows."""
     name = "harvest-" + job.id
@@ -653,34 +726,53 @@ def _record_fetch(game, job, name):
         job.log(f"recording not fetched: {e}")
 
 
-def _log_evidence(job, det, s1, tg, path, camera=None):
+def _log_evidence(job, det, s1, tg, path, camera=None, view=None, model=None):
     """Append the exact pair to data/harvest-aim-log.jsonl: the cursor pixel of the launch click (the job clicks
-    without moving it), the camera it was aimed in (fitted from the wheat fields), the launch the game recorded, and
-    the preview read before."""
+    without moving it), the view it was aimed in (the standard view's ZoomDist and notches) and the camera the guard
+    fitted there, the launch the game recorded, the preview read before, and the measured aim error (the recorded
+    angle minus the angle the model said the pixel aims). A pair whose aim error is far above its view's goes to the
+    quarantine log instead (harvest_model.log_pair), out of the model."""
+    err = s1["angle"] - tg["angle_at_pixel"]
     try:
-        with open(path, "a") as f:
-            f.write(json.dumps({"job": job.id, "launch": job.id, "time": time.strftime("%Y-%m-%d %H:%M"),
-                                "cursor": list(tg["px"]), "camera_ok": True, "camera": camera,
-                                "planned_pixel_angle": tg["angle_at_pixel"],
-                                "read": {k: det.get(k) for k in ("x_world", "angle", "angle_sigma", "n_dots")},
-                                "recorded": {"x_world": s1["x"], "angle": s1["angle"]},
-                                "source": f"harvest job {job.id}"}) + "\n")
-        job.log(f"exact pair logged: cursor {tg['px']} -> {s1['angle']:.4f} degrees")
+        rec = {"job": job.id, "launch": job.id, "time": time.strftime("%Y-%m-%d %H:%M"),
+               "cursor": list(tg["px"]), "camera_ok": True, "camera": camera,
+               "view": ({"zoom_dist": view["zoom_dist"], "notches_out": view["notches_out"],
+                         "notches_in": view["notches_in"], "how": "standard view (the job's wheel)"}
+                        if view else None),
+               "planned_pixel_angle": tg["angle_at_pixel"], "aim_error_deg": err,
+               "read": {k: det.get(k) for k in ("x_world", "angle", "angle_sigma", "n_dots")},
+               "recorded": {"x_world": s1["x"], "angle": s1["angle"]},
+               "source": f"harvest job {job.id}"}
+        where, reason = hm.log_pair(rec, model, path)
+        job.result["aim_error_deg"] = err
+        if where == "quarantine":
+            job.result["quarantined"] = reason
+            job.log(f"PAIR QUARANTINED (data/{os.path.basename(hm.quarantine_path(path))}, not in the model): cursor "
+                    f"{tg['px']} -> {s1['angle']:.4f} degrees; {reason}")
+        else:
+            job.log(f"exact pair logged: cursor {tg['px']} -> {s1['angle']:.4f} degrees (aim error {err:+.4f})")
     except OSError as e:
         job.log(f"exact pair not logged: {e}")
 
 
 def _refit(job):
-    """Refit the calibration on every exact pair (tools/harvest_aim.refit, guarded: written only when the
-    leave-one-launch-out error stays within REFIT_GUARD) and report the expected aim error."""
+    """Refit the game-camera model on every exact pair (tools/harvest_model.refit: each launch left out in turn, a
+    residual check per view) and report the expected aim error at the standard view."""
     try:
-        r = ha.refit(write=True, guard=True, quiet=True)
-        job.result["calibration"] = r
-        if r.get("written"):
-            job.log(f"calibration refitted on {r['pairs']} exact pairs: expected aim error {r['loo_rms']:.3f} degrees "
-                    f"(leave-one-launch-out RMS, max {r['loo_max']:.3f})")
-        else:
-            job.log(f"calibration kept: {r.get('refused')}")
+        r = hm.refit(write=True, quiet=True)
+        job.result["calibration"] = {k: r.get(k) for k in ("pairs", "views", "new_view_rms", "written", "refused",
+                                                            "write_guard")}
+        if r.get("refused"):
+            job.log(f"REFIT REFUSED, the camera model is kept as it was: {r['refused']}. Check the new pair "
+                    "(tools/harvest_model.py refit; --write --force to accept it)")
+        v = job.result.get("view") or {}
+        vd = r["views"].get(hm.zkey(v["zoom_dist"])) if v.get("zoom_dist") is not None else None
+        bad = [k for k, d in r["views"].items() if d["status"] != "ok"]
+        job.log(f"camera model refitted on {r['pairs']} exact pairs; standard view: "
+                + (f"{vd['pairs']} pairs, fitted within {vd['fit_max']:.4f}"
+                   + (f", leave-one-out RMS {vd['loo_rms']:.4f} degrees" if vd.get("loo_rms") is not None else "")
+                   if vd else "no pair yet")
+                + (f"; CHECK views {bad}: a pair there fits worse than {hm.RESID_MAX} degrees" if bad else ""))
     except Exception as e:  # a failed refit never undoes a harvest
         job.log(f"refit failed: {e}")
 

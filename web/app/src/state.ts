@@ -11,7 +11,7 @@ export const ROUTES: { id: Route; label: string }[] = [
   { id: 'optimise', label: 'Optimise' },
   { id: 'harvest', label: 'Harvest' },
   { id: 'apply', label: 'Apply' },
-  { id: 'upgrades', label: 'Upgrades' },
+  { id: 'upgrades', label: 'Buy next' },
   { id: 'characters', label: 'Characters' },
 ];
 

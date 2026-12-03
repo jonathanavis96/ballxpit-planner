@@ -78,6 +78,16 @@ export function Scene(p: SceneProps & { compare?: { buildings: BuildingView[]; l
   return <MapView {...p} />;
 }
 
+/** While a harvest is simulated: the town itself, dimmed, with a working chip over it (never an empty box). */
+export function SimWait({ text, ...p }: SceneProps & { text: string }) {
+  return (
+    <div class="sim-wait">
+      <div class="sim-wait-scene" aria-hidden="true"><Scene {...p} forceMap /></div>
+      <p class="sim-chip" role="status"><span class="buy-dig" aria-hidden="true"><i /><i /><i /></span>{text}</p>
+    </div>
+  );
+}
+
 export function ViewToggle() {
   return (
     <div class="seg view-toggle" role="radiogroup" aria-label="How to show the town">

@@ -1,6 +1,6 @@
 // The opening animation's data and clock: the bundled town replays with real bounces (toReplay matches bounces to
 // path points by exact time, so rounded times would show 0 bounces), carries nothing about the player, and the move
-// scene goes from the saved layout to the planned one.
+// scene goes from a learning player's layout (scripts/novice-town.ts) to the one the real search planned.
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 vi.mock('../engine', () => ({ engine: {} }));
@@ -8,7 +8,7 @@ vi.mock('../engine', () => ({ engine: {} }));
 import gamedata from '@ballxpit/engine/data/gamedata.json';
 import { ctxFor, loadGameData, ownedTiles, pocketCheck, pocketSpans, townFromSave, type Town } from '@ballxpit/engine';
 import raw from '../data/intro.json';
-import { afterLine, coverage, movePoses, RESOURCES, timeline, totals, type IntroData, type IntroLaunch } from './intro';
+import { afterLine, beforeLine, coverage, MARGIN, movePoses, RESOURCES, timeline, totals, type IntroData, type IntroLaunch } from './intro';
 import { replayFrame, toReplay } from './replay';
 
 const d = raw as unknown as IntroData;
@@ -32,6 +32,9 @@ function pocket(s: 'before' | 'after') {
   return pocketCheck(ctx, L, ownedTiles(town), launchOf(s));
 }
 
+// a learning player's town as BEFORE (scripts/novice-town.ts): its stricter checks apply once intro.json is built from one
+const novice = !!d.plan?.novice;
+
 describe('intro data', () => {
   it('replays both harvests with bounces', () => {
     expect(end('before').bounces).toBeGreaterThan(20);
@@ -44,6 +47,12 @@ describe('intro data', () => {
     expect(pc.trapped).toBe(0);
     expect(d.plan?.acceptable).toBe(true);
     expect(d.plan?.pocket.after).toBe(0);
+  }, 30_000);
+
+  it.runIf(novice)("the BEFORE layout is bad, not broken: a learning player's town that traps no worker either", () => {
+    const pc = pocket('before');
+    expect(pc.text).toMatch(/^0 of 12 /);
+    expect(d.plan?.pocket.before).toBe(0);
   }, 30_000);
 
   it('neither shown harvest keeps a worker in one 2 x 2 tile spot for more than 4 s', () => {
@@ -59,12 +68,27 @@ describe('intro data', () => {
     expect(c('after')).toBeGreaterThanOrEqual(c('before'));
   });
 
-  it('AFTER beats BEFORE on building hits and bounces, and the caption states the real numbers', () => {
+  it.runIf(!novice)('AFTER beats BEFORE on building hits and bounces, and loses no resource (the saved town as BEFORE)', () => {
     const b = totals(end('before')), a = totals(end('after'));
     expect(a.bp).toBeGreaterThan(b.bp);
     expect(a.bounces).toBeGreaterThan(b.bounces);
-    // no resource lost: stone and gold at least as before (this town has no Gold Mine yet: 0 both)
     for (const r of RESOURCES) expect(a[r], r).toBeGreaterThanOrEqual(b[r]);
+  });
+
+  it.runIf(novice)('AFTER beats BEFORE by a clear margin on building hits, stone and gold, and the captions state the real numbers', () => {
+    const b = totals(end('before')), a = totals(end('after'));
+    expect(a.bounces).toBeGreaterThan(b.bounces);
+    // the town has Gold Mines and boulders the learning player's workers do reach: neither side is 0
+    for (const k of ['bp', 'kStone', 'kGold'] as const) {
+      expect(b[k], k).toBeGreaterThan(0);
+      // a clear win: at least MARGIN (20 %) more, as build-intro.ts requires of a plan
+      expect(a[k], k).toBeGreaterThanOrEqual((1 + MARGIN) * b[k]);
+    }
+    expect(beforeLine(b)).toContain(`${b.bp} building hits, ${b.kStone} stone, ${b.kGold} gold`);
+  });
+
+  it('the AFTER caption states the real numbers', () => {
+    const b = totals(end('before')), a = totals(end('after'));
     const line = afterLine(b, a);
     expect(line).toContain(`${a.bp} building hits instead of ${b.bp}`);
     const words = { kWheat: 'wheat', kWood: 'wood', kStone: 'stone', kGold: 'gold' } as const;

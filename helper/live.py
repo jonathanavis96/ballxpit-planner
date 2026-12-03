@@ -203,6 +203,9 @@ class WinCapture:
                 rows = self._bits(sdc, x0, y0, x1 - x0, y1 - y0, ow, oh, False)
             finally:
                 u.ReleaseDC(0, sdc)
+            # the copy came from the screen: if anything else came to the front meanwhile, drop the frame
+            if u.GetForegroundWindow() != hwnd:
+                return None, {"window": list(wrect), "note": "another window came to the front during the capture"}
             how = "screen"
         return png_rgb(ow, oh, rows), {"window": list(wrect), "w": ow, "h": oh, "type": "image/png", "how": how}
 

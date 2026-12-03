@@ -224,9 +224,19 @@ export class FastScore implements Scorer {
     return this.sh !== null;
   }
 
+  /** Stage 0's simulated harvest: of the last full evaluation, and of the last accepted state (the bounce repair). */
+  private hv0: { bounces: number[]; hit?: number[] } | null = null;
+  private hvAcc: { bounces: number[]; hit?: number[] } | null = null;
+
   /** The search accepted the last scored state. */
   accept(): void {
+    this.hvAcc = this.hv0;
     for (const h of this.sh ?? []) h.accept();
+  }
+
+  /** layout.FastScore.hv_acc: stage 0's harvest means of the last accepted state (null before one, or without a simulated harvest). */
+  acceptedHarvest(): { bounces: number[]; hit?: number[] } | null {
+    return this.hvAcc;
   }
 
   harvestStats(): HarvestStats {
@@ -456,7 +466,8 @@ export class FastScore implements Scorer {
     const { value, info } = evaluate(this.M, ks, ks.length, this.hk, reached, built, this.V, false, false,
       this.sh ? (p) => this.sh![st].evaluate(this.launch, p, subset)
         : harvestFn(this.ctx, this.L, this.tilesSet, built, this.launch));
-    const hv = (info?.harvest as { bp_by: number[]; bounces: number[] } | null | undefined) ?? null;
+    const hv = (info?.harvest as { bp_by: number[]; bounces: number[]; hit?: number[] } | null | undefined) ?? null;
+    if (st === 0 && subset === null) this.hv0 = hv;
     const sv = structureValue(entry ? 1 : 0, reach ? 1 : 0, first ? 1 : 0, row0, walls, empty, this.laneW[st], this.sim);
     // the same operations in the same order as relations(): value = val + sv - pen
     let pen = wheatPenalty(this.ctx, this.L, built, hv);

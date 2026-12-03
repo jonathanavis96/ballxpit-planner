@@ -131,6 +131,7 @@ public static class BxpAgent {
 
   static void Cleanup() {
     try { if (Rec != null && !Rec.HasExited) { StopRec(3000); } } catch { }
+    try { MemStopAndClose(); } catch { }
     try {
       var p = new ProcessStartInfo("schtasks.exe", "/delete /tn " + TaskName + " /f");
       p.CreateNoWindow = true; p.UseShellExecute = false; p.RedirectStandardOutput = true; p.RedirectStandardError = true;
@@ -330,8 +331,11 @@ public static class BxpAgent {
       case "steps": return Steps(q, r);
       case "click": {  // a click inside the game window (host.click): window pixels
         var w = GameWin(); if (w == null) { r["out"] = "no-window"; return null; }
+        int cx = w.Item2.Left + Int(q, "x", 0), cy = w.Item2.Top + Int(q, "y", 0);
+        if (!Mon.Contains(cx, cy) || !w.Item2.Contains(cx, cy))  // never input off the game monitor or the window
+          throw new Exception("click " + cx + "," + cy + " is outside the game window " + w.Item2 + " or monitor " + Mon + ": refused");
         SetForegroundWindow(w.Item1); Thread.Sleep(200);
-        Click(w.Item2.Left + Int(q, "x", 0), w.Item2.Top + Int(q, "y", 0)); r["out"] = "clicked"; return null;
+        Click(cx, cy); r["out"] = "clicked"; return null;
       }
       case "set_template": {  // a grey template (float32, row-major) for wait_cool
         TplW = Int(q, "w", 0); TplH = Int(q, "h", 0);
@@ -347,6 +351,9 @@ public static class BxpAgent {
           r["score"] = m[0]; r["at"] = new int[] { reg[0] + (int)m[1], reg[1] + (int)m[2] }; } finally { b.Dispose(); }
         return null;
       }
+      case "mem_probe": return MemProbe(q, r);
+      case "mem_trace_start": return MemTraceStart(q, r);
+      case "mem_trace_stop": return MemTraceStop(q, r);
       case "rec_start": return RecStart(q, r);
       case "rec_stop": {
         if (Rec == null) throw new Exception("not recording");
@@ -398,6 +405,12 @@ public static class BxpAgent {
     return b;
   }
   static byte[] Png(Bitmap b) { using (var ms = new MemoryStream()) { b.Save(ms, ImageFormat.Png); return ms.ToArray(); } }
+  // a point of the monitor shot (0 .. Mon.Width-1, 0 .. Mon.Height-1) as a desktop point; anything else is refused
+  static Point OnMon(int x, int y) {
+    if (x < 0 || y < 0 || x >= Mon.Width || y >= Mon.Height)
+      throw new Exception("point " + x + "," + y + " is outside the game monitor " + Mon.Width + "x" + Mon.Height + ": refused, nothing run");
+    return new Point(Mon.Left + x, Mon.Top + y);
+  }
 
   // The live view (helper/live.py): the game window only, cut to the game monitor, scaled to at most max_w wide, as
   // a JPEG. This copies the screen inside the window's rectangle, so it captures only while the game is the
@@ -504,6 +517,11 @@ public static class BxpAgent {
   static byte[] Steps(Dictionary<string, object> q, Dictionary<string, object> r) {
     var log = new List<string>(); var shots = new List<string>(); var sizes = new List<int>(); var times = new Dictionary<string, object>();
     var data = new MemoryStream(); string stopped = null;
+    // every pointer step on the game monitor before any runs: the right monitor is his work desktop, never input there
+    foreach (var o in (ArrayList)q["steps"]) {
+      var s = (ArrayList)o; string op = Convert.ToString(s[0]);
+      if (op == "move" || op == "click" || op == "click_here" || op == "wheel") OnMon(Convert.ToInt32(s[1]), Convert.ToInt32(s[2]));
+    }
     foreach (var o in (ArrayList)q["steps"]) {
       var s = (ArrayList)o; string op = Convert.ToString(s[0]);
       Func<int, int> I = delegate(int i) { return Convert.ToInt32(s[i]); };
@@ -520,6 +538,10 @@ public static class BxpAgent {
         Thread.Sleep(I(3));
       }
       else if (op == "key") { string k = Convert.ToString(s[1]); Key(k, false); Thread.Sleep(I(2)); Key(k, true); Thread.Sleep(80); }
+      else if (op == "wheel") {  // wheel X Y DELTA MS: one wheel event at the point (120 = one notch up = zoom in)
+        var wp = OnMon(I(1), I(2)); SetCursorPos(wp.X, wp.Y); Thread.Sleep(30);
+        mouse_event(0x800, 0, 0, unchecked((uint)I(3)), UIntPtr.Zero); Thread.Sleep(I(4));
+      }
       else if (op == "wait") Thread.Sleep(I(1));
       else if (op == "focus") { var w = GameWin(); if (w != null) { SetForegroundWindow(w.Item1); Thread.Sleep(300); } }
       else throw new Exception("unknown step " + op);
@@ -581,7 +603,7 @@ public static class BxpAgent {
   }
   static byte[] WaitCool(Dictionary<string, object> q, Dictionary<string, object> r) {
     var reg = Ints(q["region"]); double min = Dbl(q, "min", 0.8); int every = Int(q, "every_ms", 200);
-    if (q.ContainsKey("park") && q["park"] != null) { var pk = Ints(q["park"]); SetCursorPos(Mon.Left + pk[0], Mon.Top + pk[1]); }
+    if (q.ContainsKey("park") && q["park"] != null) { var pk = Ints(q["park"]); var pp = OnMon(pk[0], pk[1]); SetCursorPos(pp.X, pp.Y); }
     var sw = Stopwatch.StartNew(); double[] m = new double[] { -1, 0, 0 }; int looks = 0;
     var area = new Rectangle(Mon.Left + reg[0], Mon.Top + reg[1], reg[2] - reg[0], reg[3] - reg[1]);
     while (true) {
@@ -637,4 +659,238 @@ public static class BxpAgent {
     string s; lock (RecErr) s = RecErr.ToString(); r["log"] = Tail(s, 1500);
   }
   static string Tail(string s, int n) { return s.Length <= n ? s : s.Substring(s.Length - n); }
+
+  // ------------------------------------------------------------------------------------------- memory trace
+  // A read-only trace of a harvest from the game's own objects (approved by the maintainer 3 Dec): the game process is
+  // opened with PROCESS_VM_READ | PROCESS_QUERY_LIMITED_INFORMATION only and read with ReadProcessMemory; nothing is
+  // written to it, nothing is injected, nothing is installed. Where to read comes with the request (helper/mem_layout.json,
+  // made by tools/mem_layout.py from the game's metadata dump): the RVAs of the metadata slots that point at the
+  // singletons' classes (BaseMgr, BuildingMgr, TimeMgr) and the field offsets. Every class pointer is checked by its
+  // name (Il2CppClass.name) before anything read through it is used, and every object read through a list by its
+  // class name too: a wrong layout (a game update) gives an error, never wrong numbers.
+  [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool ReadProcessMemory(IntPtr h, IntPtr addr, byte[] buf, IntPtr size, out IntPtr read);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+  const uint PROCESS_VM_READ = 0x0010, PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+  static IntPtr MemH = IntPtr.Zero; static long MemGA; static int MemPid;
+  static Dictionary<string, object> MemL;
+  static Thread MemThread; static volatile bool MemStop; static StringBuilder MemOut; static string MemErr;
+  static long MemSamples, MemTorn; static double MemT0;
+  static readonly Dictionary<long, string> MemNames = new Dictionary<long, string>();
+
+  static int L(string k) { object v; if (MemL == null || !MemL.TryGetValue(k, out v)) throw new Exception("mem layout has no " + k); return Convert.ToInt32(v); }
+  static long LL(string k) { object v; if (MemL == null || !MemL.TryGetValue(k, out v)) throw new Exception("mem layout has no " + k); return Convert.ToInt64(v); }
+
+  static byte[] MemRead(long addr, int n) {
+    if (addr <= 0x10000) throw new Exception("null pointer read at 0x" + addr.ToString("X"));
+    var b = new byte[n]; IntPtr got;
+    if (!ReadProcessMemory(MemH, new IntPtr(addr), b, new IntPtr(n), out got) || got.ToInt64() != n)
+      throw new Exception("read failed at 0x" + addr.ToString("X") + " (" + Marshal.GetLastWin32Error() + ")");
+    return b;
+  }
+  static long Ptr(long addr) { return BitConverter.ToInt64(MemRead(addr, 8), 0); }
+  static string CStr(long addr, int max) {
+    var b = MemRead(addr, max); int n = Array.IndexOf(b, (byte)0); if (n < 0) n = max;
+    return Encoding.ASCII.GetString(b, 0, n);
+  }
+  static string ClassName(long klass) {
+    string s; if (MemNames.TryGetValue(klass, out s)) return s;
+    s = CStr(Ptr(klass + L("klass_name")), 64); MemNames[klass] = s; return s;
+  }
+  static long Expect(long obj, string cls) {  // obj, after checking that its class is named cls
+    string n = ClassName(Ptr(obj));
+    if (n != cls) throw new Exception("object at 0x" + obj.ToString("X") + " is a " + n + ", not a " + cls);
+    return obj;
+  }
+  static long Singleton(string cls) {  // the static field I of cls (static field offset 0), through its metadata slot
+    long klass = Ptr(MemGA + LL("slot_" + cls));
+    string n = ClassName(klass);
+    if (n != cls) throw new Exception("slot_" + cls + " points at class " + n);
+    long inst = Ptr(Ptr(klass + L("klass_static")));
+    if (inst == 0) throw new Exception(cls + ".I is null (the town not loaded?)");
+    return Expect(inst, cls);
+  }
+  static void MemOpen(Dictionary<string, object> q) {
+    MemL = (Dictionary<string, object>)q["layout"];
+    var ps = Process.GetProcessesByName(Game);
+    if (ps.Length == 0) throw new Exception(Game + " is not running");
+    var p = ps[0];
+    if (MemH != IntPtr.Zero && MemPid == p.Id) return;
+    MemStopAndClose();
+    MemGA = 0;
+    foreach (ProcessModule m in p.Modules)
+      if (string.Equals(m.ModuleName, "GameAssembly.dll", StringComparison.OrdinalIgnoreCase)) MemGA = m.BaseAddress.ToInt64();
+    if (MemGA == 0) throw new Exception("GameAssembly.dll not loaded in " + Game);
+    MemH = OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_LIMITED_INFORMATION, false, p.Id);
+    if (MemH == IntPtr.Zero) throw new Exception("OpenProcess failed (" + Marshal.GetLastWin32Error() + ")");
+    MemPid = p.Id; MemNames.Clear();
+  }
+  static void MemStopAndClose() {
+    MemStop = true;
+    if (MemThread != null) { MemThread.Join(3000); MemThread = null; }
+    if (MemH != IntPtr.Zero) { CloseHandle(MemH); MemH = IntPtr.Zero; }
+  }
+  static long[] ListItems(long list, string itemCls) {  // a List<T>'s items (checked by class name when itemCls)
+    int n = BitConverter.ToInt32(MemRead(list + L("list_size"), 4), 0);
+    if (n < 0 || n > 4096) throw new Exception("list size " + n);
+    long arr = Ptr(list + L("list_items"));
+    var out_ = new long[n];
+    if (n == 0) return out_;
+    var b = MemRead(arr + L("arr_items"), 8 * n);
+    for (int i = 0; i < n; i++) { out_[i] = BitConverter.ToInt64(b, 8 * i); if (itemCls != null && out_[i] != 0) Expect(out_[i], itemCls); }
+    return out_;
+  }
+  static List<long> AllBuildings() {  // every BuildingInst, from BuildingMgr.BuildingsByType (an array of List<BuildingInst>)
+    long bm = Singleton("BuildingMgr");
+    long arr = Ptr(bm + L("BuildingMgr_BuildingsByType"));
+    int n = BitConverter.ToInt32(MemRead(arr + L("arr_len"), 4), 0);
+    if (n < 0 || n > 1024) throw new Exception("BuildingsByType length " + n);
+    var b = MemRead(arr + L("arr_items"), 8 * n);
+    var all = new List<long>();
+    for (int i = 0; i < n; i++) { long lst = BitConverter.ToInt64(b, 8 * i); if (lst != 0) foreach (var x in ListItems(lst, "BuildingInst")) if (x != 0) all.Add(x); }
+    return all;
+  }
+  static float F(byte[] b, int o) { return BitConverter.ToSingle(b, o); }
+  static int I(byte[] b, int o) { return BitConverter.ToInt32(b, o); }
+  static long P(byte[] b, int o) { return BitConverter.ToInt64(b, o); }
+  static string Fs(float v) { return v.ToString("R", System.Globalization.CultureInfo.InvariantCulture); }
+  static int[] CostNums(long cost) {  // Cost.Num (int[5]) of a Cost object, or null
+    if (cost == 0) return null;
+    long arr = Ptr(cost + L("Cost_Num"));
+    if (arr == 0) return null;
+    int n = Math.Min(8, I(MemRead(arr + L("arr_len"), 4), 0));
+    var b = MemRead(arr + L("arr_items"), 4 * n); var r = new int[n];
+    for (int i = 0; i < n; i++) r[i] = I(b, 4 * i);
+    return r;
+  }
+
+  static byte[] MemProbe(Dictionary<string, object> q, Dictionary<string, object> r) {
+    MemOpen(q);
+    var sw = Stopwatch.StartNew();
+    long bmgr = Singleton("BaseMgr"), tmgr = Singleton("TimeMgr");
+    var bb = MemRead(bmgr, 0x100); var tb = MemRead(tmgr, 0x80);
+    r["base_state"] = I(bb, L("BaseMgr_CurState")); r["remaining_secs"] = F(bb, L("BaseMgr_RemainingHarvestSecs"));
+    r["game_time"] = F(tb, L("TimeMgr_gameTime")); r["game_dt"] = F(tb, L("TimeMgr_gameDeltaTime"));
+    r["game_fixed_dt"] = F(tb, L("TimeMgr_gameFixedDeltaTime"));
+    long balls = P(bb, L("BaseMgr_ActiveBalls"));
+    r["balls"] = balls == 0 ? 0 : ListItems(balls, "BallObj").Length;
+    var blds = AllBuildings(); r["buildings"] = blds.Count;
+    var ids = new List<int>();
+    foreach (var x in blds) ids.Add(I(MemRead(x + L("BuildingInst_Id"), 4), 0));
+    ids.Sort(); r["building_ids"] = ids;
+    r["read_ms"] = sw.Elapsed.TotalMilliseconds;
+    r["classes"] = new string[] { "BaseMgr", "BuildingMgr", "TimeMgr", "BuildingInst" };
+    return null;
+  }
+
+  static byte[] MemTraceStart(Dictionary<string, object> q, Dictionary<string, object> r) {
+    if (MemThread != null && MemThread.IsAlive) throw new Exception("already tracing");
+    MemOpen(q);
+    long bmgr = Singleton("BaseMgr"), tmgr = Singleton("TimeMgr");
+    var blds = AllBuildings();
+    int maxMs = Int(q, "max_secs", 180) * 1000;
+    MemOut = new StringBuilder(); MemErr = null; MemStop = false; MemSamples = 0; MemTorn = 0; MemT0 = Now();
+    MemOut.Append("# bxp mem trace v1 t0_unix_ms=" + MemT0.ToString("R", System.Globalization.CultureInfo.InvariantCulture) + "\n");
+    MemThread = new Thread(delegate() {
+      try { MemLoop(bmgr, tmgr, blds, maxMs); } catch (Exception e) { MemErr = e.GetType().Name + ": " + e.Message; Log("mem trace: " + e); }
+    });
+    MemThread.IsBackground = true; MemThread.Priority = ThreadPriority.BelowNormal; MemThread.Start();
+    r["buildings"] = blds.Count; r["t0_unix_ms"] = MemT0;
+    return null;
+  }
+
+  // One sample per game frame: wait until TimeMgr._gameTime moves, read everything, then read _gameTime again; a sample
+  // during which the frame moved on is marked torn (T line) and the next one is taken at once. Lines (CSV):
+  //   F,ms,gameTime,gameDt,fixedDt,baseState,remainingSecs,nBalls[,gathered gold..gem]   a frame
+  //   B,ms,gameTime,ball,char,state,numBounces,numWall,speed,aimX,aimY,lastHitCol,speedMult   a ball that changed
+  //   K,ms,gameTime,id,type,bouncesThisHarvest,upgradePts,upgradeLvl,state,held0..4   a building that changed
+  static void MemLoop(long bmgr, long tmgr, List<long> blds, int maxMs) {
+    var sw = Stopwatch.StartNew();
+    var ic = System.Globalization.CultureInfo.InvariantCulture;
+    int oTime = L("TimeMgr_gameTime"), oDt = L("TimeMgr_gameDeltaTime"), oFdt = L("TimeMgr_gameFixedDeltaTime");
+    int oState = L("BaseMgr_CurState"), oRem = L("BaseMgr_RemainingHarvestSecs"), oBalls = L("BaseMgr_ActiveBalls"), oGath = L("BaseMgr_ResourcesGathered");
+    int bN = L("BallObj_size");
+    int oBState = L("BallObj_CurState"), oSpeed = L("BallObj_Speed"), oAim = L("BallObj_AimDir"), oNB = L("BallObj_NumBounces"),
+        oNW = L("BallObj_NumWallBounces"), oHit = L("BallObj_LastHitCol"), oW = L("BallObj_WInst"), oSM = L("BallObj_SpeedMult");
+    int oCT = L("CharMetaInst_Type");
+    int kN = L("BuildingInst_size"), oId = L("BuildingInst_Id"), oTy = L("BuildingInst_Type"), oPts = L("BuildingInst_UpgradePts"),
+        oLvl = L("BuildingInst_UpgradeLvl"), oNbh = L("BuildingInst_NumBouncesThisHarvest"), oKs = L("BuildingInst_CurState"),
+        oHeld = L("BuildingInst_HeldResources");
+    var lastBall = new Dictionary<long, string>(); var lastK = new Dictionary<long, string>();
+    var charOf = new Dictionary<long, int>();
+    var heldArr = new Dictionary<long, long>();
+    float lastT = float.NaN;
+    int errs = 0;
+    while (!MemStop && sw.ElapsedMilliseconds < maxMs) {
+      var tb = MemRead(tmgr, 0x80);
+      float gt = F(tb, oTime);
+      if (gt == lastT) { Thread.Sleep(0); continue; }
+      try {
+      double ms = Now() - MemT0;
+      var bb = MemRead(bmgr, 0x100);
+      long balls = P(bb, oBalls);
+      long[] bl = balls == 0 ? new long[0] : ListItems(balls, null);
+      var sb = new StringBuilder();
+      // change keys are remembered only once the whole sample is written: a sample that fails partway must not
+      // swallow the changes it had already seen (the next sample emits them again)
+      var pend = new List<KeyValuePair<long, string>>();
+      var pendK = new List<KeyValuePair<long, string>>();
+      int[] g = CostNums(P(bb, oGath));
+      sb.Append("F," + ms.ToString("0.###", ic) + "," + Fs(gt) + "," + Fs(F(tb, oDt)) + "," + Fs(F(tb, oFdt)) + "," +
+                I(bb, oState) + "," + Fs(F(bb, oRem)) + "," + bl.Length);
+      if (g != null) foreach (var v in g) sb.Append("," + v);
+      sb.Append("\n");
+      foreach (var ball in bl) {
+        if (ball == 0) continue;
+        if (!lastBall.ContainsKey(ball)) Expect(ball, "BallObj");
+        var b = MemRead(ball, bN);
+        int ch;
+        if (!charOf.TryGetValue(ball, out ch)) { long w = P(b, oW); ch = w == 0 ? -1 : I(MemRead(w + oCT, 4), 0); charOf[ball] = ch; }
+        string key = I(b, oBState) + "," + I(b, oNB) + "," + I(b, oNW) + "," + Fs(F(b, oSpeed)) + "," + Fs(F(b, oAim)) + "," +
+                     Fs(F(b, oAim + 4)) + ",0x" + P(b, oHit).ToString("X") + "," + Fs(F(b, oSM));
+        string prev;
+        if (!lastBall.TryGetValue(ball, out prev) || prev != key) {
+          pend.Add(new KeyValuePair<long, string>(ball, key));
+          sb.Append("B," + ms.ToString("0.###", ic) + "," + Fs(gt) + ",0x" + ball.ToString("X") + "," + ch + "," + key + "\n");
+        }
+      }
+      foreach (var k in blds) {
+        var b = MemRead(k, kN);
+        long held = P(b, oHeld); long arr;
+        if (!heldArr.TryGetValue(k, out arr)) { arr = held == 0 ? 0 : Ptr(held + L("Cost_Num")); heldArr[k] = arr; }
+        string hs = "";
+        if (arr != 0) { var hb = MemRead(arr + L("arr_items"), 20); for (int i = 0; i < 5; i++) hs += "," + I(hb, 4 * i); }
+        string key = I(b, oNbh) + "," + I(b, oPts) + "," + I(b, oLvl) + "," + I(b, oKs) + hs;
+        string prev;
+        if (!lastK.TryGetValue(k, out prev) || prev != key) {
+          pendK.Add(new KeyValuePair<long, string>(k, key));
+          sb.Append("K," + ms.ToString("0.###", ic) + "," + Fs(gt) + "," + I(b, oId) + "," + I(b, oTy) + "," + key + "\n");
+        }
+      }
+      float gt2 = F(MemRead(tmgr + oTime, 4), 0);
+      if (gt2 != gt) { MemTorn++; sb.Append("T," + Fs(gt) + "," + Fs(gt2) + "\n"); }
+      lock (MemOut) { if (MemOut.Length < 64 << 20) MemOut.Append(sb.ToString()); }
+      foreach (var kv in pend) lastBall[kv.Key] = kv.Value;
+      foreach (var kv in pendK) lastK[kv.Key] = kv.Value;
+      MemSamples++;
+      } catch (Exception e) {
+        // a worker removed between reading the list and reading it, a building replaced: this sample is lost (E
+        // line), the trace goes on; after 2000 failed samples it gives up (the layout is wrong for this game build)
+        errs++;
+        lock (MemOut) { if (errs <= 50) MemOut.Append("E," + Fs(gt) + "," + e.Message.Replace(",", ";").Replace("\n", " ") + "\n"); }
+        if (errs >= 2000) throw;
+      }
+      lastT = gt;
+    }
+  }
+
+  static byte[] MemTraceStop(Dictionary<string, object> q, Dictionary<string, object> r) {
+    if (MemOut == null) throw new Exception("not tracing");
+    MemStop = true;
+    if (MemThread != null) { MemThread.Join(5000); MemThread = null; }
+    r["samples"] = MemSamples; r["torn"] = MemTorn; r["error"] = MemErr; r["t0_unix_ms"] = MemT0; r["stop_unix_ms"] = Now();
+    string s; lock (MemOut) s = MemOut.ToString();
+    MemOut = null;
+    return Encoding.UTF8.GetBytes(s);
+  }
 }

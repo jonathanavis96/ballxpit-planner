@@ -13,7 +13,11 @@ export interface IntroData {
   /** the decoded save the town comes from (data/fixtures/...) */
   source?: string;
   /** the plan tools/layout.py accepted, and the pocket check's trapped runs on both layouts */
-  plan?: { acceptable: boolean; harvestsPerHour?: number; pocket: { before: number; after: number; runs: number } };
+  plan?: {
+    acceptable: boolean; harvestsPerHour?: number; pocket: { before: number; after: number; runs: number };
+    /** BEFORE is a learning player's layout of the town's buildings (web/app/scripts/novice-town.ts) */
+    novice?: { seed: number; attempt: number } | null;
+  };
   before: { buildings: BuildingView[]; harvest: HarvestViewResult; launch?: IntroLaunch };
   after: { buildings: BuildingView[]; harvest: HarvestViewResult; launch?: IntroLaunch };
 }
@@ -46,8 +50,18 @@ const RES_WORD: Record<(typeof RESOURCES)[number], string> = { kWheat: 'wheat', 
 export const totals = (f: { bounces: number; got: Record<string, number> }): Totals => ({
   bounces: f.bounces, bp: f.got.bp ?? 0, kWheat: f.got.kWheat ?? 0, kWood: f.got.kWood ?? 0, kStone: f.got.kStone ?? 0, kGold: f.got.kGold ?? 0,
 });
+/** How clearly AFTER must beat the learning player's town (BEFORE) on the shown harvest: building hits, stone and gold
+ *  each at least 20 % more (build-intro.ts refuses a plan below it, intro.test.ts checks the shipped data). */
+export const MARGIN = 0.2;
+
 /** The resources the new layout's harvest brings in more of. */
 export const gains = (b: Totals, a: Totals) => RESOURCES.filter((r) => a[r] > b[r]);
+
+/** The before scene's line for a learning player's town: its habits and what its harvest got, in its own numbers. */
+export function beforeLine(b: Totals): string {
+  const hits = b.bp === 1 ? 'hit' : 'hits';
+  return `Each kind in its own block, houses wherever they fit: ${b.bp} building ${hits}, ${b.kStone} stone, ${b.kGold} gold.`;
+}
 
 /** The after scene's line: what the new layout does better on this harvest, in its own numbers. Only gains are named;
  *  the build points lead (every build site must be reached: the search's build-first rule). */

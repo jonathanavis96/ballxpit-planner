@@ -56,6 +56,12 @@ export interface EconOpts {
   dead_min_bounces: number;
   /** ... gold equivalents per hour off per tile out of range + x the bounce share missed. */
   dead_penalty: number;
+  /** ... and must be bounced (wheat: touched) in at least this share of the simulated harvests (economy.py). A tile
+   * out of every harvester's range passes when it is bounced that reliably (in the bounce path). */
+  dead_min_hit: number;
+  /** A scaffold harvester (Farm, Lumberyard) covers its range for tileRule once the harvest finishes it within this
+   * many harvests (siteFinish x this >= 1). */
+  site_range_harvests: number;
 }
 
 export type Goal = "build" | "mixed" | "resources" | "balanced" | "stone" | "gold";
@@ -86,7 +92,9 @@ export const DEFAULT_OPTS: Readonly<EconOpts> = {
   site_penalty: 500.0,
   unlock_site_weight: 5.0,
   dead_min_bounces: 0.25,
-  dead_penalty: 200.0,
+  dead_penalty: 400.0,
+  dead_min_hit: 0.875,
+  site_range_harvests: 2,
 };
 
 /** Gold-equivalent values the save cannot give (no market for them); resources come from deriveValues. */
@@ -153,6 +161,8 @@ export interface BModel {
   tile?: [number, number | null, number | null];
   /** Harvester: [resource, takes up to, every s, weight]. */
   harv?: [number, number, number | null, number];
+  /** A workstation scaffold with no worker: the harvester it is once built and staffed (weight 1; siteFuture). */
+  harv_built?: [number, number, number | null, number];
   /** Regrowth booster: [resource, bonus (0.25 = 25 %), weight]. */
   boost?: [number, number, number];
   /** House-XP aura: [bonus, weight]. */
@@ -182,6 +192,8 @@ export interface Model {
   opts: EconOpts;
   xp_char_h: number;
   fortress_bp: number;
+  /** economy.build_model bp_left: build points each build site still needs (0: not a site). */
+  bp_left: number[];
 }
 
 const resIdx = (r: string | null | undefined): number => (r != null && r in RES_IDX ? RES_IDX[r] : -1);
@@ -199,6 +211,8 @@ export function buildingModel(gd: GameData, b: Bld, levels: Map<string, number |
     if (kind === "workstation") {
       w = b.planned || truthy(workers.get(b.id)) ? 1.0 : 0.0;
       lvl = b.lvl;
+      // a scaffold harvests nothing until built; then the player staffs it, as a planned one (siteFuture)
+      if (!w && b.state === "kScaffold") out.harv_built = [resIdx(res), lvl + 1, at(d.task_secs, lvl), 1.0];
     } else {
       w = wHouse;
       lvl = Math.max(tier - 1, 0);
@@ -260,6 +274,7 @@ export function buildModel(gd: GameData, L: Bld[], town: Town, opts: Partial<Eco
   const siteReq = L.map((b, i) => (needsBp(b) && o.site_min_bp
     ? (unlock[i] ? bpLeft(gd, b, byId.get(b.id)) : Math.min(bpLeft(gd, b, byId.get(b.id)), o.site_min_bp)) : 0));
   const siteW = unlock.map((u) => (u ? o.unlock_site_weight : 1.0));
+  const left = L.map((b) => (needsBp(b) ? bpLeft(gd, b, byId.get(b.id)) : 0));
   const bpMask = new Uint32Array(nwords(L.length));
   bp.forEach((v, i) => { if (v) setBit(bpMask, i); });
   const tiles: number[] = [];
@@ -267,7 +282,59 @@ export function buildModel(gd: GameData, L: Bld[], town: Town, opts: Partial<Eco
   return {
     n: L.length, b: bm, tiles, src, srcCode: Int8Array.from(src.map(([, k]) => KIND_CODE[k])), xp_rate: xpRate,
     bp, site_req: siteReq, site_w: siteW, bp_mask: bpMask, opts: o, xp_char_h: xpCharH, fortress_bp: 4 * o.fortress_bounces,
+    bp_left: left,
   };
+}
+
+/** economy.site_finish: share (0..1) of the build points site i still needs that one harvest gives it (the simulated
+ * harvest's bp_by, or without one bp_per_harvest when the harvest area reaches it); 1 when it needs none. */
+export function siteFinish(M: Model, i: number, hv: { bp_by: number[] } | null | undefined, reached: Uint32Array): number {
+  const left = M.bp_left[i];
+  if (left <= 0) return 1.0;
+  const got = hv ? hv.bp_by[i] : bit(reached, i) ? M.bp[i] : 0.0;
+  return Math.min(1.0, got / left);
+}
+
+/** economy.site_harvesters: [source, finish] for the stage's scaffold harvesters (harv_built). */
+export function siteHarvesters(M: Model, ks: ArrayLike<number>, nk: number, hv: { bp_by: number[] } | null | undefined,
+  reached: Uint32Array): [number, number][] {
+  const out: [number, number][] = [];
+  for (let a = 0; a < nk; a++) {
+    const k = ks[a];
+    const i = M.src[k][0];
+    if (M.srcCode[k] === 0 && M.b[i].harv_built) out.push([k, siteFinish(M, i, hv, reached)]);
+  }
+  return out;
+}
+
+/** economy.site_future: resources per hour (RES order) the stage's scaffold harvesters add once built, weighted by
+ * siteFinish. tileGd[t] = [regrowth per hour, draw per hour now] of the tiles built (evaluate's loop). */
+function siteFuture(M: Model, ks: ArrayLike<number>, nk: number, hk: Uint32Array[], built: Uint32Array,
+  tileGd: Map<number, [number, number]>, hv: { bp_by: number[] } | null | undefined, reached: Uint32Array): Float64Array {
+  const out = new Float64Array(5);
+  const extra = new Map<number, number>();
+  for (const [k, fw] of siteHarvesters(M, ks, nk, hv, reached)) {
+    if (fw <= 0) continue;
+    const [hres, s, secs, hw] = M.b[M.src[k][0]].harv_built!;
+    if (!secs) continue;
+    const d = (hw * s * 3600.0) / secs;
+    const h = hk[k];
+    for (let wd = 0; wd < h.length; wd++) {
+      let x = h[wd] & built[wd];
+      while (x) {
+        const lb = x & -x;
+        const t = wd * 32 + 31 - Math.clz32(lb);
+        x ^= lb;
+        const gd = tileGd.get(t);
+        if (gd === undefined || M.b[t].tile![0] !== hres) continue;
+        const g = gd[0];
+        const draw = gd[1] + (extra.get(t) ?? 0.0);
+        out[hres] += fw * (Math.min(g, draw + d) - Math.min(g, draw));
+        extra.set(t, (extra.get(t) ?? 0.0) + d);
+      }
+    }
+  }
+  return out;
 }
 
 /** Units per hour a tile regrows with its base timer tts0 (s), a booster of `bonus` at weight w. */
@@ -304,6 +371,8 @@ export interface EconInfo {
   bp_h: number;
   /** The simulated harvest (harvest model 'sim' with a callback), else null. */
   harvest: HarvestResult | null;
+  /** economy.site_future: what scaffold harvesters add once built, weighted (in the value, not in hourly). */
+  site_h: Record<string, number>;
   /** With detail: resources per hour by source number (insertion order as the Python dict). */
   per_src?: Map<number, number>;
   per_tile?: TileDetail[];
@@ -365,6 +434,7 @@ export function evaluate(M: Model, ks: ArrayLike<number>, nk: number, hk: Uint32
   const perSrc = detail ? new Map<number, number>() : null;
   const perTile: TileDetail[] | null = detail ? [] : null;
   const drained: number[] = [];
+  const tileGd = new Map<number, [number, number]>();
   for (const t of M.tiles) {
     if (!bit(built, t)) continue;
     const [res, tts0, cap] = bm[t].tile!;
@@ -396,6 +466,7 @@ export function evaluate(M: Model, ks: ArrayLike<number>, nk: number, hk: Uint32
       }
     }
     const y = draw < g ? draw : g;
+    tileGd.set(t, [g, draw]);
     if (res >= 0) hourly[res] += y;
     // drained: a harvest take is what the harvesters would have taken (F2), not extra
     if (draw >= g) drained.push(t);
@@ -476,11 +547,13 @@ export function evaluate(M: Model, ks: ArrayLike<number>, nk: number, hk: Uint32
       }
     }
   }
+  const siteH = siteFuture(M, ks, nk, hk, built, tileGd, hv, reached);
   let value: number | null = null;
   if (V !== null) {
     let val = 0.0;
     for (let r = 0; r < 5; r++) val += V.res[r] * (hourly[r] + burst[r] * hph);
     val += V.xp * xpH + V.stat * stat + V.bp * bpH;
+    for (let r = 0; r < 5; r++) val += V.res[r] * siteH[r];
     value = val;
   }
   if (!wantInfo && !detail) return { value, info: hv ? HV_ONLY(hv) : null };
@@ -488,6 +561,7 @@ export function evaluate(M: Model, ks: ArrayLike<number>, nk: number, hk: Uint32
     hourly: Object.fromEntries(RES.map((r, i) => [r, hourly[i]])),
     burst: Object.fromEntries(RES.map((r, i) => [r, burst[i]])),
     xp_h: xpH, gold_h: goldH, stat, bp_h: bpH, harvest: hv,
+    site_h: Object.fromEntries(RES.map((r, i) => [r, siteH[i]])),
   };
   if (detail) {
     info.per_src = perSrc!;
@@ -498,7 +572,7 @@ export function evaluate(M: Model, ks: ArrayLike<number>, nk: number, hk: Uint32
 
 /** A minimal info carrying only the harvest (FastScore needs it for the wheat-touch penalty). */
 function HV_ONLY(hv: HarvestResult): EconInfo {
-  return { hourly: {}, burst: {}, xp_h: 0, gold_h: 0, stat: 0, bp_h: 0, harvest: hv };
+  return { hourly: {}, burst: {}, xp_h: 0, gold_h: 0, stat: 0, bp_h: 0, harvest: hv, site_h: {} };
 }
 
 /** Share of a tile's yield y per harvester: proportional to take frequency, capped at each one's draw. */
@@ -675,25 +749,41 @@ const DEAD_RES = new Set([RES_IDX.kWheat, RES_IDX.kWood, RES_IDX.kStone]);
  *   range:  when the stage has a harvester of the tile's resource (weight > 0), the tile must be in range of one;
  *   bounce: unless the harvesters in its range drain it (draw >= regrowth), the simulated harvest hv must bounce on it
  *           (wheat: touch it) at least dead_min_bounces times on average; without a simulated harvest, it must border
- *           the harvest area (`reached`).
+ *           the harvest area (`reached`); and in at least dead_min_hit of its runs when hv has the hit shares;
+ *   bounce path: a tile out of every harvester's range passes when hv bounces it that reliably (dead_min_bounces on
+ *           average, dead_min_hit of the runs);
+ *   a scaffold harvester (siteHarvesters) counts for the range and the drain once the harvest finishes it within
+ *           site_range_harvests harvests.
  * ks / nk / hk: the active sources as evaluate(). Returns [t, range ok, needs a bounce, bounces or null, share] per
  * tile, share = 1 if out of range + the share of dead_min_bounces it misses when it needs a bounce.
  */
 export function tileRule(M: Model, ks: ArrayLike<number>, nk: number, hk: Uint32Array[], built: Uint32Array,
-  hv: { bounces: number[] } | null | undefined, reached: Uint32Array): [number, boolean, boolean, number | null, number][] {
+  hv: { bounces: number[]; hit?: number[]; bp_by: number[] } | null | undefined, reached: Uint32Array): [number, boolean, boolean, number | null, number][] {
   const thr = M.opts.dead_min_bounces;
+  const thrHit = M.opts.dead_min_hit ?? 0.0;
   const bm = M.b;
   const src = M.src;
   const code = M.srcCode;
-  const harv: number[] = [];
+  const harv: [number, BModel["harv"]][] = [];
   const have = new Set<number>();
   for (let a = 0; a < nk; a++) {
     const k = ks[a];
     if (code[k] > 1) continue;
-    const [hres, , secs, hw] = bm[src[k][0]].harv!;
+    const hm = bm[src[k][0]].harv!;
+    const [hres, , secs, hw] = hm;
     if (hw > 0 && secs) {
-      harv.push(k);
+      harv.push([k, hm]);
       have.add(hres);
+    }
+  }
+  const nh = M.opts.site_range_harvests ?? 0;
+  if (nh) {
+    for (const [k, fw] of siteHarvesters(M, ks, nk, hv, reached)) {
+      const hm = bm[src[k][0]].harv_built!;
+      if (hm[2] && fw * nh >= 1.0 - 1e-9) {
+        harv.push([k, hm]);
+        have.add(hm[0]);
+      }
     }
   }
   const out: [number, boolean, boolean, number | null, number][] = [];
@@ -715,9 +805,9 @@ export function tileRule(M: Model, ks: ArrayLike<number>, nk: number, hk: Uint32
     const g = regrowPerH(tts0, bonus, w);
     let draw = 0.0;
     let inr = false;
-    for (const k of harv) {
+    for (const [k, hm] of harv) {
       if (!bit(hk[k], t)) continue;
-      const [hres, s, secs, hw] = bm[src[k][0]].harv!;
+      const [hres, s, secs, hw] = hm!;
       if (hres === res) {
         inr = true;
         draw += (hw * s * 3600.0) / secs!;
@@ -730,17 +820,24 @@ export function tileRule(M: Model, ks: ArrayLike<number>, nk: number, hk: Uint32
     if (hv) {
       b = hv.bounces[t];
       if (need && b < thr) share += (thr - b) / thr;
+      const hit = hv.hit;
+      if (need && thrHit && hit !== undefined && hit[t] < thrHit) share += 0.5 + 0.5 * (thrHit - hit[t]) / thrHit;
     } else if (need && !bit(reached, t)) {
       share += 1.0;
     }
-    out.push([t, rangeOk, need, b, share]);
+    let ok = rangeOk;
+    if (!ok && hv && b !== null && b >= thr && (!thrHit || hv.hit === undefined || hv.hit[t] >= thrHit)) {
+      ok = true; // in the bounce path: bounced reliably (3 Dec)
+      share -= 1.0;
+    }
+    out.push([t, ok, need, b, share]);
   }
   return out;
 }
 
 /** economy.dead_tiles: the tiles that break tileRule, [tile index, share]. */
 export function deadTiles(M: Model, ks: ArrayLike<number>, nk: number, hk: Uint32Array[], built: Uint32Array,
-  hv: { bounces: number[] } | null | undefined, reached: Uint32Array): [number, number][] {
+  hv: { bounces: number[]; hit?: number[]; bp_by: number[] } | null | undefined, reached: Uint32Array): [number, number][] {
   const out: [number, number][] = [];
   for (const [t, , , , sh] of tileRule(M, ks, nk, hk, built, hv, reached)) if (sh > 0) out.push([t, sh]);
   return out;
@@ -748,7 +845,7 @@ export function deadTiles(M: Model, ks: ArrayLike<number>, nk: number, hk: Uint3
 
 /** economy.dead_penalty: dead_penalty x the summed shares of deadTiles (0 when dead_penalty is 0). */
 export function deadPenalty(M: Model, ks: ArrayLike<number>, nk: number, hk: Uint32Array[], built: Uint32Array,
-  hv: { bounces: number[] } | null | undefined, reached: Uint32Array): number {
+  hv: { bounces: number[]; hit?: number[]; bp_by: number[] } | null | undefined, reached: Uint32Array): number {
   const w = M.opts.dead_penalty;
   if (!w) return 0.0;
   let s = 0.0;

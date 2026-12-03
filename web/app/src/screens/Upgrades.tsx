@@ -1,41 +1,17 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useEffect, useMemo, useState } from 'preact/hooks';
 import { engine } from '../engine';
 import type { UpgradeRow } from '../engine';
 import { RES } from '../lib/appdata';
-import { incomePerHour, recommend } from '../lib/economy';
-import { costText, duration, num, num1, resName } from '../lib/format';
-import { econ, evaluation, fightWeight, goldPerRun, scoring, selected, town, go } from '../state';
+import { incomePerHour } from '../lib/economy';
+import { BuyNextPanel } from '../components/BuyNext';
+import { costText, num, num1, resName } from '../lib/format';
+import { evaluation, goldPerRun, selected, town, go } from '../state';
 import { bdef } from '../lib/appdata';
 import { BuildingIcon } from '../components/Icon';
 
 const STATE_TEXT: Record<string, string> = {
   afford: 'Affordable now', short: 'Short', busy: 'Under construction', max: 'At max level', none: 'Levels with its character',
 };
-
-/** Rows keep their identity when the order changes and glide to their new place (FLIP), so a re-rank is visible. */
-function useFlip(keys: string[]) {
-  const ref = useRef<HTMLOListElement>(null);
-  const last = useRef(new Map<string, number>());
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const now = new Map<string, number>();
-    el.querySelectorAll<HTMLElement>('[data-k]').forEach((li) => {
-      const k = li.dataset.k!;
-      const top = li.getBoundingClientRect().top;
-      now.set(k, top);
-      const before = last.current.get(k);
-      if (!reduce && before != null && Math.abs(before - top) > 1) {
-        li.animate([{ transform: `translateY(${before - top}px)` }, { transform: 'none' }], { duration: 220, easing: 'cubic-bezier(.2,.7,.2,1)' });
-        li.classList.add('is-moved');
-        setTimeout(() => li.classList.remove('is-moved'), 1600);
-      }
-    });
-    last.current = now;
-  }, [keys.join('|')]);
-  return ref;
-}
 
 export function Upgrades() {
   const t = town.value!;
@@ -47,17 +23,17 @@ export function Upgrades() {
   const gpr = goldPerRun.value ?? avgGold;
   const stonePerHarvest = t.num_harvests ? t.total_resources_ever.kStone / t.num_harvests : 0;
   const income = useMemo(() => incomePerHour(t, ev).total, [t, ev]);
-  const vals = econ.value ? { ...econ.value.values, ...scoring.value.values } : null;
-  const recs = useMemo(() => recommend(t, ev, rows, fightWeight.value, gpr, stonePerHarvest, vals), [t, ev, rows, fightWeight.value, gpr, JSON.stringify(vals)]);
-  const flipRef = useFlip(recs.map((r) => String(r.row.id)));
 
   const findOnMap = (id: number) => { selected.value = id; go('town'); };
   const paths = [...rows].filter((r) => r.maxLevel > 1 || r.state === 'busy').sort((a, b) => (bdef(a.type)?.cat ?? '').localeCompare(bdef(b.type)?.cat ?? '') || a.name.localeCompare(b.name));
 
   return (
     <div class="upgrades">
+      <h1 class="visually-hidden">Buy next</h1>
+      <BuyNextPanel />
+
       <section class="ledger" aria-labelledby="have-h">
-        <h1 id="have-h" class="visually-hidden">Upgrades</h1>
+        <h2 id="have-h">What you have and make</h2>
         <dl class="facts wide">
           {RES.map((r) => (
             <div key={r}><dt>{resName(r).replace(/^./, (c) => c.toUpperCase())} in store</dt><dd>{num(t.resources[r] ?? 0)}</dd></div>
@@ -74,43 +50,6 @@ export function Upgrades() {
         <p class="hint">Income per hour comes from staffed workstations and houses whose character has the ability on, limited by how fast the tiles in their range regrow (game data). Gold comes from runs: {num(avgGold)} per run is your average so far ({num(t.total_resources_ever.kGold)} gold over {t.stats.NumBattlesPlayed} runs); change it to plan.</p>
       </section>
 
-      <section class="rec" aria-labelledby="rec-h">
-        <div class="rec-head">
-          <h2 id="rec-h">Recommended order</h2>
-          <label class="slider">
-            <span>Income first</span>
-            <input type="range" min={0} max={1} step={0.05} value={fightWeight.value} aria-label="Balance between income and fighting power"
-              onInput={(e) => { fightWeight.value = Number((e.currentTarget as HTMLInputElement).value); }} />
-            <span>Fighting power first</span>
-          </label>
-        </div>
-        <p class="hint">{vals
-          ? `Ranked by benefit for each gold equivalent of cost, with the values the score uses (1 stone = ${num1(vals.kStone ?? 0)} gold, 1 wood = ${(vals.kWood ?? 0).toFixed(2)}, 1 wheat = ${(vals.kWheat ?? 0).toFixed(2)}; change them under "How the score counts" on the Town sheet).`
-          : 'Ranked by benefit for each unit of scarce cost. Gold and stone count in full (stone at its top market price, 40 gold); wheat and wood count a tenth while your store covers them.'}</p>
-        {recs.length ? (
-          <ol class="rank" ref={flipRef}>
-            {recs.map((r, i) => (
-              <li key={r.row.id} data-k={String(r.row.id)} class={`rank-row state-${r.row.state}`}>
-                <span class="rank-no">{i + 1}</span>
-                <span class="rank-name">
-                  <button type="button" class="linkish" onClick={() => findOnMap(r.row.id)}><BuildingIcon type={r.row.type} size={20} />{r.row.name}</button>
-                  <span class="muted"> level {r.row.level} to {r.row.level + 1}</span>
-                </span>
-                <span class="rank-benefit">{r.benefitText}</span>
-                <span class="rank-cost">{costText(r.row.cost)}</span>
-                <span class="rank-when">
-                  {r.row.state === 'afford' ? 'Affordable now' : [
-                    `Short ${costText(r.row.shortBy)}`,
-                    r.runsToAfford ? `about ${r.runsToAfford} ${r.row.shortBy.kGold ? (r.runsToAfford === 1 ? 'run' : 'runs') : (r.runsToAfford === 1 ? 'harvest' : 'harvests')}` : '',
-                    r.hoursToAfford ? duration(r.hoursToAfford) : '',
-                  ].filter(Boolean).join(', ')}
-                </span>
-                <span class="rank-pts muted">{bdef(r.row.type)?.upgradePts[r.row.level - 1] ?? '?'} bounces to build</span>
-              </li>
-            ))}
-          </ol>
-        ) : <p class="muted">No upgrade can be bought right now: everything is at its top level or under construction.</p>}
-      </section>
 
       <section aria-labelledby="path-h">
         <h2 id="path-h">Every building's upgrade path</h2>

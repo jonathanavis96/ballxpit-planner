@@ -18,6 +18,8 @@
                                 layout + harvest in one command, game open or closed (helper/now.py)
   python3 -m helper agent-check [--inline] [--shot]
                                 start the job agent on the game PC, time a few read-only calls, close it
+  python3 -m helper mem-probe [--mem-secs N]
+                                check the read-only memory trace's layout on the running game (helper/memtrace.py)
 Options may come before or after PLAN.json. In remote mode the harvest and now jobs run through one agent connection
 (helper/agent.py); --no-agent uses the old one-ssh-per-call path.
 """
@@ -32,13 +34,15 @@ def make_parser():
     ap = argparse.ArgumentParser(prog=config.CMD, description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("cmd", nargs="?", default="serve",
-                    choices=["serve", "selftest", "status", "backups", "fake", "harvest", "now", "agent-check"])
+                    choices=["serve", "selftest", "status", "backups", "fake", "harvest", "now", "agent-check",
+                             "mem-probe"])
     ap.add_argument("plan", nargs="?", help="harvest: the plan file (launch_exact from tools/layout.py)")
     ap.add_argument("--keys", action="store_true", help="harvest: move the launcher with the arrow keys instead of "
                                                          "writing the launch into the save")
     ap.add_argument("--dry-run", action="store_true", help="harvest: aim and check, never launch")
     ap.add_argument("--apply-layout", action="store_true", help="harvest: also write the plan's positions")
     ap.add_argument("--any-order", action="store_true", help="harvest: launch even if the worker order differs")
+    ap.add_argument("--model-aim", action="store_true", help="harvest: when the preview line is too short to read, launch on the camera model alone (launcher x is written into the save)")
     ap.add_argument("--no-record", action="store_true", help="harvest: no screen recording")
     ap.add_argument("--no-trim", action="store_true", help="harvest/now: keep only the untrimmed recording")
     ap.add_argument("--no-downloads", action="store_true", help="harvest/now: do not copy the trimmed recording to "
@@ -50,6 +54,9 @@ def make_parser():
     ap.add_argument("--aim", help="now --search: scripted | human (default scripted: this job aims)")
     ap.add_argument("--inline", action="store_true", help="agent-check: run the agent in the ssh session (no desktop)")
     ap.add_argument("--shot", action="store_true", help="agent-check: also capture the game monitor once")
+    ap.add_argument("--mem-trace", action="store_true", help="harvest/now: record the read-only memory trace of the "
+                                                             "harvest (helper/memtrace.py) into the job")
+    ap.add_argument("--mem-secs", type=float, default=0, help="mem-probe: also trace this many seconds")
     ap.add_argument("--setup", action="store_true", help="write helper/config.json")
     ap.add_argument("--config", default=config.CONFIG_PATH)
     ap.add_argument("--port", type=int)
@@ -89,6 +96,15 @@ def main(argv=None):
             return 2
         return agent_check.main(host, environ.get("BALLXPIT_REMOTE_DIR") or cfg.get("remote_work_dir"),
                                 inline=args.inline, shot=args.shot)
+    if args.cmd == "mem-probe":
+        from os import environ
+        from . import memtrace
+        cfg = config.load(args.config)
+        host = environ.get("BALLXPIT_SSH_HOST") or cfg.get("ssh_host")
+        if not host:
+            print("mem-probe needs the game PC: set BALLXPIT_SSH_HOST or ssh_host in the config", file=sys.stderr)
+            return 2
+        return memtrace.main(host, environ.get("BALLXPIT_REMOTE_DIR") or cfg.get("remote_work_dir"), secs=args.mem_secs)
 
     import os
     if not os.path.exists(args.config):
@@ -188,8 +204,8 @@ def run_harvest_cli(args):
     try:
         game = Game(cfg, host)
         opts = {"mode": "keys" if args.keys else "save", "dry_run": args.dry_run, "apply_layout": args.apply_layout,
-                "any_order": args.any_order, "record": not args.no_record, "trim": not args.no_trim,
-                "downloads": not args.no_downloads}
+                "any_order": args.any_order, "model_aim": args.model_aim, "record": not args.no_record, "trim": not args.no_trim,
+                "downloads": not args.no_downloads, "mem_trace": args.mem_trace or None}
         try:
             if args.cmd == "now":
                 from . import now

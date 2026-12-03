@@ -815,7 +815,7 @@ export const simCount = { harvests: 0 };
 
 /** harvest_sim.run_py: the harvest loop on a Pack (bit-identical with Python and harvest_core.c). */
 export function run(P: Pack, lx: number, ax: number, ay: number, seed = 0, trace = false, held0: Int32Array | null = null,
-  seen: Seen | null = null, events: RunEvent[] | null = null): RunResult {
+  seen: Seen | null = null, events: RunEvent[] | null = null, at: [number, number, number, number, number][] | null = null): RunResult {
   simCount.harvests++;
   const n = P.n;
   const sRay = seen?.ray, sPick = seen?.pick, sShape = seen?.shape;
@@ -1130,6 +1130,7 @@ export function run(P: Pack, lx: number, ax: number, ay: number, seed = 0, trace
         by[k] = ny_;
         if (paths && hitS !== EMPTY) paths[wi].push([nx_, ny_, t]);
         if (events && hitS !== EMPTY) events.push([t, wi, hitS, 0, bsp[k]]);
+        if (at && hitS !== EMPTY) at.push([t, wi, hitS, nx_, ny_]); // run_py's log ("at", t, wi, hit_s, nx_, ny_): the pocket check
         sub++;
       }
       if (removed) {
@@ -1299,6 +1300,8 @@ export interface Ensemble {
   took: number[];
   bp_by: number[];
   runs: number;
+  /** Per building, the share of the runs that bounced on it (wheat: touched it) at least once. */
+  hit: number[];
 }
 
 /**
@@ -1330,13 +1333,14 @@ export interface RunCore {
 
 /** harvest_sim.aggregate_runs: ensembleStock's means over runs, in the order given (bit-identical to a fresh ensemble). */
 export function aggregateRuns(resOf: (string | null)[], n: number, results: RunCore[]): Ensemble {
-  const accB = new Float64Array(n), accT = new Float64Array(n), accP = new Float64Array(n);
+  const accB = new Float64Array(n), accT = new Float64Array(n), accP = new Float64Array(n), accH = new Float64Array(n);
   let gold = 0.0;
   for (const r of results) {
     for (let i = 0; i < n; i++) {
       accB[i] += r.bounces[i];
       accT[i] += r.took[i];
       accP[i] += r.bp[i];
+      if (r.bounces[i] > 0) accH[i] += 1;
     }
     gold += r.gold;
   }
@@ -1353,6 +1357,7 @@ export function aggregateRuns(resOf: (string | null)[], n: number, results: RunC
   return {
     collected: coll, bp: bpSum / m, gold: gold / m, bounces: Array.from(accB, (v) => v / m),
     took: Array.from(accT, (v) => v / m), bp_by: Array.from(accP, (v) => v / m), runs: m,
+    hit: Array.from(accH, (v) => v / m),
   };
 }
 

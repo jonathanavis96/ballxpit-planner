@@ -1,7 +1,6 @@
 import { useEffect } from 'preact/hooks';
-import { engine } from './engine';
-import { searchEngine } from './engine/flags';
-import { canRedo, canUndo, demo, engineRan, go, helperStatus, map, playMode, redo, route, ROUTES, simHelper, town, undo } from './state';
+import { engineName } from './engine';
+import { canRedo, canUndo, demo, go, helperStatus, map, playMode, redo, route, ROUTES, simHelper, town, undo } from './state';
 import { DemoTour } from './components/DemoTour';
 import { Start } from './screens/Start';
 import { TownScreen } from './screens/Town';
@@ -17,13 +16,6 @@ import { CrtToggle } from './components/CrtToggle';
 const ROUTE_ICON: Record<string, string> = {
   town: 'map', optimise: 'bolt', apply: 'download', upgrades: 'steps', characters: 'info', harvest: 'harvest',
 };
-
-/** The engine in a few words: the one that ran the last search, else the one that will. */
-function engineLabel(): string {
-  if (engine.name.startsWith('Python')) return 'Python adapter';
-  const ran = engineRan.value ?? (searchEngine() === 'rust' ? 'rust' : 'ts');
-  return ran === 'rust' ? 'Rust (WebAssembly)' : 'TypeScript';
-}
 
 export function App() {
   const r = route.value;
@@ -87,8 +79,8 @@ export function App() {
 
       <footer class="colophon">
         <p title="Every icon and picture here is drawn for this site; only with your helper connected do character pictures come from your own copy of the game.">Unofficial fan tool. Not affiliated with the developers of BALL x PIT.</p>
-        <p>Nothing is uploaded. Engine: {engineLabel()}. <a href={SOURCE_URL} rel="noopener">Source code</a></p>
-        <p class="colophon-credit">Made by <a href={AUTHOR_URL} rel="noopener">Jonathan Avis</a>. Hosted by <a href={HOST_URL} rel="noopener">alldonesites.com</a></p>
+        <p>Nothing is uploaded. Engine: {engineName.value}. <a href={SOURCE_URL} rel="noopener">Source code</a></p>
+        <p class="colophon-credit">Made by <a href={AUTHOR_URL} rel="noopener">the maintainer Avis</a>. Hosted by <a href={HOST_URL} rel="noopener">alldonesites.com</a></p>
       </footer>
     </div>
   );

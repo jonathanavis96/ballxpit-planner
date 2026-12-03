@@ -1,6 +1,6 @@
 ---
 name: BALL x PIT Planner
-description: The town at the bottom of a dug pit. Warm earth, wheat-gold actions, ember for change, our own pixel icons, a map and a 3D model of the same town.
+description: The town at the top of the pit. Warm earth, wheat-gold actions, ember for change, our own pixel icons, a map and a 3D model of the same town.
 colors:
   pit-0: "#0e0a07"
   pit-1: "#17110c"
@@ -57,8 +57,8 @@ spacing: { 1: "4px", 2: "8px", 3: "12px", 4: "16px", 5: "24px", 6: "36px", 7: "5
 
 ## Overview
 
-The town sits at the bottom of a dug pit. The page is dark earth (`pit-0` to `pit-3`), lit warmly from above (a faint
-gold wash at the top of the page, like daylight at the pit's mouth). The town itself is the dirt floor (`dirt`) inside
+The town stands at the top of the pit. The page is the dark earth around and below it (`pit-0` to `pit-3`), lit warmly from above (a faint
+gold wash at the top of the page, like daylight over the town). The town itself is the dirt floor (`dirt`) inside
 hatched rock (`rock`). Panels are slabs of earth: a 1 px `seam` edge, a soft top highlight and an offset shadow.
 
 It is game-adjacent, not a copy of the game: every icon and picture is drawn for this site (pixel glyphs on a 10 x 10

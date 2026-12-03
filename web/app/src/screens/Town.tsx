@@ -29,7 +29,7 @@ const OVERLAY_LABELS: [keyof Overlays, string][] = [
 export function OverlayToggles() {
   return (
     <details class="menu">
-      <summary class="btn btn-s"><UIIcon name="layers" /> Show</summary>
+      <summary class="btn btn-s"><UIIcon name="layers" /> <span class="btn-text">Show</span></summary>
       <fieldset class="menu-pop">
         <legend class="visually-hidden">What to draw on the map</legend>
         {OVERLAY_LABELS.map(([k, label]) => (

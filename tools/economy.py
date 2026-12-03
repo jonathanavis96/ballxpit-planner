@@ -65,7 +65,7 @@ exposed scaffolds x value. Values are in gold equivalents and derived from the s
 worth the hours of income it takes to earn one unit (1 / income per hour), times how much of the shopping list
 (next upgrade of every building plus owned blueprints not built) the stock in hand does not cover (at least 0.1),
 normalised so gold = 1. Market floor (market_floor): once the town owns a built Market, a resource it can sell is
-worth at least what selling one unit pays (MARKET_SELL x V[gold]), so surplus wheat, wood and stone count as gold
+worth at least what selling the next unit pays (market_price at the save's MarketResources x V[gold]), so surplus wheat, wood and stone count as gold
 instead of falling to the surplus floor. XP, build points and stat points have no market; their defaults are
 judgement calls (see DEFAULT_VALUES) and every value can be overridden. A goal (opts goal: build, stone or gold;
 GOALS) multiplies the value of what the player is saving for by goal_weight (default 4) before overrides; balanced
@@ -76,6 +76,8 @@ it misses (site_shortfall), and layout.py rejects a final layout with a site sho
 """
 import argparse
 import json
+import math
+import struct
 import os
 import sys
 
@@ -109,8 +111,30 @@ DEFAULT_OPTS = {
     #                               average, and one the town has a harvester for must be in a harvester's range ...
     "market": "save",             # Market for the value floor: 'save' (the save's own, built), 'none', or a shown
     #                               level 1-3 (what-if: as if the town owned one at that level)
-    "market_sell_share": 1.0,     # share of the listed sell price the floor uses (selling lowers the price; see MARKET)
-    "dead_penalty": 200.0,        # ... gold equivalents per hour off per tile out of range + x the bounce share missed
+    "market_sell_share": 1.0,     # share of the next unit's sell price the floor uses (a what-if; see Market below)
+    "dead_penalty": 400.0,        # ... gold equivalents per hour off per tile out of range + x the bounce share missed
+    #                               (200 until 3 Dec: the search traded the rule for a few points of production)
+    "dead_min_hit": 0.875,        # ... and must be bounced (wheat: touched) in at least this share of the simulated
+    #                               harvests (7 of 8 scripted, 11 of 12 human): an average alone passed 8 boulders in
+    #                               a corner the workers never reached (harvest of 2 Dec 23:42: 34 stone, forecast 62).
+    #                               A tile out of every harvester's range passes when it is bounced that reliably
+    #                               (3 Dec: wheat that cannot fit round the Farms goes in the bounce path)
+    "site_range_harvests": 2,     # a scaffold harvester (Farm, Lumberyard) covers its range for tile_rule once the
+    #                               harvest finishes it within this many harvests (site_finish x this >= 1)
+    # the reference layout rules of 3 Dec (all 0 here; layout.py's command line turns them on, see layout.RULE_DEFAULTS):
+    "fort_site_penalty": 0.0,     # FORTRESS HUB: per build site (scaffold, upgrade in progress) out of the range of
+    #                               the active Iron Fortress (its bounces give every site in range bonus points)
+    "fort_hub_weight": 0.0,       # ... and x the value of the points the Fortress could still hand each site in its
+    "fort_site_potential": 30.0,  # range beyond this harvest's, capped at this many a harvest (the median next site:
+    #                               UpgradeTgt and NumScaffoldBounces of the game data both have median 30)
+    "inert_bounce_penalty": 0.0,  # WALLS THAT EARN: per simulated bounce (per harvest, x harvests per hour) on a
+    #                               building whose bounce does nothing (inert: not a resource tile, build site, staffed
+    #                               Gold Mine, or active Haunted House / Monastery / Iron Fortress / launch-lane house)
+    "site_job_penalty": 0.0,      # opt-in (site_jobless): gold equivalents per hour off per scaffold harvester the
+    #                               harvest finishes within site_range_harvests that has nothing to harvest once built
+    #                               (off by default: on the 01:22 save of 3 Dec every wheat tile but two was drained by
+    #                               Farm #24 and a house, so a Farm #95 among them adds nothing; the model's own
+    #                               site_future already pays what it would add)
 }
 # --goal: the value key a goal multiplies by goal_weight (balanced: the derived values as they are). build: build
 # points (scaffolds and upgrades in progress), stone: stone (e.g. the 70-stone Iron Fortress), gold: gold (the other
@@ -137,17 +161,26 @@ DEFAULT_VALUES = {
 # (kSavanna); upgrades 500 then 750 gold (data/buildings.json, native GetUpgradeCost). Level 1 "Unlocks the ability
 # to exchange gold for other resources", levels 2-3 "Improve exchange rates" (bld_market_desc / _upgdesc). It
 # trades kWheat, kWood and kStone both ways for gold (not crystal); the save keeps its state in MarketResources.
-# The prices come from BuildingUtl.GetSellCost(ResourceType) (RVA 0x1806fd430) and GetBuyCost (0x1806fc980), which
-# index a static int array that BuildingUtl's static constructor fills: the emulator (tools/native_values.py) has
-# not recovered it (both read unmapped static storage: native_values.json globals.market_*_cost), and
-# ApplyDescParams gives the level only as a "bonus" param of UpgradeLvl + 1 (desc_params.json kMarket: 1/2/3),
-# not the price. So the prices here are the wiki's [W-Market] (source=wiki, notes/research.md): sell wheat 4,
-# wood 10, stone 40 gold (buy 18 / 45 / 180), which players also report as the maxed-out trade [G-Niko]; the
-# levels' "improve exchange rates" step is not known, so every level uses them. Selling lowers the price until it
-# recovers (lots up to 10,000; the full reset is said to take 13 runs [G-Zarcos]); market_sell_share scales the
-# floor for that. Replace MARKET_SELL with GetSellCost's array (per level if it depends on it) once recovered.
+# Selling, read from the game's code on 3 Dec (data/raw/cpp2il ISIL, GameAssembly.dll constants, global-metadata.dat):
+#  - MarketUI.MyUpdate: while Shift is held (KeyCode 304/303) SetMultiplier(100): the quantity buttons 1, 5, 10, 25,
+#    100 become 100, 500, 1,000, 2,500, 10,000 (there is no 5,000 order: that is two of 2,500).
+#  - MarketUI.SelectItem (a sell item): needs the whole quantity in stock (GetNumResources >= TgtQuantity), pays
+#    GetSellCost(rt) x quantity in gold (ONE price for the whole order, the price before it), then
+#    MetaSaveData.MarketResources[rt] += quantity (a purchase subtracts it).
+#  - BuildingUtl.GetSellCost (0x1806fd430): base = RoundToInt((BuildingMgr.MarketLvl x 0.05 + 0.1) x SellCosts[rt]),
+#    MarketLvl = the Market's UpgradeLvl (the save's upgrade_lvl: shown level - 1), SellCosts = the static int[5]
+#    BuildingUtl's .cctor fills by InitializeArray = [gold 1, wheat 20, wood 50, stone 200, gem 1]
+#    (global-metadata.dat 0x7fcee4). With m = MarketResources[rt] > 1 the price is
+#    max(1, RoundToInt((1 - 0.01 x Math.Log(m, 1.1)) x base)): about 1 % less per 10 % more sold.
+#  - BuildingMgr.PassDay: every day MarketResources[i] /= 2 (rounded toward 0): the price recovers by halving.
+# So at level 3 stone sells for 40 with nothing sold lately (Matzel's 10,000 for 400,000 is one such order), 7
+# after 2,500, 1 after 10,000; 10,000 sold takes 13 days (a day passes per run) to halve back to 1, which is the
+# "full reset in 13 runs" players report [G-Zarcos]. Selling 5,000 as two Shift orders of 2,500 pays 100,000 + 17,500
+# (40 then 7 a unit). MARKET_BUY below is still the wiki's (GetBuyCost not read yet).
 MARKET_TYPE = "kMarket"
-MARKET_SELL = {"kWheat": 4, "kWood": 10, "kStone": 40}   # gold per unit sold, any level (source=wiki, see above)
+MARKET_SELL_COSTS = {"kGold": 1, "kWheat": 20, "kWood": 50, "kStone": 200, "kGem": 1}  # BuildingUtl SellCosts
+MARKET_SELLABLE = ("kWheat", "kWood", "kStone")  # what the floor raises (gold is gold; the Market trades no crystal)
+MARKET_SHIFT = 100                               # MarketUI: the quantity multiplier while Shift is held
 MARKET_BUY = {"kWheat": 18, "kWood": 45, "kStone": 180}  # gold per unit bought (not used by the floor)
 MARKET_MAX_LVL = 3
 
@@ -168,12 +201,41 @@ def market_level(save, opts=None):
     return max(lv) if lv else None
 
 
-def market_sell(lvl, opts=None):
-    """{resource: gold one unit sells for} at a Market of shown level lvl (None: no Market, {})."""
+def _f32(x):
+    return struct.unpack("<f", struct.pack("<f", x))[0]
+
+
+_LOG_BASE = _f32(1.1)  # GetSellCost passes the float 1.1 to Math.Log(double, double)
+
+
+def market_price(rt, lvl, sold=0):
+    """Gold one unit of rt sells for (BuildingUtl.GetSellCost) at a Market of shown level lvl when MarketResources[rt]
+    = sold: float32 arithmetic and Mathf.RoundToInt (round half to even) as the game does it."""
+    base = round(_f32(_f32(_f32(0.05) * (lvl - 1) + _f32(0.1)) * MARKET_SELL_COSTS[rt]))
+    if sold <= 1:
+        return base
+    f = _f32(_f32(1.0) - _f32(_f32(math.log(sold) / math.log(_LOG_BASE)) * _f32(0.01)))
+    return max(1, round(_f32(f * base)))
+
+
+def market_order(rt, lvl, sold, qty):
+    """One sale of qty units (MarketUI.SelectItem): (gold paid, MarketResources[rt] after it)."""
+    return market_price(rt, lvl, sold) * qty, sold + qty
+
+
+def market_day(sold):
+    """MarketResources after one day passes (BuildingMgr.PassDay: halved, rounded toward 0)."""
+    return int(sold / 2)
+
+
+def market_sell(lvl, opts=None, sold=None):
+    """{resource: gold the next unit sells for} at a Market of shown level lvl with MarketResources `sold` ({resource:
+    units}, the save's market_resources; default none sold), x market_sell_share (None: no Market, {})."""
     if lvl is None:
         return {}
     k = opts_with(opts)["market_sell_share"]
-    return {r: p * k for r, p in MARKET_SELL.items()}
+    sold = sold or {}
+    return {r: market_price(r, lvl, sold.get(r, 0)) * k for r in MARKET_SELLABLE}
 
 
 def market_floor(V, sell):
@@ -251,6 +313,9 @@ def building_model(b, save, opts, roles, workers):
         if kind == "workstation":
             w = 1.0 if (b.planned or workers.get(b.id)) else 0.0
             lvl = b.lvl
+            if not w and b.state == "kScaffold":
+                # a scaffold harvests nothing until built; then the player staffs it, as a planned one (site_future)
+                out["harv_built"] = (res, lvl + 1, _at(n.get("TaskTgtSecs"), lvl), 1.0)
         else:
             w, lvl = w_house, max(tier - 1, 0)
         out["harv"] = (res, lvl + 1, _at(n.get("TaskTgtSecs"), lvl), w)
@@ -263,6 +328,13 @@ def building_model(b, save, opts, roles, workers):
         out["aura_w"] = w_house
     if ro.get("launch"):
         out["launch_w"] = w_house
+    if aura == "scaffold" and w_house >= 1 and b.state != "kScaffold":
+        out["fort_bonus"] = _at(n.get("InstStatBonusAmt"), max(tier - 1, 0))  # as harvest_sim's 'fort' effect
+    staffed = b.planned or workers.get(b.id) or (opts.get("staff") or {}).get(b.id)
+    effect = ("tile" in out or needs_bp(b) or (t == "kGoldMine" and staffed)
+              or (t in ("kHauntedHouse", "kMonastery", "kBrickHouse") and w_house >= 1)
+              or (ro.get("launch") and w_house > 0))
+    out["inert"] = not effect
     return out
 
 
@@ -315,10 +387,147 @@ def build_model(L, save, opts, roles, src):
     site_req = [(bp_left(b, by_id.get(b.id)) if u else min(bp_left(b, by_id.get(b.id)), opts["site_min_bp"]))
                 if needs_bp(b) and opts["site_min_bp"] else 0 for b, u in zip(L, unlock)]
     site_w = [opts["unlock_site_weight"] if u else 1.0 for u in unlock]
+    left = [bp_left(b, by_id.get(b.id)) if needs_bp(b) else 0 for b in L]
     tiles = [i for i, m in enumerate(bm) if "tile" in m]
     return {"n": len(L), "b": bm, "tiles": tiles, "src": src, "xp_rate": xp_rate, "bp": bp, "site_req": site_req, "site_w": site_w,
             "bp_mask": sum(1 << i for i, v in enumerate(bp) if v), "opts": opts, "xp_char_h": xp_char_h,
-            "fortress_bp": 4 * opts["fortress_bounces"]}
+            "fortress_bp": 4 * opts["fortress_bounces"], "bp_left": left}
+
+
+def site_finish(M, i, hv, reached=0):
+    """Share (0..1) of the build points site i still needs that one harvest gives it: the simulated harvest's bp_by
+    (hv), or without one bp_per_harvest when the harvest area reaches it. 1 when it needs none."""
+    left = M["bp_left"][i]
+    if left <= 0:
+        return 1.0
+    got = hv["bp_by"][i] if hv is not None else (M["bp"][i] if reached >> i & 1 else 0.0)
+    return min(1.0, got / left)
+
+
+def site_harvesters(M, active, hv, reached=0):
+    """[(k, hitmask, finish)] for the scaffold harvesters of this stage (a Farm or Lumberyard scaffold: harv_built),
+    finish = site_finish."""
+    bm, src = M["b"], M["src"]
+    out = []
+    for k, h in active:
+        i, kind = src[k]
+        if kind == "ws" and "harv_built" in bm[i]:
+            out.append((k, h, site_finish(M, i, hv, reached)))
+    return out
+
+
+def site_future(M, active, built, tile_gd, hv, reached=0, per=None):
+    """Build sites placed for their job once built (3 Dec: Farm #95 finished in a corner with no wheat round
+    it; "surely it should finish building next to placed wheat, as we don't know when the player will recalculate"):
+    {resource: units per hour} a scaffold harvester adds once built (the tiles of its resource in its range: what it
+    takes on top of the harvesters there now, at most their regrowth), weighted by site_finish (the share of its
+    remaining build points this harvest gives: 1 when one harvest finishes it, 0 when the harvest never reaches it).
+    tile_gd: {tile: (regrowth per hour, draw per hour of the harvesters there now)} from evaluate. per: a dict to fill
+    with {layout index: units per hour it adds once built, unweighted} per scaffold harvester."""
+    bm, src = M["b"], M["src"]
+    out = dict.fromkeys(RES, 0.0)
+    extra = {}
+    for k, h, fw in site_harvesters(M, active, hv, reached):
+        if per is not None:
+            per[src[k][0]] = 0.0
+        if fw <= 0 and per is None:
+            continue
+        hres, s, secs, hw = bm[src[k][0]]["harv_built"]
+        if not secs:
+            continue
+        d = hw * s * 3600.0 / secs
+        m = h & built
+        while m:
+            lb = m & -m
+            t = lb.bit_length() - 1
+            m ^= lb
+            gd = tile_gd.get(t)
+            if gd is None or bm[t]["tile"][0] != hres:
+                continue
+            g, draw = gd
+            draw += extra.get(t, 0.0)
+            add = min(g, draw + d) - min(g, draw)
+            if fw > 0:
+                out[hres] += fw * add
+            if per is not None:
+                per[src[k][0]] += add
+            if fw > 0:
+                extra[t] = extra.get(t, 0.0) + d
+    return out
+
+
+def fortress_hub(M, active, built, hv):
+    """FORTRESS HUB (3 Dec: "a main wall early on the launch path and every scaffold and queued upgrade sits
+    within its range"): (potential, out) for the active Iron Fortress of this stage. out: the build sites (scaffolds,
+    upgrades in progress) built in the stage outside its range. potential: build points per harvest the Fortress could
+    still hand the sites in its range beyond what this harvest gives them: per site min(its bounces x bonus,
+    fort_site_potential) - the site's own points this harvest (a site takes nothing past its target, so tonight's small
+    sites waste most of a busy Fortress's points; the next site in range would not). (0, []) without a simulated
+    harvest or an active Fortress."""
+    if hv is None:
+        return 0.0, []
+    bm, src = M["b"], M["src"]
+    cap = M["opts"].get("fort_site_potential", 30.0)
+    for k, h in active:
+        i, kind = src[k]
+        bonus = bm[i].get("fort_bonus")
+        if kind != "aura_scaffold" or not bonus:
+            continue
+        give = hv["bounces"][i] * bonus
+        pot, out = 0.0, []
+        for j, left in enumerate(M["bp_left"]):
+            if left <= 0 or j == i or not built >> j & 1:
+                continue
+            if h >> j & 1:
+                pot += max(0.0, min(give, cap) - hv["bp_by"][j])
+            else:
+                out.append(j)
+        return pot, out
+    return 0.0, []
+
+
+def earning_fortress(M, active, built):
+    """The layout index of the active Iron Fortress of this stage when a build site (scaffold, upgrade in progress)
+    is in its range, else None: a worker held bouncing on it earns its bonus for every site there with no bounce limit
+    (3 Dec: "a pocket that earns is allowed and should be sought")."""
+    bm, src = M["b"], M["src"]
+    for k, h in active:
+        i, kind = src[k]
+        if kind == "aura_scaffold" and bm[i].get("fort_bonus"):
+            if any(left > 0 and j != i and built >> j & 1 and h >> j & 1 for j, left in enumerate(M["bp_left"])):
+                return i
+            return None
+    return None
+
+
+def inert_bounces(M, built, hv):
+    """WALLS THAT EARN (3 Dec: inside the bounce zone, walls with a bounce effect; inert buildings such as
+    the Guild Hall, Adventurer's Guild, Necromancer and trophies outside it): the simulated harvest's mean bounces per
+    harvest on the inert buildings built in this stage (building_model 'inert'); 0 without one."""
+    if hv is None:
+        return 0.0
+    s = 0.0
+    for i, m in enumerate(M["b"]):
+        if m.get("inert") and built >> i & 1:
+            s += hv["bounces"][i]
+    return s
+
+
+def site_jobless(M, active, built, info, reached=0):
+    """The scaffold harvesters the harvest finishes within site_range_harvests that have nothing to harvest once
+    built (site_future adds 0 for them): [layout index]. info: evaluate()'s (its harvest and per-tile regrowth)."""
+    nh = M["opts"].get("site_range_harvests", 0)
+    hv = info.get("harvest")
+    per = {}
+    site_future(M, active, built, info["tile_gd"], hv, reached, per)
+    fin = {M["src"][k][0]: fw for k, _, fw in site_harvesters(M, active, hv, reached)}
+    return [i for i, add in per.items() if add <= 1e-12 and nh and fin[i] * nh >= 1.0 - 1e-9]
+
+
+def site_job_penalty(M, active, built, info, reached=0):
+    """site_job_penalty x len(site_jobless) (0 when the option is 0, the default)."""
+    w = M["opts"].get("site_job_penalty", 0.0)
+    return w * len(site_jobless(M, active, built, info, reached)) if w else 0.0
 
 
 def _regrow_per_h(tts0, bonus, w):
@@ -343,7 +552,8 @@ def evaluate(M, active, reached, built, V=None, detail=False, harvest=None):
             0)}. Then `reached`, bp_per_harvest and the Iron Fortress constant are not used: the simulated harvest
             gives the burst, the build points and the Gold Mine gold. Without it a 'sim' stage has no harvest.
     Returns (value, info): info has 'hourly' and 'burst' per resource, 'xp_h', 'gold_h' (Mansion), 'stat',
-    'bp_h', 'harvest' (the simulated harvest or None) and, with detail, per-tile and per-source breakdowns.
+    'bp_h', 'harvest' (the simulated harvest or None), 'site_h' (site_future: what scaffold harvesters add once built,
+    weighted, in the value but not in 'hourly') and, with detail, per-tile and per-source breakdowns.
     value is None when V is None."""
     bm, src = M["b"], M["src"]
     hph = M["opts"]["harvests_per_hour"]
@@ -356,6 +566,7 @@ def evaluate(M, active, reached, built, V=None, detail=False, harvest=None):
     per_src = {} if detail else None
     per_tile = [] if detail else None
     drained = []
+    tile_gd = {}
     for t in M["tiles"]:
         if not built >> t & 1:
             continue
@@ -379,6 +590,7 @@ def evaluate(M, active, reached, built, V=None, detail=False, harvest=None):
                     if detail:
                         takers.append((k, d, f))
         y = draw if draw < g else g
+        tile_gd[t] = (g, draw)
         hourly[res] += y
         if draw >= g:  # drained: a harvest take is what the harvesters would have taken (F2), not extra
             drained.append(t)
@@ -440,8 +652,9 @@ def evaluate(M, active, reached, built, V=None, detail=False, harvest=None):
             lb = m & -m
             bp_h += M["bp"][lb.bit_length() - 1] * hph
             m ^= lb
+    site_h = site_future(M, active, built, tile_gd, hv, reached)
     info = {"hourly": hourly, "burst": burst, "xp_h": xp_h, "gold_h": gold_h, "stat": stat, "bp_h": bp_h,
-            "harvest": hv}
+            "harvest": hv, "site_h": site_h, "tile_gd": tile_gd}
     if detail:
         info["per_src"], info["per_tile"] = per_src, per_tile
     if V is None:
@@ -450,6 +663,8 @@ def evaluate(M, active, reached, built, V=None, detail=False, harvest=None):
     for r in RES:
         val += V.get(r, 0.0) * (hourly[r] + burst[r] * hph)
     val += V["xp"] * xp_h + V["stat"] * stat + V["bp"] * bp_h
+    for r in RES:
+        val += V.get(r, 0.0) * site_h[r]
     return val, info
 
 
@@ -482,12 +697,19 @@ def tile_rule(M, active, built, hv, reached=0):
         from it every few minutes, so it yields its whole regrowth; bounced only, it sits full between harvests and
         yields at most cap x harvests per hour (wheat l2: 13 of 20-25 per hour, forest l2: 9.4 of 13.3);
       - bounce: unless the harvesters in its range drain it (their draw >= its regrowth), the simulated harvest hv
-        must bounce on it (wheat: touch it) at least dead_min_bounces times on average; without a simulated harvest
+        must bounce on it (wheat: touch it) at least dead_min_bounces times on average and in at least dead_min_hit
+        of its runs (when hv has the runs' hit shares); without a simulated harvest
         (the reach model) it must border the harvest area (`reached`). A drained tile needs no bounce: the harvest
-        would only take what the harvester takes anyway.
+        would only take what the harvester takes anyway;
+      - in the bounce path (3 Dec: wheat that cannot fit round the Farms goes where the workers bounce): a
+        tile out of every harvester's range passes when hv bounces it at least dead_min_bounces on average and in at
+        least dead_min_hit of the runs (in range it still yields more: the score's production);
+      - a scaffold harvester (a Farm or Lumberyard scaffold, site_harvesters) counts as a harvester of its range, for
+        the range and the drain, once this harvest finishes it within site_range_harvests (2) harvests.
     active: [(k, hitmask)] as evaluate(). Returns [(t, range_ok, needs_bounce, bounces or None, share)] for every such
     tile, share = 1 if out of range + the share of dead_min_bounces it misses when it needs a bounce (0: it is fine)."""
     thr = M["opts"]["dead_min_bounces"]
+    thr_hit = M["opts"].get("dead_min_hit", 0.0)
     bm, src = M["b"], M["src"]
     harv = []
     have = set()
@@ -495,7 +717,14 @@ def tile_rule(M, active, built, hv, reached=0):
         if src[k][1] in ("ws", "house"):
             hres, _, secs, hw = bm[src[k][0]]["harv"]
             if hw > 0 and secs:
-                harv.append((k, h))
+                harv.append((k, h, "harv"))
+                have.add(hres)
+    nh = M["opts"].get("site_range_harvests", 0)
+    if nh:
+        for k, h, fw in site_harvesters(M, active, hv, reached):
+            hres, _, secs, _ = bm[src[k][0]]["harv_built"]
+            if secs and fw * nh >= 1.0 - 1e-9:
+                harv.append((k, h, "harv_built"))
                 have.add(hres)
     boost = [(k, h) for k, h in active if src[k][1] == "regrow"]
     out = []
@@ -514,9 +743,9 @@ def tile_rule(M, active, built, hv, reached=0):
         g = _regrow_per_h(tts0, bonus, w)
         draw = 0.0
         inr = False
-        for k, h in harv:
+        for k, h, key in harv:
             if h >> t & 1:
-                hres, s, secs, hw = bm[src[k][0]]["harv"]
+                hres, s, secs, hw = bm[src[k][0]][key]
                 if hres == res:
                     inr = True
                     draw += hw * s * 3600.0 / secs
@@ -528,8 +757,15 @@ def tile_rule(M, active, built, hv, reached=0):
             b = hv["bounces"][t]
             if need and b < thr:
                 share += (thr - b) / thr
+            hit = hv.get("hit")
+            if need and thr_hit and hit is not None and hit[t] < thr_hit:  # a step: hit just below still costs
+                share += 0.5 + 0.5 * (thr_hit - hit[t]) / thr_hit
         elif need and not reached >> t & 1:
             share += 1.0
+        if not range_ok and b is not None and b >= thr and (not thr_hit or hv.get("hit") is None
+                                                            or hv["hit"][t] >= thr_hit):
+            range_ok = True  # in the bounce path: bounced reliably (3 Dec)
+            share -= 1.0
         out.append((t, range_ok, need, b, share))
     return out
 
@@ -629,7 +865,7 @@ def derive_values(save, rates, opts=None, overrides=None):
     for key in keys:
         V[key] *= opts["goal_weight"]
     mlvl = market_level(save, opts)
-    sell = market_sell(mlvl, opts)
+    sell = market_sell(mlvl, opts, save.get("market_resources"))
     raised = market_floor(V, sell)   # after the goal weight: a unit sells for gold, worth V[gold] whatever the goal
     for row in rows:
         row["value"] = V[row["res"]]
@@ -661,7 +897,7 @@ def report(args):
     hph = M["opts"]["harvests_per_hour"]
     if args.json:
         print(json.dumps({"score": sc, "metrics": r1["metrics"], "values": V, "economy": {
-            k: v for k, v in eco.items() if k not in ("per_src", "per_tile")}}, indent=1, default=str))
+            k: v for k, v in eco.items() if k not in ("per_src", "per_tile", "tile_gd")}}, indent=1, default=str))
         return
     nm = {k: f"{b.name}#{b.id}" for k, b in enumerate(L)}
     out = [f"Town economy from {os.path.relpath(args.save, ROOT)} (day {layout.SAVE.get('cur_day')}); "
@@ -778,16 +1014,32 @@ def selftest():
         print(("OK   " if cond else "FAIL ") + msg)
 
     # floor on synthetic values: raises below-price resources only, never gold or crystal
+    # the sell price as the game's code computes it (BuildingUtl.GetSellCost, MarketUI.SelectItem, BuildingMgr.PassDay)
+    lv = {lvl: market_sell(lvl) for lvl in (1, 2, 3)}
+    check(lv == {1: {"kWheat": 2, "kWood": 5, "kStone": 20}, 2: {"kWheat": 3, "kWood": 8, "kStone": 30},
+                 3: {"kWheat": 4, "kWood": 10, "kStone": 40}},
+          f"Market sell prices by level (0.1 + 0.05 x upgrade_lvl of SellCosts 20/50/200): {lv}")
+    g1, m1 = market_order("kStone", 3, 0, 10000)
+    g2a, m2 = market_order("kStone", 3, 0, 2500)
+    g2b, m2 = market_order("kStone", 3, m2, 2500)
+    days, m = 0, m1
+    while m > 1:
+        m, days = market_day(m), days + 1
+    check(g1 == 400000 and market_price("kStone", 3, m1) == 1 and (g2a, g2b) == (100000, 17500) and days == 13,
+          f"one Shift order of 10,000 stone at level 3 pays {g1} (then {market_price('kStone', 3, m1)} a unit); 5,000 as "
+          f"two orders of 2,500 pays {g2a} + {g2b}; 10,000 sold halves back to 1 in {days} days")
     V = {"kGold": 1.0, "kWheat": 0.25, "kWood": 12.0, "kStone": 9.6, "kGem": 0.0}
-    raised = market_floor(V, market_sell(1))
+    raised = market_floor(V, market_sell(3))
     check(V == {"kGold": 1.0, "kWheat": 4, "kWood": 12.0, "kStone": 40, "kGem": 0.0} and set(raised) == {"kWheat",
-          "kStone"}, "market_floor raises wheat to 4 and stone to 40, keeps wood 12 (above 10), gold and crystal")
+          "kStone"}, "market_floor (level 3) raises wheat to 4 and stone to 40, keeps wood 12 (above 10), gold and crystal")
     V = {"kGold": 4.0, "kWheat": 0.1, "kWood": 0.1, "kStone": 100.0}
     market_floor(V, market_sell(3))
     check(V == {"kGold": 4.0, "kWheat": 16, "kWood": 40, "kStone": 160}, "the floor scales with V[gold] (goal gold x4)")
     check(market_sell(None) == {} and market_floor({"kGold": 1.0, "kStone": 1.0}, {}) == {}, "no Market: no floor")
-    check(market_sell(2, {"market_sell_share": 0.5}) == {"kWheat": 2, "kWood": 5, "kStone": 20},
+    check(market_sell(3, {"market_sell_share": 0.5}) == {"kWheat": 2, "kWood": 5, "kStone": 20},
           "market_sell_share scales the prices")
+    check(market_sell(3, sold={"kStone": 2500}) == {"kWheat": 4, "kWood": 10, "kStone": 7},
+          "the floor uses the save's MarketResources: stone after 2,500 sold sells for 7")
     # which Market the save owns
     mk = lambda st, lv: {"buildings": [{"type": "kMarket", "state": st, "upgrade_lvl": lv}]}  # noqa: E731
     check(market_level(mk("kNormal", 0)) == 1 and market_level(mk("kUpgrading", 1)) == 2
@@ -810,12 +1062,13 @@ def selftest():
             v0, w0 = values_for(path, "none", goal)
             vs, ws = values_for(path, "save", goal)
             v1, w1 = values_for(path, "1", goal)
+            p1 = market_sell(1)
             good = (ws["market_lvl"] is None and vs == v0 and w1["market_lvl"] == 1
-                    and all(v1[r] >= MARKET_SELL[r] * v1["kGold"] - 1e-9 for r in MARKET_SELL)
-                    and all(v1[r] == max(v0[r], MARKET_SELL[r] * v0["kGold"]) for r in MARKET_SELL)
-                    and all(v1[k] == v0[k] for k in v0 if k not in MARKET_SELL))
+                    and all(v1[r] >= p1[r] * v1["kGold"] - 1e-9 for r in p1)
+                    and all(v1[r] == max(v0[r], p1[r] * v0["kGold"]) for r in p1)
+                    and all(v1[k] == v0[k] for k in v0 if k not in p1))
             check(good, f"{name} goal {goal}: no Market in the save; with one, wheat/wood/stone = max(derived, "
-                        f"price x gold) ({', '.join(f'{RES_NAME[r]} {v0[r]:.3g}->{v1[r]:.3g}' for r in MARKET_SELL)})")
+                        f"price x gold) ({', '.join(f'{RES_NAME[r]} {v0[r]:.3g}->{v1[r]:.3g}' for r in p1)})")
     return ok
 
 

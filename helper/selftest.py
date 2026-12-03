@@ -586,50 +586,141 @@ class HarvestTests(Base):
         self.assertIn("summary.png", j["result"]["frames"])
         self.assertEqual(self.clicks()[-2:], [(1278, 862), (1278, 1142)])
 
-    def test_exact_pair_logged_and_refitted(self):
-        """After the launch the job appends the exact pair and refits the calibration (here on copies: the real
-        data/harvest-aim-log.jsonl and data/harvest-calib.json are never touched by the selftest)."""
+    def on_copies(self):
+        """The aim log and the camera model swapped for copies in self.tmp (the real data/harvest-aim-log.jsonl and
+        data/harvest-model.json are never touched by the selftest); returns (restore, real bytes by path)."""
         import harvest_aim as ha
-        real = {p: open(p, "rb").read() for p in (ha.AIM_LOG_PATH, ha.CALIB_PATH)}
-        old = ha.AIM_LOG_PATH, ha.CALIB_PATH
+        import harvest_model as hm
+        real = {p: open(p, "rb").read() for p in (ha.AIM_LOG_PATH, hm.MODEL_PATH)}
+        old = ha.AIM_LOG_PATH, hm.MODEL_PATH
         ha.AIM_LOG_PATH = os.path.join(self.tmp, "aim-log.jsonl")
-        ha.CALIB_PATH = os.path.join(self.tmp, "calib.json")
+        hm.MODEL_PATH = os.path.join(self.tmp, "model.json")
+        with open(ha.AIM_LOG_PATH, "wb") as f:
+            f.write(real[old[0]])
+        with open(hm.MODEL_PATH, "wb") as f:
+            f.write(real[old[1]])
+
+        def restore():
+            ha.AIM_LOG_PATH, hm.MODEL_PATH = old
+            for p, data in real.items():
+                self.assertEqual(open(p, "rb").read(), data, f"{p} changed by the selftest")
+        return restore, real[old[0]]
+
+    def test_exact_pair_logged_and_refitted(self):
+        """After the launch the job appends the exact pair (with its view and measured aim error) and refits the
+        camera model (on copies). The standard view had no pair: the job says so loudly (UNCALIBRATED) and aims only
+        because the camera guard passed."""
+        import harvest_aim as ha
+        import harvest_model as hm
+        restore, log0 = self.on_copies()
         try:
-            with open(ha.AIM_LOG_PATH, "wb") as f:
-                f.write(real[old[0]])
-            with open(ha.CALIB_PATH, "wb") as f:
-                f.write(real[old[1]])
             self.fake.log_pairs = True
             j = self.harvest()
             self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+            self.assertTrue(j["result"]["view"]["uncalibrated"])
+            self.assertTrue(j["result"]["camera"]["guard"]["ok"])
+            self.assertTrue(any("UNCALIBRATED VIEW" in x for x in j["log"]), j["log"])
             lines = [json.loads(x) for x in open(ha.AIM_LOG_PATH) if x.strip()]
-            self.assertEqual(len(lines), len(real[old[0]].splitlines()) + 1)
-            self.assertEqual(tuple(lines[-1]["cursor"]), tuple(j["result"]["cursor"]["px"]))
+            self.assertEqual(len(lines), len(log0.splitlines()) + 1)
+            last = lines[-1]
+            self.assertEqual(tuple(last["cursor"]), tuple(j["result"]["cursor"]["px"]))
+            self.assertAlmostEqual(last["view"]["zoom_dist"], hm.ladder_zoom(2), places=6)
+            self.assertLess(abs(last["aim_error_deg"]), 0.01, last)
+            self.assertNotIn("quarantined", j["result"])
+            self.assertFalse(os.path.exists(hm.quarantine_path()))
             cal = j["result"]["calibration"]
             self.assertTrue(cal["written"], cal)
-            self.assertEqual(cal["pairs"] + cal["camera_pairs"], len(lines))
-            self.assertLess(cal["loo_rms"], 0.05)
+            self.assertIsNone(cal["refused"])
+            self.assertEqual(cal["pairs"], len(lines))
+            self.assertEqual(cal["views"][hm.zkey(hm.ladder_zoom(2))]["pairs"], 1)
+            self.assertTrue(all(v["status"] == "ok" for v in cal["views"].values()), cal["views"])
+            e = hm.current_aim_error()
+            self.assertEqual(e["measured"], [last["aim_error_deg"]])
+            self.assertTrue(e["known"] and not e["uncalibrated"], e)
+            # a second harvest at the view, now calibrated: no UNCALIBRATED line
+            self.fake.events.clear()
+            self.fake.screen = "town"  # back in the town after the summary
+            j = self.harvest()
+            self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+            self.assertFalse(j["result"]["view"]["uncalibrated"])
+            self.assertFalse(any("UNCALIBRATED" in x for x in j["log"]), j["log"])
         finally:
-            ha.AIM_LOG_PATH, ha.CALIB_PATH = old
-        for p, data in real.items():
-            self.assertEqual(open(p, "rb").read(), data, f"{p} changed by the selftest")
+            restore()
+
+    def test_outlier_pair_quarantined(self):
+        """The game launched 1 degree off the cursor's aim (a mis-click, a missed notch): the pair is far over its
+        view's limit, so it goes to the quarantine log with the reason, not the aim log; the model is not changed by
+        it, and the current aim error is unknown (worst case for the search), never 0."""
+        import harvest_aim as ha
+        import harvest_model as hm
+        restore, log0 = self.on_copies()
+        try:
+            model0 = open(hm.MODEL_PATH, "rb").read()
+            self.fake.log_pairs = True
+            self.fake.launch_bias_deg = 1.0
+            j = self.harvest()
+            self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+            self.assertIn("over the limit", j["result"]["quarantined"])
+            self.assertTrue(any("PAIR QUARANTINED" in x for x in j["log"]), j["log"])
+            self.assertEqual(open(ha.AIM_LOG_PATH, "rb").read(), log0, "the outlier stayed out of the aim log")
+            q = [json.loads(x) for x in open(hm.quarantine_path()) if x.strip()]
+            self.assertEqual(len(q), 1)
+            self.assertGreater(abs(q[0]["aim_error_deg"]), 0.9)
+            self.assertIn("kept out of the model", q[0]["quarantined"]["reason"])
+            m1 = json.loads(open(hm.MODEL_PATH, "rb").read())
+            m0 = json.loads(model0)
+            self.assertEqual((m1["pairs"], sorted(m1["views"])), (m0["pairs"], sorted(m0["views"])),
+                             "the refit saw only the old pairs")
+            e = hm.current_aim_error()
+            self.assertEqual((e["deg"], e["known"], e["quarantined_recent"]), (None, False, 1), e)
+            self.assertEqual(hm.search_aim_error()[0], hm.SEARCH_WORST_DEG)
+        finally:
+            restore()
+
+    def test_steps_off_the_game_monitor_refused(self):
+        """A pointer step outside the game monitor (2560 x 1509) refuses the whole list before anything runs: the
+        right monitor is his work desktop."""
+        from .host import HostError, check_steps
+        for bad in (["wheel", 2560, 700, -120, 60], ["wheel", 1280, 1509, 120, 60], ["wheel", -1, 700, 120, 60],
+                    ["move", 3000, 400, 200], ["click", 100, -5, 200], ["click_here", 2700, 10, 100]):
+            self.fake.events.clear()
+            self.fake.screen, self.fake.zoom = "harvest", None
+            with self.assertRaises(HostError, msg=bad):
+                self.fake.desktop_steps([["move", 1280, 700, 200], ["wheel", 1280, 700, -120, 60], bad])
+            self.assertEqual(self.fake.events, [], f"nothing ran before {bad} was refused")
+            self.assertIsNone(self.fake.zoom)
+        check_steps([["move", 0, 0, 1], ["wheel", 2559, 1508, 120, 1], ["key", "ESCAPE", 50], ["wait", 10]])
 
     def moved_camera(self, zoom_out=6.0, pan=(0.4, 0.3)):
         import harvest_camera as hc
         cam = hc.load_camera()
         return [float(v) for v in cam["C_base"] - zoom_out * hc.axis(cam) + [pan[0], pan[1], 0.0]]
 
-    def test_harvest_at_another_camera(self):
-        """The game opened harvest mode zoomed out and panned (as at 17:29): the job fits that camera from the wheat
-        fields, aims in it and launches the plan's angle."""
-        self.fake.camera = self.moved_camera()
+    def test_harvest_at_another_zoom(self):
+        """The game opened harvest mode at another zoom (as at 17:29): the wheel takes it out to the limit and then
+        to the standard view; the guard's fit finds that view, the job aims with the model's camera of it and
+        launches the plan's angle."""
+        import harvest_model as hm
+        self.fake.camera = self.moved_camera(zoom_out=6.0, pan=(0.0, 0.0))
         j = self.harvest()
         self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
         r = j["result"]
-        self.assertTrue(r["camera"]["ok"])
-        self.assertLess(math.dist(r["camera"]["C"], self.fake.camera), 0.15, r["camera"])
+        self.assertAlmostEqual(self.fake.zoom, hm.ladder_zoom(2), places=9)
+        self.assertEqual((r["view"]["notches_out"], r["view"]["notches_in"]), (hm.NOTCHES_OUT, 2))
+        wheel = [e for e in self.fake.events if isinstance(e, tuple) and e[:2] == ("step", "wheel")]
+        self.assertEqual([e[4] for e in wheel], [-120] * hm.NOTCHES_OUT + [120] * 2)
+        self.assertTrue(r["camera"]["ok"] and r["camera"]["guard"]["ok"], r["camera"])
         self.assertTrue(r["check"]["ok"])
-        self.assertLess(abs(r["recorded_launch"]["dangle"]), 0.1)
+        self.assertLess(abs(r["recorded_launch"]["dangle"]), 0.01)
+
+    def test_panned_view_stops(self):
+        """The view is panned off the harvest line (an edge pan): after the wheel the guard finds the camera off
+        the standard view and the job stops before aiming."""
+        self.fake.pan = (0.4, 0.3, 0.0)
+        j = self.harvest()
+        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "camera"), json.dumps(j["steps"], indent=1))
+        self.assertIn("not the standard view", j["steps"][-1]["detail"])
+        self.assertIsNone(self.fake.launched_aim)
 
     def test_camera_moved_before_the_aim(self):
         self.fake.camera_after_fit = self.moved_camera(zoom_out=2.0, pan=(0.0, 0.0))
@@ -639,7 +730,7 @@ class HarvestTests(Base):
         self.assertIsNone(self.fake.launched_aim)
 
     def test_no_wheat_in_view_stops(self):
-        self.fake.camera = self.moved_camera(zoom_out=-12.0, pan=(14.0, 10.0))  # zoomed in on an empty corner
+        self.fake.pan = (14.0, 10.0, 0.0)  # panned to an empty corner: no wheat field in the standard view
         j = self.harvest()
         self.assertEqual((j["status"], self.failed_at(j)), ("failed", "camera"))
         self.assertIsNone(self.fake.launched_aim)
@@ -1065,7 +1156,10 @@ class RecordHostTests(unittest.TestCase):
             self.assertEqual(env.get("BALLXPIT_REMOTE_DIR"), "scratchdir")
 
     def test_recorder_script_has_no_hard_coded_pc(self):
-        with open(os.path.join(ROOT, "scripts", "br-rec.sh")) as f:
+        rec = os.path.join(ROOT, "scripts", "br-rec.sh")
+        if not os.path.exists(rec):
+            self.skipTest("scripts/br-rec.sh is not in this tree (the public export leaves out scripts/)")
+        with open(rec) as f:
             body = [ln for ln in f if not ln.lstrip().startswith("#") and "BALLXPIT_" not in ln]
         remote = [ln for ln in body if "ssh " in ln or "scp " in ln]
         self.assertTrue(remote)

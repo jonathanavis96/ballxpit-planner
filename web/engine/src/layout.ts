@@ -19,7 +19,7 @@ import { type Bld, centre, firstHit, occupancy, placeFree, rangeWorld, roles, tx
 import { type Ensemble, type HarvestRun, type RunEvent, Field, sampleStock, simulate, stockFromSave, townBonuses } from "./harvest.js";
 import { Rng } from "./rng.js";
 import { pyMod } from "./py.js";
-import { LABELS, type Rel, type ScoreCtx, buildStart, makeCtx, moved, relations as rel, totalScore } from "./score.js";
+import { LABELS, type Rel, type ScoreCtx, buildStart, makeCtx, moved, relations as rel, repairInfo, totalScore } from "./score.js";
 import { type AnnealResult, type Scorer, anneal, fullScorer, screenSet } from "./search.js";
 import {
   type AimReport, type HarvestCheck, type LaunchExact, type LaunchInfo, aimReport, assignStaff, bestLaunch, fullLaunch,
@@ -366,7 +366,7 @@ export function search(gd: GameData, town: Town, start: Layout | null, opts: Sea
   } else {
     res = anneal(gd, L0, tiles, base, mk, { seed: opts.seed, iters: opts.iters || undefined,
       seconds: opts.iters ? undefined : opts.seconds, deadline: opts.iters ? undefined : opts.deadline, signal: opts.signal,
-      tune: tuneOf(launch), screen: screenOf(ctx, opts.screenZ) },
+      tune: tuneOf(launch), screen: screenOf(ctx, opts.screenZ), repair: repairInfo(ctx, L0) },
     onProgress && ((p) => onProgress({ iters: p.iters, best: p.best, current: p.current, elapsedMs: p.elapsedMs, phase: 1, harvests: p.harvests, changed: p.changed })));
     best = res.layout;
     launchBest = res.launch ?? launch;
@@ -388,7 +388,7 @@ export function search(gd: GameData, town: Town, start: Layout | null, opts: Sea
       const r2 = anneal(gd, best, tiles, base, mk, { seed: opts.seed + 99, movable: ids,
         iters: opts.planIters, seconds: opts.planIters ? undefined : (opts.planSeconds ?? 30),
         deadline: opts.planIters ? undefined : opts.planDeadline, signal: opts.signal,
-        tune: tuneOf(launchBest), screen: screenOf(ctx, opts.screenZ) },
+        tune: tuneOf(launchBest), screen: screenOf(ctx, opts.screenZ), repair: repairInfo(ctx, best) },
       onProgress && ((p) => onProgress({ iters: p.iters, best: p.best, current: p.current, elapsedMs: p.elapsedMs, phase: 2, harvests: p.harvests, changed: p.changed })));
       best = r2.layout;
       launchBest = r2.launch ?? launchBest;

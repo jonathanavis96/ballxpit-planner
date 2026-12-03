@@ -1,7 +1,7 @@
-// Build engine-rs/wasm/pkg-web (the Rust engine in WebAssembly, an optional search engine, off by default:
-// src/engine/flags.ts) when it is missing or older than the Rust sources; --force always builds. Needs the Rust
-// toolchain (rustup, the wasm32-unknown-unknown target, wasm-bindgen-cli 0.2.108; engine-rs/README.md). Without it
-// `npm run build` still succeeds: this prints a note and the app is built with the web/engine search only.
+// Build engine-rs/wasm/pkg-web (the Rust engine in WebAssembly, the app's default engine: src/engine/flags.ts) when it
+// is missing or older than the Rust sources; --force always builds. Needs the Rust toolchain (rustup, the
+// wasm32-unknown-unknown target, wasm-bindgen-cli 0.2.108; engine-rs/README.md). Without it `npm run build` still
+// succeeds, with a warning: the app is built with a stub there and every worker falls back to web/engine, saying so.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -36,7 +36,7 @@ if (process.argv.includes('--force') || !existsSync(pkg) || statSync(pkg).mtimeM
   } catch (err) {
     if (process.argv.includes('--force')) throw err;
     console.warn(`WebAssembly engine not built (${err.message.split('\n')[0]}): ` +
-      (existsSync(pkg) ? 'using the older engine-rs/wasm/pkg-web' : 'the app is built with the web/engine search only'));
+      (existsSync(pkg) ? 'using the older engine-rs/wasm/pkg-web' : 'the app is built without it and runs on web/engine (the fallback)'));
   }
 } else {
   console.log('WebAssembly engine up to date (engine-rs/wasm/pkg-web)');

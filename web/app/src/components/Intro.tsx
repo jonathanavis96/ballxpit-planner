@@ -1,10 +1,10 @@
 // The start page's opening animation: a real town seen from above, as the game shows it. It loops through three
-// scenes on one clock: a harvest of the town as it was saved (workers bouncing, tiles emptying), the planner moving
-// its buildings, and the same harvest on the new layout, each with a short caption and running counts. Drawn with
-// the site's own map (MapView) and icons; the data is src/data/intro.json (scripts/build-intro.ts).
+// scenes on one clock: a harvest of the town as a learning player laid it out (workers bouncing, tiles emptying), the
+// planner moving its buildings, and the same harvest on the new layout, each with a short caption and running counts.
+// Drawn with the site's own map (MapView) and icons; the data is src/data/intro.json (scripts/build-intro.ts).
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { BuildingView } from '../engine';
-import { afterLine, gains, movePoses, MOVE, RATE, timeline, totals, type IntroData } from '../lib/intro';
+import { afterLine, beforeLine, gains, movePoses, MOVE, RATE, timeline, totals, type IntroData } from '../lib/intro';
 import { replayFrame, toReplay, type Replay } from '../lib/replay';
 import type { Layers } from '../lib/scene';
 import { reducedMotion } from '../state';
@@ -62,13 +62,18 @@ function IntroPlayer({ d }: { d: IntroData }) {
   if (t < T.a) {
     const f = replayFrame(reps.before, Math.min(reps.before.duration, t * RATE), d.before.buildings);
     scene = 0; buildings = d.before.buildings; layers = f.layers;
-    caption = 'A real town, one harvest';
-    sub = `${reps.before.workers.length} workers launch from the lift and bounce through the buildings.`;
+    if (d.plan?.novice) {
+      caption = "A learning player's town, one harvest";
+      sub = beforeLine(totals(final.before));
+    } else {
+      caption = 'A real town, one harvest';
+      sub = `${reps.before.workers.length} workers launch from the lift and bounce through the buildings.`;
+    }
     counts = { bounces: f.bounces, bp: bpOf(f.got), got: f.got };
   } else if (t < T.b) {
     const m = movePoses(d.before.buildings, d.after.buildings, (t - T.a) / MOVE);
     scene = 1; buildings = m.buildings; layers = { poses: m.poses, launchX: reps.before.launchX };
-    caption = `The planner moves ${d.moved} buildings`;
+    caption = d.plan?.novice ? `The planner's search moves ${d.moved} buildings` : `The planner moves ${d.moved} buildings`;
     sub = 'Same buildings, same land: only where they stand changes.';
   } else {
     const ft = Math.min(reps.after.duration, (t - T.b) * RATE);

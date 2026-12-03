@@ -40,7 +40,7 @@ import threading
 import time
 
 from . import APP_ID
-from .host import SAVE_SUBDIR, HostError, RemoteHost
+from .host import SAVE_SUBDIR, HostError, RemoteHost, check_steps
 
 AGENT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "agent")
 AGENT_FILES = ("BxpAgent.cs", "agent.ps1")
@@ -433,6 +433,7 @@ class AgentHost(RemoteHost):
         return self.call("click", x=int(x), y=int(y))[0].get("out")
 
     def desktop_steps(self, steps, timeout=300):
+        check_steps(steps)  # the agent checks again against its own monitor
         h, data = self.call("steps", steps=[[str(v) for v in st] for st in steps], timeout=timeout)
         shots, off = {}, 0
         for name, n in zip(h.get("shots") or [], h.get("sizes") or []):
