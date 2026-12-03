@@ -9,8 +9,9 @@ import {
   aimReport, assignStaff, cellsOf, centre, ctxFor, firstHit, footprint, fullLaunch, harvestCheck, harvestViewBlds,
   launchExact, launchInfo, launchOnly, moved, occupancy, ownedTiles, pyHypot, pyRound, pyRoundTo, rangeWorld,
   readSaveWithLaunch, roles, scoreBlds, search as engineSearch, simMode, totalScore, townFromSave, values, validateBlds, W, MOVE_COST,
-  withAim, GOAL_SITE_MIN_BP,
+  withAim, GOAL_SITE_MIN_BP, harvestCadence, helperLaunch,
 } from '@ballxpit/engine';
+import type { HarvestCadence } from '@ballxpit/engine';
 import type { ScoreCtx, SearchRun } from '@ballxpit/engine';
 import type {
   AimViewResult, BestLaunchResult, BuildingView, EconInfo, Evaluation, HarvestCheck, HarvestSummary, HarvestViewResult,
@@ -29,6 +30,8 @@ export interface Loaded {
   /** the save's last launch (LastHarvestX / LastHarvestAim), world units */
   launch: Launch;
   tiles: Set<number>;
+  /** harvests per hour of play estimated from the save (layout.harvest_cadence, the lifetime average): the default rate */
+  cadence: HarvestCadence;
 }
 
 const DEFAULT_LAUNCH: Launch = { x: 18.98130226135254, aim: [0.9053872227668762, 0.42458686232566833] };
@@ -36,13 +39,20 @@ const DEFAULT_LAUNCH: Launch = { x: 18.98130226135254, aim: [0.9053872227668762,
 export function loadSave(gd: GameData, bytes: Uint8Array): Loaded {
   let r;
   try {
-    r = readSaveWithLaunch(bytes, gd);
+    // a decoded save (data/fixtures/*.json, tools/decode_save.py's shape) loads too: tests and screenshots use them
+    r = bytes[0] === 0x7b ? decodedSave(bytes) : readSaveWithLaunch(bytes, gd);
   } catch (e) {
     throw new Error('This file could not be read as a BALL x PIT save (meta1.yankai). ' + (e as Error).message);
   }
   const launch = r.launch && r.launch.x ? r.launch : DEFAULT_LAUNCH;
   const town = { ...r.town, last_harvest: launch } as EngineTown;
-  return { gd, town, launch, tiles: ownedTiles(town) };
+  return { gd, town, launch, tiles: ownedTiles(town), cadence: harvestCadence(town) };
+}
+
+function decodedSave(bytes: Uint8Array): { town: EngineTown; launch: Launch | null } {
+  const town = JSON.parse(new TextDecoder().decode(bytes)) as EngineTown & { last_harvest?: Launch | null };
+  if (!Array.isArray(town.buildings) || !Array.isArray(town.chunks)) throw new Error('not a decoded save');
+  return { town, launch: town.last_harvest ?? null };
 }
 
 // ---------------------------------------------------------------- map (planner.state_payload)
@@ -144,7 +154,7 @@ const cmpStr = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 function engineOpts(S: Loaded, o: ScoreOpts) {
   return {
     scaffold: o.scaffold, extraChunks: o.extraChunks, noReserve: o.noReserve,
-    lookaheadLevels: o.lookaheadLevels ?? 0, harvestsPerHour: o.harvestsPerHour ?? undefined, values: o.values ?? {},
+    lookaheadLevels: o.lookaheadLevels ?? 0, harvestsPerHour: o.harvestsPerHour ?? S.cadence.rate, values: o.values ?? {},
     launch: o.launch ? { x: o.launch.x, aim: o.launch.aim, order: o.launch.order } : S.launch, saveLaunch: S.launch,
     aim: o.aim ?? 'human', wheatTouch: o.wheatTouch, staffTypes: o.staffTypes, harvestRuns: o.harvestRuns, staff: o.staff,
     goal: o.goal ?? 'build', siteMinBp: GOAL_SITE_MIN_BP[o.goal ?? 'build'],
@@ -370,7 +380,8 @@ export function econ(S: Loaded, o: ScoreOpts): EconInfo {
   const { V, why } = values(ctx);
   return {
     values: { ...V }, rows: why.rows.map((r) => ({ ...r, value: r.value ?? 0 })),
-    opts: { lookahead_levels: 0, harvests_per_hour: 0.5 },
+    opts: { lookahead_levels: 0, harvests_per_hour: S.cadence.rate, harvests_per_hour_from: S.cadence.from,
+      harvests_in_save: Number(S.town.num_harvests) || 0, play_hours: (Number((S.town.stats ?? {}).PlayTime) || 0) / 3600 },
   };
 }
 
@@ -406,8 +417,11 @@ export function aimView(S: Loaded, layout: Layout, planned: PlannedBuilding[], o
   if (L.some((b) => b.planned && b.type === 'kGoldMine')) assignStaff(ctx, L, S.tiles, ctx.launch, o.staffTypes ?? {});
   const sc = scoreBlds(ctx, L, S.tiles, base, ctx.launch);
   const full = fullLaunch(S.town, ctx.launch);
+  const h = helperLaunch(ctx, L, S.tiles, base, full, sc.scores!.human);
   return { aimMode: ctx.aim, scores: sc.scores!, launch: worldLaunch(full), launchExact: launchExact(ctx, S.tiles, full),
-    launchInfo: launchInfo(ctx, full), aim: aimReport(ctx, L, S.tiles, full, !!sc.stage2) };
+    launchInfo: launchInfo(ctx, full), aim: aimReport(ctx, L, S.tiles, full, !!sc.stage2),
+    helper: { launch: worldLaunch(h.launch), launchExact: launchExact(ctx, S.tiles, h.launch), launchInfo: launchInfo(ctx, h.launch),
+      score: h.score, given: h.given } };
 }
 
 export function bestLaunch(S: Loaded, layout: Layout, o: ScoreOpts): BestLaunchResult {

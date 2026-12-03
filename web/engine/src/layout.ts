@@ -23,7 +23,7 @@ import { LABELS, type Rel, type ScoreCtx, buildStart, makeCtx, moved, relations 
 import { type AnnealResult, type Scorer, anneal, fullScorer, screenSet } from "./search.js";
 import {
   type AimReport, type HarvestCheck, type LaunchExact, type LaunchInfo, aimReport, assignStaff, bestLaunch, fullLaunch,
-  harvestCheck, launchExact, launchInfo, launchMove, launchRange, scoreRuns, simMode, stageCrew, stockModel, unstaffedMines, withAim,
+  harvestCheck, helperLaunch, launchExact, launchInfo, launchMove, launchRange, scoreRuns, simMode, stageCrew, stockModel, unstaffedMines, withAim,
 } from "./sim.js";
 
 export function ctxFor(gd: GameData, town: Town, opts: ScoreOpts = {}): ScoreCtx {
@@ -270,17 +270,23 @@ export interface AimView {
   launchExact: LaunchExact;
   launchInfo: LaunchInfo;
   aim: AimReport;
+  /** The helper's own best launch near this one (layout.helper_launch), its exact launch and its score in scripted aim
+   * (never below scores.human). */
+  helper: { launch: Launch; launchExact: LaunchExact; launchInfo: LaunchInfo; score: number; given: number };
 }
 
-/** aimView(gd, town, layout, opts): both aim scores, the exact launch, the landmark instruction and sensitivity tables. */
+/** aimView(gd, town, layout, opts): both aim scores, the exact launch, the landmark instruction and sensitivity tables,
+ * and the helper's own best launch. */
 export function aimView(gd: GameData, town: Town, layout: Layout, opts: ScoreOpts = {}): AimView {
   const ctx = ctxFor(gd, town, opts);
   const { L, base, tiles } = layoutBlds(ctx, layout, opts);
   staffPlanned(ctx, L, tiles, opts, ctx.launch);
   const sc = scoreBlds(ctx, L, tiles, base);
   const full = fullLaunch(ctx.town, ctx.launch);
+  const h = helperLaunch(ctx, L, tiles, base, full, sc.scores!.human);
   return { aimMode: ctx.aim, scores: sc.scores!, launch: full, launchExact: launchExact(ctx, tiles, full),
-    launchInfo: launchInfo(ctx, full), aim: aimReport(ctx, L, tiles, full, !!sc.stage2) };
+    launchInfo: launchInfo(ctx, full), aim: aimReport(ctx, L, tiles, full, !!sc.stage2),
+    helper: { launch: h.launch, launchExact: launchExact(ctx, tiles, h.launch), launchInfo: launchInfo(ctx, h.launch), score: h.score, given: h.given } };
 }
 
 export interface LaunchOnlyResult {

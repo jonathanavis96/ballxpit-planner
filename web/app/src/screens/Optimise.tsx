@@ -10,7 +10,7 @@ import { AimGuideSteps, AimPanel, AimSwitch, GuideLegend, HarvestReplayView } fr
 import { Scene, Stage } from '../components/Stage';
 import { BuildingIcon, UIIcon } from '../components/Icon';
 import { bdef } from '../lib/appdata';
-import { num, plural, ruleCount, signedScore, townOf } from '../lib/format';
+import { num, plural, ruleCount, score, signedScore, townOf } from '../lib/format';
 import { aimGuide, harvestFor, type HarvestBundle } from '../lib/replay';
 import { useAsync } from '../lib/useAsync';
 import { overlapOrder, sequence, type MoveStep } from '../lib/sequence';
@@ -20,6 +20,9 @@ import {
   optimiseTab, scoring, searchScoreOpts, selected, stopSearch, town,
 } from '../state';
 import { launchInfoOf } from '../components/Launch';
+import { BuildingPicker } from '../components/BuildingPicker';
+import { pickOrder } from '../lib/buildPick';
+import { helperChange, helperScore } from '../components/Replay';
 import { DEMO_SECONDS, demoSearchRequest } from '../lib/demo';
 import { overlays, OverlayToggles, wholeMap } from './Town';
 
@@ -42,13 +45,13 @@ export function ScaffoldPicker() {
   return (
     <details class="fold-inline">
       <summary>Upgrades queued since the game last saved{scaffold.value.length ? ` (${scaffold.value.length})` : ''}</summary>
-      <p class="hint">Tick a building you have queued for an upgrade since the game last saved: it counts as a scaffold, which wants a spot where workers bounce. This changes the live score too.</p>
+      <p class="hint">Tick a building you have started upgrading since the game last saved: it then counts as under construction, so the search puts it where workers bounce on it. This changes the score on every sheet too.</p>
       <div class="check-grid">
         {candidates.map((b) => (
           <label key={b.id} class="check">
             <input type="checkbox" checked={scaffold.value.includes(b.id)} disabled={b.state !== 'kNormal'}
               onChange={(e) => toggle(b.id, (e.currentTarget as HTMLInputElement).checked)} />
-            <span>{b.name} <span class="muted">{b.state === 'kScaffold' ? 'already a scaffold' : b.state === 'kUpgrading' ? 'upgrading' : ''}</span></span>
+            <span>{b.name} <span class="muted">{b.state === 'kScaffold' ? 'already under construction' : b.state === 'kUpgrading' ? 'upgrading' : ''}</span></span>
           </label>
         ))}
       </div>
@@ -57,9 +60,12 @@ export function ScaffoldPicker() {
 }
 
 const GOAL_CHOICES: { value: PlayerGoal; label: string; hint: string }[] = [
-  { value: 'build', label: 'Construction first', hint: 'Every scaffold and upgrade gets at least 8 build points a harvest, so they finish fastest.' },
-  { value: 'mixed', label: 'Mixed', hint: 'Every scaffold and upgrade is still reached; the rest is traded for gold and stone.' },
-  { value: 'resources', label: 'Resources first', hint: 'The most gold and stone; scaffolds and upgrades are reached but finish slower.' },
+  { value: 'build', label: 'Finish buildings and upgrades fastest',
+    hint: 'Workers bounce on every building under construction or being upgraded as often as they can, so each one finishes in as few harvests as possible.' },
+  { value: 'mixed', label: 'A bit of both',
+    hint: 'Construction and upgrades still get worker bounces every harvest, and the rest of the town is set up for gold and stone.' },
+  { value: 'resources', label: 'Most gold and stone',
+    hint: 'The layout that gathers the most; buildings under construction still get some bounces, but take more harvests to finish.' },
 ];
 
 /** What the player is saving for (layout.py --goal), picked before the search; default construction first. */
@@ -80,7 +86,7 @@ export function GoalPicker({ disabled }: { disabled: boolean }) {
 
 function SearchForm({ running, run, stop }: { running: boolean; run: () => void; stop: () => void }) {
   const m = map.value!;
-  const [addType, setAddType] = useState('');
+  const [pickTop, pickRest] = useMemo(() => pickOrder(town.value, m.plannable), [town.value, m.plannable]);
   return (
     <form class="opt-form" onSubmit={(e) => { e.preventDefault(); if (!running) run(); }}>
       <div class="field">
@@ -114,13 +120,8 @@ function SearchForm({ running, run, stop }: { running: boolean; run: () => void;
       </label>
       <div class="field">
         <span class="field-label">Buildings I mean to build</span>
-        <div class="row">
-          <select value={addType} onChange={(e) => setAddType((e.currentTarget as HTMLSelectElement).value)} disabled={running} aria-label="Building to plan">
-            <option value="">Choose a building…</option>
-            {m.plannable.map((p) => <option key={p.type} value={p.type}>{p.name}</option>)}
-          </select>
-          <button type="button" class="btn btn-s" disabled={!addType || running} onClick={() => { plannedTypes.value = [...plannedTypes.value, addType]; }}>Add</button>
-        </div>
+        <BuildingPicker top={pickTop} rest={pickRest} disabled={running} label="Add a building to plan"
+          onPick={(t) => { plannedTypes.value = [...plannedTypes.value, t]; }} />
         {plannedTypes.value.length ? (
           <ul class="chips">
             {plannedTypes.value.map((t, i) => (
@@ -264,6 +265,8 @@ export function Optimise() {
   const searched = pe.sim?.aimMode;
   const propLaunch = proposalLaunch(prop);
   const propLi = propLaunch ? launchInfoOf(propLaunch, pe) : null;
+  const aimAfter = repAfter.value?.aim ?? null;
+  const helperGain = aimAfter ? helperScore(aimAfter) - aimAfter.scores.human : 0;
 
   return (
     <div class="proposal-view">
@@ -272,16 +275,31 @@ export function Optimise() {
           <h1>{better <= 0.05 ? 'Nothing better turned up this time'
             : gain > 0.05 ? <>A better town: <span class="up">{signedScore(gain)}</span> {pe.econ ? 'gold equivalents an hour' : 'points'}</>
             : fixed > 0 ? <>A better layout: {plural(fixed, 'layout rule problem')} fixed</> : 'A better layout'}</h1>
-          <p class="muted">Compared with your save. {searched ? `Searched for ${searched === 'human' ? 'aiming by hand' : 'the helper aiming'}.` : ''} {num(prop.iters)} trial moves
-            {prop.timing ? ` in ${(prop.timing.elapsedMs / 1000).toFixed(1)} s (asked for ${Math.round(prop.timing.budgetMs / 1000)} s)` : ''}.</p>
-          {propLi ? <p class="muted">Launch it was scored at: tile x {propLi.x_tile.toFixed(2)}, aim {propLi.angle_deg.toFixed(1)}°{propLi.order.length ? `, ${propLi.order.length} workers in a set order` : ''}. Using it puts it in the town editor with this launch; Undo there brings your layout back.</p> : null}
+          {aimAfter ? (
+            <>
+              <p class="aim-sum">By hand: <b>{score(aimAfter.scores.human)}</b>. With the helper aiming: <b>{score(helperScore(aimAfter))}</b>
+                {' '}<span class={helperGain >= 0 ? 'up' : 'down'}>({signedScore(helperGain)})</span> gold equivalents an hour.</p>
+              <p class="muted">{helperChange(aimAfter)}</p>
+            </>
+          ) : <p class="muted">Working out both ways of aiming…</p>}
+          <details class="search-details">
+            <summary>Search details</summary>
+            <ul>
+              <li>Compared with your save{searched ? `, searched for ${searched === 'human' ? 'aiming by hand' : 'the helper aiming'}` : ''}.</li>
+              <li>{num(prop.iters)} trial moves{prop.timing ? ` in ${(prop.timing.elapsedMs / 1000).toFixed(1)} s (asked for ${Math.round(prop.timing.budgetMs / 1000)} s)` : ''}.</li>
+              {propLi ? <li>Launch it was scored at: tile x {propLi.x_tile.toFixed(2)}, aim {propLi.angle_deg.toFixed(1)}°{propLi.order.length ? `, ${propLi.order.length} workers in a set order` : ''}.</li> : null}
+              {aimAfter?.helper ? <li>The helper's own launch: tile x {aimAfter.helper.launchInfo.x_tile.toFixed(2)}, aim {aimAfter.helper.launchExact.angle_deg.toFixed(2)}°.</li> : null}
+              <li>Using it puts the layout in the town editor with this launch; Undo there brings your layout back.</li>
+            </ul>
+          </details>
         </div>
         <div class="row">
           <button type="button" class="btn btn-primary btn-l" onClick={accept}><UIIcon name="check" /> Use this layout</button>
           <button type="button" class="btn" onClick={() => { proposal.value = null; }}>Discard</button>
         </div>
       </header>
-      <StatStrip before={before} after={pe} moves={pe.relations.moved.length} steps={groups.length || pe.relations.moved.length} aim={aimMode.value} />
+      <StatStrip before={before} after={pe} moves={pe.relations.moved.length} steps={groups.length || pe.relations.moved.length} aim={aimMode.value}
+        helper={{ before: repBefore.value ? helperScore(repBefore.value.aim) : undefined, after: aimAfter ? helperScore(aimAfter) : undefined }} />
 
       <div class="workspace">
         <Stage label="The proposal" tools={<Tabs label="How to show the proposal" value={tab.value} onChange={(v) => { tab.value = v; }}
@@ -324,7 +342,7 @@ export function Optimise() {
               </>
             ) : <p class="muted">Working out the order…</p>}
           </section>
-          <section class="panel" aria-labelledby="aim-h">
+          <section class="panel side-tall" aria-labelledby="aim-h">
             <header class="panel-head"><h2 id="aim-h">How to aim the proposal</h2></header>
             {guide ? <AimGuideSteps g={guide} map={m} onShow={tab.value === 'aim' ? undefined : () => { tab.value = 'aim'; }} /> : null}
             <AimPanel aim={repAfter.value?.aim} compare={repBefore.value?.aim} />

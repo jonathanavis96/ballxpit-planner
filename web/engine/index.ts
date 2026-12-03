@@ -23,8 +23,8 @@ export { upgrades, classify, upgradesText, nextCost, canUpgrade, maxLevel, nextL
 export { pyRound, pyRoundTo, pyHypot, pySum } from "./src/py.js";
 export { Rng } from "./src/rng.js";
 export { anneal, fullScorer, partners } from "./src/search.js";
-export { GOALS, GOAL_SITE_MIN_BP } from "./src/economy.js";
-export type { Goal } from "./src/economy.js";
+export { GOALS, GOAL_SITE_MIN_BP, harvestCadence } from "./src/economy.js";
+export type { Goal, HarvestCadence } from "./src/economy.js";
 export {
   score, relations, search, scoreBlds, layoutBlds, makeScorer, ctxFor, harvestView, harvestViewBlds, aimView, launchOnly,
 } from "./src/layout.js";
@@ -36,10 +36,10 @@ export {
 export type { Ensemble, HarvestRun, LaunchXY, AimSpec, Worker, Pack, RunResult, StockParams } from "./src/harvest.js";
 export {
   simMode, aimSpecOf, aimSet, withAim, harvestFn, stageCrew, launchRange, fullLaunch, launchMove, stockModel, harvestValue,
-  availableChar, pickStaff, assignStaff, bestLaunch, harvestCheck, turned, aimSensitivity, aimLandmark, aimReport, launchInfo, launchExact,
+  availableChar, pickStaff, assignStaff, bestLaunch, helperLaunch, HELPER_DX_TILES, HELPER_DEG, harvestCheck, turned, aimSensitivity, aimLandmark, aimReport, launchInfo, launchExact,
   P_LAUNCH,
 } from "./src/sim.js";
-export type { HarvestCheck, Landmark, LaunchInfo } from "./src/sim.js";
+export type { HarvestCheck, HelperLaunch, Landmark, LaunchInfo } from "./src/sim.js";
 export { pocketSpans, pocketCheck, POCKET_BOX, POCKET_SECS } from "./src/pocket.js";
 export type { PocketSpan, PocketCheck } from "./src/pocket.js";
 export { sin as fdlibmSin, cos as fdlibmCos, atan2 as fdlibmAtan2 } from "./src/fdlibm.js";

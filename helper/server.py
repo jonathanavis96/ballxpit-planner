@@ -9,18 +9,22 @@ import threading
 import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from . import VERSION
 from .gameart import CharacterArt
+from .gamemodels import Models
 from .host import HostError
 from .jobs import Busy, save_layout
+from .live import LiveError, LiveView
 
 ALLOWED_ORIGINS = {"https://ballxpit.alldonesites.com"}
 LOCAL_ORIGIN = re.compile(r"^http://(localhost|127\.0\.0\.1)(:\d{1,5})?$")
 MAX_BODY = 2 * 1024 * 1024
 JOB_PATH = re.compile(r"^/api/job/([0-9A-Za-z_-]+)(/screenshot)?$")
 ART_PATH = re.compile(r"^/api/art/character/(k[A-Za-z0-9]{1,40})\.png$")
+MODEL_PATH = re.compile(r"^/api/assets/model/(k[A-Za-z0-9]{1,40})\.glb$")
+TEXTURE_PATH = re.compile(r"^/api/assets/texture/([A-Za-z0-9_.-]{1,80})\.png$")
 
 
 PAIR_TTL = 300        # seconds a pairing code stays good: long enough for a browser to start
@@ -116,6 +120,8 @@ class Handler(BaseHTTPRequestHandler):
     pairing = None
     activity = None
     art = None     # the game's character art from the install on this PC (gameart.py)
+    models = None  # the game's building models from the install on this PC (gamemodels.py)
+    live = None    # the live picture of the game window (live.py)
 
     # --- plumbing
     def log_message(self, fmt, *args):
@@ -127,7 +133,7 @@ class Handler(BaseHTTPRequestHandler):
         if origin and origin_allowed(origin):
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
-            self.send_header("Access-Control-Expose-Headers", "X-Save-Sha1")
+            self.send_header("Access-Control-Expose-Headers", "X-Save-Sha1, X-Live-Window")
 
     def send(self, code, body=b"", ctype="application/json", extra=None):
         if isinstance(body, (dict, list)):
@@ -213,7 +219,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.gate():
             return
-        path = urlparse(self.path).path
+        url = urlparse(self.path)
+        path = url.path
         g = self.game
         try:
             if path == "/api/status":
@@ -234,6 +241,35 @@ class Handler(BaseHTTPRequestHandler):
                 if img is None:
                     return self.error(404, "no art for this character in the game's files")
                 return self.send(200, img, "image/png")
+            if path == "/api/assets":
+                return self.send(200, self.models.manifest())
+            m = MODEL_PATH.match(path)
+            if m:
+                q = parse_qs(url.query)
+                lvl = q.get("lvl", [""])[0]
+                glb = self.models.model(m.group(1), int(lvl) if lvl.isdigit() else None)
+                if glb is None:
+                    return self.error(404, "no model for this building in the game's files")
+                return self.send(200, glb, "model/gltf-binary")
+            m = TEXTURE_PATH.match(path)
+            if m:
+                img = self.models.texture(m.group(1))
+                if img is None:
+                    return self.error(404, "no such texture in the game's files")
+                return self.send(200, img, "image/png")
+            if path == "/api/live":
+                return self.send(200, self.live.info())
+            if path == "/api/live/frame":
+                q = parse_qs(url.query)
+                w = q.get("w", [""])[0]
+                try:
+                    img, meta = self.live.frame(int(w) if w.isdigit() else None)
+                except LiveError as e:
+                    return self.error(409, str(e))
+                if img is None:
+                    return self.error(404, meta.get("note") or "the game window is not open", window=meta.get("window"))
+                return self.send(200, img, meta.get("type") or "image/png",
+                                 {"X-Live-Window": ",".join(str(v) for v in meta.get("window") or [])})
             m = JOB_PATH.match(path)
             if m:
                 job = g.job(m.group(1))
@@ -332,7 +368,8 @@ def make_server(game, token, port=8766, quiet=False):
     pairing, activity = Pairing(), Activity()
     handler = type("BoundHandler", (Handler,), {"game": game, "token": token, "quiet": quiet,
                                                 "pairing": pairing, "activity": activity,
-                                                "art": CharacterArt(game)})
+                                                "art": CharacterArt(game), "models": Models(game),
+                                                "live": LiveView(game)})
     srv = Server(("127.0.0.1", port), handler)
     srv.pairing, srv.activity = pairing, activity
     return srv

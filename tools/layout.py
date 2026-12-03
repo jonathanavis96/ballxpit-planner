@@ -1697,6 +1697,58 @@ def best_launch(L, tiles, launch, step_tiles=0.25, step_deg=5.0, runs=None, log=
     return best, bv, v_given
 
 
+HELPER_DX_TILES = (-0.5, -0.25, 0.0, 0.25, 0.5)  # helper_launch's grid: x offsets (tiles) around the launch
+HELPER_DEG = tuple(range(-8, 9))                 # and aim offsets (degrees), as wide as the aim chart
+
+
+def helper_launch(L, tiles, base, launch, human=None):
+    """The best launch for the helper (scripted aim) near `launch`: the search tunes the launch for the aim it was asked
+    for, and a launch tuned for a person aiming by eye can sit on a dip of the exact-aim score (the aim chart). A grid
+    of x offsets HELPER_DX_TILES x aim offsets HELPER_DEG, then two passes of +-0.1 tile / +-0.5 degrees around the
+    best; when that is still below `human` (the by-hand total score), the launches the by-hand score averages over are
+    tried too, so the helper is never scored below a person. Value = total_score in scripted aim; worker order kept.
+    Returns {"launch", "score", "given"} (given: the scripted score at `launch` itself)."""
+    def val(ln):
+        with aim_as("scripted"):
+            return total_score(L, tiles, base, ln)[0]
+    cur = full_launch(launch)
+    given = val(cur)
+    best, bv = cur, given
+    xr = launch_range(tiles)
+    a0 = fdlibm.atan2(cur[1][1], cur[1][0])
+
+    def at(x, a):
+        return (min(max(x, xr[0]), xr[1]), (fdlibm.cos(a), fdlibm.sin(a)), cur[2])
+    for dx in HELPER_DX_TILES:
+        for dd in HELPER_DEG:
+            if dx == 0 and dd == 0:
+                continue
+            ln = at(cur[0] + dx * TILE, a0 + fdlibm.radians(dd))
+            v = val(ln)
+            if v > bv:
+                best, bv = ln, v
+    for _ in range(2):
+        b0 = best
+        ab = fdlibm.atan2(b0[1][1], b0[1][0])
+        for dx in (-0.1, 0.0, 0.1):
+            for dd in (-0.5, 0.0, 0.5):
+                if dx == 0 and dd == 0:
+                    continue
+                ln = at(b0[0] + dx * TILE, ab + fdlibm.radians(dd))
+                v = val(ln)
+                if v > bv:
+                    best, bv = ln, v
+    if human is not None and bv < human:
+        with aim_as("human"):
+            hs = aim_set(cur, score_runs(), "human")
+        for x, aim in hs:
+            ln = (x, tuple(aim), cur[2])
+            v = val(ln)
+            if v > bv:
+                best, bv = ln, v
+    return {"launch": best, "score": bv, "given": given}
+
+
 # ---------------------------------------------------------------- the Rust search engine (engine-rs, `bxp anneal`)
 
 RUST_BIN = os.path.join(ROOT, "engine-rs", "target", "release", "bxp")
@@ -4111,6 +4163,14 @@ def main():
         for mode in ("human", "scripted"):
             with aim_as(mode):
                 scores[mode] = total_score(best, tiles, base, launch_best)[0]
+    helper = None
+    if sim_mode():  # the helper aims exactly: its own best launch near launch_best, never scored below a person
+        h = helper_launch(best, tiles, base, launch_best, human=scores["human"])
+        helper = {"launch": launch_info(h["launch"]), "launch_exact": launch_exact(h["launch"]), "score": h["score"],
+                  "given": h["given"]}
+        print(f"by hand: {scores['human']:.1f}; with the helper aiming: {h['score']:.1f} at x {h['launch'][0]:.4f}, "
+              f"{fdlibm.degrees(fdlibm.atan2(h['launch'][1][1], h['launch'][1][0])):.3f} degrees "
+              f"({h['given']:.1f} at the by-hand launch)", flush=True)
     pockets = {}
     if sim_mode():
         pockets = {"current": pocket_check(base, tiles, launch), "proposed": pocket_check(best, tiles, launch_best)}
@@ -4130,7 +4190,7 @@ def main():
                                                                   for d in dead_) or "none"), flush=True)
             if fc_:
                 print(f"fortress, {k_}: {fc_['text']}", flush=True)
-    out = {"save": os.path.relpath(a.save, ROOT), "score": best_s, "aim_mode": aim_mode(), "scores": scores,
+    out = {"save": os.path.relpath(a.save, ROOT), "score": best_s, "aim_mode": aim_mode(), "scores": scores, "helper": helper,
            "pocket": pockets, "first_hit": first_hit_target(), "sequence_error": seq_error,
            "launch_exact": launch_exact(launch_best), "aim": aim_d, "staff": CONF["opts"].get("staff") or {},
            "hut_aim": CONF["opts"].get("hut_aim") or {}, "launch_x_world": m["launch_x"],

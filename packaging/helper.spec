@@ -17,7 +17,7 @@ a = Analysis(
         (os.path.join(root, "tools", "odin.py"), "tools"),
         (os.path.join(root, "tools", "enums.py"), "tools"),
     ],
-    hiddenimports=["helper", "helper.config", "helper.host", "helper.jobs", "helper.server", "helper.fakehost", "helper.window", "helper.gameart",
+    hiddenimports=["helper", "helper.config", "helper.host", "helper.jobs", "helper.server", "helper.fakehost", "helper.window", "helper.gameart", "helper.gamemodels", "helper.live",
                    "save_layout", "decode_save", "odin", "enums"],
     excludes=["tkinter", "numpy", "PIL"],
     noarchive=False,

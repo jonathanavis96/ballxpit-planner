@@ -187,6 +187,10 @@ export interface AimViewResult {
   launchExact: LaunchExact;
   launchInfo: LaunchInfo;
   aim: AimReport;
+  /** The helper's own best launch near this one (layout.helper_launch): the helper aims exactly, so it need not use the
+   *  launch tuned for aiming by hand. score: the total in scripted aim there (never below scores.human); given: at
+   *  this launch (scores.scripted). Absent from engines that do not report it. */
+  helper?: { launch: WorldLaunch; launchExact: LaunchExact; launchInfo: LaunchInfo; score: number; given: number };
 }
 
 /** layout.py --launch-only: the best launch for the layout as it stands (no moves). */
@@ -207,7 +211,10 @@ export interface BestLaunchResult {
 export interface EconInfo {
   values: Record<string, number>;
   rows: { res: string; need: number; have: number; short: number; share: number; income_h: number; value: number }[];
-  opts: { lookahead_levels: number | null; harvests_per_hour: number | null };
+  /** harvests_per_hour: the default rate, estimated from the save (web/engine: its lifetime average) or 0.5;
+   *  harvests_per_hour_from says which, with the save's harvests and hours of play it came from */
+  opts: { lookahead_levels: number | null; harvests_per_hour: number | null; harvests_per_hour_from?: 'history' | 'lifetime' | 'default';
+    harvests_in_save?: number; play_hours?: number };
 }
 
 export interface Metric {

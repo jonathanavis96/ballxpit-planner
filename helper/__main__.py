@@ -239,7 +239,9 @@ def serve_fake(args):
     tmp = tempfile.mkdtemp(prefix="bxp-fake-")
     fake = FakeHost(find_save_src(), root=os.path.join(tmp, "pc"), running=True)
     cfg = dict(config.DEFAULTS, mode="fake", token=os.environ.get("HELPER_TOKEN") or "fake-token",
-               backup_dir=os.path.join(tmp, "backups"), cloud_wait=5, confirm_wait=1)
+               backup_dir=os.path.join(tmp, "backups"), cloud_wait=5, confirm_wait=1,
+               # a local copy of the game's Balls_Data for the art and models (BALLXPIT_GAME_DIR), never shipped
+               game_dir=os.environ.get("BALLXPIT_GAME_DIR") or None)
     game = Game(cfg, fake, sleep=lambda s: time.sleep(min(s, 0.5)), jobs_dir=os.path.join(tmp, "jobs"))
     port = args.port or 8766
     srv = make_server(game, cfg["token"], port)

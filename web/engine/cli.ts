@@ -381,6 +381,9 @@ function cmdReport(args: string[]): number {
       + `${lpad(String(row.short), 5)} -> need ${pyFmtF(row.share, 2)}; income ${fF(row.income_h, 1, 7)}/h `
       + `-> ${pyFmtG(V[row.res], 3)}`);
   }
+  // economy.py's Market floor (PR #27) is not modelled here (the TS engine is being retired): this line matches
+  // Python's for a town without a built Market, which every parity fixture is
+  out.push("  Market: none (no floor on resource values)");
   out.push(`  (gold income counts runs: ${pyFmtF(why.run_gold_h, 0)} gold/h = gold ever / battles x runs per hour)`);
   out.push(`  xp ${pyFmtG(V.xp)}, build point ${pyFmtG(V.bp)}, stat point ${pyFmtG(V.stat)} per hour (judgement defaults)`);
   out.push(`  shopping list: ${why.items.join("; ")}`);
@@ -640,6 +643,8 @@ function cmdAim(args: string[]): number {
   if (args.includes("--json")) process.stdout.write(JSON.stringify(r) + "\n");
   else {
     console.log(`scores: human ${pyFmtF(r.scores.human, 1)}, scripted ${pyFmtF(r.scores.scripted, 1)} (${r.aimMode} aim)`);
+    console.log(`helper's own launch: x ${pyFmtF(r.helper.launch.x, 4)}, angle ${pyFmtF(r.helper.launchExact.angle_deg, 3)} degrees: `
+      + `${pyFmtF(r.helper.score, 1)} (${pyFmtF(r.helper.given, 1)} at this launch)`);
     console.log(r.aim.markdown);
   }
   return 0;

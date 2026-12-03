@@ -33,6 +33,8 @@ public static class BxpAgent {
   [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
   [DllImport("user32.dll")] static extern void mouse_event(uint f, uint dx, uint dy, uint d, UIntPtr e);
@@ -324,6 +326,7 @@ public static class BxpAgent {
       }
       case "menu_continue": return MenuContinue(q, r);
       case "shot": { var b = Grab(Mon); try { return Png(b); } finally { b.Dispose(); } }
+      case "live": return Live(q, r);
       case "steps": return Steps(q, r);
       case "click": {  // a click inside the game window (host.click): window pixels
         var w = GameWin(); if (w == null) { r["out"] = "no-window"; return null; }
@@ -395,6 +398,36 @@ public static class BxpAgent {
     return b;
   }
   static byte[] Png(Bitmap b) { using (var ms = new MemoryStream()) { b.Save(ms, ImageFormat.Png); return ms.ToArray(); } }
+
+  // The live view (helper/live.py): the game window only, cut to the game monitor, scaled to at most max_w wide, as
+  // a JPEG. This copies the screen inside the window's rectangle, so it captures only while the game is the
+  // foreground window (nothing else can be drawn over it then); otherwise no picture and r["note"] says why. No
+  // window, or a window off the game monitor: no picture either (r["window"] says which).
+  static byte[] Live(Dictionary<string, object> q, Dictionary<string, object> r) {
+    var w = GameWin(); r["running"] = Running();
+    if (w == null) { r["window"] = null; return null; }
+    if (IsIconic(w.Item1)) { r["window"] = null; r["note"] = "the game is minimised"; return null; }
+    if (GetForegroundWindow() != w.Item1) { r["note"] = "the game is behind another window"; r["window"] = null; return null; }
+    var rc = Rectangle.Intersect(w.Item2, Mon);
+    r["window"] = new int[] { w.Item2.Left - Mon.Left, w.Item2.Top - Mon.Top, w.Item2.Width, w.Item2.Height };
+    r["on_game_monitor"] = Mon.Contains(w.Item2);
+    if (rc.Width < 16 || rc.Height < 16) { r["window"] = null; return null; }
+    int maxW = Math.Max(160, Math.Min(1920, Int(q, "max_w", 960)));
+    double s = Math.Min(1.0, (double)maxW / rc.Width);
+    int ow = Math.Max(1, (int)Math.Round(rc.Width * s)), oh = Math.Max(1, (int)Math.Round(rc.Height * s));
+    using (var b = Grab(rc))
+    using (var o = new Bitmap(ow, oh, PixelFormat.Format24bppRgb)) {
+      using (var g = Graphics.FromImage(o)) {
+        g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBilinear;
+        g.DrawImage(b, new Rectangle(0, 0, ow, oh));
+      }
+      var enc = Array.Find(ImageCodecInfo.GetImageEncoders(), c => c.FormatID == ImageFormat.Jpeg.Guid);
+      var ps = new EncoderParameters(1);
+      ps.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, (long)Math.Max(30, Math.Min(90, Int(q, "quality", 70))));
+      r["w"] = ow; r["h"] = oh; r["type"] = "image/jpeg";
+      using (var ms = new MemoryStream()) { o.Save(ms, enc, ps); return ms.ToArray(); }
+    }
+  }
   static void Click(int x, int y) {
     SetCursorPos(x, y); Thread.Sleep(300);
     mouse_event(2, 0, 0, 0, UIntPtr.Zero); Thread.Sleep(80); mouse_event(4, 0, 0, 0, UIntPtr.Zero);

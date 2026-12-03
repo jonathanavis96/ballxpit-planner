@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import type { AimMode, AimViewResult, BuildingView, MapInfo } from '../engine';
-import { num1, score } from '../lib/format';
+import { num1, score, signedScore } from '../lib/format';
 import { aimLine, replayFrame, type Replay } from '../lib/replay';
 import { farPoint, viewBox, WORKER_COLOURS, type AimGuide } from '../lib/scene';
 import { aimMode, reducedMotion, selected } from '../state';
@@ -109,23 +109,47 @@ export function AimSwitch() {
   );
 }
 
-/** Both aim scores, the aiming instruction in buildings, and how the value falls off when the aim is off. */
+/** What the helper changes: it aims exactly, so it uses its own best launch near the one tuned for aiming by hand. */
+export function helperChange(aim: AimViewResult): string {
+  const h = aim.helper;
+  if (!h) return 'The helper sets the launch exactly, every harvest.';
+  const dx = h.launchInfo.x_tile - aim.launchInfo.x_tile;
+  const dd = h.launchInfo.angle_deg - aim.launchInfo.angle_deg;
+  const moves = Math.abs(dx) >= 0.005, turns = Math.abs(dd) >= 0.05;
+  if (!moves && !turns) return 'The helper uses the same spot and angle, but hits them exactly every harvest.';
+  const parts = [moves ? `stands at tile ${h.launchInfo.x_tile.toFixed(2)} (by hand ${aim.launchInfo.x_tile.toFixed(2)})` : null,
+    turns ? `aims ${h.launchInfo.angle_deg.toFixed(1)}° (by hand ${aim.launchInfo.angle_deg.toFixed(1)}°)` : null].filter(Boolean);
+  return `The helper ${parts.join(' and ')}, exactly, every harvest: a shot too fine to rely on by eye.`;
+}
+
+/** The helper's score: at its own best launch when the engine reports one, else at the by-hand launch. */
+export const helperScore = (aim: AimViewResult): number => aim.helper?.score ?? aim.scores.scripted;
+
+/** Both aim scores (the helper at its own best launch), the aiming instruction in buildings, and how the value falls off
+ *  when the aim is off. */
 export function AimPanel({ aim, compare }: { aim: AimViewResult | null | undefined; compare?: AimViewResult | null }) {
   const mode = aimMode.value;
   if (!aim) return <p class="muted">Simulating harvests…</p>;
   const a = aim.aim;
+  const hand = aim.scores.human, helper = helperScore(aim);
+  const gain = helper - hand;
+  const rows: [AimMode, string, number, number | null][] = [
+    ['human', 'By hand', hand, compare ? compare.scores.human : null],
+    ['scripted', 'With the helper aiming', helper, compare ? helperScore(compare) : null],
+  ];
   return (
     <div class="aim-panel">
       <AimSwitch />
       <div class="aim-scores">
-        {(['human', 'scripted'] as AimMode[]).map((m) => (
+        {rows.map(([m, label, v, was]) => (
           <div key={m} class={`aim-score${m === mode ? ' is-on' : ''}`}>
-            <span class="stat-label">{MODE_TEXT[m][0]} <span class="muted">({MODE_TEXT[m][1]})</span></span>
-            <b>{score(aim.scores[m])}</b>
-            <span class="muted">gold eq. an hour{compare ? `, was ${score(compare.scores[m])}` : ''}</span>
+            <span class="stat-label">{label}</span>
+            <b>{score(v)}{m === 'scripted' && Math.abs(gain) >= 0.05 ? <span class={`aim-gain ${gain > 0 ? 'is-up' : 'is-down'}`}> ({signedScore(gain)})</span> : null}</b>
+            <span class="muted">gold eq. an hour{was != null ? `, was ${score(was)}` : ''}</span>
           </div>
         ))}
       </div>
+      <p class="hint aim-helper-note">{helperChange(aim)}</p>
       {a ? (
         <>
           <ol class="aim-steps">
@@ -136,7 +160,7 @@ export function AimPanel({ aim, compare }: { aim: AimViewResult | null | undefin
           <SensitivityChart offset={a.offset_value} spread={a.spread_value} />
         </>
       ) : null}
-      <p class="hint">The town's value an hour when a person aims by eye, and when the helper aims exactly. The dotted line on the map is the aim preview for this launch; the fan is the range that still first touches the same face.</p>
+      <p class="hint">Scores are gold equivalents an hour. By hand allows for your aim being a few degrees off.</p>
     </div>
   );
 }
@@ -151,7 +175,7 @@ function fmtWindow(w: [number, number]): string {
 }
 
 /** Value of one harvest when the aim is off by a fixed angle: a small line chart, 0 marked. */
-export function SensitivityChart({ offset, spread }: { offset: [number, number][]; spread: [number, number][] }) {
+export function SensitivityChart({ offset }: { offset: [number, number][]; spread?: [number, number][] }) {
   const W = 300, H = 118, pl = 40, pr = 10, pt = 12, pb = 26;
   const vals = offset.map((o) => o[1]);
   const v0 = offset.find((o) => o[0] === 0)?.[1] ?? vals[Math.floor(vals.length / 2)];
@@ -172,7 +196,7 @@ export function SensitivityChart({ offset, spread }: { offset: [number, number][
         <text x={pl - 6} y={y(lo) + 4} class="sens-tick is-y">{score(lo)}</text>
       </svg>
       <figcaption>
-        Off target: value of one harvest. Aiming by eye, spread ±{spread.map(([w]) => w).join('/')}°: {spread.map(([, v]) => score(v)).join(', ')}.
+        One harvest's value when the aim is off by a few degrees (the dot is a perfect shot).
       </figcaption>
     </figure>
   );

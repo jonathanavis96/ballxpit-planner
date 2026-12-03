@@ -16,7 +16,7 @@ import {
 } from "./harvest.js";
 import { pyFmtF, pyFmtG, pyHypot, pyRoundTo, pySum } from "./py.js";
 import type { Rng } from "./rng.js";
-import { type ScoreCtx, relations, values } from "./score.js";
+import { type ScoreCtx, relations, totalScore, values } from "./score.js";
 
 export type AimMode = "human" | "scripted";
 
@@ -363,6 +363,64 @@ export function bestLaunch(ctx: ScoreCtx, L: Bld[], tiles: Set<number>, launch: 
     }
   }
   return { launch: best, value: bv, given: vGiven };
+}
+
+/** layout.HELPER_DX_TILES / HELPER_DEG: helperLaunch's grid of x offsets (tiles) and aim offsets (degrees). */
+export const HELPER_DX_TILES = [-0.5, -0.25, 0.0, 0.25, 0.5];
+export const HELPER_DEG = Array.from({ length: 17 }, (_, i) => i - 8);
+
+export interface HelperLaunch {
+  launch: Launch;
+  /** total score in scripted aim at `launch` */
+  score: number;
+  /** total score in scripted aim at the launch it started from */
+  given: number;
+}
+
+/**
+ * layout.helper_launch: the best launch for the helper (scripted aim) near `launch`. A launch tuned for a person aiming
+ * by eye can sit on a dip of the exact-aim score; this searches x offsets HELPER_DX_TILES x aim offsets HELPER_DEG, then
+ * two passes of +-0.1 tile / +-0.5 degrees around the best, and when that is still below `human` (the by-hand total)
+ * the launches the by-hand score averages over, so the helper is never scored below a person. Worker order kept.
+ */
+export function helperLaunch(ctx: ScoreCtx, L: Bld[], tiles: Set<number>, base: Bld[], launch: Launch, human: number | null = null): HelperLaunch {
+  const val = (ln: Launch) => withAim(ctx, "scripted", () => totalScore(ctx, L, tiles, base, ln).s);
+  const cur = fullLaunch(ctx.town, launch);
+  const given = val(cur);
+  let best = cur;
+  let bv = given;
+  const xr = launchRange(tiles);
+  const a0 = atan2(cur.aim[1], cur.aim[0]);
+  const at = (x: number, a: number): Launch => ({ x: Math.min(Math.max(x, xr[0]), xr[1]), aim: [cos(a), sin(a)], order: cur.order });
+  for (const dx of HELPER_DX_TILES) {
+    for (const dd of HELPER_DEG) {
+      if (dx === 0 && dd === 0) continue;
+      const ln = at(cur.x + dx * TILE, a0 + radians(dd));
+      const v = val(ln);
+      if (v > bv) { best = ln; bv = v; }
+    }
+  }
+  for (let it = 0; it < 2; it++) {
+    const b0 = best;
+    const ab = atan2(b0.aim[1], b0.aim[0]);
+    for (const dx of [-0.1, 0.0, 0.1]) {
+      for (const dd of [-0.5, 0.0, 0.5]) {
+        if (dx === 0 && dd === 0) continue;
+        const ln = at(b0.x + dx * TILE, ab + radians(dd));
+        const v = val(ln);
+        if (v > bv) { best = ln; bv = v; }
+      }
+    }
+  }
+  if (human !== null && bv < human) {
+    const hs = withAim(ctx, "human", () => aimSet(ctx, cur, scoreRuns(ctx), "human"));
+    for (const [x, aim] of hs) {
+      const ln: Launch = { x, aim: [aim[0], aim[1]], order: cur.order };
+      const v = val(ln);
+      if (v > bv) { best = ln; bv = v; }
+    }
+  }
+  return { launch: best, score: bv, given };
 }
 
 // ---------------------------------------------------------------- reports

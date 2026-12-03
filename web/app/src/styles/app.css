@@ -36,6 +36,7 @@ p { margin: 0 0 var(--s3); max-width: 72ch; }
 .ok { color: var(--ok); }
 .row { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; }
 .up { color: var(--ok); }
+.down { color: var(--bad); }
 * { scrollbar-color: var(--seam-2) transparent; scrollbar-width: thin; }
 
 .skip { position: absolute; left: -9999px; top: 0; }
@@ -321,6 +322,25 @@ svg.is-dragging, svg.is-dragging .bld { cursor: grabbing; }
 .town3d-tools > * { pointer-events: auto; }
 .town3d-tools .hint { background: rgba(14, 10, 7, 0.75); padding: 4px 8px; border-radius: 4px; margin: 0; }
 .town3d-tools .btn { margin-left: auto; }
+.town3d-tools .game-look { margin-left: 0; }
+.town3d-tools .game-look.is-on { color: var(--gold-2); border-color: var(--gold); }
+.town3d-tools .game-look + .btn { margin-left: auto; }
+
+/* the live game window (components/LiveView.tsx): a framed picture-in-picture in the stage's top right */
+.live-btn { gap: 6px; }
+.live-btn.is-on { color: var(--ember-2); border-color: var(--ember); }
+.live-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--bone-3); flex: none; }
+.live-btn.is-on .live-dot, .live-dot.is-live { background: var(--ember); box-shadow: 0 0 0 2px rgba(255, 124, 72, 0.25); }
+.live-panel { position: absolute; top: var(--s3); right: var(--s3); z-index: 5; width: min(440px, 46%); display: flex; flex-direction: column;
+  background: var(--pit-1); border: 1px solid var(--seam-2); border-radius: var(--notch); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55); }
+.live-panel.is-big { width: min(900px, calc(100% - 2 * var(--s3))); }
+.live-head { display: flex; align-items: center; gap: var(--s2); padding: 6px var(--s2); border-bottom: 1px solid var(--seam); }
+.live-head strong { font-family: var(--f-label); font-size: var(--t-s); letter-spacing: 0.04em; text-transform: uppercase; color: var(--bone); }
+.live-status { flex: 1; min-width: 0; font-size: var(--t-xs); color: var(--bone-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.live-frame { background: #000; aspect-ratio: 16 / 9; display: grid; place-items: center; overflow: hidden; }
+.live-frame img { display: block; width: 100%; height: 100%; object-fit: contain; image-rendering: auto; }
+.live-empty { margin: 0; padding: var(--s3); text-align: center; color: var(--bone-3); font-size: var(--t-s); max-width: none; }
+.live-foot { margin: 0; padding: 4px var(--s2); font-size: var(--t-xs); color: var(--bone-3); max-width: none; }
 
 /* ---------------------------------------------------------------- score */
 .scoreblock-wrap { background: linear-gradient(180deg, var(--pit-2), var(--pit-1)); border: 1px solid var(--seam); border-radius: var(--radius); padding: var(--s4); box-shadow: var(--shadow-1); }
@@ -542,6 +562,10 @@ tfoot th, tfoot td { font-weight: 700; border-bottom: 0; color: var(--gold-2); }
 .aim-score b { font: 700 var(--t-xl) / 1 var(--f-label); color: var(--bone-2); }
 .aim-score.is-on { border-color: var(--gold); }
 .aim-score.is-on b { color: var(--gold-2); }
+.aim-gain { font-size: var(--t-s); font-weight: 600; }
+.aim-gain.is-up { color: var(--ok); }
+.aim-gain.is-down { color: var(--bad); }
+.aim-helper-note { margin: 0; }
 .aim-steps { margin: 0; padding-left: 1.2em; display: flex; flex-direction: column; gap: 6px; font-size: var(--t-s); color: var(--bone-2); }
 .aim-steps b { color: var(--bone); }
 .sens { margin: 0; }
@@ -670,7 +694,13 @@ tfoot th, tfoot td { font-weight: 700; border-bottom: 0; color: var(--gold-2); }
 }
 @media (max-width: 1180px) {
   .workspace { grid-template-columns: minmax(0, 1fr); }
-  .side { position: static; max-height: none; overflow: visible; display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); align-items: start; }
+  /* panels flow down columns (not a grid of rows): a tall panel beside a short one leaves no empty box under the short one */
+  .side { position: static; max-height: none; overflow: visible; display: block; columns: 300px; column-gap: var(--s3); }
+  .side > * { break-inside: avoid; margin-bottom: var(--s3); }
+  /* the proposal: the tall aim panel on the right over two rows, the steps and every number stacked on the left */
+  .proposal-view .side { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto 1fr; gap: var(--s3); align-items: start; }
+  .proposal-view .side > * { margin-bottom: 0; }
+  .proposal-view .side > .side-tall { grid-column: 2; grid-row: 1 / span 2; }
   .construction-grid { grid-template-columns: 1fr 1fr; }
   .construction-grid .mini-map { grid-column: 1 / -1; grid-row: 1; }
 }
@@ -695,7 +725,9 @@ tfoot th, tfoot td { font-weight: 700; border-bottom: 0; color: var(--gold-2); }
   .town3d-host { height: 60vh; min-height: 300px; }
 }
 @media (max-width: 560px) {
-  .side { grid-template-columns: 1fr; }
+  .side { columns: 1; }
+  .proposal-view .side { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; }
+  .proposal-view .side > .side-tall { grid-column: auto; grid-row: auto; }
   .btn-group .btn-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   .btn-group .btn { padding: 8px 11px; }
   .masthead { column-gap: var(--s2); }
@@ -820,6 +852,29 @@ tfoot th, tfoot td { font-weight: 700; border-bottom: 0; color: var(--gold-2); }
 .live-dot { display: inline-block; width: 9px; height: 9px; margin-right: 8px; background: var(--ember, #ff7c48); border-radius: 1px; vertical-align: 1px; }
 @media (prefers-reduced-motion: no-preference) { .live-dot { animation: guide-pulse 0.8s steps(2) infinite; } }
 @media (prefers-reduced-motion: reduce) { .live.is-running .meter.is-live span, .live.is-running .live-spark-dot { animation: none; } }
+
+/* ---------------------------------------------------------------- building picker (type to filter) */
+.bpick { position: relative; }
+.bpick input { width: 100%; }
+.bpick-list {
+  position: absolute; z-index: 20; left: 0; right: 0; top: calc(100% + 4px); max-height: 320px; overflow: auto;
+  list-style: none; margin: 0; padding: 4px; background: var(--pit-2); border: 1px solid var(--seam-2); border-radius: 6px;
+  box-shadow: var(--shadow-float);
+}
+.bpick-opt { display: grid; grid-template-columns: 20px minmax(0, 1fr); column-gap: 8px; align-items: center; padding: 6px 8px; border-radius: 4px; cursor: pointer; }
+.bpick-opt.is-hi { background: var(--pit-3); box-shadow: inset 2px 0 0 var(--gold); }
+.bpick-name { font-size: var(--t-s); color: var(--bone); }
+.bpick-why { grid-column: 2; font-size: var(--t-xs); color: var(--bone-3); }
+.bpick-group { padding: 6px 8px 2px; font: 600 var(--t-xs) / 1.2 var(--f-label); color: var(--gold); text-transform: uppercase; letter-spacing: 0.04em; }
+.bpick-divider { height: 1px; margin: 6px 4px; background: var(--seam-2); }
+.bpick-none { padding: 8px; font-size: var(--t-s); color: var(--bone-3); }
+
+/* ---------------------------------------------------------------- Optimise result: aim scores and search details */
+.aim-sum { margin: 0; font-size: var(--t-m); color: var(--bone-2); }
+.aim-sum b { color: var(--bone); }
+.search-details { margin-top: var(--s2); font-size: var(--t-s); color: var(--bone-3); }
+.search-details summary { cursor: pointer; color: var(--bone-2); width: fit-content; }
+.search-details ul { margin: 6px 0 0; padding-left: 1.2em; display: flex; flex-direction: column; gap: 3px; }
 
 /* the layout rules the town breaks, under the town value (Score.tsx ScoreBlock) */
 .rules-broken { margin-top: var(--s2); padding: var(--s2) var(--s3); border: 1px solid var(--seam); border-left: 3px solid var(--bad); font-size: var(--t-s); }

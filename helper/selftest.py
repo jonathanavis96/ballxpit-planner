@@ -1097,6 +1097,7 @@ class CliArgsTests(unittest.TestCase):
 
 
 from .gameart_test import GameArtTests  # noqa: E402,F401  (the art reader, on a Unity file built in the test)
+from .gamemodels_test import LiveTests, ModelTests  # noqa: E402,F401  (building models and the live view)
 
 
 def main(argv=None):

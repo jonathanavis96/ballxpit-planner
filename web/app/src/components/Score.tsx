@@ -166,6 +166,10 @@ export function ScoringPanel() {
     set({ values });
   };
   const derived = (k: string) => e.rows.find((r) => r.res === k);
+  const saveRate = e.opts.harvests_per_hour;
+  const rateWhy = e.opts.harvests_per_hour_from === 'lifetime' && saveRate != null
+    ? `Worked out from your save: ${e.opts.harvests_in_save} harvests in ${(e.opts.play_hours ?? 0).toFixed(1)} hours of play.`
+    : e.opts.harvests_per_hour_from === 'default' ? 'Your save has too few harvests to tell, so this starts at one harvest every two hours.' : '';
   return (
     <section class="tb-section scoring" aria-labelledby="sc-h">
       <h2 id="sc-h" class="tb-h">How the score counts</h2>
@@ -181,11 +185,15 @@ export function ScoringPanel() {
         </label>
         <label class="field small">
           <span>Harvests per hour of play</span>
-          <input type="number" min={0} step={0.1} value={sc.harvestsPerHour ?? e.opts.harvests_per_hour ?? 0.5}
+          <input type="number" min={0} step={0.1} value={sc.harvestsPerHour ?? Number((saveRate ?? 0.5).toFixed(2))}
             onInput={(ev) => { const v = (ev.currentTarget as HTMLInputElement).value; set({ harvestsPerHour: v === '' ? null : Number(v) }); }} />
         </label>
       </div>
-      <p class="hint">A house ability counts once its character reaches the level that turns it on. Counting abilities a level or two away (at half per level) keeps room for them, for example the Veteran's Hut before The Embedded reaches level 4.</p>
+      <p class="hint"><b>Abilities not on yet:</b> a house's ability counts once its character is levelled enough to turn it on; counting the ones a level or two away (at half value) keeps a good spot free for them.</p>
+      <p class="hint"><b>Harvests per hour:</b> how often you harvest, which sets how much one harvest is worth against income that ticks by the hour. {rateWhy}</p>
+      {sc.harvestsPerHour != null && saveRate != null ? (
+        <button type="button" class="btn btn-quiet" onClick={() => set({ harvestsPerHour: null })}>Use your save's rate ({saveRate.toFixed(2)})</button>
+      ) : null}
       <button type="button" class="linkish" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? 'Hide' : 'Show'} what each unit is worth</button>
       {open ? (
         <>

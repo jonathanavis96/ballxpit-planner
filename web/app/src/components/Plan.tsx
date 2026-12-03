@@ -222,8 +222,10 @@ const RATE_ROWS: [string, string, string][] = [
   ['xp_h', 'xp', 'Bonus XP'], ['bp_h', 'bp', 'Build points'],
 ];
 
-export function StatStrip({ before, after, moves, steps, aim }: {
+export function StatStrip({ before, after, moves, steps, aim, helper }: {
   before: Evaluation; after: Evaluation; moves: number; steps: number; aim: 'human' | 'scripted';
+  /** the helper's scores at its own best launch (AimViewResult.helper), before and after, when worked out */
+  helper?: { before?: number; after?: number };
 }) {
   const b = new Map(before.score.metrics.map((m) => [m.key, m]));
   const a = new Map(after.score.metrics.map((m) => [m.key, m]));
@@ -233,7 +235,9 @@ export function StatStrip({ before, after, moves, steps, aim }: {
   const rb = ruleCount(before.score), ra = ruleCount(after.score);
   // the other aim mode, so both scores are on the strip
   const other = aim === 'human' ? 'scripted' : 'human';
-  const hb = after.sim?.saveScores[other], ha = after.sim?.scores[other];
+  // the helper aims exactly, so it is scored at its own best launch (aimView), not at the one tuned for aiming by hand
+  const hb = other === 'scripted' ? helper?.before : after.sim?.saveScores[other];
+  const ha = other === 'scripted' ? helper?.after : after.sim?.scores[other];
   return (
     <div class="stat-strip" role="group" aria-label="Now and the proposal compared">
       <div class="stat stat-main">
@@ -250,7 +254,7 @@ export function StatStrip({ before, after, moves, steps, aim }: {
       ) : null}
       {hb != null && ha != null ? (
         <div class="stat">
-          <span class="stat-label">{other === 'human' ? 'If you aim by hand' : 'If the helper aims'}</span>
+          <span class="stat-label">{other === 'human' ? 'If you aim by hand' : 'With the helper aiming'}</span>
           <span class="stat-pair"><span class="was">{score(hb)}</span><UIIcon name="next" size={12} /><b>{score(ha)}</b></span>
           <span class={`stat-delta ${ha >= hb ? 'is-up' : 'is-down'}`}>{signedScore(ha - hb)}</span>
         </div>

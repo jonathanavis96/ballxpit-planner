@@ -19,8 +19,9 @@ describe('town value per hour', () => {
       const town = townOf(ev.score);
       expect(town).toBeCloseTo(m.v_production + m.v_xp + m.v_bp, 6);
       expect(town).toBeGreaterThan(0);
-      // the save's own layout breaks rules here, so the search's score sits far below what the town makes
-      expect(ev.score.total).toBeLessThan(0);
+      // the save's own layout breaks rules here, so the search's score sits below what the town makes (with the
+      // save's own harvest rate, PR #28, the town makes enough that the score is no longer below zero)
+      expect(ev.score.total).toBeLessThan(town - 100);
       const rules = ev.score.rules ?? [];
       expect(ruleCount(ev.score)).toBeGreaterThan(0);
       for (const r of rules) {

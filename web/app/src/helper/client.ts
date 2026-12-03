@@ -46,7 +46,24 @@ export interface Helper {
   /** The game's own character art, read by the helper from the install on its PC: character type -> object URL of a
    *  PNG. Empty when the game is not on that PC or its files hold nothing readable; nothing is stored or uploaded. */
   characterArt(): Promise<Record<string, string>>;
+  /** The game's own building models, read by the helper from the install on its PC (helper/gamemodels.py): which
+   *  building types have one. `available: false` (with a reason) when the game is not on that PC. */
+  assets(): Promise<AssetManifest>;
+  /** One building as binary glTF; lvl is the level the game shows (1-5), null for the model as the prefab has it. */
+  model(type: string, lvl: number | null): Promise<ArrayBuffer>;
+  /** A texture a model's material names (extras.texture), as a PNG blob. */
+  texture(name: string): Promise<Blob>;
+  /** Whether the helper can show the game window live, and how often at most. */
+  liveInfo(): Promise<LiveInfo>;
+  /** One picture of the game window now, at most `width` pixels wide. HelperError 'other' when there is no window. */
+  liveFrame(width: number): Promise<Blob>;
 }
+
+export interface AssetManifest {
+  available: boolean; reason: string | null; unity?: string | null; format?: number;
+  buildings: Record<string, { prefab: string }>; textures?: string[];
+}
+export interface LiveInfo { available: boolean; reason: string | null; mode?: string | null; max_fps: number; window?: number[] | null }
 
 export const HELPER_URL = 'http://127.0.0.1:8766';
 
@@ -121,6 +138,17 @@ export function realHelper(token: string, base = HELPER_URL): Helper {
       }));
       return Object.fromEntries(got.filter((x) => x !== null));
     },
+    assets: () => json('/api/assets'),
+    model: async (type, lvl) => {
+      if (!/^k[A-Za-z0-9]{1,40}$/.test(type)) throw new HelperError('bad building type', 'other');
+      return (await req(`/api/assets/model/${type}.glb${lvl ? `?lvl=${lvl}` : ''}`)).arrayBuffer();
+    },
+    texture: async (name) => {
+      if (!/^[A-Za-z0-9_.-]{1,80}$/.test(name)) throw new HelperError('bad texture name', 'other');
+      return (await req(`/api/assets/texture/${name}.png`)).blob();
+    },
+    liveInfo: () => json('/api/live'),
+    liveFrame: async (width) => (await req(`/api/live/frame?w=${Math.round(width)}`)).blob(),
   };
 }
 
@@ -181,5 +209,10 @@ export function mockHelper(bytes: () => Uint8Array | null): Helper {
     restore: async (bid) => start('restore', [['Close the game normally', 'Balls.exe closed'], [`Put backup ${bid} back`, '3 files copied, hashes match'],
       ['Start the game', 'game started; Continue clicked']]),
     characterArt: async () => ({}), // the demo has no game install: the page keeps its own portraits
+    assets: async () => ({ available: false, reason: 'the demo has no game install', buildings: {} }),
+    model: async () => { throw new HelperError('The demo has no game models.', 'other'); },
+    texture: async () => { throw new HelperError('The demo has no game textures.', 'other'); },
+    liveInfo: async () => ({ available: false, reason: 'the demo has no game to watch', max_fps: 0 }),
+    liveFrame: async () => { throw new HelperError('The demo has no game to watch.', 'other'); },
   };
 }

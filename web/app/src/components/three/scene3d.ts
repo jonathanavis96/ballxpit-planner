@@ -5,9 +5,11 @@ import {
   DodecahedronGeometry, Float32BufferAttribute, Group, HemisphereLight, InstancedMesh, Line, LineBasicMaterial, LineSegments,
   LineDashedMaterial, Mesh, MeshBasicMaterial, MeshStandardMaterial, NearestFilter, Object3D, PerspectiveCamera,
   PlaneGeometry, QuadraticBezierCurve3, Scene, SphereGeometry, SRGBColorSpace, TubeGeometry, Vector2, Vector3, WebGLRenderer,
-  Raycaster, PCFShadowMap, Fog, RingGeometry, DoubleSide, type Material,
+  Raycaster, PCFShadowMap, Fog, RingGeometry, DoubleSide, LinearMipmapLinearFilter, Texture, type Material,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import type { ModelSource } from '../../lib/gameModels';
 import type { BuildingView, Cell, MapInfo } from '../../engine';
 import { bdef } from '../../lib/appdata';
 import { iconOf, paintGlyph } from '../../lib/icons';
@@ -81,15 +83,130 @@ const trunk = new CylinderGeometry(0.06, 0.08, 0.25, 5);
 const rock = new DodecahedronGeometry(0.42, 0);
 const ballGeo = new SphereGeometry(0.17, 12, 8);
 
+/** The level the game shows for a building (the save keeps it one lower). Resource tiles have growth stages
+ *  instead (Building_Wheat_00 harvested .. _03 full): drawn full, as the planner counts them. */
+export const FULL_STAGE = 3;
+export const shownLevel = (b: BuildingView) => (b.role === 'resource' ? FULL_STAGE : Math.max(1, Math.min(5, (b.lvl ?? 0) + 1)));
+
+/**
+ * The game's own models, from the player's helper (lib/gameModels.ts): GLB per building type and level, made by
+ * helper/gamemodels.py in the rotation-0 frame, one unit per tile, centred on the footprint. Each is parsed once and
+ * cloned per building (geometry and materials shared). `get` answers at once: a model, or null while it loads (the
+ * page's own model is drawn meanwhile) or when the game has none; `onReady` runs when one arrives.
+ */
+export class GameModels {
+  private templates = new Map<string, Group | null>();
+  private loading = new Set<string>();
+  private textures = new Map<string, Promise<Texture | null>>();
+  private faded = new Map<string, Material>();
+  private loader = new GLTFLoader();
+  constructor(readonly src: ModelSource, private onReady: () => void) {}
+
+  has(type: string) { return this.src.types.has(type); }
+
+  get(b: BuildingView): Group | null {
+    if (!this.has(b.type)) return null;
+    const lvl = shownLevel(b);
+    const k = `${b.type}:${lvl ?? 0}`;
+    const t = this.templates.get(k);
+    if (t !== undefined) return t;
+    if (!this.loading.has(k)) { this.loading.add(k); void this.load(k, b.type, lvl); }
+    return null;
+  }
+
+  private texture(name: string): Promise<Texture | null> {
+    let p = this.textures.get(name);
+    if (!p) {
+      p = this.src.texture(name).then(async (blob) => {
+        const bmp = await createImageBitmap(blob, { imageOrientation: 'none', premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+        const tex = new Texture(bmp);
+        tex.flipY = false;               // glTF convention: uv (0, 0) is the image's top left
+        tex.colorSpace = SRGBColorSpace;
+        tex.magFilter = NearestFilter;   // a palette atlas: keep its colour cells crisp
+        tex.minFilter = LinearMipmapLinearFilter;
+        tex.needsUpdate = true;
+        return tex;
+      }).catch(() => null);
+      this.textures.set(name, p);
+    }
+    return p;
+  }
+
+  private async load(k: string, type: string, lvl: number | null) {
+    let tpl: Group | null = null;
+    try {
+      const buf = await this.src.model(type, lvl);
+      const gltf = await this.loader.parseAsync(buf, '');
+      const meshes: Mesh[] = [];
+      gltf.scene.traverse((o) => { if (o instanceof Mesh) meshes.push(o); });
+      for (const m of meshes) {
+        const mat = m.material as MeshStandardMaterial;
+        const name = (mat.userData?.texture as string | undefined) ?? null;
+        const tex = name ? await this.texture(name) : null;
+        if (tex) { mat.map = tex; mat.needsUpdate = true; }
+        mat.vertexColors = false;   // the game's vertex colours are shader masks, not tints
+        mat.roughness = 0.9;
+        mat.metalness = 0;
+        m.castShadow = true;
+        m.receiveShadow = true;
+      }
+      tpl = new Group();
+      tpl.add(...gltf.scene.children);
+      tpl.userData.game = true;
+    } catch {
+      tpl = null;
+    }
+    this.templates.set(k, tpl);
+    this.loading.delete(k);
+    if (tpl) this.onReady();
+  }
+
+  /** A copy for one building: shared geometry; see-through materials (planned, scaffold) made once per opacity. */
+  instance(tpl: Group, opacity: number): Group {
+    const g = tpl.clone(true);
+    if (opacity < 1) {
+      g.traverse((o) => {
+        if (!(o instanceof Mesh)) return;
+        const base = o.material as MeshStandardMaterial;
+        const k = `${base.uuid}:${opacity}`;
+        let m = this.faded.get(k);
+        if (!m) { m = base.clone(); m.transparent = true; m.opacity = opacity; m.depthWrite = false; this.faded.set(k, m); }
+        o.material = m;
+        o.castShadow = false;
+      });
+    }
+    return g;
+  }
+}
+
 /** One building as a group, built at its own cells; its origin is its footprint centre on the ground. */
-function buildingMesh(b: BuildingView): Group {
+function buildingMesh(b: BuildingView, lib?: GameModels | null): Group {
   const g = new Group();
   const d = bdef(b.type);
   const [cx, cy] = centre(b.cells);
   const planned = b.planned;
   const op = planned ? 0.45 : 1;
   g.userData.id = b.id;
-  if (b.role === 'resource') {
+  const tpl = lib?.get(b) ?? null;
+  if (tpl && lib) {
+    // the game's own model: turned by the building's rotation (clockwise steps on the town grid)
+    const inst = lib.instance(tpl, b.state === 'kScaffold' ? 0.55 : op);
+    inst.rotation.y = -((b.rot ?? 0) * Math.PI) / 2;
+    if (b.role === 'resource') inst.traverse((o) => { o.userData.res = true; });
+    g.add(inst);
+    g.userData.game = true;
+    if (b.state === 'kScaffold') {
+      const pts: number[] = [];
+      const [x0, y0, x1, y1] = bbox(b.cells);
+      const h = 1.2;
+      for (let x = x0; x <= x1; x++) pts.push(x - cx, 0, -(y0 - cy), x - cx, h, -(y0 - cy), x - cx, 0, -(y1 - cy), x - cx, h, -(y1 - cy));
+      const lg = new BufferGeometry();
+      lg.setAttribute('position', new Float32BufferAttribute(pts, 3));
+      const lines = new LineSegments(lg, new LineBasicMaterial({ color: 0xffdca0 }));
+      lines.userData.scaffold = true;
+      g.add(lines);
+    }
+  } else if (b.role === 'resource') {
     const res = String(d?.resource ?? 'kStone') as string;
     const base = mat(res === 'kWheat' ? 0x8a6a22 : res === 'kWood' ? 0x2f4f26 : 0x4f4a42, { opacity: op });
     for (const [x, y] of b.cells) {
@@ -223,6 +340,8 @@ export function createScene(el: HTMLElement, onSelect?: (id: number | null) => v
 
   let mapRef: MapInfo | null = null;
   let props: Scene3DProps | null = null;
+  let lib: GameModels | null = null;
+  let rebuildQueued = false;
   const meshes = { A: new Map<number, Group>(), B: new Map<number, Group>() };
   let builtKey = { A: '', B: '' };
   let disposed = false;
@@ -290,7 +409,7 @@ export function createScene(el: HTMLElement, onSelect?: (id: number | null) => v
     grp.clear();
     meshes[which].clear();
     for (const b of list) {
-      const m = buildingMesh(b);
+      const m = buildingMesh(b, lib);
       grp.add(m);
       meshes[which].set(b.id, m);
     }
@@ -482,7 +601,31 @@ export function createScene(el: HTMLElement, onSelect?: (id: number | null) => v
   resize();
   frame();
 
-  return {
+  /** Models arrived: draw the town again with them (once per frame, however many arrived). */
+  function modelsChanged() {
+    if (rebuildQueued) return;
+    rebuildQueued = true;
+    requestAnimationFrame(() => {
+      rebuildQueued = false;
+      if (disposed || !props) return;
+      builtKey = { A: '', B: '' };
+      api.update(props);
+    });
+  }
+
+  const api = {
+    /** The game's models from the player's helper, or null for the page's own (lib/gameModels.ts). */
+    setModels(src: ModelSource | null) {
+      if ((lib?.src ?? null) === src) return;
+      lib = src ? new GameModels(src, modelsChanged) : null;
+      modelsChanged();
+    },
+    /** how many buildings are drawn with the game's model, of how many */
+    modelCount() {
+      let n = 0;
+      for (const g of meshes.A.values()) if (g.userData.game) n++;
+      return { game: n, all: meshes.A.size };
+    },
     update(p: Scene3DProps) {
       props = p;
       dirty = true;
@@ -508,5 +651,6 @@ export function createScene(el: HTMLElement, onSelect?: (id: number | null) => v
       renderer.domElement.remove();
     },
   };
+  return api;
 }
 export type SceneHandle = ReturnType<typeof createScene>;

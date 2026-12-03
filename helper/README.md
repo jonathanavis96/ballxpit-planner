@@ -302,6 +302,27 @@ Steam's `libraryfolders.vdf`, or `game_dir` in `config.json`), opened read-only,
 token and origin checks. Remote mode and a missing install answer `{"available": false, "reason": ...}`; a character
 without a readable sprite answers 404, and the page draws its own portrait instead.
 
+`GET /api/assets`, `GET /api/assets/model/<type>.glb[?lvl=N]` and `GET /api/assets/texture/<name>.png` (the game's own
+building models, for the 3D view; `helper/gamemodels.py`): the building prefabs (`Building_<Name>`, `Trophy_<Name>`) in
+the same install are read on request with the standard library only, every part's mesh baked into one binary glTF
+per building and level (`lvl` 1-5 as the game shows it; for a wheat field, forest or rock its growth stage, 0 harvested
+to 3 full), one unit per tile, centred on the footprint in rotation 0. Materials name their texture in
+`extras.texture` (the 1024 x 1024 village atlas), served once as a PNG. Effects (fire, smoke, god rays, the ground
+decals) are left out. Results are kept in `cache/models/<install key>/` next to the helper, so the next start answers
+at once; a new game version has another key. Nothing is ever uploaded, and the site ships none of it: without a
+helper (or with the demo) the 3D view draws its own models. Same token and origin checks; remote mode answers
+`available: false` unless `game_dir` names a local copy of `Balls_Data`. `tools/unity_parity.py` checks this reader
+against UnityPy on a copy of the install (3 Dec: 287 meshes, 18 materials, 2 textures, 0 mismatches).
+
+`GET /api/live` and `GET /api/live/frame?w=960` (the live game view; `helper/live.py`): one picture of the game
+window per request, at most 3 a second (a faster request gets the last picture again), nothing captured between
+requests. Local mode (Windows): `PrintWindow` on the game window only; if the game answers that with black, the screen
+inside the window's rectangle on its own monitor, only while the game is the foreground window. Remote mode: the job
+agent's `live` op (`BxpAgent.cs`): the window's rectangle cut to the game monitor, only while the game is in front,
+scaled and JPEG-encoded on the game PC (about 80 ms and 70 KB a 960 x 540 frame, measured 3 Dec); the agent connection
+opens on the first frame and closes after 30 s without one, and waits while a job runs. No window, or the game behind
+another window: 404 with the reason.
+
 `GET /api/backups` (newest first; `files` are the save folder's files; `verified`: has `SHA1SUMS.txt`):
 
     $ curl -s -H "X-Helper-Token: $T" http://127.0.0.1:8799/api/backups

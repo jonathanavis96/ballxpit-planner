@@ -11,7 +11,7 @@
 import type { GameData, Town } from "../types.js";
 import { bit, nwords, popcount, popcountAnd, setBit } from "./bits.js";
 import type { Bld, Roles } from "./geometry.js";
-import { pyRound, pySum, truthy } from "./py.js";
+import { pyFmtF, pyRound, pySum, truthy } from "./py.js";
 import { classify } from "./upgrades.js";
 
 export const RES = ["kGold", "kWheat", "kWood", "kStone", "kGem"] as const;
@@ -628,6 +628,43 @@ export function siteShortfall(M: Model, built: Uint32Array, hv: { bp_by: number[
 /** layout.site_penalty: site_penalty x siteShortfall (0 unless site_min_bp > 0). */
 export function sitePenalty(M: Model, built: Uint32Array, hv: { bp_by: number[] } | null | undefined): number {
   return M.opts.site_min_bp ? M.opts.site_penalty * siteShortfall(M, built, hv)[0] : 0.0;
+}
+
+export interface HarvestCadence {
+  /** harvests per hour of play */
+  rate: number;
+  /** how it was estimated (layout.harvest_cadence's text) */
+  source: string;
+  /** "history" (the recent pace against an older save), "lifetime" (num_harvests / PlayTime) or "default" */
+  from: "history" | "lifetime" | "default";
+}
+
+/**
+ * layout.harvest_cadence: harvests per hour of play from the save's history. The oldest other save of the same game
+ * (fewer or equal harvests, less play time) min_gap_h to window_h hours of play before this one, if at least 2
+ * harvests lie between them (the recent pace); else the save's own lifetime average (num_harvests / PlayTime) when it
+ * has at least 3 harvests; else DEFAULT_OPTS.harvests_per_hour. `history`: older decoded saves with a label for the
+ * text (layout.py reads its save history from disk; the web app has the loaded save only).
+ */
+export function harvestCadence(town: Town, history: { town: Town; label: string }[] = [], windowH = 6.0, minGapH = 1.0): HarvestCadence {
+  const playH = (t: Town) => (Number((t.stats ?? {} as Record<string, unknown>).PlayTime) || 0) / 3600.0;
+  const h = playH(town);
+  const n = Number(town.num_harvests) || 0;
+  let best: [number, number, string] | null = null;
+  for (const p of history) {
+    const oh = playH(p.town);
+    const on = p.town.num_harvests == null ? null : Number(p.town.num_harvests);
+    if (on === null || !oh || on > n || !(minGapH <= h - oh && h - oh <= windowH) || n - on < 2) continue;
+    if (best === null || oh < best[1]) best = [on, oh, p.label];
+  }
+  if (best) {
+    const [on, oh, p] = best;
+    return { rate: (n - on) / (h - oh), from: "history",
+      source: `${n - on} harvests in the last ${pyFmtF(h - oh, 1)} h of play (${p}: ${on} harvests at ${pyFmtF(oh, 1)} h; this save: ${n} at ${pyFmtF(h, 1)} h)` };
+  }
+  if (n >= 3 && h > 0) return { rate: n / h, from: "lifetime", source: `this save's lifetime average: ${n} harvests in ${pyFmtF(h, 1)} h of play` };
+  const d = DEFAULT_OPTS.harvests_per_hour;
+  return { rate: d, from: "default", source: `default ${d} (the save's history is too short to estimate)` };
 }
 
 /** Resource indices (RES) a dead tile can have: wheat, wood, stone (economy.DEAD_RES). */

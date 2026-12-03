@@ -2,9 +2,11 @@ import type { ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { BuildingView } from '../engine';
 import type { Layers } from '../lib/scene';
-import { reducedMotion, view } from '../state';
+import { helper, helperStatus, reducedMotion, view } from '../state';
+import { gameModels, loadGameModels, useGameModels } from '../lib/gameModels';
 import { MapView, type SceneProps } from './MapView';
 import { UIIcon } from './Icon';
+import { LiveButton, LivePanel, liveOpen } from './LiveView';
 import type { SceneHandle } from './three/scene3d';
 
 /** The 3D view: three.js loads the first time it is opened (its own chunk). */
@@ -14,6 +16,7 @@ export function Town3D(p: SceneProps & { compare?: { buildings: BuildingView[]; 
   const [state, setState] = useState<'loading' | 'ready' | 'failed'>('loading');
   const sel = useRef(p.onSelect);
   sel.current = p.onSelect;
+  const [count, setCount] = useState<{ game: number; all: number } | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -28,6 +31,16 @@ export function Town3D(p: SceneProps & { compare?: { buildings: BuildingView[]; 
     }).catch(() => setState('failed'));
     return () => { live = false; handle.current?.dispose(); handle.current = null; };
   }, []);
+
+  // the game's own models when the helper serves them from the player's install (lib/gameModels.ts)
+  useEffect(() => { loadGameModels(); }, [helper.value, helperStatus.value ? 1 : 0]);
+  const src = useGameModels.value ? gameModels.value : null;
+  useEffect(() => {
+    handle.current?.setModels(src);
+    if (!src) { setCount(null); return; }
+    const t = setInterval(() => { const c = handle.current?.modelCount(); if (c) setCount(c); }, 1000);
+    return () => clearInterval(t);
+  }, [state, src]);
 
   // only when what it draws changed: a parent re-rendering for other reasons (the live search stats) rebuilt the
   // scene's overlays on every render, which kept the page busy for longer than the search itself
@@ -45,6 +58,13 @@ export function Town3D(p: SceneProps & { compare?: { buildings: BuildingView[]; 
       {state === 'ready' ? (
         <div class="town3d-tools">
           <span class="hint">Drag to turn, scroll or pinch to zoom, right-drag to pan.</span>
+          {gameModels.value ? (
+            <button type="button" class={`btn btn-quiet btn-s game-look${useGameModels.value ? ' is-on' : ''}`} aria-pressed={useGameModels.value}
+              title="The game's own building models, read by your helper from the game on your PC (nothing is uploaded)"
+              onClick={() => { useGameModels.value = !useGameModels.value; }}>
+              {useGameModels.value ? `Game models${count && count.game < count.all ? ` ${count.game}/${count.all}` : ''}` : 'Our models'}
+            </button>
+          ) : null}
           <button type="button" class="btn btn-quiet btn-s" onClick={() => handle.current?.resetView()}>Reset view</button>
         </div>
       ) : null}
@@ -77,9 +97,10 @@ export function Stage({ tools, children, foot, label }: { tools?: ComponentChild
     <section class="stage" aria-label={label}>
       <div class="stage-bar">
         <ViewToggle />
+        <LiveButton />
         <div class="stage-tools">{tools}</div>
       </div>
-      <div class="stage-body">{children}</div>
+      <div class="stage-body">{children}{liveOpen.value ? <LivePanel /> : null}</div>
       {foot ? <div class="stage-foot">{foot}</div> : null}
     </section>
   );

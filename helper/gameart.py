@@ -478,9 +478,13 @@ def library_dirs(steam_root):
 def find_data_dir(game, cfg):
     """Balls_Data of the install on this PC, or raise ArtError saying why not."""
     host = game.host
-    if getattr(host, "mode", None) != "local":
-        raise ArtError("the game is on another PC: its art is only read when the helper runs on the game's PC")
     given = cfg.get("game_dir")
+    if getattr(host, "mode", None) != "local":
+        # another PC (or the fake one): only a copy of the game's data folder on this PC, named in game_dir
+        for d in ([os.path.join(given, DATA_DIR), given] if given else []):
+            if os.path.isdir(d) and glob.glob(os.path.join(d, "*.assets")):
+                return d
+        raise ArtError("the game is on another PC: its art is only read when the helper runs on the game's PC")
     cands = []
     if given:
         cands.append(host.from_win(given) if hasattr(host, "from_win") else given)
