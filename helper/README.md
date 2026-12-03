@@ -342,7 +342,9 @@ the pit's walls and rocks (static-batched meshes, already in world space), and t
 `cover:<base|vert|horz|corner>:i,j` that the page shows or hides from the bought chunks, as
 `BaseGridMgr.RefreshChunkCovers` does; about 7.5 MB, built in about 3 s once. Results are kept in `cache/models/<install key>/` next to the helper, so the next start answers
 at once; a new game version has another key. Nothing is ever uploaded, and the site ships none of it: without a
-helper (or with the demo) the 3D view draws its own models. Same token and origin checks. In remote mode (the helper on
+helper the 3D view draws its own models and says so; the demo, too, shows the game's when a helper is paired (these
+reads touch no save). An install Steam's libraries do not lead to is looked for in the running game's folder and
+Windows' list of installed programs; one not found is looked for again a minute later (`retry_s`). Same token and origin checks. In remote mode (the helper on
 another PC) the models are read from the game PC itself through the job agent (`helper/gamefiles.py`: the agent's
 read-only `list` and `read` ops, 1 MB blocks kept in memory; `Balls_Data` found through the game PC's Steam libraries,
 or `game_dir` in `config.json` as a Windows path there; a local copy of `Balls_Data` named in `game_dir` is read

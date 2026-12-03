@@ -31,10 +31,11 @@ import math
 import os
 import re
 import struct
+import sys
 import threading
 
 from .config import HOME_DIR, ROOT
-from .gameart import (ArtError, SerializedFile, TEX_VARIANTS, norm, orient, png, read_texture,
+from .gameart import (ArtError, NotFound, SerializedFile, TEX_VARIANTS, norm, orient, png, read_texture,
                       region)
 from .gameeffects import find_effect
 from .gamefiles import Busy, LocalFiles, files_for
@@ -56,6 +57,7 @@ MAX_EFFECTS = 40        # per model
 MAX_VERTS = 200_000     # per model, all parts together
 SCENE_MAX_VERTS = 600_000   # one mesh of the town scene (its static-batched meshes hold many objects each)
 SCENE_FILE = "level2"   # the town scene (gamescene.py)
+RETRY_NOT_FOUND = 60    # s: the install was not found or could not be read; scanned again after this
 LEVELS = range(0, 6)     # upgrade levels 1-5; resource tiles use 0-3 for their growth stages (_00 harvested)
 
 # VertexFormat (2019+): bytes per component
@@ -695,10 +697,17 @@ class Models:
                     self.cache_dir = None
             except Busy as e:
                 reason, index, self.retry_at = str(e), {}, self.clock() + 30
+            except NotFound as e:      # a drive not ready, Steam moving the game, PowerShell not answering: look again
+                reason, index, self.retry_at = str(e), {}, self.clock() + RETRY_NOT_FOUND
             except ArtError as e:
                 reason = str(e)
-            except OSError as e:
-                reason = f"could not read the game's files ({e.strerror or e})"
+            except OSError as e:       # a file locked while Steam updates the game: look again
+                reason, index, self.retry_at = (f"could not read the game's files ({e.strerror or type(e).__name__})", {},
+                                                self.clock() + RETRY_NOT_FOUND)
+            except Exception as e:  # noqa: BLE001  (the page shows a reason; an HTTP 500 left it with none)
+                # what went wrong is for the helper's own log (it may hold paths); the same files would do it again
+                print(f"game models: {type(e).__name__}: {e}", file=sys.stderr)
+                reason, index = f"could not read the game's files ({type(e).__name__})", {}
             self.index, self.reason = index or {}, reason   # {}: scanned, nothing (a failed scan is not redone)
 
     def _scan_files(self, blds):

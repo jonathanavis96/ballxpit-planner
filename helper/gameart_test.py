@@ -11,6 +11,7 @@ import unittest
 import zlib
 
 from . import gameart
+from .host import HostError
 
 
 def s_(text):
@@ -288,6 +289,78 @@ class GameArtTests(unittest.TestCase):
         self.assertFalse(m["available"])
         self.assertIn("another PC", m["reason"])
         self.assertIsNone(art.png("kDefault"))
+
+    def _pc(self, games=(), steams=(), userdata=None, error=None):
+        """A local game PC whose Steam userdata, running game and registry answer as given."""
+        class Pc:
+            cfg = {}
+
+            class host:
+                mode = "local"
+
+                @staticmethod
+                def find_game_dirs():
+                    if error:
+                        raise HostError(error)
+                    return list(games), list(steams)
+
+            @staticmethod
+            def userdata():
+                if error:
+                    raise HostError(error)
+                return userdata
+        return Pc()
+
+    def _install(self, *parts):
+        d = os.path.join(self.tmp, *parts)
+        os.makedirs(os.path.join(d, gameart.DATA_DIR))
+        return d
+
+    def test_install_outside_steams_list(self):
+        steam = os.path.join(self.tmp, "Steam")
+        os.makedirs(os.path.join(steam, "userdata"))
+        ud = os.path.join(steam, "userdata")
+        other = self._install("elsewhere", "BALLxPIT")
+        # the libraries do not hold it: the running game or Windows' program list does
+        self.assertEqual(gameart.find_data_dir(self._pc([other], userdata=ud), {}), os.path.join(other, "Balls_Data"))
+        # no userdata at all (Steam's user entry is missing): the machine's Steam folder
+        steam2 = os.path.join(self.tmp, "Steam2")
+        game = self._install("Steam2", "steamapps", "common", "BALLxPIT")
+        self.assertEqual(gameart.find_data_dir(self._pc(steams=[steam2]), {}), os.path.join(game, "Balls_Data"))
+        # nowhere: a reason, and one worth looking again for
+        with self.assertRaises(gameart.NotFound):
+            gameart.find_data_dir(self._pc(userdata=ud), {})
+        with self.assertRaisesRegex(gameart.NotFound, "PowerShell timed out"):
+            gameart.find_data_dir(self._pc(error="PowerShell timed out after 120 s"), {})
+
+    def test_game_dir_in_the_config(self):
+        d = self._install("mine")
+        self.assertEqual(gameart.find_data_dir(self._pc(), {"game_dir": d}), os.path.join(d, "Balls_Data"))
+        data = os.path.join(d, "Balls_Data")
+        with open(os.path.join(data, "sharedassets0.assets"), "w"):
+            pass
+        self.assertEqual(gameart.find_data_dir(self._pc(), {"game_dir": data}), data)   # the data folder itself
+        with self.assertRaisesRegex(gameart.NotFound, "game_dir"):
+            gameart.find_data_dir(self._pc(), {"game_dir": os.path.join(self.tmp, "gone")})
+
+    def test_an_odd_failure_is_a_reason(self):
+        pc = self._pc()
+        pc.userdata = lambda: 1 / 0
+        m = gameart.CharacterArt(pc, characters=CHARS).manifest()
+        self.assertFalse(m["available"])
+        self.assertIn("ZeroDivisionError", m["reason"])
+
+    def test_the_registry_answer(self):
+        import base64
+        from .host import LocalHost
+
+        def b64(p):
+            return base64.b64encode(p.encode()).decode()
+        host = LocalHost.__new__(LocalHost)
+        host.run_ps = lambda script, timeout=0: "\n".join([
+            "game|" + b64("D:\\Jeux vid\u00e9o\\BALLxPIT\\"), "game|" + b64('"D:/Jeux vid\u00e9o/BALLxPIT"'),
+            "steam|" + b64("c:/program files (x86)/steam"), "steam|not base64!", "other|" + b64("x"), "", "noise"])
+        self.assertEqual(host.find_game_dirs(), (["D:\\Jeux vid\u00e9o\\BALLxPIT"], ["c:\\program files (x86)\\steam"]))
 
     def test_pick_sprite(self):
         info = {"name": "The Tunneller", "slug": "char_tunneller"}

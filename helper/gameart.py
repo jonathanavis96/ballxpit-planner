@@ -19,10 +19,14 @@ import json
 import os
 import re
 import struct
+import subprocess
+import sys
 import threading
+import time
 import zlib
 
 from .config import ROOT
+from .host import HostError
 
 APP_DIR = "BALLxPIT"
 DATA_DIR = "Balls_Data"
@@ -34,6 +38,10 @@ MAX_SIDE = 4096
 
 class ArtError(Exception):
     pass
+
+
+class NotFound(ArtError):
+    """The install was not found (yet): worth looking again later."""
 
 
 # ---------------------------------------------------------------- reading
@@ -492,21 +500,47 @@ def find_data_dir(game, cfg):
             if os.path.isdir(d) and glob.glob(os.path.join(d, "*.assets")):
                 return d
         raise ArtError("the game is on another PC: its art is only read when the helper runs on the game's PC")
-    cands = []
+
+    def local(p):
+        if not hasattr(host, "from_win") or p.startswith("/"):   # WSL: Steam's own folder is already a path here
+            return p
+        try:
+            return host.from_win(p)
+        except (OSError, subprocess.SubprocessError):            # wslpath: a drive that is not mounted
+            return p
+
+    def first(dirs):
+        for c in dirs:
+            d = os.path.join(c, DATA_DIR)
+            if os.path.isdir(d):
+                return d
+        return None
+
+    def in_libraries(root):
+        return [os.path.join(local(lib), "steamapps", "common", APP_DIR) for lib in library_dirs(root)]
+
     if given:
-        cands.append(host.from_win(given) if hasattr(host, "from_win") else given)
-    else:
+        g = local(given)
+        # game_dir may name the game's folder or the data folder in it
+        found = first([g]) or (g if glob.glob(os.path.join(g, "*.assets")) else None)
+        if not found:
+            raise NotFound(f"game_dir in the helper's config.json has no {DATA_DIR} folder")
+        return found
+    failed = None
+    try:
         ud = game.userdata()
-        roots = [os.path.dirname(ud)] if ud else []
-        for root in list(roots):
-            for lib in library_dirs(root):
-                p = host.from_win(lib) if hasattr(host, "from_win") else lib
-                cands.append(os.path.join(p, "steamapps", "common", APP_DIR))
-    for c in cands:
-        d = os.path.join(c, DATA_DIR)
-        if os.path.isdir(d):
-            return d
-    raise ArtError("the game's install folder was not found (set game_dir in the helper's config.json)")
+        found = first(in_libraries(os.path.dirname(ud))) if ud else None
+        if not found and hasattr(host, "find_game_dirs"):
+            # not where Steam's libraries say: the running game, Windows' list of installed programs, Steam's other
+            # registry entry (host.LocalHost.find_game_dirs)
+            games, steams = host.find_game_dirs()
+            found = first([local(p) for p in games]) or first([c for s in steams for c in in_libraries(local(s))])
+        if found:
+            return found
+    except HostError as e:
+        failed = str(e)
+    raise NotFound(f"the game's install folder could not be looked up ({failed})" if failed else
+                   "the game's install folder was not found (set game_dir in the helper's config.json)")
 
 
 # ---------------------------------------------------------------- the service
@@ -527,6 +561,7 @@ class CharacterArt:
         self.lock = threading.Lock()
         self.index = None      # type -> {"sprite", "file", "pid"}
         self.reason = None
+        self.retry_at = None   # the install was not found: looked for again after this
         self.files = {}
         self.cache = {}
 
@@ -538,9 +573,9 @@ class CharacterArt:
 
     def scan(self):
         with self.lock:
-            if self.index is not None:
+            if self.index is not None and (self.retry_at is None or time.monotonic() < self.retry_at):
                 return
-            index, reason = {}, None
+            index, reason, self.retry_at = {}, None, None
             try:
                 chars = self.characters if self.characters is not None else load_characters()
                 d = self.data_dir or find_data_dir(self.game, self.game.cfg)
@@ -564,10 +599,15 @@ class CharacterArt:
                         index[ctype] = {"sprite": pick, "file": sprites[pick][0], "pid": sprites[pick][1]}
                 if not index:
                     reason = "no character sprites found in the game's files"
+            except NotFound as e:
+                reason, self.retry_at = str(e), time.monotonic() + 60
             except ArtError as e:
                 reason = str(e)
             except OSError as e:
                 reason = f"could not read the game's files ({e.strerror or e})"
+            except Exception as e:  # noqa: BLE001  (no art is an answer the page can show; an HTTP 500 is not)
+                print(f"character art: {type(e).__name__}: {e}", file=sys.stderr)
+                reason = f"could not read the game's files ({type(e).__name__})"
             self.index, self.reason = index, reason
 
     def manifest(self):

@@ -103,3 +103,8 @@ export function farPoint(from: [number, number], angleDeg: number, box: { x0: nu
   t = Math.max(1, t - inset);
   return [from[0] + dx * t, from[1] + dy * t];
 }
+
+/** The level the game shows for a building (the save keeps it one lower). Resource tiles have growth stages
+ *  instead (Building_Wheat_00 harvested .. _03 full): drawn full, as the planner counts them. */
+export const FULL_STAGE = 3;
+export const shownLevel = (b: BuildingView) => (b.role === 'resource' ? FULL_STAGE : Math.max(1, Math.min(5, (b.lvl ?? 0) + 1)));

@@ -465,6 +465,9 @@ class Handler(BaseHTTPRequestHandler):
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
+    # the 3D view asks for a town's models at once, next to the status and live polling: with the default backlog (5)
+    # Windows refuses the connections over it, and a refused model was drawn as the page's own for 30 s
+    request_queue_size = 128
     # SO_REUSEADDR on Windows lets a second program bind a port already in use, so a second helper would start
     # beside the first one; ask for the port to ourselves there instead, so the second start sees it is taken.
     allow_reuse_address = os.name != "nt"

@@ -14,7 +14,7 @@ import { Emitter, pointScale, type EffectDef } from './effects';
 import type { BuildingView, Cell, MapInfo } from '../../engine';
 import { bdef } from '../../lib/appdata';
 import { iconOf, paintGlyph } from '../../lib/icons';
-import { bbox, centre, farPoint, key, ROLE_HEX, viewBox, type Layers } from '../../lib/scene';
+import { bbox, centre, farPoint, FULL_STAGE, key, ROLE_HEX, shownLevel, viewBox, type Layers } from '../../lib/scene';
 
 export interface Scene3DProps {
   map: MapInfo;
@@ -97,10 +97,6 @@ const trunk = new CylinderGeometry(0.06, 0.08, 0.25, 5);
 const rock = new DodecahedronGeometry(0.42, 0);
 const ballGeo = new SphereGeometry(0.17, 12, 8);
 
-/** The level the game shows for a building (the save keeps it one lower). Resource tiles have growth stages
- *  instead (Building_Wheat_00 harvested .. _03 full): drawn full, as the planner counts them. */
-export const FULL_STAGE = 3;
-export const shownLevel = (b: BuildingView) => (b.role === 'resource' ? FULL_STAGE : Math.max(1, Math.min(5, (b.lvl ?? 0) + 1)));
 /** A resource tile's growth stage for the share of its stock left: _00 when empty, then thirds up to _03 full. */
 export const stageOf = (stock: number) => (stock <= 0.001 ? 0 : Math.max(1, Math.min(FULL_STAGE, Math.ceil(stock * FULL_STAGE - 1e-6))));
 
@@ -150,7 +146,15 @@ export class GameModels {
   private stale: Group[] = [];
   private attempts = new Map<string, number>();
   private tries(k: string) { const n = (this.attempts.get(k) ?? 0) + 1; this.attempts.set(k, n); return n; }
-  constructor(readonly src: ModelSource, private onReady: () => void) {}
+  /** toGpu: puts a texture on the GPU (the renderer's) */
+  constructor(readonly src: ModelSource, private onReady: () => void, private toGpu?: (t: Texture) => void) {}
+
+  /** A texture on the GPU in a task of its own: all of them in the first frame that draws them held the page. */
+  private async upload(t: Texture): Promise<Texture> {
+    await new Promise((r) => setTimeout(r, 0));
+    if (!this.disposed) this.toGpu?.(t);
+    return t;
+  }
 
   /** Free the templates a retry replaced: call after a full redraw, which draws none of them any more. */
   freeStale() {
@@ -172,6 +176,10 @@ export class GameModels {
   }
 
   has(type: string) { return this.src.types.has(type); }
+
+  /** the helper has answered for this building (with a model, or with none) */
+  settled(b: BuildingView) { return this.templates.has(`${b.type}:${shownLevel(b)}`); }
+  sceneSettled() { return this.sceneTpl !== undefined; }
 
   get(b: BuildingView): Group | null { return this.at(b.type, shownLevel(b)); }
 
@@ -262,7 +270,7 @@ export class GameModels {
         tex.magFilter = NearestFilter;   // a palette atlas: keep its colour cells crisp
         tex.minFilter = LinearMipmapLinearFilter;
         tex.needsUpdate = true;
-        return tex;
+        return this.upload(tex);
       }).catch(() => {
         setTimeout(() => this.textures.delete(name), RETRY_MS);   // a model parsed after that asks again
         return null;
@@ -311,7 +319,7 @@ export class GameModels {
         tex.flipY = false;
         tex.colorSpace = SRGBColorSpace;
         tex.needsUpdate = true;
-        return tex;
+        return this.upload(tex);
       }).catch(() => { setTimeout(() => this.sprites.delete(name), RETRY_MS); return null; });
       this.sprites.set(name, p);
     }
@@ -487,6 +495,8 @@ function outlinePts(cells: Cell[], y: number): number[] {
   return pts;
 }
 
+export interface ArtProgress { game: number; all: number; settled: number; ground: 'game' | 'own' | ''; done: boolean }
+
 export function createScene(el: HTMLElement, onSelect?: (id: number | null) => void) {
   const renderer = new WebGLRenderer({ antialias: true, alpha: false, preserveDrawingBuffer: true });
   renderer.setPixelRatio(Math.min(2, devicePixelRatio));
@@ -530,6 +540,7 @@ export function createScene(el: HTMLElement, onSelect?: (id: number | null) => v
   let props: Scene3DProps | null = null;
   let lib: GameModels | null = null;
   let rebuildQueued = false;
+  let rebuildMs = 0;      // what the last redraw with new models took
   const meshes = { A: new Map<number, Group>(), B: new Map<number, Group>() };
   let builtKey = { A: '', B: '' };
   let disposed = false;
@@ -885,24 +896,42 @@ export function createScene(el: HTMLElement, onSelect?: (id: number | null) => v
   resize();
   frame();
 
+  /** The first draw, and the first with newly arrived models, waits for the town's shaders, compiled without holding
+   *  the page (in parallel where the browser can, otherwise in short steps): drawing first compiled them all inside one
+   *  long task. */
+  function compileTown() {
+    compiled = false;
+    if (compiling) return;               // the running one starts over when it ends
+    compiling = compiled = true;
+    void renderer.compileAsync(scene, camera).catch(() => undefined).then(() => {
+      compiling = false;
+      dirty = true;
+      if (!compiled && !disposed) compileTown();
+    });
+  }
+
   /** Models arrived: draw the town again with them (once per frame, however many arrived). */
   /** Models swapped out, freed once the redraw no longer draws them (a frame before it still could). */
   let retired: GameModels[] = [];
   function modelsChanged() {
     if (rebuildQueued) return;
     rebuildQueued = true;
-    requestAnimationFrame(() => {
+    // one redraw for all that arrive in a quarter of a second (longer where redrawing the town is slow): a redraw per arrival rebuilt a big town dozens of times
+    setTimeout(() => {
       rebuildQueued = false;
       if (disposed) return;
+      const t0 = performance.now();
       if (props) {
         builtKey = { A: '', B: '' };
         if (mapRef) drawGround(mapRef);
+        compiled = false;
         api.update(props);
       }
+      rebuildMs = performance.now() - t0;
       for (const old of retired) old.dispose();
       retired = [];
       lib?.freeStale();       // templates a retry replaced: the redraw above no longer draws them
-    });
+    }, Math.max(250, 4 * rebuildMs));
   }
 
   const api = {
@@ -910,17 +939,21 @@ export function createScene(el: HTMLElement, onSelect?: (id: number | null) => v
     setModels(src: ModelSource | null) {
       if ((lib?.src ?? null) === src) return;
       const old = lib;
-      lib = src ? new GameModels(src, modelsChanged) : null;
+      lib = src ? new GameModels(src, modelsChanged, (t) => renderer.initTexture(t)) : null;
       if (old) retired.push(old);   // freed by the redraw below, after it stops drawing them
       modelsChanged();
     },
-    /** the ground drawn: the game's own town scene, or the page's */
-    groundKind() { return ground.kind; },
-    /** how many buildings are drawn with the game's model, of how many */
-    modelCount() {
-      let n = 0;
-      for (const g of meshes.A.values()) if (g.userData.game) n++;
-      return { game: n, all: meshes.A.size };
+    /** how far the game's art has come: buildings the game has a model for (all) and those answered for (settled),
+     *  the ground drawn, and whether everything that will come has */
+    artProgress(): ArtProgress {
+      let game = 0, all = 0, settled = 0;
+      for (const b of props?.buildings ?? []) {
+        if (!lib?.has(b.type)) continue;
+        all++;
+        if (meshes.A.get(b.id)?.userData.game) { game++; settled++; } else if (lib.settled(b)) settled++;
+      }
+      const ready = !!props && !!lib && lib.sceneSettled() && settled === all && !rebuildQueued && !compiling;
+      return { game, all, settled, ground: ground.kind, done: ready };
     },
     update(p: Scene3DProps) {
       props = p;
@@ -937,12 +970,7 @@ export function createScene(el: HTMLElement, onSelect?: (id: number | null) => v
       } else {
         disposeOwn(groupB); groupB.clear(); clearOverlay(overlayB); meshes.B.clear(); builtKey.B = '';
       }
-      if (!compiled && !compiling) {
-        // the first draw waits for the town's shaders, compiled without holding the page (in parallel where the browser
-        // can, otherwise in short steps): drawing first compiled them all inside one long task
-        compiling = true;
-        void renderer.compileAsync(scene, camera).catch(() => undefined).then(() => { compiling = false; compiled = true; dirty = true; });
-      }
+      if (!compiled) compileTown();
     },
     resetView() { if (mapRef) frameCamera(mapRef); dirty = true; },
     dispose() {

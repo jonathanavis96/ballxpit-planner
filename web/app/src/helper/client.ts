@@ -178,6 +178,8 @@ export interface AssetManifest {
 export interface LiveInfo { available: boolean; reason: string | null; mode?: string | null; max_fps: number; window?: number[] | null }
 
 export const HELPER_URL = 'http://127.0.0.1:8766';
+/** The game's art is read out of big files, over the network in the two-PC setup; a helper this slow is stuck. */
+const ART_TIMEOUT_MS = 120_000;
 
 export class HelperError extends Error {
   constructor(msg: string, readonly code: 'offline' | 'token' | 'origin' | 'busy' | 'unreachable' | 'refused' | 'other', readonly job?: string) { super(msg); }
@@ -259,17 +261,17 @@ export function realHelper(token: string, base = HELPER_URL): Helper {
       }));
       return Object.fromEntries(got.filter((x) => x !== null));
     },
-    assets: () => json('/api/assets'),
+    assets: () => json('/api/assets', { signal: AbortSignal.timeout(ART_TIMEOUT_MS) }),
     model: async (type, lvl) => {
       if (!/^k[A-Za-z0-9]{1,40}$/.test(type)) throw new HelperError('bad building type', 'other');
       // lvl 0 is a resource tile's harvested stage: sent like any other
-      return (await req(`/api/assets/model/${type}.glb${lvl != null ? `?lvl=${lvl}` : ''}`)).arrayBuffer();
+      return (await req(`/api/assets/model/${type}.glb${lvl != null ? `?lvl=${lvl}` : ''}`, { signal: AbortSignal.timeout(ART_TIMEOUT_MS) })).arrayBuffer();
     },
     texture: async (name) => {
       if (!/^[A-Za-z0-9_.-]{1,80}$/.test(name)) throw new HelperError('bad texture name', 'other');
-      return (await req(`/api/assets/texture/${name}.png`)).blob();
+      return (await req(`/api/assets/texture/${name}.png`, { signal: AbortSignal.timeout(ART_TIMEOUT_MS) })).blob();
     },
-    scene: async () => (await req('/api/assets/scene.glb')).arrayBuffer(),
+    scene: async () => (await req('/api/assets/scene.glb', { signal: AbortSignal.timeout(ART_TIMEOUT_MS) })).arrayBuffer(),
     liveInfo: () => json('/api/live'),
     liveFrame: async (width) => (await req(`/api/live/frame?w=${Math.round(width)}`)).blob(),
     update: (change) => post('/api/update', change),

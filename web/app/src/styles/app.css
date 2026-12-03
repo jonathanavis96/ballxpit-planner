@@ -326,10 +326,13 @@ svg.is-dragging, svg.is-dragging .bld { cursor: grabbing; }
 .town3d-tools { position: absolute; left: var(--s3); bottom: var(--s3); right: var(--s3); display: flex; align-items: center; gap: var(--s3); pointer-events: none; }
 .town3d-tools > * { pointer-events: auto; }
 .town3d-tools .hint { background: rgba(14, 10, 7, 0.75); padding: 4px 8px; border-radius: 4px; margin: 0; }
-.town3d-tools .btn { margin-left: auto; }
-.town3d-tools .game-look { margin-left: 0; }
-.town3d-tools .game-look.is-on { color: var(--gold-2); border-color: var(--gold); }
-.town3d-tools .game-look + .btn { margin-left: auto; }
+.town3d-tools .btn { background: rgba(14, 10, 7, 0.75); }
+.town3d-tools .btn:last-child { margin-left: auto; }
+.town3d-tools .art-chip { display: inline-flex; align-items: center; gap: 6px; color: var(--bone-2); max-width: 60ch; }
+.town3d-tools .art-chip.is-game { color: var(--gold-2); }
+.town3d-tools .art-chip.is-warn { color: var(--bone); }
+.town3d-veil { z-index: 1; background: var(--pit-0); align-content: center; gap: var(--s2); text-align: center; padding: var(--s3); }
+.town3d-count { font-variant-numeric: tabular-nums; min-height: 1.4em; }
 
 /* the live game window (components/LiveView.tsx): a framed picture-in-picture in the stage's top right */
 .live-btn { gap: 6px; }
@@ -840,7 +843,8 @@ a.hero-install { text-decoration: none; }
   .scoreblock .sb-main { grid-column: 1 / -1; }
   .rates { grid-template-columns: repeat(2, 1fr); }
   .construction-grid { grid-template-columns: 1fr; }
-  .town3d-tools .hint { display: none; }
+  .town3d-tools .town3d-drag { display: none; }
+  .town3d-tools { flex-wrap: wrap; gap: 6px; }
   .tabs button { padding: 8px 9px; }
   h1 { font-size: var(--t-xl); }
   .mode { padding: var(--s4); }

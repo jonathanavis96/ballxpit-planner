@@ -69,7 +69,8 @@ export class Emitter {
   private disposed = false;
   private mapTries = 0;
 
-  /** map: the effect's texture, asked again (30 s, 1 min, 2 min) while the helper cannot give it; null: a soft dot. */
+  /** map: the effect's texture, asked again (30 s, 1 min, 2 min) while the helper cannot give it, and not drawn
+   *  until it has come; null: a soft dot. */
   constructor(readonly def: EffectDef, map: (() => Promise<Texture | null>) | null) {
     this.n = Math.max(1, Math.min(300, def.max | 0));
     const n = this.n;
@@ -87,8 +88,8 @@ export class Emitter {
       blending: def.additive ? AdditiveBlending : NormalBlending,
       uniforms: { uMap: { value: null }, uHasMap: { value: 0 }, uSheet: { value: [sh?.x ?? 1, sh?.y ?? 1] }, uScale: pointScale },
     });
-    if (map) this.askMap(map);
     this.points = new Points(geo, this.mat);
+    if (map) { this.points.visible = false; this.askMap(map); }   // not drawn as bare white dots while its texture loads
     this.points.frustumCulled = false;
     this.points.raycast = () => undefined;   // smoke is not a building: clicks go through it
     this.points.renderOrder = 3;
@@ -107,7 +108,7 @@ export class Emitter {
   private askMap(map: () => Promise<Texture | null>) {
     map().catch(() => null).then((t) => {
       if (this.disposed) return;
-      if (t) { this.mat.uniforms.uMap.value = t; this.mat.uniforms.uHasMap.value = 1; return; }
+      if (t) { this.mat.uniforms.uMap.value = t; this.mat.uniforms.uHasMap.value = 1; this.points.visible = true; return; }
       if (++this.mapTries <= 3) setTimeout(() => { if (!this.disposed) this.askMap(map); }, 30_000 * 2 ** (this.mapTries - 1));
     });
   }

@@ -366,6 +366,22 @@ const statusFrom = signal<Helper | null>(null);
 /** The helper the Apply sheet sends with: the one in use, once it has answered. Null while a status from another
  *  helper (the one before the demo started or ended, the mode switched) is still on show. */
 export const readyHelper = computed<Helper | null>(() => (helperStatus.value && statusFrom.value === helper.value ? helper.value : null));
+/** The helper the 3D view reads the game's art from: these four GETs and nothing else of it. They read the game's own
+ *  files, never a save, so the demo may use them too (the sample town in the player's game's look). The same object
+ *  for as long as the token and address are the same, also while the helper is away: art it has given stays. */
+export type ArtHelper = Pick<Helper, 'assets' | 'model' | 'texture' | 'scene'>;
+let artMade: { key: string; h: ArtHelper } | null = null;
+export const artHelper = computed<ArtHelper | null>(() => {
+  const t = helperToken.value.trim(), base = helperBase(helperPort.value);
+  const key = t ? `${t}|${base}` : '';
+  const up = demo.value || readyHelper.value?.mock === false;
+  if (artMade?.key !== key) artMade = null;
+  if (!artMade && key && up) {
+    const { assets, model, texture, scene } = realHelper(t, base);
+    artMade = { key, h: { assets, model, texture, scene } };
+  }
+  return artMade?.h ?? null;
+});
 export async function connectHelper(token: string) {
   simHelper.value = false;
   pendingPair = null; // a token in hand: Try again asks this helper, never with an old pairing code

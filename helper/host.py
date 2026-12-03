@@ -487,6 +487,22 @@ def is_wsl():
         return False
 
 
+PS_GAME_DIRS = r"""
+$ErrorActionPreference = 'SilentlyContinue'
+# base64: a folder's accents would not survive the console's code page
+function BxpOut($kind, $p) { if ($p) { "$kind|" + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$p)) } }
+Get-Process Balls | ForEach-Object { if ($_.Path) { BxpOut 'game' (Split-Path -Parent $_.Path) } }
+foreach ($k in 'HKLM:\SOFTWARE', 'HKLM:\SOFTWARE\WOW6432Node', 'HKCU:\SOFTWARE') {
+  BxpOut 'game' (Get-ItemProperty "$k\Microsoft\Windows\CurrentVersion\Uninstall\Steam App __APP__").InstallLocation
+}
+foreach ($k in 'HKLM:\SOFTWARE\WOW6432Node\Valve\Steam', 'HKLM:\SOFTWARE\Valve\Steam') {
+  BxpOut 'steam' (Get-ItemProperty $k).InstallPath
+}
+BxpOut 'steam' (Get-ItemProperty 'HKCU:\Software\Valve\Steam').SteamPath
+exit 0
+"""
+
+
 class LocalHost(NativeFiles, Host):
     """The game on this PC: native Windows Python, or WSL reaching /mnt/c."""
 
@@ -559,6 +575,25 @@ class LocalHost(NativeFiles, Host):
         steam = out.strip().replace("/", "\\") or r"C:\Program Files (x86)\Steam"
         d = self.from_win(steam + "\\userdata")
         return d if os.path.isdir(d) else None
+
+    def find_game_dirs(self):
+        """(game folders, Steam folders) as Windows paths, for an install Steam's own library list does not lead to:
+        the running game's folder, Windows' list of installed programs, Steam's folder in the machine's registry.
+        Read-only."""
+        out = self.run_ps(PS_GAME_DIRS.replace("__APP__", str(APP_ID)), timeout=30)
+        games, steams = [], []
+        for line in out.splitlines():
+            kind, _, p = line.strip().partition("|")
+            try:
+                p = base64.b64decode(p, validate=True).decode("utf-8")
+            except ValueError:
+                continue
+            p = p.strip().strip('"').replace("/", "\\").rstrip("\\")
+            if p and kind in ("game", "steam"):
+                lst = games if kind == "game" else steams
+                if p not in lst:
+                    lst.append(p)
+        return games, steams
 
     def find_remotecaches(self, userdata):
         out = []

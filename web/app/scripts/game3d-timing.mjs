@@ -32,7 +32,7 @@ for (let r = 0; r < runs; r++) {
   const page = await ctx.newPage();
   page.on('pageerror', (e) => console.error('page error:', e.message));
   await page.goto(`${base}/#/start`);
-  await page.evaluate(() => { localStorage.removeItem('helperToken'); localStorage.setItem('gameModels', 'on'); localStorage.setItem('view', 'map'); });
+  await page.evaluate(() => { localStorage.removeItem('helperToken'); sessionStorage.setItem('gameArt', 'on'); localStorage.setItem('view', 'map'); });
   if (port) await page.evaluate((p) => localStorage.setItem('helperPort', p), port);
   await page.reload();
   if (mode === 'helper') {
@@ -58,8 +58,7 @@ for (let r = 0; r < runs; r++) {
   const res = { run: r + 1, readyMs: Date.now() - t0 };
   if (mode === 'helper') {
     const env = page.waitForSelector('.town3d[data-env="game"]', { timeout: 120000 }).then(() => { res.envMs = Date.now() - t0; }).catch(() => undefined);
-    await page.waitForFunction(() => /\d/.test(document.querySelector('.game-look')?.textContent ?? ''), null, { timeout: 15000 }).catch(() => undefined);
-    await page.waitForFunction(() => /^Game models$/.test(document.querySelector('.game-look')?.textContent?.trim() ?? ''), null, { timeout: 120000 })
+    await page.waitForSelector('.town3d[data-art="ready"]', { timeout: 120000 })
       .then(() => { res.modelsMs = Date.now() - t0; }).catch(() => { res.modelsMs = null; });
     if (await page.$('.town3d[data-env]')) await env;
   }

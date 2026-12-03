@@ -333,6 +333,47 @@ class ModelTests(unittest.TestCase):
         self.assertFalse(m["available"])          # no ssh host to reach the game PC by
         self.assertIn("could not reach the game PC", m["reason"])
 
+    def test_looks_again_for_an_install_not_found(self):
+        now = [100.0]
+
+        class Pc:
+            cfg = {}
+            current = None
+
+            class host:
+                mode = "local"
+
+            @staticmethod
+            def userdata():
+                return None
+        pc = Pc()
+        m = gm.Models(pc, buildings=BUILDINGS, cache_dir=self.cache, clock=lambda: now[0])
+        man = m.manifest()
+        self.assertFalse(man["available"])
+        self.assertIn("not found", man["reason"])
+        self.assertEqual(man["retry_s"], gm.RETRY_NOT_FOUND)
+        pc.cfg = {"game_dir": self.tmp}
+        self.assertFalse(m.manifest()["available"])     # not looked for again yet
+        now[0] += gm.RETRY_NOT_FOUND + 1
+        self.assertTrue(m.manifest()["available"])
+
+    def test_an_odd_failure_is_a_reason_not_a_crash(self):
+        class Pc:
+            cfg = {}
+            current = None
+
+            class host:
+                mode = "local"
+
+            @staticmethod
+            def userdata():
+                raise RuntimeError("odd")
+        man = gm.Models(Pc(), buildings=BUILDINGS, cache_dir=self.cache).manifest()
+        self.assertFalse(man["available"])
+        self.assertIn("RuntimeError", man["reason"])
+        self.assertNotIn("odd", man["reason"])        # the details (they may hold paths) stay in the helper's log
+        self.assertIsNone(man["retry_s"])             # the same files would fail the same way
+
     def test_served_only_with_the_token(self):
         from .server import make_server
         srv = make_server(FakeGame(), "tok", port=0, quiet=True)

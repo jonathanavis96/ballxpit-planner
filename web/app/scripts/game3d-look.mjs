@@ -31,7 +31,7 @@ const page = await ctx.newPage();
 page.on('pageerror', (e) => console.error('page error:', e.message));
 page.on('console', (m) => { if (m.type() === 'error') console.error('console:', m.text()); });
 await page.goto(`${base}/#/start`);
-await page.evaluate(() => { localStorage.removeItem('helperToken'); localStorage.setItem('gameModels', 'on'); localStorage.setItem('view', 'map'); });
+await page.evaluate(() => { localStorage.removeItem('helperToken'); sessionStorage.setItem('gameArt', 'on'); localStorage.setItem('view', 'map'); });
 if (port) await page.evaluate((p) => localStorage.setItem('helperPort', p), port);
 await page.reload();
 if (mode === 'helper') {
@@ -47,8 +47,7 @@ await page.waitForURL(/#\/town/);
 await page.click('button[role=radio]:has-text("3D")');
 await page.waitForSelector('.town3d-tools', { timeout: 60000 });
 if (mode === 'helper') {
-  await page.waitForFunction(() => /\d/.test(document.querySelector('.game-look')?.textContent ?? ''), null, { timeout: 20000 }).catch(() => undefined);
-  await page.waitForFunction(() => /^Game models$/.test(document.querySelector('.game-look')?.textContent?.trim() ?? ''), null, { timeout: 180000 })
+  await page.waitForSelector('.town3d[data-art="ready"]', { timeout: 180000 })
     .catch(() => console.error('not every model loaded'));
   await page.waitForSelector('.town3d[data-env="game"]', { timeout: 60000 }).catch(() => console.error('the game ground did not load'));
 }
@@ -57,7 +56,7 @@ const stage = page.locator('.stage').first();
 await stage.scrollIntoViewIfNeeded();
 const name = `3d-${tag}-${mode}-${width}`;
 await stage.screenshot({ path: join(out, `${name}.png`) });
-console.log('shot', join(out, `${name}.png`), mode === 'helper' ? await page.textContent('.game-look') : '');
+console.log('shot', join(out, `${name}.png`), mode === 'helper' ? await page.textContent('.art-chip') : '');
 const canvas = page.locator('.town3d-host canvas');
 const box = await canvas.boundingBox();
 await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);

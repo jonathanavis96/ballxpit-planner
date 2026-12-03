@@ -24,7 +24,7 @@ const page = await ctx.newPage();
 page.on('pageerror', (e) => console.error('page error:', e.message));
 page.on('console', (m) => { if (m.type() === 'error') console.error('console:', m.text()); });
 await page.goto(`${base}/#/start`);
-await page.evaluate(() => { localStorage.removeItem('helperToken'); localStorage.setItem('gameModels', 'on'); });
+await page.evaluate(() => { localStorage.removeItem('helperToken'); sessionStorage.setItem('gameArt', 'on'); });
 await page.reload();
 await page.click('summary:has-text("Paste a token")');
 await page.fill('input[type=text]', token);
@@ -34,17 +34,12 @@ await page.click('text=Load the save from the game');
 await page.waitForURL(/#\/town/);
 await page.click('button[role=radio]:has-text("3D")');
 await page.waitForSelector('.town3d-tools', { timeout: 60000 });
-// all buildings drawn with the game's models (the toggle shows n/m while some are still loading; it first counts
-// after a second, so wait for a count before waiting for it to be complete)
-await page.waitForFunction(() => /\d/.test(document.querySelector('.game-look')?.textContent ?? ''), null, { timeout: 15000 }).catch(() => undefined);
-await page.waitForFunction(() => {
-  const b = document.querySelector('.game-look');
-  return b && /^Game models$/.test(b.textContent?.trim() ?? '');
-}, null, { timeout: 120000 }).catch(() => console.error('not every model loaded:', 'see the toggle'));
+// all buildings drawn with the game's models (the chip says when)
+await page.waitForSelector('.town3d[data-art="ready"]', { timeout: 120000 }).catch(() => console.error('not every model loaded:', 'see the toggle'));
 await page.waitForTimeout(1500);
 const stage = page.locator('.stage').first();
 await stage.screenshot({ path: join(out, 'town3d-game-models.png') });
-console.log('shot', join(out, 'town3d-game-models.png'), await page.textContent('.game-look'));
+console.log('shot', join(out, 'town3d-game-models.png'), await page.textContent('.art-chip'));
 // closer: zoom in on the middle of the town
 const canvas = page.locator('.town3d-host canvas');
 const box = await canvas.boundingBox();
@@ -54,11 +49,11 @@ await page.waitForTimeout(1200);
 await stage.screenshot({ path: join(out, 'town3d-game-models-close.png') });
 console.log('shot', join(out, 'town3d-game-models-close.png'));
 // the same town with our own models, for comparison
-await page.click('.game-look');
+await page.click('button:has-text("Show planner art")');
 await page.waitForTimeout(1500);
 await stage.screenshot({ path: join(out, 'town3d-our-models-close.png') });
 console.log('shot', join(out, 'town3d-our-models-close.png'));
-await page.click('.game-look');
+await page.click('button:has-text("Show game art")');
 // the live game panel (the fake helper draws a test picture)
 await page.click('.live-btn');
 await page.waitForSelector('.live-frame img', { timeout: 20000 });
