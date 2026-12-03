@@ -37,13 +37,110 @@ pub const BOTTOM: i32 = -2;
 pub const BOTTOM_Y: f64 = -0.5;
 pub const EMPTY: i32 = -9;
 /// Frames per second: the game moves the workers by each frame's own delta (harvest_sim.py header).
-pub const DEFAULT_FPS: f64 = 230.0;
+pub const DEFAULT_FPS: f64 = 240.0;
 /// Each frame lasts (1 / fps) x (1 + this x u), u uniform in [-1, 1) from the run's seed.
-pub const DEFAULT_FRAME_JITTER: f64 = 0.1;
+pub const DEFAULT_FRAME_JITTER: f64 = 0.002;
+/// The share of frames that last two (a missed vsync) and three frame times: the game PC, 240 Hz VSync, the 3 Dec memory
+/// traces (8.1 % doubled, 0.05-0.1 % tripled; the other frames sd/mean 0.13 %, DEFAULT_FRAME_JITTER).
+pub const DEFAULT_FRAME_DOUBLE: f64 = 0.082;
+pub const DEFAULT_FRAME_TRIPLE: f64 = 0.001;
 /// harvest_sim.FRAME_SALT: the frame-time stream is splitmix64 seeded with (run seed XOR this).
+/// TimeMgr._defaultFixedDeltaTime (float32 1/60 at game speed 1): a frame of at least this long runs
+/// n = min(3, floor(frame / step)) fixed updates (MoveBalls passes) of frame / n each (TimeMgr.MyUpdate 0x1803EF210,
+/// notes/sim-code-audit.md #4).
+pub const FIXED_STEP: f64 = 0.01666666753590107;
+pub const MAX_PASSES: i64 = 3;
+/// The town's walls (scene level2, BoxCollider2D on layer 8 Environment, in kLayerMaskBounce; audit #3, #14): chunk
+/// (i, j) is covered by Chunk_Base_Cover_Placed_* x [9i - 0.57, 9i + 8.43] by y [6.75j - 0.666, 6.75j + 6.084] while it
+/// is not bought (BaseGridMgr.RefreshChunkCovers), 0.0075 left of and 0.1035 below its cells; the start chunk (2, 0)
+/// has none. Plus the board's LeftWall, RightWall and TopWall (BottomCollider and BotWall_* are the BOTTOM plane).
+pub const COVER: (f64, f64, f64, f64) = (-0.57, -0.666, 8.43, 6.084);
+pub const BOARD_WALLS: [(f64, f64, f64, f64); 3] =
+    [(-9.37, -10.0, -0.37, 114.2), (44.3, -29.1, 53.3, 95.1), (-34.425, 33.025, 84.825, 39.775)];
+
+/// The wall boxes a worker in the bought chunks of `tiles` can reach (covers of the chunks not bought, board walls),
+/// those within two cells of the bought area.
+pub fn scene_walls(tiles: &Tiles) -> Vec<(f64, f64, f64, f64)> {
+    let (mut minx, mut maxx, mut miny, mut maxy) = (i64::MAX, i64::MIN, i64::MAX, i64::MIN);
+    let mut bought: FxHashMap<(i64, i64), ()> = FxHashMap::default();
+    for &k in tiles {
+        let (x, y) = (tx(k), ty(k));
+        minx = minx.min(x);
+        maxx = maxx.max(x);
+        miny = miny.min(y);
+        maxy = maxy.max(y);
+        bought.insert((x.div_euclid(8), y.div_euclid(6)), ());
+    }
+    let (lo_x, hi_x) = ((minx as f64 - 2.5) * TILE, (maxx as f64 + 2.5) * TILE);
+    let (lo_y, hi_y) = ((miny as f64 - 2.5) * TILE, (maxy as f64 + 2.5) * TILE);
+    let mut out = Vec::new();
+    for i in 0..5i64 {
+        for j in 0..5i64 {
+            if bought.contains_key(&(i, j)) || (i, j) == (2, 0) {
+                continue;
+            }
+            let (fi, fj) = (9.0 * i as f64, 6.75 * j as f64);
+            out.push((fi + COVER.0, fj + COVER.1, fi + COVER.2, fj + COVER.3));
+        }
+    }
+    out.extend_from_slice(&BOARD_WALLS);
+    out.retain(|b| b.2 > lo_x && b.0 < hi_x && b.3 > lo_y && b.1 < hi_y);
+    out
+}
+
+/// The nearest wall box along the ray within dist: (t, nx, ny). A box that contains the origin is ignored
+/// (Physics2DSettings.m_QueriesStartInColliders = false).
+#[inline]
+fn wall_hit(wl: &[f64], x: f64, y: f64, dx: f64, dy: f64, dist: f64) -> Option<(f64, f64, f64)> {
+    let mut best: Option<(f64, f64, f64)> = None;
+    for b in wl.as_chunks::<4>().0 {
+        let (x0, y0, x1, y1) = (b[0], b[1], b[2], b[3]);
+        if x >= x0 && x <= x1 && y >= y0 && y <= y1 {
+            continue;
+        }
+        let (ta, tb, na) = if dx > 0.0 {
+            ((x0 - x) / dx, (x1 - x) / dx, -1.0)
+        } else if dx < 0.0 {
+            ((x1 - x) / dx, (x0 - x) / dx, 1.0)
+        } else if x < x0 || x > x1 {
+            continue;
+        } else {
+            (f64::NEG_INFINITY, f64::INFINITY, 0.0)
+        };
+        let (ua, ub, nb) = if dy > 0.0 {
+            ((y0 - y) / dy, (y1 - y) / dy, -1.0)
+        } else if dy < 0.0 {
+            ((y1 - y) / dy, (y0 - y) / dy, 1.0)
+        } else if y < y0 || y > y1 {
+            continue;
+        } else {
+            (f64::NEG_INFINITY, f64::INFINITY, 0.0)
+        };
+        let (te, nx, ny) = if ta > ua { (ta, na, 0.0) } else { (ua, 0.0, nb) };
+        let tl = if tb < ub { tb } else { ub };
+        if te <= tl && te >= 0.0 && te <= dist && best.is_none_or(|h| te < h.0) {
+            best = Some((te, nx, ny));
+        }
+    }
+    best
+}
+
 pub const FRAME_SALT: u64 = 0xD1B54A32D192ED03;
+/// harvest_sim.jitter_launches' spread when no aim mode is given (the harvest-sim parity fixture only): no score uses it;
+/// scoring draws its launches from the aim mode's spread (AimMode::spec, aim_launches).
 pub const JITTER_X: f64 = 0.15;
 pub const JITTER_DEG: f64 = 1.0;
+/// Scripted aim's launch spread, from the memory traces of 3 Dec (director's decision): a launch the helper writes into
+/// the save lands with x exactly the save's LastHarvestX (to 1e-5 tile) and its angle 0.0002-0.046 degrees off the
+/// plan on four live harvests (memory trace and recorded launch). So x is exact and the angle uniform within
+/// +-0.05 degrees, a margin over the worst measured 0.046 (was +-0.3 degrees, +-0.03 tile, from the first scripted
+/// harvest of 2 Dec). The spread left is the chaos inside the harvest, which the frame model and the run seeds cover.
+pub const SCRIPTED_AIM_DEG: f64 = 0.05;
+/// ... and its x spread in tiles (exact).
+pub const SCRIPTED_AIM_X_TILES: f64 = 0.0;
+/// Human aim's launch spread: +-6 degrees, +-0.5 tile (unchanged).
+pub const HUMAN_AIM_DEG: f64 = 6.0;
+pub const HUMAN_AIM_X_TILES: f64 = 0.5;
 
 pub fn res_of_type(t: &str) -> Option<&'static str> {
     match t {
@@ -245,8 +342,13 @@ pub struct FieldOpts {
     pub staff: Option<std::collections::BTreeMap<i64, String>>,
     pub fps: Option<f64>,
     pub frame_jitter: Option<f64>,
+    /// The share of frames that last 2x and 3x the frame time (missed vsyncs).
+    pub frame_double: Option<f64>,
+    pub frame_triple: Option<f64>,
     pub player_y: Option<f64>,
     pub open_bottom: bool,
+    /// The walls as WALL cells on the grid edges (the model until 3 Dec 2026) instead of the scene's boxes.
+    pub grid_walls: bool,
 }
 
 /// harvest_sim.circle_overlay_cells: cells outside b's footprint its circle collider reaches into (the Guild Hall's and
@@ -287,6 +389,8 @@ pub struct Field {
     pub stage: Vec<bool>,
     pub fps: f64,
     pub frame_jitter: f64,
+    pub frame_double: f64,
+    pub frame_triple: f64,
     pub minx: i64,
     pub maxx: i64,
     pub miny: i64,
@@ -296,6 +400,8 @@ pub struct Field {
     pub oob_left: f64,
     pub oob_right: f64,
     pub bottom_top: f64,
+    /// The scene's wall boxes (scene_walls); empty with FieldOpts.grid_walls (then the WALL cells are the walls).
+    pub walls: Vec<(f64, f64, f64, f64)>,
     /// tile key -> shape (layout index or WALL; the bottom wall is the plane y = bottom_top).
     pub cells: FxIndexMap<i64, i32>,
     /// tile key -> a circle building whose circle reaches into the cell from outside its footprint.
@@ -321,6 +427,8 @@ impl Field {
     pub fn new(gd: &GameData, layout: &[Bld], tiles: &Tiles, town: &Town, stage: Option<Vec<bool>>, opts: &FieldOpts) -> Field {
         let fps = opts.fps.unwrap_or(DEFAULT_FPS);
         let frame_jitter = opts.frame_jitter.unwrap_or(DEFAULT_FRAME_JITTER);
+        let frame_double = opts.frame_double.filter(|q| (0.0..1.0).contains(q)).unwrap_or(DEFAULT_FRAME_DOUBLE);
+        let frame_triple = opts.frame_triple.filter(|q| (0.0..1.0).contains(q)).unwrap_or(DEFAULT_FRAME_TRIPLE);
         let n = layout.len();
         let stage = stage.unwrap_or_else(|| layout.iter().map(|b| !b.planned).collect());
         let (mut minx, mut maxx, mut miny, mut maxy) = (i64::MAX, i64::MIN, i64::MAX, i64::MIN);
@@ -351,15 +459,19 @@ impl Field {
             stage,
             fps,
             frame_jitter,
+            frame_double,
+            frame_triple,
             minx,
             maxx,
             miny,
             maxy,
             player_y,
-            oob_top: maxy as f64 * TILE + 1.0,
+            // BaseGridMgr.RefreshBoardValues: GetMaxRow / GetMaxCol are one past the last row / column (audit #21)
+            oob_top: (maxy + 1) as f64 * TILE + 1.0,
             oob_left: (minx - 1) as f64 * TILE - 1.0,
-            oob_right: maxx as f64 * TILE + 1.0,
+            oob_right: (maxx + 1) as f64 * TILE + 1.0,
             bottom_top,
+            walls: if opts.grid_walls { Vec::new() } else { scene_walls(tiles) },
             cells,
             ov: FxIndexMap::default(),
             kind: vec![None; n],
@@ -410,8 +522,10 @@ impl Field {
                 if tier == 0 {
                     return None;
                 }
-                let bonus = hat(&rec.bonus_amt, tier - 1).unwrap_or(f64::NAN);
-                let limit = hat(&rec.bounce_limit, tier - 1).unwrap_or(f64::NAN);
+                // BuildingInst.GetStatBonusAmt / GetBabyWorkerBounceLimit pass the house's own UpgradeLvl; the
+                // resident's tier only switches the ability on (HasHousingUpgrade; audit #8)
+                let bonus = hat(&rec.bonus_amt, lvl).unwrap_or(f64::NAN);
+                let limit = hat(&rec.bounce_limit, lvl).unwrap_or(f64::NAN);
                 return match b.ty.as_str() {
                     "kHauntedHouse" => Some(Effect::Haunt { bonus, limit }),
                     "kMonastery" => Some(Effect::Monk { bonus: bonus / 100.0, limit }),
@@ -539,6 +653,11 @@ pub fn crew_from_save(town: &Town, exclude: &[String], order: Option<&[String]>)
         if !truthy(&c.unlocked) || exclude.contains(ct) {
             continue;
         }
+        // BaseMgr.SetUpActiveWorkers / CharMetaInst.CanBeSentToWork: never the Influencer, and only an idle or working
+        // character (not kMoon and the like; audit #9)
+        if ct == "kInfluencer" || !(c.state_is("kIdle") || c.state_is("kWorking")) {
+            continue;
+        }
         let wb = if c.state_is("kWorking") { c.worker_building_id.and_then(|id| bl.get(&id)) } else { None };
         if let Some(wb) = wb {
             if EXCLUDED_WORKSTATIONS.contains(&wb.ty.as_str()) {
@@ -627,9 +746,19 @@ pub struct Pack {
     pub w_mast: Vec<i32>,
     pub w_build: Vec<i32>,
     pub w_pierce: Vec<i32>,
+    /// kPierceBuildings (HarvestUpgradeType 7): passes through every non-resource building after the hit (audit #11).
+    pub w_pierceb: Vec<i32>,
+    /// The scene's wall boxes, flat (x0, y0, x1, y1, ...); empty: the grid's WALL cells are the walls.
+    pub wl: Vec<f64>,
+    /// Per grid cell: 1 when a wall box reaches into it. A ray tests the boxes only after crossing such a cell (or
+    /// leaving the grid): a wall it reaches within its distance lies in a cell it crosses.
+    pub wcell: Vec<u8>,
     pub clock0: f64,
     pub dt: f64,
     pub jit: f64,
+    /// The share of frames of 2x and 3x the frame time (Field.frame_double / frame_triple).
+    pub fdbl: f64,
+    pub ftri: f64,
     pub bottom_top: f64,
     pub player_y: f64,
     pub top: f64,
@@ -687,7 +816,7 @@ pub fn pack(field: &Field, crew: &[Worker], stock: Option<&Stock>, clock_extra: 
     for (&k, &s) in &field.cells {
         let gx = tx(k) - gx0;
         let gy = ty(k) - gy0;
-        if gx >= 0 && gx < gw && gy >= 0 && gy < gh {
+        if gx >= 0 && gx < gw && gy >= 0 && gy < gh && !(s == WALL && !field.walls.is_empty()) {
             grid[(gy * gw + gx) as usize] = s;
         }
     }
@@ -735,9 +864,20 @@ pub fn pack(field: &Field, crew: &[Worker], stock: Option<&Stock>, clock_extra: 
         w_mast: vec![0; nw * 5],
         w_build: vec![0; nw],
         w_pierce: vec![0; nw * 5],
+        w_pierceb: vec![0; nw],
+        wl: field.walls.iter().flat_map(|b| [b.0, b.1, b.2, b.3]).collect(),
+        wcell: (0..gw * gh)
+            .map(|q| {
+                let (x, y) = ((q % gw + gx0) as f64, (q / gw + gy0) as f64);
+                let (x0, x1, y0, y1) = ((x - 0.5) * TILE, (x + 0.5) * TILE, (y - 0.5) * TILE, (y + 0.5) * TILE);
+                field.walls.iter().any(|b| b.0 <= x1 && b.2 >= x0 && b.1 <= y1 && b.3 >= y0) as u8
+            })
+            .collect(),
         clock0: 0.0,
         dt: 1.0 / field.fps,
         jit: if field.frame_jitter != 0.0 && !field.frame_jitter.is_nan() { field.frame_jitter } else { 0.0 },
+        fdbl: field.frame_double,
+        ftri: field.frame_triple,
         bottom_top: field.bottom_top,
         player_y: field.player_y,
         top: field.oob_top,
@@ -824,6 +964,7 @@ pub fn pack(field: &Field, crew: &[Worker], stock: Option<&Stock>, clock_extra: 
         p.w_build[q] = i32_of(1.0 + g("kMoreBuildPts"));
         p.w_pierce[q * 5 + 2] = (g("kPierceWood") != 0.0) as i32;
         p.w_pierce[q * 5 + 3] = (g("kPierceStone") != 0.0) as i32;
+        p.w_pierceb[q] = (g("kPierceBuildings") != 0.0) as i32;
         clock_sum += CLOCK_PER_WORKER + w.clock_bonus;
     }
     p.clock0 = BASE_CLOCK + clock_extra + clock_sum;
@@ -895,7 +1036,7 @@ impl PackBuilder {
         for (&k, &sh) in &field.cells {
             let gx = tx(k) - p0.gx0;
             let gy = ty(k) - p0.gy0;
-            if sh < 0 && gx >= 0 && gx < p0.gw && gy >= 0 && gy < p0.gh {
+            if sh < 0 && gx >= 0 && gx < p0.gw && gy >= 0 && gy < p0.gh && !(sh == WALL && !p0.wl.is_empty()) {
                 base_grid[(gy * p0.gw + gx) as usize] = sh;
             }
         }
@@ -1129,9 +1270,30 @@ pub struct RunResult {
     pub wt: Vec<i32>,
 }
 
-/// Scratch buffers reused across runs (no allocation in the hot loop).
+/// One event of a traced harvest for tools/trace_check.py (RunScratch.log): kind and fields as harvest_sim.run_py's
+/// log tuples. 0 launch (w, a speed), 1 hit (w, s: a building, before its effects), 2 at (w, s, a x, b y: every bounce,
+/// walls included, the position after it), 3 complete (s), 4 take (w, s, a units, b the worker's bounce number), 5 fort
+/// (w, s fortress, a target, b points), 6 gold (w, s, a gold), 7 inside (w, s, a x, b y: a ray starting inside s,
+/// which it ignores).
+#[derive(Clone, Copy, Debug)]
+pub struct TraceEv {
+    pub kind: u8,
+    pub t: f64,
+    pub w: i32,
+    pub s: i32,
+    pub a: f64,
+    pub b: f64,
+}
+
+/// Scratch buffers reused across runs (no allocation in the hot loop), and a traced run's inputs and log: frames, the
+/// game's own frame times (seconds from the first launch's frame, a memory trace) used in place of 1 / fps and its
+/// jitter while they last; rolls, the game's own Gold Mine results (gold per paying bounce, in order) used in place of
+/// the simulated rolls while they last; log, filled when Some.
 #[derive(Default)]
 pub struct RunScratch {
+    pub frames: Vec<f64>,
+    pub rolls: Vec<i64>,
+    pub log: Option<Vec<TraceEv>>,
     bx: Vec<f64>,
     by: Vec<f64>,
     bdx: Vec<f64>,
@@ -1244,13 +1406,36 @@ pub fn run_full(
     let mut nxt = 0usize;
     let mut last = -999.0f64;
     let bt = p.bottom_top;
+    let frames = &sc.frames;
+    let rolls = &sc.rolls;
+    let log = &mut sc.log;
+    let mut fi = 0usize;
+    let mut roll_i = 0usize;
+    let walls = !p.wl.is_empty();
     loop {
-        // TimeMgr.MyUpdate: a frame faster than 60 fps runs one fixed update with that frame's own delta
+        // TimeMgr.MyUpdate: the frame's own delta (the game's when a memory trace gives it); a frame of at least the
+        // fixed step runs min(3, floor(frame / step)) fixed updates of frame / n each (audit #4)
         let mut dt = dt0;
-        if jit > 0.0 {
-            let z = splitmix(&mut frs);
-            dt = dt0 * (1.0 + jit * ((z >> 11) as f64 * 1.1102230246251565e-16 * 2.0 - 1.0));
+        if fi < frames.len() {
+            dt = frames[fi];
+            fi += 1;
+        } else {
+            if jit > 0.0 {
+                let z = splitmix(&mut frs);
+                dt = dt0 * (1.0 + jit * ((z >> 11) as f64 * 1.1102230246251565e-16 * 2.0 - 1.0));
+            }
+            if p.fdbl > 0.0 || p.ftri > 0.0 {
+                // a missed vsync: the frame lasts two (three) frame times; drawn only when on (recorded frames as given)
+                let u = (splitmix(&mut frs) >> 11) as f64 * 1.1102230246251565e-16;
+                if u < p.ftri {
+                    dt *= 3.0;
+                } else if u < p.ftri + p.fdbl {
+                    dt *= 2.0;
+                }
+            }
         }
+        let npass = if dt >= FIXED_STEP { ((dt / FIXED_STEP).floor() as i64).min(MAX_PASSES) } else { 1 };
+        let pdt = dt / npass as f64;
         if nxt < nw && t - last >= LAUNCH_GAP {
             bx.push(lx);
             by.push(p.player_y);
@@ -1263,343 +1448,442 @@ pub fn run_full(
             if let Some(ps) = paths.as_mut() {
                 ps[nxt].push([lx, p.player_y, t]);
             }
+            if let Some(lg) = log.as_mut() {
+                lg.push(TraceEv { kind: 0, t, w: nxt as i32, s: -1, a: *bsp.last().unwrap(), b: 0.0 });
+            }
             last = t;
             nxt += 1;
         }
-        let mut k = 0usize;
-        while k < bx.len() {
-            let wi = bw[k];
-            let mut dist = bsp[k] * dt;
-            let mut sub = 0;
-            let mut removed = false;
-            while dist > 0.0 && sub < MAX_SUBSTEPS {
-                let (x, y, dx, dy) = (bx[k], by[k], bdx[k], bdy[k]);
-                let tx_ = x + dx * dist;
-                let ty_ = y + dy * dist;
-                // ---- raycast (grid DDA)
-                let mut hit_s = EMPTY;
-                let (mut th, mut hnx, mut hny) = (0.0f64, 0.0f64, 0.0f64);
-                let mut cx = (x / TILE + 0.5).floor() as i64;
-                let mut cy = (y / TILE + 0.5).floor() as i64;
-                let (sx, mut tmx, tdx): (i64, f64, f64);
-                if dx > 0.0 {
-                    sx = 1;
-                    tmx = ((cx as f64 + 0.5) * TILE - x) / dx;
-                    tdx = TILE / dx;
-                } else if dx < 0.0 {
-                    sx = -1;
-                    tmx = ((cx as f64 - 0.5) * TILE - x) / dx;
-                    tdx = -TILE / dx;
-                } else {
-                    sx = 0;
-                    tmx = 1e300;
-                    tdx = 1e300;
-                }
-                let (sy, mut tmy, tdy): (i64, f64, f64);
-                if dy > 0.0 {
-                    sy = 1;
-                    tmy = ((cy as f64 + 0.5) * TILE - y) / dy;
-                    tdy = TILE / dy;
-                } else if dy < 0.0 {
-                    sy = -1;
-                    tmy = ((cy as f64 - 0.5) * TILE - y) / dy;
-                    tdy = -TILE / dy;
-                } else {
-                    sy = 0;
-                    tmy = 1e300;
-                    tdy = 1e300;
-                }
-                let mut t_in = 0.0f64;
-                let mut axis = 0;
-                let mut first = true;
-                let skipb = y < bt;
-                while t_in <= dist {
-                    let gx = cx - gx0;
-                    let gy = cy - gy0;
-                    let s: i32;
-                    let mut o: i32 = -1;
-                    if gx >= 0 && gx < gw && gy >= 0 && gy < gh {
-                        let ci = (gy * gw + gx) as usize;
-                        s = grid[ci];
-                        o = ovl[ci];
-                        if let Some(sn) = seen.as_deref_mut() {
-                            sn.ray[ci] = 1;
-                            if s >= 0 {
-                                sn.shape[s as usize] = 1;
-                            }
-                            if o >= 0 {
-                                sn.shape[o as usize] = 1;
+        for _pass in 0..npass {
+            let mut k = 0usize;
+            while k < bx.len() {
+                let wi = bw[k];
+                let mut dist = bsp[k] * pdt;
+                let mut sub = 0;
+                let mut removed = false;
+                while dist > 0.0 && sub < MAX_SUBSTEPS {
+                    let (x, y, dx, dy) = (bx[k], by[k], bdx[k], bdy[k]);
+                    let tx_ = x + dx * dist;
+                    let ty_ = y + dy * dist;
+                    // ---- raycast (grid DDA)
+                    let mut hit_s = EMPTY;
+                    let (mut th, mut hnx, mut hny) = (0.0f64, 0.0f64, 0.0f64);
+                    let mut cx = (x / TILE + 0.5).floor() as i64;
+                    let mut cy = (y / TILE + 0.5).floor() as i64;
+                    let (sx, mut tmx, tdx): (i64, f64, f64);
+                    if dx > 0.0 {
+                        sx = 1;
+                        tmx = ((cx as f64 + 0.5) * TILE - x) / dx;
+                        tdx = TILE / dx;
+                    } else if dx < 0.0 {
+                        sx = -1;
+                        tmx = ((cx as f64 - 0.5) * TILE - x) / dx;
+                        tdx = -TILE / dx;
+                    } else {
+                        sx = 0;
+                        tmx = 1e300;
+                        tdx = 1e300;
+                    }
+                    let (sy, mut tmy, tdy): (i64, f64, f64);
+                    if dy > 0.0 {
+                        sy = 1;
+                        tmy = ((cy as f64 + 0.5) * TILE - y) / dy;
+                        tdy = TILE / dy;
+                    } else if dy < 0.0 {
+                        sy = -1;
+                        tmy = ((cy as f64 - 0.5) * TILE - y) / dy;
+                        tdy = -TILE / dy;
+                    } else {
+                        sy = 0;
+                        tmy = 1e300;
+                        tdy = 1e300;
+                    }
+                    let mut t_in = 0.0f64;
+                    let mut axis = 0;
+                    let mut first = true;
+                    let skipb = y < bt;
+                    // Physics2DSettings.m_QueriesStartInColliders = false: the ray ignores, for its whole length, the
+                    // building its origin is inside (after a pierce, or the skin at a concave corner), not just the start
+                    // cell (audit #1); a circle does this through tt >= 0
+                    let mut near_wall = false;
+                    let mut skip: i32 = -1000;
+                    {
+                        let (gx, gy) = (cx - gx0, cy - gy0);
+                        if gx >= 0 && gx < gw && gy >= 0 && gy < gh {
+                            let s0 = grid[(gy * gw + gx) as usize];
+                            if s0 >= 0 && kind[s0 as usize] != 2 {
+                                skip = s0;
+                                if alive[s0 as usize] != 0 {
+                                    if let Some(lg) = log.as_mut() {
+                                        lg.push(TraceEv { kind: 7, t, w: wi as i32, s: s0, a: x, b: y });
+                                    }
+                                }
                             }
                         }
-                    } else {
-                        s = WALL;
                     }
-                    let mut found = false;
-                    let t_out = if tmx < tmy { tmx } else { tmy };
-                    if s != EMPTY && (s < 0 || alive[s as usize] != 0) {
-                        if s >= 0 && kind[s as usize] == 2 {
-                            let su = s as usize;
-                            let ox = x - p.cx[su];
-                            let oy = y - p.cy[su];
-                            let r = p.cr[su];
+                    while t_in <= dist {
+                        let gx = cx - gx0;
+                        let gy = cy - gy0;
+                        let s: i32;
+                        let mut o: i32 = -1;
+                        if gx >= 0 && gx < gw && gy >= 0 && gy < gh {
+                            let ci = (gy * gw + gx) as usize;
+                            s = grid[ci];
+                            o = ovl[ci];
+                            near_wall |= p.wcell[ci] != 0;
+                            if let Some(sn) = seen.as_deref_mut() {
+                                sn.ray[ci] = 1;
+                                if s >= 0 {
+                                    sn.shape[s as usize] = 1;
+                                }
+                                if o >= 0 {
+                                    sn.shape[o as usize] = 1;
+                                }
+                            }
+                        } else if walls {
+                            near_wall = true;
+                            break; // out of the grid: no building beyond, the walls are boxes (tested below)
+                        } else {
+                            s = WALL;
+                        }
+                        let mut found = false;
+                        let t_out = if tmx < tmy { tmx } else { tmy };
+                        if s != EMPTY && s != skip && (s < 0 || alive[s as usize] != 0) {
+                            if s >= 0 && kind[s as usize] == 2 {
+                                let su = s as usize;
+                                let ox = x - p.cx[su];
+                                let oy = y - p.cy[su];
+                                let r = p.cr[su];
+                                let bq = ox * dx + oy * dy;
+                                let cq = ox * ox + oy * oy - r * r;
+                                let disc = bq * bq - cq;
+                                if disc >= 0.0 {
+                                    let tt = -bq - disc.sqrt();
+                                    if tt >= 0.0 && tt >= t_in - 1e-9 && tt <= t_out && tt <= dist {
+                                        hit_s = s;
+                                        th = tt;
+                                        hnx = (x + dx * tt - p.cx[su]) / r;
+                                        hny = (y + dy * tt - p.cy[su]) / r;
+                                        found = true;
+                                    }
+                                }
+                            } else if !first {
+                                hit_s = s;
+                                th = t_in;
+                                if axis == 1 {
+                                    hnx = -(sx as f64);
+                                    hny = 0.0;
+                                } else {
+                                    hnx = 0.0;
+                                    hny = -(sy as f64);
+                                }
+                                found = true;
+                            }
+                        }
+                        if o >= 0 && o != s && alive[o as usize] != 0 {
+                            // a circle reaching into this cell from outside its footprint
+                            let ou = o as usize;
+                            let ox = x - p.cx[ou];
+                            let oy = y - p.cy[ou];
+                            let r = p.cr[ou];
                             let bq = ox * dx + oy * dy;
                             let cq = ox * ox + oy * oy - r * r;
                             let disc = bq * bq - cq;
                             if disc >= 0.0 {
                                 let tt = -bq - disc.sqrt();
-                                if tt >= 0.0 && tt >= t_in - 1e-9 && tt <= t_out && tt <= dist {
-                                    hit_s = s;
+                                if tt >= 0.0 && tt >= t_in - 1e-9 && tt <= t_out && tt <= dist && (!found || tt < th) {
+                                    hit_s = o;
                                     th = tt;
-                                    hnx = (x + dx * tt - p.cx[su]) / r;
-                                    hny = (y + dy * tt - p.cy[su]) / r;
+                                    hnx = (x + dx * tt - p.cx[ou]) / r;
+                                    hny = (y + dy * tt - p.cy[ou]) / r;
                                     found = true;
                                 }
                             }
-                        } else if !first {
-                            hit_s = s;
-                            th = t_in;
-                            if axis == 1 {
-                                hnx = -(sx as f64);
-                                hny = 0.0;
-                            } else {
-                                hnx = 0.0;
-                                hny = -(sy as f64);
-                            }
-                            found = true;
                         }
-                    }
-                    if o >= 0 && o != s && alive[o as usize] != 0 {
-                        // a circle reaching into this cell from outside its footprint
-                        let ou = o as usize;
-                        let ox = x - p.cx[ou];
-                        let oy = y - p.cy[ou];
-                        let r = p.cr[ou];
-                        let bq = ox * dx + oy * dy;
-                        let cq = ox * ox + oy * oy - r * r;
-                        let disc = bq * bq - cq;
-                        if disc >= 0.0 {
-                            let tt = -bq - disc.sqrt();
-                            if tt >= 0.0 && tt >= t_in - 1e-9 && tt <= t_out && tt <= dist && (!found || tt < th) {
-                                hit_s = o;
-                                th = tt;
-                                hnx = (x + dx * tt - p.cx[ou]) / r;
-                                hny = (y + dy * tt - p.cy[ou]) / r;
-                                found = true;
-                            }
+                        if found {
+                            break;
                         }
-                    }
-                    if found {
-                        break;
-                    }
-                    first = false;
-                    if tmx < tmy {
-                        t_in = tmx;
-                        tmx += tdx;
-                        cx += sx;
-                        axis = 1;
-                    } else {
-                        t_in = tmy;
-                        tmy += tdy;
-                        cy += sy;
-                        axis = 2;
-                    }
-                }
-                // ---- the bottom wall: the plane y = bt, unless the ray starts below it (inside the collider)
-                if !skipb && dy < 0.0 {
-                    let tb = (bt - y) / dy;
-                    if tb <= dist && (hit_s == EMPTY || tb < th) {
-                        hit_s = BOTTOM;
-                        th = tb;
-                        hnx = 0.0;
-                        hny = 1.0;
-                    }
-                }
-                // ---- hit handling
-                let (nx_, ny_);
-                if hit_s == EMPTY {
-                    nx_ = tx_;
-                    ny_ = ty_;
-                    dist = 0.0;
-                } else {
-                    let s = hit_s;
-                    let mut bounce = true;
-                    wb[wi] += 1;
-                    if s < 0 {
-                        wallb += 1;
-                    } else {
-                        let su = s as usize;
-                        let rc = res[su];
-                        if rc != 0 {
-                            if held[su] > 0 {
-                                let ri = wi * 5 + rc as usize;
-                                let mut amt = p.w_fast[ri];
-                                if amt > held[su] {
-                                    amt = held[su];
-                                }
-                                held[su] -= amt;
-                                took[su] += amt;
-                                if let Some(ev) = events.as_deref_mut() {
-                                    ev.push((t, wi, s, 1, amt as f64));
-                                }
-                                wt[ri] += amt;
-                                let ml = p.w_mast[ri];
-                                if ml != 0 && mast_n[ri] < MASTER_MAX {
-                                    mast_n[ri] += 1;
-                                    clock += MASTER_SECS * ml as f64;
-                                }
-                                if held[su] <= 0 {
-                                    alive[su] = 0;
-                                }
-                            }
-                            if p.w_pierce[wi * 5 + rc as usize] != 0 {
-                                bounce = false;
-                            }
+                        first = false;
+                        if tmx < tmy {
+                            t_in = tmx;
+                            tmx += tdx;
+                            cx += sx;
+                            axis = 1;
                         } else {
-                            // GetHitByWorker: an upgrade takes its points, then its effect (at the new level once
-                            // complete); a scaffold only takes its points and is an ordinary building from the next hit on
-                            let st = bst[su];
-                            if st != 0 {
-                                let mut add = p.w_build[wi];
-                                if add > need[su] {
-                                    add = need[su];
-                                }
-                                need[su] -= add;
-                                bp[su] += add;
-                                if let Some(ev) = events.as_deref_mut() {
-                                    ev.push((t, wi, s, 2, add as f64));
-                                }
-                                if need[su] <= 0 {
-                                    bst[su] = 0;
-                                    done[su] = 1;
-                                    if p.rk1[su] != 0.0 {
-                                        town_mult += p.rk1[su];
-                                        rk_on = true;
+                            t_in = tmy;
+                            tmy += tdy;
+                            cy += sy;
+                            axis = 2;
+                        }
+                    }
+                    // ---- the scene's wall boxes (audit #3)
+                    if walls && near_wall {
+                        if let Some((tw, wx, wy)) = wall_hit(&p.wl, x, y, dx, dy, dist) {
+                            if hit_s == EMPTY || tw < th {
+                                hit_s = WALL;
+                                th = tw;
+                                hnx = wx;
+                                hny = wy;
+                            }
+                        }
+                    }
+                    // ---- the bottom wall: the plane y = bt, unless the ray starts below it (inside the collider)
+                    if !skipb && dy < 0.0 {
+                        let tb = (bt - y) / dy;
+                        if tb <= dist && (hit_s == EMPTY || tb < th) {
+                            hit_s = BOTTOM;
+                            th = tb;
+                            hnx = 0.0;
+                            hny = 1.0;
+                        }
+                    }
+                    // ---- hit handling
+                    let (nx_, ny_);
+                    if hit_s == EMPTY {
+                        nx_ = tx_;
+                        ny_ = ty_;
+                        dist = 0.0;
+                    } else {
+                        let s = hit_s;
+                        let mut bounce = true;
+                        if s < 0 {
+                            wallb += 1;
+                        } else {
+                            let su = s as usize;
+                            if let Some(lg) = log.as_mut() {
+                                lg.push(TraceEv { kind: 1, t, w: wi as i32, s, a: 0.0, b: 0.0 });
+                            }
+                            let rc = res[su];
+                            if rc != 0 {
+                                if held[su] > 0 {
+                                    let ri = wi * 5 + rc as usize;
+                                    let mut amt = p.w_fast[ri];
+                                    if amt > held[su] {
+                                        amt = held[su];
+                                    }
+                                    held[su] -= amt;
+                                    took[su] += amt;
+                                    if let Some(ev) = events.as_deref_mut() {
+                                        ev.push((t, wi, s, 1, amt as f64));
+                                    }
+                                    if let Some(lg) = log.as_mut() {
+                                        lg.push(TraceEv { kind: 4, t, w: wi as i32, s, a: amt as f64, b: (wb[wi] + 1) as f64 });
+                                    }
+                                    wt[ri] += amt;
+                                    let ml = p.w_mast[ri];
+                                    if ml != 0 && mast_n[ri] < MASTER_MAX {
+                                        mast_n[ri] += 1;
+                                        clock += MASTER_SECS * ml as f64;
+                                    }
+                                    if held[su] <= 0 {
+                                        alive[su] = 0;
                                     }
                                 }
-                            }
-                            let d = done[su] != 0;
-                            let (e, ea_, el_, ex_) =
-                                if d { (p.eff1[su], p.ea1[su], p.el1[su], p.ex1[su]) } else { (p.eff[su], p.ea[su], p.el[su], p.ex[su]) };
-                            if e != 0 && st != 1 {
-                                if e == 1 {
-                                    if bounces[su] < el_ {
-                                        let z = splitmix(&mut rng);
-                                        let m = ea_.trunc() as i64 as u64;
-                                        let g = 1 + (z % m) as i64 + ex_ as i64;
-                                        gold += g;
-                                        if let Some(ev) = events.as_deref_mut() {
-                                            ev.push((t, wi, s, 3, g as f64));
+                                // WorkerHitBuilding -> BuildingObj.OnHit -> GetHitByWorker after the harvest: a tile being
+                                // upgraded (or a scaffold) takes 1 + Builder points on every hit, pierced ones too (audit #10)
+                                if bst[su] != 0 {
+                                    let mut add = p.w_build[wi];
+                                    if add > need[su] {
+                                        add = need[su];
+                                    }
+                                    need[su] -= add;
+                                    bp[su] += add;
+                                    if let Some(ev) = events.as_deref_mut() {
+                                        ev.push((t, wi, s, 2, add as f64));
+                                    }
+                                    if need[su] <= 0 {
+                                        bst[su] = 0;
+                                        done[su] = 1;
+                                        if let Some(lg) = log.as_mut() {
+                                            lg.push(TraceEv { kind: 3, t, w: wi as i32, s, a: 0.0, b: 0.0 });
                                         }
                                     }
-                                } else if e == 2 {
-                                    if bounces[su] < el_ {
-                                        bsp[k] *= ea_;
+                                }
+                                if p.w_pierce[wi * 5 + rc as usize] != 0 {
+                                    bounce = false;
+                                }
+                            } else {
+                                // GetHitByWorker: an upgrade takes its points, then its effect (at the new level once
+                                // complete); a scaffold only takes its points and is an ordinary building from the next hit on
+                                let st = bst[su];
+                                if st != 0 {
+                                    let mut add = p.w_build[wi];
+                                    if add > need[su] {
+                                        add = need[su];
                                     }
-                                } else if e == 3 {
-                                    if bounces[su] < el_ {
-                                        clock += ea_;
+                                    need[su] -= add;
+                                    bp[su] += add;
+                                    if let Some(ev) = events.as_deref_mut() {
+                                        ev.push((t, wi, s, 2, add as f64));
                                     }
-                                } else {
-                                    let a_ = ea_.trunc() as i32;
-                                    for q in p.f_off[su]..p.f_off[su + 1] {
-                                        let j = p.f_tg[q];
-                                        if bst[j] != 0 {
-                                            let add = if a_ < need[j] { a_ } else { need[j] };
-                                            need[j] -= add;
-                                            bp[j] += add;
+                                    if need[su] <= 0 {
+                                        bst[su] = 0;
+                                        done[su] = 1;
+                                        if let Some(lg) = log.as_mut() {
+                                            lg.push(TraceEv { kind: 3, t, w: wi as i32, s, a: 0.0, b: 0.0 });
+                                        }
+                                        if p.rk1[su] != 0.0 {
+                                            town_mult += p.rk1[su];
+                                            rk_on = true;
+                                        }
+                                    }
+                                }
+                                let d = done[su] != 0;
+                                let (e, ea_, el_, ex_) =
+                                    if d {
+                                        (p.eff1[su], p.ea1[su], p.el1[su], p.ex1[su])
+                                    } else {
+                                        (p.eff[su], p.ea[su], p.el[su], p.ex[su])
+                                    };
+                                if e != 0 && st != 1 {
+                                    if e == 1 {
+                                        if bounces[su] < el_ {
+                                            let g = if roll_i < rolls.len() {
+                                                // the game's own roll (Unity's global generator is never seeded: a memory
+                                                // trace records each result instead)
+                                                roll_i += 1;
+                                                rolls[roll_i - 1]
+                                            } else {
+                                                let z = splitmix(&mut rng);
+                                                let m = ea_.trunc() as i64 as u64;
+                                                1 + (z % m) as i64 + ex_ as i64
+                                            };
+                                            gold += g;
                                             if let Some(ev) = events.as_deref_mut() {
-                                                ev.push((t, wi, j as i32, 2, add as f64));
+                                                ev.push((t, wi, s, 3, g as f64));
                                             }
-                                            if need[j] <= 0 {
-                                                bst[j] = 0;
-                                                done[j] = 1;
-                                                if p.rk1[j] != 0.0 {
-                                                    town_mult += p.rk1[j];
-                                                    rk_on = true;
+                                            if let Some(lg) = log.as_mut() {
+                                                lg.push(TraceEv { kind: 6, t, w: wi as i32, s, a: g as f64, b: 0.0 });
+                                            }
+                                        }
+                                    } else if e == 2 {
+                                        if bounces[su] < el_ {
+                                            bsp[k] *= ea_;
+                                        }
+                                    } else if e == 3 {
+                                        if bounces[su] < el_ {
+                                            clock += ea_;
+                                        }
+                                    } else {
+                                        let a_ = ea_.trunc() as i32;
+                                        for q in p.f_off[su]..p.f_off[su + 1] {
+                                            let j = p.f_tg[q];
+                                            if bst[j] != 0 {
+                                                let add = if a_ < need[j] { a_ } else { need[j] };
+                                                need[j] -= add;
+                                                bp[j] += add;
+                                                if let Some(ev) = events.as_deref_mut() {
+                                                    ev.push((t, wi, j as i32, 2, add as f64));
+                                                }
+                                                if let Some(lg) = log.as_mut() {
+                                                    lg.push(TraceEv { kind: 5, t, w: wi as i32, s, a: j as f64, b: add as f64 });
+                                                }
+                                                if need[j] <= 0 {
+                                                    bst[j] = 0;
+                                                    done[j] = 1;
+                                                    if let Some(lg) = log.as_mut() {
+                                                        let w = wi as i32;
+                                                        lg.push(TraceEv { kind: 3, t, w, s: j as i32, a: 0.0, b: 0.0 });
+                                                    }
+                                                    if p.rk1[j] != 0.0 {
+                                                        town_mult += p.rk1[j];
+                                                        rk_on = true;
+                                                    }
                                                 }
                                             }
                                         }
                                     }
                                 }
                             }
+                            // kPierceBuildings: no bounce on a building that is not a resource (audit #11)
+                            if rc == 0 && p.w_pierceb[wi] != 0 {
+                                bounce = false;
+                            }
+                            bounces[su] += 1;
                         }
-                        bounces[su] += 1;
+                        // BallObj.NumBounces counts real bounces only, not pierced hits (audit #7)
+                        if bounce {
+                            wb[wi] += 1;
+                        }
+                        if !bounce {
+                            nx_ = tx_;
+                            ny_ = ty_;
+                            dist = 0.0;
+                        } else {
+                            let hx = x + dx * th;
+                            let hy = y + dy * th;
+                            let d2 = dx * hnx + dy * hny;
+                            let mut rx = dx - 2.0 * d2 * hnx;
+                            let mut ry = dy - 2.0 * d2 * hny;
+                            let rn = (rx * rx + ry * ry).sqrt();
+                            rx /= rn;
+                            ry /= rn;
+                            bdx[k] = rx;
+                            bdy[k] = ry;
+                            nx_ = hx + rx * SKIN;
+                            ny_ = hy + ry * SKIN;
+                            let ex_ = nx_ - x;
+                            let ey_ = ny_ - y;
+                            dist -= (ex_ * ex_ + ey_ * ey_).sqrt();
+                            let sp = bsp[k] + ACCEL;
+                            bsp[k] = if sp < MAX_SPEED { sp } else { MAX_SPEED };
+                            bflag[k] = 1;
+                        }
                     }
-                    if !bounce {
-                        nx_ = tx_;
-                        ny_ = ty_;
-                        dist = 0.0;
-                    } else {
-                        let hx = x + dx * th;
-                        let hy = y + dy * th;
-                        let d2 = dx * hnx + dy * hny;
-                        let mut rx = dx - 2.0 * d2 * hnx;
-                        let mut ry = dy - 2.0 * d2 * hny;
-                        let rn = (rx * rx + ry * ry).sqrt();
-                        rx /= rn;
-                        ry /= rn;
-                        bdx[k] = rx;
-                        bdy[k] = ry;
-                        nx_ = hx + rx * SKIN;
-                        ny_ = hy + ry * SKIN;
-                        let ex_ = nx_ - x;
-                        let ey_ = ny_ - y;
-                        dist -= (ex_ * ex_ + ey_ * ey_).sqrt();
-                        let sp = bsp[k] + ACCEL;
-                        bsp[k] = if sp < MAX_SPEED { sp } else { MAX_SPEED };
-                        bflag[k] = 1;
+                    // ---- bounds: below PlayerY while moving down; the top, left and right lines whatever the direction
+                    // (MoveBalls 0x180488CD7..0x180488D45, audit #21)
+                    if (bdy[k] < 0.0 && ny_ < p.player_y) || ny_ > p.top || nx_ < p.left || nx_ > p.right {
+                        removed = true;
+                        ends[wi] = -t - 1e-9;
+                        if let Some(ps) = paths.as_mut() {
+                            ps[wi].push([nx_, ny_, t]);
+                        }
+                        break;
                     }
-                }
-                // ---- bounds (only while moving down)
-                if bdy[k] < 0.0 && (ny_ < p.player_y || ny_ > p.top || nx_ < p.left || nx_ > p.right) {
-                    removed = true;
-                    ends[wi] = -t - 1e-9;
-                    if let Some(ps) = paths.as_mut() {
-                        ps[wi].push([nx_, ny_, t]);
+                    // ---- wheat pickup at the position before this sub-step
+                    let gx = (x / TILE + 0.5).floor() as i64 - gx0;
+                    let gy = (y / TILE + 0.5).floor() as i64 - gy0;
+                    let ci: i64 = if gx >= 0 && gx < gw && gy >= 0 && gy < gh { gy * gw + gx } else { -1 };
+                    let lo = if ci >= 0 { p.w_off[ci as usize] } else { 0 };
+                    let hi = if ci >= 0 { p.w_off[ci as usize + 1] } else { 0 };
+                    if ci >= 0 {
+                        if let Some(sn) = seen.as_deref_mut() {
+                            sn.pick[ci as usize] = 1;
+                            for q in lo..hi {
+                                sn.shape[p.w_idx[q]] = 1;
+                            }
+                        }
                     }
-                    break;
-                }
-                // ---- wheat pickup at the position before this sub-step
-                let gx = (x / TILE + 0.5).floor() as i64 - gx0;
-                let gy = (y / TILE + 0.5).floor() as i64 - gy0;
-                let ci: i64 = if gx >= 0 && gx < gw && gy >= 0 && gy < gh { gy * gw + gx } else { -1 };
-                let lo = if ci >= 0 { p.w_off[ci as usize] } else { 0 };
-                let hi = if ci >= 0 { p.w_off[ci as usize + 1] } else { 0 };
-                if ci >= 0 {
-                    if let Some(sn) = seen.as_deref_mut() {
-                        sn.pick[ci as usize] = 1;
+                    if lo < hi || !btouch[k].is_empty() {
+                        let pr = p.w_pick[wi];
+                        now.clear();
                         for q in lo..hi {
-                            sn.shape[p.w_idx[q]] = 1;
+                            let i = p.w_idx[q];
+                            if held[i] <= 0 {
+                                // BuildingObj.RefreshLayers: an empty field is on kDefault, unseen by the pickup (audit #2)
+                                continue;
+                            }
+                            let qx = if x < p.bx0[i] {
+                                p.bx0[i]
+                            } else if x > p.bx1[i] {
+                                p.bx1[i]
+                            } else {
+                                x
+                            };
+                            let qy = if y < p.by0[i] {
+                                p.by0[i]
+                            } else if y > p.by1[i] {
+                                p.by1[i]
+                            } else {
+                                y
+                            };
+                            if (x - qx) * (x - qx) + (y - qy) * (y - qy) <= pr * pr {
+                                now.push(i);
+                            }
                         }
-                    }
-                }
-                if lo < hi || !btouch[k].is_empty() {
-                    let pr = p.w_pick[wi];
-                    now.clear();
-                    for q in lo..hi {
-                        let i = p.w_idx[q];
-                        let qx = if x < p.bx0[i] {
-                            p.bx0[i]
-                        } else if x > p.bx1[i] {
-                            p.bx1[i]
-                        } else {
-                            x
-                        };
-                        let qy = if y < p.by0[i] {
-                            p.by0[i]
-                        } else if y > p.by1[i] {
-                            p.by1[i]
-                        } else {
-                            y
-                        };
-                        if (x - qx) * (x - qx) + (y - qy) * (y - qy) <= pr * pr {
-                            now.push(i);
-                        }
-                    }
-                    for &i in now.iter() {
-                        if !btouch[k].contains(&i) || bflag[k] != 0 {
-                            bounces[i] += 1;
-                            if held[i] > 0 {
+                        for &i in now.iter() {
+                            if !btouch[k].contains(&i) || bflag[k] != 0 {
+                                bounces[i] += 1; // pickup touches of a field that holds stock (the game counts none)
                                 let ri = wi * 5 + 1;
                                 let mut amt = p.w_fast[ri];
                                 if amt > held[i] {
@@ -1610,45 +1894,51 @@ pub fn run_full(
                                 if let Some(ev) = events.as_deref_mut() {
                                     ev.push((t, wi, i as i32, 1, amt as f64));
                                 }
+                                if let Some(lg) = log.as_mut() {
+                                    lg.push(TraceEv { kind: 4, t, w: wi as i32, s: i as i32, a: amt as f64, b: wb[wi] as f64 });
+                                }
                                 wt[ri] += amt;
                                 let ml = p.w_mast[ri];
                                 if ml != 0 && mast_n[ri] < MASTER_MAX {
                                     mast_n[ri] += 1;
                                     clock += MASTER_SECS * ml as f64;
                                 }
+                                bflag[k] = 0;
                             }
-                            bflag[k] = 0;
+                        }
+                        btouch[k].clear();
+                        btouch[k].extend_from_slice(now);
+                    }
+                    bx[k] = nx_;
+                    by[k] = ny_;
+                    if hit_s != EMPTY {
+                        if let Some(ps) = paths.as_mut() {
+                            ps[wi].push([nx_, ny_, t]);
+                        }
+                        if let Some(ev) = events.as_deref_mut() {
+                            ev.push((t, wi, hit_s, 0, bsp[k]));
+                        }
+                        if let Some(lg) = log.as_mut() {
+                            lg.push(TraceEv { kind: 2, t, w: wi as i32, s: hit_s, a: nx_, b: ny_ });
+                        }
+                        if let Some(a) = at_log.as_mut() {
+                            a.push((t, wi, hit_s, nx_, ny_));
                         }
                     }
-                    btouch[k].clear();
-                    btouch[k].extend_from_slice(now);
+                    sub += 1;
                 }
-                bx[k] = nx_;
-                by[k] = ny_;
-                if hit_s != EMPTY {
-                    if let Some(ps) = paths.as_mut() {
-                        ps[wi].push([nx_, ny_, t]);
-                    }
-                    if let Some(ev) = events.as_deref_mut() {
-                        ev.push((t, wi, hit_s, 0, bsp[k]));
-                    }
-                    if let Some(a) = at_log.as_mut() {
-                        a.push((t, wi, hit_s, nx_, ny_));
-                    }
+                if removed {
+                    bx.remove(k);
+                    by.remove(k);
+                    bdx.remove(k);
+                    bdy.remove(k);
+                    bsp.remove(k);
+                    bflag.remove(k);
+                    bw.remove(k);
+                    btouch.remove(k);
+                } else {
+                    k += 1;
                 }
-                sub += 1;
-            }
-            if removed {
-                bx.remove(k);
-                by.remove(k);
-                bdx.remove(k);
-                bdy.remove(k);
-                bsp.remove(k);
-                bflag.remove(k);
-                bw.remove(k);
-                btouch.remove(k);
-            } else {
-                k += 1;
             }
         }
         t += dt;
@@ -1724,9 +2014,9 @@ impl AimMode {
     }
     pub fn spec(self) -> AimSpec {
         match self {
-            // the helper's measured error: the first live scripted harvest (2 Dec) landed 0.000 tile and 0.24 degrees off
-            AimMode::Scripted => AimSpec { deg: 0.3, x: 0.03 * TILE, dist: Dist::Uniform },
-            AimMode::Human => AimSpec { deg: 6.0, x: 0.5 * TILE, dist: Dist::Uniform },
+            // save-written launches land exactly (SCRIPTED_AIM_DEG: memory traces of 3 Dec)
+            AimMode::Scripted => AimSpec { deg: SCRIPTED_AIM_DEG, x: SCRIPTED_AIM_X_TILES * TILE, dist: Dist::Uniform },
+            AimMode::Human => AimSpec { deg: HUMAN_AIM_DEG, x: HUMAN_AIM_X_TILES * TILE, dist: Dist::Uniform },
         }
     }
 }
@@ -2021,7 +2311,14 @@ pub fn aggregate_runs<'r>(res_of: &[Option<String>], n: usize, results: impl Ite
 
 /// harvest_sim.raycast_pack: (t, nx, ny, shape) of the first thing a ray from (x, y) hits.
 pub fn raycast_pack(p: &Pack, alive: &[u8], x: f64, y: f64, dx: f64, dy: f64, dist: f64) -> Option<(f64, f64, f64, i32)> {
-    let h = dda(p, alive, x, y, dx, dy, dist);
+    let mut h = dda(p, alive, x, y, dx, dy, dist);
+    if !p.wl.is_empty() {
+        if let Some((tw, wx, wy)) = wall_hit(&p.wl, x, y, dx, dy, dist) {
+            if h.map(|h| tw < h.0).unwrap_or(true) {
+                h = Some((tw, wx, wy, WALL));
+            }
+        }
+    }
     if y.partial_cmp(&p.bottom_top) != Some(std::cmp::Ordering::Less) && dy < 0.0 {
         let tb = (p.bottom_top - y) / dy;
         if tb <= dist && h.map(|h| tb < h.0).unwrap_or(true) {
@@ -2044,6 +2341,17 @@ fn dda(p: &Pack, alive: &[u8], x: f64, y: f64, dx: f64, dy: f64, dist: f64) -> O
     let mut t_in = 0.0;
     let mut axis = 0;
     let mut first = true;
+    let walls = !p.wl.is_empty();
+    // the building the origin is inside is ignored for the whole ray (QueriesStartInColliders = false, audit #1)
+    let skip: i32 = {
+        let (gx, gy) = (cx - p.gx0, cy - p.gy0);
+        let s0 = if gx >= 0 && gx < p.gw && gy >= 0 && gy < p.gh { p.grid[(gy * p.gw + gx) as usize] } else { -1 };
+        if s0 >= 0 && p.kind[s0 as usize] != 2 {
+            s0
+        } else {
+            -1000
+        }
+    };
     let circ = |s: usize, t_in: f64, t_out: f64| -> Option<(f64, f64, f64, i32)> {
         let (ox, oy, r) = (x - p.cx[s], y - p.cy[s], p.cr[s]);
         let bq = ox * dx + oy * dy;
@@ -2060,11 +2368,14 @@ fn dda(p: &Pack, alive: &[u8], x: f64, y: f64, dx: f64, dy: f64, dist: f64) -> O
         let gx = cx - p.gx0;
         let gy = cy - p.gy0;
         let inside = gx >= 0 && gx < p.gw && gy >= 0 && gy < p.gh;
+        if !inside && walls {
+            return None; // out of the grid: the walls are boxes (raycast_pack)
+        }
         let s = if inside { p.grid[(gy * p.gw + gx) as usize] } else { WALL };
         let o = if inside { p.ov[(gy * p.gw + gx) as usize] } else { -1 };
         let t_out = tmx.min(tmy);
         let mut h: Option<(f64, f64, f64, i32)> = None;
-        if s != EMPTY && (s < 0 || alive[s as usize] != 0) {
+        if s != EMPTY && s != skip && (s < 0 || alive[s as usize] != 0) {
             if s >= 0 && p.kind[s as usize] == 2 {
                 h = circ(s as usize, t_in, t_out);
             } else if !first {
@@ -2231,5 +2542,20 @@ mod tests {
         assert_eq!(got, "0100110001010010101101110110110011101100010001010101110101001101");
         let mid = sample_stock(&model, None);
         assert_eq!((mid[&5], mid[&6], mid[&7]), (1.0, 3.0, 1.0));
+    }
+
+    #[test]
+    fn scripted_aim_lands_exactly() {
+        // memory traces of 3 Dec: x exactly LastHarvestX, the angle within 0.046 degrees (spread +-0.05)
+        let sp = AimMode::Scripted.spec();
+        assert_eq!((sp.deg, sp.x, sp.dist), (0.05, 0.0, Dist::Uniform));
+        assert_eq!(AimMode::Human.spec(), AimSpec { deg: 6.0, x: 0.5 * TILE, dist: Dist::Uniform });
+        let a0 = 25.0f64.to_radians();
+        let ls = aim_launches((18.98, [a0.cos(), a0.sin()]), 8, sp, 0, true);
+        assert_eq!(ls.len(), 8);
+        for (x, [ax, ay]) in ls {
+            assert_eq!(x, 18.98);
+            assert!((ay.atan2(ax) - a0).to_degrees().abs() <= 0.05 + 1e-12);
+        }
     }
 }

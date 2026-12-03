@@ -671,11 +671,30 @@ public static class BxpAgent {
   [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
   [DllImport("kernel32.dll", SetLastError = true)] static extern bool ReadProcessMemory(IntPtr h, IntPtr addr, byte[] buf, IntPtr size, out IntPtr read);
   [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+  // this process's timer resolution (1 ms while the frame reader runs, so Sleep(1) is ~1 ms, not 15.6 ms); restored at
+  // its end; on Windows 10 2004+ it affects only this process
+  [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint ms);
+  [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint ms);
+  // a high-resolution waitable timer (Windows 10 1803+): the frame reader waits 0.5 ms between reads; Sleep(1) overshot
+  // past a whole 4.17 ms frame now and then even with timeBeginPeriod(1) (n-20261203-0740: 45 frames missed)
+  [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+  static extern IntPtr CreateWaitableTimerExW(IntPtr attr, string name, uint flags, uint access);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool SetWaitableTimer(IntPtr h, ref long due, int period, IntPtr cb, IntPtr arg, bool resume);
+  [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(IntPtr h, uint ms);
   const uint PROCESS_VM_READ = 0x0010, PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
   static IntPtr MemH = IntPtr.Zero; static long MemGA; static int MemPid;
   static Dictionary<string, object> MemL;
-  static Thread MemThread; static volatile bool MemStop; static StringBuilder MemOut; static string MemErr;
-  static long MemSamples, MemTorn; static double MemT0;
+  // one trace run: its own stop flag, buffers and counters, so a thread that outlives a timed-out stop can neither
+  // write into the next run nor be woken by it
+  class MemRun {
+    public volatile bool Stop; public bool Taken; public double T0;
+    public readonly StringBuilder Out = new StringBuilder(), FOut = new StringBuilder();
+    public long Samples, Torn, Frames; public volatile string Err; public volatile string FrameTimer;
+    public Thread T, FT;
+    public bool Alive() { return (T != null && T.IsAlive) || (FT != null && FT.IsAlive); }
+  }
+  static MemRun MemCur;
   static readonly Dictionary<long, string> MemNames = new Dictionary<long, string>();
 
   static int L(string k) { object v; if (MemL == null || !MemL.TryGetValue(k, out v)) throw new Exception("mem layout has no " + k); return Convert.ToInt32(v); }
@@ -726,8 +745,12 @@ public static class BxpAgent {
     MemPid = p.Id; MemNames.Clear();
   }
   static void MemStopAndClose() {
-    MemStop = true;
-    if (MemThread != null) { MemThread.Join(3000); MemThread = null; }
+    var run = MemCur;
+    if (run != null) {
+      run.Stop = true;
+      if (run.T != null) run.T.Join(3000);
+      if (run.FT != null) run.FT.Join(3000);
+    }
     if (MemH != IntPtr.Zero) { CloseHandle(MemH); MemH = IntPtr.Zero; }
   }
   static long[] ListItems(long list, string itemCls) {  // a List<T>'s items (checked by class name when itemCls)
@@ -784,18 +807,26 @@ public static class BxpAgent {
   }
 
   static byte[] MemTraceStart(Dictionary<string, object> q, Dictionary<string, object> r) {
-    if (MemThread != null && MemThread.IsAlive) throw new Exception("already tracing");
+    if (MemCur != null && MemCur.Alive()) throw new Exception(MemCur.Stop ? "the last trace's threads are still ending" : "already tracing");
     MemOpen(q);
     long bmgr = Singleton("BaseMgr"), tmgr = Singleton("TimeMgr");
     var blds = AllBuildings();
     int maxMs = Int(q, "max_secs", 180) * 1000;
-    MemOut = new StringBuilder(); MemErr = null; MemStop = false; MemSamples = 0; MemTorn = 0; MemT0 = Now();
-    MemOut.Append("# bxp mem trace v1 t0_unix_ms=" + MemT0.ToString("R", System.Globalization.CultureInfo.InvariantCulture) + "\n");
-    MemThread = new Thread(delegate() {
-      try { MemLoop(bmgr, tmgr, blds, maxMs); } catch (Exception e) { MemErr = e.GetType().Name + ": " + e.Message; Log("mem trace: " + e); }
+    var run = new MemRun(); run.T0 = Now();
+    run.Out.Append("# bxp mem trace v1 t0_unix_ms=" + run.T0.ToString("R", System.Globalization.CultureInfo.InvariantCulture) + "\n");
+    MemCur = run;
+    run.T = new Thread(delegate() {
+      try { MemLoop(run, bmgr, tmgr, blds, maxMs); } catch (Exception e) { run.Err = e.GetType().Name + ": " + e.Message; Log("mem trace: " + e); }
     });
-    MemThread.IsBackground = true; MemThread.Priority = ThreadPriority.BelowNormal; MemThread.Start();
-    r["buildings"] = blds.Count; r["t0_unix_ms"] = MemT0;
+    run.T.IsBackground = true; run.T.Priority = ThreadPriority.BelowNormal; run.T.Start();
+    // the frame reader: TimeMgr only (0x80 bytes), every ~1 ms, so every frame's time and dt is recorded even when a
+    // full sample takes longer than a frame (the F lines skip ~0.5 % of frames)
+    run.FT = new Thread(delegate() {
+      try { MemFrameLoop(run, tmgr, maxMs); }
+      catch (Exception e) { lock (run.FOut) run.FOut.Append("E,frames," + e.Message.Replace(",", ";").Replace("\n", " ") + "\n"); }
+    });
+    run.FT.IsBackground = true; run.FT.Priority = ThreadPriority.BelowNormal; run.FT.Start();
+    r["buildings"] = blds.Count; r["t0_unix_ms"] = run.T0;
     return null;
   }
 
@@ -804,7 +835,7 @@ public static class BxpAgent {
   //   F,ms,gameTime,gameDt,fixedDt,baseState,remainingSecs,nBalls[,gathered gold..gem]   a frame
   //   B,ms,gameTime,ball,char,state,numBounces,numWall,speed,aimX,aimY,lastHitCol,speedMult   a ball that changed
   //   K,ms,gameTime,id,type,bouncesThisHarvest,upgradePts,upgradeLvl,state,held0..4   a building that changed
-  static void MemLoop(long bmgr, long tmgr, List<long> blds, int maxMs) {
+  static void MemLoop(MemRun run, long bmgr, long tmgr, List<long> blds, int maxMs) {
     var sw = Stopwatch.StartNew();
     var ic = System.Globalization.CultureInfo.InvariantCulture;
     int oTime = L("TimeMgr_gameTime"), oDt = L("TimeMgr_gameDeltaTime"), oFdt = L("TimeMgr_gameFixedDeltaTime");
@@ -821,12 +852,12 @@ public static class BxpAgent {
     var heldArr = new Dictionary<long, long>();
     float lastT = float.NaN;
     int errs = 0;
-    while (!MemStop && sw.ElapsedMilliseconds < maxMs) {
+    while (!run.Stop && sw.ElapsedMilliseconds < maxMs) {
       var tb = MemRead(tmgr, 0x80);
       float gt = F(tb, oTime);
       if (gt == lastT) { Thread.Sleep(0); continue; }
       try {
-      double ms = Now() - MemT0;
+      double ms = Now() - run.T0;
       var bb = MemRead(bmgr, 0x100);
       long balls = P(bb, oBalls);
       long[] bl = balls == 0 ? new long[0] : ListItems(balls, null);
@@ -868,29 +899,74 @@ public static class BxpAgent {
         }
       }
       float gt2 = F(MemRead(tmgr + oTime, 4), 0);
-      if (gt2 != gt) { MemTorn++; sb.Append("T," + Fs(gt) + "," + Fs(gt2) + "\n"); }
-      lock (MemOut) { if (MemOut.Length < 64 << 20) MemOut.Append(sb.ToString()); }
+      if (gt2 != gt) { run.Torn++; sb.Append("T," + Fs(gt) + "," + Fs(gt2) + "\n"); }
+      lock (run.Out) { if (run.Out.Length < 64 << 20) run.Out.Append(sb.ToString()); }
       foreach (var kv in pend) lastBall[kv.Key] = kv.Value;
       foreach (var kv in pendK) lastK[kv.Key] = kv.Value;
-      MemSamples++;
+      run.Samples++;
       } catch (Exception e) {
         // a worker removed between reading the list and reading it, a building replaced: this sample is lost (E
         // line), the trace goes on; after 2000 failed samples it gives up (the layout is wrong for this game build)
         errs++;
-        lock (MemOut) { if (errs <= 50) MemOut.Append("E," + Fs(gt) + "," + e.Message.Replace(",", ";").Replace("\n", " ") + "\n"); }
+        lock (run.Out) { if (errs <= 50) run.Out.Append("E," + Fs(gt) + "," + e.Message.Replace(",", ";").Replace("\n", " ") + "\n"); }
         if (errs >= 2000) throw;
       }
       lastT = gt;
     }
   }
 
+  static void MemFrameLoop(MemRun run, long tmgr, int maxMs) {
+    var sw = Stopwatch.StartNew();
+    var ic = System.Globalization.CultureInfo.InvariantCulture;
+    int oTime = L("TimeMgr_gameTime"), oDt = L("TimeMgr_gameDeltaTime"), oFdt = L("TimeMgr_gameFixedDeltaTime");
+    float lastT = float.NaN; int errs = 0;
+    IntPtr timer = IntPtr.Zero; bool period = false;
+    var latency = System.Runtime.GCSettings.LatencyMode;
+    try {
+      timeBeginPeriod(1); period = true;
+      timer = CreateWaitableTimerExW(IntPtr.Zero, null, 0x2 /* HIGH_RESOLUTION */, 0x1F0003 /* TIMER_ALL_ACCESS */);
+      run.FrameTimer = timer != IntPtr.Zero ? "high-resolution 0.5 ms" : "Sleep(1)";
+      // fewer blocking full collections in this process while it traces (the sample thread allocates; gen 0/1
+      // collections still stop every thread); the D lines carry the GC counts, so a gap in both readers can be
+      // matched to a collection
+      System.Runtime.GCSettings.LatencyMode = System.Runtime.GCLatencyMode.SustainedLowLatency;
+      while (!run.Stop && sw.ElapsedMilliseconds < maxMs) {
+        try {
+          var tb = MemRead(tmgr, 0x80);
+          float gt = F(tb, oTime);
+          if (gt != lastT) {
+            string ln = "D," + (Now() - run.T0).ToString("0.###", ic) + "," + Fs(gt) + "," + Fs(F(tb, oDt)) + "," + Fs(F(tb, oFdt)) +
+                        "," + GC.CollectionCount(0) + "," + GC.CollectionCount(1) + "," + GC.CollectionCount(2) + "\n";
+            lock (run.FOut) { if (run.FOut.Length < 16 << 20) run.FOut.Append(ln); }
+            Interlocked.Increment(ref run.Frames); lastT = gt;
+          }
+        } catch (Exception) { if (++errs >= 4000) throw; }   // ~2 s of failed reads at ~0.5 ms
+        if (timer != IntPtr.Zero) {
+          long due = -5000;   // 0.5 ms, relative, in 100 ns units
+          if (SetWaitableTimer(timer, ref due, 0, IntPtr.Zero, IntPtr.Zero, false)) WaitForSingleObject(timer, 5);
+          else Thread.Sleep(1);
+        } else Thread.Sleep(1);
+      }
+    } finally {
+      if (period) timeEndPeriod(1);
+      if (timer != IntPtr.Zero) CloseHandle(timer);
+      System.Runtime.GCSettings.LatencyMode = latency;
+    }
+  }
+
   static byte[] MemTraceStop(Dictionary<string, object> q, Dictionary<string, object> r) {
-    if (MemOut == null) throw new Exception("not tracing");
-    MemStop = true;
-    if (MemThread != null) { MemThread.Join(5000); MemThread = null; }
-    r["samples"] = MemSamples; r["torn"] = MemTorn; r["error"] = MemErr; r["t0_unix_ms"] = MemT0; r["stop_unix_ms"] = Now();
-    string s; lock (MemOut) s = MemOut.ToString();
-    MemOut = null;
+    var run = MemCur;
+    if (run == null || run.Taken) throw new Exception("not tracing");
+    run.Stop = true;
+    if (run.T != null) run.T.Join(5000);
+    if (run.FT != null) run.FT.Join(5000);
+    run.Taken = true;
+    r["frame_lines"] = Interlocked.Read(ref run.Frames); r["frame_timer"] = run.FrameTimer;
+    r["samples"] = Interlocked.Read(ref run.Samples); r["torn"] = Interlocked.Read(ref run.Torn); r["error"] = run.Err;
+    r["t0_unix_ms"] = run.T0; r["stop_unix_ms"] = Now();
+    string s; lock (run.Out) s = run.Out.ToString();
+    lock (run.FOut) s += run.FOut.ToString();
+    if (!run.Alive()) { run.Out.Clear(); run.FOut.Clear(); }   // the buffers (up to 80 MB) once both threads ended
     return Encoding.UTF8.GetBytes(s);
   }
 }

@@ -12,6 +12,8 @@ One sample per game frame. The trace (CSV lines, parse() reads them):
     F,ms,gameTime,gameDt,fixedDt,baseState,remainingSecs,nBalls[,gathered gold,wheat,wood,stone,gem]
     B,ms,gameTime,ball,char,state,numBounces,numWallBounces,speed,aimX,aimY,lastHitCollider,speedMult
     K,ms,gameTime,id,type,bouncesThisHarvest,upgradePts,upgradeLvl,state,held gold,wheat,wood,stone,gem
+    D,ms,gameTime,gameDt,fixedDt[,gc0,gc1,gc2]    (the frame reader: TimeMgr only, ~0.5 ms polls, at the end; gc0-2:
+                                                  the agent's own .NET collection counts, to match a gap to a pause)
     T,gameTime,gameTimeAfter                      (a sample the game's frame moved on during: torn)
     E,gameTime,message                            (a sample that failed to read: lost, the trace goes on)
 B lines come when a worker changed (a bounce, a new aim, a new speed), K lines when a building did (a hit, a take,
@@ -42,7 +44,7 @@ def start(h, max_secs=180):
 def stop(h):
     """(info, trace text)."""
     hd, data = h.call("mem_trace_stop", timeout=60)
-    info = {k: hd.get(k) for k in ("samples", "torn", "error", "t0_unix_ms", "stop_unix_ms")}
+    info = {k: hd.get(k) for k in ("samples", "frame_lines", "frame_timer", "torn", "error", "t0_unix_ms", "stop_unix_ms")}
     return info, data.decode("utf-8", "replace")
 
 
@@ -56,8 +58,8 @@ def _num(v):
 
 
 def parse(text):
-    """{frames: [...], balls: {ptr: [events]}, buildings: {id: [events]}, torn: n}."""
-    out = {"frames": [], "balls": {}, "buildings": {}, "torn": 0, "header": None}
+    """{frames: [...], dframes: [...], balls: {ptr: [events]}, buildings: {id: [events]}, torn: n}."""
+    out = {"frames": [], "dframes": [], "balls": {}, "buildings": {}, "torn": 0, "header": None}
     for ln in text.splitlines():
         if not ln:
             continue
@@ -80,11 +82,24 @@ def parse(text):
             out["buildings"].setdefault(v[2], []).append({
                 "ms": v[0], "t": v[1], "type": v[3], "bounces": v[4], "pts": v[5], "lvl": v[6], "state": v[7],
                 "held": v[8:13]})
+        elif k == "D":
+            v = [_num(x) for x in f[1:]]
+            out["dframes"].append({"ms": v[0], "t": v[1], "dt": v[2], "fixed_dt": v[3],
+                                   "gc": tuple(v[4:7]) if len(v) >= 7 else None})
         elif k == "T":
             out["torn"] += 1
         elif k == "E":
             out.setdefault("errors", []).append(ln[2:])
     return out
+
+
+def frame_dts(p):
+    """Every frame's dt that either reader saw: the frame reader's D lines and the samples' F lines, by game time (each
+    misses a frame now and then; n-20261203-0740: D 45, F 22, both together 22)."""
+    seen = {}
+    for f in (p.get("dframes") or []) + p["frames"]:
+        seen.setdefault(f["t"], f["dt"])
+    return [seen[t] for t in sorted(seen)]
 
 
 def summary(p):
@@ -94,7 +109,7 @@ def summary(p):
         b = [e["bounces"] for e in evs]
         hits += max(b) - min(b) if b else 0
     bounces = sum(max(e["bounces"] for e in evs) for evs in p["balls"].values())
-    return {"frames": len(p["frames"]), "workers": len(p["balls"]), "worker_bounces": bounces,
+    return {"frames": len(p["frames"]), "frame_reader_frames": len(p.get("dframes") or []), "workers": len(p["balls"]), "worker_bounces": bounces,
             "building_hits": hits, "torn": p["torn"]}
 
 
@@ -116,7 +131,7 @@ def main(ssh_host, work, secs=0):
             parsed = parse(text)
             print(json.dumps(summary(parsed)))
             from . import framerate
-            print(json.dumps({"frame_rate": framerate.record([f["dt"] for f in parsed["frames"]], "mem-probe")}))
+            print(json.dumps({"frame_rate": framerate.record(frame_dts(parsed), "mem-probe")}))
             d = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "now")
             os.makedirs(d, exist_ok=True)
             path = os.path.join(d, time.strftime("memtrace-probe-%Y%m%d-%H%M%S.csv"))

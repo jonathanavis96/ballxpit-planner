@@ -293,7 +293,7 @@ impl WasmEngine {
     /// buyNext(town, opts, onProgress): tools/buy_next.py (engine-rs buynext.rs) on the town: {out (the ranked rows,
     /// the order, ...), results (per row key: the town, launch, value, rates and the 64-harvest check), base (the
     /// town every row is scored on)}. opts: aim, harvestsPerHour, harvestsPerHourSource, goldPerRun, steps, goal, fps,
-    /// frameJitter. onProgress(done, total, what) after each candidate.
+    /// frameJitter, frameDouble, frameTriple. onProgress(done, total, what) after each candidate.
     #[wasm_bindgen(js_name = buyNext)]
     pub fn buy_next_js(&self, town_json: &str, opts_json: &str, on_progress: &js_sys::Function) -> Result<String, JsValue> {
         use bxp_engine::buynext::{buy_next, BuyNextOpts};
@@ -310,6 +310,8 @@ impl WasmEngine {
             steps: g("steps").and_then(|v| v.as_u64()).map(|v| v as usize).unwrap_or(d.steps),
             fps: g("fps").and_then(|v| v.as_f64()).filter(|v| v.is_finite() && *v > 0.0),
             frame_jitter: g("frameJitter").and_then(|v| v.as_f64()).filter(|v| v.is_finite() && *v >= 0.0),
+            frame_double: g("frameDouble").and_then(|v| v.as_f64()).filter(|v| (0.0..1.0).contains(v)),
+            frame_triple: g("frameTriple").and_then(|v| v.as_f64()).filter(|v| (0.0..1.0).contains(v)),
             ..d
         };
         let this = JsValue::NULL;

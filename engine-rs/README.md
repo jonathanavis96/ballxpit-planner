@@ -50,8 +50,8 @@ Everything the Python tools do as of 2 Dec, bit for bit:
   the pack's `ov` grid), buildings completing mid-harvest (`effect1`, a Road Keeper (`kCobbler`) speeding up later
   launches), scaffold target 5, what each run read (`Seen`) and its timeline (`RunEvent`, the web app's replay);
 - run-by-run reuse of simulated harvests (`reuse.rs`, `StageHarvest`), `PackBuilder` and `StockDraws`;
-- the search's screen (3 of the score's runs first, `search::Screen`), scripted aim as 8 runs over +-0.3 deg /
-  +-0.03 tile, the launch clamped to 20-160 deg;
+- the search's screen (3 of the score's runs first, `search::Screen`), scripted aim as 8 runs over +-0.05 deg
+  with x exact (`harvest::SCRIPTED_AIM_DEG`: save-written launches land exactly, memory traces of 3 Dec), the launch clamped to 20-160 deg;
 - goals (`--goal build|mixed|resources|...`, `--goal-weight`), build first (`--site-min-bp`, the site penalty) and
   character unlocks first, Gold Mine staffing for every unstaffed mine (`available_char`), the far-point cursor target
   in the aim report.

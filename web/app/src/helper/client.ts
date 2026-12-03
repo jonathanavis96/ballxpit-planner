@@ -18,7 +18,7 @@ export interface HelperStatus {
    *  the game's memory, else from its settings and the monitor; fps null: unknown. Absent: an older helper. */
   frame_rate?: HelperFrameRate | null;
 }
-export interface HelperFrameRate { fps: number | null; jitter: number | null; source: 'memory' | 'settings' | 'unknown' | string }
+export interface HelperFrameRate { fps: number | null; jitter: number | null; double?: number | null; triple?: number | null; source: 'memory' | 'settings' | 'unknown' | string }
 export interface JobStep { name: string; ok: boolean | null; detail: string }
 export interface Job {
   id: string; kind: 'apply' | 'restore'; status: 'running' | 'done' | 'failed'; steps: JobStep[]; log: string[];

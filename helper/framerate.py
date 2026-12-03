@@ -13,6 +13,10 @@ Best to worst:
             rate Unity saved) and the monitor's current refresh rate
   unknown   fps None: ask the player (COMMON), or the engine's default (DEFAULT_FPS) when nobody can
 
+`double` / `triple` are the shares of frames that last 2x / 3x the frame time (a missed vsync: 8.2 % / 0.1 % at 240 Hz
+with VSync on, the game PC, 3 Dec); `jitter` describes the other frames only. All three go to the engine as
+frameDouble / frameTriple / frameJitter.
+
 `jitter` is in the engine's unit: the half-width of a uniform spread of the frame time (dt = dt0 (1 + j u), u in
 [-1, 1]), so a measured standard deviation s over the mean is reported as s * sqrt(3).
 """
@@ -27,7 +31,9 @@ from .config import HOME_DIR
 STORE = os.path.join(HOME_DIR, "frame-rate.json")
 COMMON = (60, 75, 120, 144, 165, 240)   # refresh rates to offer the player when nothing is known
 MAX_AGE_SECS = 30 * 86400               # a measurement older than this gives way to the settings
-DEFAULT_JITTER = 0.002                  # the 3 Dec probe (sd 0.125 % at 240 fps, x sqrt 3); #51 makes it the engine's default
+DEFAULT_JITTER = 0.002                  # engine-rs DEFAULT_FRAME_JITTER (the 3 Dec probe: sd 0.125 % at 240 fps, x sqrt 3)
+DEFAULT_DOUBLE = 0.082                  # VSync on: share of 2x frames (the game PC 240 Hz, two memory traces, 3 Dec)
+DEFAULT_TRIPLE = 0.001                  # and of 3x frames
 TARGET_CAP = 120                        # VSync off: targetFrameRate = min(refresh, 120)
 NO_REFRESH_FPS = 60                     # the game's target when Unity reports no refresh rate
 
@@ -51,17 +57,22 @@ $r | ConvertTo-Json -Compress
 
 
 def from_frames(dts):
-    """{fps, jitter, frames, long_frames} from frame times in seconds (a memory trace's gameDt column). The rate is
-    1 / median; the jitter the standard deviation of the middle 98 % of frames over their mean, times sqrt(3) (the
-    engine's uniform half-width); long frames (>= 1/60 s, where
+    """{fps, jitter, double, triple, frames, long_frames} from frame times in seconds (a memory trace's gameDt column).
+    The rate is 1 / median; double / triple the shares of frames of about 2x / 3x the median (1.5..2.5x, above 2.5x);
+    the jitter the standard deviation of the other frames (the middle 98 % of those under 1.5x) over their mean, times
+    sqrt(3) (the engine's uniform half-width); long frames (>= 1/60 s, where
     the game splits a frame into fixed passes) are counted. None for fewer than 30 usable frames."""
     d = sorted(x for x in dts if isinstance(x, (int, float)) and 0 < x < 0.5)
     if len(d) < 30:
         return None
-    k = len(d) // 100
-    mid = d[k:len(d) - k] if k else d
+    med = statistics.median(d)
+    core = [x for x in d if x < 1.5 * med]
+    k = len(core) // 100
+    mid = core[k:len(core) - k] if k else core
     mean = statistics.fmean(mid)
-    return {"fps": round(1.0 / statistics.median(d), 2), "jitter": round(statistics.pstdev(mid) / mean * math.sqrt(3), 5),
+    return {"fps": round(1.0 / med, 2), "jitter": round(statistics.pstdev(mid) / mean * math.sqrt(3), 5),
+            "double": round(sum(1 for x in d if 1.5 * med <= x < 2.5 * med) / len(d), 4),
+            "triple": round(sum(1 for x in d if x >= 2.5 * med) / len(d), 4),
             "frames": len(d), "long_frames": sum(1 for x in d if x >= 1 / 60)}
 
 
@@ -133,14 +144,16 @@ def resolve(measured=None, settings=None, now=None):
     fps, vsync, refresh = fps_from_settings(settings)
     out = {"vsync": vsync, "refresh_hz": refresh, "common": list(COMMON)}
     if measured and now - measured.get("measured_at", 0) <= MAX_AGE_SECS:
-        out.update(fps=measured["fps"], jitter=measured["jitter"], source="memory",
+        out.update(fps=measured["fps"], jitter=measured["jitter"], double=measured.get("double"),
+                   triple=measured.get("triple"), source="memory",
                    measured_at=measured.get("measured_at"), what=measured.get("what"),
                    long_frames=measured.get("long_frames"), frames=measured.get("frames"))
         return out
     if fps:
-        out.update(fps=round(fps, 2), jitter=DEFAULT_JITTER, source="settings")
+        out.update(fps=round(fps, 2), jitter=DEFAULT_JITTER, double=DEFAULT_DOUBLE if vsync else 0.0,
+                   triple=DEFAULT_TRIPLE if vsync else 0.0, source="settings")
         return out
-    out.update(fps=None, jitter=None, source="unknown")
+    out.update(fps=None, jitter=None, double=None, triple=None, source="unknown")
     return out
 
 
@@ -173,6 +186,12 @@ def selftest():
         r = resolve(load(p), {"vsync": 1, "native_num": 144}, now=1000 + MAX_AGE_SECS + 1)
         check(r["source"] == "settings" and r["fps"] == 144.0, "an old measurement gives way to the settings")
     check(from_frames([0.004] * 10) is None, "too few frames: no measurement")
+    dd = [1 / 240] * 900 + [2 / 240] * 90 + [3 / 240] * 10
+    m2 = from_frames(dd)
+    check(m2["double"] == 0.09 and m2["triple"] == 0.01 and m2["jitter"] == 0 and abs(m2["fps"] - 240) < 0.01,
+          f"doubled and tripled frames counted apart, not as jitter: {m2}")
+    r = resolve(None, {"vsync": 1, "native_num": 240})
+    check(r["double"] == DEFAULT_DOUBLE and r["triple"] == DEFAULT_TRIPLE, "VSync on from the settings: the measured shares")
     import random
     rng = random.Random(1)
     j = from_frames([1 / 240 * (1 + 0.01 * rng.uniform(-1, 1)) for _ in range(20000)])["jitter"]

@@ -23,6 +23,7 @@ pub mod pocket;
 pub mod py;
 pub mod reuse;
 pub mod rng;
+pub mod rules;
 pub mod score;
 pub mod search;
 pub mod seeds;

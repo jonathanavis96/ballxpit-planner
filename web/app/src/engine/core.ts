@@ -184,7 +184,7 @@ function engineOpts(S: Loaded, o: ScoreOpts) {
     // at it. TODO(fps audit): if the code audit finds the score too sensitive to the frame rate (bounce paths that change
     // between e.g. 144 and 165 fps), score each layout as the mean over several rates around this one (the player's
     // rate and its neighbours, or 60 / 144 / 240 when it is unknown) instead of at one rate.
-    fps: o.fps, frameJitter: o.frameJitter,
+    fps: o.fps, frameJitter: o.frameJitter, frameDouble: o.frameDouble, frameTriple: o.frameTriple,
   };
 }
 
@@ -486,6 +486,7 @@ export function buyNextView(S: Loaded, req: BuyNextRequest, progress: (done: num
   const { out, results, base: baseResult } = S.eng.buyNext('', {
     aim: req.aim, harvestsPerHour: req.harvestsPerHour, harvestsPerHourSource: req.harvestsPerHourSource,
     goldPerRun: req.goldPerRun ?? null, steps: req.steps ?? 5, fps: req.fps, frameJitter: req.frameJitter,
+    frameDouble: req.frameDouble, frameTriple: req.frameTriple,
   }, (done, _t, what) => progress(done, what)) as { out: BuyNextOut; results: Record<string, BuyResult>; base: BuyResult };
   const before = buySide(baseResult);
   const b0 = new Map(baseResult.town.buildings.map((b) => [b.id, b]));

@@ -37,6 +37,18 @@ pub trait Scorer {
     fn accepted_harvest(&self) -> Option<Rc<Ensemble>> {
         None
     }
+    /// How many tiles break the resource-tile rule in stage 0 of the last accepted state (layout.FastScore dead_acc;
+    /// the search keeps its rule-clean bests apart). None: not known.
+    fn accepted_dead(&self) -> Option<usize> {
+        None
+    }
+    /// The search's pocket guard (layout.new_best_traps, CONF opts pocket_guard): true when a new best l with this
+    /// launch traps a worker in a pocket (pocket_check, stop at the first trapped run), so it is not recorded as a
+    /// best and the walk goes on. FastScore and FullScorer call pocket::guard_traps (on with ScoreCtx.pocket_guard);
+    /// this default (a scorer without a context) has no guard.
+    fn traps(&mut self, _l: &[Bld], _launch: Option<&Launch>) -> bool {
+        false
+    }
 }
 
 /// layout.REPAIR_P / REPAIR_WIN: share of building moves that repair a tile breaking the resource-tile rule while one
@@ -93,11 +105,14 @@ pub struct AnnealOpts {
     pub keep_bests: usize,
     /// The repair move (layout.search; score::repair_info).
     pub repair: Option<RepairInfo>,
+    /// Also keep the last this many best states with no tile breaking the resource-tile rule (layout.KEEP_CLEAN, for
+    /// the final pick; needs Scorer::accepted_dead); 0: none.
+    pub keep_clean: usize,
 }
 
 impl Default for AnnealOpts {
     fn default() -> Self {
-        AnnealOpts { seed: 1, iters: None, seconds: None, t0: 30.0, t1: 0.3, movable: None, progress_ms: 250.0, abort: None, tune: None, screen: None, keep_bests: 0, repair: None }
+        AnnealOpts { seed: 1, iters: None, seconds: None, t0: 30.0, t1: 0.3, movable: None, progress_ms: 250.0, abort: None, tune: None, screen: None, keep_bests: 0, repair: None, keep_clean: 0 }
     }
 }
 
@@ -125,8 +140,11 @@ pub struct AnnealResult {
     pub harvest: Option<HarvestStats>,
     pub screened: u64,
     pub full_evals: u64,
-    /// The last keep_bests best states (layout, score, launch), oldest first, the start included.
+    /// The last keep_bests best states (layout, score, launch), oldest first, the start included; then the last
+    /// keep_clean rule-clean best states (layout.search's bests + clean).
     pub bests: Vec<(Vec<Bld>, f64, Option<Launch>)>,
+    /// How many of bests are the rule-clean ones (at the end).
+    pub clean: usize,
 }
 
 /// Buildings b wants to be near (layout.partners).
@@ -361,6 +379,20 @@ pub fn anneal<'s>(
         }
     };
     keep_best(&mut bests, &best, best_s, &best_l);
+    // the last keep_clean best states with no tile breaking the rule (layout.search keep_clean)
+    let keep_c = opts.keep_clean;
+    let mut clean: Vec<(Vec<Bld>, f64, Option<Launch>)> = Vec::new();
+    let mut clean_s = f64::NEG_INFINITY;
+    let mut keep_clean = |scorer: &dyn Scorer, cur: &[Bld], s: f64, l: &Option<Launch>| {
+        if keep_c > 0 && scorer.accepted_dead() == Some(0) && s > clean_s {
+            clean_s = s;
+            clean.push((cur.to_vec(), s, l.clone()));
+            if clean.len() > keep_c {
+                clean.remove(0);
+            }
+        }
+    };
+    keep_clean(scorer.as_ref(), &cur, cur_s, &launch);
     let t_start = now_ms();
     let every = opts.progress_ms;
     let mut last_report = 0.0;
@@ -410,7 +442,8 @@ pub fn anneal<'s>(
                 cur_s = s;
                 cur_scr = s3;
                 scorer.accept();
-                if s > best_s {
+                keep_clean(scorer.as_ref(), &cur, s, &launch);
+                if s > best_s && !scorer.traps(&cur, launch.as_ref()) {
                     best_s = s;
                     best = cur.clone();
                     best_l = launch.clone();
@@ -659,7 +692,8 @@ pub fn anneal<'s>(
             cur_s = s;
             cur_scr = s3;
             scorer.accept();
-            if s > best_s {
+            keep_clean(scorer.as_ref(), &cur, s, &launch);
+            if s > best_s && !scorer.traps(&cur, launch.as_ref()) {
                 best_s = s;
                 best = cur.clone();
                 best_l = launch.clone();
@@ -702,7 +736,8 @@ pub fn anneal<'s>(
         harvest: scorer.harvest_stats(),
         screened: n_scr,
         full_evals: n_full,
-        bests,
+        clean: clean.len(),
+        bests: bests.into_iter().chain(clean).collect(),
     }
 }
 

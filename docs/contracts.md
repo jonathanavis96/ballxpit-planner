@@ -131,14 +131,16 @@ Additions made when the helper was built (2 December, `web-helper`; all optional
 changed). Shapes as returned, with real examples in `helper/README.md`:
 
 - `GET /api/status` also returns `save_sha1` and `job` (the id of a running job, or `null`).
-- `GET /api/status` also returns `frame_rate`: `{ fps, jitter, source, vsync, refresh_hz, common, ... }`, the player's
+- `GET /api/status` also returns `frame_rate`: `{ fps, jitter, double, triple, source, vsync, refresh_hz, common, ... }`, the player's
   frame rate for the harvest simulator (helper/framerate.py; the game steps a harvest once per rendered frame).
   `source` is `memory` (measured from the game's own frame times by a memory-traced harvest or a mem-probe, with
   `measured_at`), `settings` (the game's VSync setting and the monitor's refresh rate from the registry) or `unknown`
   (`fps: null`: ask the player for their refresh rate, `common` lists the usual ones). Pass `fps` and `jitter` to the
   engine as ScoreOpts `fps` / `frameJitter` (`bxp --fps / --frame-jitter`); left out, the engine uses its default
   (`DEFAULT_FPS` / `DEFAULT_FRAME_JITTER`). `jitter` is in the engine's unit, the half-width of a uniform spread of the
-  frame time (a measured standard deviation over the mean, times sqrt 3).
+  frame time (a measured standard deviation over the mean, times sqrt 3), of the frames that are not doubled. `double` /
+  `triple` are the shares of frames that last 2x / 3x the frame time (missed vsyncs; 0.082 / 0.001 measured at 240 Hz
+  with VSync on): pass them as ScoreOpts `frameDouble` / `frameTriple` (`bxp --frame-double / --frame-triple`).
   `cloud_synced` is `null` when the cloud check is turned off in the config.
 - `GET /api/save` sends the header `X-Save-Sha1` (exposed to CORS).
 - `POST /api/check` returns `{ ok: true, save_sha1, n_buildings, moved: [{ id, type, from: [x, y, rot],

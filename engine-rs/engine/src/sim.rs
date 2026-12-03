@@ -45,7 +45,7 @@ pub fn aim_set(ctx: &ScoreCtx, launch: &Launch, runs: usize, mode: Option<AimMod
 }
 
 /// layout.score_runs: simulated harvests per evaluation: harvest_runs in human aim, scripted_runs (8) in scripted aim
-/// (the helper's measured error, +-0.3 degrees, +-0.03 tile).
+/// (save-written launches: x exact, +-0.05 degrees; harvest::SCRIPTED_AIM_DEG).
 pub fn score_runs(ctx: &ScoreCtx) -> usize {
     if let Some(c) = ctx.check_runs.get().filter(|c| *c > 0) {
         return c;
@@ -472,7 +472,12 @@ pub fn best_launch(
     let (ce, sm) = town_bonuses(&ctx.gd, l, Some(&stage));
     let model = stock_model(ctx, l, tiles, false);
     let mut packs: std::collections::HashMap<Vec<String>, crate::harvest::Pack> = Default::default();
+    // always: a launch the game disables (red aim preview, rules::preview_red) is never chosen (layout.best_launch)
+    let mut fb = crate::rules::FirstBounce::new(ctx, l, tiles, Some(&bmask));
     let mut val = |ln: &Launch| {
+        if !fb.ok(&ctx.gd, l, ln) {
+            return f64::NEG_INFINITY;
+        }
         let crew = stage_crew(ctx, l, &bmask, ln);
         let key: Vec<String> = crew.iter().map(|w| w.ch.clone()).collect();
         let p = packs.entry(key).or_insert_with(|| pack(&field, &crew, None, ce, sm));

@@ -286,7 +286,8 @@ class Game:
                     c = self._frame_settings = (now, framerate.read_settings(self.host))
             return framerate.resolve(framerate.load(), c[1], now)
         except Exception as e:                       # never fail /api/status over the frame rate
-            return {"fps": None, "jitter": None, "source": "unknown", "error": str(e), "common": list(framerate.COMMON)}
+            return {"fps": None, "jitter": None, "double": None, "triple": None, "source": "unknown", "error": str(e),
+                    "common": list(framerate.COMMON)}
 
     def read_save(self):
         return self.host.read_file(self.save_path())

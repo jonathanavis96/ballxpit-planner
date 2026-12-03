@@ -734,7 +734,7 @@ def _mem_finish(game, job):
         job.result["mem_trace"] = dict(info, **sm, file="memtrace.csv")
         from . import framerate
         try:
-            fr = framerate.record([f["dt"] for f in parsed["frames"]], f"harvest job {job.id}")
+            fr = framerate.record(memtrace.frame_dts(parsed), f"harvest job {job.id}")
         except Exception as e:
             fr = None
             job.log(f"frame rate not recorded: {e}")

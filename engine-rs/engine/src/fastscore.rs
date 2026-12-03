@@ -3,7 +3,7 @@
 
 use crate::bits::{and_into, clear_bit, nwords, set_bit, Mask};
 use crate::decode::TILE;
-use crate::economy::{dead_penalty, evaluate, prepare_values, site_penalty, Model, PreparedValues, StockParam};
+use crate::economy::{dead_penalty, dead_tiles, evaluate, on, prepare_values, site_job_penalty, site_penalty, Model, PreparedValues, StockParam};
 use crate::harvest::Ensemble;
 use crate::geometry::{bounces, first_hit, in_range, range_world, tkey, tx, ty, Bld, Occ, Tiles};
 use crate::py::py_round_to;
@@ -20,6 +20,10 @@ pub struct FastScore<'a> {
     /// Stage 0's simulated harvest: of the last full evaluation, and of the last accepted state (the bounce repair).
     hv0: Option<Rc<Ensemble>>,
     hv_acc: Option<Rc<Ensemble>>,
+    /// ... and its tiles breaking the resource-tile rule (layout.FastScore _dead0 / dead_acc: the search's clean bests).
+    dead0: Option<usize>,
+    pub dead_acc: Option<usize>,
+    v_bp: f64,
     ctx: &'a ScoreCtx,
     tiles: &'a Tiles,
     gx0: i64,
@@ -99,6 +103,9 @@ impl<'a> FastScore<'a> {
             supported: ok,
             hv0: None,
             hv_acc: None,
+            dead0: None,
+            dead_acc: None,
+            v_bp: f64::NAN,
             ctx,
             tiles,
             gx0: 0,
@@ -117,7 +124,7 @@ impl<'a> FastScore<'a> {
             lane: vec![],
             built: [vec![], vec![]],
             src: vec![],
-            m: Rc::new(crate::economy::build_model(gd, &[], &ctx.town, &ctx.opts, vec![])),
+            m: Rc::new(crate::economy::build_model(gd, &[], &ctx.town, &ctx.opts, &Default::default(), vec![])),
             v: prepare_values(&Default::default()),
             lane_w: [0.0; 2],
             own_src: vec![],
@@ -197,6 +204,7 @@ impl<'a> FastScore<'a> {
         fs.src = sources(gd, l);
         fs.m = model(ctx, l, Some(&fs.src));
         fs.v = prepare_values(&values(ctx).0);
+        fs.v_bp = values(ctx).0.get("bp").copied().unwrap_or(f64::NAN);
         fs.lane_w = [lane_weight(ctx, l, &b0), lane_weight(ctx, l, &b1)];
         fs.built = [b0, b1];
         fs.own_src = vec![vec![]; n];
@@ -544,22 +552,57 @@ impl<'a> FastScore<'a> {
                 None => evaluate(&self.m, &self.src_k[st], &self.hk, &self.reached, &built, Some(&self.v), false, false, None),
             }
         };
+        let hv = info.harvest.as_deref();
         if st == 0 && subset.is_none() {
             self.hv0 = info.harvest.clone();
+            self.dead0 = Some(dead_tiles(&self.m, &self.src_k[st], &self.hk, &built, hv, &self.reached).len());
         }
-        let bs = info.harvest.as_ref().map(|h| &h.bounces[..]);
+        let bs = hv.map(|h| &h.bounces[..]);
         let sv = structure_value(entry as i64 as f64, reach as i64 as f64, first as i64 as f64, row0 as f64, walls as f64, empty as f64, self.lane_w[st], self.sim);
         // the same operations in the same order as relations(): value = val + sv - pen
         let mut pen = wheat_penalty(ctx, l, &built, bs);
-        pen += site_penalty(&self.m, &built, info.harvest.as_ref().map(|h| &h.bp_by[..]));
-        pen += dead_penalty(&self.m, &self.src_k[st], &self.hk, &built, bs, &self.reached);
+        pen += site_penalty(&self.m, &built, hv.map(|h| &h.bp_by[..]));
+        pen += dead_penalty(&self.m, &self.src_k[st], &self.hk, &built, hv, &self.reached);
+        if on(self.m.opts.site_job_penalty) {
+            pen += site_job_penalty(&self.m, &self.src_k[st], &self.hk, &built, &info, &self.reached);
+        }
+        if self.m.opts.rules_on() {
+            let m = self.m.clone();
+            let (om, is_tile, wd) = (&self.om[st], &self.is_tile, self.wd as usize);
+            let mut frag = || frag_grid(om, is_tile, wd);
+            if let Some((rp, _)) = crate::rules::rule_terms(&m, &self.src_k[st], &self.hk, &built, hv, &mut frag, self.v_bp) {
+                pen += rp;
+            }
+        }
         value.unwrap() + sv - pen
     }
+}
+
+/// layout.FastScore._frag: frag_cells on the cell grid (free owned cells no all-free 2 x 2 block covers; the grid's
+/// edge columns and rows are padding, so a block never wraps a row).
+fn frag_grid(om: &[i32], is_tile: &[u8], wd: usize) -> i64 {
+    let n = om.len();
+    let free = |p: usize| p < n && is_tile[p] != 0 && om[p] == 0;
+    let block = |p: usize| free(p) && free(p + 1) && free(p + wd) && free(p + wd + 1);
+    let mut c = 0;
+    for p in 0..n {
+        if !free(p) {
+            continue;
+        }
+        let cov = block(p) || (p >= 1 && block(p - 1)) || (p >= wd && block(p - wd)) || (p > wd && block(p - wd - 1));
+        if !cov {
+            c += 1;
+        }
+    }
+    c
 }
 
 impl<'a> Scorer for FastScore<'a> {
     fn update(&mut self, l: &[Bld], idxs: &[usize]) {
         self.update_impl(l, idxs);
+    }
+    fn traps(&mut self, l: &[Bld], launch: Option<&Launch>) -> bool {
+        crate::pocket::guard_traps(self.ctx, l, self.tiles, launch)
     }
     fn total(&mut self, l: &[Bld], subset: Option<&[usize]>) -> f64 {
         let mut s = self.raw(l, 0, subset) - MOVE_COST * self.n_moved as f64;
@@ -571,8 +614,12 @@ impl<'a> Scorer for FastScore<'a> {
     fn accepted_harvest(&self) -> Option<Rc<Ensemble>> {
         self.hv_acc.clone()
     }
+    fn accepted_dead(&self) -> Option<usize> {
+        self.dead_acc
+    }
     fn accept(&mut self) {
         self.hv_acc = self.hv0.clone();
+        self.dead_acc = self.dead0;
         for h in self.sh.iter_mut().flatten() {
             h.accept();
         }

@@ -7,12 +7,13 @@
 //!   fastcheck [--moves 3000] [--seed 7] | reuse --fixture FILE [--out FILE]
 //!   anneal --request FILE [--out FILE]   one search for tools/layout.py --engine rust (its request / result JSON)
 //!   search [--iters N | --seconds S] [--seed 1] [--jobs N] [--json] [--out FILE]
+//!   trace --request FILE [--out FILE]   simulated harvests with their event log (tools/trace_check.py; trace.rs)
 //!   harvest --fixture FILE [--out FILE] | aim [--layout PLAN] [--json] | launch-only [--json] | paths [--json]
 //!   bench [--harvests N] [--iters N] [--jobs N]       harvests/s and trial moves/s, one thread and all threads
 //! Scoring options as layout.py / cli.ts (--lookahead, --harvests-per-hour, --goal, --goal-weight, --site-min-bp,
 //! --no-screen, --no-reuse, --screen-z, --px-per-tile, --value, --scaffold, --plan, --no-reserve,
 //! --extra-chunk, --start-from, --harvest-model, --harvest-runs, --wheat-touch, --aim, --aim-deg, --aim-x-tiles,
-//! --aim-dist, --staff, --launch-x, --launch-aim, --order, --staff-id, --fps, --frame-jitter).
+//! --aim-dist, --staff, --launch-x, --launch-aim, --order, --staff-id, --fps, --frame-jitter, --frame-double, --frame-triple).
 
 mod app_cmds;
 use bxp_engine::decode::{default_launch, launch_of, read_save};
@@ -34,6 +35,8 @@ use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
+
+mod trace;
 
 fn repo() -> PathBuf {
     if let Ok(r) = std::env::var("BXP_REPO") {
@@ -129,6 +132,10 @@ fn score_opts(args: &[String], town: &Town) -> ScoreOpts {
     if let Some(v) = opt(args, "--harvests-per-hour") {
         o.harvests_per_hour = Some(pf(v));
     }
+    // --harvest-cycle SECS: the scripted helper loop's measured cycle; harvests per hour = 3600 / max(600, SECS)
+    if let Some(v) = opt(args, "--harvest-cycle").filter(|s| !s.is_empty()) {
+        o.harvest_cycle_s = Some(pf(v));
+    }
     if let Some(v) = opt(args, "--goal").filter(|s| !s.is_empty()) {
         o.goal = Goal::parse(v);
     }
@@ -181,6 +188,13 @@ fn score_opts(args: &[String], town: &Town) -> ScoreOpts {
     if let Some(v) = opt(args, "--frame-jitter").filter(|s| !s.is_empty()) {
         o.frame_jitter = Some(pf(v));
     }
+    o.pocket_guard = has(args, "--pocket-guard"); // the search's pocket guard (layout.py's CONF opts pocket_guard)
+    if let Some(v) = opt(args, "--frame-double").filter(|s| !s.is_empty()) {
+        o.frame_double = Some(pf(v));
+    }
+    if let Some(v) = opt(args, "--frame-triple").filter(|s| !s.is_empty()) {
+        o.frame_triple = Some(pf(v));
+    }
     if let Some(v) = opt(args, "--aim").filter(|s| !s.is_empty()) {
         o.aim = AimMode::parse(v);
     }
@@ -209,6 +223,12 @@ fn score_opts(args: &[String], town: &Town) -> ScoreOpts {
                 })
                 .collect(),
         );
+    }
+    for k in bxp_engine::economy::RuleOpts::KEYS {
+        // --dead-penalty, --fort-site-penalty, --market, ... (economy.DEFAULT_OPTS keys, dashes for underscores)
+        if let Some(v) = opt(args, &format!("--{}", k.replace('_', "-"))).filter(|s| !s.is_empty()) {
+            o.rules.set(k, v);
+        }
     }
     o.no_screen = has(args, "--no-screen");
     o.no_reuse = has(args, "--no-reuse");
@@ -597,19 +617,26 @@ fn cmd_report(args: &[String]) -> i32 {
     out.push("Values (gold equivalents per unit; resources derived from the save, see derive_values)".into());
     for row in &why.rows {
         out.push(format!(
-            "  {} shopping list {}, in hand {}, short {} -> need {}; income {}/h -> {}",
+            "  {} shopping list {}, in hand {}, short {} -> need {}; income {}/h -> {}{}",
             rpad(res_name(&row.res), 6),
             lpad(&js_num(row.need), 6),
             lpad(&js_num(row.have), 5),
             lpad(&js_num(row.short), 5),
             py_fmt_f(row.share, 2),
             ff(row.income_h, 1, 7),
-            py_fmt_g(v[&row.res], 3)
+            py_fmt_g(v[&row.res], 3),
+            if why.raised.contains(&row.res) { " (Market floor)" } else { "" }
         ));
     }
-    // economy.py's Market floor (PR #27) is not modelled here, as in cli.ts (PR #28): this line matches Python's for a
-    // town without a built Market, which every parity fixture is (layout.py --engine rust stays in Python with one)
-    out.push("  Market: none (no floor on resource values)".to_string());
+    // economy.py's Market floor (market_sell from the game's code, 3 Dec)
+    out.push(match why.market_lvl {
+        Some(lv) => format!(
+            "  Market: level {}, sells {} gold per unit (floor on their values)",
+            lv,
+            why.market_sell.iter().map(|(r, p)| format!("{} {}", res_name(r), py_fmt_g(*p, 6))).collect::<Vec<_>>().join(", ")
+        ),
+        None => "  Market: none (no floor on resource values)".to_string(),
+    });
     out.push(format!("  (gold income counts runs: {} gold/h = gold ever / battles x runs per hour)", py_fmt_f(why.run_gold_h, 0)));
     out.push(format!(
         "  xp {}, build point {}, stat point {} per hour (judgement defaults)",
@@ -714,9 +741,12 @@ fn cmd_score(args: &[String]) -> i32 {
                 harvest_runs: c.get("harvest_runs").and_then(|x| x.as_u64()).map(|x| x as usize),
                 goal: c.get("goal").and_then(|x| x.as_str()).and_then(Goal::parse),
                 site_min_bp: c.get("site_min_bp").and_then(|x| x.as_f64()),
+                rules: bxp_engine::economy::RuleOpts::from_json(c),
                 staff: Some(staff.unwrap_or_default()),
                 fps: c.get("fps").and_then(|x| x.as_f64()),
                 frame_jitter: c.get("frame_jitter").and_then(|x| x.as_f64()),
+                frame_double: c.get("frame_double").and_then(|x| x.as_f64()),
+                frame_triple: c.get("frame_triple").and_then(|x| x.as_f64()),
                 ..Default::default()
             },
         );
@@ -950,6 +980,8 @@ fn cmd_harvest(args: &[String]) -> i32 {
                 staff: Some(staff),
                 fps: c.get("fps").and_then(|x| x.as_f64()),
                 frame_jitter: c.get("frame_jitter").and_then(|x| x.as_f64()),
+                frame_double: c.get("frame_double").and_then(|x| x.as_f64()),
+                frame_triple: c.get("frame_triple").and_then(|x| x.as_f64()),
                 ..Default::default()
             },
         );
@@ -1028,9 +1060,12 @@ fn cmd_reuse(args: &[String]) -> i32 {
                 harvest_runs: c.get("harvest_runs").and_then(|x| x.as_u64()).map(|x| x as usize),
                 goal: c.get("goal").and_then(|x| x.as_str()).and_then(Goal::parse),
                 site_min_bp: c.get("site_min_bp").and_then(|x| x.as_f64()),
+                rules: bxp_engine::economy::RuleOpts::from_json(c),
                 staff: Some(staff.unwrap_or_default()),
                 fps: c.get("fps").and_then(|x| x.as_f64()),
                 frame_jitter: c.get("frame_jitter").and_then(|x| x.as_f64()),
+                frame_double: c.get("frame_double").and_then(|x| x.as_f64()),
+                frame_triple: c.get("frame_triple").and_then(|x| x.as_f64()),
                 ..Default::default()
             },
         );
@@ -1112,6 +1147,7 @@ fn cmd_anneal(args: &[String]) -> i32 {
             save_launch: Some(save_launch),
             lookahead_levels: f("lookahead_levels"),
             harvests_per_hour: f("harvests_per_hour"),
+            harvest_cycle_s: f("harvest_cycle_s"),
             values: rq["values"].as_object().map(|m| m.iter().map(|(k, v)| (k.clone(), v.as_f64().unwrap())).collect()),
             harvest_model: o.get("harvest_model").and_then(|x| x.as_str()).and_then(HarvestModel::parse),
             harvest_runs: o.get("harvest_runs").and_then(|x| x.as_u64()).map(|x| x as usize),
@@ -1122,9 +1158,12 @@ fn cmd_anneal(args: &[String]) -> i32 {
             wheat_touch: f("wheat_touch"),
             fps: f("fps"),
             frame_jitter: f("frame_jitter"),
+            frame_double: f("frame_double"),
+            frame_triple: f("frame_triple"),
             goal: o.get("goal").and_then(|x| x.as_str()).and_then(Goal::parse),
             goal_weight: f("goal_weight"),
             site_min_bp: f("site_min_bp"),
+            rules: bxp_engine::economy::RuleOpts::from_json(o),
             ..Default::default()
         },
     );
@@ -1133,6 +1172,7 @@ fn cmd_anneal(args: &[String]) -> i32 {
     }
     ctx.reuse = o.get("reuse").and_then(|x| x.as_bool()).unwrap_or(true);
     ctx.screen = o.get("screen").and_then(|x| x.as_bool()).unwrap_or(true);
+    ctx.pocket_guard = o.get("pocket_guard").and_then(|x| x.as_bool()).unwrap_or(false); // layout.py CONF opts
     let blds = |k: &str| -> Vec<Bld> {
         rq[k].as_array()
             .unwrap()
@@ -1175,6 +1215,7 @@ fn cmd_anneal(args: &[String]) -> i32 {
             tune,
             screen: lay::screen_of(&ctx, f("screen_z")),
             keep_bests: rq["keep_bests"].as_u64().unwrap_or(40) as usize,
+            keep_clean: rq["keep_clean"].as_u64().unwrap_or(20) as usize,
             repair: Some(bxp_engine::score::repair_info(&ctx, &start)),
             ..Default::default()
         },
@@ -1211,7 +1252,7 @@ fn cmd_anneal(args: &[String]) -> i32 {
     println!("  done: {} iterations, best {} ({} trial moves/s{}) [rust]", r.iters, py_fmt_f(r.score, 1), py_fmt_f(r.iters as f64 / secs.max(1e-9), 0), extra);
     let out = json!({
         "layout": pos(&r.layout), "score": r.score, "launch": lj(&r.launch), "iters": r.iters, "seconds": secs,
-        "harvest": {"runs": hs.runs, "reused": hs.reused, "evals": hs.evals}, "screened": r.screened, "full_evals": r.full_evals,
+        "harvest": {"runs": hs.runs, "reused": hs.reused, "evals": hs.evals}, "screened": r.screened, "full_evals": r.full_evals, "clean": r.clean,
         "bests": r.bests.iter().map(|(l, s, ln)| json!({"pos": pos(l), "score": s, "launch": lj(ln)})).collect::<Vec<_>>(),
         "staff": ctx.staff.borrow().iter().map(|(k, v)| (k.to_string(), Value::from(v.clone()))).collect::<Map<String, Value>>(),
     });
@@ -1291,8 +1332,10 @@ fn cmd_launch_only(args: &[String]) -> i32 {
     if json_out {
         println!("{}", r);
     } else {
-        println!("launch as saved: {}: {} gold equivalents per harvest", r["asSaved"], py_fmt_f(r["valuePerHarvest"]["asSaved"].as_f64().unwrap(), 1));
-        println!("best launch:     {}: {}", r["best"], py_fmt_f(r["valuePerHarvest"]["best"].as_f64().unwrap(), 1));
+        // a launch the game disables (red aim preview) is valued -inf, which JSON writes as null
+        let v = |k: &str| r["valuePerHarvest"][k].as_f64().map(|x| py_fmt_f(x, 1)).unwrap_or_else(|| "-inf".into());
+        println!("launch as saved: {}: {} gold equivalents per harvest", r["asSaved"], v("asSaved"));
+        println!("best launch:     {}: {}", r["best"], v("best"));
         println!("{}", r["aim"]["markdown"].as_str().unwrap());
     }
     0
@@ -1406,6 +1449,7 @@ fn main() {
         "fastcheck" => cmd_fastcheck(args),
         "search" => cmd_search(args),
         "harvest" => cmd_harvest(args),
+        "trace" => trace::cmd_trace(args),
         "reuse" => cmd_reuse(args),
         "anneal" => cmd_anneal(args),
         "aim" => cmd_aim(args),

@@ -28,6 +28,10 @@ export interface ScoreOpts {
    *  fps from the helper's report or this screen's measured rate). */
   fps?: number;
   frameJitter?: number;
+  /** The shares of frames lasting 2x and 3x the frame time (a missed VSync), each in [0, 1). Unset: the engine's
+   *  measured defaults (0.082 / 0.001, a 240 Hz VSync player). */
+  frameDouble?: number;
+  frameTriple?: number;
   scaffold?: number[];
   planned?: string[];
   extraChunks?: [number, number][];
@@ -412,8 +416,8 @@ export interface BuyNextView {
 }
 /** goldPerRun: the Upgrades sheet's "Gold per run" setting (null: the save's average, total gold ever / battles). */
 export interface BuyNextRequest { aim: AimMode; harvestsPerHour: number; harvestsPerHourSource: string; goldPerRun?: number | null; steps?: number;
-  /** the game's frame rate and frame-time jitter to simulate at (ScoreOpts.fps, frameJitter) */
-  fps?: number; frameJitter?: number }
+  /** the game's frame rate, frame-time jitter and doubled / tripled frame shares to simulate at (ScoreOpts) */
+  fps?: number; frameJitter?: number; frameDouble?: number; frameTriple?: number }
 export interface BuyNextProgress { done: number; what: string }
 
 export class PlanRefused extends Error {}

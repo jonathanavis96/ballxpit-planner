@@ -558,8 +558,10 @@ def harvest_fn(L, tiles, bmask, launch):
 
     def ident():
         """What fn's result depends on beyond the stage and stock_params: the main launch (position, direction,
-        worker order), its aim spread and run count (also in gatherer_hut.wrap_harvest's cache key)."""
-        return (tuple(sorted(aim_spec_of().items())), launch[0], tuple(launch[1]), crew_order(launch), score_runs())
+        worker order), its aim spread and run count (also in gatherer_hut.wrap_harvest's cache key), and the
+        simulator's frame rate and frame time spread (harvest_sim.DEFAULT_OPTS, --fps / --frame-jitter)."""
+        return (tuple(sorted(aim_spec_of().items())), launch[0], tuple(launch[1]), crew_order(launch), score_runs(),
+                harvest_sim.DEFAULT_OPTS["fps"], harvest_sim.DEFAULT_OPTS["frame_jitter"])
 
     def fn(stock_params):
         runs = score_runs()
@@ -1847,7 +1849,8 @@ def pocket_check(L, tiles, launch, runs=12, mode=None, secs=None, build_all=Fals
     fi = fortress_of(L, bmask)
     earn = fi is not None and any(needs_bp(L[j]) and bmask >> j & 1 and j != fi and in_range(L[fi], L[j])
                                   for j in range(len(L)))
-    for k, (lx, (ax, ay)) in enumerate(harvest_sim.aim_launches(launch[:2], runs, mode, seed=11)):
+    # the mode's spread with --aim-deg / --aim-x-tiles / --aim-dist for human aim, as the score (engine-rs pocket.rs too)
+    for k, (lx, (ax, ay)) in enumerate(harvest_sim.aim_launches(launch[:2], runs, aim_spec_of(mode), seed=11)):
         log = []
         harvest_sim.run_py(P, lx, ax, ay, k, log=log)
         sp = harvest_sim.pocket_spans(log, P.nw)
@@ -2166,13 +2169,10 @@ RUST_BIN = os.path.join(ROOT, "engine-rs", "target", "release", "bxp")
 # the end ("search engine used: ..."), and writes it in the plan JSON ("engine").
 DEFAULT_ENGINE = "python"
 ENGINE = "python"
+# --fps / --frame-jitter as given on the command line (main()): sent to the Rust engine; empty: its own defaults
+FRAME_OPTS = {}
 # The engines the searches of this run actually ran on ("rust", "python"): main() prints them and writes them in the plan.
 ENGINES_RAN = set()
-
-
-# The tile rule's settings engine-rs scores with (EconOpts::default(); bxp takes no override): any other value set with
-# --dead-penalty / --dead-min-bounces keeps the search in Python.
-RUST_DEAD_DEFAULTS = {"dead_penalty": 200.0, "dead_min_bounces": 0.25}
 
 
 def rust_engine_problem(L=None):
@@ -2183,22 +2183,47 @@ def rust_engine_problem(L=None):
         return "--first-hit is Python only"
     if min_first_leg():
         return "--min-first-leg is Python only"
-    if (harvest_sim.DEFAULT_OPTS["fps"], harvest_sim.DEFAULT_OPTS["frame_jitter"]) != (230, 0.1):
-        return "--fps / --frame-jitter are Python only"
-    o = CONF["opts"]
-    if any(k in o and o[k] != v for k, v in RUST_DEAD_DEFAULTS.items()):
-        return "--dead-penalty / --dead-min-bounces are Python only (bxp scores with its defaults)"
-    if SAVE is not None and economy.market_level(SAVE, o) is not None:
-        return "the Market value floor is Python only (economy.market_floor)"
+    # 3 Dec: engine-rs scores the tile rule (any --dead-* setting), build sites for their job, the rules of 3 Dec,
+    # the Market floor and any --fps / --frame-jitter (sent in the request: _search_rust), and its search runs the
+    # pocket guard (CONF opts pocket_guard: search.rs Scorer::traps -> pocket.rs guard_traps), bit for bit
+    # (parity_check --engines rust)
     if L is not None and sim_mode() and any(b.type == harvest_sim.HUT for b in L):
         return "a Gatherer's Hut's mini-harvest is Python only (tools/gatherer_hut.py)"
     if SAVE_PATH is None:
         return "no decoded save file"
-    # rules-batch, 3 Dec: the scoring of the bounce-path tile rule, build sites for their job, the rules of 3 Dec
-    # (fortress hub, walls that earn, compact), the pocket guard and red-preview launches is Python only until
-    # engine-rs catches up (engine policy: Python first, Rust follows in a scheduled port, never silently)
-    return "the scoring rules of 3 Dec (bounce-path tile rule, sites for their job, fortress hub, walls that earn, " \
-           "compact, pocket guard) are not in engine-rs yet"
+    return None
+
+
+def rust_scripted_spread():
+    """Scripted aim's launch spread as engine-rs scores it (harvest.rs SCRIPTED_AIM_DEG / SCRIPTED_AIM_X_TILES: on the
+    memory traces of 3 Dec, save-written launches land with x exact and the angle within 0.046 degrees), as a
+    harvest_sim AIM_MODES spec, read from the Rust source so the numbers are never copied. None when the source is not
+    there. Python's harvest_sim keeps the older +-0.3 degrees / +-0.03 tile (Python's scoring is frozen since 3 Dec)."""
+    import re
+    try:
+        src = open(os.path.join(ROOT, "engine-rs", "engine", "src", "harvest.rs")).read()
+    except OSError:
+        return None
+    num = {}
+    for k in ("SCRIPTED_AIM_DEG", "SCRIPTED_AIM_X_TILES"):
+        m = re.search(rf"pub const {k}: f64 = ([0-9.eE+-]+);", src)
+        if m is None:
+            return None
+        num[k] = float(m.group(1))
+    return {"deg": num["SCRIPTED_AIM_DEG"], "x": num["SCRIPTED_AIM_X_TILES"] * harvest_sim.TILE, "dist": "uniform"}
+
+
+def use_rust_spread(log=print):
+    """A run on the Rust engine scores scripted aim at engine-rs's spread in Python too (the final pick, the pocket
+    check, the reports), so they agree with its search. Returns the spread it set, or None (unchanged)."""
+    sp = rust_scripted_spread()
+    if sp is None or harvest_sim.AIM_MODES["scripted"] == sp:
+        return None
+    log(f"scripted aim at engine-rs's spread: +-{sp['deg']:g} degrees, x +-{sp['x']:g} world units (Python's "
+        f"harvest_sim has +-{harvest_sim.AIM_MODES['scripted']['deg']:g} degrees)")
+    harvest_sim.AIM_MODES["scripted"] = sp
+    _HCACHE.clear()
+    return sp
 
 
 def pick_engine(requested=None):
@@ -2237,13 +2262,16 @@ def _search_rust(start, tiles, base, launch, seconds=100, seed=1, log=print, mov
                  "planned": bool(b.planned)} for b in L]
     opts = {k: v for k, v in CONF["opts"].items() if k not in ("launch_stock",)}
     opts["screen_z"] = SCREEN_Z
+    # --fps / --frame-jitter when given (bxp anneal's CtxOpts fps / frame_jitter); otherwise engine-rs's own defaults
+    # (harvest.rs DEFAULT_FPS / DEFAULT_FRAME_JITTER: the live probe), not frozen harvest_sim's 230 / 0.1
+    opts.update(FRAME_OPTS)
     if screen is False:
         opts["screen"] = False
     req = {"save": SAVE_PATH, "opts": opts, "values": CONF["values"], "launch": _launch_json(launch),
            "save_launch": _launch_json(launch_params()), "start": blds(start), "base": blds(base),
            "tiles": sorted([list(t) for t in tiles]), "seconds": seconds, "iters": iters or 0, "seed": seed,
            "movable": sorted(movable) if movable is not None else None, "tune_launch": tune_launch,
-           "keep_bests": KEEP_BESTS}
+           "keep_bests": KEEP_BESTS, "keep_clean": KEEP_CLEAN}
     with tempfile.TemporaryDirectory(prefix="bxp-", dir=os.path.join(ROOT, "data", "raw") if os.path.isdir(
             os.path.join(ROOT, "data", "raw")) else None) as td:
         rq, out = os.path.join(td, "request.json"), os.path.join(td, "result.json")
@@ -2268,7 +2296,7 @@ def _search_rust(start, tiles, base, launch, seconds=100, seed=1, log=print, mov
     best = placed(r["layout"])
     if stats is not None:
         stats.update(iters=r["iters"], seconds=r["seconds"], launch=_launch_of(r["launch"]), harvest=r["harvest"],
-                     screened=r["screened"], full_evals=r["full_evals"], engine="rust",
+                     screened=r["screened"], full_evals=r["full_evals"], clean=r.get("clean", 0), engine="rust",
                      bests=[(placed(q["pos"]), q["score"], _launch_of(q["launch"]) or launch) for q in r["bests"]])
     return best, r["score"]
 
@@ -3537,22 +3565,27 @@ def selftest_engine():
     saved_bin = RUST_BIN
     try:
         RUST_BIN = sys.executable  # an executable stands in for bxp, so the reasons below show whether it is built or not
-        for k, v in (("dead_penalty", 0.0), ("dead_min_bounces", 1.0)):
-            CONF["opts"] = {**saved_opts, k: v}
-            why = rust_engine_problem()
-            g = "--dead-penalty" in (why or "")
-            print(("OK   " if g else "FAIL ") + f"--engine rust, {k} {v}: Python only ({why})")
+        for k, v in (("dead_penalty", 0.0), ("dead_min_bounces", 1.0), ("market", 2), ("frag_penalty", 30.0)):
+            CONF["opts"] = {**saved_opts, k: v, "pocket_guard": False}
+            why = rust_engine_problem([])
+            g = why is None or "no decoded save" in why
+            print(("OK   " if g else "FAIL ") + f"--engine rust, {k} {v}: runs on Rust ({why})")
             ok &= g
-        CONF["opts"] = {**saved_opts, **RUST_DEAD_DEFAULTS}
-        g = "--dead-penalty" not in (rust_engine_problem() or "")
-        print(("OK   " if g else "FAIL ") + "--engine rust, the default dead_penalty / dead_min_bounces: allowed")
+        saved_fr = (harvest_sim.DEFAULT_OPTS["fps"], harvest_sim.DEFAULT_OPTS["frame_jitter"])
+        harvest_sim.DEFAULT_OPTS.update(fps=144.0, frame_jitter=0.05)
+        try:
+            why = rust_engine_problem([])
+        finally:
+            harvest_sim.DEFAULT_OPTS.update(fps=saved_fr[0], frame_jitter=saved_fr[1])
+        g = why is None or "no decoded save" in why
+        print(("OK   " if g else "FAIL ") + f"--engine rust, --fps 144 --frame-jitter 0.05: runs on Rust ({why})")
         ok &= g
-        CONF["opts"] = {**saved_opts, "market": 2}
-        why = rust_engine_problem()
-        g = "Market" in (why or "")
-        print(("OK   " if g else "FAIL ") + f"--engine rust, a Market (value floor): Python only ({why})")
+        CONF["opts"] = {**saved_opts, "pocket_guard": True}
+        why = rust_engine_problem([])
+        g = why is None or "no decoded save" in why
+        print(("OK   " if g else "FAIL ") + f"--engine rust with the pocket guard on: runs on Rust ({why})")
         ok &= g
-        CONF["opts"] = saved_opts
+        CONF["opts"] = {**saved_opts, "pocket_guard": False}
         if sim_mode():
             from types import SimpleNamespace
             hut = [SimpleNamespace(type=harvest_sim.HUT)]
@@ -3560,10 +3593,11 @@ def selftest_engine():
             g = "Gatherer's Hut" in (why or "") and "Gatherer's Hut" not in (rust_engine_problem([]) or "")
             print(("OK   " if g else "FAIL ") + f"--engine rust, a Gatherer's Hut in the layout: Python only ({why})")
             ok &= g
+        CONF["opts"] = {**saved_opts, "pocket_guard": False}
         why = rust_engine_problem([])
-        g = "not in engine-rs yet" in (why or "")
-        print(("OK   " if g else "FAIL ") + f"--engine rust with every option at its default: Python until engine-rs has "
-              f"the rules of 3 Dec ({why})")
+        g = "not in engine-rs" not in (why or "")
+        print(("OK   " if g else "FAIL ") + f"--engine rust with the pocket guard off: the "
+              f"rules of 3 Dec run on Rust ({why})")
         ok &= g
     finally:
         CONF["opts"] = saved_opts
@@ -5356,9 +5390,9 @@ def main():
         os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     load_save(a.save)
     if a.fps is not None:
-        harvest_sim.DEFAULT_OPTS["fps"] = a.fps
+        harvest_sim.DEFAULT_OPTS["fps"] = FRAME_OPTS["fps"] = a.fps
     if a.frame_jitter is not None:
-        harvest_sim.DEFAULT_OPTS["frame_jitter"] = a.frame_jitter
+        harvest_sim.DEFAULT_OPTS["frame_jitter"] = FRAME_OPTS["frame_jitter"] = a.frame_jitter
     ho = {"harvest_model": a.harvest_model, "goal": a.goal, "site_min_bp": a.site_min_bp}
     if a.cmd == "selftest":  # the selftests pin their own configurations (balanced values, no build-first rule)
         ho.update(goal="balanced", site_min_bp=0)
@@ -5410,6 +5444,8 @@ def main():
         WORKER_NICE = 0
     ENGINE, why = pick_engine(a.engine)
     print(f"search engine: {ENGINE}" + (f" ({why})" if why else ""), flush=True)
+    if ENGINE == "rust":
+        use_rust_spread(lambda m: print(m, flush=True))
     gw = economy.opts_with(CONF["opts"])["goal_weight"]
     print(f"harvests per hour: {a.harvests_per_hour:.2f} ({hph_src}); goal: {a.goal}"
           + (f" ({economy.GOAL_LABEL[a.goal]} valued x{gw:g})" if economy.GOALS[a.goal] else ""), flush=True)
@@ -5689,6 +5725,11 @@ def main():
                                   for k_, v_ in rules.items()))
     print("wrote", a.out, md, stem + ".txt", stem + ".png")
 
+
+# BXP_SCRIPTED_SPREAD=rust: every score in this process takes engine-rs's scripted spread (use_rust_spread), as a run on
+# the Rust engine does; parity_check --engines rust sets it for its Python subprocesses (buy_next.py)
+if os.environ.get("BXP_SCRIPTED_SPREAD") == "rust":
+    use_rust_spread(log=lambda m: None)
 
 if __name__ == "__main__":
     main()

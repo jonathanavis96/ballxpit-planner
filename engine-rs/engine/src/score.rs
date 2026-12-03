@@ -4,14 +4,15 @@
 use crate::bits::{bit, bits_of, nwords, set_bit, Mask};
 use crate::decode::{default_launch, TILE};
 use crate::economy::{
-    build_model, derive_values, evaluate, needs_bp, opts_with, prepare_values, rates_per_hour, res_name, EconInfo, EconOptsPartial,
-    dead_penalty, dead_tiles, site_penalty, site_shortfall, Goal, HarvestModel, Model, SrcKind, Values, ValuesWhy, RES,
+    build_model, derive_values, evaluate, harvests_per_hour_of_cycle, needs_bp, on, opts_with, prepare_values, rates_per_hour, res_name, EconInfo, EconOptsPartial,
+    dead_penalty, dead_tiles, site_job_penalty, site_jobless, site_penalty, site_shortfall, Goal, HarvestModel, Model, RuleOpts,
+    SrcKind, Values, ValuesWhy, RES,
 };
 use crate::gamedata::{GameData, HarvKind};
 use crate::geometry::{
     bounces, cells_of, exposed, first_hit, occupancy, owned_tiles, place_free, playfield, tkey, town_from_save, tx, Bld, Hit, Tiles,
 };
-use crate::harvest::{AimMode, Dist, Ensemble, FieldOpts, DEFAULT_FPS, DEFAULT_FRAME_JITTER};
+use crate::harvest::{AimMode, Dist, Ensemble, FieldOpts, DEFAULT_FPS, DEFAULT_FRAME_DOUBLE, DEFAULT_FRAME_JITTER, DEFAULT_FRAME_TRIPLE};
 use crate::py::{py_round_to, py_sum};
 use crate::sim::{harvest_fn, sim_mode, wheat_penalty, wheat_untouched, with_aim, AimSpecOverride};
 use crate::town::{truthy, Launch, Plan, Town};
@@ -52,6 +53,9 @@ pub struct ScoreCtx {
     /// (TimeMgr.MyUpdate; notes/frame-rate.md). DEFAULT_FPS / DEFAULT_FRAME_JITTER only when nothing is known.
     pub fps: f64,
     pub frame_jitter: f64,
+    /// The share of doubled and tripled frames (missed vsyncs; helper status frame_rate.double / triple).
+    pub frame_double: f64,
+    pub frame_triple: f64,
     pub model_cache: RefCell<FxHashMap<String, Rc<Model>>>,
     pub values_cache: RefCell<Option<Rc<(Values, ValuesWhy)>>>,
     pub hcache: RefCell<FxHashMap<Vec<u8>, Rc<Ensemble>>>,
@@ -61,6 +65,9 @@ pub struct ScoreCtx {
     pub screen: bool,
     /// Screen pixels per tile in the harvest view (the aim report's cursor error; layout.PX_PER_TILE).
     pub px_per_tile: Option<f64>,
+    /// The search's pocket guard (layout.py CONF opts pocket_guard; the command line's default is on): a new best that
+    /// traps a worker in a pocket is not recorded (pocket::guard_traps). Default false.
+    pub pocket_guard: bool,
     /// layout.checking(): every score is the independent check's (this many simulated harvests, seed CHECK_SEED,
     /// launches not stratified); None: the score's own runs (score.ts checkRuns).
     pub check_runs: Cell<Option<usize>>,
@@ -74,6 +81,10 @@ pub struct CtxOpts {
     pub save_launch: Option<Launch>,
     pub lookahead_levels: Option<f64>,
     pub harvests_per_hour: Option<f64>,
+    /// The player's harvest cycle in seconds (the scripted helper loop's measured cycle): when given, harvests per hour
+    /// = economy::harvests_per_hour_of_cycle (3600 / max(600, cycle), BuildingMgr.GetHarvestRefreshLen) and
+    /// harvests_per_hour is ignored; else harvests_per_hour (measured from the player's saves) as before.
+    pub harvest_cycle_s: Option<f64>,
     /// economy.GOALS: what the player is saving for (layout.py --goal) and its value multiplier (--goal-weight).
     pub goal: Option<Goal>,
     pub goal_weight: Option<f64>,
@@ -88,21 +99,34 @@ pub struct CtxOpts {
     pub aim_dist: Option<Dist>,
     pub staff: Option<BTreeMap<i64, String>>,
     pub wheat_touch: Option<f64>,
+    /// The tile rule's settings, the rules of 3 Dec and the Market (economy.DEFAULT_OPTS keys; layout.py's CONF opts).
+    pub rules: RuleOpts,
     /// The player's frame rate (helper status `fps`; default DEFAULT_FPS) and frame time spread (default
     /// DEFAULT_FRAME_JITTER).
     pub fps: Option<f64>,
     pub frame_jitter: Option<f64>,
+    pub frame_double: Option<f64>,
+    pub frame_triple: Option<f64>,
+}
+
+/// The shares of frames lasting 2x and 3x the frame time: each in [0, 1) and together below 1, else the measured
+/// defaults for both.
+fn frame_shares(o: &CtxOpts) -> (f64, f64) {
+    let d = o.frame_double.filter(|q| (0.0..1.0).contains(q)).unwrap_or(DEFAULT_FRAME_DOUBLE);
+    let t = o.frame_triple.filter(|q| (0.0..1.0).contains(q)).unwrap_or(DEFAULT_FRAME_TRIPLE);
+    if d + t < 1.0 { (d, t) } else { (DEFAULT_FRAME_DOUBLE, DEFAULT_FRAME_TRIPLE) }
 }
 
 pub fn make_ctx(gd: Arc<GameData>, town: Arc<Town>, o: &CtxOpts) -> ScoreCtx {
     let opts = EconOptsPartial {
         lookahead_levels: o.lookahead_levels,
-        harvests_per_hour: o.harvests_per_hour,
+        harvests_per_hour: o.harvest_cycle_s.and_then(harvests_per_hour_of_cycle).or(o.harvests_per_hour),
         harvest_model: o.harvest_model,
         harvest_runs: o.harvest_runs.filter(|r| *r > 0),
         goal: o.goal,
         goal_weight: o.goal_weight,
         site_min_bp: o.site_min_bp,
+        rules: o.rules.clone(),
     };
     let launch = o.launch.clone().or_else(|| o.save_launch.clone()).or_else(|| town.last_harvest.clone()).unwrap_or_else(default_launch);
     let save_launch =
@@ -122,12 +146,15 @@ pub fn make_ctx(gd: Arc<GameData>, town: Arc<Town>, o: &CtxOpts) -> ScoreCtx {
         wheat_touch: o.wheat_touch.unwrap_or(0.0),
         fps: o.fps.filter(|f| f.is_finite() && *f > 0.0).unwrap_or(DEFAULT_FPS),
         frame_jitter: o.frame_jitter.filter(|j| j.is_finite() && *j >= 0.0).unwrap_or(DEFAULT_FRAME_JITTER),
+        frame_double: frame_shares(o).0,
+        frame_triple: frame_shares(o).1,
         model_cache: RefCell::new(FxHashMap::default()),
         values_cache: RefCell::new(None),
         hcache: RefCell::new(FxHashMap::default()),
         reuse: true,
         screen: true,
         px_per_tile: None,
+        pocket_guard: false,
         check_runs: Cell::new(None),
         runs_override: Cell::new(None),
     }
@@ -140,6 +167,8 @@ impl ScoreCtx {
             staff: Some(self.staff.borrow().clone()),
             fps: Some(self.fps),
             frame_jitter: Some(self.frame_jitter),
+            frame_double: Some(self.frame_double),
+            frame_triple: Some(self.frame_triple),
             ..Default::default()
         }
     }
@@ -222,7 +251,7 @@ pub fn model(ctx: &ScoreCtx, l: &[Bld], src: Option<&[Src]>) -> Rc<Model> {
             &owned
         }
     };
-    let m = Rc::new(build_model(&ctx.gd, l, &ctx.town, &ctx.opts, s.iter().map(|x| (x.i, x.kind)).collect()));
+    let m = Rc::new(build_model(&ctx.gd, l, &ctx.town, &ctx.opts, &ctx.staff.borrow(), s.iter().map(|x| (x.i, x.kind)).collect()));
     let mut c = ctx.model_cache.borrow_mut();
     if c.len() > 64 {
         c.clear();
@@ -510,6 +539,13 @@ pub fn relations(ctx: &ScoreCtx, layout: &[Bld], tiles: &Tiles, build_all: bool,
     }
     m.insert("xp_h".into(), Value::from(py_round_to(info.xp_h, 2)));
     m.insert("bp_h".into(), Value::from(py_round_to(info.bp_h, 2)));
+    let mut sf = serde_json::Map::new();
+    for (r, &u) in RES.iter().zip(info.site_h.iter()) {
+        if u != 0.0 {
+            sf.insert(res_name(r).to_string(), Value::from(py_round_to(u, 2)));
+        }
+    }
+    m.insert("site_future_h".into(), Value::Object(sf));
     m.insert("lane_weight".into(), Value::from(lane_w));
     let mut value = f64::NAN;
     if let (Some(val), Some(vv)) = (val, vv) {
@@ -528,6 +564,8 @@ pub fn relations(ctx: &ScoreCtx, layout: &[Bld], tiles: &Tiles, build_all: bool,
         m.insert("v_production".into(), Value::from(py_round_to(prod, 3)));
         m.insert("v_xp".into(), Value::from(py_round_to(g("xp") * info.xp_h, 3)));
         m.insert("v_bp".into(), Value::from(py_round_to(g("bp") * info.bp_h + g("stat") * info.stat, 3)));
+        let sfv = py_sum(&RES.iter().zip(info.site_h.iter()).map(|(r, u)| vv.get(*r).copied().unwrap_or(0.0) * u).collect::<Vec<_>>());
+        m.insert("v_site_future".into(), Value::from(py_round_to(sfv, 3)));
         m.insert("v_structure".into(), Value::from(py_round_to(sv, 3)));
         let mut pen = wheat_penalty(ctx, layout, &bmask, hv.as_ref().map(|h| &h.bounces[..]));
         m.insert("v_wheat_penalty".into(), Value::from(py_round_to(-pen, 3)));
@@ -539,13 +577,33 @@ pub fn relations(ctx: &ScoreCtx, layout: &[Bld], tiles: &Tiles, build_all: bool,
             pen += sp;
         }
         if mm.opts.dead_penalty != 0.0 && !mm.opts.dead_penalty.is_nan() {
-            let bs = hv.as_ref().map(|h| &h.bounces[..]);
-            let dead = dead_tiles(&mm, &ks, &hk, &bmask, bs, &reached);
-            let dp = dead_penalty(&mm, &ks, &hk, &bmask, bs, &reached);
+            let dead = dead_tiles(&mm, &ks, &hk, &bmask, hv.as_deref(), &reached);
+            let dp = dead_penalty(&mm, &ks, &hk, &bmask, hv.as_deref(), &reached);
             m.insert("dead_tiles".into(), Value::from(dead.len()));
             m.insert("dead".into(), Value::from(dead.iter().map(|(t, _)| layout[*t].id).collect::<Vec<_>>()));
             m.insert("v_dead_penalty".into(), Value::from(py_round_to(-dp, 3)));
             pen += dp;
+        }
+        if on(mm.opts.site_job_penalty) {
+            let jp = site_job_penalty(&mm, &ks, &hk, &bmask, &info, &reached);
+            let jl = site_jobless(&mm, &ks, &hk, &bmask, &info, &reached);
+            m.insert("sites_jobless".into(), Value::from(jl.iter().map(|&i| layout[i].id).collect::<Vec<_>>()));
+            m.insert("v_site_job_penalty".into(), Value::from(py_round_to(-jp, 3)));
+            pen += jp;
+        }
+        if let Some((rp, parts)) =
+            crate::rules::rule_terms(&mm, &ks, &hk, &bmask, hv.as_deref(), &mut || crate::rules::frag_cells(&occ, tiles), g("bp"))
+        {
+            m.insert("fort_potential".into(), Value::from(py_round_to(parts.fort_potential, 2)));
+            m.insert("fort_sites_out".into(), Value::from(parts.fort_sites_out.iter().map(|&i| layout[i].id).collect::<Vec<_>>()));
+            m.insert("inert_bounces".into(), Value::from(py_round_to(parts.inert_bounces, 2)));
+            m.insert("frag_cells".into(), Value::from(parts.frag_cells));
+            m.insert(
+                "v_rules".into(),
+                json!({"fort_out": py_round_to(parts.fort_out, 3), "fort_hub": py_round_to(parts.fort_hub, 3),
+                       "inert": py_round_to(parts.inert, 3), "frag": py_round_to(parts.frag, 3)}),
+            );
+            pen += rp;
         }
         value = val + sv - pen;
         m.insert("value".into(), Value::from(value));
@@ -700,10 +758,18 @@ pub struct RepairInfo {
 pub fn repair_info(ctx: &ScoreCtx, l: &[Bld]) -> RepairInfo {
     let m = model(ctx, l, None);
     let mut harv: IndexMap<i32, Vec<usize>> = IndexMap::new();
+    // bounce_tiles' harvesters (layout.harvesters_by_res): staffed ones only, so a tile whose only harvester is a
+    // scaffold is in both lists (the range repair moves it in range, the bounce repair next to a hot building)
+    let mut staffed: Vec<i32> = Vec::new();
     for (i, b) in l.iter().enumerate() {
         if let Some(h) = m.b[i].harv {
-            if !b.planned && ctx.gd.roles(&b.ty).harvest.is_some() && h.3 > 0.0 && h.2.map(|s| s != 0.0).unwrap_or(false) {
+            let secs = h.2.map(|s| s != 0.0).unwrap_or(false);
+            // a Farm or Lumberyard scaffold too, which harvests once built (harv_built; layout.repair_pairs)
+            if !b.planned && ctx.gd.roles(&b.ty).harvest.is_some() && (h.3 > 0.0 || m.b[i].harv_built.is_some()) && secs {
                 harv.entry(h.0).or_default().push(i);
+            }
+            if !b.planned && ctx.gd.roles(&b.ty).harvest.is_some() && h.3 > 0.0 && secs && !staffed.contains(&h.0) {
+                staffed.push(h.0);
             }
         }
     }
@@ -716,10 +782,11 @@ pub fn repair_info(ctx: &ScoreCtx, l: &[Bld]) -> RepairInfo {
             _ => continue,
         };
         let ri = crate::economy::RES.iter().position(|x| *x == r).unwrap() as i32;
-        match harv.get(&ri) {
-            Some(hs) => pairs.push((t, hs.clone())),
-            None if sim => btiles.push(t),
-            None => {}
+        if let Some(hs) = harv.get(&ri) {
+            pairs.push((t, hs.clone()));
+        }
+        if sim && !staffed.contains(&ri) {
+            btiles.push(t);
         }
     }
     RepairInfo { pairs, btiles, thr_hit: m.opts.dead_min_hit }

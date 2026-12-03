@@ -549,6 +549,9 @@ pub struct BuyNextOpts {
     /// The player's game frame rate and frame-time jitter for every simulated harvest (None: the simulator's defaults).
     pub fps: Option<f64>,
     pub frame_jitter: Option<f64>,
+    /// The share of frames lasting 2x / 3x the frame time (a missed VSync; None: the simulator's defaults).
+    pub frame_double: Option<f64>,
+    pub frame_triple: Option<f64>,
 }
 
 impl Default for BuyNextOpts {
@@ -563,6 +566,8 @@ impl Default for BuyNextOpts {
             steps: 5,
             fps: None,
             frame_jitter: None,
+            frame_double: None,
+            frame_triple: None,
         }
     }
 }
@@ -2260,6 +2265,8 @@ fn make_g<'p>(gd: Arc<GameData>, town: &Town, opts: &BuyNextOpts, progress: &'p 
         staff: Some(BTreeMap::new()),
         fps: opts.fps,
         frame_jitter: opts.frame_jitter,
+        frame_double: opts.frame_double,
+        frame_triple: opts.frame_triple,
         ..Default::default()
     };
     let town = Arc::new(town.clone());
@@ -2800,8 +2807,11 @@ mod tests {
         let opts = BuyNextOpts { aim: AimMode::Human, harvests_per_hour: 1.0, steps: 0, gold_per_run: Some(500.0), ..Default::default() };
         let out = buy_next(g.clone(), &town, &opts, &mut |_| {}, &mut |_, _, _| {});
 
-        // a row's trapped harvests are counted at the launch it is scored at, even when that is the town's (PR #13)
-        let checked: Vec<&BuyRow> = out.rows.iter().filter(|r| matches!(r.trapped, Some(Some(_)))).collect();
+        // a row's trapped harvests are counted at the launch it is scored at, even when that is the town's (PR #13);
+        // ranked or not (under the rules of 3 Dec the pocket-checked rows of this save, Wheat Field builds and land,
+        // gain nothing and are unranked)
+        let checked: Vec<&BuyRow> =
+            out.rows.iter().chain(out.unranked.iter()).filter(|r| matches!(r.trapped, Some(Some(_)))).collect();
         assert!(!checked.is_empty());
         for r in checked {
             let res = &out.results[&r.key];

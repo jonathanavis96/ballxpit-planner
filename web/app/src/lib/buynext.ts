@@ -14,12 +14,14 @@ export function cadence(t: { num_harvests: unknown; stats: Record<string, unknow
   return [0.5, 'default (too few harvests to estimate)'];
 }
 
-export interface BuyNextSettings { aim: AimMode; harvestsPerHour: number | null; goldPerRun: number | null; fps?: number | null; frameJitter?: number | null }
+export interface BuyNextSettings { aim: AimMode; harvestsPerHour: number | null; goldPerRun: number | null; fps?: number | null; frameJitter?: number | null;
+  frameDouble?: number | null; frameTriple?: number | null }
 
 export function buyNextRequest(t: { num_harvests: unknown; stats: Record<string, unknown> }, s: BuyNextSettings): BuyNextRequest {
   const [hph, src] = cadence(t, s.harvestsPerHour);
   return { aim: s.aim, harvestsPerHour: hph, harvestsPerHourSource: src, goldPerRun: s.goldPerRun, steps: 5, ...(s.fps ? { fps: s.fps } : {}),
-    ...(s.frameJitter != null ? { frameJitter: s.frameJitter } : {}) };
+    ...(s.frameJitter != null ? { frameJitter: s.frameJitter } : {}), ...(s.frameDouble != null ? { frameDouble: s.frameDouble } : {}),
+    ...(s.frameTriple != null ? { frameTriple: s.frameTriple } : {}) };
 }
 
 /** Changes whenever a setting the result depends on changes (the panel runs the engine again). */

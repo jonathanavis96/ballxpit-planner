@@ -50,8 +50,9 @@ export function setPlayMode(mode: 'manual' | 'auto'): void {
 /** This browser's refresh rate (requestAnimationFrame, median over about 1 s): Manual mode's default. */
 export const screenFps = signal<number | null>(null);
 void measureRefreshRate().then((r) => { if (r) screenFps.value = r; });
-/** The frame rate and frame-time jitter the helper reports for the player's game (its status; Fully automated). */
-export const helperFps = signal<{ fps: number; jitter: number | null } | null>(null);
+/** The frame rate, frame-time jitter and shares of doubled / tripled frames (a missed VSync) the helper reports for the
+ *  player's game (its status; Fully automated). */
+export const helperFps = signal<{ fps: number; jitter: number | null; double: number | null; triple: number | null } | null>(null);
 const storedFps = Number(localStorage.getItem('simFps'));
 /** The player's own frame rate, when they changed it (kept in this browser); null: automatic. */
 export const fpsOverride = signal<number | null>(storedFps > 0 ? storedFps : null);
@@ -59,10 +60,11 @@ effect(() => { if (fpsOverride.value) localStorage.setItem('simFps', String(fpsO
 /** The frame rate every harvest is simulated at, and where it came from: the player's choice, the helper's report of
  *  the running game (Fully automated), or this screen's rate (Manual, and Fully automated until the helper reports).
  *  null: none known yet (the engine's own default). */
-export const simFps = computed<{ fps: number; jitter?: number; from: 'yours' | 'helper' | 'screen' } | null>(() => {
+export const simFps = computed<{ fps: number; jitter?: number; double?: number; triple?: number; from: 'yours' | 'helper' | 'screen' } | null>(() => {
   if (fpsOverride.value) return { fps: fpsOverride.value, from: 'yours' };
   const h = helperFps.value;
-  if (playMode.value === 'auto' && h) return { fps: h.fps, ...(h.jitter != null ? { jitter: h.jitter } : {}), from: 'helper' };
+  if (playMode.value === 'auto' && h) return { fps: h.fps, ...(h.jitter != null ? { jitter: h.jitter } : {}),
+    ...(h.double != null ? { double: h.double } : {}), ...(h.triple != null ? { triple: h.triple } : {}), from: 'helper' };
   return screenFps.value ? { fps: screenFps.value, from: 'screen' } : null;
 });
 export const reducedMotion = signal(matchMedia('(prefers-reduced-motion: reduce)').matches);
@@ -150,7 +152,8 @@ effect(() => { localStorage.setItem('goal', goal.value); });
 /** Score options without the tuned launch: what a search starts from (the save's launch, as layout.py does), in the
  *  chosen aim mode. */
 export const searchScoreOpts = () => ({ scaffold: scaffold.value, ...scoring.value, harvestsPerHour: scoring.value.harvestsPerHour ?? undefined,
-  aim: aimMode.value, goal: goal.value, fps: simFps.value?.fps, frameJitter: simFps.value?.jitter });
+  aim: aimMode.value, goal: goal.value, fps: simFps.value?.fps, frameJitter: simFps.value?.jitter,
+  frameDouble: simFps.value?.double, frameTriple: simFps.value?.triple });
 /** Score options for the layout being edited: at the tuned launch and Gold Mine staff when an accepted proposal
  *  brought them (state.tuned), so the editor scores it as the search did. */
 export const scoreOpts = () => {
@@ -324,9 +327,12 @@ effect(() => {
   const f = helperStatus.value?.frame_rate;
   const fps = f && typeof f.fps === 'number' && f.fps > 0 ? f.fps : null;
   const jitter = f && typeof f.jitter === 'number' && f.jitter >= 0 ? f.jitter : null;
+  const share = (q: unknown) => (typeof q === 'number' && q >= 0 && q < 1 ? q : null);
+  const double = share(f?.double), triple = share(f?.triple);
   const cur = helperFps.peek(); // read without subscribing: this effect writes it
   if (fps === null) { if (cur) helperFps.value = null; }
-  else if (!cur || cur.fps !== fps || cur.jitter !== jitter) helperFps.value = { fps, jitter }; // new object only on change
+  else if (!cur || cur.fps !== fps || cur.jitter !== jitter || cur.double !== double || cur.triple !== triple)
+    helperFps.value = { fps, jitter, double, triple }; // new object only on change
 });
 /** true while a pairing link from the helper is being swapped for its token */
 export const helperPairing = signal(false);

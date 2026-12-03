@@ -38,6 +38,8 @@ pub fn cmd_buy_next(args: &[String]) -> i32 {
         steps: pi(opt_or(args, "--steps", "5")) as usize,
         fps: opt(args, "--fps").filter(|s| !s.is_empty()).map(pf),
         frame_jitter: opt(args, "--frame-jitter").filter(|s| !s.is_empty()).map(pf),
+        frame_double: opt(args, "--frame-double").filter(|s| !s.is_empty()).map(pf),
+        frame_triple: opt(args, "--frame-triple").filter(|s| !s.is_empty()).map(pf),
     };
     let out = buy_next(gd, &town, &opts, &mut |m| eprintln!("{}", m), &mut |_, _, _| {});
     let j = out.to_json().to_string();

@@ -29,6 +29,8 @@ pub struct ScoreOpts {
     pub no_reserve: bool,
     pub lookahead_levels: Option<f64>,
     pub harvests_per_hour: Option<f64>,
+    /// The scripted helper loop's harvest cycle in seconds (contract harvestCycleSecs; score::CtxOpts::harvest_cycle_s).
+    pub harvest_cycle_s: Option<f64>,
     /// What the player is saving for (layout.py --goal) and its value multiplier (--goal-weight, default 4).
     pub goal: Option<Goal>,
     pub goal_weight: Option<f64>,
@@ -47,9 +49,14 @@ pub struct ScoreOpts {
     pub staff: Option<BTreeMap<i64, String>>,
     pub staff_types: IndexMap<String, String>,
     pub wheat_touch: Option<f64>,
-    /// --fps / --frame-jitter (JSON fps, frameJitter): the player's frame rate and frame time spread.
+    /// --fps / --frame-jitter / --frame-double / --frame-triple (JSON fps, frameJitter, frameDouble, frameTriple): the
+    /// player's frame rate, frame time spread and share of 2x / 3x frames.
     pub fps: Option<f64>,
     pub frame_jitter: Option<f64>,
+    /// --pocket-guard (JSON pocketGuard): the search's pocket guard (ScoreCtx.pocket_guard; layout.py's CONF opts).
+    pub pocket_guard: bool,
+    pub frame_double: Option<f64>,
+    pub frame_triple: Option<f64>,
     /// --no-reuse: simulate every run of every trial again (benchmarks).
     pub no_reuse: bool,
     /// --no-screen: score every trial on all the score's runs.
@@ -58,6 +65,9 @@ pub struct ScoreOpts {
     pub screen_z: Option<f64>,
     /// --px-per-tile: screen pixels per tile in the harvest view, for the aim report's cursor error (default 78).
     pub px_per_tile: Option<f64>,
+    /// The tile rule's settings, the rules of 3 Dec and the Market (economy.DEFAULT_OPTS keys, snake_case; the
+    /// contract's `rules` object).
+    pub rules: crate::economy::RuleOpts,
 }
 
 fn launch_from(v: &Value) -> Option<Launch> {
@@ -81,6 +91,7 @@ impl ScoreOpts {
         o.no_reserve = g("noReserve").and_then(|x| x.as_bool()).unwrap_or(false);
         o.lookahead_levels = g("lookaheadLevels").and_then(|x| x.as_f64());
         o.harvests_per_hour = g("harvestsPerHour").and_then(|x| x.as_f64());
+        o.harvest_cycle_s = g("harvestCycleSecs").and_then(|x| x.as_f64());
         o.goal = g("goal").and_then(|x| x.as_str()).and_then(Goal::parse);
         o.goal_weight = g("goalWeight").and_then(|x| x.as_f64());
         o.site_min_bp = g("siteMinBp").and_then(|x| x.as_f64());
@@ -90,6 +101,9 @@ impl ScoreOpts {
         o.px_per_tile = g("pxPerTile").and_then(|x| x.as_f64());
         o.fps = g("fps").and_then(|x| x.as_f64()).filter(|v| v.is_finite() && *v > 0.0);
         o.frame_jitter = g("frameJitter").and_then(|x| x.as_f64()).filter(|v| v.is_finite() && *v >= 0.0);
+        o.pocket_guard = g("pocketGuard").and_then(|x| x.as_bool()).unwrap_or(false);
+        o.frame_double = g("frameDouble").and_then(|x| x.as_f64()).filter(|v| (0.0..1.0).contains(v));
+        o.frame_triple = g("frameTriple").and_then(|x| x.as_f64()).filter(|v| (0.0..1.0).contains(v));
         if let Some(m) = g("values").and_then(|x| x.as_object()) {
             o.values = Some(m.iter().filter_map(|(k, x)| Some((k.clone(), x.as_f64()?))).collect());
         }
@@ -111,6 +125,9 @@ impl ScoreOpts {
             o.staff_types = m.iter().filter_map(|(k, x)| Some((k.clone(), x.as_str()?.to_string()))).collect();
         }
         o.wheat_touch = g("wheatTouch").and_then(|x| x.as_f64());
+        if let Some(r) = g("rules") {
+            o.rules = crate::economy::RuleOpts::from_json(r);
+        }
         Ok(o)
     }
 
@@ -134,6 +151,7 @@ pub fn ctx_for(gd: Arc<GameData>, town: Arc<Town>, o: &ScoreOpts) -> ScoreCtx {
             save_launch: o.save_launch.clone(),
             lookahead_levels: o.lookahead_levels,
             harvests_per_hour: o.harvests_per_hour,
+            harvest_cycle_s: o.harvest_cycle_s,
             goal: o.goal,
             goal_weight: o.goal_weight,
             site_min_bp: o.site_min_bp,
@@ -146,8 +164,11 @@ pub fn ctx_for(gd: Arc<GameData>, town: Arc<Town>, o: &ScoreOpts) -> ScoreCtx {
             aim_dist: o.aim_dist,
             staff: o.staff.clone(),
             wheat_touch: o.wheat_touch,
+            rules: o.rules.clone(),
             fps: o.fps,
             frame_jitter: o.frame_jitter,
+            frame_double: o.frame_double,
+            frame_triple: o.frame_triple,
         },
     );
     if o.no_reuse {
@@ -156,6 +177,7 @@ pub fn ctx_for(gd: Arc<GameData>, town: Arc<Town>, o: &ScoreOpts) -> ScoreCtx {
     if o.no_screen {
         ctx.screen = false;
     }
+    ctx.pocket_guard = o.pocket_guard;
     if o.px_per_tile.map(|v| v != 0.0 && !v.is_nan()).unwrap_or(false) {
         ctx.px_per_tile = o.px_per_tile;
     }
@@ -458,6 +480,9 @@ impl<'a> Scorer for FullScorer<'a> {
     }
     fn set_launch(&mut self, l: &Launch) {
         self.launch = Some(l.clone());
+    }
+    fn traps(&mut self, l: &[Bld], launch: Option<&Launch>) -> bool {
+        crate::pocket::guard_traps(self.ctx, l, self.tiles, launch.or(self.launch.as_ref()))
     }
 }
 

@@ -27,7 +27,8 @@ function affordText(r: BuyRow): string {
 export function BuyNextPanel() {
   const t = town.value!;
   // the Upgrades sheet's "Gold per run" too: it sets the run gold in the income behind affordability and the order
-  const req = buyNextRequest(t, { aim: aimMode.value, harvestsPerHour: scoring.value.harvestsPerHour, goldPerRun: goldPerRun.value, fps: simFps.value?.fps, frameJitter: simFps.value?.jitter });
+  const req = buyNextRequest(t, { aim: aimMode.value, harvestsPerHour: scoring.value.harvestsPerHour, goldPerRun: goldPerRun.value, fps: simFps.value?.fps, frameJitter: simFps.value?.jitter,
+    frameDouble: simFps.value?.double, frameTriple: simFps.value?.triple });
   const { harvestsPerHour: hph, harvestsPerHourSource: hphSource } = req;
   const key = requestKey(req);
   const [view, setView] = useState<BuyNextView | null>(null);

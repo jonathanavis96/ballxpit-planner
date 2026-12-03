@@ -56,8 +56,33 @@ impl HarvestModel {
     }
 }
 
+/// BuildingMgr.GetHarvestRefreshLen(): world seconds from one harvest until the next is allowed (read from the game's
+/// code, verified live 3 Dec 06:22). WorldTimeMgr.AddWorldSeconds clears DidHarvestToday once WorldTime -
+/// LastHarvestWorldTime >= this (checked every second in town); BuildingMgr.OnSaveLoaded credits min(real seconds since
+/// the save, 86400) of world time on load, unscaled, and runs the same check; OnWorkersClicked tests only that bool and
+/// PassDay has no call site, so there is no per-day cap. Offline time therefore never banks more than one harvest.
+pub const HARVEST_REFRESH_SECS: f64 = 600.0;
+
+/// The most harvests an hour of play allows: 3600 / HARVEST_REFRESH_SECS.
+pub const MAX_HARVESTS_PER_HOUR: f64 = 3600.0 / HARVEST_REFRESH_SECS;
+
+/// Harvests per hour for a player who starts a harvest every `cycle_s` seconds when allowed:
+/// 3600 / max(HARVEST_REFRESH_SECS, cycle_s) (the game refuses a harvest sooner than the refresh length).
+/// None for a cycle that is not a positive finite number.
+pub fn harvests_per_hour_of_cycle(cycle_s: f64) -> Option<f64> {
+    if cycle_s.is_finite() && cycle_s > 0.0 {
+        Some(3600.0 / py_max(HARVEST_REFRESH_SECS, cycle_s))
+    } else {
+        None
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct EconOpts {
+    /// Harvests per hour of play (the economy's clock: regrowth between harvests, gold per run, the rules' per-harvest
+    /// terms). Not once a day: at most MAX_HARVESTS_PER_HOUR (HARVEST_REFRESH_SECS). The caller measures it from the
+    /// player's saves (layout.harvest_cadence) or, for the scripted helper loop, gives the cycle time instead
+    /// (score::CtxOpts::harvest_cycle_s, harvests_per_hour_of_cycle). Default 0.5 (economy.py's).
     pub harvests_per_hour: f64,
     pub lookahead_levels: f64,
     pub lookahead_discount: f64,
@@ -67,7 +92,7 @@ pub struct EconOpts {
     pub surplus_floor: f64,
     pub harvest_model: HarvestModel,
     pub harvest_runs: usize,
-    /// ... in scripted aim (the helper's +-0.3 degree, +-0.03 tile error).
+    /// ... in scripted aim (save-written launches: x exact, +-0.05 degree; harvest::SCRIPTED_AIM_DEG).
     pub scripted_runs: usize,
     /// What the player is saving for (GOALS): its value is multiplied by goal_weight.
     pub goal: Goal,
@@ -78,8 +103,8 @@ pub struct EconOpts {
     pub site_penalty: f64,
     /// A scaffold that unlocks a character: ALL its points in one harvest, penalty x this.
     pub unlock_site_weight: f64,
-    /// Resource-tile rule: a tile no harvester takes from must be hit in at least this share of the simulated
-    /// harvests (economy.py dead_min_hit; here only the search's repair move uses it, the tile rule is not ported).
+    /// Resource-tile rule: a tile that needs a bounce must be hit in at least this share of the simulated harvests
+    /// (economy.py dead_min_hit); a tile out of every harvester's range passes when bounced that reliably (bounce path).
     pub dead_min_hit: f64,
     /// Resource-tile rule (tile_rule): a wheat field, forest or boulder no harvester in range drains must get at least
     /// this many harvest bounces (wheat: touches) on average, and one the town has a harvester for must be in a
@@ -87,6 +112,26 @@ pub struct EconOpts {
     pub dead_min_bounces: f64,
     /// ... gold equivalents per hour off per tile out of range + x the bounce share missed.
     pub dead_penalty: f64,
+    /// A scaffold harvester (Farm, Lumberyard) covers its range for tile_rule once the harvest finishes it within this
+    /// many harvests (site_finish x this >= 1).
+    pub site_range_harvests: f64,
+    /// Rules of 3 Dec (economy.py: all 0; layout.py's command line turns them on, layout.RULE_DEFAULTS).
+    /// FORTRESS HUB: per build site out of the active Iron Fortress's range ...
+    pub fort_site_penalty: f64,
+    /// ... and x the value of the points the Fortress could still hand each site in its range ...
+    pub fort_hub_weight: f64,
+    /// ... beyond this harvest's, capped at this many a harvest.
+    pub fort_site_potential: f64,
+    /// WALLS THAT EARN: per simulated bounce (per harvest, x harvests per hour) on an inert building.
+    pub inert_bounce_penalty: f64,
+    /// Opt-in (site_jobless): per scaffold harvester finished within site_range_harvests with nothing to harvest.
+    pub site_job_penalty: f64,
+    /// COMPACT (layout.py rule_terms): per free owned cell no all-free 2 x 2 block covers.
+    pub frag_penalty: f64,
+    /// Market for the value floor: "save" (the save's own, built), "none", or a shown level 1-3.
+    pub market: String,
+    /// Share of the next unit's sell price the floor uses.
+    pub market_sell_share: f64,
 }
 
 /// economy.GOALS keys: what the player is saving for.
@@ -161,7 +206,16 @@ impl Default for EconOpts {
             unlock_site_weight: 5.0,
             dead_min_hit: 0.875,
             dead_min_bounces: 0.25,
-            dead_penalty: 200.0,
+            dead_penalty: 400.0,
+            site_range_harvests: 2.0,
+            fort_site_penalty: 0.0,
+            fort_hub_weight: 0.0,
+            fort_site_potential: 30.0,
+            inert_bounce_penalty: 0.0,
+            site_job_penalty: 0.0,
+            frag_penalty: 0.0,
+            market: "save".into(),
+            market_sell_share: 1.0,
         }
     }
 }
@@ -176,6 +230,77 @@ pub struct EconOptsPartial {
     pub goal: Option<Goal>,
     pub goal_weight: Option<f64>,
     pub site_min_bp: Option<f64>,
+    /// The tile rule's settings, the rules of 3 Dec and the Market (economy.DEFAULT_OPTS keys of the same names).
+    pub rules: RuleOpts,
+}
+
+/// economy.DEFAULT_OPTS overrides for the resource-tile rule, the rules of 3 Dec and the Market floor.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RuleOpts {
+    pub dead_penalty: Option<f64>,
+    pub dead_min_bounces: Option<f64>,
+    pub dead_min_hit: Option<f64>,
+    pub site_range_harvests: Option<f64>,
+    pub fort_site_penalty: Option<f64>,
+    pub fort_hub_weight: Option<f64>,
+    pub fort_site_potential: Option<f64>,
+    pub inert_bounce_penalty: Option<f64>,
+    pub site_job_penalty: Option<f64>,
+    pub frag_penalty: Option<f64>,
+    pub market: Option<String>,
+    pub market_sell_share: Option<f64>,
+}
+
+impl RuleOpts {
+    /// The keys economy.DEFAULT_OPTS / layout.py's CONF opts give them (numbers; market a string or a level).
+    pub fn from_json(o: &serde_json::Value) -> RuleOpts {
+        let f = |k: &str| o.get(k).and_then(|x| x.as_f64());
+        RuleOpts {
+            dead_penalty: f("dead_penalty"),
+            dead_min_bounces: f("dead_min_bounces"),
+            dead_min_hit: f("dead_min_hit"),
+            site_range_harvests: f("site_range_harvests"),
+            fort_site_penalty: f("fort_site_penalty"),
+            fort_hub_weight: f("fort_hub_weight"),
+            fort_site_potential: f("fort_site_potential"),
+            inert_bounce_penalty: f("inert_bounce_penalty"),
+            site_job_penalty: f("site_job_penalty"),
+            frag_penalty: f("frag_penalty"),
+            market: o.get("market").and_then(|x| match x {
+                serde_json::Value::String(s) => Some(s.clone()),
+                serde_json::Value::Number(n) => Some(n.to_string()),
+                serde_json::Value::Null => Some("none".into()),
+                _ => None,
+            }),
+            market_sell_share: f("market_sell_share"),
+        }
+    }
+
+    /// Set one option by its economy key (the command line's --KEY V, dashes for underscores); false if unknown.
+    pub fn set(&mut self, key: &str, v: &str) -> bool {
+        let x = || v.trim().parse::<f64>().ok();
+        match key {
+            "dead_penalty" => self.dead_penalty = x(),
+            "dead_min_bounces" => self.dead_min_bounces = x(),
+            "dead_min_hit" => self.dead_min_hit = x(),
+            "site_range_harvests" => self.site_range_harvests = x(),
+            "fort_site_penalty" => self.fort_site_penalty = x(),
+            "fort_hub_weight" => self.fort_hub_weight = x(),
+            "fort_site_potential" => self.fort_site_potential = x(),
+            "inert_bounce_penalty" => self.inert_bounce_penalty = x(),
+            "site_job_penalty" => self.site_job_penalty = x(),
+            "frag_penalty" => self.frag_penalty = x(),
+            "market" => self.market = Some(v.to_string()),
+            "market_sell_share" => self.market_sell_share = x(),
+            _ => return false,
+        }
+        true
+    }
+
+    pub const KEYS: [&'static str; 12] = [
+        "dead_penalty", "dead_min_bounces", "dead_min_hit", "site_range_harvests", "fort_site_penalty", "fort_hub_weight",
+        "fort_site_potential", "inert_bounce_penalty", "site_job_penalty", "frag_penalty", "market", "market_sell_share",
+    ];
 }
 
 pub fn opts_with(o: &EconOptsPartial) -> EconOpts {
@@ -201,7 +326,40 @@ pub fn opts_with(o: &EconOptsPartial) -> EconOpts {
     if let Some(v) = o.site_min_bp {
         d.site_min_bp = v;
     }
+    let r = &o.rules;
+    for (dst, src) in [
+        (&mut d.dead_penalty, r.dead_penalty),
+        (&mut d.dead_min_bounces, r.dead_min_bounces),
+        (&mut d.dead_min_hit, r.dead_min_hit),
+        (&mut d.site_range_harvests, r.site_range_harvests),
+        (&mut d.fort_site_penalty, r.fort_site_penalty),
+        (&mut d.fort_hub_weight, r.fort_hub_weight),
+        (&mut d.fort_site_potential, r.fort_site_potential),
+        (&mut d.inert_bounce_penalty, r.inert_bounce_penalty),
+        (&mut d.site_job_penalty, r.site_job_penalty),
+        (&mut d.frag_penalty, r.frag_penalty),
+        (&mut d.market_sell_share, r.market_sell_share),
+    ] {
+        if let Some(v) = src {
+            *dst = v;
+        }
+    }
+    if let Some(m) = &r.market {
+        d.market = m.clone();
+    }
     d
+}
+
+/// Python truthiness of an option value (0 and NaN-free zero are false).
+pub fn on(x: f64) -> bool {
+    x != 0.0 && !x.is_nan()
+}
+
+impl EconOpts {
+    /// layout.RULE_KEYS: any of the rules of 3 Dec on (rule_terms is 0 otherwise).
+    pub fn rules_on(&self) -> bool {
+        on(self.fort_site_penalty) || on(self.fort_hub_weight) || on(self.inert_bounce_penalty) || on(self.frag_penalty)
+    }
 }
 
 /// Values in gold equivalents (key order as the TS object: xp, bp, stat, then resources, then overrides).
@@ -276,6 +434,13 @@ pub struct BModel {
     pub tile: Option<(i32, Option<f64>, Option<f64>)>,
     /// [resource, takes up to, every s, weight]
     pub harv: Option<(i32, f64, Option<f64>, f64)>,
+    /// A workstation scaffold with no worker: the harvester it is once built and staffed (weight 1; site_future).
+    pub harv_built: Option<(i32, f64, Option<f64>, f64)>,
+    /// An active Iron Fortress (scaffold aura, built): bonus build points per bounce it hands each site in range.
+    pub fort_bonus: Option<f64>,
+    /// Its bounce does nothing (not a resource tile, build site, staffed Gold Mine, active Haunted House / Monastery /
+    /// Brick House or launch-lane house): WALLS THAT EARN.
+    pub inert: bool,
     /// [resource, bonus, weight]
     pub boost: Option<(i32, f64, f64)>,
     /// [bonus, weight]
@@ -344,6 +509,10 @@ pub struct Model {
     pub opts: EconOpts,
     pub xp_char_h: f64,
     pub fortress_bp: f64,
+    /// economy.build_model bp_left: build points each build site still needs (0: not a site).
+    pub bp_left: Vec<f64>,
+    /// Some building has harv_built (site_future and the tile rule's scaffold harvesters have work to do).
+    pub any_harv_built: bool,
 }
 
 pub fn building_model(
@@ -353,6 +522,7 @@ pub fn building_model(
     opts: &EconOpts,
     ro: &Roles,
     workers: &HashMap<i64, serde_json::Value>,
+    staff: &std::collections::BTreeMap<i64, String>,
 ) -> BModel {
     let d = gd.def(&b.ty);
     let mut out = BModel::default();
@@ -364,6 +534,10 @@ pub fn building_model(
     if let Some((res, kind)) = &ro.harvest {
         let (w, lvl) = if *kind == HarvKind::Workstation {
             let w = if b.planned || workers.get(&b.id).map(truthy).unwrap_or(false) { 1.0 } else { 0.0 };
+            if w == 0.0 && b.state == "kScaffold" {
+                // a scaffold harvests nothing until built; then the player staffs it, as a planned one (site_future)
+                out.harv_built = Some((res_idx(Some(res)), (b.lvl + 1) as f64, at(&d.task_secs, b.lvl), 1.0));
+            }
             (w, b.lvl)
         } else {
             (w_house, (tier - 1).max(0))
@@ -382,6 +556,18 @@ pub fn building_model(
     if ro.launch {
         out.launch_w = Some(w_house);
     }
+    if ro.aura == Some(Aura::Scaffold) && w_house >= 1.0 && b.state != "kScaffold" {
+        out.fort_bonus = at(&d.bonus_amt, t1); // as harvest_sim's 'fort' effect
+    }
+    let staffed = b.planned
+        || workers.get(&b.id).map(truthy).unwrap_or(false)
+        || staff.get(&b.id).map(|c| !c.is_empty()).unwrap_or(false);
+    let effect = out.tile.is_some()
+        || needs_bp(&b.state)
+        || (b.ty == "kGoldMine" && staffed)
+        || (matches!(b.ty.as_str(), "kHauntedHouse" | "kMonastery" | "kBrickHouse") && w_house >= 1.0)
+        || (ro.launch && w_house > 0.0);
+    out.inert = !effect;
     out
 }
 
@@ -415,7 +601,14 @@ pub fn bp_left(gd: &GameData, b: &Bld, sb: Option<&TownBuilding>) -> f64 {
 }
 
 /// economy.build_model: everything evaluate() needs about layout L, index-aligned with L.
-pub fn build_model(gd: &GameData, l: &[Bld], town: &Town, opts: &EconOptsPartial, src: Vec<(usize, SrcKind)>) -> Model {
+pub fn build_model(
+    gd: &GameData,
+    l: &[Bld],
+    town: &Town,
+    opts: &EconOptsPartial,
+    staff: &std::collections::BTreeMap<i64, String>,
+    src: Vec<(usize, SrcKind)>,
+) -> Model {
     let o = opts_with(opts);
     let workers: HashMap<i64, serde_json::Value> = town.buildings.iter().map(|sb| (sb.id, sb.worker_char.clone())).collect();
     let by_id: HashMap<i64, &TownBuilding> = town.buildings.iter().map(|sb| (sb.id, sb)).collect();
@@ -425,7 +618,7 @@ pub fn build_model(gd: &GameData, l: &[Bld], town: &Town, opts: &EconOptsPartial
     let kills = town.stats.get("NumKills").and_then(|v| v.as_f64()).filter(|v| *v != 0.0).unwrap_or(0.0);
     let kills_h = if hours != 0.0 { kills / hours } else { 0.0 };
     let xp_char_h = kills_h / (unlocked.len().max(1) as f64);
-    let bm: Vec<BModel> = l.iter().map(|b| building_model(gd, b, &unlocked, &o, gd.roles(&b.ty), &workers)).collect();
+    let bm: Vec<BModel> = l.iter().map(|b| building_model(gd, b, &unlocked, &o, gd.roles(&b.ty), &workers, staff)).collect();
     let xp_rate = l
         .iter()
         .enumerate()
@@ -459,6 +652,9 @@ pub fn build_model(gd: &GameData, l: &[Bld], town: &Town, opts: &EconOptsPartial
         })
         .collect();
     let site_w: Vec<f64> = unlock.iter().map(|&u| if u { o.unlock_site_weight } else { 1.0 }).collect();
+    let bp_left_v: Vec<f64> =
+        l.iter().map(|b| if needs_bp(&b.state) { bp_left(gd, b, by_id.get(&b.id).copied()) } else { 0.0 }).collect();
+    let any_harv_built = bm.iter().any(|m| m.harv_built.is_some());
     let mut bp_mask = vec![0u32; nwords(l.len())];
     for (i, v) in bp.iter().enumerate() {
         if *v != 0.0 {
@@ -481,7 +677,221 @@ pub fn build_model(gd: &GameData, l: &[Bld], town: &Town, opts: &EconOptsPartial
         fortress_bp: 4.0 * o.fortress_bounces,
         opts: o,
         xp_char_h,
+        bp_left: bp_left_v,
+        any_harv_built,
     }
+}
+
+/// economy.site_finish: share (0..1) of the build points site i still needs that one harvest gives it (the simulated
+/// harvest's bp_by, or without one bp_per_harvest when the harvest area reaches it); 1 when it needs none.
+pub fn site_finish(m: &Model, i: usize, hv: Option<&Ensemble>, reached: &[u32]) -> f64 {
+    let left = m.bp_left[i];
+    if left <= 0.0 {
+        return 1.0;
+    }
+    let got = match hv {
+        Some(h) => h.bp_by[i],
+        None => {
+            if bit(reached, i) {
+                m.bp[i]
+            } else {
+                0.0
+            }
+        }
+    };
+    py_min(1.0, got / left)
+}
+
+/// Python's min(a, b): b when b < a, else a.
+#[inline]
+fn py_min(a: f64, b: f64) -> f64 {
+    if b < a {
+        b
+    } else {
+        a
+    }
+}
+
+/// Python's max(a, b): b when b > a, else a.
+#[inline]
+fn py_max(a: f64, b: f64) -> f64 {
+    if b > a {
+        b
+    } else {
+        a
+    }
+}
+
+/// economy.site_harvesters: (source, finish) for the stage's scaffold harvesters (harv_built), in active order.
+pub fn site_harvesters(m: &Model, ks: &[usize], hv: Option<&Ensemble>, reached: &[u32]) -> Vec<(usize, f64)> {
+    let mut out = Vec::new();
+    if !m.any_harv_built {
+        return out;
+    }
+    for &k in ks {
+        let i = m.src[k].0;
+        if m.src_code[k] == 0 && m.b[i].harv_built.is_some() {
+            out.push((k, site_finish(m, i, hv, reached)));
+        }
+    }
+    out
+}
+
+/// economy.site_future: resources per hour (RES order) the stage's scaffold harvesters add once built, weighted by
+/// site_finish. tile_gd[t] = (regrowth per hour, draw per hour now) of the tiles built (evaluate's loop; NaN: none).
+/// per: filled with (layout index, units per hour it adds once built, unweighted) per scaffold harvester.
+#[allow(clippy::too_many_arguments)]
+pub fn site_future(
+    m: &Model,
+    ks: &[usize],
+    hk: &[Mask],
+    built: &[u32],
+    tile_gd: &[(f64, f64)],
+    hv: Option<&Ensemble>,
+    reached: &[u32],
+    mut per: Option<&mut Vec<(usize, f64)>>,
+) -> [f64; 5] {
+    let mut out = [0.0f64; 5];
+    let sh = site_harvesters(m, ks, hv, reached);
+    if sh.is_empty() {
+        return out;
+    }
+    let mut extra: HashMap<usize, f64> = HashMap::new();
+    for (k, fw) in sh {
+        let i = m.src[k].0;
+        let slot = per.as_mut().map(|p| {
+            p.push((i, 0.0));
+            p.len() - 1
+        });
+        if fw <= 0.0 && slot.is_none() {
+            continue;
+        }
+        let (hres, s, secs, hw) = m.b[i].harv_built.unwrap();
+        let secs = match secs {
+            Some(x) if x != 0.0 && !x.is_nan() => x,
+            _ => continue,
+        };
+        let d = hw * s * 3600.0 / secs;
+        let h = &hk[k];
+        for (wd, &word) in h.iter().enumerate() {
+            let mut x = word & built.get(wd).copied().unwrap_or(0);
+            while x != 0 {
+                let t = wd * 32 + x.trailing_zeros() as usize;
+                x &= x - 1;
+                let gd = match tile_gd.get(t) {
+                    Some(g) if !g.0.is_nan() => *g,
+                    _ => continue,
+                };
+                if m.b[t].tile.map(|tt| tt.0) != Some(hres) {
+                    continue;
+                }
+                let (g, draw0) = gd;
+                let draw = draw0 + extra.get(&t).copied().unwrap_or(0.0);
+                let add = py_min(g, draw + d) - py_min(g, draw);
+                if fw > 0.0 && hres >= 0 {
+                    out[hres as usize] += fw * add;
+                }
+                if let (Some(p), Some(q)) = (per.as_mut(), slot) {
+                    p[q].1 += add;
+                }
+                if fw > 0.0 {
+                    *extra.entry(t).or_insert(0.0) += d;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// economy.fortress_hub: (potential, sites out) for the active Iron Fortress of this stage (FORTRESS HUB): potential
+/// = build points per harvest the Fortress could still hand the sites in its range beyond this harvest's (per site
+/// min(its bounces x bonus, fort_site_potential) - the site's own points this harvest); out = the build sites built in
+/// the stage out of its range. (0, []) without a simulated harvest or an active Fortress.
+pub fn fortress_hub(m: &Model, ks: &[usize], hk: &[Mask], built: &[u32], hv: Option<&Ensemble>) -> (f64, Vec<usize>) {
+    let hv = match hv {
+        Some(h) => h,
+        None => return (0.0, Vec::new()),
+    };
+    let cap = m.opts.fort_site_potential;
+    for &k in ks {
+        let i = m.src[k].0;
+        let bonus = match m.b[i].fort_bonus {
+            Some(b) if m.src[k].1 == SrcKind::AuraScaffold && on(b) => b,
+            _ => continue,
+        };
+        let give = hv.bounces[i] * bonus;
+        let mut pot = 0.0;
+        let mut out = Vec::new();
+        for (j, &left) in m.bp_left.iter().enumerate() {
+            if left <= 0.0 || j == i || !bit(built, j) {
+                continue;
+            }
+            if bit(&hk[k], j) {
+                pot += py_max(0.0, py_min(give, cap) - hv.bp_by[j]);
+            } else {
+                out.push(j);
+            }
+        }
+        return (pot, out);
+    }
+    (0.0, Vec::new())
+}
+
+/// economy.earning_fortress: the layout index of the active Iron Fortress of this stage when a build site is in its
+/// range, else None.
+pub fn earning_fortress(m: &Model, ks: &[usize], hk: &[Mask], built: &[u32]) -> Option<usize> {
+    for &k in ks {
+        let i = m.src[k].0;
+        if m.src[k].1 == SrcKind::AuraScaffold && m.b[i].fort_bonus.map(on).unwrap_or(false) {
+            let any = m.bp_left.iter().enumerate().any(|(j, &left)| left > 0.0 && j != i && bit(built, j) && bit(&hk[k], j));
+            return if any { Some(i) } else { None };
+        }
+    }
+    None
+}
+
+/// economy.inert_bounces: the simulated harvest's mean bounces per harvest on the inert buildings built in this
+/// stage (WALLS THAT EARN); 0 without one.
+pub fn inert_bounces(m: &Model, built: &[u32], hv: Option<&Ensemble>) -> f64 {
+    let hv = match hv {
+        Some(h) => h,
+        None => return 0.0,
+    };
+    let mut s = 0.0;
+    for (i, b) in m.b.iter().enumerate() {
+        if b.inert && bit(built, i) {
+            s += hv.bounces[i];
+        }
+    }
+    s
+}
+
+/// economy.site_jobless: the scaffold harvesters the harvest finishes within site_range_harvests that have nothing to
+/// harvest once built (site_future adds 0 for them): layout indices.
+pub fn site_jobless(m: &Model, ks: &[usize], hk: &[Mask], built: &[u32], info: &EconInfo, reached: &[u32]) -> Vec<usize> {
+    let nh = m.opts.site_range_harvests;
+    let hv = info.harvest.as_deref();
+    let mut per = Vec::new();
+    site_future(m, ks, hk, built, &info.tile_gd, hv, reached, Some(&mut per));
+    let fin: HashMap<usize, f64> = site_harvesters(m, ks, hv, reached).into_iter().map(|(k, fw)| (m.src[k].0, fw)).collect();
+    // per is a dict in Python: a layout index once, at its first position, with its last value
+    let mut seen: Vec<(usize, f64)> = Vec::new();
+    for (i, add) in per {
+        match seen.iter_mut().find(|e| e.0 == i) {
+            Some(e) => e.1 = add,
+            None => seen.push((i, add)),
+        }
+    }
+    seen.into_iter().filter(|&(i, add)| add <= 1e-12 && on(nh) && fin[&i] * nh >= 1.0 - 1e-9).map(|(i, _)| i).collect()
+}
+
+/// economy.site_job_penalty: site_job_penalty x len(site_jobless) (0 when the option is 0, the default).
+pub fn site_job_penalty(m: &Model, ks: &[usize], hk: &[Mask], built: &[u32], info: &EconInfo, reached: &[u32]) -> f64 {
+    let w = m.opts.site_job_penalty;
+    if !on(w) {
+        return 0.0;
+    }
+    w * site_jobless(m, ks, hk, built, info, reached).len() as f64
 }
 
 /// Units per hour a tile regrows with its base timer tts0 (s), a booster of `bonus` at weight w.
@@ -524,6 +934,11 @@ pub struct EconInfo {
     pub stat: f64,
     pub bp_h: f64,
     pub harvest: Option<Rc<Ensemble>>,
+    /// economy.site_future: what scaffold harvesters add once built, weighted (in the value, not in hourly).
+    pub site_h: [f64; 5],
+    /// (regrowth per hour, draw per hour now) per layout index of the tiles built (NaN: not a tile built); empty when
+    /// the model has no scaffold harvester (site_future and site_jobless then have nothing to do).
+    pub tile_gd: Vec<(f64, f64)>,
     pub per_src: Option<IndexMap<usize, f64>>,
     pub per_tile: Option<Vec<TileDetail>>,
 }
@@ -535,7 +950,7 @@ impl EconInfo {
         serde_json::json!({
             "hourly": m(&self.hourly), "burst": m(&self.burst), "xp_h": self.xp_h, "gold_h": self.gold_h,
             "stat": self.stat, "bp_h": self.bp_h,
-            "harvest": self.harvest.as_ref().map(|h| h.to_json()),
+            "harvest": self.harvest.as_ref().map(|h| h.to_json()), "site_h": m(&self.site_h),
         })
     }
 }
@@ -590,6 +1005,7 @@ pub fn evaluate(
     let mut per_src: IndexMap<usize, f64> = IndexMap::new();
     let mut per_tile: Vec<TileDetail> = Vec::new();
     let mut drained: Vec<usize> = Vec::new();
+    let mut tile_gd: Vec<(f64, f64)> = if m.any_harv_built { vec![(f64::NAN, f64::NAN); m.n] } else { Vec::new() };
     for &t in &m.tiles {
         if !bit(built, t) {
             continue;
@@ -629,6 +1045,9 @@ pub fn evaluate(
             }
         }
         let y = if draw < g { draw } else { g };
+        if !tile_gd.is_empty() {
+            tile_gd[t] = (g, draw);
+        }
         if res >= 0 {
             hourly[res as usize] += y;
         }
@@ -740,18 +1159,22 @@ pub fn evaluate(
             }
         }
     }
+    let site_h = if tile_gd.is_empty() { [0.0; 5] } else { site_future(m, ks, hk, built, &tile_gd, hv.as_deref(), reached, None) };
     let value = v.map(|v| {
         let mut val = 0.0;
         for r in 0..5 {
             val += v.res[r] * (hourly[r] + burst[r] * hph);
         }
         val += v.xp * xp_h + v.stat * stat + v.bp * bp_h;
+        for r in 0..5 {
+            val += v.res[r] * site_h[r];
+        }
         val
     });
     if !want_info && !detail {
-        return (value, EconInfo { harvest: hv, ..Default::default() });
+        return (value, EconInfo { harvest: hv, site_h, tile_gd, ..Default::default() });
     }
-    let mut info = EconInfo { hourly, burst, xp_h, gold_h, stat, bp_h, harvest: hv, per_src: None, per_tile: None };
+    let mut info = EconInfo { hourly, burst, xp_h, gold_h, stat, bp_h, harvest: hv, site_h, tile_gd, per_src: None, per_tile: None };
     if detail {
         info.per_src = Some(per_src);
         info.per_tile = Some(per_tile);
@@ -843,6 +1266,103 @@ pub struct ValuesWhy {
     pub run_gold_h: f64,
     pub goal: Goal,
     pub goal_weight: f64,
+    /// Shown level of the Market the floor uses (None: no floor).
+    pub market_lvl: Option<i64>,
+    /// {resource: gold the next unit sells for} (market_sell), RES order of MARKET_SELLABLE.
+    pub market_sell: IndexMap<String, f64>,
+    /// The resources the floor raised.
+    pub raised: Vec<String>,
+}
+
+// ---------------------------------------------------------------- Market (economy.py, read from the game's code 3 Dec)
+
+pub const MARKET_TYPE: &str = "kMarket";
+/// BuildingUtl SellCosts (static int[5], global-metadata.dat 0x7fcee4): gold, wheat, wood, stone, gem.
+pub const MARKET_SELL_COSTS: [(&str, i64); 5] = [("kGold", 1), ("kWheat", 20), ("kWood", 50), ("kStone", 200), ("kGem", 1)];
+/// What the floor raises (gold is gold; the Market trades no crystal).
+pub const MARKET_SELLABLE: [&str; 3] = ["kWheat", "kWood", "kStone"];
+pub const MARKET_MAX_LVL: i64 = 3;
+
+/// economy.market_level: shown level (1-3) of the Market the value floor uses, or None ("save": the save's own if
+/// built, any state but kScaffold; "none"; or a shown level 1-3, a what-if). Err for a level outside 1-3.
+pub fn market_level(town: &Town, opts: &EconOpts) -> Result<Option<i64>, String> {
+    let m = opts.market.as_str();
+    if m.is_empty() || m == "none" || m == "0" {
+        return Ok(None);
+    }
+    if m != "save" {
+        let lv: i64 = m.trim().parse::<f64>().ok().filter(|x| x.fract() == 0.0).map(|x| x as i64).ok_or_else(|| format!("market level {}: 1-{}, 'save' or 'none'", m, MARKET_MAX_LVL))?;
+        if !(1..=MARKET_MAX_LVL).contains(&lv) {
+            return Err(format!("market level {}: 1-{}, 'save' or 'none'", m, MARKET_MAX_LVL));
+        }
+        return Ok(Some(lv));
+    }
+    Ok(town.buildings.iter().filter(|b| b.ty == MARKET_TYPE && b.state != "kScaffold").map(|b| b.upgrade_lvl + 1).max())
+}
+
+#[inline]
+fn f32r(x: f64) -> f64 {
+    x as f32 as f64
+}
+
+/// Python's round(x) to an integer (half to even), as Mathf.RoundToInt.
+fn round_even(x: f64) -> i64 {
+    py_round(x) as i64
+}
+
+/// economy.market_price: gold one unit of rt sells for (BuildingUtl.GetSellCost) at a Market of shown level lvl when
+/// MarketResources[rt] = sold: float32 arithmetic and Mathf.RoundToInt (half to even) as the game does it.
+pub fn market_price(rt: &str, lvl: i64, sold: f64) -> i64 {
+    let cost = MARKET_SELL_COSTS.iter().find(|(r, _)| *r == rt).map(|x| x.1).unwrap_or(0) as f64;
+    let base = round_even(f32r(f32r(f32r(0.05) * (lvl - 1) as f64 + f32r(0.1)) * cost));
+    if sold <= 1.0 {
+        return base;
+    }
+    let log_base = f32r(1.1); // GetSellCost passes the float 1.1 to Math.Log(double, double)
+    let f = f32r(f32r(1.0) - f32r(f32r(sold.ln() / log_base.ln()) * f32r(0.01)));
+    round_even(f32r(f * base as f64)).max(1)
+}
+
+/// Gold one unit of rt costs to buy at a Market of shown level lvl: BuildingUtl.GetBuyCost (read from the
+/// decompiled game code, 3 Dec game-code audit) = (20 - MarketLvl) x SellCosts[rt] / 20 in int arithmetic, MarketLvl =
+/// the Market's UpgradeLvl (shown level - 1): wheat / wood / stone 20 / 50 / 200 at level 1, 19 / 47 / 190 at level 2,
+/// 18 / 45 / 180 at level 3. (economy.py's MARKET_BUY is the wiki's 18 / 45 / 180 at every level; the floor uses
+/// neither: it values what selling pays.)
+pub fn market_buy_price(rt: &str, lvl: i64) -> i64 {
+    let cost = MARKET_SELL_COSTS.iter().find(|(r, _)| *r == rt).map(|x| x.1).unwrap_or(0);
+    (20 - (lvl - 1)) * cost / 20
+}
+
+/// economy.market_sell: {resource: gold the next unit sells for} at a Market of shown level lvl with the save's
+/// MarketResources `sold`, x market_sell_share (no Market: empty).
+pub fn market_sell(lvl: Option<i64>, opts: &EconOpts, sold: &serde_json::Value) -> IndexMap<String, f64> {
+    let lvl = match lvl {
+        Some(l) => l,
+        None => return IndexMap::new(),
+    };
+    let k = opts.market_sell_share;
+    MARKET_SELLABLE
+        .iter()
+        .map(|r| {
+            let n = sold.get(*r).and_then(|x| x.as_f64()).unwrap_or(0.0);
+            (r.to_string(), market_price(r, lvl, n) as f64 * k)
+        })
+        .collect()
+}
+
+/// economy.market_floor: raise each sellable resource's value to what selling it pays (price x V[gold]); returns the
+/// resources it raised.
+pub fn market_floor(v: &mut Values, sell: &IndexMap<String, f64>) -> Vec<String> {
+    let mut raised = Vec::new();
+    let g = v.get("kGold").copied().unwrap_or(f64::NAN);
+    for (r, p) in sell {
+        let f = p * g;
+        if v.get(r).copied().unwrap_or(0.0) < f {
+            v.insert(r.clone(), f);
+            raised.push(r.clone());
+        }
+    }
+    raised
 }
 
 /// economy.derive_values: gold-equivalent value per unit of each resource, and the table that explains it.
@@ -889,6 +1409,13 @@ pub fn derive_values(gd: &GameData, town: &Town, rates: &IndexMap<String, f64>, 
             *x *= opts.goal_weight;
         }
     }
+    // the Market floor, after the goal weight: a unit sells for gold, worth V[gold] whatever the goal. An invalid
+    // --market level is refused by the caller's option parsing (economy.py raises); here it means no floor.
+    let market_lvl = market_level(town, opts).unwrap_or(None);
+    let null = serde_json::Value::Null;
+    let sold = town.raw.get("market_resources").unwrap_or(&null);
+    let market_sell = market_sell(market_lvl, opts, sold);
+    let raised = market_floor(&mut v, &market_sell);
     for row in rows.iter_mut() {
         row.value = v[&row.res];
     }
@@ -896,7 +1423,7 @@ pub fn derive_values(gd: &GameData, town: &Town, rates: &IndexMap<String, f64>, 
         v.insert(k.clone(), *x);
     }
     let goal_weight = if gk.is_empty() { 1.0 } else { opts.goal_weight };
-    (v, ValuesWhy { rows, items, run_gold_h, goal: opts.goal, goal_weight })
+    (v, ValuesWhy { rows, items, run_gold_h, goal: opts.goal, goal_weight, market_lvl, market_sell, raised })
 }
 
 /// economy.site_shortfall: build first (opts site_min_bp > 0): (shortfall, sites short) of one stage's simulated
@@ -940,29 +1467,48 @@ pub type TileRuleRow = (usize, bool, bool, Option<f64>, f64);
 /// economy.tile_rule: the resource-tile rule for every wheat field, forest and boulder built in this stage.
 ///   range:  when the stage has a harvester of the tile's resource (weight > 0), the tile must be in range of one;
 ///   bounce: unless the harvesters in its range drain it (draw >= regrowth), the simulated harvest must bounce on it
-///           (wheat: touch it) at least dead_min_bounces times on average; without a simulated harvest, it must border
-///           the harvest area (`reached`).
-/// ks / hk: the active sources as evaluate(); bounces: the simulated harvest's mean bounces per layout index.
-/// share = 1 if out of range + the share of dead_min_bounces it misses when it needs a bounce.
-pub fn tile_rule(m: &Model, ks: &[usize], hk: &[Mask], built: &[u32], bounces: Option<&[f64]>, reached: &[u32]) -> Vec<TileRuleRow> {
+///           (wheat: touch it) at least dead_min_bounces times on average and in at least dead_min_hit of its runs;
+///           without a simulated harvest, it must border the harvest area (`reached`);
+///   bounce path: a tile out of every harvester's range passes when hv bounces it that reliably (dead_min_bounces on
+///           average, dead_min_hit of the runs);
+///   a scaffold harvester (site_harvesters) counts for the range and the drain once the harvest finishes it within
+///           site_range_harvests harvests.
+/// ks / hk: the active sources as evaluate(); hv: the simulated harvest.
+/// share = 1 if out of range + the share of dead_min_bounces it misses when it needs a bounce (+ the hit step).
+pub fn tile_rule(m: &Model, ks: &[usize], hk: &[Mask], built: &[u32], hv: Option<&Ensemble>, reached: &[u32]) -> Vec<TileRuleRow> {
     let thr = m.opts.dead_min_bounces;
+    let thr_hit = m.opts.dead_min_hit;
     let bm = &m.b;
     let src = &m.src;
     let code = &m.src_code;
-    let mut harv: Vec<usize> = Vec::new();
+    let mut harv: Vec<(usize, (i32, f64, Option<f64>, f64))> = Vec::new();
     let mut have: Vec<i32> = Vec::new();
     for &k in ks {
         if code[k] > 1 {
             continue;
         }
-        let (hres, _, secs, hw) = bm[src[k].0].harv.unwrap();
+        let hm = bm[src[k].0].harv.unwrap();
+        let (hres, _, secs, hw) = hm;
         if hw > 0.0 && secs.is_some_and(|x| x != 0.0 && !x.is_nan()) {
-            harv.push(k);
+            harv.push((k, hm));
             if !have.contains(&hres) {
                 have.push(hres);
             }
         }
     }
+    let nh = m.opts.site_range_harvests;
+    if on(nh) {
+        for (k, fw) in site_harvesters(m, ks, hv, reached) {
+            let hm = bm[src[k].0].harv_built.unwrap();
+            if hm.2.is_some_and(|x| x != 0.0 && !x.is_nan()) && fw * nh >= 1.0 - 1e-9 {
+                harv.push((k, hm));
+                if !have.contains(&hm.0) {
+                    have.push(hm.0);
+                }
+            }
+        }
+    }
+    let hit = hv.map(|h| &h.hit[..]).filter(|h| !h.is_empty());
     let mut out: Vec<TileRuleRow> = Vec::new();
     for &t in &m.tiles {
         if !bit(built, t) {
@@ -987,28 +1533,38 @@ pub fn tile_rule(m: &Model, ks: &[usize], hk: &[Mask], built: &[u32], bounces: O
         let g = regrow_per_h(tts0, bonus, w);
         let mut draw = 0.0;
         let mut inr = false;
-        for &k in &harv {
+        for &(k, (hres, s, secs, hw)) in &harv {
             if !bit(&hk[k], t) {
                 continue;
             }
-            let (hres, s, secs, hw) = bm[src[k].0].harv.unwrap();
             if hres == res {
                 inr = true;
                 draw += (hw * s * 3600.0) / secs.unwrap();
             }
         }
-        let range_ok = inr || !have.contains(&res);
+        let mut range_ok = inr || !have.contains(&res);
         let need = draw < g;
         let mut share = if range_ok { 0.0 } else { 1.0 };
         let mut b: Option<f64> = None;
-        if let Some(bs) = bounces {
-            let bt = bs[t];
+        if let Some(h) = hv {
+            let bt = h.bounces[t];
             b = Some(bt);
             if need && bt < thr {
                 share += (thr - bt) / thr;
             }
+            if let Some(ht) = hit {
+                if need && on(thr_hit) && ht[t] < thr_hit {
+                    share += 0.5 + 0.5 * (thr_hit - ht[t]) / thr_hit; // a step: hit just below still costs
+                }
+            }
         } else if need && !bit(reached, t) {
             share += 1.0;
+        }
+        if let Some(bt) = b {
+            if !range_ok && bt >= thr && (!on(thr_hit) || hit.map(|ht| ht[t] >= thr_hit).unwrap_or(true)) {
+                range_ok = true; // in the bounce path: bounced reliably (3 Dec)
+                share -= 1.0;
+            }
         }
         out.push((t, range_ok, need, b, share));
     }
@@ -1016,18 +1572,18 @@ pub fn tile_rule(m: &Model, ks: &[usize], hk: &[Mask], built: &[u32], bounces: O
 }
 
 /// economy.dead_tiles: the tiles that break tile_rule, (tile index, share).
-pub fn dead_tiles(m: &Model, ks: &[usize], hk: &[Mask], built: &[u32], bounces: Option<&[f64]>, reached: &[u32]) -> Vec<(usize, f64)> {
-    tile_rule(m, ks, hk, built, bounces, reached).into_iter().filter(|r| r.4 > 0.0).map(|r| (r.0, r.4)).collect()
+pub fn dead_tiles(m: &Model, ks: &[usize], hk: &[Mask], built: &[u32], hv: Option<&Ensemble>, reached: &[u32]) -> Vec<(usize, f64)> {
+    tile_rule(m, ks, hk, built, hv, reached).into_iter().filter(|r| r.4 > 0.0).map(|r| (r.0, r.4)).collect()
 }
 
 /// economy.dead_penalty: dead_penalty x the summed shares of dead_tiles (0 when dead_penalty is 0).
-pub fn dead_penalty(m: &Model, ks: &[usize], hk: &[Mask], built: &[u32], bounces: Option<&[f64]>, reached: &[u32]) -> f64 {
+pub fn dead_penalty(m: &Model, ks: &[usize], hk: &[Mask], built: &[u32], hv: Option<&Ensemble>, reached: &[u32]) -> f64 {
     let w = m.opts.dead_penalty;
     if w == 0.0 || w.is_nan() {
         return 0.0;
     }
     let mut s = 0.0;
-    for (_, share) in dead_tiles(m, ks, hk, built, bounces, reached) {
+    for (_, share) in dead_tiles(m, ks, hk, built, hv, reached) {
         s += share;
     }
     w * s
@@ -1049,5 +1605,60 @@ mod goal_tests {
         assert_eq!(Goal::Gold.site_min_bp(), 1.0);
         let o = opts_with(&EconOptsPartial { goal: Some(Goal::Stone), site_min_bp: Some(8.0), ..Default::default() });
         assert_eq!((o.goal, o.goal_weight, o.site_min_bp, o.scripted_runs), (Goal::Stone, 4.0, 8.0, 8));
+    }
+}
+
+#[cfg(test)]
+mod market_tests {
+    use super::*;
+
+    fn sell(lvl: i64, share: f64, sold: serde_json::Value) -> Vec<f64> {
+        let o = opts_with(&EconOptsPartial { rules: RuleOpts { market_sell_share: Some(share), ..Default::default() }, ..Default::default() });
+        market_sell(Some(lvl), &o, &sold).values().copied().collect()
+    }
+
+    #[test]
+    fn sell_price_as_the_game_code() {
+        // economy.py selftest: (0.1 + 0.05 x upgrade_lvl) x SellCosts 20/50/200
+        assert_eq!(sell(1, 1.0, serde_json::json!({})), vec![2.0, 5.0, 20.0]);
+        assert_eq!(sell(2, 1.0, serde_json::json!({})), vec![3.0, 8.0, 30.0]);
+        assert_eq!(sell(3, 1.0, serde_json::json!({})), vec![4.0, 10.0, 40.0]);
+        assert_eq!(sell(3, 0.5, serde_json::json!({})), vec![2.0, 5.0, 20.0]);
+        assert_eq!(sell(3, 1.0, serde_json::json!({"kStone": 2500})), vec![4.0, 10.0, 7.0]);
+        // one Shift order of 10,000 stone at level 3 pays 400,000, then 1 a unit; two orders of 2,500: 100,000 + 17,500
+        assert_eq!(market_price("kStone", 3, 0.0) * 10000, 400000);
+        assert_eq!(market_price("kStone", 3, 10000.0), 1);
+        assert_eq!((market_price("kStone", 3, 0.0) * 2500, market_price("kStone", 3, 2500.0) * 2500), (100000, 17500));
+    }
+
+    #[test]
+    fn harvests_per_hour_follow_the_refresh_length() {
+        assert_eq!(harvests_per_hour_of_cycle(60.0), Some(6.0)); // faster than the refresh: capped at 600 s
+        assert_eq!(harvests_per_hour_of_cycle(600.0), Some(6.0));
+        assert_eq!(harvests_per_hour_of_cycle(900.0), Some(4.0));
+        assert_eq!(harvests_per_hour_of_cycle(3600.0), Some(1.0));
+        assert_eq!(harvests_per_hour_of_cycle(0.0), None);
+        assert_eq!(MAX_HARVESTS_PER_HOUR, 6.0);
+    }
+
+    #[test]
+    fn buy_price_as_get_buy_cost() {
+        let buy = |lvl| MARKET_SELLABLE.iter().map(|r| market_buy_price(r, lvl)).collect::<Vec<_>>();
+        assert_eq!(buy(1), vec![20, 50, 200]);
+        assert_eq!(buy(2), vec![19, 47, 190]);
+        assert_eq!(buy(3), vec![18, 45, 180]);
+    }
+
+    #[test]
+    fn floor_raises_below_price_only() {
+        let mut v: Values = [("kGold", 1.0), ("kWheat", 0.25), ("kWood", 12.0), ("kStone", 9.6), ("kGem", 0.0)]
+            .iter()
+            .map(|(k, x)| (k.to_string(), *x))
+            .collect();
+        let o = opts_with(&Default::default());
+        let raised = market_floor(&mut v, &market_sell(Some(3), &o, &serde_json::Value::Null));
+        assert_eq!(raised, vec!["kWheat".to_string(), "kStone".to_string()]);
+        assert_eq!((v["kWheat"], v["kWood"], v["kStone"], v["kGold"]), (4.0, 12.0, 40.0, 1.0));
+        assert!(market_sell(None, &o, &serde_json::Value::Null).is_empty());
     }
 }

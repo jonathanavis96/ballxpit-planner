@@ -1085,8 +1085,12 @@ def _core():
     try:
         if not os.path.exists(so) or os.path.getmtime(so) < os.path.getmtime(src):
             os.makedirs(out_dir, exist_ok=True)
-            subprocess.run(["cc", "-O2", "-ffp-contract=off", "-fno-fast-math", "-shared", "-fPIC", "-o", so, src,
+            # into a file of this process's own, then renamed: processes started together (parity_check --jobs) once
+            # loaded each other's half-written .so ("file too short") and fell back to the Python loop
+            tmp = f"{so}.{os.getpid()}.tmp"
+            subprocess.run(["cc", "-O2", "-ffp-contract=off", "-fno-fast-math", "-shared", "-fPIC", "-o", tmp, src,
                             "-lm"], check=True, capture_output=True)
+            os.replace(tmp, so)
         lib = ctypes.CDLL(so)
         lib.hs_run.restype = ctypes.c_int
         _C["lib"] = lib

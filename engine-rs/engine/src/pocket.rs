@@ -133,6 +133,17 @@ pub fn fortress_of(ctx: &ScoreCtx, l: &[Bld], bmask: &[u32]) -> Option<usize> {
     None
 }
 
+/// layout.new_best_traps: the search's pocket guard. With ctx.pocket_guard, does l trap a worker at this launch (the
+/// search's current one; else ctx.launch)? pocket_check's 12 runs over the aim mode's spread, stopping at the first
+/// trapped run (a Fortress pocket the worker leaves is allowed). Without the guard: false.
+pub fn guard_traps(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: Option<&Launch>) -> bool {
+    if !ctx.pocket_guard {
+        return false;
+    }
+    let ln = launch.cloned().unwrap_or_else(|| ctx.launch.clone());
+    pocket_check(ctx, l, tiles, &ln, 12, None, POCKET_SECS, false, Some(1)).trapped > 0
+}
+
 /// layout.pocket_check: `runs` simulated harvests of L's built stage (all of it with build_all) over the aim mode's
 /// spread (seed 11). stop_at: stop once that many runs trap a worker.
 #[allow(clippy::too_many_arguments)]
