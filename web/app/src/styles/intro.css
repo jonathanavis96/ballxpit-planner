@@ -7,6 +7,11 @@
 .intro-stage { position: relative; min-height: 220px; }
 .intro.is-loading .intro-stage { aspect-ratio: 4 / 3; background: var(--dirt); opacity: 0.4; }
 .intro .map { pointer-events: none; }
+/* the workers, their trails and the +n pops, over the map (lib/introDraw): placed on the map's SVG by Intro.tsx */
+/* no size until Intro.tsx places it over the map (its inline style): an empty box cannot shift */
+.intro-canvas { position: absolute; left: 0; top: 0; width: 0; height: 0; pointer-events: none; will-change: transform; }
+/* the map in its own layer: painted once per scene (and where a tile's stock changes), never under each canvas frame */
+.intro .map svg { will-change: transform; }
 .intro .map svg { display: block; width: 100%; height: auto; max-height: 62vh; }
 
 .intro-cap {

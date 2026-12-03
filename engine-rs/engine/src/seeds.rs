@@ -518,9 +518,35 @@ pub fn wall_tiles(ctx: &ScoreCtx, l0: &[Bld], tiles: &Tiles, fixed: &Fixed, res:
     (l, moved)
 }
 
+/// Fortress spots swap_hub tries in the bottom six rows (nearest the launch lane first), beyond the variant asked for.
+pub const HUB_SPOTS: usize = 10;
+
+/// The order swap_hub brings build sites into the Fortress's range: character unlocks first (all their points in one
+/// harvest), then the sites that need the most build points (the Fortress's +bonus a bounce pays most there; a site
+/// needing few is finished by direct bounces), then the biggest.
+pub fn hub_order(ctx: &ScoreCtx, l: &[Bld], sites: &[usize]) -> Vec<usize> {
+    let gd = &*ctx.gd;
+    let m = model(ctx, l, None);
+    let w = |j: usize| m.site_w.get(j).copied().unwrap_or(1.0);
+    let left = |j: usize| m.bp_left.get(j).copied().unwrap_or(0.0);
+    let mut order = sites.to_vec();
+    order.sort_by(|&a, &b| {
+        w(b).partial_cmp(&w(a))
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(left(b).partial_cmp(&left(a)).unwrap_or(std::cmp::Ordering::Equal))
+            .then(keys_of(gd, &l[b]).len().cmp(&keys_of(gd, &l[a]).len()))
+            .then(a.cmp(&b))
+    });
+    order
+}
+
 /// Fortress hub for a full town (layout.swap_hub): the active Iron Fortress where it stands when that is in the
-/// bottom six rows, else swapped to the spot there nearest the launch lane (the variant-th that works); every build
-/// site then brought into its range, nearest it first. The launch stays (the search tunes it). (layout, text).
+/// bottom six rows, else swapped to a spot there nearest the launch lane; then as many build sites as fit brought
+/// into its range (hub_order: unlocks, then the most build points needed, then the biggest; a site that does not
+/// fit stays where it is and is finished by direct bounces). Each spot is tried with hub_order and with the
+/// biggest-first order (which packs better); the spots are ranked by sites in range, then the lane order, and the
+/// variant-th is returned. None without an active Fortress, a site or a spot taking one site. The launch stays (the
+/// search tunes it). (layout, text). Until 3 Dec every site had to fit (13 sites on the 14:48 save: never).
 pub fn swap_hub(ctx: &ScoreCtx, start: &[Bld], tiles: &Tiles, launch: &Launch, variant: usize) -> Option<(Vec<Bld>, String)> {
     let gd = &*ctx.gd;
     let f = fortress_of(ctx, start)?;
@@ -528,6 +554,9 @@ pub fn swap_hub(ctx: &ScoreCtx, start: &[Bld], tiles: &Tiles, launch: &Launch, v
     if sites.is_empty() {
         return None;
     }
+    let by_need = hub_order(ctx, start, &sites);
+    let mut by_size = sites.clone();
+    by_size.sort_by_key(|&k| (std::cmp::Reverse(keys_of(gd, &start[k]).len()), k));
     let (_, ys) = sorted_axes(tiles);
     let bottom: Vec<i64> = ys.iter().take(6).copied().collect();
     let lcol = launch.x / crate::decode::TILE;
@@ -536,48 +565,52 @@ pub fn swap_hub(ctx: &ScoreCtx, start: &[Bld], tiles: &Tiles, launch: &Launch, v
         (cx / crate::decode::TILE - lcol).abs() + 0.5 * cy / crate::decode::TILE
     };
     let mut tried: Vec<[i64; 3]> = Vec::new();
-    let mut found: Vec<Vec<Bld>> = Vec::new();
-    for attempt in 0..(variant + 5) {
-        let mut l = start.to_vec();
+    // (sites in range, spot rank, layout)
+    let mut found: Vec<(usize, usize, Vec<Bld>)> = Vec::new();
+    for attempt in 0..(variant + HUB_SPOTS) {
+        let mut l0 = start.to_vec();
         if attempt == 0 {
-            if !bottom.contains(&l[f].y) {
+            if !bottom.contains(&l0[f].y) {
                 continue;
             }
         } else {
             let tr = tried.clone();
             let bt = bottom.clone();
             let ok = move |_: &[Bld], q: &Bld| bt.contains(&q.y) && !tr.contains(&q.pos());
-            if !swap_into(gd, &mut l, f, &ok, &Fixed::default(), tiles, &lane_key) {
+            if !swap_into(gd, &mut l0, f, &ok, &Fixed::default(), tiles, &lane_key) {
                 break;
             }
         }
-        tried.push(l[f].pos());
-        let mut fixed: Fixed = [f].into_iter().collect();
-        let mut order = sites.clone();
-        order.sort_by_key(|&k| std::cmp::Reverse(keys_of(gd, &l[k]).len()));
-        let mut all = true;
-        for s in order {
-            let fb = l[f].clone();
-            let fc = centre(gd, &fb);
-            let ok = move |_: &[Bld], q: &Bld| in_range(gd, &fb, q);
-            let key = |q: &Bld| dist2(gd, q, fc);
-            if swap_into(gd, &mut l, s, &ok, &fixed, tiles, &key) {
-                fixed.insert(s);
-            } else {
-                all = false;
+        tried.push(l0[f].pos());
+        let mut best: Option<(usize, Vec<Bld>)> = None;
+        for order in [&by_need, &by_size] {
+            let mut l = l0.clone();
+            let mut fixed: Fixed = [f].into_iter().collect();
+            let mut n = 0;
+            for &s in order.iter() {
+                let fb = l[f].clone();
+                let fc = centre(gd, &fb);
+                let ok = move |_: &[Bld], q: &Bld| in_range(gd, &fb, q);
+                let key = |q: &Bld| dist2(gd, q, fc);
+                if swap_into(gd, &mut l, s, &ok, &fixed, tiles, &key) {
+                    fixed.insert(s);
+                    n += 1;
+                }
+            }
+            if n > 0 && is_valid(gd, &l, tiles) && best.as_ref().map(|b| n > b.0).unwrap_or(true) {
+                best = Some((n, l));
             }
         }
-        if all && is_valid(gd, &l, tiles) {
-            found.push(l);
-            if found.len() > variant {
-                break;
-            }
+        if let Some((n, l)) = best {
+            found.push((n, attempt, l));
         }
     }
+    found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     let k = variant.min(found.len().checked_sub(1)?);
-    let l = found.swap_remove(k);
+    let (n, _, l) = found.swap_remove(k);
     let p = l[f].pos();
-    Some((l, format!("Iron Fortress hub {} (Fortress at {},{}, all {} build sites in its range)", variant, p[0], p[1], sites.len())))
+    let what = if n == sites.len() { format!("all {}", n) } else { format!("{} of the {}", n, sites.len()) };
+    Some((l, format!("Iron Fortress hub {} (Fortress at {},{}, {} build sites in its range)", variant, p[0], p[1], what)))
 }
 
 /// A random layout reached from l0 by `swaps` random swaps and relocations (layout.shuffled).
@@ -748,7 +781,10 @@ fn hub_rows(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, base: &[Bld], launch: &Lau
 /// The piece-value table (see the module text): relocations to free spots and swaps between pieces sampled for
 /// `budget_ms`, each scored with the search's scorer and put back; then the Fortress hub rows.
 #[allow(clippy::too_many_arguments)]
-pub fn piece_table(ctx: &ScoreCtx, start: &[Bld], tiles: &Tiles, base: &[Bld], launch: &Launch, budget_ms: f64, seed: u32, hub_spots: usize) -> PieceTable {
+/// `trials` > 0: exactly that many trial moves, whatever the machine's speed (a run with --iters must give the same
+/// starts on any machine); 0: as many as fit in `budget_ms`.
+#[allow(clippy::too_many_arguments)]
+pub fn piece_table(ctx: &ScoreCtx, start: &[Bld], tiles: &Tiles, base: &[Bld], launch: &Launch, budget_ms: f64, trials: usize, seed: u32, hub_spots: usize) -> PieceTable {
     let gd = &*ctx.gd;
     let t0 = now_ms();
     let (mut l, what) = table_base(ctx, start, tiles);
@@ -767,7 +803,9 @@ pub fn piece_table(ctx: &ScoreCtx, start: &[Bld], tiles: &Tiles, base: &[Bld], l
     }
     let movable: Vec<usize> = pieces.iter().copied().filter(|&i| Some(i) != kinds.fort).collect();
     let mut rnd = Rng::new(seed);
-    while !movable.is_empty() && now_ms() - t0 < budget_ms {
+    let mut done_trials = 0usize;
+    while !movable.is_empty() && (if trials > 0 { done_trials < trials } else { now_ms() - t0 < budget_ms }) {
+        done_trials += 1;
         let i = *rnd.choice(&movable);
         let j = *rnd.choice(&movable);
         let before = [(i, l[i].pos()), (j, l[j].pos())];
@@ -998,7 +1036,7 @@ pub fn strategy_start(ctx: &ScoreCtx, kind: Strategy, start: &[Bld], tiles: &Til
 /// strategy start. A strategy that does not fit falls back to the save. The launch is the run's: the loop's launch
 /// moves (and its launch rules) tune it from there.
 #[allow(clippy::too_many_arguments)]
-pub fn seed_starts(ctx: &ScoreCtx, start: &[Bld], tiles: &Tiles, base: &[Bld], launch: &Launch, seeds: &[u32], table_ms: f64, log: &mut dyn FnMut(String)) -> Vec<SeedStart> {
+pub fn seed_starts(ctx: &ScoreCtx, start: &[Bld], tiles: &Tiles, base: &[Bld], launch: &Launch, seeds: &[u32], table_ms: f64, table_trials: usize, log: &mut dyn FnMut(String)) -> Vec<SeedStart> {
     let gd = &*ctx.gd;
     let mut tab: Option<PieceTable> = None;
     let mut nvar: FxHashMap<&'static str, usize> = FxHashMap::default();
@@ -1016,7 +1054,7 @@ pub fn seed_starts(ctx: &ScoreCtx, start: &[Bld], tiles: &Tiles, base: &[Bld], l
             },
             StartKind::Strategy(s) => {
                 if tab.is_none() {
-                    let t = piece_table(ctx, start, tiles, base, launch, table_ms, seeds[0], 2);
+                    let t = piece_table(ctx, start, tiles, base, launch, table_ms, table_trials, seeds[0], 2);
                     log(format!("piece values: {} spots scored in {:.0} ms on {} (baseline {:.1})", t.evals, t.ms, t.base, t.baseline));
                     tab = Some(t);
                 }
@@ -1034,6 +1072,59 @@ pub fn seed_starts(ctx: &ScoreCtx, start: &[Bld], tiles: &Tiles, base: &[Bld], l
         };
         log(format!("seed {} starts from {}", seed, ss.origin));
         out.push(ss);
+    }
+    out
+}
+
+/// The strategy a request names for one seed (bxp anneal's per-seed `"strategy"`): hub, pocket, stone, table.
+pub fn strategy_named(name: &str) -> Option<Strategy> {
+    match name {
+        "hub" => Some(Strategy::Hub),
+        "pocket" => Some(Strategy::Pocket),
+        "stone" => Some(Strategy::Stone),
+        "table" => Some(Strategy::Table),
+        _ => None,
+    }
+}
+
+/// Starts for seeds that each name their strategy (layout.py's default path asks for Fortress hubs this way, the
+/// other seeds keeping layout.py's own starts): the k-th seed naming a strategy takes its variant k; the piece table
+/// is measured once, for `table_ms`, before the first. None for a seed whose strategy does not fit this town (its
+/// search then starts from the request's start) and the log says why.
+#[allow(clippy::too_many_arguments)]
+pub fn named_starts(
+    ctx: &ScoreCtx,
+    start: &[Bld],
+    tiles: &Tiles,
+    base: &[Bld],
+    launch: &Launch,
+    kinds: &[(u32, Strategy)],
+    table_ms: f64,
+    table_trials: usize,
+    log: &mut dyn FnMut(String),
+) -> Vec<Option<SeedStart>> {
+    let mut tab: Option<PieceTable> = None;
+    let mut nvar: FxHashMap<&'static str, usize> = FxHashMap::default();
+    let mut out = Vec::new();
+    for &(seed, s) in kinds {
+        if tab.is_none() {
+            let t = piece_table(ctx, start, tiles, base, launch, table_ms, table_trials, seed, 2);
+            log(format!("piece values: {} spots scored in {:.0} ms on {} (baseline {:.1})", t.evals, t.ms, t.base, t.baseline));
+            tab = Some(t);
+        }
+        let v = nvar.entry(s.name()).or_insert(0);
+        let variant = *v;
+        *v += 1;
+        match strategy_start(ctx, s, start, tiles, base, launch, tab.as_ref().unwrap(), variant) {
+            Some((l, origin)) => {
+                log(format!("seed {} starts from {}", seed, origin));
+                out.push(Some(SeedStart { seed, layout: l, launch: launch.clone(), origin }));
+            }
+            None => {
+                log(format!("seed {}: strategy {} {} does not fit this town; it starts from the request's start", seed, s.name(), variant));
+                out.push(None);
+            }
+        }
     }
     out
 }
@@ -1125,18 +1216,60 @@ mod tests {
         assert!(sites.iter().all(|&s| in_range(gd, &hub[f], &hub[s])));
     }
 
+    /// fort-hub, 3 Dec: the 14:48 save has 13 build sites (all upgrades) and an Iron Fortress with none in range.
+    /// swap_hub used to need every site in range and gave None; now it brings as many as fit (most build points
+    /// needed first), and the named "hub" start keeps them in range.
+    #[test]
+    fn partial_hub_14_48() {
+        let Some((ctx, st)) = setup("data/fixtures/save-3dec-1448.json") else { return };
+        let gd = &*ctx.gd;
+        let (tiles, start) = (&st.tiles, &st.start);
+        let f = fortress_of(&ctx, start).expect("the 14:48 save has an active Iron Fortress");
+        let sites: Vec<usize> = sites_of(start).into_iter().filter(|&s| s != f).collect();
+        assert_eq!(sites.len(), 13);
+        let n0 = sites.iter().filter(|&&s| in_range(gd, &start[f], &start[s])).count();
+        assert_eq!(n0, 0, "none in range on the save");
+        let (hub, what) = swap_hub(&ctx, start, tiles, &ctx.launch, 0).expect("a partial hub fits");
+        assert!(is_valid(gd, &hub, tiles));
+        assert_eq!(ids(&hub), ids(start));
+        let n = sites.iter().filter(|&&s| in_range(gd, &hub[f], &hub[s])).count();
+        eprintln!("{what}: {n} of 13 in range");
+        assert!(n >= 7, "only {n} of 13 sites in the Fortress's range: {what}");
+        // the order: the sites needing the most points first
+        let ord = hub_order(&ctx, start, &sites);
+        let m = model(&ctx, start, None);
+        assert!(ord.windows(2).all(|w| m.bp_left[w[0]] >= m.bp_left[w[1]] || m.site_w[w[0]] > m.site_w[w[1]]));
+        let launch = crate::sim::full_launch(&ctx.town, &ctx.launch);
+        let mut logs = Vec::new();
+        let ns = named_starts(&ctx, start, tiles, &st.base, &launch, &[(2, Strategy::Hub), (3, Strategy::Hub)], 1500.0, 0, &mut |m| logs.push(m));
+        assert_eq!(ns.len(), 2);
+        for s in ns.iter().flatten() {
+            assert!(s.origin.starts_with("strategy Fortress hub"), "{}", s.origin);
+            assert!(is_valid(gd, &s.layout, tiles));
+            let k = sites.iter().filter(|&&j| in_range(gd, &s.layout[f], &s.layout[j])).count();
+            assert!(k >= 7, "{}: {k} of 13 in range", s.origin);
+        }
+        assert!(ns[0].is_some(), "{logs:?}");
+        // a fixed trial count (layout.py --iters) gives the same hub starts whatever the machine's speed
+        let pos = |v: &[Option<SeedStart>]| -> Vec<Vec<[i64; 3]>> { v.iter().flatten().map(|s| s.layout.iter().map(|b| b.pos()).collect()).collect() };
+        let a = named_starts(&ctx, start, tiles, &st.base, &launch, &[(2, Strategy::Hub)], 1.0, 60, &mut |_| ());
+        let b = named_starts(&ctx, start, tiles, &st.base, &launch, &[(2, Strategy::Hub)], 1.0e6, 60, &mut |_| ());
+        assert_eq!(pos(&a), pos(&b));
+        assert!(!pos(&a).is_empty());
+    }
+
     #[test]
     fn table_and_seed_starts_02_30() {
         let Some((ctx, st)) = setup("data/fixtures/save-3dec-0230.json") else { return };
         let gd = &*ctx.gd;
         let launch = crate::sim::full_launch(&ctx.town, &ctx.launch);
-        let tab = piece_table(&ctx, &st.start, &st.tiles, &st.base, &launch, 1500.0, 2, 1);
+        let tab = piece_table(&ctx, &st.start, &st.tiles, &st.base, &launch, 1500.0, 0, 2, 1);
         assert!(tab.evals > 5, "only {} spots scored", tab.evals);
         let f = fortress_of(&ctx, &st.start).unwrap();
         assert!(tab.kinds[&st.start[f].ty].keys().any(|k| k.starts_with("hub ")), "no hub rows");
         let mut logs = Vec::new();
         let seeds: Vec<u32> = (1..=6).collect();
-        let ss = seed_starts(&ctx, &st.start, &st.tiles, &st.base, &launch, &seeds, 1500.0, &mut |m| logs.push(m));
+        let ss = seed_starts(&ctx, &st.start, &st.tiles, &st.base, &launch, &seeds, 1500.0, 0, &mut |m| logs.push(m));
         assert_eq!(ss.len(), 6);
         for s in &ss {
             assert!(is_valid(gd, &s.layout, &st.tiles), "{}: invalid", s.origin);

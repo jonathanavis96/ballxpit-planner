@@ -463,7 +463,8 @@ export async function followJob(h: Helper, id: string, onJob: (j: Job) => void):
     onJob(j);
     if (j.status !== 'running') {
       let loaded = false;
-      if (j.status === 'done' && (j.kind === 'restore' || j.result?.written) && !h.mock) {
+      // a finished harvest changed the save too (the game wrote it after the harvest), whether or not it wrote first
+      if (j.status === 'done' && (j.kind === 'restore' || j.kind === 'harvest' || j.result?.written) && !h.mock) {
         const bytes = await h.save();
         if (!current()) return null;
         await (j.kind === 'restore' ? loadSave(bytes, 'meta1.yankai') : loadAppliedSave(bytes)).catch(() => undefined);
@@ -476,7 +477,7 @@ export async function followJob(h: Helper, id: string, onJob: (j: Job) => void):
   }
 }
 
-/** The helper job the page is following (Send to game, Restore), with its last answer, whether its end read the save,
+/** The helper job the page is following (Harvest now, Send to game, Restore), with its last answer, whether its end read the save,
  *  and the screenshot the helper took. It lives here, not on the Apply sheet, so a job keeps being followed, and its
  *  save read, while the player is on another sheet; Apply shows it again on return. Cleared once `h` is not the
  *  helper in use, so a job on one helper is never shown for another. */

@@ -5,8 +5,8 @@ import type { Evaluation, PlayerGoal, SearchProgress } from '../engine';
 import { MetricTable } from '../components/Score';
 import { SearchLive, type Sample } from '../components/SearchLive';
 import { Legend } from '../components/Legend';
-import { BeforeAfter, gainCallouts, StatStrip, StepList, StepPlayer, Tabs } from '../components/Plan';
-import { AimGuideSteps, AimPanel, AimSwitch, GuideLegend, HarvestReplayView } from '../components/Replay';
+import { BeforeAfter, gainCallouts, StatStrip, StepList, StepPlayer, Tabs, type TownByAim } from '../components/Plan';
+import { AimGuideSteps, AimPanel, AimSwitch, GuideLegend, HarvestReplayView, townByAimOf } from '../components/Replay';
 import { Scene, SimWait, Stage } from '../components/Stage';
 import { BuildingIcon, UIIcon } from '../components/Icon';
 import { bdef } from '../lib/appdata';
@@ -22,7 +22,7 @@ import {
 import { launchInfoOf } from '../components/Launch';
 import { BuildingPicker } from '../components/BuildingPicker';
 import { pickOrder } from '../lib/buildPick';
-import { helperChange, helperScore } from '../components/Replay';
+import { helperChange } from '../components/Replay';
 import { DEMO_SECONDS, demoSearchRequest } from '../lib/demo';
 import { overlays, OverlayToggles, wholeMap } from './Town';
 
@@ -84,7 +84,7 @@ export function GoalPicker({ disabled }: { disabled: boolean }) {
   );
 }
 
-function SearchForm({ running, run, stop }: { running: boolean; run: () => void; stop: () => void }) {
+function SearchForm({ running, run }: { running: boolean; run: () => void }) {
   const m = map.value!;
   const [pickTop, pickRest] = useMemo(() => pickOrder(town.value, m.plannable), [town.value, m.plannable]);
   return (
@@ -136,14 +136,19 @@ function SearchForm({ running, run, stop }: { running: boolean; run: () => void;
       <ScaffoldPicker />
       <GoalPicker disabled={running} />
       <div class="row">
-        {running
-          ? <button type="button" class="btn" onClick={stop}>Stop</button>
-          : <button type="submit" class="btn btn-primary btn-l"><UIIcon name="bolt" /> Search for {seconds.value} seconds</button>}
+        {/* while it runs, Stop sits on the live stats above */}
+        <button type="submit" class="btn btn-primary btn-l search-go" disabled={running}><UIIcon name="bolt" /> {running ? 'Searching…' : `Search for ${seconds.value} seconds`}</button>
       </div>
     </form>
   );
 }
 
+/** Scroll so `el` sits just below the sticky masthead, whose height changes with the window's width (125-177 px on a
+ *  phone), so a fixed scroll-margin cannot clear it. */
+function belowMasthead(el: Element) {
+  const under = document.querySelector('.masthead')?.getBoundingClientRect().bottom ?? 0;
+  scrollTo({ top: Math.max(0, scrollY + el.getBoundingClientRect().top - under - 12), behavior: reducedMotion.value ? 'auto' : 'smooth' });
+}
 
 export function Optimise() {
   const m = map.value!;
@@ -160,11 +165,28 @@ export function Optimise() {
   useEffect(() => { engine.warm?.(); return stopSearch; }, []);
 
   const run = async () => {
+    // where the keyboard was when the search started: the form's Search button, or (the demo) its Next button
+    const from = document.activeElement;
+    const fromForm = !!from && (from.classList.contains('search-go') || !!from.closest('.side form'));
     setError(null); setProgress(null);
     hist.current = [];
     setRunAim(aimMode.value);
     proposal.value = null;
     setRunning(true);
+    // the live stats sit above the form, and the keyboard goes to their Stop button (the Search button it was on is now
+    // disabled). The page stays where the player has it; only on a phone, when the stats are wholly off screen, are they
+    // brought into view (scripts/demo-scroll-check.mjs holds a desktop page still)
+    setTimeout(() => {
+      // only when the search was started from the form (the demo's Next would otherwise hand a second Enter to Stop)
+      if (fromForm) {
+        document.querySelector<HTMLButtonElement>('.stop-search')?.focus({ preventScroll: true });
+      }
+      const h = document.getElementById('prog-h');
+      const r = h?.getBoundingClientRect();
+      if (h && r && matchMedia('(max-width: 560px)').matches && (r.top >= innerHeight || r.bottom <= 0)) {
+        belowMasthead(h.closest('.panel-head') ?? h); // the whole header row: its Stop button is taller than the heading
+      }
+    }, 150);
     try {
       // a search starts from the save's launch (searchScoreOpts: no tuned launch), in the chosen aim mode and goal
       const res = await runSearch({
@@ -174,11 +196,27 @@ export function Optimise() {
       if (res) {
         tab.value = 'compare';
         setActive(0);
+        // the result's headline replaces the form, which is gone: scrolled down to the live stats or the Search button, it
+        // would land above the window or under the sticky masthead, so it is brought into view below the masthead
+        setTimeout(() => {
+          const h = document.querySelector('.proposal-title h1');
+          const r = h?.getBoundingClientRect();
+          const under = document.querySelector('.masthead')?.getBoundingClientRect().bottom ?? 0;
+          if (h && r && (r.top < under || r.top >= innerHeight)) belowMasthead(h);
+          // the Stop button the keyboard was on is gone: the result's headline takes it
+          if (h instanceof HTMLElement && (document.activeElement === document.body || !document.activeElement)) h.focus({ preventScroll: true });
+        }, 50);
       }
     } catch (e) {
       if ((e as Error).name !== 'AbortError') setError((e as Error).message);
     } finally {
       setRunning(false);
+      // stopped (no result): the keyboard goes back to the Search button, as the Stop button it was on is gone
+      setTimeout(() => {
+        if (!proposal.value && (document.activeElement === document.body || !document.activeElement)) {
+          document.querySelector<HTMLButtonElement>('.search-go')?.focus({ preventScroll: true });
+        }
+      }, 50);
     }
   };
   // the layout goes to the editor with the launch, worker order and Gold Mine staff it was scored at (undoable)
@@ -206,6 +244,18 @@ export function Optimise() {
   const repAfter = useAsync<HarvestBundle>(() => (prop ? harvestFor(prop.layout, prop.planned, { ...opts, launch: prop.launch, staff: prop.evaluation.sim?.staff }, town.value) : null), [prop, aimMode.value, simFps.value]);
 
   const saveEval = useAsync<Evaluation>(() => (prop ? engine.evaluate(saveLayout(), [], { ...scoreOpts(), launch: undefined, staff: undefined }) : null), [prop, simFps.value]);
+  // what the town makes in both aims, now and proposed (the helper at its own best launch): the headline's unit, for the
+  // strip's other-aim figure and the title's two aims. The aim view's scores are the search's totals, which also take
+  // off layout-rule penalties and the cost of each move.
+  const townByAim = useAsync<TownByAim>(() => {
+    const b = repBefore.value?.aim, a = repAfter.value?.aim;
+    if (!prop || !b || !a) return null;
+    // both layouts at the proposal's launch and staff, as the headline scores them (pe.save); the helper at each
+    // layout's own best launch
+    const o = { ...opts, launch: prop.launch, staff: prop.evaluation.sim?.staff };
+    return Promise.all([townByAimOf(b, saveLayout(), [], o), townByAimOf(a, prop.layout, prop.planned, o)])
+      .then(([before, after]) => ({ before, after }));
+  }, [repBefore.value, repAfter.value]);
   const hb = repBefore.value?.view.check[aimMode.value], ha = repAfter.value?.view.check[aimMode.value];
   const vals = econ.value ? { ...econ.value.values, ...scoring.value.values } : null;
   // the demo's walk-through asks for a search of DEMO_SECONDS from the save (lib/demo.ts)
@@ -215,21 +265,22 @@ export function Optimise() {
     seconds.value = DEMO_SECONDS;
     fromEdits.value = false;
     void run();
-    // the live stats sit under the form. The page stays where the player has it; only on a phone, when the stats are
-    // wholly off screen, are they brought into view while the demo searches
-    setTimeout(() => {
-      const h = document.getElementById('prog-h');
-      const r = h?.getBoundingClientRect();
-      if (h && r && matchMedia('(max-width: 560px)').matches && (r.top >= innerHeight || r.bottom <= 0)) {
-        h.scrollIntoView({ block: 'nearest', behavior: reducedMotion.value ? 'auto' : 'smooth' });
-      }
-    }, 150);
   }, [demoSearchRequest.value]);
   const pins = useMemo(() => (prop ? gainCallouts(prop.evaluation.buildings, hb, ha, saveEval.value?.relations, prop.evaluation.relations, vals) : []),
     [prop, hb, ha, saveEval.value]);
 
 
   if (!prop) {
+    const live = (
+      <section class="panel" aria-labelledby="prog-h">
+        <header class="panel-head">
+          <h2 id="prog-h">{running ? <><span class="live-dot" aria-hidden="true" />Searching</> : 'Last search'}</h2>
+          {running ? <button type="button" class="btn btn-s stop-search" onClick={stopSearch}>Stop</button> : null}
+        </header>
+        <SearchLive p={progress} h={hist.current} running={running} aim={runAim} map={m} />
+        <p class="hint">A search runs its whole time unless you stop it, and a stopped search keeps nothing. More time usually finds a slightly better layout.</p>
+      </section>
+    );
     return (
       <div class="workspace">
         <Stage label="Your town" tools={<OverlayToggles />} foot={<Legend />}>
@@ -238,18 +289,14 @@ export function Optimise() {
             selected={selected.value} onSelect={(id) => { selected.value = id; }} label="Your layout as it stands" />
         </Stage>
         <aside class="side">
+          {/* a running search's live stats come first, where the Search button was: below the form they were off screen */}
+          {running ? live : null}
           <section class="panel" aria-labelledby="opt-h">
             <header class="panel-head"><h2 id="opt-h">Search for a better layout</h2></header>
-            <SearchForm running={running} run={run} stop={stopSearch} />
+            <SearchForm running={running} run={run} />
             {error ? <p class="error" role="alert">{error}</p> : null}
           </section>
-          {running || progress ? (
-            <section class="panel" aria-labelledby="prog-h">
-              <header class="panel-head"><h2 id="prog-h">{running ? <><span class="live-dot" aria-hidden="true" />Searching</> : 'Last search'}</h2></header>
-              <SearchLive p={progress} h={hist.current} running={running} aim={runAim} map={m} />
-              <p class="hint">Every search runs its whole time: there is no early stop. More time usually finds a slightly better layout.</p>
-            </section>
-          ) : null}
+          {!running && progress ? live : null}
         </aside>
       </div>
     );
@@ -266,26 +313,29 @@ export function Optimise() {
   const propLaunch = proposalLaunch(prop);
   const propLi = propLaunch ? launchInfoOf(propLaunch, pe) : null;
   const aimAfter = repAfter.value?.aim ?? null;
-  const helperGain = aimAfter ? helperScore(aimAfter) - aimAfter.scores.human : 0;
+  const both = townByAim.value?.after ?? null;
+  const helperGain = both ? both.scripted - both.human : 0;
 
   return (
     <div class="proposal-view">
       <header class="proposal-head">
         <div class="proposal-title">
-          <h1>{better <= 0.05 ? 'Nothing better turned up this time'
+          <h1 tabIndex={-1}>{better <= 0.05 ? 'Nothing better turned up this time'
             : gain > 0.05 ? <>A better town: <span class="up">{signedScore(gain)}</span> {pe.econ ? 'gold equivalents an hour' : 'points'}</>
             : fixed > 0 ? <>A better layout: {plural(fixed, 'layout rule problem')} fixed</> : 'A better layout'}</h1>
-          {aimAfter ? (
+          {aimAfter && both ? (
             <>
-              <p class="aim-sum">By hand: <b>{score(aimAfter.scores.human)}</b>. With the helper aiming: <b>{score(helperScore(aimAfter))}</b>
-                {' '}<span class={helperGain >= 0 ? 'up' : 'down'}>({signedScore(helperGain)})</span> gold equivalents an hour.</p>
+              <p class="aim-sum">What the proposal makes by hand: <b>{score(both.human)}</b>. With the helper aiming: <b>{score(both.scripted)}</b>
+                {' '}<span class={helperGain >= 0 ? 'up' : 'down'}>({signedScore(helperGain)})</span> {pe.econ ? 'gold equivalents an hour' : 'points'}.</p>
               <p class="muted">{helperChange(aimAfter)}</p>
             </>
-          ) : <p class="muted">Working out both ways of aiming…</p>}
+          ) : townByAim.error || repAfter.error || repBefore.error
+            ? <p class="error">{townByAim.error ?? repAfter.error ?? repBefore.error}</p>
+            : <p class="muted">Working out both ways of aiming…</p>}
           <details class="search-details">
             <summary>Search details</summary>
             <ul>
-              <li>Compared with your save{searched ? `, searched for ${searched === 'human' ? 'aiming by hand' : 'the helper aiming'}` : ''}.</li>
+              <li>Compared with your save{searched ? `, searched for ${searched === 'human' ? 'aiming by hand' : 'the helper aiming'}` : ''}. Both are scored at the proposal's launch, so the save's figure here can differ from the one on the Town sheet (its own launch).</li>
               <li>{num(prop.iters)} trial moves{prop.timing ? ` in ${(prop.timing.elapsedMs / 1000).toFixed(1)} s (asked for ${Math.round(prop.timing.budgetMs / 1000)} s)` : ''}.</li>
               {propLi ? <li>Launch it was scored at: tile x {propLi.x_tile.toFixed(2)}, aim {propLi.angle_deg.toFixed(1)}°{propLi.order.length ? `, ${propLi.order.length} workers in a set order` : ''}.</li> : null}
               {aimAfter?.helper ? <li>The helper's own launch: tile x {aimAfter.helper.launchInfo.x_tile.toFixed(2)}, aim {aimAfter.helper.launchExact.angle_deg.toFixed(2)}°.</li> : null}
@@ -299,7 +349,7 @@ export function Optimise() {
         </div>
       </header>
       <StatStrip before={before} after={pe} moves={pe.relations.moved.length} steps={groups.length || pe.relations.moved.length} aim={aimMode.value}
-        helper={{ before: repBefore.value ? helperScore(repBefore.value.aim) : undefined, after: aimAfter ? helperScore(aimAfter) : undefined }} />
+        town={townByAim.value} />
 
       <div class="workspace">
         <Stage label="The proposal" tools={<Tabs label="How to show the proposal" value={tab.value} onChange={(v) => { tab.value = v; }}
@@ -346,7 +396,7 @@ export function Optimise() {
           <section class="panel side-tall" aria-labelledby="aim-h">
             <header class="panel-head"><h2 id="aim-h">How to aim the proposal</h2></header>
             {guide ? <AimGuideSteps g={guide} map={m} onShow={tab.value === 'aim' ? undefined : () => { tab.value = 'aim'; }} /> : null}
-            <AimPanel aim={repAfter.value?.aim} compare={repBefore.value?.aim} />
+            <AimPanel aim={repAfter.value?.aim} compare={repBefore.value?.aim} town={townByAim.value?.after} compareTown={townByAim.value?.before} />
           </section>
           <details class="panel fold">
             <summary class="panel-head"><h2>Every number, now and proposed</h2></summary>

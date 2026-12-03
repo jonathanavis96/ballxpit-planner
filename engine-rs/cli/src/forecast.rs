@@ -1,0 +1,301 @@
+//! `bxp forecast --request FILE [--out FILE]`: what one harvest gives, split into the parts that do not depend on the
+//! workers' path (the town's own ticks: harvester takes, regrowth; notes/harvest-model.md "Town tick") and the parts
+//! that do, each with the source of its spread.
+//!
+//! Request: {"save": PATH or the decoded save (the save before the harvest), "launch": [x, [ax, ay]], "order": [char]
+//! | null, "secs": town seconds from that save to the launch (LastHarvestWorldTime after - WorldTime before),
+//! "offline": the reload's idle credit among them (Player.log "Earning N seconds", BuildingMgr.OnSaveLoaded's steps),
+//! "offline_range": [lo, hi] when "offline" is only an estimate (two PCs' clocks: 3 Dec 15:34 said 13 where the
+//! Farms' ticks gave 11), each run draws its offline split from it; omitted or equal: the split is known,
+//! "save_after": PATH or the decoded save after the harvest: the harvesters' timers then give the offline split
+//! exactly (offline_from_timers), in place of "offline" and "offline_range", unless "offline_known": true (the
+//! split came from the game's Earning line: the fit is then only reported, as "offline_fit"),
+//! "aim_deg": the launch's angle error (uniform ±, degrees; 0 at a recorded launch, the measured error of the scripted
+//! aim before one), "runs": 64, "seed": 1, "fps", "frame_double", "frame_triple", "frame_jitter" (the measured frame
+//! times; defaults harvest.rs DEFAULT_*), "town_tick": true (false: the stock frozen at the launch, as before 3 Dec),
+//! "gold_game_spread": the band added to gold's p10/p90 (default 0.10, GOLD_GAME_SPREAD), "raw": true adds every run's totals}.
+//!
+//! Result: {"runs", "ticks_before_launch", "keys": {gold|wheat|wood|stone|completed: {"total": q, "harvesters": q,
+//! "workers": q, "regrown": q, "exact": bool, "spread": {"rolls": q, "frames": q, "phase": q, "offline": q, "aim": q},
+//! "why": [text]}}, "raw": {key: [total per run]}}; q is {median, p10, p90, mean, min, max}. "spread" holds the
+//! ensembles with one source varying and the others fixed: Gold Mine rolls (Random.Range, never seeded from the
+//! save), frame times (jitter and doubled frames: the workers' path), the world clock's phase at the launch (when the
+//! town ticks fall), the offline split (only with "offline_range"), the aim (only with "aim_deg").
+//!
+//! The workers' path is chaotic in the game itself, not only in the model: 3 Dec 08:44 and 08:55 had the same layout
+//! and launch to the bit, and Cohabitants' aim already differed by 1.2e-5 at its second bounce (0.43 s, same targets
+//! before it): only the frame times differed. In the simulator a frame-time change of 0.1 % (or one doubled frame
+//! more) gives another path after a few seconds, and with the frame times held constant every key is one number. So
+//! the frames' range is the real spread of what the game can give at this launch, not a model error; everything the
+//! path does not touch (regrowth, the town's harvesters before the workers reach their tiles) is exact.
+
+use bxp_engine::geometry::{owned_tiles, town_from_save};
+use bxp_engine::harvest::{self as hs, RunScratch};
+use bxp_engine::town::Town;
+use bxp_engine::towntick;
+use serde_json::{json, Value};
+
+/// Band added to gold's p10/p90 beyond the simulator's own spread ("gold_game_spread"). It is a model gap, not the
+/// game's randomness: #99 read it off 3 Dec 08:44 / 08:55 (654 and 793 gold), but those two harvests had other stock on
+/// 25 tiles, so they differ by path and rolls, which the ensemble already varies. Calibration on the 13 memory-traced
+/// harvests of 3 Dec (notes/harvest-model.md "Ranges"): the simulator's gold p10-p90 holds 7 of 13, its positions
+/// cluster at the ends (0.00-0.06, 0.98-1.00: too narrow, sometimes biased); with ±10 % 10 of 13.
+const GOLD_GAME_SPREAD: f64 = 0.10;
+
+fn splitmix(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E3779B97F4A7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+    z ^ (z >> 31)
+}
+
+fn unit(state: &mut u64) -> f64 {
+    (splitmix(state) >> 11) as f64 * 1.1102230246251565e-16
+}
+
+const KEYS: [&str; 5] = ["gold", "wheat", "wood", "stone", "completed"];
+
+fn quant(vals: &[f64]) -> Value {
+    let mut v = vals.to_vec();
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let q = |p: f64| -> f64 {
+        if v.is_empty() {
+            return 0.0;
+        }
+        let h = (v.len() - 1) as f64 * p;
+        let lo = h as usize;
+        let hi = (lo + 1).min(v.len() - 1);
+        v[lo] + (v[hi] - v[lo]) * (h - lo as f64)
+    };
+    let mean = if v.is_empty() { 0.0 } else { v.iter().sum::<f64>() / v.len() as f64 };
+    json!({"median": q(0.5), "p10": q(0.1), "p90": q(0.9), "mean": mean,
+           "min": v.first().copied().unwrap_or(0.0), "max": v.last().copied().unwrap_or(0.0)})
+}
+
+/// One run's totals per key: [total, harvesters, workers, regrown].
+fn metrics(p: &hs::Pack, r: &hs::RunResult) -> [[f64; 4]; 5] {
+    let mut out = [[0.0f64; 4]; 5];
+    out[0][0] = r.gold as f64;
+    out[0][2] = r.gold as f64;
+    for i in 0..p.n {
+        let k = match p.res[i] {
+            1 => 1,
+            2 => 2,
+            3 => 3,
+            _ => continue,
+        };
+        out[k][2] += r.took[i] as f64;
+        if !r.ttook.is_empty() {
+            out[k][1] += r.ttook[i] as f64;
+            out[k][3] += r.regrown[i] as f64;
+        }
+    }
+    for k in 1..4 {
+        out[k][0] = out[k][1] + out[k][2];
+    }
+    let done = (0..p.n).filter(|&i| p.need[i] > 0 && p.bps[i] != 0 && r.bp[i] >= p.need[i]).count();
+    out[4][0] = done as f64;
+    out[4][2] = done as f64;
+    out
+}
+
+fn spread(v: &Value) -> f64 {
+    v["p90"].as_f64().unwrap_or(0.0) - v["p10"].as_f64().unwrap_or(0.0)
+}
+
+pub fn cmd_forecast(args: &[String]) -> i32 {
+    let gd = super::game_data();
+    let req = super::read_json(super::opt(args, "--request").expect("--request FILE"));
+    let save = match &req["save"] {
+        Value::String(p) => super::read_json(&super::repo().join(p).to_string_lossy()),
+        v => v.clone(),
+    };
+    let town = Town::from_value(save).expect("save");
+    let l = town_from_save(&town, &[]);
+    let tiles = owned_tiles(&town, &[]);
+    let stage: Vec<bool> = l.iter().map(|b| !b.planned).collect();
+    let staff = std::collections::BTreeMap::new();
+    let fo = hs::FieldOpts {
+        staff: Some(staff.clone()),
+        fps: req["fps"].as_f64(),
+        frame_jitter: req["frame_jitter"].as_f64(),
+        frame_double: req["frame_double"].as_f64(),
+        frame_triple: req["frame_triple"].as_f64(),
+        ..Default::default()
+    };
+    let field = hs::Field::new(&gd, &l, &tiles, &town, Some(stage.clone()), &fo);
+    let order: Option<Vec<String>> =
+        req["order"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect());
+    let crew = hs::crew_from_save(&town, &[], order.as_deref());
+    let (ce, sm) = hs::town_bonuses(&gd, &l, Some(&stage));
+    let secs = req["secs"].as_f64().unwrap_or(0.0).max(0.0) as i64;
+    let mut offline = (req["offline"].as_f64().unwrap_or(0.0).max(0.0) as i64).min(secs);
+    let plan = towntick::idle_plan(&gd, &l, &town, Some(&stage), &staff);
+    // the save after the harvest settles the offline split exactly: the town's harvesters stand still offline, so
+    // their timers gained the online seconds only (offline_from_timers)
+    let after = match &req["save_after"] {
+        Value::String(p) => Some(super::read_json(&super::repo().join(p).to_string_lossy())),
+        Value::Null => None,
+        v => Some(v.clone()),
+    };
+    let mut off_from = "the request";
+    let mut timer_fit: Option<Value> = None;
+    // "offline_known": the request's split is the game's own (Player.log's Earning line): the fit is reported, not used
+    let known = req["offline_known"].as_bool().unwrap_or(false);
+    if let Some(a) = after.as_ref() {
+        if let Some(fit) = towntick::offline_from_timers(&plan, &l, &town, a, secs) {
+            timer_fit = Some(json!({"offline": fit.0, "online_ticks": fit.1, "harvesters_agreeing": fit.2, "total_secs": fit.3, "used": !known}));
+            if !known {
+                offline = fit.0;
+                off_from = "the harvesters' timers in the saves before and after";
+            }
+        }
+    }
+    if known {
+        off_from = "the game's Earning line";
+    }
+    // the offline split's range: [lo, hi] when it is an estimate, else the one value
+    let (off_lo, off_hi) = match req["offline_range"].as_array() {
+        Some(a) if a.len() == 2 && off_from == "the request" => {
+            let lo = (a[0].as_f64().unwrap_or(offline as f64).max(0.0) as i64).min(secs);
+            let hi = (a[1].as_f64().unwrap_or(offline as f64).max(0.0) as i64).min(secs);
+            (lo.min(hi).min(offline), hi.max(lo).max(offline))
+        }
+        _ => (offline, offline),
+    };
+    let tick_on = req["town_tick"].as_bool().unwrap_or(true);
+    // one Pack per offline split (the stock and timers at the launch differ); [offline - off_lo] is the given split
+    let mut packs: Vec<hs::Pack> = Vec::new();
+    let mut st_given = None;
+    let mut took_given = Vec::new();
+    for off in off_lo..=off_hi {
+        let mut st = towntick::TownTimers::from_save(&plan, &l, &town);
+        let took_before = towntick::project(&plan, &mut st, secs, off);
+        let stock: hs::Stock = plan.tiles.iter().map(|t| (t.i, st.held[t.i] as f64)).collect();
+        let mut p = hs::pack(&field, &crew, Some(&stock), ce, sm);
+        if tick_on {
+            p.tick = Some(std::sync::Arc::new(hs::TickPack { plan: plan.clone(), timer: st.timer.clone(), phase: None, prev_dt: p.dt }));
+        }
+        packs.push(p);
+        if off == offline {
+            st_given = Some(st);
+            took_given = took_before;
+        }
+    }
+    let st = st_given.expect("the given offline split is in its range");
+    let p0 = &packs[(offline - off_lo) as usize];
+    let (lx, [ax, ay]) = super::lxy(&req["launch"]);
+    let aim_deg = req["aim_deg"].as_f64().unwrap_or(0.0).abs();
+    let runs = req["runs"].as_u64().unwrap_or(64).max(1);
+    let seed = req["seed"].as_u64().unwrap_or(1);
+    // ensembles: 0 everything varies; 1 only the Gold Mine rolls; 2 only the frame times; 3 only the clock's phase;
+    // 4 only the offline split (with a range); 5 only the aim (with aim_deg)
+    let n_off = (off_hi - off_lo + 1) as u64;
+    let mut rows: Vec<Vec<[[f64; 4]; 5]>> = vec![Vec::new(); 6];
+    let mut sc = RunScratch::default();
+    for e in 0..6usize {
+        if (e == 4 && n_off == 1) || (e == 5 && aim_deg == 0.0) {
+            continue;
+        }
+        for k in 0..runs {
+            let s = seed.wrapping_mul(100003).wrapping_add(k);
+            sc.frame_seed = if e == 0 || e == 2 { None } else { Some(seed) };
+            sc.roll_seed = if e == 0 || e == 1 { None } else { Some(seed) };
+            sc.tick_phase = if e == 0 || e == 3 { None } else { Some(0.5) };
+            let mut z = s ^ 0x6F66_666C_696E_6521;
+            let p = if (e == 0 || e == 4) && n_off > 1 { &packs[(splitmix(&mut z) % n_off) as usize] } else { p0 };
+            let (rax, ray) = if (e == 0 || e == 5) && aim_deg > 0.0 {
+                let d = (unit(&mut z) * 2.0 - 1.0) * aim_deg.to_radians();
+                let (c, sn) = (d.cos(), d.sin());
+                (ax * c - ay * sn, ax * sn + ay * c)
+            } else {
+                (ax, ay)
+            };
+            let r = hs::run_full(p, lx, rax, ray, s, false, None, &mut sc, None, None);
+            rows[e].push(metrics(p, &r));
+        }
+    }
+    let names = ["total", "harvesters", "workers", "regrown"];
+    let mut keys = serde_json::Map::new();
+    for (ki, key) in KEYS.iter().enumerate() {
+        let mut o = serde_json::Map::new();
+        for (c, name) in names.iter().enumerate() {
+            if ki == 0 || ki == 4 {
+                if c != 0 {
+                    continue;
+                }
+            }
+            let v: Vec<f64> = rows[0].iter().map(|m| m[ki][c]).collect();
+            o.insert(name.to_string(), quant(&v));
+        }
+        let mut why: Vec<String> = Vec::new();
+        if ki == 0 {
+            // the game's own gold spread is wider than the simulator's: 3 Dec 08:44 and 08:55, the same layout and
+            // launch to the bit, gave 654 and 793 (~±10 %). The total's p10/p90 carry that band; the simulator's
+            // own are kept as sim_p10/sim_p90.
+            let band = req["gold_game_spread"].as_f64().unwrap_or(GOLD_GAME_SPREAD).max(0.0);
+            if band > 0.0 {
+                let t = o.get_mut("total").unwrap();
+                let (lo, hi) = (t["p10"].as_f64().unwrap(), t["p90"].as_f64().unwrap());
+                t["sim_p10"] = json!(lo);
+                t["sim_p90"] = json!(hi);
+                t["p10"] = json!(lo * (1.0 - band));
+                t["p90"] = json!(hi * (1.0 + band));
+                why.push(format!("±{:.0} % beyond the simulator's {:.0}-{:.0}: the simulator's gold spread alone held 7 of 13 traced harvests, ±10 % 10 of 13 (a model gap)", band * 100.0, lo, hi));
+            }
+        }
+        let tot = o["total"].clone();
+        // exact: the same in every run (not only between p10 and p90)
+        let exact = tot["max"].as_f64().unwrap_or(0.0) - tot["min"].as_f64().unwrap_or(0.0) < 0.5;
+        let mut sp = serde_json::Map::new();
+        let why_before = why.len();
+        for (e, src) in [(1usize, "rolls"), (2, "frames"), (3, "phase"), (4, "offline"), (5, "aim")] {
+            if rows[e].is_empty() {
+                continue;
+            }
+            let v: Vec<f64> = rows[e].iter().map(|m| m[ki][0]).collect();
+            let q = quant(&v);
+            let w = spread(&q);
+            if w >= 0.5 {
+                why.push(match src {
+                    "rolls" => format!("Gold Mine rolls (Random.Range, not in the save): {:.0}-{:.0} with the path fixed", q["p10"].as_f64().unwrap(), q["p90"].as_f64().unwrap()),
+                    "frames" => format!("the workers' path: {:.0}-{:.0} over the game's frame times, the rest fixed. Chaotic in the game too (3 Dec 08:44 / 08:55, one layout and launch: aims 1e-5 apart by the 2nd bounce), so this range is the game's own, not a model error", q["p10"].as_f64().unwrap(), q["p90"].as_f64().unwrap()),
+                    "phase" => format!("the world clock's phase at the launch (when the town's ticks fall): {:.0}-{:.0} with the path and rolls fixed", q["p10"].as_f64().unwrap(), q["p90"].as_f64().unwrap()),
+                    "offline" => format!("the offline split before the launch, an estimate ({off_lo}-{off_hi} s): {:.0}-{:.0}", q["p10"].as_f64().unwrap(), q["p90"].as_f64().unwrap()),
+                    _ => format!("the aim (±{aim_deg} degrees): {:.0}-{:.0}", q["p10"].as_f64().unwrap(), q["p90"].as_f64().unwrap()),
+                });
+            }
+            sp.insert(src.into(), q);
+        }
+        if exact {
+            why.push("the same in every run: exact".into());
+        } else if why.len() == why_before {
+            why.push("only with the path, the rolls and the clock's phase varying together (e.g. a harvester's take \
+                      after the workers drained some of its tiles)".into());
+        }
+        o.insert("exact".into(), json!(exact));
+        o.insert("spread".into(), Value::Object(sp));
+        o.insert("why".into(), json!(why));
+        keys.insert(key.to_string(), Value::Object(o));
+    }
+    let harv: Vec<Value> = plan
+        .harv
+        .iter()
+        .map(|h| {
+            json!({"id": l[h.i].id, "type": l[h.i].ty, "res": hs::rname(h.res), "units": h.units, "every": h.tgt,
+                   "tiles": h.reach[0].iter().map(|&j| l[j].id).collect::<Vec<_>>(), "tiles_after_upgrade": h.reach[1].iter().map(|&j| l[j].id).collect::<Vec<_>>(), "timer_at_launch": st.timer[h.i], "took_before_launch": took_given[h.i]})
+        })
+        .collect();
+    let mut out = json!({"runs": runs, "secs": secs, "offline": offline, "offline_range": [off_lo, off_hi],
+                         "offline_from": off_from, "offline_fit": timer_fit,
+                         "aim_deg": aim_deg, "ticks_before_launch": secs - offline, "town_tick": p0.tick.is_some(),
+                         "harvesters": harv, "keys": Value::Object(keys)});
+    if req["raw"].as_bool().unwrap_or(false) {
+        let raw: serde_json::Map<String, Value> =
+            KEYS.iter().enumerate().map(|(ki, k)| (k.to_string(), json!(rows[0].iter().map(|m| m[ki][0]).collect::<Vec<f64>>()))).collect();
+        out["raw"] = Value::Object(raw);
+    }
+    super::out_or_print(args, &out.to_string());
+    0
+}

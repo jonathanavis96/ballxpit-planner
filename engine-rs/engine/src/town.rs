@@ -3,6 +3,7 @@
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::sync::Arc;
 
 /// A launch: world x, aim vector (y up) and optionally the worker order.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -50,7 +51,7 @@ fn resmap(v: Option<&Value>) -> IndexMap<String, f64> {
     m
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TownBuilding {
     pub id: i64,
     /// String(b.type)
@@ -67,12 +68,16 @@ pub struct TownBuilding {
     pub state_val: Value,
     pub scaffold_bounces_needed: Option<f64>,
     pub held_resources: Option<IndexMap<String, f64>>,
+    /// CurTaskSecs: a resource tile's regrowth timer, a harvester's visit timer (seconds; None when missing).
+    pub cur_task_secs: Option<f64>,
     pub worker_char: Value,
+    /// LauncherAimDir (decode_save's launcher_aim: [x, y] or {"$items": [x, y]}); None when missing.
+    pub launcher_aim: Option<[f64; 2]>,
     /// The tiles it covers (decode_save's "cells"; empty when the save JSON has none).
     pub cells: Vec<(i64, i64)>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TownChar {
     pub ty: String,
     pub unlocked: Value,
@@ -92,14 +97,14 @@ impl TownChar {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Chunk {
     pub cx: i64,
     pub cy: i64,
     pub purchased: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Blueprint {
     pub ty: String,
     pub has: Value,
@@ -107,7 +112,8 @@ pub struct Blueprint {
 
 #[derive(Clone, Debug)]
 pub struct Town {
-    pub raw: Value,
+    /// The save JSON as read (shared: a virtual save is a clone of the town, and this is most of its size).
+    pub raw: Arc<Value>,
     pub cur_day: Value,
     pub resources: IndexMap<String, f64>,
     pub total_resources_ever: IndexMap<String, f64>,
@@ -145,7 +151,11 @@ impl Town {
                     state_val: st.unwrap_or(Value::Null),
                     scaffold_bounces_needed: f(b.get("scaffold_bounces_needed")),
                     held_resources: b.get("held_resources").map(|h| resmap(Some(h))),
+                    cur_task_secs: f(b.get("cur_task_secs")),
                     worker_char: b.get("worker_char").cloned().unwrap_or(Value::Null),
+                    launcher_aim: b.get("launcher_aim").and_then(|v| v.get("$items").or(Some(v))).and_then(|v| v.as_array()).and_then(|a| {
+                        Some([a.first()?.as_f64()?, a.get(1)?.as_f64()?])
+                    }),
                     cells: b
                         .get("cells")
                         .and_then(|c| c.as_array())
@@ -217,7 +227,7 @@ impl Town {
             blueprints,
             char_worker_order,
             last_harvest,
-            raw: v,
+            raw: Arc::new(v),
         })
     }
 

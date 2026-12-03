@@ -87,6 +87,15 @@ export function createEngine(wasm, gamedata) {
       JSON.parse(wrap(() => e.pocketCheck(T(town), J(L), J(opts), J(launch), runs, mode, buildAll))),
     buyNext: (town, opts = {}, onProgress = null) =>
       JSON.parse(wrap(() => e.buyNext(T(town), J(opts), (d, t, w) => { if (onProgress) onProgress(d, t, w); }))),
+    // Buy next as a job of task batches on several workers (app.rs buyNextStart): the coordinator's steps, a helper's
+    // batch and tasks; results cross as the task wire's JSON strings.
+    buyNextStart: (town, opts = {}) => JSON.parse(wrap(() => e.buyNextStart(T(town), J(opts)))),
+    buyNextResume: (id, results) => JSON.parse(wrap(() => e.buyNextResume(id, results))),
+    buyNextBatch: (id) => wrap(() => e.buyNextBatch(id)),
+    buyNextLoad: (opts, id, batch) => wrap(() => e.buyNextLoad(J(opts), id, batch)),
+    buyNextTask: (id, i) => wrap(() => e.buyNextTask(id, i)),
+    buyNextDrop: (id) => e.buyNextDrop(id),
+    buyNextTicks: () => JSON.parse(e.buyNextTicks()),
     pocketSpans: (paths, shapes = null, box = 2.25) => JSON.parse(wrap(() => e.pocketSpans(J(paths), J(shapes), box))),
   };
   return api;

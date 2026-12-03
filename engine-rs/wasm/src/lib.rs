@@ -58,6 +58,8 @@ pub struct WasmEngine {
     gd: Arc<GameData>,
     /// The town setTown cached: a town argument of "" means this one (the web app's worker sends it once per save).
     town: RefCell<Option<Arc<Town>>>,
+    /// Buy next in Web Workers (app.rs buyNextStart ...): the job (its coordinator) and a helper's batch.
+    buy: RefCell<app::BuyWorker>,
 }
 
 impl WasmEngine {
@@ -84,7 +86,7 @@ fn rel_json(r: &bxp_engine::score::Rel) -> Value {
 impl WasmEngine {
     #[wasm_bindgen(constructor)]
     pub fn new(gamedata_json: &str) -> Result<WasmEngine, JsValue> {
-        Ok(WasmEngine { gd: Arc::new(GameData::from_json_str(gamedata_json).map_err(err)?), town: RefCell::new(None) })
+        Ok(WasmEngine { gd: Arc::new(GameData::from_json_str(gamedata_json).map_err(err)?), town: RefCell::new(None), buy: RefCell::new(Default::default()) })
     }
 
     /// setTown(town): cache the town for the calls that take "" as their town.

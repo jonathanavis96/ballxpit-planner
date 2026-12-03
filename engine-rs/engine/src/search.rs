@@ -56,6 +56,10 @@ pub trait Scorer {
 pub const REPAIR_P: f64 = 0.3;
 pub const REPAIR_WIN: i64 = 7;
 pub const REPAIR_MAX_DISPLACED: usize = 2;
+/// layout.BOUNCE_PATH_P: share of the repairs of a tile out of its harvesters' range that try the bounce path instead
+/// (next to a building the harvest hits reliably; the tile rule passes a tile bounced there, the maintainer 3 Dec). Without
+/// it a boulder could only go into the Theater's range, full on the 15:22 save of 3 Dec (17 boulders), and 2 ended dead.
+pub const BOUNCE_PATH_P: f64 = 0.5;
 
 /// layout.search's occupants: ascending indices of the buildings other than k on the cells of mask m.
 fn occupants(owner: &[i32], m: &[usize], k: usize) -> Vec<usize> {
@@ -296,6 +300,7 @@ pub fn anneal<'s>(
     let pairs: &[(usize, Vec<usize>)] = rep_info.map(|r| &r.pairs[..]).unwrap_or(&[]);
     let btiles: &[usize] = rep_info.map(|r| &r.btiles[..]).unwrap_or(&[]);
     let thr_hit = rep_info.map(|r| r.thr_hit).unwrap_or(0.0);
+    let thr_b = rep_info.map(|r| r.thr_b).unwrap_or(0.0);
     let hs_of: FxHashMap<usize, Vec<usize>> = pairs.iter().cloned().collect();
     let mov_t: Vec<bool> = (0..cur.len()).map(|i| opts.movable.as_ref().map(|m| m.contains(&cur[i].id)).unwrap_or(true)).collect();
     let tmpl: Option<Bld> = cur.first().cloned();
@@ -464,19 +469,27 @@ pub fn anneal<'s>(
         let mut broken: Vec<usize> = Vec::new();
         let mut weak: Vec<usize> = Vec::new();
         let mut hot: Vec<usize> = Vec::new();
+        // the accepted state's harvest, when it has the runs' hit shares (layout.repair_lists `sim`)
+        let hv_acc = if thr_hit != 0.0 { scorer.accepted_harvest().filter(|hv| !hv.hit.is_empty()) } else { None };
         for (t, hs) in pairs {
             if mov_t[*t] && !hs.iter().any(|&h| in_range(gd, &cur[h], &cur[*t])) {
+                // out of range but bounced reliably: it keeps the tile rule (the bounce path), nothing to repair
+                if let Some(hv) = &hv_acc {
+                    if hv.bounces[*t] >= thr_b && hv.hit[*t] >= thr_hit {
+                        continue;
+                    }
+                }
                 broken.push(*t);
             }
         }
-        if !btiles.is_empty() && thr_hit != 0.0 {
-            if let Some(hv) = scorer.accepted_harvest() {
+        if let Some(hv) = &hv_acc {
+            {
                 for &t in btiles {
                     if mov_t[t] && hv.hit[t] < thr_hit {
                         weak.push(t);
                     }
                 }
-                if !weak.is_empty() {
+                if !weak.is_empty() || !broken.is_empty() {
                     for (k, b) in cur.iter().enumerate() {
                         if !b.planned && bounces(gd, &b.ty) && hv.bounces[k] >= 1.0 && hv.hit[k] >= thr_hit {
                             hot.push(k);
@@ -489,7 +502,12 @@ pub fn anneal<'s>(
             let cand: Vec<usize> = broken.iter().chain(weak.iter()).copied().collect();
             let t = *rnd.choice(&cand);
             ai = t;
-            match hs_of.get(&t) {
+            // a tile with harvesters tries the bounce path in BOUNCE_PATH_P of its repairs (when a hot building exists)
+            let bounce_path = match hs_of.get(&t) {
+                None => true,
+                Some(_) => !hot.is_empty() && rnd.random() < BOUNCE_PATH_P,
+            };
+            match if bounce_path { None } else { hs_of.get(&t) } {
                 None => {
                     if hot.is_empty() {
                         continue;

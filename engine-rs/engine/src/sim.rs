@@ -7,7 +7,7 @@ use crate::economy::{opts_with, HarvestModel, StockParam, Values};
 use crate::fdlibm::{atan2, cos, degrees, radians, sin};
 use crate::geometry::{cells_of, tkey, tx, ty, Bld, Tiles};
 use crate::harvest::{
-    aim_launches, alive_of, crew_from_save, ensemble_stock, first_hits, pack, raycast_pack, run_with, sample_stock, town_bonuses,
+    aim_launches, alive_of, crew_from_save, ensemble_stock, ensemble_stock_trap, first_hits, pack, raycast_pack, run_with, sample_stock, town_bonuses,
     AimMode, AimSpec, Dist, Ensemble, Field, LaunchXY, PyRandom, RunScratch, Worker, BOTTOM,
 };
 use crate::py::{py_fmt_f, py_fmt_g, py_hypot, py_round_to, py_sum};
@@ -201,14 +201,34 @@ pub fn harvest_fn<'a>(
         }
         let checking = ctx.check_runs.get().filter(|c| *c > 0).is_some();
         key.push(checking as u8);
+        // Gatherer's Huts (gatherer.rs): their directions, aim mode, and whether an unaimed one can be aimed yet
+        let huts = crate::gatherer::has_hut(l);
+        if huts {
+            for (id, d) in ctx.hut_aim.iter() {
+                push_i(&mut key, *id);
+                push_f(&mut key, *d);
+            }
+            key.push(ctx.hut_mode as u8);
+            key.push(ctx.values_cache.borrow().is_some() as u8);
+        }
+        let rule_on = (!checking || ctx.check_trap.get()) && trap_rule_on(ctx);
+        key.push(rule_on as u8);
         if let Some(r) = ctx.hcache.borrow().get(&key) {
             return r.clone();
         }
         let stage = stage_of(l, bmask);
         let field = Field::new(&ctx.gd, l, tiles, &ctx.town, Some(stage.clone()), &ctx.field_opts());
+        let rule = if rule_on { trap_rule(ctx, &field.res) } else { None };
         let crew = stage_crew(ctx, l, bmask, launch);
         let (ce, sm) = town_bonuses(&ctx.gd, l, Some(&stage));
-        let r = Rc::new(ensemble_stock(&field, &crew, (launch.x, launch.aim), sp, runs, if checking { CHECK_SEED } else { 0 }, ce, sm, Some(score_launches(ctx, launch, Some(runs))), None));
+        // a staffed hut runs first: the main harvest sees the tiles it drains drained, and its income is added
+        let (pxs, sp2) = if huts { crate::gatherer::proxies(ctx, &field, l, bmask, sp, sm) } else { (Vec::new(), Vec::new()) };
+        let spm: &[StockParam] = if pxs.is_empty() { sp } else { &sp2 };
+        let mut e = ensemble_stock_trap(&field, &crew, (launch.x, launch.aim), spm, runs, if checking { CHECK_SEED } else { 0 }, ce, sm, Some(score_launches(ctx, launch, Some(runs))), None, rule.as_ref());
+        if !pxs.is_empty() {
+            e = crate::gatherer::merge_huts(&field, &e, &pxs, opts_with(&ctx.opts).harvests_per_hour);
+        }
+        let r = Rc::new(e);
         let mut hc = ctx.hcache.borrow_mut();
         if hc.len() > 5000 {
             hc.clear();
@@ -216,6 +236,31 @@ pub fn harvest_fn<'a>(
         hc.insert(key, r.clone());
         r
     }))
+}
+
+/// The score's trap check (EconOpts trap_bounces; harvest::TrapRule) for a field whose buildings take `res_of`: None
+/// when it is off, or while the save's values are still being derived (values() scores the save first; the rule needs
+/// them). The values as layout.trap_runs weighs a run: wheat, wood, stone, gems taken, build points, Gold Mine gold.
+pub fn trap_rule_on(ctx: &ScoreCtx) -> bool {
+    crate::economy::opts_with(&ctx.opts).trap_bounces > 0.0 && ctx.values_cache.borrow().is_some()
+}
+
+pub fn trap_rule(ctx: &ScoreCtx, res_of: &[Option<String>]) -> Option<crate::harvest::TrapRule> {
+    let limit = crate::economy::opts_with(&ctx.opts).trap_bounces;
+    if !(limit > 0.0) {
+        return None;
+    }
+    let vc = ctx.values_cache.borrow();
+    let v = &vc.as_ref()?.0;
+    let g = |k: &str| v.get(k).copied().unwrap_or(0.0);
+    let w_took = res_of
+        .iter()
+        .map(|r| match r.as_deref() {
+            Some(k @ ("kWheat" | "kWood" | "kStone" | "kGem")) => g(k),
+            _ => 0.0,
+        })
+        .collect();
+    Some(crate::harvest::TrapRule { limit: limit as i32, w_took, w_bp: g("bp"), w_gold: v.get("kGold").copied().unwrap_or(1.0) })
 }
 
 /// Wheat fields built in the stage that none of the simulated harvests touched.
@@ -318,11 +363,11 @@ pub fn stage_mask(l: &[Bld], build_all: bool) -> Mask {
     m
 }
 
-fn field_for(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, stage: &[bool]) -> Field {
+pub fn field_for(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, stage: &[bool]) -> Field {
     Field::new(&ctx.gd, l, tiles, &ctx.town, Some(stage.to_vec()), &ctx.field_opts())
 }
 
-fn value_of(v: &Values, collected: &IndexMap<String, f64>, bp: f64, gold: f64, with_gold: bool) -> f64 {
+pub fn value_of(v: &Values, collected: &IndexMap<String, f64>, bp: f64, gold: f64, with_gold: bool) -> f64 {
     let s = py_sum(&collected.iter().map(|(k, u)| v.get(k).copied().unwrap_or(0.0) * u).collect::<Vec<_>>());
     let x = s + v.get("bp").copied().unwrap_or(f64::NAN) * bp;
     if with_gold {
@@ -501,6 +546,17 @@ pub fn best_launch(
             }
         }
         x += step_tiles * TILE;
+    }
+    if ctx.wedge {
+        // --wedge: the launches into a slot beside the launch line (wedge::entry_launches)
+        for (x, aim) in crate::wedge::entry_launches(&field, tiles, xr) {
+            let ln = Launch { x, aim, order: cur.order.clone() };
+            let v = val(&ln);
+            if v > bv {
+                best = ln;
+                bv = v;
+            }
+        }
     }
     log(format!(
         "  grid: best {} at x {}, {} deg",

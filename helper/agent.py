@@ -48,6 +48,7 @@ TASK_NAME = "BallxpitAgent"
 GAME_MONITOR = (0, 0, 2560, 1509)   # game-monitor rectangle inside the virtual desktop (scripts/act.ps1)
 READ_CHUNK = 8 << 20
 READY = b"BXPR"                     # the relay prints this once the agent listens
+BIND_REFUSED = b"BXPB"              # ... or this when the agent's bind was refused (try another port)
 KEEPALIVE = 20                      # seconds: an idle connection pings the agent (its idle limit is 120 s)
 
 
@@ -219,8 +220,35 @@ def copy_agent_files(ssh_host, work_name):
 def connect_ssh(ssh_host, work_name, max_secs=7200, inline=False, idle_secs=120, ready_timeout=60):
     """Copy the agent's files, start it through the relay (one ssh session that also carries a port forward to the
     agent's loopback socket on the game PC), connect. Returns (Conn, token)."""
-    import random
     copy_agent_files(ssh_host, work_name)
+    # A random loopback port can fall inside a range Windows reserves (Hyper-V / WinNAT excluded port ranges): the
+    # agent's bind is then refused ("forbidden by its access permissions", 3 Dec 05:19) and it exits at once. Another
+    # port is tried, up to START_TRIES times.
+    # Only that refusal (the relay's BIND_REFUSED mark) is retried: any other failure (ssh, the PC asleep, a compile
+    # error, no ready file) raises at once.
+    tries = []
+    for _ in range(START_TRIES):
+        try:
+            return _start_agent(ssh_host, work_name, max_secs, inline, idle_secs, ready_timeout)
+        except AgentNotStarted as e:
+            tries.append(f"port {e.port}: {e.detail}")
+    raise HostError(f"the agent on {ssh_host} could not bind a loopback port in {START_TRIES} tries: "
+                    + "; ".join(tries))
+
+
+START_TRIES = 3
+
+
+class AgentNotStarted(HostError):
+    """The agent's bind on its loopback port was refused (a Windows-reserved range, or the port taken): retryable."""
+
+    def __init__(self, port, detail):
+        super().__init__(f"the agent's bind on port {port} was refused: {detail}")
+        self.port, self.detail = port, detail
+
+
+def _start_agent(ssh_host, work_name, max_secs, inline, idle_secs, ready_timeout):
+    import random
     token = secrets.token_hex(16)
     rport = random.randint(49200, 64900)
     lport = _free_port()
@@ -247,10 +275,24 @@ def connect_ssh(ssh_host, work_name, max_secs=7200, inline=False, idle_secs=120,
     t = threading.Thread(target=ready, daemon=True)
     t.start()
     t.join(ready_timeout)
-    if got.get("mark") != READY:
+    mark = got.get("mark")
+    if mark != READY:
+        rest = b""
+        if mark == BIND_REFUSED:  # the relay wrote the agent's 'bind-refused ...' line after the mark, then exits
+            r = {}
+            rt = threading.Thread(target=lambda: r.setdefault("rest", proc.stdout.read()), daemon=True)
+            rt.start()
+            rt.join(10)
+            rest = r.get("rest") or b""
         proc.kill()
-        raise HostError(f"the agent on {ssh_host} did not start (got {got.get('mark')!r})"
-                        + (f": {_clixml_text(''.join(err))[-600:]}" if err else ""))
+        try:
+            proc.wait(timeout=5)  # reap it: no ssh zombie
+        except subprocess.TimeoutExpired:
+            pass
+        if mark == BIND_REFUSED:
+            raise AgentNotStarted(rport, rest.decode("utf-8", "replace").strip() or "bind-refused")
+        raise HostError(f"the agent on {ssh_host} did not start on port {rport} (got {mark!r})"
+                        + (f": {_clixml_text(''.join(err))}" if err else ""))
     sock = socket.create_connection(("127.0.0.1", lport), timeout=15)
     sock.settimeout(None)
     sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -421,7 +463,8 @@ class AgentHost(RemoteHost):
         o.setdefault("poll_ms", 150)
         h, png = self.call("menu_continue", timeout=o["menu_timeout"] + o["gone_timeout"] + 60, **o)
         res = {k: h.get(k) for k in ("menu_after", "clicked", "gone_after", "window", "click", "click_unix_ms",
-                                     "off_monitor", "log_count")}
+                                     "off_monitor", "log_count", "splash_clicks", "splash_armed_after",
+                                     "splash_skipped_click", "splash_gates", "splash_window_seen")}
         if png:
             res["screenshot"] = png
         return res

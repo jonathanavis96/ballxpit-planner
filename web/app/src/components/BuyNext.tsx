@@ -32,7 +32,9 @@ export function BuyNextPanel() {
   const { harvestsPerHour: hph, harvestsPerHourSource: hphSource } = req;
   const key = requestKey(req);
   const [view, setView] = useState<BuyNextView | null>(null);
-  const [prog, setProg] = useState<BuyNextProgress | null>(null);
+  // working from the first render, as the effect below sets it: starting at null drew the panel without its working
+  // line for a frame, then pushed everything under it down 52 px (layout shift 0.5 on desktop)
+  const [prog, setProg] = useState<BuyNextProgress | null>(() => ({ done: 0, what: 'the town as it is' }));
   const [err, setErr] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const [runKey, setRunKey] = useState(0);
@@ -131,7 +133,7 @@ export function BuyNextPanel() {
               <ul>{out.unranked.map((r) => <li key={r.key}><span>{r.label ?? r.name}</span>: <span class="muted">{r.skip ?? (r.gain_h !== undefined ? `${signedH(r.gain_h)}/h in the model` : '')}</span></li>)}</ul>
             </details>
           )}
-          <p class="hint">Values in gold equivalents per hour ({out.aim === 'scripted' ? 'helper aims' : 'aimed by hand'}): 1 wood = {num1(out.values.kWood)} gold, 1 stone = {num1(out.values.kStone)}, 1 wheat = {(out.values.kWheat ?? 0).toFixed(2)}. {out.market ? 'A Market is built, but its prices are not read yet, so costs use these values.' : 'No Market, so nothing can be bought for gold: costs use these values.'} Town now {num1(out.base.value)}/h. The same table: <code>python3 tools/buy_next.py</code>.</p>
+          <p class="hint">Values in gold equivalents per hour ({out.aim === 'scripted' ? 'helper aims' : 'aimed by hand'}): 1 wood = {num1(out.values.kWood)} gold, 1 stone = {num1(out.values.kStone)}, 1 wheat = {(out.values.kWheat ?? 0).toFixed(2)}. {out.market ? 'A Market is built, but its prices are not read yet, so costs use these values.' : 'No Market, so nothing can be bought for gold: costs use these values.'} Town now {num1(out.base.value)}/h.</p>
         </>
       )}
     </section>

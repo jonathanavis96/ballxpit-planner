@@ -58,8 +58,9 @@ impl HarvestModel {
 
 /// BuildingMgr.GetHarvestRefreshLen(): world seconds from one harvest until the next is allowed (read from the game's
 /// code, verified live 3 Dec 06:22). WorldTimeMgr.AddWorldSeconds clears DidHarvestToday once WorldTime -
-/// LastHarvestWorldTime >= this (checked every second in town); BuildingMgr.OnSaveLoaded credits min(real seconds since
-/// the save, 86400) of world time on load, unscaled, and runs the same check; OnWorkersClicked tests only that bool and
+/// LastHarvestWorldTime >= this (checked every second in town); BuildingMgr.OnSaveLoaded credits the gap g = min(real
+/// seconds since the save, 86400) of world time on load in 125 steps of max(1, g / 125) s, at most g (helper/harvest.py
+/// idle_credit: 244 s earn 125 s), and runs the same check; OnWorkersClicked tests only that bool and
 /// PassDay has no call site, so there is no per-day cap. Offline time therefore never banks more than one harvest.
 pub const HARVEST_REFRESH_SECS: f64 = 600.0;
 
@@ -132,6 +133,15 @@ pub struct EconOpts {
     pub market: String,
     /// Share of the next unit's sell price the floor uses.
     pub market_sell_share: f64,
+    /// TRAPS (layout.TRAP_BOUNCES; 0: off): a simulated harvest in which a worker passes this many bounces (walls
+    /// included) has a worker wedged for the rest of the harvest (the game has no anti-stuck rule). When such runs
+    /// lift the mean value of the score's runs, the score's harvest is the mean of the other runs (harvest::TrapRule;
+    /// the final pick's check_pick does the same on the check's runs).
+    pub trap_bounces: f64,
+    /// COVER SLOTS (layout.cover_slots; 0: off): per building cell flush with an unbought chunk's cover (column 8i,
+    /// the chunk to the left not bought and not the start chunk), this share of an hour of the stage's simulated
+    /// harvests off (cover_slots, cover_slot_penalty).
+    pub cover_slot_share: f64,
 }
 
 /// economy.GOALS keys: what the player is saving for.
@@ -216,6 +226,8 @@ impl Default for EconOpts {
             frag_penalty: 0.0,
             market: "save".into(),
             market_sell_share: 1.0,
+            trap_bounces: 0.0,
+            cover_slot_share: 0.0,
         }
     }
 }
@@ -249,6 +261,8 @@ pub struct RuleOpts {
     pub frag_penalty: Option<f64>,
     pub market: Option<String>,
     pub market_sell_share: Option<f64>,
+    pub trap_bounces: Option<f64>,
+    pub cover_slot_share: Option<f64>,
 }
 
 impl RuleOpts {
@@ -273,6 +287,8 @@ impl RuleOpts {
                 _ => None,
             }),
             market_sell_share: f("market_sell_share"),
+            trap_bounces: f("trap_bounces"),
+            cover_slot_share: f("cover_slot_share"),
         }
     }
 
@@ -292,14 +308,17 @@ impl RuleOpts {
             "frag_penalty" => self.frag_penalty = x(),
             "market" => self.market = Some(v.to_string()),
             "market_sell_share" => self.market_sell_share = x(),
+            "trap_bounces" => self.trap_bounces = x(),
+            "cover_slot_share" => self.cover_slot_share = x(),
             _ => return false,
         }
         true
     }
 
-    pub const KEYS: [&'static str; 12] = [
+    pub const KEYS: [&'static str; 14] = [
         "dead_penalty", "dead_min_bounces", "dead_min_hit", "site_range_harvests", "fort_site_penalty", "fort_hub_weight",
         "fort_site_potential", "inert_bounce_penalty", "site_job_penalty", "frag_penalty", "market", "market_sell_share",
+        "trap_bounces", "cover_slot_share",
     ];
 }
 
@@ -339,6 +358,8 @@ pub fn opts_with(o: &EconOptsPartial) -> EconOpts {
         (&mut d.site_job_penalty, r.site_job_penalty),
         (&mut d.frag_penalty, r.frag_penalty),
         (&mut d.market_sell_share, r.market_sell_share),
+        (&mut d.trap_bounces, r.trap_bounces),
+        (&mut d.cover_slot_share, r.cover_slot_share),
     ] {
         if let Some(v) = src {
             *dst = v;
@@ -805,14 +826,14 @@ pub fn site_future(
 
 /// economy.fortress_hub: (potential, sites out) for the active Iron Fortress of this stage (FORTRESS HUB): potential
 /// = build points per harvest the Fortress could still hand the sites in its range beyond this harvest's (per site
-/// min(its bounces x bonus, fort_site_potential) - the site's own points this harvest); out = the build sites built in
+/// min(its bounces x bonus, the points the site still needs) - the site's own points this harvest; until 3 Dec
+/// the flat fort_site_potential, which no longer counts); out = the build sites built in
 /// the stage out of its range. (0, []) without a simulated harvest or an active Fortress.
 pub fn fortress_hub(m: &Model, ks: &[usize], hk: &[Mask], built: &[u32], hv: Option<&Ensemble>) -> (f64, Vec<usize>) {
     let hv = match hv {
         Some(h) => h,
         None => return (0.0, Vec::new()),
     };
-    let cap = m.opts.fort_site_potential;
     for &k in ks {
         let i = m.src[k].0;
         let bonus = match m.b[i].fort_bonus {
@@ -827,7 +848,8 @@ pub fn fortress_hub(m: &Model, ks: &[usize], hk: &[Mask], built: &[u32], hv: Opt
                 continue;
             }
             if bit(&hk[k], j) {
-                pot += py_max(0.0, py_min(give, cap) - hv.bp_by[j]);
+                // 3 Dec: a site takes no more than it still needs (left), not the flat fort_site_potential
+                pot += py_max(0.0, py_min(give, left) - hv.bp_by[j]);
             } else {
                 out.push(j);
             }
@@ -850,9 +872,36 @@ pub fn earning_fortress(m: &Model, ks: &[usize], hk: &[Mask], built: &[u32]) -> 
     None
 }
 
+/// economy.fortress_idle: the active Iron Fortress's bounces per harvest that give no build point (3 Dec
+/// "it burns up until the site is being built with the number of hits required and then it stops"): a bounce
+/// gives +bonus to every site in its range that still needs points, so the Fortress earns for as many bounces as the
+/// in-range site needing the most points takes (max over them of left / bonus) and the rest are idle; with no site in
+/// range every bounce is idle. An estimate from the harvest's means (direct bounces on a site, which bring its end
+/// sooner, are not taken off: it errs towards fewer idle bounces); the plan's fortress report counts them per run in
+/// time order. (layout index of the Fortress, idle bounces) or None without an active Fortress or a simulated harvest.
+pub fn fortress_idle(m: &Model, ks: &[usize], hk: &[Mask], built: &[u32], hv: Option<&Ensemble>) -> Option<(usize, f64)> {
+    let hv = hv?;
+    for &k in ks {
+        let i = m.src[k].0;
+        let bonus = match m.b[i].fort_bonus {
+            Some(b) if m.src[k].1 == SrcKind::AuraScaffold && on(b) => b,
+            _ => continue,
+        };
+        let mut useful: f64 = 0.0;
+        for (j, &left) in m.bp_left.iter().enumerate() {
+            if left > 0.0 && j != i && bit(built, j) && bit(&hk[k], j) {
+                useful = useful.max(left / bonus);
+            }
+        }
+        return Some((i, py_max(0.0, hv.bounces[i] - useful)));
+    }
+    None
+}
+
 /// economy.inert_bounces: the simulated harvest's mean bounces per harvest on the inert buildings built in this
-/// stage (WALLS THAT EARN); 0 without one.
-pub fn inert_bounces(m: &Model, built: &[u32], hv: Option<&Ensemble>) -> f64 {
+/// stage (WALLS THAT EARN), and the active Iron Fortress's idle ones (fortress_idle: no site in range, or every site
+/// in range finished); 0 without a harvest. ks / hk: the stage's active sources and their target masks.
+pub fn inert_bounces(m: &Model, ks: &[usize], hk: &[Mask], built: &[u32], hv: Option<&Ensemble>) -> f64 {
     let hv = match hv {
         Some(h) => h,
         None => return 0.0,
@@ -860,7 +909,18 @@ pub fn inert_bounces(m: &Model, built: &[u32], hv: Option<&Ensemble>) -> f64 {
     let mut s = 0.0;
     for (i, b) in m.b.iter().enumerate() {
         if b.inert && bit(built, i) {
-            s += hv.bounces[i];
+            // --wedge (Ensemble.slow): an inert bounce costs worker time, which a bounce at speed v takes v0 / v of
+            // (v0 the launch speed); hits inside a wedge (up to 10 a frame, wedge.rs) cost none
+            s += match hv.slow.get(i) {
+                Some(w) => *w,
+                None => hv.bounces[i],
+            };
+        }
+    }
+    if let Some((i, idle)) = fortress_idle(m, ks, hk, built, Some(hv)) {
+        if bit(built, i) && hv.bounces[i] > 0.0 {
+            // the idle share of its bounces, at their wedge-weighted cost when the runs counted it
+            s += idle * hv.slow.get(i).map(|w| w / hv.bounces[i]).unwrap_or(1.0);
         }
     }
     s

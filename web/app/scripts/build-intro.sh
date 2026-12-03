@@ -80,10 +80,17 @@ if novice:
 json.dump(out, open(dst, "w"), indent=1)
 print(f"accepted: check score {p['check_score']:.1f}; {p['pocket_text']}", file=sys.stderr)
 EOF
-  if npx tsx app/scripts/build-intro.ts --plan "$tmp/intro-plan.json" --dry "$save"; then
+  rc=0
+  npx tsx app/scripts/build-intro.ts --plan "$tmp/intro-plan.json" --dry "$save" || rc=$?
+  if [ "$rc" -eq 0 ]; then
     cp "$tmp/intro-plan.json" "$here/intro-plan.json"
     npx tsx app/scripts/build-intro.ts --plan "$here/intro-plan.json" "$save"
     exit 0
+  fi
+  # 4: the AFTER does not clear the town, which layout.py's search does not aim for: searching again will not help
+  if [ "$rc" -eq 4 ]; then
+    echo "build-intro: layout.py's plan does not clear the town; run scripts/intro-clear.sh (it searches for one that does)" >&2
+    exit 1
   fi
 done
 echo "build-intro: no plan passed in $tries searches; src/data/intro.json and scripts/intro-plan.json unchanged" >&2

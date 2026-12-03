@@ -32,9 +32,13 @@ DEFAULTS = {
     "menu_save_timeout": 30,   # s: Esc -> Main Menu must change meta1.yankai within this (helper/pause.py)
     "launch_timeout": 120,
     "menu_timeout": 180,         # seconds from launch to the main menu
+    "skip_splash": True,         # job agent, after its own launch: click the menu's empty background to skip the splash
     "gone_timeout": 90,          # seconds from clicking Continue to the menu leaving the screen
     "confirm_wait": 20,          # seconds in the town before the save and Player.log are read back
     "menu": None,                # override parts of host.MENU_DEFAULT (row heights, thresholds, click_at)
+    "auto_update": True,         # the .exe downloads a newer signed version and restarts into it between jobs
+                                 # (helper/update.py); false: it only says one is available
+    "update_url": None,          # null: https://ballxpit.alldonesites.com/download/helper.json
 }
 
 

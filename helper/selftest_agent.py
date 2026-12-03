@@ -43,8 +43,48 @@ class AgentApplyTests(AgentBase, st.ApplyTests):
             self.fake = fake
 
 
+class AgentPauseTests(AgentBase, st.PauseTests):
+    """Every pause-menu test, through the agent (looks again instead of fixed waits)."""
+
+    def test_click_that_does_not_take_is_not_repeated(self):
+        """The Return to Main Menu click does not take (the pause menu stays): looked at again for pause.SETTLE_S,
+        never clicked again, then the step stops; the game is not closed."""
+        self.fake.pause_flow = "stuck"
+        j = self.apply()
+        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "save through the pause menu"))
+        self.assertIn("did not take", j["steps"][-1]["detail"])
+        clicks = [e for e in self.fake.events if isinstance(e, tuple) and e[:2] == ("step", "click")]
+        self.assertEqual(len(clicks), 1, clicks)
+        self.assertNotIn("quit", self.fake.events)
+
+
 class AgentHarvestTests(AgentBase, st.HarvestTests):
     """Every harvest test, through the agent (the summary found by wait_cool, the save by wait_change)."""
+
+    def test_splash_skipped_only_after_a_launch(self):
+        """The plumbing only: Continue after the job's own launch asks the agent to skip the splash and logs what it
+        reports; the Continue after the pause-menu save (the menu already up, no splash) does not ask. The agent's own
+        gates (black screen, the game the window under the point, cursor re-checks, 8 clicks) are BxpAgent.cs and checked
+        live (3 Dec)."""
+        j = self.harvest(dry_run=True)
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        skips = [o.get("skip_splash") for o in self.fake.menu_opts]
+        self.assertEqual(len(skips), 1, skips)  # the launch's Continue (the pause save quits the game: no Continue)
+        self.assertTrue(skips[0])
+        self.assertTrue(any("splash: 2 click(s)" in ln and "from 3.1 s" in ln for ln in j["log"]), j["log"])
+        self.fake.menu_opts.clear()
+        self.fake.screen = "town"  # the dry run left harvest mode open: back in the town
+        j = self.harvest(dry_run=True)  # the launch is in the save now: no write, the save through the pause menu, then
+        # Continue on the menu it leads to
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertTrue(self.fake.menu_opts, "a Continue after the pause-menu save")
+        self.assertEqual([o.get("skip_splash") for o in self.fake.menu_opts], [None] * len(self.fake.menu_opts))
+
+    def test_harvest_mode_shows_late(self):
+        """Harvest mode shows only on the third look after the click: the agent's looks wait for it, one click."""
+        self.fake.harvest_click = 3
+        j = self.harvest()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
 
     def test_agent_paths_used(self):
         j = self.harvest()
@@ -58,6 +98,9 @@ class AgentHarvestTests(AgentBase, st.HarvestTests):
 
     def test_recording_through_the_agent(self):
         j = self.harvest(record=True, trim=False)
+        rec = j.get("result", {}).get("recording")
+        if rec:  # recordings/harvest-<job id>.mp4, the pretend video copied into the checkout: removed again
+            self.addCleanup(lambda: os.path.exists(os.path.join(st.ROOT, rec)) and os.remove(os.path.join(st.ROOT, rec)))
         self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
         self.assertIn("rec_start", self.fake.events)
         self.assertIn("rec_stop", self.fake.events)
@@ -100,6 +143,45 @@ class NowTests(AgentBase, st.Base):
         self.assertIn("forecast_vs_actual", j["result"])
         # the copy is the save the game wrote on the way out (the pause-menu save), not an older one
         self.assertTrue(os.path.exists(os.path.join(st.ROOT, j["result"]["save_copy"])))
+
+    def test_not_acceptable_plan_refused(self):
+        """fort-hub, 3 Dec: a plan its search marked not acceptable is never written without --force: the job fails
+        at "plan" before anything is written; with force it goes ahead and says so."""
+        from . import now
+        bad = dict(self.nplan(), acceptable=False, sites_short=10, sites_unreached=3, pocket_text="0 of 12 ...",
+                   fortress={"text": "Iron Fortress #51: 0 of the 13 build sites are in its range"})
+        self.fake.running = False
+        j = self.now(bad)
+        self.assertEqual(j["status"], "failed", json.dumps(j["steps"], indent=1))
+        names = [s["name"] for s in j["steps"]]
+        self.assertEqual(names[-1], "plan")
+        self.assertIn("NOT ACCEPTABLE", j["steps"][-1]["detail"])
+        self.assertIn("10 build sites below target", j["steps"][-1]["detail"])
+        self.assertNotIn("write the save", names)
+        self.assertIsNone(now.plan_refusal(self.nplan()), "a plan without the field passes")
+        self.assertIsNone(now.plan_refusal(dict(self.nplan(), acceptable=True)))
+        # 3 Dec 17:47: a bare --force no longer writes a build-first failure (3 sites unreached); naming it does
+        j = self.now(bad, force=True)
+        self.assertEqual(j["status"], "failed", json.dumps(j["steps"], indent=1))
+        self.assertIn("BUILD-FIRST FAILED", j["steps"][-1]["detail"])
+        self.assertIn("--force build-first", j["steps"][-1]["detail"])
+        self.assertNotIn("write the save", [s["name"] for s in j["steps"]])
+        j = self.now(bad, force="build-first")
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertIn("--force build-first", next(s["detail"] for s in j["steps"] if s["name"] == "plan"))
+        # the 17:47 plan's shape: Farm #95 never built, an open unlock and dead tiles: every hard rule must be named
+        p1747 = dict(self.nplan(), acceptable=False, sites_unreached=1, unlock_open=1, dead_tiles=[{"id": 53}],
+                     sites=[{"id": 95, "name": "Farm", "bp": 0.0, "left": 15, "harvests": None, "unlock": None},
+                            {"id": 139, "name": "Hidden Temple", "bp": 27.5, "left": 30, "harvests": 2,
+                             "unlock": "kTiptoer"}])
+        why = now.plan_refusal(p1747, "build-first")
+        self.assertIn("UNLOCK-FIRST FAILED", why)
+        self.assertNotIn("BUILD-FIRST FAILED", why, "the refusal leads with the rules not yet named")
+        self.assertIn("--force build-first,unlock-first,tile-rule", why)
+        self.assertIn("Farm #95 gets 0.0 build points", now.plan_refusal(p1747))
+        self.assertIsNone(now.plan_refusal(p1747, "build-first,unlock-first,tile-rule"))
+        self.assertIsNone(now.plan_refusal(dict(self.nplan(), acceptable=False, dead_tiles=[{"id": 1}]), True),
+                          "a bare force still passes a tile-rule-only plan (the page's run anyway)")
 
     def test_game_closed(self):
         self.fake.running = False

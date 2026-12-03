@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
-import type { AimMode, AimViewResult, BuildingView, MapInfo } from '../engine';
-import { num1, score, signedScore } from '../lib/format';
+import { engine } from '../engine';
+import type { AimMode, AimViewResult, BuildingView, Layout, MapInfo, PlannedBuilding, ScoreOpts } from '../engine';
+import { num1, score, signedScore, townOf } from '../lib/format';
 import { aimLine, replayFrame, type Replay } from '../lib/replay';
 import { farPoint, viewBox, WORKER_COLOURS, type AimGuide } from '../lib/scene';
 import { aimMode, reducedMotion, selected } from '../state';
@@ -122,20 +123,29 @@ export function helperChange(aim: AimViewResult): string {
   return `The helper ${parts.join(' and ')}, exactly, every harvest: a shot too fine to rely on by eye.`;
 }
 
-/** The helper's score: at its own best launch when the engine reports one, else at the by-hand launch. */
-export const helperScore = (aim: AimViewResult): number => aim.helper?.score ?? aim.scores.scripted;
+/** What a layout makes in both aims, in gold equivalents an hour with no layout-rule penalties or move costs (the aim
+ *  view's own scores are the search's totals, which take those off and can go below zero): by hand at `o.launch`, the
+ *  helper at its own best launch (aim.helper), as the aim view scores them. */
+export function townByAimOf(aim: AimViewResult, lay: Layout, pl: PlannedBuilding[], o: ScoreOpts): Promise<Record<AimMode, number>> {
+  return Promise.all([
+    engine.evaluate(lay, pl, { ...o, aim: 'human' }),
+    engine.evaluate(lay, pl, { ...o, aim: 'scripted', launch: aim.helper?.launch ?? o.launch }),
+  ]).then(([h, x]) => ({ human: townOf(h.score), scripted: townOf(x.score) }));
+}
 
-/** Both aim scores (the helper at its own best launch), the aiming instruction in buildings, and how the value falls off
- *  when the aim is off. */
-export function AimPanel({ aim, compare }: { aim: AimViewResult | null | undefined; compare?: AimViewResult | null }) {
+/** Both aims' value (the helper at its own best launch; `town`, `compareTown`: townByAimOf), the aiming instruction in
+ *  buildings, and how one harvest's value falls off when the aim is off. */
+export function AimPanel({ aim, compare, town, compareTown }: {
+  aim: AimViewResult | null | undefined; compare?: AimViewResult | null;
+  town?: Record<AimMode, number> | null; compareTown?: Record<AimMode, number> | null;
+}) {
   const mode = aimMode.value;
   if (!aim) return <p class="muted">Simulating harvests…</p>;
   const a = aim.aim;
-  const hand = aim.scores.human, helper = helperScore(aim);
-  const gain = helper - hand;
-  const rows: [AimMode, string, number, number | null][] = [
-    ['human', 'By hand', hand, compare ? compare.scores.human : null],
-    ['scripted', 'With the helper aiming', helper, compare ? helperScore(compare) : null],
+  const gain = town ? town.scripted - town.human : 0;
+  const rows: [AimMode, string, number | null, number | null][] = [
+    ['human', 'By hand', town?.human ?? null, compare && compareTown ? compareTown.human : null],
+    ['scripted', 'With the helper aiming', town?.scripted ?? null, compare && compareTown ? compareTown.scripted : null],
   ];
   return (
     <div class="aim-panel">
@@ -144,7 +154,7 @@ export function AimPanel({ aim, compare }: { aim: AimViewResult | null | undefin
         {rows.map(([m, label, v, was]) => (
           <div key={m} class={`aim-score${m === mode ? ' is-on' : ''}`}>
             <span class="stat-label">{label}</span>
-            <b>{score(v)}{m === 'scripted' && Math.abs(gain) >= 0.05 ? <span class={`aim-gain ${gain > 0 ? 'is-up' : 'is-down'}`}> ({signedScore(gain)})</span> : null}</b>
+            <b>{v == null ? '…' : score(v)}{v != null && m === 'scripted' && Math.abs(gain) >= 0.05 ? <span class={`aim-gain ${gain > 0 ? 'is-up' : 'is-down'}`}> ({signedScore(gain)})</span> : null}</b>
             <span class="muted">gold eq. an hour{was != null ? `, was ${score(was)}` : ''}</span>
           </div>
         ))}
@@ -160,7 +170,7 @@ export function AimPanel({ aim, compare }: { aim: AimViewResult | null | undefin
           <SensitivityChart offset={a.offset_value} spread={a.spread_value} />
         </>
       ) : null}
-      <p class="hint">Scores are gold equivalents an hour. By hand allows for your aim being a few degrees off.</p>
+      <p class="hint">What the town makes, in gold equivalents an hour. By hand allows for your aim being a few degrees off.</p>
     </div>
   );
 }

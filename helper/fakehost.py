@@ -6,6 +6,7 @@ that arrives corrupted, a game started or a save changed in the middle of a writ
 error, a game that falls back to meta1_backup.yankai.
 """
 import json
+import math
 import os
 import posixpath
 import shutil
@@ -75,8 +76,18 @@ class FakeHost(NativeFiles, Host):
         self.running_shots = 0
         self.launched_aim = None
         self.move_before_click = False
-        self.after_launch = "dialog"     # what the pretend game shows when the harvest ends ("unlock": over the summary)
+        self.cover_beyond = None         # tiles: with the cursor's ground point farther than this from the launcher,
+                                         # its hover card hides all but the preview's first 2 dots (cycle 7, 3 Dec)
+        self.after_launch = "dialog"     # what the pretend game shows when the harvest ends ("unlock": over the summary,
+                                         # "dialog-short": the summary without its buildings row, "unknown": no summary)
         self.after_away = "town"         # where a closed While You Were Gone (or unknown dialog) leaves the screen
+        self.harvest_click = "opens"     # a Harvest click: "opens" harvest mode, "late-notice" (While You Were Gone
+        # comes up and takes the click, once), or N (int): harvest mode shows only on the N-th look after the click
+        self.menu_opts = []              # the options of each menu_continue call
+        self.lost_wheels = 0             # the first N wheel turns (a desktop_steps call with wheel steps) are ignored
+        # whole, as harvest mode took no wheel input yet (3 Dec 10:50)
+        self.dim_looks = 0               # after a load the town shows its Harvest button dimmed for this many looks
+        # (the harvest clock not yet run out), then lit
         self.log_pairs = False           # the harvest job logs its exact pair and refits (to the test's own files)
         self.camera = None               # the harvest camera (None: the 15:26 one); see frame()
         self.camera_after_fit = None     # the camera the pretend game moves to once the job has taken its first frame
@@ -85,6 +96,7 @@ class FakeHost(NativeFiles, Host):
         self.pan = (0.0, 0.0, 0.0)       # line, harvest_model.guard_camera, plus this pan); None: self.camera as is
         self.launch_bias_deg = 0.0       # the pretend game launches this many degrees off the cursor's aim (an outlier)
         self.pause_flow = "known"        # Esc in the town: "known" pause menu, "unknown" screen, "no-save" (no write),
+        # "stuck" (the Return to Main Menu click does not take),
         # "moved" (the pause menu without its Return to Main Menu button)
         self.events = []
         self.sync_cache() if synced else self.write_cache({"meta1.yankai": "0" * 40})
@@ -167,6 +179,7 @@ class FakeHost(NativeFiles, Host):
         return True, "started after=3"
 
     def menu_continue(self, opts):
+        self.menu_opts.append(dict(opts))
         self.events.append("menu")
         res = {"menu_after": None, "clicked": False, "gone_after": None, "window": [0, 0, 2560, 1440],
                "click": None, "screenshot": tiny_png()}
@@ -174,7 +187,9 @@ class FakeHost(NativeFiles, Host):
             return res
         cx, cy = opts["menu"]["click_at"]
         res.update(menu_after=7, clicked=True, gone_after=4, click=[int(cx * 2560), int(cy * 1440)])
-        self.screen = "town"
+        if opts.get("skip_splash"):  # the pretend game's splash: two clicks after its black screen at 3.1 s
+            res.update(splash_clicks=2, splash_armed_after=3.1)
+        self.screen = "town-done" if self.dim_looks else "town"
         log = "Earning 120 seconds of resources\nBuildingMgr:OnSaveLoaded()\n"
         if self.load_error:
             log = "Failed to load meta\nSaveMgr:LoadMetaAtPath(String, String)\n" + log
@@ -188,10 +203,12 @@ class FakeHost(NativeFiles, Host):
 
     # --- the harvest job: a pretend game screen, built from the real frames in data/fixtures/harvest
     FRAMES = {"town": "hvB.jpg", "harvest": "aim127.png", "running": "launchedF.jpg", "dialog": "sum2.jpg",
+              "dialog-short": "sum1844.jpg",
               "town-done": "after.jpg", "menu": "cont4.jpg", "away": "notice.jpg", "unlock": "hv18.jpg",
               "unknown": "base1.jpg", "pause": "hvB.jpg", "pause-unknown": "hvB.jpg",
               "pause-confirm": "hvB.jpg"}  # the pause screens are drawn by pause_frame
-    COOLS = {"away": (1278, 1002), "unknown": (1278, 1002), "unlock": (1278, 862), "dialog": (1278, 1142)}
+    COOLS = {"away": (1278, 1002), "unknown": (1278, 1002), "unlock": (1278, 862), "dialog": (1278, 1142),
+             "dialog-short": (1278, 982)}
     # The pause menu and its confirm: live captures (data/ref/user), Return to Main Menu at PAUSE_CLICK, Yes at
     # CONFIRM_YES. pause_flow "moved": the same menu with that button blanked (a menu that does not look as recorded).
     # "unknown": a pretend panel on the town frame (a screen no template knows).
@@ -200,7 +217,16 @@ class FakeHost(NativeFiles, Host):
     CONFIRM_YES = (1097, 862)  # the confirm after Return to Main Menu (live frame of 2 Dec 19:28)
 
     def pause_frame(self, seed):
-        import io
+        """The pause screens (seed 1 the menu, 2 a screen no template knows, 3 the confirm), drawn once per process:
+        they depend only on the seed, pause_flow and the live captures they are cut from."""
+        from . import pause
+        key = (seed, self.pause_flow if seed == 1 else None, pause.CONFIRM_SOURCE if seed == 3 else None)
+        png = _FRAMES.get(key)
+        if png is None:
+            png = _FRAMES[key] = self._pause_frame(seed)
+        return png
+
+    def _pause_frame(self, seed):
         import numpy as np
         from PIL import Image
         from .config import ROOT
@@ -219,14 +245,35 @@ class FakeHost(NativeFiles, Host):
             pat = (rnd.random(((y1 - y0) // 20, (x1 - x0) // 20)) > 0.5).astype(np.uint8) * 200 + 40
             pat = np.kron(pat, np.ones((20, 20), np.uint8))
             im.paste(Image.fromarray(np.stack([pat] * 3, -1)), (x0, y0))
-        buf = io.BytesIO()
-        im.save(buf, "PNG")
-        return buf.getvalue()
+        return _png(im)
 
     def harvest_frame(self, data):
         """The harvest-mode frame at the pretend camera: aim127 (the 15:26 camera) carried to self.camera through
         the ground plane (the UI panels stay where they are), with the save's wheat fields drawn on it as gold
-        squares where that camera sees them."""
+        squares where that camera sees them. Drawn once per process for each set of what it is drawn from (the
+        frame, the save, the camera and camera file, and in the standard view the model file and the card cover)."""
+        import sys
+        from .config import ROOT
+        sys.path.insert(0, os.path.join(ROOT, "tools"))
+        import harvest_camera as hc
+        import harvest_model as hm
+        with open(self.meta(), "rb") as f:
+            meta = f.read()
+        with open(hc.CAMERA_PATH, "rb") as f:
+            cam_file = f.read()
+        key = ("harvest", sha1_bytes(data), sha1_bytes(meta), sha1_bytes(cam_file),
+               tuple(float(v) for v in self.current_camera()), self.zoom)
+        if self.zoom is not None:
+            with open(hm.MODEL_PATH, "rb") as f:
+                key += (sha1_bytes(f.read()), self.cover_beyond, self.cursor if self.cover_beyond is not None else None)
+        png = _FRAMES.get(key)
+        if png is None:
+            if len(_FRAMES) > 32:  # ~2 MB a frame
+                _FRAMES.clear()
+            png = _FRAMES[key] = self._harvest_frame(data)
+        return png
+
+    def _harvest_frame(self, data):
         import io
         import sys
         import numpy as np
@@ -248,7 +295,7 @@ class FakeHost(NativeFiles, Host):
             im = warped
         d = ImageDraw.Draw(im)
         with open(self.meta(), "rb") as f:
-            root = sl.parse(f.read())
+            root = _parsed(f.read())
         fields = hc.wheat_from_save(root)
         for P in hc.field_quads(cam, C, fields, 1):
             d.polygon([tuple(p) for p in P], fill=(205, 140, 58))
@@ -268,15 +315,29 @@ class FakeHost(NativeFiles, Host):
             pr = preview_of(self.meta())(x, self.PREVIEW_ANGLE)
             Q = np.array([ha.world_to_grid(p) for p in pr["pts"]])
             col = (230, 77, 77) if pr["red"] else ha.DOT_RGB
-            for t in np.arange(0.4, 3.41, 0.2):
+            covered = False
+            if self.cover_beyond is not None:
+                gc = ha.to_grid(cal, [self.cursor])[0]
+                covered = math.hypot(gc[0] - Q[0][0], gc[1] - Q[0][1]) > self.cover_beyond
+            if covered:  # the card hides the dots: no dot-coloured pixel left around the preview but its first 2
+                C = np.array([ha.preview_to_px(cal, *ha.world_to_grid(p)) for p in pr["pts"]])
+                x0, y0 = (np.maximum(C.min(0) - 120, 0)).astype(int)
+                x1, y1 = (C.max(0) + 120).astype(int)
+                a = np.asarray(im).copy()
+                sub = a[y0:y1, x0:x1].astype(int)
+                r, g, b = sub[..., 0], sub[..., 1], sub[..., 2]
+                m = ((r >= 120) & (b >= g - 10) & (r - g <= 90)) | np.all(np.abs(sub - ha.DOT_RGB) < 70, axis=-1)
+                sub[m] = (38, 24, 30)
+                a[y0:y1, x0:x1] = sub
+                im = Image.fromarray(a)
+                d = ImageDraw.Draw(im)
+            for t in np.arange(0.4, 0.61 if covered else 3.41, 0.2):
                 g = _along(Q, t)
                 if g is None:
                     break
                 px, py = ha.preview_to_px(cal, *g)  # where the game draws it (the preview's scale)
                 d.rectangle((round(px) - 1, round(py) - 1, round(px) + 1, round(py) + 1), fill=col)
-        buf = io.BytesIO()
-        im.save(buf, "PNG")
-        return buf.getvalue()
+        return _png(im)
 
     PREVIEW_ANGLE = 126.49593189633657  # the preview line of aim127 (what the game recorded for that launch)
 
@@ -320,13 +381,14 @@ class FakeHost(NativeFiles, Host):
         if name in ("pause", "pause-unknown", "pause-confirm"):
             return self.pause_frame({"pause": 1, "pause-unknown": 2, "pause-confirm": 3}[name])
         if name == "unknown":  # a notice the job does not know: While You Were Gone with another title
-            import io
-            from PIL import Image, ImageDraw
-            im = Image.open(io.BytesIO(data)).convert("RGB")
-            ImageDraw.Draw(im).rectangle((1000, 500, 1560, 600), fill=(40, 30, 40))
-            buf = io.BytesIO()
-            im.save(buf, "PNG")
-            data = buf.getvalue()
+            png = _FRAMES.get("unknown")
+            if png is None:
+                import io
+                from PIL import Image, ImageDraw
+                im = Image.open(io.BytesIO(data)).convert("RGB")
+                ImageDraw.Draw(im).rectangle((1000, 500, 1560, 600), fill=(40, 30, 40))
+                png = _FRAMES["unknown"] = _png(im)
+            return png
         return data
 
     def desktop_steps(self, steps, timeout=300):
@@ -342,6 +404,9 @@ class FakeHost(NativeFiles, Host):
         from .host import check_steps
         check_steps(steps)  # as the real hosts: a pointer step off the game monitor refuses the whole list
         out = {"log": [], "stopped": None, "cursor": list(self.cursor), "shots": {}}
+        lost = self.lost_wheels > 0 and any(st[0] == "wheel" for st in steps) and self.screen == "harvest"
+        if lost:
+            self.lost_wheels -= 1
         for st in steps:
             op = st[0]
             self.events.append(("step", *st))
@@ -349,9 +414,9 @@ class FakeHost(NativeFiles, Host):
                 self.cursor = (int(st[1]), int(st[2]))
             elif op == "wheel":
                 self.cursor = (int(st[1]), int(st[2]))
-                if self.screen == "harvest":
+                if self.screen == "harvest" and not lost:
                     self.wheel(int(st[3]))
-            elif op == "key" and st[1] == "ESCAPE" and self.screen in ("town", "harvest"):
+            elif op == "key" and st[1] == "ESCAPE" and self.screen in ("town", "town-done", "harvest"):
                 self.screen = "pause-unknown" if self.pause_flow == "unknown" else "pause"
             elif op == "shot":
                 if self.screen == "running":
@@ -359,7 +424,18 @@ class FakeHost(NativeFiles, Host):
                     if self.running_shots > 2:
                         self.screen = self.after_launch
                 out["shots"][st[1]] = self.frame(self.screen)
-                if self.screen == "harvest" and self.camera_after_fit is not None and self.zoom is not None:
+                if getattr(self, "harvest_pending", 0):
+                    self.harvest_pending -= 1
+                    if not self.harvest_pending:
+                        self.screen = "harvest"
+                if self.screen == "town-done" and self.dim_looks:
+                    self.dim_looks -= 1
+                    if not self.dim_looks:
+                        self.screen = "town"
+                # the camera moves after the frame the job fits it on: a lossless one (a JPEG look, ["shot", NAME,
+                # "jpg"], is only classified)
+                if (self.screen == "harvest" and self.camera_after_fit is not None and self.zoom is not None
+                        and (len(st) < 3 or st[2] != "jpg")):
                     self.camera, self.camera_after_fit, self.zoom = self.camera_after_fit, None, None
             elif op == "click":
                 self.cursor = (int(st[1]), int(st[2]))
@@ -367,7 +443,8 @@ class FakeHost(NativeFiles, Host):
                 on_cool = cool and abs(self.cursor[0] - cool[0]) < 50 and abs(self.cursor[1] - cool[1]) < 25
                 if self.screen == "pause" and abs(self.cursor[0] - self.PAUSE_CLICK[0]) < 40 \
                         and abs(self.cursor[1] - self.PAUSE_CLICK[1]) < 25:
-                    self.screen = "pause-confirm"  # "Are you sure you want to return to the main menu?" Yes / No
+                    if self.pause_flow != "stuck":
+                        self.screen = "pause-confirm"  # "Are you sure you want to return to the main menu?" Yes / No
                 elif self.screen == "pause-confirm" and abs(self.cursor[0] - self.CONFIRM_YES[0]) < 40 \
                         and abs(self.cursor[1] - self.CONFIRM_YES[1]) < 25:
                     self.screen = "menu"
@@ -377,15 +454,20 @@ class FakeHost(NativeFiles, Host):
                         self.own_sha = fake_sha(self.meta())
                 elif self.screen == "town" and abs(self.cursor[0] - ha.HARVEST_BUTTON[0]) < 30 \
                         and abs(self.cursor[1] - ha.HARVEST_BUTTON[1]) < 30:
-                    self.screen = "harvest"
+                    if self.harvest_click == "late-notice":
+                        self.screen, self.harvest_click = "away", "opens"
+                    elif isinstance(self.harvest_click, int):
+                        self.harvest_pending = self.harvest_click  # still the town for that many looks
+                    else:
+                        self.screen = "harvest"
                 elif self.screen in ("away", "unknown") and on_cool:
                     self.screen = self.after_away
                 elif self.screen == "unlock" and on_cool:
                     self.screen = "dialog"
-                elif self.screen == "dialog" and on_cool:
+                elif self.screen in ("dialog", "dialog-short") and on_cool:
                     self.screen = "town-done"
                     data = open(self.meta(), "rb").read()
-                    x, _ = sl.current_launch(sl.parse(data))
+                    x, _ = sl.current_launch(_parsed(data))
                     new, _ = sl.build(data, {}, None, (x, self.launched_aim))
                     with open(self.meta(), "wb") as f:
                         f.write(new)
@@ -397,7 +479,7 @@ class FakeHost(NativeFiles, Host):
                     break
                 if self.screen == "harvest":
                     data = open(self.meta(), "rb").read()
-                    x, _ = sl.current_launch(sl.parse(data))
+                    x, _ = sl.current_launch(_parsed(data))
                     import harvest_camera as hc
                     import harvest_model as hm
                     cal = ha.load_calib()
@@ -425,6 +507,37 @@ class FakeHost(NativeFiles, Host):
         rect = getattr(self, "window_rect", None) or [0, 0, 2560, 1440]  # a test may put it on the other monitor
         return {"running": self.running, "window": rect if self.running else None,
                 "on_game_monitor": rect[0] >= 0 and rect[0] + rect[2] <= 2560, "cursor": list(self.cursor)}
+
+
+_FRAMES = {}  # the pretend screens that never change, drawn once per process (pause_frame, frame("unknown"))
+
+
+_PARSED = {}
+
+
+def _parsed(data):
+    """save_layout.parse(data), kept for the last few saves (the pretend game only reads the tree: its launcher x and
+    wheat fields)."""
+    key = sha1_bytes(data)
+    root = _PARSED.get(key)
+    if root is None:
+        import sys
+        from .config import ROOT
+        sys.path.insert(0, os.path.join(ROOT, "tools"))
+        import save_layout as sl
+        if len(_PARSED) >= 4:
+            _PARSED.pop(next(iter(_PARSED), None), None)
+        root = _PARSED[key] = sl.parse(data)
+    return root
+
+
+def _png(im):
+    """A pretend frame as PNG bytes. Lossless at any level: level 1 only makes the file larger and the encode about
+    ten times faster than the default (the selftest draws hundreds of full-size frames)."""
+    import io
+    buf = io.BytesIO()
+    im.save(buf, "PNG", compress_level=1)
+    return buf.getvalue()
 
 
 def fake_sha(path):

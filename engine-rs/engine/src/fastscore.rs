@@ -263,7 +263,8 @@ impl<'a> FastScore<'a> {
         fs.queue = vec![0; size];
         let all: Vec<usize> = (0..n).collect();
         fs.update_impl(l, &all);
-        if fs.sim && ctx.reuse {
+        // a Gatherer's Hut's runs join the harvest in harvest_fn (gatherer.rs), not in the run cache
+        if fs.sim && ctx.reuse && !crate::gatherer::has_hut(l) {
             let mut v = vec![StageHarvest::new(ctx, l, tiles, &fs.built[0])];
             if fs.has2 {
                 v.push(StageHarvest::new(ctx, l, tiles, &fs.built[1]));
@@ -565,6 +566,9 @@ impl<'a> FastScore<'a> {
         pen += dead_penalty(&self.m, &self.src_k[st], &self.hk, &built, hv, &self.reached);
         if on(self.m.opts.site_job_penalty) {
             pen += site_job_penalty(&self.m, &self.src_k[st], &self.hk, &built, &info, &self.reached);
+        }
+        if self.m.opts.cover_slot_share > 0.0 {
+            pen += crate::rules::cover_slot_penalty(&ctx.gd, &self.m.opts, l, &built, self.tiles, hv, &self.v).0;
         }
         if self.m.opts.rules_on() {
             let m = self.m.clone();

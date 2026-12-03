@@ -7,7 +7,6 @@ import {
 } from '../lib/demo';
 import { plural, ruleCount, signedScore, townOf } from '../lib/format';
 import { UIIcon } from './Icon';
-import '../styles/demo.css';
 
 export { goDemoStep };
 
@@ -131,7 +130,8 @@ export function DemoTour() {
                 <p>{c.body}{aimNote(s)}</p>
               </div>
               <div class="demo-actions">
-                <button type="button" class="btn" disabled={i === 0} onClick={() => goDemoStep(i - 1)}>Back</button>
+                {/* no Back on the first step: a greyed button there leads nowhere */}
+                {i > 0 ? <button type="button" class="btn" onClick={() => goDemoStep(i - 1)}>Back</button> : null}
                 {last
                   ? <button type="button" class="btn btn-primary" onClick={leaveDemo}>Done: open my own save</button>
                   : <button type="button" class="btn btn-primary" disabled={blocked} onClick={() => goDemoStep(i + 1)}>

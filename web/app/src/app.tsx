@@ -1,17 +1,23 @@
 import { useEffect } from 'preact/hooks';
 import { engineName } from './engine';
-import { canRedo, canUndo, demo, go, helperStatus, map, playMode, redo, route, ROUTES, simHelper, town, undo } from './state';
-import { DemoTour } from './components/DemoTour';
+import { canRedo, canUndo, demo, go, helperStatus, loading, map, playMode, redo, route, ROUTES, simHelper, town, undo } from './state';
 import { Start } from './screens/Start';
-import { TownScreen } from './screens/Town';
-import { Optimise } from './screens/Optimise';
-import { Apply } from './screens/Apply';
-import { Upgrades } from './screens/Upgrades';
-import { Characters } from './screens/Characters';
-import { Harvest } from './screens/Harvest';
+import { lazyScreen } from './lib/lazyScreen';
 import { Glyph, UIIcon } from './components/Icon';
 import { AUTHOR_URL, HOST_URL, SOURCE_URL } from './lib/links';
 import { CrtToggle } from './components/CrtToggle';
+
+// every sheet but the start page, and the demo's walk-through, in chunks of their own (lib/lazyScreen)
+const DemoTour = lazyScreen(() => import('./components/DemoTour'), (m) => m.DemoTour, { quiet: true });
+const TownScreen = lazyScreen(() => import('./screens/Town'), (m) => m.TownScreen);
+const Optimise = lazyScreen(() => import('./screens/Optimise'), (m) => m.Optimise);
+const Apply = lazyScreen(() => import('./screens/Apply'), (m) => m.Apply);
+const Upgrades = lazyScreen(() => import('./screens/Upgrades'), (m) => m.Upgrades);
+const Characters = lazyScreen(() => import('./screens/Characters'), (m) => m.Characters);
+const Harvest = lazyScreen(() => import('./screens/Harvest'), (m) => m.Harvest);
+const preloadScreens = () => {
+  for (const s of [TownScreen, DemoTour, Optimise, Harvest, Apply, Upgrades, Characters]) s.preload().catch(() => undefined);
+};
 
 const ROUTE_ICON: Record<string, string> = {
   town: 'map', optimise: 'bolt', apply: 'download', upgrades: 'steps', characters: 'info', harvest: 'harvest',
@@ -21,6 +27,10 @@ export function App() {
   const r = route.value;
   const loaded = !!map.value;
   const screen = !loaded || r === 'start' ? 'start' : r;
+
+  // a save or the sample town is on its way (or here): fetch the sheets now, while the engine reads it
+  const wanted = loading.value || loaded;
+  useEffect(() => { if (wanted) preloadScreens(); }, [wanted]);
 
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
@@ -39,11 +49,11 @@ export function App() {
       <a class="skip" href="#main">Skip to the sheet</a>
       {/* Before a save is loaded the start page has no sheets to list: the wordmark and the CRT switch sit in its hero. */}
       {loaded ? <header class="masthead">
-        <a class="wordmark" href="#/start" aria-label="BALL x PIT Planner, fan made: start">
+        <a class="wordmark" href="#/start" aria-label="BALL x PIT Planner: start">
           <Glyph name="ball" size={26} />
           <span class="wm-text">
             <span class="wm-main">BALL x PIT Planner</span>
-            <span class="wm-sub">fan made</span>
+            
           </span>
         </a>
         {loaded ? (
@@ -79,7 +89,7 @@ export function App() {
 
       <footer class="colophon">
         <p title="Every icon and picture here is drawn for this site; only with your helper connected do character pictures come from your own copy of the game.">Unofficial fan tool. Not affiliated with the developers of BALL x PIT.</p>
-        <p>Nothing is uploaded. Engine: {engineName.value}. <a href={SOURCE_URL} rel="noopener">Source code</a></p>
+        <p title={`Engine: ${engineName.value}`}>Nothing is uploaded: the planner runs in this browser. <a href={SOURCE_URL} rel="noopener">Source code</a></p>
         <p class="colophon-credit">Made by <a href={AUTHOR_URL} rel="noopener">the maintainer Avis</a>. Hosted by <a href={HOST_URL} rel="noopener">alldonesites.com</a></p>
       </footer>
     </div>

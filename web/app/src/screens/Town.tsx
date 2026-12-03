@@ -29,7 +29,7 @@ const OVERLAY_LABELS: [keyof Overlays, string][] = [
 export function OverlayToggles() {
   return (
     <details class="menu">
-      <summary class="btn btn-s"><UIIcon name="layers" /> <span class="btn-text">Show</span></summary>
+      <summary class="btn btn-s"><UIIcon name="layers" /> <span class="btn-text">Show</span><span class="btn-short" aria-hidden="true">Show</span></summary>
       <fieldset class="menu-pop">
         <legend class="visually-hidden">What to draw on the map</legend>
         {OVERLAY_LABELS.map(([k, label]) => (
@@ -109,13 +109,13 @@ export function TownScreen() {
   const tools = (
     <>
       <div class="btn-group" role="toolbar" aria-label="Edit the layout">
-        <button type="button" class="btn btn-s" disabled={!canUndo.value} onClick={undo} aria-keyshortcuts="Control+Z"><UIIcon name="undo" /> <span class="btn-text">Undo</span></button>
-        <button type="button" class="btn btn-s" disabled={!canRedo.value} onClick={redo} aria-keyshortcuts="Control+Y"><UIIcon name="redo" /> <span class="btn-text">Redo</span></button>
-        <button type="button" class="btn btn-s" disabled={!sel} onClick={rotate} aria-keyshortcuts="R"><UIIcon name="turn" /> <span class="btn-text">Turn</span></button>
-        <button type="button" class="btn btn-s" disabled={!moved.length && !planned.value.length} onClick={resetToSave}><UIIcon name="reset" /> <span class="btn-text">Back to the save</span></button>
+        <button type="button" class="btn btn-s" disabled={!canUndo.value} onClick={undo} aria-keyshortcuts="Control+Z"><UIIcon name="undo" /> <span class="btn-text">Undo</span><span class="btn-short" aria-hidden="true">Undo</span></button>
+        <button type="button" class="btn btn-s" disabled={!canRedo.value} onClick={redo} aria-keyshortcuts="Control+Y"><UIIcon name="redo" /> <span class="btn-text">Redo</span><span class="btn-short" aria-hidden="true">Redo</span></button>
+        <button type="button" class="btn btn-s" disabled={!sel} onClick={rotate} aria-keyshortcuts="R"><UIIcon name="turn" /> <span class="btn-text">Turn</span><span class="btn-short" aria-hidden="true">Turn</span></button>
+        <button type="button" class="btn btn-s" disabled={!moved.length && !planned.value.length} onClick={resetToSave}><UIIcon name="reset" /> <span class="btn-text">Back to the save</span><span class="btn-short" aria-hidden="true">Back</span></button>
       </div>
       <button type="button" class={`btn btn-s${showGuide.value ? ' is-on' : ''}`} aria-pressed={showGuide.value} onClick={() => { showGuide.value = !showGuide.value; }}>
-        <UIIcon name="target" /> <span class="btn-text">Aim guide</span>
+        <UIIcon name="target" /> <span class="btn-text">Aim guide</span><span class="btn-short" aria-hidden="true">Aim</span>
       </button>
       <OverlayToggles />
     </>

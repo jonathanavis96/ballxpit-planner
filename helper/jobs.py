@@ -41,6 +41,10 @@ JOBS_DIR = os.path.join(HOME_DIR, "jobs")  # job logs and screenshots (next to t
 RESTORE_FILES = ("meta1.yankai", "meta1_backup.yankai", "saveslotinfo.balls")
 HELPER_FILES = {"SHA1SUMS.txt", "plan.json", "note.txt", "meta1.new.yankai"}  # written by the helper, not the game
 ID_RE = re.compile(r"^[0-9A-Za-z_-]+$")
+SKIP_SPLASH_AT = (0.86, 0.83)  # window fractions (2200, 1200 of 2560 x 1440): rock background, no menu button
+# the main menu seen (its buttons drawn bright) -> the Continue click: was 1000 ms; 500 is still well after the menu's
+# buttons are lit (the agent polls every 150 ms), and a click that does not take is reported, never repeated
+MENU_SETTLE_MS = 500
 LOAD_ERROR_MARKERS = ("SaveMgr:LoadMetaAtPath", "SaveMgr:LoadMetaInSlot", "SaveMgr:LoadMeta(")
 
 
@@ -50,6 +54,23 @@ MENU_NO_RESPONSE = ("the game did not respond to the scripted click. Please clic
                     "you are using the game PC through Mouse Without Borders, scripted clicks there do not register "
                     "while your cursor is on it: move the cursor back to your own PC, then run this again.")
 
+
+
+def load_earning(text, nth=None):
+    """The idle credit of one load from Player.log: the "Earning <gap> seconds" line BuildingMgr.OnSaveLoaded logs just
+    before its "OnSaveLoaded" line (4 lines before it in every Player.log kept in data/backups, 2-3 Dec). `nth`: this load is the nth OnSaveLoaded in the log (1-based; None: the last one).
+    Only a line after the previous load's OnSaveLoaded counts, so an older load's line is never taken for this one's.
+    None when this load has none (or the log does not show the load yet)."""
+    text = text or ""
+    loads = [m.start() for m in re.finditer(r"OnSaveLoaded", text)]
+    if not loads:
+        return None
+    k = len(loads) if nth is None else nth
+    if k < 1 or k > len(loads):
+        return None
+    lo = loads[k - 2] if k >= 2 else 0
+    earn = re.findall(r"Earning (\d+) seconds", text[lo:loads[k - 1]])
+    return int(earn[-1]) if earn else None
 
 class Refused(Exception):
     pass
@@ -374,7 +395,16 @@ class Game:
 
     def start_harvest(self, plan, opts=None):
         """The harvest job (helper/harvest.py). opts: see harvest.DEFAULTS."""
-        from . import harvest
+        try:
+            from . import harvest
+        except ImportError as e:  # a helper .exe built without the harvest files (packaging/helper.spec), or a
+            # Python without NumPy/SciPy/Pillow
+            from . import config as hconfig
+            how = ("it was built without it (ballxpit-helper.exe harvest-check says what a build carries)"
+                   if hconfig.FROZEN else "install the screen-reading packages: py -m pip install numpy scipy pillow")
+            raise save_layout.SaveError(
+                f"this helper cannot run the harvest: {e.name or e} is missing, which the harvest reads the screen "
+                f"with; {how}") from e
         o = harvest.options(opts)
         harvest.validate(plan, o)  # a plan without a usable launch is rejected before anything is touched
         return self.start("harvest", lambda job: harvest.run(self, job, plan, o), dict(o))
@@ -423,7 +453,12 @@ class Game:
 
         def synced():
             state["local"] = h.sha1(meta)
-            state["cloud"] = cloud_sha(h.read_file(caches[0]).decode("utf-8", "replace"))
+            try:
+                state["cloud"] = cloud_sha(h.read_file(caches[0]).decode("utf-8", "replace"))
+            except HostError as e:  # Steam writing remotecache.vdf as it syncs (3 Dec 10:20: "being used by another
+                if "being used by another process" not in str(e):  # process"): not synced yet, look again
+                    raise
+                state["cloud"] = None
             return state["local"] and state["local"] == state["cloud"]
 
         t0 = time.monotonic()
@@ -487,21 +522,34 @@ class Game:
         if not ok:
             job.fail("launch the game", f"{detail}: Steam did not start BALL x PIT")
         job.ok("launch the game", detail)
-        self.step_continue(job, expect)
+        self.step_continue(job, expect, launched=True)
 
-    def step_continue(self, job, expect=None):
+    def step_continue(self, job, expect=None, launched=False):
         """The main menu is up (just launched, or left to through the pause menu): click Continue, confirm the town
         loaded. expect: {id: (x, y, rot)} or None."""
         h = self.host
         fast = getattr(h, "agent", False)  # the job agent (helper/agent.py) watches the menu and Player.log locally
         logp = h.join(self.save_dir(), "Player.log")
         opts = {"menu": menu_opts(self.cfg), "menu_timeout": self.cfg["menu_timeout"],
-                "gone_timeout": self.cfg["gone_timeout"], "settle_ms": 1000 if fast else 1500,
-                "after_ms": 0 if fast else 3000, "click": True}
+                "gone_timeout": self.cfg["gone_timeout"], "settle_ms": MENU_SETTLE_MS if fast else 1500,
+                "after_ms": 0 if fast else 3000, "click": True, "shot_fmt": "jpg"}
         if fast:  # how many loads Player.log shows just before the click: the next one is this Continue's
             opts.update(log_path=logp, log_text="OnSaveLoaded")
+        if fast and launched and self.cfg.get("skip_splash", True):
+            # just launched: a click on the main menu's empty background skips the splash (~10 s; 3 Dec 11:08 live:
+            # menu at 7.2 s after the launch, was 17.2); BxpAgent.MenuContinue clicks only after the game's own black
+            # loading screen showed with its window in front on the game monitor
+            opts["skip_splash"] = list(SKIP_SPLASH_AT)
         res = h.menu_continue(opts)
         shot = res.pop("screenshot", None)
+        if opts.get("skip_splash"):
+            job.log(f"splash: {res.get('splash_clicks') or 0} click(s) on the menu's empty background"
+                    + (f" from {res['splash_armed_after']} s (the game's black loading screen in front)"
+                       if res.get("splash_armed_after") is not None
+                       else ", never armed")
+                    + (f"; held back {res['splash_gates']}" if res.get("splash_gates") else "")
+                    + (f"; game window seen at {res['splash_window_seen']}" if res.get("splash_window_seen") else "")
+                    + (f"; a click not made: {res['splash_skipped_click']}" if res.get("splash_skipped_click") else ""))
         if shot:
             job.keep_screenshot(shot)
         job.result["menu"] = res
@@ -522,10 +570,18 @@ class Game:
                                               min_count=int(res.get("log_count") or 0) + 1)
             job.log(f"Player.log: save loaded {waited / 1000:.1f} s after the menu went" if found else
                     f"Player.log: no new OnSaveLoaded within {self.cfg['confirm_wait']} s")
-            self.sleep(self.cfg.get("town_settle", 1.5))  # the town fades in after the load is logged
+            # the town fades in after the load is logged; the harvest job looks again until it is lit (TOWN_FADE_S)
+            self.sleep(self.cfg.get("town_settle", 0.3))
         else:
             self.sleep(self.cfg["confirm_wait"])
             text = h.read_file(logp).decode("utf-8", "replace") if h.exists(logp) else ""
+        # the idle credit this load passed (BuildingMgr.OnSaveLoaded logs "Earning <gap> seconds"): the forecast's offline
+        # seconds, exact (helper.harvest.forecast_secs); only a line between the previous OnSaveLoaded and this load's
+        earn = load_earning(text, int(res.get("log_count") or 0) + 1 if fast else None)
+        if earn is not None:
+            job.result["load_earning_secs"] = earn
+        else:
+            job.log("Player.log: no Earning line for this load; the forecast estimates the offline seconds")
         bad = [ln for ln in text.splitlines() if any(m in ln for m in LOAD_ERROR_MARKERS)]
         if bad:
             job.fail("town loaded", f"Player.log shows an error while loading the save ({bad[0].strip()}): the game "
@@ -545,7 +601,11 @@ class Game:
                               + ("; screenshot kept" if shot else ""))
         caches = self.cache_paths()
         if len(caches) == 1:
-            cs = cloud_sha(h.read_file(caches[0]).decode("utf-8", "replace"))
+            try:  # only a log line: Steam may hold the file while it syncs at the launch
+                cs = cloud_sha(h.read_file(caches[0]).decode("utf-8", "replace"))
+            except HostError as e:
+                job.log(f"Steam cloud cache not read ({e}); not needed here")
+                return
             job.log(f"Steam cloud cache for meta1.yankai: {cs} ({'matches' if cs == sha1_bytes(data) else 'differs from'}"
                     f" the save on disk; Steam uploads at launch and exit)")
 

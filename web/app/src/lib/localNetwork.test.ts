@@ -10,7 +10,7 @@ const EDGE_UA = `${CHROME_UA} Edg/143.0.0.0`;
 const FIREFOX_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0';
 const site = { protocol: 'https:', hostname: 'ballxpit.alldonesites.com' };
 const chrome = { ...site, userAgent: CHROME_UA };
-const PLAIN = 'The helper is not answering on this PC (127.0.0.1:8766). Is it running?';
+const PLAIN = 'The helper is not answering on this PC. Start it (double-click ballxpit-helper.exe), then try again.';
 
 describe('where the rule applies', () => {
   it('Chrome and Edge, not Firefox', () => {

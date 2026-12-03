@@ -5,7 +5,7 @@
   python3 -m helper --open --window
                                 what a double-click on ballxpit-helper.exe does: start the service, open the web app
                                 already connected (one-time code in the link) and show a small status window
-  python3 -m helper selftest    run the fake-game-PC tests (never touches a real game)
+  python3 -m helper selftest    run the fake-game-PC tests (never touches a real game; -j N processes)
   python3 -m helper status      print /api/status once and exit (read-only)
   python3 -m helper backups     list the backups and exit
   python3 -m helper fake        serve a pretend game PC (a copy of a save in a temp folder), for trying the API
@@ -25,9 +25,23 @@ Options may come before or after PLAN.json. In remote mode the harvest and now j
 """
 import argparse
 import json
+import os
 import sys
 
 from . import VERSION, config
+
+
+FORCE_RULES = ("build-first", "unlock-first", "tile-rule")  # helper/harvest.py FORCE_RULES
+
+
+def _force_arg(v):
+    """--force RULE[,RULE]: only the rule names (a plan path here means PLAN.json was put after a bare --force)."""
+    names = [x.strip() for x in v.split(",") if x.strip()]
+    bad = [x for x in names if x not in FORCE_RULES]
+    if bad or not names:
+        raise argparse.ArgumentTypeError(f"--force names the rule(s) it overrides: {', '.join(FORCE_RULES)} (not "
+                                         f"{v!r}; put PLAN.json before --force)")
+    return ",".join(names)
 
 
 def make_parser():
@@ -35,7 +49,7 @@ def make_parser():
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("cmd", nargs="?", default="serve",
                     choices=["serve", "selftest", "status", "backups", "fake", "harvest", "now", "agent-check",
-                             "mem-probe"])
+                             "mem-probe", "harvest-check"])
     ap.add_argument("plan", nargs="?", help="harvest: the plan file (launch_exact from tools/layout.py)")
     ap.add_argument("--keys", action="store_true", help="harvest: move the launcher with the arrow keys instead of "
                                                          "writing the launch into the save")
@@ -43,12 +57,19 @@ def make_parser():
     ap.add_argument("--apply-layout", action="store_true", help="harvest: also write the plan's positions")
     ap.add_argument("--any-order", action="store_true", help="harvest: launch even if the worker order differs")
     ap.add_argument("--model-aim", action="store_true", help="harvest: when the preview line is too short to read, launch on the camera model alone (launcher x is written into the save)")
+    ap.add_argument("--harvest-wait", type=float, default=0, help="harvest/now: the town shows the Harvest button "
+                    "dimmed: look again until it lights, up to this many seconds (the game's clock brings the harvest "
+                    "back; default 0: stop at once)")
     ap.add_argument("--no-record", action="store_true", help="harvest: no screen recording")
     ap.add_argument("--no-trim", action="store_true", help="harvest/now: keep only the untrimmed recording")
     ap.add_argument("--no-downloads", action="store_true", help="harvest/now: do not copy the trimmed recording to "
                                                                 "Downloads (both PCs, ~/bin/to-downloads)")
     ap.add_argument("--no-agent", action="store_true", help="harvest/now: one ssh per call (the old path)")
     ap.add_argument("--search", action="store_true", help="now: search a layout on the saved town first")
+    ap.add_argument("--force", nargs="?", const=True, default=False, type=_force_arg, metavar="RULE[,RULE]",
+                    help="harvest/now: run a plan its search marked NOT ACCEPTABLE (refused without it). A bare "
+                         "--force passes the tile rule only; a build-first or unlock-first failure needs the rule named: "
+                         "--force build-first (put PLAN.json before --force)")
     ap.add_argument("--seconds", type=float, help="now --search: the search budget (default 120)")
     ap.add_argument("--goal", help="now --search: build | mixed | resources (default build)")
     ap.add_argument("--aim", help="now --search: scripted | human (default scripted: this job aims)")
@@ -57,6 +78,8 @@ def make_parser():
     ap.add_argument("--mem-trace", action="store_true", help="harvest/now: record the read-only memory trace of the "
                                                              "harvest (helper/memtrace.py) into the job")
     ap.add_argument("--mem-secs", type=float, default=0, help="mem-probe: also trace this many seconds")
+    ap.add_argument("--jobs", "-j", type=int, help="selftest: worker processes (default one per CPU core, within the "
+                                                   "free memory; 1 runs every test in this process)")
     ap.add_argument("--setup", action="store_true", help="write helper/config.json")
     ap.add_argument("--config", default=config.CONFIG_PATH)
     ap.add_argument("--port", type=int)
@@ -64,6 +87,8 @@ def make_parser():
     ap.add_argument("--open", action="store_true", help="open the web app already connected (one-time pairing code)")
     ap.add_argument("--window", action="store_true", help="show a small status window instead of the request log")
     ap.add_argument("--site", help="the web app to open (default: site_url in the config)")
+    ap.add_argument("--updated-from", metavar="VERSION", help=argparse.SUPPRESS)  # set by helper/update.py's restart
+    ap.add_argument("--version", action="version", version=VERSION)
     return ap
 
 
@@ -73,12 +98,51 @@ def parse(argv=None):
     return make_parser().parse_intermixed_args(argv)
 
 
+def relaunch_args(argv):
+    """The arguments a restart after an update passes on: the same, without --open (the page is open already) and
+    without an earlier --updated-from; a --config path made absolute (the new one starts in the .exe's folder)."""
+    out, skip, cfg_next = [], False, False
+    for a in argv:
+        if skip:
+            skip = False
+        elif cfg_next:
+            out.append(os.path.abspath(a))
+            cfg_next = False
+        elif a == "--updated-from":
+            skip = True
+        elif a == "--config":
+            out.append(a)
+            cfg_next = True
+        elif a.startswith("--config="):
+            out.append("--config=" + os.path.abspath(a.split("=", 1)[1]))
+        elif a != "--open" and not a.startswith("--updated-from="):
+            out.append(a)
+    return out
+
+
+def bind(make, wait):
+    """make() until the port is free, for up to `wait` seconds (after an update the old helper is just letting go)."""
+    import time
+    end = time.monotonic() + wait
+    while True:
+        try:
+            return make()
+        except OSError:
+            if time.monotonic() >= end:
+                raise
+            time.sleep(0.25)
+
+
 def main(argv=None):
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
     args = parse(argv)
 
+    if args.cmd == "harvest-check":  # does this helper carry the harvest's screen reading? (plan: a frame to check)
+        from . import harvest_check
+        return harvest_check.main(args.plan)
     if args.cmd == "selftest":
         from . import selftest
-        return selftest.main()
+        return selftest.main(jobs=args.jobs)
     if args.cmd == "fake":
         return serve_fake(args)
     if args.setup:
@@ -106,7 +170,6 @@ def main(argv=None):
             return 2
         return memtrace.main(host, environ.get("BALLXPIT_REMOTE_DIR") or cfg.get("remote_work_dir"), secs=args.mem_secs)
 
-    import os
     if not os.path.exists(args.config):
         print(f"No {args.config} yet: run  {config.CMD} --setup  first.", file=sys.stderr)
         return 2
@@ -123,14 +186,20 @@ def main(argv=None):
         print(json.dumps(game.backups(), indent=2))
         return 0
 
+    from . import update
     from .server import make_server
     from .window import StatusWindow, ask_running, open_site
     port = args.port or cfg.get("port") or 8766
     site = args.site or cfg.get("site_url") or config.DEFAULTS["site_url"]
+    updater = update.Updater(cfg, args.config, sys.executable if config.FROZEN else os.path.join(config.HOME_DIR, update.EXE),
+                             game.game_lock)
+    updater.restart_args = relaunch_args(raw_argv)
+    make = lambda: make_server(game, cfg["token"], port, quiet=args.window, updater=updater)  # noqa: E731
     try:
-        srv = make_server(game, cfg["token"], port, quiet=args.window)
+        srv = bind(make, 15 if args.updated_from else 0)
     except OSError:
-        # the port is taken: if it is this helper, already running, just open the web app again through it
+        # the port is taken: if it is this helper, already running, just open the web app again through it (and
+        # leave any update to that one: only the helper that holds the port installs one)
         code = ask_running(port, cfg["token"])
         if code and args.open:
             open_site(site, code, port)
@@ -139,6 +208,19 @@ def main(argv=None):
         print(f"Port {port} is in use" + (" by the helper already running." if code else
               f" by another program: set another \"port\" in {args.config}."), file=sys.stderr)
         return 0 if code else 3
+    restart_now = False
+    if updater.active:
+        updater.state = updater._load_state()  # as it is now that this helper holds the port
+        update.cleanup(config.HOME_DIR)
+        if args.updated_from:
+            if update.mark_started(config.HOME_DIR, args.updated_from):
+                updater.state = updater._load_state()  # "updated from ... to ..." for the site and the window
+        elif updater.pending() and game.game_lock.acquire(blocking=False):
+            # staged before the last stop: install it before serving (nothing runs yet; the lock keeps it so)
+            print(f"Installing the downloaded helper update (v{updater.available()['version']}) ...")
+            updater.locked, updater.phase, restart_now = True, "restarting", True
+            if args.open:  # a double-click: the new version opens the web app, as this start would have
+                updater.restart_args = updater.restart_args + ["--open"]
 
     def warm():  # find the save folder and Steam cache now, so the page's first /api/status is quick
         try:
@@ -147,28 +229,70 @@ def main(argv=None):
         except Exception as e:
             print(f"warning: {e}", file=sys.stderr)
     import threading
-    threading.Thread(target=warm, daemon=True).start()
-    if args.window:
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
-        try:
-            return StatusWindow(game, srv, cfg, port, site).run(open_first=args.open)
-        finally:
-            srv.shutdown()
+
+    def banner():
+        threading.Thread(target=warm, daemon=True).start()
+        if args.window:
+            return
+        if args.open:
+            open_site(site, srv.pairing.new_code(), port)
+        print(f"BALL x PIT helper {VERSION}, {cfg['mode']} mode"
+              + (f" (game PC: ssh {cfg.get('ssh_host')})" if cfg["mode"] == "remote" else ""))
+        print(f"Listening on http://127.0.0.1:{port}  (this PC only)")
+        print(f"Token: {cfg['token']}")
+        print("Paste the token into the web app once (or start with --open to open it connected). Stop with Ctrl+C.")
+    first = True
+    if not restart_now:
+        updater.start()
+    while True:
+        if restart_now:
             srv.server_close()
-    if args.open:
-        open_site(site, srv.pairing.new_code(), port)
-    print(f"BALL x PIT helper {VERSION}, {cfg['mode']} mode"
-          + (f" (game PC: ssh {cfg.get('ssh_host')})" if cfg["mode"] == "remote" else ""))
-    print(f"Listening on http://127.0.0.1:{port}  (this PC only)")
-    print(f"Token: {cfg['token']}")
-    print("Paste the token into the web app once (or start with --open to open it connected). Stop with Ctrl+C.")
-    try:
-        srv.serve_forever()
-    except KeyboardInterrupt:
-        print("\nstopped")
-    finally:
-        srv.server_close()
-    return 0
+        else:
+            if first:
+                banner()
+            win = StatusWindow(game, srv, cfg, port, site, updater=updater) if args.window else None
+            asked = threading.Event()  # set only when the updater asked: Q or Ctrl+C at the same moment still quits
+
+            def stop_serving(win=win, srv=srv, asked=asked):  # the updater found a moment with no job
+                asked.set()
+                if win:
+                    win.stop.set()
+                else:
+                    threading.Thread(target=srv.shutdown, daemon=True).start()
+            updater.request_restart = stop_serving
+            quit_ = False
+            try:
+                if win:
+                    threading.Thread(target=srv.serve_forever, daemon=True).start()
+                    win.run(open_first=args.open and first)
+                else:
+                    srv.serve_forever()
+            except KeyboardInterrupt:
+                print("\nstopped")
+                quit_ = True
+            finally:
+                if win:
+                    srv.shutdown()
+                srv.server_close()
+            first = False
+            quit_ = quit_ or bool(win and win.quit)  # Q or Ctrl+C in the window
+            if quit_ or not asked.is_set() or updater.phase != "restarting":
+                if updater.locked:  # the updater took the job lock just as the helper was told to stop
+                    updater.locked = False
+                    game.game_lock.release()
+                return 0
+        restart_now = False
+        if updater.restart():
+            return 0  # the new version serves now
+        updater.restart_args = relaunch_args(raw_argv)  # serving on: a later update must not open the page again
+        print(f"update not installed: {updater.error}", file=sys.stderr)
+        try:
+            srv = bind(make, 60)
+        except OSError as e:
+            print(f"The helper could not take port {port} back after the update failed ({e}); start it again.",
+                  file=sys.stderr)
+            return 3
+        updater.start()
 
 
 def run_harvest_cli(args):
@@ -205,13 +329,14 @@ def run_harvest_cli(args):
         game = Game(cfg, host)
         opts = {"mode": "keys" if args.keys else "save", "dry_run": args.dry_run, "apply_layout": args.apply_layout,
                 "any_order": args.any_order, "model_aim": args.model_aim, "record": not args.no_record, "trim": not args.no_trim,
-                "downloads": not args.no_downloads, "mem_trace": args.mem_trace or None}
+                "downloads": not args.no_downloads, "mem_trace": args.mem_trace or None, "force": args.force,
+                "harvest_wait": max(0.0, args.harvest_wait)}
         try:
             if args.cmd == "now":
                 from . import now
-                o = harvest.options(dict(opts, apply_layout=True, launch_if_closed=True))
+                o = harvest.options(dict(opts, apply_layout=True, launch_if_closed=True, force=args.force))
                 if plan is not None:
-                    harvest.validate(plan, o)
+                    harvest.validate(plan, o)  # refuses a NOT ACCEPTABLE plan without --force
                 search = {k: v for k, v in (("seconds", args.seconds), ("goal", args.goal), ("aim", args.aim)) if v}
                 job = game.start("now", lambda j: now.run(game, j, plan, o, search if args.search else None),
                                  dict(o, search=search if args.search else None))

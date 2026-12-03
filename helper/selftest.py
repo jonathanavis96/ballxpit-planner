@@ -10,13 +10,14 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.request
 
 from . import host as hostmod
 from .config import DEFAULTS, ROOT
 from .fakehost import ACCOUNT, FakeHost, fake_sha
-from .host import TMP_SUFFIX
+from .host import TMP_SUFFIX, HostError
 from .jobs import Busy, Game, cloud_sha, parse_vdf, save_layout
 from . import server as servermod
 from . import window as windowmod
@@ -42,12 +43,25 @@ def find_save_src():
 PINNED_SAVE = os.path.join(ROOT, "data", "fixtures", "save-2dec-1554")
 
 
+_FREE_MOVES = {}
+
+
 def free_move_plan(data):
-    root = save_layout.parse(data)
-    cur = save_layout.current_layout(root)
-    bid, pos = save_layout.find_free_move(root, cur)
+    """A plan moving one building to a free place in the save's town: (plan, building id, position). Found once per
+    save per process (every test of the pretend PC starts from one of the same two saves); a fresh plan each call."""
+    key = hostmod.sha1_bytes(data)
+    if key not in _FREE_MOVES:
+        root = save_layout.parse(data)
+        _FREE_MOVES[key] = save_layout.find_free_move(root, save_layout.current_layout(root))
+    bid, pos = _FREE_MOVES[key]
     return {"final": [{"id": bid, "pos": list(pos)}]}, bid, pos
 
+
+
+def stems(frames):
+    """The kept frames' names without extension (a look is kept as .jpg, a frame read for dots as .png; the pretend
+    game's own frames are partly JPEG)."""
+    return {os.path.splitext(f)[0] for f in frames}
 
 class Base(unittest.TestCase):
     game_side = False
@@ -118,7 +132,8 @@ class ApplyTests(Base):
         self.assertTrue(j["screenshot"])
         self.assertTrue(j["result"]["written"])
         self.assertEqual([e for e in self.fake.events if isinstance(e, str)][:1], ["quit"])
-        self.assertLess(self.fake.events.index(("step", "key", "ESCAPE", 600)), self.fake.events.index("quit"))
+        esc = next(i for i, e in enumerate(self.fake.events) if isinstance(e, tuple) and e[:3] == ("step", "key", "ESCAPE"))
+        self.assertLess(esc, self.fake.events.index("quit"))
         self.assertTrue(self.fake.running, "game relaunched")
         self.assertFalse([f for f in os.listdir(self.fake.save_dir) if f.endswith(TMP_SUFFIX)])
         if self.game_side:
@@ -148,6 +163,22 @@ class ApplyTests(Base):
         self.fake.sync_on_exit = False
         self.fake.write_cache({"meta1.yankai": "f" * 40})
         self.fake.cache_read_hook = lambda n: self.fake.sync_cache() if n == 4 else None
+        j = self.apply()
+        self.assertEqual(j["status"], "done", j["steps"])
+
+    def test_cloud_cache_busy_while_steam_syncs(self):
+        """Steam holds remotecache.vdf open while it syncs (3 Dec 10:20: IOException "being used by another
+        process"): that read is a look too early, not an error; the wait goes on and the apply goes through."""
+        self.fake.sync_on_exit = False
+        self.fake.write_cache({"meta1.yankai": "f" * 40})
+
+        def hook(n):
+            if n == 2:
+                raise HostError("read: IOException: The process cannot access the file 'remotecache.vdf' because it "
+                                "is being used by another process.")
+            if n == 4:
+                self.fake.sync_cache()
+        self.fake.cache_read_hook = hook
         j = self.apply()
         self.assertEqual(j["status"], "done", j["steps"])
 
@@ -322,6 +353,33 @@ class ApplyTestsGameSideBackup(ApplyTests):
 
 
 class UnitTests(unittest.TestCase):
+    def test_memtrace_bounce_lines(self):
+        """The B lines account for NumBounces (0.3 s): n-20261203-0917 (the first trace after #64) has 2,891 worker
+        bounces in 1,167 B lines (969 that add a bounce outside the wedge) because one worker was wedged (+10 bounces a frame at speed 100), not because lines
+        were lost; the same trace with every third B line dropped is flagged."""
+        from . import memtrace
+        d = os.path.join(ROOT, "data", "fixtures", "harvests", "n-20261203-0917", "memtrace.csv")
+        if not os.path.isfile(d):
+            self.skipTest("no fixture n-20261203-0917")
+        text = open(d).read()
+        s = memtrace.summary(memtrace.parse(text))
+        self.assertEqual(s["worker_bounces"], 2891)
+        self.assertFalse(s["bounce_lines_lost"])
+        self.assertLess(s["bounce_extra_share"], 0.05)
+        self.assertEqual([w["char"] for w in s["wedges"]], [5])
+        self.assertGreater(s["wedge_bounces"], 1800)
+        self.assertEqual(max(w["speed"] for w in s["wedges"]), 100)
+        out, nb = [], 0
+        for ln in text.splitlines():
+            if ln.startswith("B,"):
+                nb += 1
+                if nb % 3 == 0:
+                    continue
+            out.append(ln)
+        s = memtrace.summary(memtrace.parse("\n".join(out)))
+        self.assertTrue(s["bounce_lines_lost"], s["bounce_extra_share"])
+        self.assertEqual(len(s["wedges"]), 1, s["wedges"])   # dropped lines make no wedge of their own
+
     def test_vdf(self):
         from .fakehost import remotecache_text
         t = remotecache_text({"meta1_backup.yankai": "b" * 40, "meta1.yankai": "a" * 40})
@@ -433,10 +491,21 @@ class ForecastTimingTests(unittest.TestCase):
         secs, off, _ = forecast_secs(before, {"LastHarvestWorldTime": 60000}, 7.0)  # an older clock: not plausible
         self.assertEqual(secs, 7.0)
         secs, off, how = forecast_secs(before, after, 12.0, saved + datetime.timedelta(seconds=407))
-        self.assertEqual((secs, off), (1417, 407))  # harvest 4's writer estimate
+        self.assertEqual((secs, off), (1417, 375))  # harvest 4's writer estimate: 407 s away credit 3 steps of 125 s
         self.assertIn("offline", how)
         self.assertEqual(forecast_secs(before, after, 12.0, saved + datetime.timedelta(hours=2))[1], 1417)  # capped
         self.assertEqual(forecast_secs(before, after, 12.0, saved + datetime.timedelta(days=3))[1], 0.0)  # clocks off
+
+    def test_idle_credit(self):
+        """BuildingMgr.OnSaveLoaded's offline credit: at most 125 steps of max(1, gap // 125) s, the gap capped at a day
+        (memory ballxpit-harvest-cadence: 244 s -> 125, ~620 s -> 500)."""
+        try:
+            from .harvest import idle_credit
+        except ImportError as e:
+            self.skipTest(f"harvest job not available here: {e}")
+        for gap, want in ((0, 0), (-5, 0), (100, 100), (125, 125), (244, 125), (250, 250), (407, 375), (620, 500),
+                          (7200, 7125), (86400, 86375), (10 ** 6, 86375)):
+            self.assertEqual(idle_credit(gap), want, gap)
 
 
 class HarvestTests(Base):
@@ -499,7 +568,8 @@ class HarvestTests(Base):
         self.assertAlmostEqual(r["recorded_launch"]["x_world"], self.X, places=4)
         self.assertLess(abs(r["recorded_launch"]["dangle"]), 0.05)
         for f in ("start.png", "harvest-open.png", "aim.png", "launched.png", "summary.png"):
-            self.assertIn(f, r["frames"])
+            self.assertIn(f[:-4], stems(r["frames"]))
+        self.assertIn("aim.png", r["frames"])  # the aim look reads the preview dots and the scenery: lossless, never JPEG
         self.assertTrue(j["screenshot"])
         # the simulator's forecast from the save before, at the launch the game recorded (harvest_sim.project_stock
         # + forecast): made, with its ranges and how its timing was found
@@ -522,11 +592,121 @@ class HarvestTests(Base):
         self.assertEqual(j["steps"][-1]["name"], "dry run")
         self.assertIsNone(self.fake.launched_aim)
 
+    def test_red_launch_refused_before_any_write(self):
+        """A launch the game would draw red (the first hit a face looking straight down right at the launcher) is
+        refused at step 1b, before the job quits the game or writes the save: 3 Dec 09:27 a red launch was refused only
+        at the aim, after the write, and stayed in the save as its last launch."""
+        from .fakehost import preview_of
+        pred = preview_of(self.fake.meta())
+        lo, hi = save_layout.launch_range(save_layout.parse(open(self.fake.meta(), "rb").read()))
+        red = None  # inside the launcher's range: a launch the writer would take (check_launch) and write but for 1b
+        for ang in (self.ANG, 117.11, 97.11, 90.0, 60.0, 135.0):
+            for k in range(1, 200):
+                x = lo + (hi - lo) * k / 200
+                if pred(x, ang)["red"]:
+                    red = (x, ang)
+                    break
+            if red:
+                break
+        if red is None:
+            self.skipTest("no red launch in this town")
+        self.X = red[0]
+        save_layout.check_launch(save_layout.parse(open(self.fake.meta(), "rb").read()),
+                                 (red[0], (math.cos(math.radians(red[1])), math.sin(math.radians(red[1])))))
+        launch0 = self.launch_in_save()
+        sha0 = fake_sha(self.fake.meta())
+        j = self.harvest(self.hplan(ang=red[1]))
+        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "aim preview"), json.dumps(j["steps"], indent=1))
+        self.assertIn("red", j["steps"][-1]["detail"])
+        self.assertIn("before writing anything", j["steps"][-1]["detail"])
+        self.assertEqual([s["name"] for s in j["steps"]], ["read the save", "aim preview"])
+        self.assertNotIn("quit", self.fake.events)
+        self.assertEqual(fake_sha(self.fake.meta()), sha0, "the save must be untouched")
+        self.assertEqual(self.launch_in_save(), launch0, "the save's last launch must be the one it had")
+        self.assertIsNone(self.fake.launched_aim)
+
+    def test_red_check_unavailable_refuses_before_a_write(self):
+        """In mode save, a town the simulator cannot build for step 1b is refused before anything is written: the check
+        cannot vouch for the launch."""
+        from unittest import mock
+        from . import harvest as hv
+        real = hv._sim_town
+
+        def broken(job, data, name):
+            if name == "save-red":
+                raise RuntimeError("no town")
+            return real(job, data, name)
+        sha0 = fake_sha(self.fake.meta())
+        with mock.patch.object(hv, "_sim_town", broken):
+            j = self.harvest()
+        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "aim preview"), json.dumps(j["steps"], indent=1))
+        self.assertIn("nothing written", j["steps"][-1]["detail"])
+        self.assertNotIn("quit", self.fake.events)
+        self.assertEqual(fake_sha(self.fake.meta()), sha0, "the save must be untouched")
+
+    def test_white_launch_passes_the_red_check(self):
+        """The plan's own (white) launch passes step 1b: logged, and the job goes on to write it."""
+        j = self.harvest(dry_run=True)
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertTrue(any("aim preview: the plan's launch draws white" in line for line in j.get("log", [])),
+                        json.dumps(j.get("log", [])[:12]))
+
     def test_aim_off_is_not_launched(self):
         j = self.harvest(self.hplan(ang=self.ANG + 2.0))
         self.assertEqual((j["status"], self.failed_at(j)), ("failed", "aim"))
         self.assertIsNone(self.fake.launched_aim)
         self.assertFalse(any(e[:2] == ("step", "click_here") for e in self.fake.events if isinstance(e, tuple)))
+
+    def test_too_few_dots_retries_from_the_next_pixel(self):
+        """A hover card at the cursor hides the preview but for 2 dots (cycle 7, 3 Dec 07:33): the job looks once more
+        from the next candidate pixel, a tile or more nearer the launcher, and launches from there."""
+        j0 = self.harvest(dry_run=True)
+        self.assertEqual(j0["status"], "done", json.dumps(j0["steps"], indent=1))
+        first = j0["result"]["cursor"]
+        self.assertTrue(first["alternates"], "no next pixel to retry from")
+        self.fake.events.clear()
+        self.fake.screen = "harvest"
+        self.fake.cover_beyond = first["dist_tiles"] - 0.5
+        j = self.harvest()
+        r = j["result"]
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertEqual(r["cursor_first"]["px"], first["px"])
+        self.assertFalse(r["check_first"]["ok"])
+        self.assertEqual(r["cursor"]["retry_of"], first["px"])
+        self.assertLessEqual(r["cursor"]["dist_tiles"], first["dist_tiles"] - 1.0)
+        self.assertTrue(r["check"]["ok"])
+        self.assertIn("aim-retry.png", r["frames"])  # read for preview dots: lossless
+        self.assertLess(abs(r["recorded_launch"]["dangle"]), 0.05)
+
+    def test_too_few_dots_twice_aims_by_the_model(self):
+        """The card hides all but 2 dots from either pixel, and those 2 lie on the plan's preview: the camera model
+        aims (3 Dec: too few dots is never a reason to refuse a launch)."""
+        self.fake.cover_beyond = 0.5  # every cursor pixel: the card hides the preview from either
+        j = self.harvest()
+        r = j["result"]
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"][-1:], indent=1) + json.dumps(r.get("check")))
+        self.assertIn("aim-retry.png", r["frames"])  # a long predicted preview: looked once more first
+        self.assertEqual(r["check"]["aimed_by"], "model, 2 dots agree")
+        self.assertTrue(r["check"]["few_dots"]["ok"])
+        self.assertIn("MODEL AIM (model, 2 dots agree)", json.dumps(j["steps"]))
+        self.assertLess(abs(r["recorded_launch"]["dangle"]), 0.05)
+
+    def test_too_few_dots_that_disagree_are_not_launched(self):
+        """2 dots seen, off the plan's preview (the pretend game draws aim127's preview, the plan is 8 degrees off):
+        refused, with or without --model-aim."""
+        self.fake.cover_beyond = 0.5
+        for model_aim in (False, True):
+            self.fake.events.clear()
+            self.fake.screen = "harvest"
+            j = self.harvest(self.hplan(ang=self.ANG + 8.0), model_aim=model_aim)
+            self.assertEqual((j["status"], self.failed_at(j)), ("failed", "aim"), json.dumps(j["steps"], indent=1))
+            self.assertIn("DISAGREE", j["steps"][-1]["detail"])
+            self.assertIsNone(self.fake.launched_aim)
+
+    def test_clear_bent_fit_says_so(self):
+        j = self.harvest(dry_run=True)
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertEqual(j["result"]["check"]["aimed_by"], "bent fit")
 
     def test_cursor_moved_before_click(self):
         self.fake.move_before_click = True
@@ -597,7 +777,7 @@ class HarvestTests(Base):
         self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
         self.assertEqual([n["kind"] for n in j["result"]["notices"]], ["away"])
         self.assertEqual(self.clicks()[0], (1278, 1002))
-        self.assertIn("notice1-away.png", j["result"]["frames"])
+        self.assertIn("notice1-away", stems(j["result"]["frames"]))
 
     def test_unknown_dialog_stops(self):
         self.harvest(dry_run=True)
@@ -607,15 +787,37 @@ class HarvestTests(Base):
         self.assertEqual((j["status"], self.failed_at(j)), ("failed", "harvest mode"))
         self.assertIn("does not know", j["steps"][-1]["detail"])
         self.assertEqual(self.clicks(), [], "an unknown dialog is never clicked")
-        self.assertIn("unknown-dialog.png", j["result"]["frames"])
+        self.assertIn("unknown-dialog", stems(j["result"]["frames"]))
 
     def test_unlock_over_summary_after_launch(self):
         self.fake.after_launch = "unlock"
         j = self.harvest()
         self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
         self.assertEqual([n["kind"] for n in j["result"]["notices"]], ["unlock", "summary"])
-        self.assertIn("summary.png", j["result"]["frames"])
+        self.assertIn("summary", stems(j["result"]["frames"]))
         self.assertEqual(self.clicks()[-2:], [(1278, 862), (1278, 1142)])
+
+    def test_short_summary_after_launch(self):
+        """The summary without its buildings row (no building finished: 320 px shorter, title and Cool elsewhere) is the
+        summary, not an unknown dialog (job 20261203-184412 stopped on it; frame sum1844)."""
+        self.fake.after_launch = "dialog-short"
+        j = self.harvest()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertEqual([n["kind"] for n in j["result"]["notices"]], ["summary"])
+        self.assertEqual(j["result"]["notices"][0]["how"], "title")
+        self.assertEqual(self.clicks()[-1], (1278, 982))
+
+    def test_summary_step_failure_keeps_trace_and_recording(self):
+        """After the launch, a failed summary step (here a dialog the job does not know) still keeps the memory trace
+        and the recording: _keep_harvest_evidence runs once, then the job stops at 'summary'."""
+        from . import harvest as hv
+        self.fake.after_launch = "unknown"
+        with unittest.mock.patch.object(hv, "_keep_harvest_evidence") as kept:
+            j = self.harvest()
+        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "summary"))
+        self.assertIn("does not know", j["steps"][-1]["detail"])
+        self.assertEqual(kept.call_count, 1)
+        self.assertNotIn((1278, 1002), self.clicks(), "the unknown dialog is never clicked")
 
     def on_copies(self):
         """The aim log and the camera model swapped for copies in self.tmp (the real data/harvest-aim-log.jsonl and
@@ -737,12 +939,120 @@ class HarvestTests(Base):
         self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
         r = j["result"]
         self.assertAlmostEqual(self.fake.zoom, hm.ladder_zoom(2), places=9)
+        # every notch out to the limit, then the view's notches in, 180 ms apart
         self.assertEqual((r["view"]["notches_out"], r["view"]["notches_in"]), (hm.NOTCHES_OUT, 2))
         wheel = [e for e in self.fake.events if isinstance(e, tuple) and e[:2] == ("step", "wheel")]
         self.assertEqual([e[4] for e in wheel], [-120] * hm.NOTCHES_OUT + [120] * 2)
+        self.assertEqual({e[5] for e in wheel}, {hm.WHEEL_GAP_MS})
         self.assertTrue(r["camera"]["ok"] and r["camera"]["guard"]["ok"], r["camera"])
         self.assertTrue(r["check"]["ok"])
         self.assertLess(abs(r["recorded_launch"]["dangle"]), 0.01)
+
+    def test_harvest_wait_for_the_clock(self):
+        """--harvest-wait: the town loads with the Harvest button dimmed (the clock not run out yet); the job looks
+        again until it lights, then harvests. Without it the job stops at harvest mode, nothing clicked."""
+        from unittest import mock
+        from . import harvest as hv
+        self.fake.dim_looks = 5  # lit on the 5th look; no fade-in looks (TOWN_FADE_S 0), so only the wait looks again
+        with mock.patch.object(hv, "TOWN_FADE_S", 0):
+            j = self.harvest(harvest_wait=60)
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertTrue(any("looking again until it lights" in ln for ln in j["log"]), j["log"])
+        self.assertTrue(any("Harvest button after" in ln and ": lit" in ln for ln in j["log"]), j["log"])
+
+    def test_harvest_wait_runs_out(self):
+        """--harvest-wait that runs out: the job stops at harvest mode with the button still dimmed, nothing clicked
+        on it."""
+        from unittest import mock
+        from . import harvest as hv
+        self.fake.dim_looks = 100000
+        with mock.patch.object(hv, "TOWN_FADE_S", 0):
+            j = self.harvest(harvest_wait=2)
+        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "harvest mode"))
+        self.assertIn("dimmed", j["steps"][-1]["detail"])
+        self.assertTrue(any("not lit" in ln for ln in j["log"]), j["log"])
+        self.assertIsNone(self.fake.launched_aim)
+
+    def test_harvest_wait_not_a_number_refused(self):
+        with self.assertRaises(save_layout.SaveError):
+            self.game.start_harvest(self.hplan(), {"harvest_wait": "soon"})
+        from . import harvest as hv
+        self.assertEqual(hv.options({"harvest_wait": float("inf")})["harvest_wait"], hv.HARVEST_WAIT_MAX)
+
+    def test_town_fading_in_after_a_notice(self):
+        """While You Were Gone closed, the town behind it still fading in (Harvest button not lit for a few looks):
+        looked at again, never clicked meanwhile, then harvested."""
+        self.harvest(dry_run=True)  # the launch is in the save now: the next job finds the game open, no reload
+        self.fake.events.clear()
+        self.fake.screen, self.fake.after_away, self.fake.dim_looks = "away", "town-done", 3
+        from unittest import mock
+        from . import pause
+        with mock.patch.object(pause, "ready", lambda: False):  # no save first: the notice is met at harvest mode
+            j = self.harvest(dry_run=True)
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertTrue(any("a notice closed and the Harvest button is not lit yet" in ln for ln in j["log"]), j["log"])
+        self.assertEqual([n["kind"] for n in j["result"]["notices"]][:1], ["away"])
+
+    def test_harvest_dimmed_stops_without_wait(self):
+        self.fake.dim_looks = 1000
+        j = self.harvest()
+        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "harvest mode"))
+        self.assertIn("dimmed", j["steps"][-1]["detail"])
+        self.assertIsNone(self.fake.launched_aim)
+
+    def test_town_still_fading_in_is_looked_at_again(self):
+        """Just after the load the Harvest button is not lit yet for a few looks (the fade-in): looked at again,
+        never clicked meanwhile, then harvested, no --harvest-wait needed."""
+        import harvest_aim as ha
+        self.fake.dim_looks = 3
+        j = self.harvest()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        harvest_clicks = [e for e in self.fake.events if isinstance(e, tuple) and e[:2] == ("step", "click")
+                          and abs(int(e[2]) - ha.HARVEST_BUTTON[0]) < 30 and abs(int(e[3]) - ha.HARVEST_BUTTON[1]) < 30]
+        self.assertEqual(len(harvest_clicks), 1, harvest_clicks)
+
+    def test_late_notice_takes_the_harvest_click(self):
+        """While You Were Gone comes up just as the Harvest button is clicked and takes the click: it is closed and
+        the Harvest button clicked once more (the only second click)."""
+        import harvest_aim as ha
+        self.fake.harvest_click = "late-notice"
+        j = self.harvest()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        harvest_clicks = [e for e in self.fake.events if isinstance(e, tuple) and e[:2] == ("step", "click")
+                          and abs(int(e[2]) - ha.HARVEST_BUTTON[0]) < 30 and abs(int(e[3]) - ha.HARVEST_BUTTON[1]) < 30]
+        self.assertEqual(len(harvest_clicks), 2, harvest_clicks)
+        self.assertEqual([n["kind"] for n in j["result"]["notices"]][:1], ["away"])
+
+    def test_zoomed_in_to_the_limit(self):
+        """Zoomed in to the limit (not the default zoom after a load): the quick wheel's NOTCHES_OUT notches reach the
+        zoom-out limit from there, and the first try finds the view."""
+        import harvest_model as hm
+        self.fake.zoom = hm.ZOOM_MIN
+        j = self.harvest()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        tries = j["result"]["camera"]["tries"]
+        self.assertEqual([(t["notches_out"], t["gap_ms"], t["view_ok"]) for t in tries],
+                         [(hm.NOTCHES_OUT, hm.WHEEL_GAP_MS, True)])
+        self.assertAlmostEqual(self.fake.zoom, hm.ladder_zoom(2), places=9)
+        self.assertTrue(j["result"]["check"]["ok"])
+
+    def test_wheel_turns_lost_then_slow(self):
+        """The first wheel turn is ignored whole (harvest mode not yet taking input): the quick try is refused, the slow
+        one finds the view."""
+        import harvest_model as hm
+        self.fake.lost_wheels = 1
+        j = self.harvest()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        tries = j["result"]["camera"]["tries"]
+        self.assertEqual([(t["notches_out"], t["gap_ms"], t["view_ok"]) for t in tries],
+                         [(hm.NOTCHES_OUT, hm.WHEEL_GAP_MS, False), (hm.NOTCHES_OUT, hm.WHEEL_SLOW_GAP_MS, True)])
+
+    def test_wheel_never_taken_stops(self):
+        self.fake.lost_wheels = 2
+        j = self.harvest()
+        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "camera"))
+        self.assertEqual(len(j["result"]["camera"]["tries"]), 2)
+        self.assertIsNone(self.fake.launched_aim)
 
     def test_panned_view_stops(self):
         """The view is panned off the harvest line (an edge pan): after the wheel the guard finds the camera off
@@ -764,6 +1074,24 @@ class HarvestTests(Base):
         self.fake.pan = (14.0, 10.0, 0.0)  # panned to an empty corner: no wheat field in the standard view
         j = self.harvest()
         self.assertEqual((j["status"], self.failed_at(j)), ("failed", "camera"))
+        self.assertIsNone(self.fake.launched_aim)
+
+    def test_town_fit_error_stops_cleanly(self):
+        """An error inside the town fit (a missing appearance file, a building type it does not know) is a refusal:
+        the job stops at its camera step, nothing launched."""
+        from . import harvest as harvestmod
+
+        def boom(*a, **k):
+            raise FileNotFoundError("data/ref/town/kX.png")
+        self.fake.pan = (14.0, 10.0, 0.0)  # no wheat in view: the wheat fit is refused, the town fit runs
+        orig = harvestmod.hc.town_fit
+        harvestmod.hc.town_fit = boom
+        try:
+            j = self.harvest()
+        finally:
+            harvestmod.hc.town_fit = orig
+        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "camera"))
+        self.assertIn("the town fit failed (FileNotFoundError", j["steps"][-1]["detail"])
         self.assertIsNone(self.fake.launched_aim)
 
     def stale_plan(self):
@@ -852,8 +1180,24 @@ class PauseTests(Base):
         self.assert_untouched()
 
     def test_packaged_exe_stops_before_the_quit(self):
-        """ballxpit-helper.exe bundles no pause templates and no NumPy/Pillow: it asks for a manual save instead of
-        pointing at python3 -m helper.pause cut, and leaves the game running."""
+        """A ballxpit-helper.exe built without the pause templates (packaging/helper.spec, a tree without data/ref):
+        it asks for a manual save instead of pointing at python3 -m helper.pause cut, and leaves the game running."""
+        from . import config as hconfig
+        frozen = hconfig.FROZEN
+        hconfig.FROZEN = True
+        self.pause.CONFIG = os.path.join(self.tmp, "nothing.json")
+        try:
+            j = self.apply()
+        finally:
+            hconfig.FROZEN = frozen
+        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "save through the pause menu"))
+        self.assertIn("this ballxpit-helper.exe cannot save it", j["steps"][-1]["detail"])
+        self.assertNotIn("quit", self.fake.events)
+        self.assertEqual(self.keys(), [])
+        self.assert_untouched()
+
+    def test_packaged_exe_with_the_templates_saves_through_the_pause_menu(self):
+        """A ballxpit-helper.exe built with the harvest's files carries the templates: it saves like python does."""
         from . import config as hconfig
         frozen = hconfig.FROZEN
         hconfig.FROZEN = True
@@ -861,11 +1205,8 @@ class PauseTests(Base):
             j = self.apply()
         finally:
             hconfig.FROZEN = frozen
-        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "save through the pause menu"))
-        self.assertIn("ballxpit-helper.exe cannot save it", j["steps"][-1]["detail"])
-        self.assertNotIn("quit", self.fake.events)
-        self.assertEqual(self.keys(), [])
-        self.assert_untouched()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertEqual([s["name"] for s in j["steps"]][:2], ["save through the pause menu", "quit the game"])
 
     def test_apply_saves_through_the_pause_menu_first(self):
         j = self.apply()
@@ -901,6 +1242,22 @@ class PauseTests(Base):
         self.assertNotIn("quit", self.fake.events)
         self.assert_untouched()
 
+    def test_idle_on_main_menu_skips_the_pause_save(self):
+        """3 Dec 18:18: the game idle on its main menu has nothing unsaved; the job quits it without a pause-menu save
+        (it waited 30 s for a write that never comes and failed)."""
+        self.fake.screen = "menu"
+        self.cfg["menu_save_timeout"] = 30
+        t0 = time.monotonic()
+        j = self.apply()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        step = next(s for s in j["steps"] if s["name"] == "save through the pause menu")
+        self.assertIn("idle on its main menu", step["detail"])
+        self.assertLess(time.monotonic() - t0, 25, "no wait for a save write")
+        keys = [e for e in self.fake.events if isinstance(e, tuple) and e[:2] == ("step", "key")]
+        clicks = [e for e in self.fake.events if isinstance(e, tuple) and e[:2] == ("step", "click")]
+        self.assertEqual((keys, clicks), ([], []), "nothing pressed on the main menu")
+        self.assertIn("quit", self.fake.events)
+
     def test_harvest_takes_a_fresh_save_before_the_launch(self):
         h = HarvestTests("test_harvest_happy_path")
         h.X = HarvestTests.white_launch_x(self.fake.meta()) or h.X  # a launch the game draws white in this town
@@ -917,6 +1274,10 @@ class PauseTests(Base):
 
 
 class HttpTests(Base):
+    # the harvest endpoint launches HarvestTests' fixed 22.1809 / 126.496: drawn white in the pinned town, but red (refused
+    # before any write, helper/harvest.py step 1b) in some newest backups (3 Dec 13:19 onward)
+    save_src = PINNED_SAVE
+
     def setUp(self):
         super().setUp()
         self.srv = make_server(self.game, self.cfg["token"], port=0, quiet=True)
@@ -1000,6 +1361,24 @@ class HttpTests(Base):
         self.assertEqual(self.req("POST", "/api/restore", {"id": "../../etc"})[0], 400)
         self.assertEqual(self.req("POST", "/api/check", {"plan": {"final": [{"id": "x"}]}})[2]["ok"], False)
         self.assertEqual(self.req("POST", "/api/harvest", {"plan": {"final": []}})[0], 400)  # no launch_exact
+        # fort-hub, 3 Dec: a plan its search marked NOT ACCEPTABLE is refused on the website's path too (400, refused
+        # "not_acceptable", the reason in error) before any job starts; the page's "run anyway" sends force
+        a0 = math.radians(126.49593189633657)
+        bad = {"launch_exact": {"x_world": 22.1809024810791, "aim": [math.cos(a0), math.sin(a0)]}, "acceptable": False,
+               "sites_short": 2, "dead_tiles": [{"id": 111}, {"id": 126}]}
+        code, _, r = self.req("POST", "/api/harvest", {"plan": bad, "options": {"dry_run": True}})
+        self.assertEqual((code, r.get("refused")), (400, "not_acceptable"), r)
+        self.assertIn("NOT ACCEPTABLE", r["error"])
+        self.assertIn("2 resource tiles breaking the rule", r["error"])
+        self.assertFalse(any(j.kind == "harvest" for j in self.game.jobs.values()), "no harvest job was started")
+        from . import harvest as hv_
+        with self.assertRaises(hv_.PlanRefused):  # the command line's `helper harvest` (start_harvest) refuses too
+            self.game.start_harvest(bad, {"dry_run": True})
+        # 17:47, 3 Dec: a build-first failure answers refused "hard_rule" (no run anyway), even with force true
+        hard = dict(bad, sites_unreached=1, sites=[{"id": 95, "name": "Farm", "bp": 0.0, "left": 15, "harvests": None}])
+        code, _, r = self.req("POST", "/api/harvest", {"plan": hard, "options": {"dry_run": True, "force": True}})
+        self.assertEqual((code, r.get("refused")), (400, "hard_rule"), r)
+        self.assertIn("BUILD-FIRST FAILED", r["error"])
         self.fake.running = True  # after the restore above: the game open again, Steam in sync
         self.fake.sync_cache()
         a = math.radians(126.49593189633657)
@@ -1154,6 +1533,117 @@ class LinkTests(unittest.TestCase):
         self.assertNotIn(cfg["token"], out.getvalue())
 
 
+class DoubleClickTests(unittest.TestCase):
+    """ballxpit-helper.exe double-clicked (packaging/helper_exe.py run() with no arguments), end to end on a pretend
+    game PC: the first start writes config.json next to the program with no question and no token on screen, serves,
+    and opens the web app with a one-time pairing link; the page swaps the code for the token and reads /api/status; a
+    second double-click while it runs only opens the web app again, with a fresh code. What this cannot cover (needs
+    the real .exe on Windows): PyInstaller's frozen paths, the console window itself, Windows' default browser."""
+
+    def test_double_click(self):
+        import builtins
+        import contextlib
+        import io
+        import socket
+        import sys
+        sys.path.insert(0, os.path.join(ROOT, "packaging"))
+        try:
+            import helper_exe
+        finally:
+            sys.path.pop(0)
+        from . import config as configmod
+        tmp = tempfile.mkdtemp(prefix="bxp-dclick-")
+        path = os.path.join(tmp, "config.json")
+        with socket.socket() as so:
+            so.bind(("127.0.0.1", 0))
+            port = so.getsockname()[1]
+        opened, windows = [], []
+
+        stop_all = threading.Event()  # set at the end: stops a window made after a failed wait too
+
+        class Window(windowmod.StatusWindow):  # the real status window, with the browser and its screen stood in
+            def __init__(self, *a, **kw):
+                kw.update(opener=lambda u: opened.append(u) or True, out=io.StringIO())
+                super().__init__(*a, **kw)
+                self.stop = stop_all
+                windows.append(self)
+
+        saved = (configmod.CONFIG_PATH, configmod.make_host, dict(configmod.DEFAULTS), windowmod.StatusWindow,
+                 windowmod.webbrowser.open, builtins.input)
+        first, th = {}, None
+        try:
+            fake = FakeHost(find_save_src(), root=os.path.join(tmp, "pc"))  # one pretend game PC for setup and serving
+            configmod.CONFIG_PATH = path
+            configmod.make_host = lambda cfg: fake
+            configmod.DEFAULTS["port"] = port
+            windowmod.StatusWindow = Window
+            windowmod.webbrowser.open = lambda u, *a, **k: opened.append(u) or True
+            builtins.input = lambda *a: self.fail("the double-click asked a question")
+            out = io.StringIO()
+
+            def start():
+                with contextlib.redirect_stdout(out):
+                    first["rc"] = helper_exe.run()
+            t0 = time.time()
+            th = threading.Thread(target=start, daemon=True)
+            with unittest.mock.patch.object(sys, "argv", ["ballxpit-helper.exe"]):
+                th.start()
+                while not opened and th.is_alive() and time.time() - t0 < 30:
+                    time.sleep(0.05)
+            self.assertTrue(opened, f"no browser opened: {first} {out.getvalue()[-500:]}")
+            first_secs = time.time() - t0
+            cfg = configmod.load(path)
+            self.assertEqual((cfg["mode"], cfg["port"]), ("local", port))
+            self.assertTrue(cfg["token"])
+            self.assertNotIn(cfg["token"], out.getvalue())          # never on screen
+            self.assertNotIn(cfg["token"], opened[0])               # nor in the link
+            site = DEFAULTS["site_url"].split("#")[0]
+            self.assertTrue(opened[0].startswith(site + "#pair="), opened[0])
+            self.assertIn(f"&port={port}", opened[0])
+
+            def call(method, url, body=None, token=None, origin="https://ballxpit.alldonesites.com"):
+                h = {"Content-Type": "application/json"}
+                if origin:
+                    h["Origin"] = origin
+                if token:
+                    h["X-Helper-Token"] = token
+                r = urllib.request.Request(f"http://127.0.0.1:{port}{url}", method=method, headers=h,
+                                           data=json.dumps(body).encode() if body is not None else None)
+                with urllib.request.urlopen(r, timeout=10) as resp:
+                    return json.loads(resp.read())
+            code = opened[0].split("#pair=")[1].split("&")[0]
+            token = call("POST", "/api/pair", {"code": code})["token"]   # what the page does with the link
+            self.assertEqual(token, cfg["token"])
+            st = call("GET", "/api/status", token=token)
+            self.assertIn("save", json.dumps(st).lower())
+            self.assertIn("connected", "\n".join(windows[0].lines()))
+
+            # the second double-click: the helper is running, so it only opens the web app again (a new code)
+            out2 = io.StringIO()
+            with unittest.mock.patch.object(sys, "argv", ["ballxpit-helper.exe"]), contextlib.redirect_stdout(out2):
+                self.assertEqual(helper_exe.run(), 0)
+            self.assertEqual(len(opened), 2)
+            self.assertIn("already running", out2.getvalue())
+            code2 = opened[1].split("#pair=")[1].split("&")[0]
+            self.assertNotEqual(code2, code)
+            self.assertEqual(call("POST", "/api/pair", {"code": code2})["token"], token)
+            self.assertEqual(len(windows), 1)                       # no second server, no second window
+            print(f"\n  double-click: first start to the browser link {first_secs:.2f} s", file=sys.stderr)
+        finally:
+            stop_all.set()
+            for w in windows:
+                w.stop.set()
+            if th is not None:
+                th.join(10)
+            (configmod.CONFIG_PATH, configmod.make_host, defaults, windowmod.StatusWindow, windowmod.webbrowser.open,
+             builtins.input) = saved
+            configmod.DEFAULTS.clear()
+            configmod.DEFAULTS.update(defaults)
+            shutil.rmtree(tmp, ignore_errors=True)
+        self.assertFalse(th is not None and th.is_alive(), "the helper did not stop with its window")
+        self.assertEqual(first.get("rc"), 0)
+
+
 class RecordHostTests(unittest.TestCase):
     """Codex, PR #6: the harvest recorder must run on the configured game PC, not a hard-coded one."""
 
@@ -1205,6 +1695,114 @@ class RecordHostTests(unittest.TestCase):
         self.assertEqual(ps.count("$PSScriptRoot\\"), 3)
 
 
+class ForecastActualTests(unittest.TestCase):
+    """Forecast vs actual compares with the harvest's own counters (memtrace F lines, reset to 0 at the launch), not
+    the save difference, which adds the idle earnings the load credits (director, 3 Dec; n-20261203-0628: wheat 36)."""
+
+    TRACE = "\n".join([
+        "# header",
+        "F,0,31.39,0.004,0.02,4,0,0,7,36,7,0,0",     # before the launch: the load's idle earnings
+        "F,4,31.49,0.004,0.02,5,25,1,0,0,0,0,0",     # the launch resets them
+        "F,8,40.00,0.004,0.02,5,16,3,500,10,1,30,0",
+        "F,12,57.35,0.004,0.02,0,0,0,964,17,1,51,0",
+    ])
+
+    def test_counters_and_report(self):
+        from . import memtrace, now
+        c = memtrace.counters(memtrace.parse(self.TRACE))
+        self.assertEqual({k: c[k] for k in ("gold", "wheat", "wood", "stone")},
+                         {"gold": 964, "wheat": 17, "wood": 1, "stone": 51})
+        self.assertEqual(c["before_launch"]["wheat"], 36)
+        self.assertIsNone(memtrace.counters(memtrace.parse("F,0,1.0,0.004,0.02,5,25,1")))  # an old trace: no counters
+        fc = {"gold": {"median": 917.5, "p10": 806, "p90": 953}, "wheat": {"median": 20, "p10": 10, "p90": 30}}
+        saves = {"kGold": 971, "kWheat": 53}
+        r = now.forecast_vs_actual(fc, {"mem_trace": {"gathered": c}, "gathered": saves})
+        self.assertEqual((r["wheat"]["actual"], r["wheat"]["source"], r["wheat"]["saves"]), (17, "counters", 53))
+        r = now.forecast_vs_actual(fc, {"gathered": saves})  # no memory trace: the save difference, marked
+        self.assertEqual((r["gold"]["actual"], r["gold"]["source"]), (971, "saves"))
+
+
+class MemTracePositionTests(unittest.TestCase):
+    """v2 memory traces: a worker's world position on each B line and the buildings' on P lines (helper/memtrace.py).
+    NumWallBounces and LastHitCol stay 0 in a harvest (the game sets them only in battles), so what a worker hit is
+    told apart by where it was. Old (v1) traces still parse."""
+
+    V1 = "\n".join([
+        "# bxp mem trace v1 t0_unix_ms=1796314808789.5354",
+        "F,7.048,22.7906857,0.004172201,0.004172201,4,23,0,0,0,0,0,0",
+        "B,100.197,22.8865051,0x1C1533F3C00,15,0,0,0,7.8,0.128931329,0.9916535,0x0,1",
+        "B,287.291,23.0739975,0x1C1533F3C00,15,0,1,0,8,0.128931463,-0.9916535,0x0,1",
+    ])
+
+    # two workers bounce in one frame, on two buildings that both stepped in it: only the positions tell which is which
+    V2 = "\n".join([
+        "# bxp mem trace v2 t0_unix_ms=1796314808789.5",
+        "P,10,4,6,0,0",
+        "P,20,9,6,5,0",
+        "P,30,4,1,0,5",
+        "F,0,1,0.004,0.004,5,20,2",
+        "B,0,1,0xA,15,0,0,0,8,0.1,0.99,0x0,1,0.1,-2",
+        "B,0,1,0xB,16,0,0,0,8,0.1,0.99,0x0,1,4.9,-2",
+        "K,0,1,10,3,0,0,0,0,0",
+        "K,0,1,20,3,0,0,0,0,0",
+        "F,4,1.004,0.004,0.004,5,20,2",
+        "F,8,1.008,0.004,0.004,5,20,2",
+        "K,8,1.008,10,3,1,0,0,0,0",
+        "K,8,1.008,20,3,1,0,0,0,0",
+        "B,8,1.008,0xA,15,0,1,0,8.2,0.1,-0.99,0x0,1,4.7,0.2",
+        "B,8,1.008,0xB,16,0,1,0,8.2,0.1,-0.99,0x0,1,NaN,NaN",
+    ])
+
+    def test_v1_still_parses(self):
+        from . import memtrace
+        p = memtrace.parse(self.V1)
+        evs = p["balls"][0x1C1533F3C00]
+        self.assertEqual([e["bounces"] for e in evs], [0, 1])
+        self.assertEqual([e["pos"] for e in evs], [None, None])
+        self.assertEqual(evs[1]["wall_bounces"], 0)
+        self.assertNotIn("building_pos", p)
+        s = memtrace.summary(p)
+        self.assertEqual((s["worker_bounces"], s["worker_lines_with_position"]), (1, 0))
+
+    def test_v2_positions(self):
+        from . import memtrace
+        p = memtrace.parse(self.V2)
+        self.assertEqual(p["balls"][0xA][1]["pos"], (4.7, 0.2))
+        self.assertIsNone(p["balls"][0xB][1]["pos"])   # NaN: not read
+        self.assertEqual(p["building_pos"][20], {"tile": (9, 6), "pos": (5, 0)})
+        self.assertEqual(memtrace.summary(p)["worker_lines_with_position"], 3)
+
+    def test_tile_map(self):
+        """An affine world -> tile map (here: 0.5 tile per unit, y flipped, offset) is fitted back from the buildings."""
+        from . import memtrace
+        rows = [(0.5 * wx + 3, -0.5 * wy + 7, wx, wy) for wx, wy in [(0, 0), (4, 0), (0, 6), (10, 2), (-3, 5)]]
+        rows.append((1, 1, float("nan"), float("nan")))   # a building whose position was not read
+        m = memtrace.tile_map(rows)
+        self.assertEqual(m["n"], 5)
+        self.assertLess(m["max_residual"], 1e-6)
+        tx, ty = memtrace.to_tile(m, (2.0, 4.0))
+        self.assertAlmostEqual(tx, 4.0, places=5)
+        self.assertAlmostEqual(ty, 5.0, places=5)
+        self.assertIsNone(memtrace.tile_map(rows[:2]))
+        r = memtrace.probe_positions(["10,3,7,0,0", "11,5,7,4,0", "12,3,4,0,6", "13,1,1,NaN,NaN"])
+        self.assertEqual(r["building_positions_read"], "3/4")
+        self.assertLess(r["tile_map"]["max_residual"], 1e-6)
+
+    def test_trace_check_uses_positions(self):
+        """Two bounces in one frame, two buildings stepped: the worker with a position takes the nearer building and the
+        other worker the one left; with no positions at all both stay unknown (as before)."""
+        import sys
+        sys.path.insert(0, os.path.join(ROOT, "tools"))
+        import trace_check
+        from . import memtrace
+        _, _, seqs, hits = trace_check.game_sequences(memtrace.parse(self.V2))
+        self.assertEqual(hits, {10: 1, 20: 1})
+        self.assertEqual([b[1] for s in seqs for b in s["bounces"]], [20, 10])   # A at (4.7, 0.2): 20; B: what is left
+        old = "\n".join(ln for ln in self.V2.splitlines() if not ln.startswith("P,"))
+        _, _, seqs, _ = trace_check.game_sequences(memtrace.parse(old))
+        self.assertEqual([b[1] for s in seqs for b in s["bounces"]], ["?", "?"])
+
+
 class CliArgsTests(unittest.TestCase):
     """`scripts/br-harvest.sh --apply-layout PLAN.json` once failed: 'unrecognized arguments: PLAN.json'."""
 
@@ -1222,8 +1820,69 @@ class CliArgsTests(unittest.TestCase):
         self.assertEqual((a.cmd, a.plan, a.port), ("serve", None, 9000))
 
 
+from .update_test import (ApiTests as UpdateApiTests, Ed25519Tests, ManifestTests, UpdaterTests,  # noqa: E402,F401
+                          WindowLineTests as UpdateWindowLineTests)  # the self-update (helper/update.py)
 from .gameart_test import GameArtTests  # noqa: E402,F401  (the art reader, on a Unity file built in the test)
-from .gamemodels_test import LiveTests, ModelTests  # noqa: E402,F401  (building models and the live view)
+from .gamemodels_test import LiveTests, ModelTests, RemoteTests  # noqa: E402,F401  (building models, the game PC, the live view)
+from .gamescene_test import CoverTests, EffectTests, SceneTests  # noqa: E402,F401  (town scene, covers, effects)
+from .harvest_check_test import FrozenPathsTests, HarvestCheckTests, ToolScriptTests  # noqa: E402,F401  (what a helper .exe build carries for the harvest)
+
+
+class IdleCreditTests(unittest.TestCase):
+    """A reload credits the world at most 125 steps of max(1, gap // 125) s (BuildingMgr.OnSaveLoaded)."""
+
+    def test_idle_credit(self):
+        from . import harvest as hv
+        self.assertEqual([hv.idle_credit(g) for g in (-5, 0, 41, 124, 125, 244, 250, 300, 100000)],
+                         [0, 0, 41, 124, 125, 125, 250, 250, 86375])
+
+    def test_forecast_offline_is_the_credit(self):
+        import datetime
+        from . import harvest as hv
+        reload_at = datetime.datetime(2040, 1, 1) + datetime.timedelta(seconds=1000 + 244 - hv.GAME_CLOCK_AHEAD)
+        secs, off, how = hv.forecast_secs({"WorldTime": 0, "SecondsSince2040": 1000}, {"LastHarvestWorldTime": 144},
+                                          0, reload_at)
+        self.assertEqual((secs, off), (144, 125.0), how)
+
+    def test_forecast_offline_from_player_log(self):
+        """The game's own "Earning <gap> seconds" line (read at the load, job.result load_earning_secs) wins over the
+        two-clock estimate: 3 Dec 15:34 the clocks said 13 s, the Farms' ticks in the memory trace 11."""
+        import datetime
+        from . import harvest as hv
+        reload_at = datetime.datetime(2040, 1, 1) + datetime.timedelta(seconds=1000 + 13 - hv.GAME_CLOCK_AHEAD)
+        before, after = {"WorldTime": 0, "SecondsSince2040": 1000}, {"LastHarvestWorldTime": 20}
+        self.assertEqual(hv.forecast_secs(before, after, 0, reload_at)[1], 13.0)
+        secs, off, how = hv.forecast_secs(before, after, 0, reload_at, earning=11)
+        self.assertEqual((secs, off), (20, 11.0), how)
+        self.assertIn("Earning 11 seconds", how)
+        self.assertEqual(hv.forecast_secs(before, after, 0, None, earning=300)[1], 20.0)   # kept within the town seconds
+
+
+class LoadEarningTests(unittest.TestCase):
+    """jobs.load_earning: this load's "Earning <gap> seconds" line, never an older load's (sim-exact review)."""
+
+    def test_this_loads_line(self):
+        from .jobs import load_earning
+        log = "boot\nEarning 300 seconds of resources\nBuildingMgr:OnSaveLoaded()\nplay\n"
+        self.assertEqual(load_earning(log), 300)
+        self.assertEqual(load_earning(log, 1), 300)
+        two = log + "Earning 11 seconds of resources\nBuildingMgr:OnSaveLoaded()\n"
+        self.assertEqual(load_earning(two), 11)
+        self.assertEqual(load_earning(two, 2), 11)
+        self.assertEqual(load_earning(two, 1), 300)
+        # this (second) load logged no Earning line: the first load's 300 is not taken for it
+        self.assertIsNone(load_earning(log + "BuildingMgr:OnSaveLoaded()\n", 2))
+        self.assertIsNone(load_earning(log + "BuildingMgr:OnSaveLoaded()\n"))
+        self.assertIsNone(load_earning("Earning 5 seconds\n"))          # the load is not logged yet
+        self.assertIsNone(load_earning(log, 2))                         # nor the second one
+        self.assertIsNone(load_earning(""))
+
+    def test_offline_range(self):
+        from . import harvest as hv
+        self.assertIsNone(hv.offline_range(20, 11, True))
+        self.assertEqual(hv.offline_range(20, 13, False), [10, 16])
+        self.assertEqual(hv.offline_range(19, 18, False), [15, 19])     # within the town seconds
+        self.assertEqual(hv.offline_range(400, 375, False), [371, 379])  # a long gap: at least one credit step
 
 
 class ModelAimTests(unittest.TestCase):
@@ -1244,11 +1903,265 @@ class ModelAimTests(unittest.TestCase):
                          "dots seen off the predicted bent line refuse")
         self.assertFalse(hv._no_preview_line({"ok": False, "method": "bent", "plan_red": True, "n_dots_seen": 0},
                                              white), "the plan's own preview is red")
+        self.assertFalse(hv._no_preview_line({"ok": False, "method": "bent", "n_dots_seen": 1, "few": [{}]}, white),
+                         "dots near the plan's preview were checked: they decide, not --model-aim")
 
 
-def main(argv=None):
+class FewDotsTests(unittest.TestCase):
+    """The camera model aims a preview with 1-2 dots near the plan's when they agree (helper.harvest._few_dots_agree,
+    tools/harvest_aim.check_few)."""
+
+    @staticmethod
+    def read(off=0.005, along=0.2, red=0, **kw):
+        return {"ok": False, "method": "bent", "reason": "only 2 preview dots ...", "few_red": red,
+                "few": [{"px": [0, 0], "off_tiles": off, "along_tiles": along, "leg": 0, "sigma_tiles": 0.015}], **kw}
+
+    def test_agree(self):
+        from . import harvest as hv
+        o = hv.options({})
+        ok, msg, info = hv._few_dots_agree(self.read(), o)
+        self.assertTrue(ok, msg)
+        self.assertEqual(info["few_dots"], 1)
+
+    def test_refused(self):
+        from . import harvest as hv
+        o = hv.options({})
+        for d, why in ((self.read(off=0.05), "off the plan's preview by more than 3 sigma"),
+                       (self.read(off=0.05, along=4.0), "off by more than 4 tiles x tan 0.5 degree"),
+                       (self.read(red=2), "red dots on the plan's preview"),
+                       (self.read(plan_red=True), "the plan's preview is red"),
+                       ({"ok": False, "method": "bent", "reason": "no preview dots on screen"}, "no dots"),
+                       ({"ok": False, "method": "straight"}, "a straight read")):
+            self.assertFalse(hv._few_dots_agree(d, o)[0], why)
+        self.assertFalse(hv._few_dots_agree(self.read(), hv.options({"mode": "keys"}))[0],
+                         "keys mode: the launcher x is not the save's")
+        self.assertTrue(hv._few_dots_agree(self.read(off=0.05, along=8.0), o)[0], "far out the angle tolerance rules")
+
+    def test_no_dots_near(self):
+        from . import harvest as hv
+        only = "only 1 preview dots within 0.3 tile of the plan's predicted preview (need 3 to fit)"
+        self.assertTrue(hv._no_dots_near({"ok": False, "method": "bent", "reason": "no preview dots on screen"}))
+        self.assertTrue(hv._no_dots_near({"ok": False, "method": "bent", "reason": only}),
+                        "1 dot near, but on the launcher sprite (no 'few'): nothing near the preview")
+        self.assertFalse(hv._no_dots_near({**self.read(), "reason": only}), "1 dot near the preview, checked")
+        self.assertFalse(hv._no_dots_near({"ok": False, "method": "bent", "reason": "only 2 dots within 0.06 tile "
+                                           "of the best-fitting predicted preview (of 4 near it)"}), "a failed fit")
+
+
+def all_tests():
     suite = unittest.defaultTestLoader.loadTestsFromModule(__import__(__name__, fromlist=["x"]))
     from . import selftest_agent  # the same suites through the job agent, the one command, recordings, the CLI
     suite.addTests(unittest.defaultTestLoader.loadTestsFromModule(selftest_agent))
-    res = unittest.TextTestRunner(verbosity=2).run(suite)
-    return 0 if res.wasSuccessful() else 1
+    return list(_flat(suite))
+
+
+def _flat(suite):
+    for t in suite:
+        if isinstance(t, unittest.TestSuite):
+            yield from _flat(t)
+        else:
+            yield t
+
+
+TIMES_PATH = os.path.join(os.path.expanduser("~"), ".cache", "bxp-selftest-times.json")  # seconds by test id
+
+
+def _guess_secs(t):
+    """A test's seconds before any run was timed: a harvest or the one command ~10, the other jobs on the pretend
+    PC ~2.5, the rest a fraction of a second."""
+    from . import selftest_agent as sa
+    if isinstance(t, (HarvestTests, sa.NowTests)):
+        return 10.0
+    return 2.5 if isinstance(t, Base) else 0.05
+
+
+def _batches(tests, times):
+    """The run split into batches for the worker processes, longest first: a test of the pretend PC (st.Base) is a
+    batch of its own; the quick ones go a class to a batch."""
+    by_class, out = {}, []
+    for t in tests:
+        secs = times.get(t.id(), _guess_secs(t))
+        if isinstance(t, Base):
+            out.append((secs, [t.id()]))
+        else:
+            b = by_class.setdefault(type(t), [0.0, []])
+            b[0] += secs
+            b[1].append(t.id())
+    out += [tuple(b) for b in by_class.values()]
+    out.sort(key=lambda b: -b[0])
+    return [ids for _, ids in out]
+
+
+class _Collect(unittest.TextTestResult):
+    """A worker's result: each test as (id, description, outcome, traceback or "", seconds), as TextTestRunner
+    with verbosity 2 would print it."""
+    def __init__(self):
+        import io
+        super().__init__(io.StringIO(), True, 0)
+        self.rows = []
+        self._t0 = time.perf_counter()  # a class or module fixture can report before any startTest
+
+    def startTest(self, test):
+        self._t0 = time.perf_counter()
+        super().startTest(test)
+
+    def _row(self, test, outcome, detail=""):
+        self.rows.append((test.id(), self.getDescription(test), outcome, detail, time.perf_counter() - self._t0))
+
+    def addSuccess(self, test):
+        super().addSuccess(test)
+        self._row(test, "ok")
+
+    def addFailure(self, test, err):
+        super().addFailure(test, err)
+        self._row(test, "FAIL", self.failures[-1][1])
+
+    def addError(self, test, err):
+        super().addError(test, err)
+        self._row(test, "ERROR", self.errors[-1][1])
+
+    def addSkip(self, test, reason):
+        super().addSkip(test, reason)
+        self._row(test, f"skipped {reason!r}")
+
+    def addExpectedFailure(self, test, err):
+        super().addExpectedFailure(test, err)
+        self._row(test, "expected failure")
+
+    def addUnexpectedSuccess(self, test):
+        super().addUnexpectedSuccess(test)
+        self._row(test, "unexpected success")
+
+    def addSubTest(self, test, subtest, err):
+        super().addSubTest(test, subtest, err)  # a failed subtest: its own row (unittest then reports no success)
+        if err is not None:
+            kind = "FAIL" if issubclass(err[0], test.failureException) else "ERROR"
+            self._row(subtest, kind, (self.failures if kind == "FAIL" else self.errors)[-1][1])
+
+
+def _worker_init():
+    """One thread a worker process: the workers are the parallelism. NumPy's BLAS reads OPENBLAS_NUM_THREADS (set
+    before the fork); SciPy's FFT takes workers=-1 (harvest_camera's coarse fit) as one thread per CPU from a count
+    it keeps at import, so that count is set to 1 here (the same numbers, without 12 x 12 threads on 12 CPUs)."""
+    import importlib
+    for m in ("scipy.fft._duccfft.helper", "scipy.fft._pocketfft.helper"):
+        try:
+            mod = importlib.import_module(m)
+        except ImportError:
+            continue
+        if hasattr(mod, "_cpu_count"):
+            mod._cpu_count = 1
+
+
+def _run_batch(ids):
+    """In a worker process: run the tests named, return their rows (_Collect)."""
+    suite = unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromName(i) for i in ids)
+    res = _Collect()
+    suite(res)
+    return res.rows
+
+
+def run_parallel(tests, jobs, stream):
+    """Run the tests in `jobs` worker processes (a fork of this one where the OS has fork), longest first, and print
+    as unittest's TextTestRunner(verbosity=2) does: a line per test as it finishes, the failures and errors, then
+    "Ran N tests in S" and OK / FAILED (...). Returns True when every test passed."""
+    import concurrent.futures as cf
+    import multiprocessing as mp
+    try:
+        with open(TIMES_PATH) as f:
+            times = json.load(f)
+    except (OSError, ValueError):
+        times = {}
+    batches = _batches(tests, times)
+    for k in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):  # one thread a worker (_worker_init);
+        os.environ.setdefault(k, "1")  # NumPy is first imported in the workers, after the fork
+    ctx = mp.get_context("fork" if "fork" in mp.get_all_start_methods() else "spawn")
+    t0 = time.perf_counter()
+    rows, lost = [], []
+    with cf.ProcessPoolExecutor(max_workers=jobs, mp_context=ctx, initializer=_worker_init) as ex:
+        futs = {ex.submit(_run_batch, ids): ids for ids in batches}
+        for fut in cf.as_completed(futs):
+            try:
+                got = fut.result()
+            except Exception as e:  # the worker died (a crash, out of memory): its tests count as errors
+                import traceback
+                tb = "".join(traceback.format_exception(e))
+                got = [(i, i, "ERROR", f"worker process failed: {tb}", 0.0) for i in futs[fut]]
+                lost += futs[fut]
+            for r in got:
+                stream.write(f"{r[1]} ... {r[2]}\n")
+                stream.flush()
+            rows += got
+    taken = time.perf_counter() - t0
+    reported = {r[0] for r in rows}
+    for t in tests:  # a test that never reported (its batch lost, a runner bug): an error, never a silent OK
+        tid = t.id()
+        if tid not in reported and not any(r[0].startswith(tid + " ") for r in rows):
+            rows.append((tid, tid, "ERROR", "no result reported for this test", 0.0))
+            stream.write(f"{tid} ... ERROR\n")
+            lost.append(tid)
+    if not lost:
+        try:
+            os.makedirs(os.path.dirname(TIMES_PATH), exist_ok=True)
+            with open(TIMES_PATH, "w") as f:
+                json.dump({r[0]: round(r[4], 3) for r in rows}, f, indent=0, sort_keys=True)
+        except OSError:
+            pass
+    sep1, sep2 = "=" * 70, "-" * 70
+    bad = [r for r in rows if r[2] in ("ERROR", "FAIL")]
+    stream.write("\n")
+    for kind in ("ERROR", "FAIL"):
+        for r in rows:
+            if r[2] == kind:
+                stream.write(f"{sep1}\n{kind}: {r[1]}\n{sep2}\n{r[3]}\n")
+    unexpected = [r for r in rows if r[2] == "unexpected success"]
+    for r in unexpected:
+        stream.write(f"{sep1}\nUNEXPECTED SUCCESS: {r[1]}\n")
+    slow = sorted(rows, key=lambda r: -r[4])[:10]
+    stream.write(f"{jobs} processes; slowest: " + ", ".join(f"{r[0].split('.', 2)[-1]} {r[4]:.1f}s" for r in slow)
+                 + "\n")
+    stream.write(f"{sep2}\nRan {len(tests)} test{'s' if len(tests) != 1 else ''} in {taken:.3f}s\n\n")
+    infos = []
+    nf, ne = sum(r[2] == "FAIL" for r in rows), sum(r[2] == "ERROR" for r in rows)
+    ok = not bad and not unexpected
+    if nf:
+        infos.append(f"failures={nf}")
+    if ne:
+        infos.append(f"errors={ne}")
+    ns = sum(r[2].startswith("skipped") for r in rows)
+    nx = sum(r[2] == "expected failure" for r in rows)
+    infos += [f"skipped={ns}"] * bool(ns) + [f"expected failures={nx}"] * bool(nx)
+    infos += [f"unexpected successes={len(unexpected)}"] * bool(unexpected)
+    stream.write(("OK" if ok else "FAILED") + (f" ({', '.join(infos)})" if infos else "") + "\n")
+    stream.flush()
+    return ok
+
+
+WORKER_MB = 1100  # a worker's peak memory (a harvest test peaks near 1 GB: full-size frames as float arrays)
+RESERVE_MB = 2048  # left free for everything else on the PC
+
+
+def default_jobs():
+    """One worker per CPU core (half the CPU threads: the tests are NumPy work, which a core's second thread barely
+    speeds up), and no more than the memory available now holds (Linux: MemAvailable less RESERVE_MB). Measured 3 Dec
+    on the dev PC (6 cores, 12 threads, 22 GB): 6 workers 82 s, 8 workers 80 s with twice the CPU, 12 workers 111 s
+    (memory reclaim: 4 x the page faults, 6 x the system time)."""
+    n = max(1, (os.cpu_count() or 2) // 2)
+    try:
+        with open("/proc/meminfo") as f:
+            avail = next(int(ln.split()[1]) for ln in f if ln.startswith("MemAvailable:")) // 1024
+        n = min(n, max(1, (avail - RESERVE_MB) // WORKER_MB))
+    except (OSError, StopIteration, ValueError):
+        pass
+    return n
+
+
+def main(argv=None, jobs=None):
+    """Every test, in worker processes (default_jobs(); jobs=1: all in this process, as unittest runs them)."""
+    import sys
+    tests = all_tests()
+    jobs = jobs or default_jobs()
+    if jobs <= 1:
+        res = unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite(tests))
+        return 0 if res.wasSuccessful() else 1
+    return 0 if run_parallel(tests, min(jobs, len(tests)), sys.stderr) else 1

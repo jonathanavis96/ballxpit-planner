@@ -92,24 +92,26 @@ class Reader:
 class SerializedFile:
     """The object table of one Unity serialized file (format 9 to 22+): pathID -> (class id, offset, size)."""
 
-    def __init__(self, path):
+    def __init__(self, path, src=None):
+        """src: where the bytes come from (helper/gamefiles.py: this PC, or the game PC through the job agent);
+        None reads `path` on this PC."""
         self.path = path
-        with open(path, "rb") as f:
-            head = f.read(48)
-            if len(head) < 20:
-                raise ArtError("too short")
-            meta_size, file_size, version, data_offset = struct.unpack(">IIII", head[:16])
-            if not 9 <= version <= 50:
-                raise ArtError(f"not a serialized file (format {version})")
-            little = head[16] == 0
-            pos = 20
-            if version >= 22:
-                meta_size, file_size, data_offset = struct.unpack(">IqQ", head[20:40])
-                pos = 48
-            if meta_size <= 0 or meta_size > 256 * 1024 * 1024:
-                raise ArtError("bad metadata size")
-            f.seek(pos)
-            meta = f.read(meta_size)
+        self.src = src
+        self.name = re.split(r"[\\/]", path)[-1]
+        head = self._bytes(0, 48)
+        if len(head) < 20:
+            raise ArtError("too short")
+        meta_size, file_size, version, data_offset = struct.unpack(">IIII", head[:16])
+        if not 9 <= version <= 50:
+            raise ArtError(f"not a serialized file (format {version})")
+        little = head[16] == 0
+        pos = 20
+        if version >= 22:
+            meta_size, file_size, data_offset = struct.unpack(">IqQ", head[20:40])
+            pos = 48
+        if meta_size <= 0 or meta_size > 256 * 1024 * 1024:
+            raise ArtError("bad metadata size")
+        meta = self._bytes(pos, meta_size)
         self.version, self.data_offset = version, data_offset
         r = Reader(meta, 0, little)
         self.unity = r.cstr() if version >= 7 else ""
@@ -178,9 +180,14 @@ class SerializedFile:
         cid, off, size = self.objects[pid]
         if size > limit:
             raise ArtError("object too large")
+        return Reader(self._bytes(off, size), 0, self.little)
+
+    def _bytes(self, off, n):
+        if self.src is not None:
+            return self.src.read(self.name, off, n)
         with open(self.path, "rb") as f:
             f.seek(off)
-            return Reader(f.read(size), 0, self.little)
+            return f.read(n)
 
     def of_class(self, cid):
         return [pid for pid, (c, _o, _s) in self.objects.items() if c == cid]

@@ -29,9 +29,11 @@ def site_link(site_url, code, port=DEFAULT_PORT):
     return f"{base}#{frag}"
 
 
-def open_site(site_url, code, port=DEFAULT_PORT, opener=webbrowser.open):
+def open_site(site_url, code, port=DEFAULT_PORT, opener=None):
+    """Open the one-time link in the browser (opener None: webbrowser.open, looked up at the call so a test can stand
+    in for the browser)."""
     try:
-        return bool(opener(site_link(site_url, code, port)))
+        return bool((opener or webbrowser.open)(site_link(site_url, code, port)))
     except Exception:
         return False
 
@@ -84,8 +86,9 @@ class StatusWindow:
     """Polls the game's status now and then, and redraws a few lines in place. Keys: O opens the planner again
     (with a fresh code), T shows the token for pasting by hand, Q stops the helper."""
 
-    def __init__(self, game, srv, cfg, port, site_url, opener=webbrowser.open, out=None):
+    def __init__(self, game, srv, cfg, port, site_url, opener=None, out=None, updater=None):
         self.game, self.srv, self.cfg, self.port, self.site = game, srv, cfg, port, site_url
+        self.updater = updater
         self.opener = opener
         self.out = out or sys.stdout
         self.status = None
@@ -95,6 +98,7 @@ class StatusWindow:
         self.note = ""
         self.note_at = 0
         self.stop = threading.Event()
+        self.quit = False  # Q or Ctrl+C: the user stopped the helper (not the updater)
         self.tty = bool(getattr(self.out, "isatty", lambda: False)())
         self.last_text = None
 
@@ -152,6 +156,9 @@ class StatusWindow:
                                        if st.get("save_mtime") else "NOT FOUND: set save_dir in config.json"))
             out.append(" Game      " + ("running" if st.get("game_running") else "closed"))
             out.append(" Job       " + self.job_line(st.get("job")))
+        up = self.update_line()
+        if up:
+            out.append(" Update    " + _cut(up, WIDTH - 11, keep_end=False))
         if act.last_seen:
             out.append(f" Web app   connected, last asked {_ago(act.last_seen)}")
         else:
@@ -165,6 +172,30 @@ class StatusWindow:
         if self.note and time.time() - self.note_at < 30:
             out.append(" " + _cut(self.note, WIDTH - 2, keep_end=False))
         return out
+
+    def update_line(self):
+        """The self-update in a few words (update.Updater.status), or None when there is nothing to say."""
+        if not (self.updater and self.updater.active):
+            return None
+        try:
+            u = self.updater.status()
+        except Exception:
+            return None
+        if u["phase"] == "restarting":
+            return f"restarting as v{u['available']} ..."
+        if u["phase"] == "downloading":
+            return f"downloading v{u['available']} ..."
+        if u["available"]:
+            if u["staged"]:
+                return f"v{u['available']} ready: installs when no job runs"
+            return f"v{u['available']} available" + ("" if u["auto"] else " (automatic updates are off)")
+        if u.get("failed"):
+            return f"v{u['failed'].get('version')} failed to start; staying on v{u['version']}"
+        if u.get("updated"):
+            return f"updated to v{u['updated']['to']} (from v{u['updated']['from']})"
+        if u.get("error"):
+            return "could not check for updates"
+        return "up to date" + ("" if u["auto"] else " (automatic updates are off)") if u.get("checked_at") else None
 
     def job_line(self, job_id):
         if not job_id:
@@ -208,6 +239,7 @@ class StatusWindow:
             while not self.stop.is_set():
                 k = self.key()
                 if k == "q":
+                    self.quit = True
                     break
                 if k == "o":
                     self.open_planner()
@@ -224,5 +256,5 @@ class StatusWindow:
                     last_draw = now
                 time.sleep(0.1)
         except KeyboardInterrupt:
-            pass
+            self.quit = True
         return 0

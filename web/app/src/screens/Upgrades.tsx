@@ -13,6 +13,8 @@ const STATE_TEXT: Record<string, string> = {
   afford: 'Affordable now', short: 'Short', busy: 'Under construction', max: 'At max level', none: 'Levels with its character',
 };
 
+const STATE_ORDER: Record<string, number> = { afford: 0, short: 1, busy: 2, none: 3, max: 4 };
+
 export function Upgrades() {
   const t = town.value!;
   const ev = evaluation.value;
@@ -25,7 +27,9 @@ export function Upgrades() {
   const income = useMemo(() => incomePerHour(t, ev).total, [t, ev]);
 
   const findOnMap = (id: number) => { selected.value = id; go('town'); };
-  const paths = [...rows].filter((r) => r.maxLevel > 1 || r.state === 'busy').sort((a, b) => (bdef(a.type)?.cat ?? '').localeCompare(bdef(b.type)?.cat ?? '') || a.name.localeCompare(b.name));
+  // what can be done now first (affordable, then short, under construction, levelling with its character), maxed last
+  const paths = [...rows].filter((r) => r.maxLevel > 1 || r.state === 'busy').sort((a, b) => (STATE_ORDER[a.state] ?? 9) - (STATE_ORDER[b.state] ?? 9)
+    || (bdef(a.type)?.cat ?? '').localeCompare(bdef(b.type)?.cat ?? '') || a.name.localeCompare(b.name));
 
   return (
     <div class="upgrades">

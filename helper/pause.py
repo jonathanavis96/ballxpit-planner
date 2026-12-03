@@ -35,6 +35,7 @@ import time
 from .config import ROOT
 
 sys.path.insert(0, os.path.join(ROOT, "tools"))
+import paths  # noqa: E402  (tools/paths.py)
 
 # The screen is read with tools/harvest_aim.py (NumPy, SciPy, Pillow). They are imported only when a running game has
 # to be saved: apply and restore with the game closed need plain Python (helper/README.md).
@@ -61,6 +62,11 @@ def _ha():
 CONFIG = os.path.join(ROOT, "data", "ref", "pause_menu.json")
 MATCH_MIN = 0.8        # NCC of a screen's template (the notices: 1.00 known, 0.27 at most otherwise)
 BRIGHT_MIN = 120       # 95th percentile grey of the matched template area: on top, not dimmed under something
+# With the agent the steps look again rather than wait long: after Esc or a click the next screen is looked at
+# CLICK_WAIT_MS later, then every ~0.3 s until it shows (the one clicked still fading out is not clicked again) or
+# SETTLE_S have passed (was: a fixed 900 ms, then up to 3 more looks 400 ms apart).
+CLICK_WAIT_MS = 150
+SETTLE_S = 4.0
 MAX_SCREENS = 4        # pause, confirm, ... then the main menu; more than this is a loop: stop
 SOURCE = os.path.join(ROOT, "data", "ref", "user", "pause-menu-reference-2000x1125.webp")
 SOURCE_SCALE = 2560 / 2000  # the screenshot is the 2560x1440 game image at 2000x1125
@@ -135,9 +141,9 @@ def cut(src=SOURCE, ref_dir=None):
     cb = {n: tpl(n, conf, CONFIRM_BOXES[n], "pause_confirm_") for n in ("yes", "no")}
     yb = cb["yes"]["at"]
     cfg = {"verified_live": True,
-           "source": os.path.relpath(src, ROOT) + " (a screenshot of the pause menu, the 2560x1440 game "
+           "source": paths.rel(src, ROOT) + " (a screenshot of the pause menu, the 2560x1440 game "
                      "image at 2000x1125), scaled by 1.28 into the game window of a 2560x1509 capture; the confirm "
-                     "from " + os.path.relpath(CONFIRM_SOURCE, ROOT) + " (a live capture); cut by "
+                     "from " + paths.rel(CONFIRM_SOURCE, ROOT) + " (a live capture); cut by "
                      "`python3 -m helper.pause cut`",
            "verified": "2026-12-02 19:28: Esc -> Return to Main Menu -> Yes run by hand, the save written at 19:28:08; "
                        "the templates match the live frames data/ref/user/pause-menu-live-1927.webp and "
@@ -200,7 +206,7 @@ def classify(png, cfg):
 def _keep(job, name, png):
     d = getattr(job, "dir", None)
     if png and d:
-        with open(os.path.join(d, f"{name}.png"), "wb") as f:
+        with open(os.path.join(d, f"{name}.jpg" if png[:2] == b"\xff\xd8" else f"{name}.png"), "wb") as f:
             f.write(png)
 
 
@@ -210,12 +216,14 @@ def to_main_menu(game, job, step, keep=_keep):
     save bytes."""
     h = game.host
     from . import config as hconfig
-    if hconfig.FROZEN:  # ballxpit-helper.exe (packaging/helper.spec) carries neither the templates nor NumPy/Pillow
-        job.fail(step, "the game is running, and ballxpit-helper.exe cannot save it through its pause menu: save it "
-                       "yourself (Esc -> Return to Main Menu -> Yes) and close the game, then try again. Nothing "
-                       "pressed, the game not closed")
-        return None
     cfg = load_config()
+    # ballxpit-helper.exe carries the templates and NumPy/SciPy/Pillow only when built with the harvest's files
+    # (packaging/helper.spec); a build without them asks for a manual save instead of pointing at Python commands
+    if hconfig.FROZEN and (cfg is None or missing_extras()):
+        job.fail(step, "the game is running, and this ballxpit-helper.exe cannot save it through its pause menu (it "
+                       "was built without the screen reading): save it yourself (Esc -> Return to Main Menu -> Yes) "
+                       "and close the game, then try again. Nothing pressed, the game not closed")
+        return None
     if cfg is None:
         job.fail(step, "the pause-menu templates are missing (data/ref/pause_menu.json and pause_*.png; python3 -m "
                        "helper.pause cut): the game is not closed, since closing it without its own save loses changes")
@@ -232,35 +240,46 @@ def to_main_menu(game, job, step, keep=_keep):
                 "(data/ref/pause_menu.json); an unknown screen stops the step without a click")
     before = h.sha1(game.save_path())
     fast = getattr(h, "agent", False)  # the job agent: a look costs ~0.4 s, so look again rather than wait long
-    esc = [["key", "ESCAPE", 600]]
+    esc = [["key", "ESCAPE", CLICK_WAIT_MS if fast else 600]]  # a look before the menu is up is looked at again
     try:  # harvest mode left open (a job stopped at its camera step, 3 Dec 05:09 / 05:18): Esc there only goes back to
         # the town, so one Esc leaves it first
         import harvest_aim as ha
-        look = h.desktop_steps([["shot", "pause-before"]])["shots"].get("pause-before")
+        look = h.desktop_steps([["shot", "pause-before", "jpg"]])["shots"].get("pause-before")
+        if look and classify(look, cfg)[0] == "menu":  # idle on its main menu (3 Dec 18:18): it saved on the way there
+            return _at_main_menu(game, job, step, keep, look, "no key pressed")
         if look and ha.screen_state(look)[0] in ("harvest", "harvest-moved"):
             job.log("pause menu: harvest mode is open; Esc once to leave it first")
             esc = [["key", "ESCAPE", 900]] + esc
     except Exception as e:  # the look is a convenience: without it the step works as before
         job.log(f"pause menu: no look before the Esc ({type(e).__name__}: {e})")
-    r = h.desktop_steps(esc + [["shot", "pause0"]])
+    # every look here is JPEG (helper/agent/BxpAgent.cs Jpg: 25 ms and 1 MB against 0.35 s and 8 MB for a PNG); the
+    # templates score it within 0.005 NCC of the PNG (3 Dec, the pause, confirm and main-menu frames of three jobs)
+    r = h.desktop_steps(esc + [["shot", "pause0", "jpg"]])
     seen = []
+    last, t_act = None, time.monotonic()  # the screen last acted on, and when (from after the Esc and its look)
     for i in range(MAX_SCREENS + 1):
         png = r["shots"].get(f"pause{i}")
         st, scores = classify(png, cfg) if png else (None, {})
-        for _ in range(3 if fast else 0):  # caught mid-fade: look again (never click on an unknown screen)
-            if st is not None:
-                break
-            r = h.desktop_steps([["wait", 400], ["shot", f"pause{i}"]])
+        # caught mid-fade (no screen known yet), or the screen just clicked still fading out: look again, never click
+        # (a look is ~0.3 s with the agent); SETTLE_S after the action it counts as it is
+        while fast and (st is None or st == last) and time.monotonic() - t_act < SETTLE_S:
+            r = h.desktop_steps([["wait", 150], ["shot", f"pause{i}", "jpg"]])
             png = r["shots"].get(f"pause{i}")
             st, scores = classify(png, cfg) if png else (None, {})
         if keep:
             keep(job, f"pause{i}", png)
+        if fast and st is not None and st == last:
+            job.fail(step, f"the {st} screen is still showing {SETTLE_S:.0f} s after its click: the click did not take "
+                           f"(Mouse Without Borders?); not clicked again. Frame pause{i} kept")
         seen.append(st)
+        if st == "menu" and last is None:  # the main menu before any click: the game was idle there (the look before the
+            # Esc did not show it, e.g. mid-fade); the Esc on the main menu changes nothing
+            return _at_main_menu(game, job, step, None, None, "an Esc pressed there, nothing clicked")
         if st == "menu":
             break
         if st is None:
             job.fail(step, f"after {' -> '.join(['Esc'] + [s for s in seen[:-1] if s])} the screen is not one the "
-                           f"pause-menu step knows ({scores}); nothing clicked there. Frame pause{i}.png kept")
+                           f"pause-menu step knows ({scores}); nothing clicked there. Frame pause{i} kept")
         if i == MAX_SCREENS:
             job.fail(step, f"still not at the main menu after {seen}; stopped")
         sc = cfg["screens"][str(st)]
@@ -269,10 +288,11 @@ def to_main_menu(game, job, step, keep=_keep):
             found, all_ok = find_buttons(png, cfg, str(st))
             if not all_ok:
                 job.fail(step, f"the {st} screen does not look as recorded: its buttons scored {found} (each needs "
-                               f"{MATCH_MIN}); nothing clicked. Frame pause{i}.png kept")
+                               f"{MATCH_MIN}); nothing clicked. Frame pause{i} kept")
             x, y = found[sc["click_button"]]["centre"]
-        r = h.desktop_steps([["click", x, y, 900 if fast else 1500], ["move", *game_park(), 300],
-                             ["shot", f"pause{i + 1}"]])
+        r = h.desktop_steps([["click", x, y, CLICK_WAIT_MS if fast else 1500], ["move", *game_park(), 100],
+                             ["shot", f"pause{i + 1}", "jpg"]])
+        last, t_act = st, time.monotonic()
     t0 = time.monotonic()
     timeout = game.cfg.get("menu_save_timeout", 30)
     if getattr(h, "agent", False):  # the job agent watches the file on the game PC
@@ -287,6 +307,15 @@ def to_main_menu(game, job, step, keep=_keep):
                        "not save on the way (nothing written over it)")
     job.ok(step, f"Esc -> {' -> '.join(s for s in seen)}; the game wrote meta1.yankai ({before[:10]} -> "
                  f"{after[:10]}) after {int(time.monotonic() - t0)} s")
+    return game.read_save()
+
+
+def _at_main_menu(game, job, step, keep, look, what):
+    """The game is already on its main menu: nothing is unsaved (it writes its save on the way there), so there is no
+    pause-menu save to wait for (3 Dec 18:18: the job waited 30 s for a write that never comes, and failed)."""
+    if keep and look:
+        keep(job, "pause-before", look)
+    job.ok(step, f"the game is idle on its main menu ({what}): nothing unsaved, no pause-menu save needed")
     return game.read_save()
 
 

@@ -5,7 +5,7 @@ use bxp_engine::economy::Goal;
 use bxp_engine::harvest::AimMode;
 
 pub fn cmd_buy_next(args: &[String]) -> i32 {
-    use bxp_engine::buynext::{buy_next, buy_next_text, BuyNextOpts, Relayout, RelayoutFound};
+    use bxp_engine::buynext::{buy_next_text, run_batch, run_job, run_job_par, wire, BuyJob, BuyNextOpts, Relayout, RelayoutFound};
     let gd = crate::game_data();
     let (town, _) = crate::load_town(args);
     let h = match opt(args, "--harvests-per-hour") {
@@ -18,8 +18,11 @@ pub fn cmd_buy_next(args: &[String]) -> i32 {
     let relayout = if has(args, "--no-relayout") {
         Relayout::None
     } else if let Some(f) = opt(args, "--relayout") {
-        match RelayoutFound::from_json(&read_json(f)) {
-            Ok(r) => Relayout::Found(r),
+        let j = read_json(f);
+        // null: none was searched (--relayout-out after --no-relayout), the town as it stands, as tools/buy_next.py reads it
+        match if j.is_null() { Ok(None) } else { RelayoutFound::from_json(&j).map(Some) } {
+            Ok(None) => Relayout::None,
+            Ok(Some(r)) => Relayout::Found(r),
             Err(e) => {
                 eprintln!("{}", e);
                 return 2;
@@ -31,7 +34,7 @@ pub fn cmd_buy_next(args: &[String]) -> i32 {
     let opts = BuyNextOpts {
         aim: AimMode::parse(opt_or(args, "--aim", "human")).expect("--aim human|scripted"),
         harvests_per_hour: h,
-        harvests_per_hour_source: None,
+        harvests_per_hour_source: opt(args, "--harvests-per-hour-source").filter(|s| !s.is_empty()).map(String::from),
         goal: Goal::parse(opt_or(args, "--goal", "mixed")).expect("--goal"),
         gold_per_run: opt(args, "--gold-per-run").filter(|s| !s.is_empty()).map(pf),
         relayout,
@@ -40,8 +43,43 @@ pub fn cmd_buy_next(args: &[String]) -> i32 {
         frame_jitter: opt(args, "--frame-jitter").filter(|s| !s.is_empty()).map(pf),
         frame_double: opt(args, "--frame-double").filter(|s| !s.is_empty()).map(pf),
         frame_triple: opt(args, "--frame-triple").filter(|s| !s.is_empty()).map(pf),
+        group: !has(args, "--no-group"),
     };
-    let out = buy_next(gd, &town, &opts, &mut |m| eprintln!("{}", m), &mut |_, _, _| {});
+    // --jobs N: threads the tasks run on (default: every core; the result is the same for any N). --wire: every batch
+    // and result through the site's JSON wire both ways (a check that the Web Workers get the same result).
+    let jobs = opt(args, "--jobs").filter(|s| !s.is_empty()).map(|s| pi(s).max(1) as usize).unwrap_or(0);
+    let via_wire = has(args, "--wire");
+    if jobs > 0 {
+        bxp_engine::buynext::SEED_THREADS.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+    let base = std::sync::Arc::new(town.clone());
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(jobs).build().unwrap();
+    eprintln!("  buy next on {} thread{}{}", pool.current_num_threads(), if pool.current_num_threads() != 1 { "s" } else { "" },
+              if via_wire { " (through the task wire)" } else { "" });
+    // several threads: the job's batches out at once run at once, and the candidates are scored on the town as it
+    // stands while the re-layout is searched (--no-overlap: not); one thread: one batch after another
+    let par = pool.current_num_threads() > 1;
+    let overlap = par && !has(args, "--no-overlap");
+    let runner = |f: &bxp_engine::buynext::Fixed, b: &bxp_engine::buynext::Batch| {
+        if via_wire {
+            wire::run_batch_wire(f, b, &base)
+        } else {
+            run_batch(f, b)
+        }
+    };
+    let out = if par {
+        run_job_par(BuyJob::new(gd, &town, &opts, overlap), Some(&pool), &runner, &mut |m| eprintln!("{}", m), &mut |_, _, _| {})
+    } else {
+        pool.install(|| {
+            let job = BuyJob::new(gd, &town, &opts, false);
+            run_job(job, &mut |f, b| runner(f, b), &mut |m| eprintln!("{}", m), &mut |_, _, _| {})
+        })
+    };
+    if let Some(f) = opt(args, "--relayout-out") {
+        // null when no re-layout was searched (--no-relayout), as tools/buy_next.py writes it
+        let j = out.relayout_found.as_ref().map(|rl| rl.to_json()).unwrap_or(serde_json::Value::Null);
+        std::fs::write(f, j.to_string()).expect("write --relayout-out");
+    }
     let j = out.to_json().to_string();
     if let Some(f) = opt(args, "--out") {
         std::fs::write(f, &j).expect("write --out");

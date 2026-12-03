@@ -10,14 +10,21 @@ pointer is checked by name before use, so after a game update the trace fails in
 
 One sample per game frame. The trace (CSV lines, parse() reads them):
     F,ms,gameTime,gameDt,fixedDt,baseState,remainingSecs,nBalls[,gathered gold,wheat,wood,stone,gem]
-    B,ms,gameTime,ball,char,state,numBounces,numWallBounces,speed,aimX,aimY,lastHitCollider,speedMult
+    B,ms,gameTime,ball,char,state,numBounces,numWallBounces,speed,aimX,aimY,lastHitCollider,speedMult[,x,y]
     K,ms,gameTime,id,type,bouncesThisHarvest,upgradePts,upgradeLvl,state,held gold,wheat,wood,stone,gem
     D,ms,gameTime,gameDt,fixedDt[,gc0,gc1,gc2]    (the frame reader: TimeMgr only, ~0.5 ms polls, at the end; gc0-2:
                                                   the agent's own .NET collection counts, to match a gap to a pause)
     T,gameTime,gameTimeAfter                      (a sample the game's frame moved on during: torn)
     E,gameTime,message                            (a sample that failed to read: lost, the trace goes on)
+    P,id,tileX,tileY,worldX,worldY                (v2, at the start: every building's tile and world position)
 B lines come when a worker changed (a bounce, a new aim, a new speed), K lines when a building did (a hit, a take,
 build points, completion): the game's own bounce-by-bounce record of the harvest.
+
+numWallBounces and lastHitCollider are 0 all through a harvest: the game sets them only in a battle (BallMgr.MoveBall);
+the harvest's BaseMgr.MoveBalls bumps NumBounces and nothing else that says what was hit (tools/mem_layout.py). What a
+worker hit comes from the building whose bouncesThisHarvest stepped in the same frame; where it was, from x, y (v2
+traces, from 3 Dec 2026): the worker's world position from its native Unity Transform when the line was written (NaN
+when it could not be read). P lines put the buildings in the same world coordinates; tile_map() fits world to tiles.
 """
 import json
 import os
@@ -32,8 +39,21 @@ def layout():
 
 def probe(h):
     hd, _ = h.call("mem_probe", layout=layout(), timeout=30)
-    return {k: hd.get(k) for k in ("base_state", "remaining_secs", "game_time", "game_dt", "game_fixed_dt", "balls",
-                                   "buildings", "building_ids", "read_ms", "classes")}
+    out = {k: hd.get(k) for k in ("base_state", "remaining_secs", "game_time", "game_dt", "game_fixed_dt", "balls",
+                                  "buildings", "building_ids", "read_ms", "classes", "positions_ms", "position_checks",
+                                  "ball_positions")}
+    out.update(probe_positions(hd.get("building_positions")))
+    return out
+
+
+def probe_positions(lines):
+    """The probe's building positions ("id,X,Y,wx,wy"): how many were read, and the world -> tile fit."""
+    if lines is None:
+        return {}
+    rows = [tuple(_num(x) for x in ln.split(","))[1:] for ln in lines]   # "NaN" parses as float nan
+    ok = [r for r in rows if r[2] == r[2] and r[3] == r[3]]
+    return {"building_positions_read": f"{len(ok)}/{len(rows)}", "tile_map": tile_map(ok),
+            "building_positions_sample": lines[:5]}
 
 
 def start(h, max_secs=180):
@@ -44,7 +64,8 @@ def start(h, max_secs=180):
 def stop(h):
     """(info, trace text)."""
     hd, data = h.call("mem_trace_stop", timeout=60)
-    info = {k: hd.get(k) for k in ("samples", "frame_lines", "frame_timer", "torn", "error", "t0_unix_ms", "stop_unix_ms")}
+    info = {k: hd.get(k) for k in ("samples", "frame_lines", "frame_timer", "torn", "error", "buffer_full",
+                                 "frame_buffer_full", "t0_unix_ms", "stop_unix_ms")}
     return info, data.decode("utf-8", "replace")
 
 
@@ -76,7 +97,8 @@ def parse(text):
             v = [_num(x) for x in f[1:]]
             out["balls"].setdefault(v[2], []).append({
                 "ms": v[0], "t": v[1], "char": v[3], "state": v[4], "bounces": v[5], "wall_bounces": v[6],
-                "speed": v[7], "aim": (v[8], v[9]), "hit_col": v[10], "speed_mult": v[11]})
+                "speed": v[7], "aim": (v[8], v[9]), "hit_col": v[10], "speed_mult": v[11],
+                "pos": _pos(v[12], v[13]) if len(v) >= 14 else None})
         elif k == "K":
             v = [_num(x) for x in f[1:]]
             out["buildings"].setdefault(v[2], []).append({
@@ -86,11 +108,43 @@ def parse(text):
             v = [_num(x) for x in f[1:]]
             out["dframes"].append({"ms": v[0], "t": v[1], "dt": v[2], "fixed_dt": v[3],
                                    "gc": tuple(v[4:7]) if len(v) >= 7 else None})
+        elif k == "P":
+            v = [_num(x) for x in f[1:]]
+            out.setdefault("building_pos", {})[v[0]] = {"tile": (v[1], v[2]), "pos": _pos(v[3], v[4])}
         elif k == "T":
             out["torn"] += 1
         elif k == "E":
             out.setdefault("errors", []).append(ln[2:])
     return out
+
+
+def _pos(x, y):
+    """(x, y), or None when the agent could not read it (NaN)."""
+    return None if x != x or y != y else (x, y)
+
+
+def tile_map(rows):
+    """World position -> tile, fitted to the buildings: rows [(tileX, tileY, worldX, worldY)] (P lines or the probe's
+    building_positions). An affine map by least squares (tile = A * world + b; a rotated building's pivot is not its
+    tile corner, so the residual is a fraction of a tile, not 0). None with fewer than 3 usable rows."""
+    rows = [r for r in rows if all(v == v for v in r)]
+    if len(rows) < 3:
+        return None
+    import numpy as np
+    W = np.array([[r[2], r[3], 1.0] for r in rows])
+    T = np.array([[r[0], r[1]] for r in rows])
+    coef, *_ = np.linalg.lstsq(W, T, rcond=None)
+    res = np.abs(W @ coef - T)
+    return {"n": len(rows), "x": [round(float(c), 6) for c in coef[:, 0]], "y": [round(float(c), 6) for c in coef[:, 1]],
+            "max_residual": round(float(res.max()), 3), "median_residual": round(float(np.median(res)), 3)}
+
+
+def to_tile(m, pos):
+    """A world position as tile coordinates through tile_map()'s fit."""
+    if not m or pos is None:
+        return None
+    x, y = pos
+    return (m["x"][0] * x + m["x"][1] * y + m["x"][2], m["y"][0] * x + m["y"][1] * y + m["y"][2])
 
 
 def frame_dts(p):
@@ -102,15 +156,83 @@ def frame_dts(p):
     return [seen[t] for t in sorted(seen)]
 
 
+COUNTER_KEYS = ("gold", "wheat", "wood", "stone", "gem")
+
+
+def counters(p):
+    """The harvest's own counters (BaseMgr ResourcesGathered gold, wheat, wood, stone, gem): the last F line's, or None
+    when the trace has none. The game resets them to 0 at the launch, so the town's idle earnings credited at the load
+    (which the save difference includes) are not in them, and the last Gold Mine payouts still flying when the game
+    writes the save are (director, 3 Dec: forecast vs actual compares with these, not with the save difference).
+    "before_launch": what they held before the reset (the load's idle earnings), when the trace saw it."""
+    fr = [f for f in p["frames"] if f.get("gathered")]
+    if not fr:
+        return None
+    out = {k: int(v or 0) for k, v in zip(COUNTER_KEYS, fr[-1]["gathered"])}
+    resets = [i for i in range(1, len(fr)) if any(fr[i - 1]["gathered"]) and not any(fr[i]["gathered"])]
+    if resets:
+        out["before_launch"] = {k: int(v or 0) for k, v in zip(COUNTER_KEYS, fr[resets[-1] - 1]["gathered"])}
+    return out
+
+
+TRAP_GAIN = 3       # a B line that adds this many bounces or more (one frame, as the sample thread samples every frame) ...
+TRAP_RUN = 10       # ... this many lines in a row: a worker wedged between two colliders (n-20261203-0917: speed 20 -> 100,
+                    # +10 bounces every frame for 240 frames, 1,830 of the harvest's 2,891 worker bounces)
+LOST_SHARE = 0.10   # bounces beyond one per line, outside wedges, above this share of the bounces: B lines lost
+
+
+def bounce_lines(p):
+    """Do the B lines account for the workers' NumBounces? A bounce changes a worker's key, so each frame with a bounce
+    has a line; a line adds more than one bounce only when several fell in one frame or the frame was not sampled
+    (n-20261203-0833 .. 0855: 1.8-2.6 % extra). A worker wedged between two colliders adds several bounces every frame
+    (a wedge: TRAP_RUN lines in a row of TRAP_GAIN or more); those are counted apart. `lost` when the extra bounces
+    outside wedges pass LOST_SHARE: lines dropped by the reader, not by the game."""
+    lines = extra = bounces = 0
+    traps = []
+    for ball, evs in p["balls"].items():
+        prev = 0
+        gains = []
+        for e in evs:
+            g = e["bounces"] - prev
+            prev = e["bounces"]
+            gains.append(g)
+        i = 0
+        while i < len(gains):   # wedges: runs of big gains (one smaller gain inside a run does not end it)
+            j = i
+            while j < len(gains) and (gains[j] >= TRAP_GAIN or (j > i and j + 1 < len(gains) and gains[j + 1] >= TRAP_GAIN
+                                                                 and gains[j] >= 0)):
+                j += 1
+            if sum(1 for g in gains[i:j] if g >= TRAP_GAIN) >= TRAP_RUN:   # TRAP_RUN big lines, not bridges
+                traps.append({"ball": ball, "char": evs[i]["char"], "t": evs[i]["t"], "t_end": evs[j - 1]["t"], "lines": j - i,
+                              "bounces": sum(gains[i:j]), "speed": max(e["speed"] for e in evs[i:j])})
+                gains[i:j] = [0] * (j - i)
+                i = j
+            else:
+                i = j + 1 if j == i else j
+        for g in gains:
+            if g > 0:
+                lines += 1
+                extra += g - 1
+                bounces += g
+    return {"bounce_lines": lines, "bounces_outside_wedges": bounces, "extra": extra,
+            "extra_share": round(extra / bounces, 4) if bounces else 0.0, "wedges": traps,
+            "wedge_bounces": sum(t["bounces"] for t in traps), "lost": bool(bounces) and extra / bounces > LOST_SHARE}
+
+
 def summary(p):
-    """A few counts for a job report."""
+    """A few counts for a job report, and the harvest's own counters ("gathered": counters())."""
     hits = 0
     for evs in p["buildings"].values():
         b = [e["bounces"] for e in evs]
         hits += max(b) - min(b) if b else 0
     bounces = sum(max(e["bounces"] for e in evs) for evs in p["balls"].values())
+    bl = bounce_lines(p)
+    with_pos = sum(1 for evs in p["balls"].values() for e in evs if e.get("pos"))
     return {"frames": len(p["frames"]), "frame_reader_frames": len(p.get("dframes") or []), "workers": len(p["balls"]), "worker_bounces": bounces,
-            "building_hits": hits, "torn": p["torn"]}
+            "worker_lines_with_position": with_pos,
+            "building_hits": hits, "torn": p["torn"], "bounce_lines": bl["bounce_lines"], "wedge_bounces": bl["wedge_bounces"],
+            "wedges": bl["wedges"], "bounce_extra_share": bl["extra_share"], "bounce_lines_lost": bl["lost"],
+            "gathered": counters(p)}
 
 
 def main(ssh_host, work, secs=0):

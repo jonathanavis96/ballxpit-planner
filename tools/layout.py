@@ -57,6 +57,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(__file__))
+import paths  # noqa: E402  (tools/paths.py)
 if __name__ == "__main__":  # one module, not two: harvest_sim imports `layout` and must see the loaded save
     sys.modules.setdefault("layout", sys.modules["__main__"])
 from decode_save import footprint_cells  # noqa: E402
@@ -64,7 +65,8 @@ import economy  # noqa: E402
 import fdlibm  # noqa: E402
 import harvest_sim  # noqa: E402
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# packaged in the helper .exe (packaging/helper.spec) the data folder is in the unpacked bundle, not beside this file
+ROOT = getattr(sys, "_MEIPASS", None) or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TILE = 1.125
 CELL_HALF = 0.3125  # shaped-collider cell half extent (float at 0x18288B0F4)
 B = json.load(open(os.path.join(ROOT, "data/buildings.json")))
@@ -635,7 +637,7 @@ def rule_terms(M, active, built, hv, frag, V):
         return 0.0, None
     hph = o["harvests_per_hour"]
     pot, out = economy.fortress_hub(M, active, built, hv)
-    inert = economy.inert_bounces(M, built, hv)
+    inert = economy.inert_bounces(M, built, hv, active)
     parts = {"fort_out": o.get("fort_site_penalty", 0.0) * len(out),
              "fort_hub": o.get("fort_hub_weight", 0.0) * V["bp"] * pot * hph,
              "inert": o.get("inert_bounce_penalty", 0.0) * inert * hph,
@@ -921,24 +923,33 @@ def bounce_tiles(L):
 def new_best_traps(L, tiles, launch):
     """The search's pocket guard (3 Dec: scripted searches climbed into pockets the score does not see, e.g. a worker
     looping between the Iron Fortress and the bottom wall for 756 bounces, and every screened best trapped one): with
-    CONF opts pocket_guard (layout.py's command line: on), a new best gets pocket_check (the aim mode's spread,
+    CONF opts pocket_guard (layout.py's command line: off unless --pocket-guard), a new best gets pocket_check (the aim mode's spread,
     stopping at the first trapped run; a Fortress pocket the worker leaves is allowed), and one that traps a worker is
     not recorded as a best (the walk goes on: undoing such moves froze the climb on the 02:30 save of 3 Dec, where
     most improving states trap someone somewhere)."""
-    return bool(CONF["opts"].get("pocket_guard")) and pocket_check(L, tiles, launch, stop_at=1)["trapped"] > 0
+    # opt-in since 3 Dec (--pocket-guard; no trap veto by default): frequent traps only, more than 2 of the 12 runs
+    # (engine-rs pocket::GUARD_MAX_TRAPPED)
+    n = 2
+    return bool(CONF["opts"].get("pocket_guard")) and pocket_check(L, tiles, launch, stop_at=n + 1)["trapped"] > n
 
 
-def repair_lists(cur, pairs, btiles, mov_t, hv, thr_hit):
+BOUNCE_PATH_P = 0.5  # repairs of a tile out of its harvesters' range that try the bounce path (engine-rs search.rs)
+
+
+def repair_lists(cur, pairs, btiles, mov_t, hv, thr_hit, thr_b=0.0):
     """(broken, weak, hot) for the search's repair move: broken = movable tiles of repair_pairs out of all their
-    harvesters' range; weak = movable bounce_tiles hit in fewer than thr_hit of the accepted state's simulated
+    harvesters' range and, with a simulated harvest, not bounced reliably (thr_b bounces and thr_hit of the runs: the
+    tile rule's bounce path passes them, fort-hub 3 Dec); weak = movable bounce_tiles hit in fewer than thr_hit of the accepted state's simulated
     harvests (hv: its stage-0 means, None without a simulated harvest); hot = buildings built in the stage that bounce
     workers and get at least 1 bounce in at least thr_hit of those harvests (where a weak tile goes next to)."""
-    broken = [t for t, hs in pairs if mov_t[t] and not any(in_range(cur[h], cur[t]) for h in hs)] if pairs else []
+    sim = hv is not None and thr_hit and "hit" in hv and len(hv["hit"]) > 0
+    hit, bn = (hv["hit"], hv["bounces"]) if sim else (None, None)
+    broken = [t for t, hs in pairs if mov_t[t] and not any(in_range(cur[h], cur[t]) for h in hs)
+              and not (sim and bn[t] >= thr_b and hit[t] >= thr_hit)] if pairs else []
     weak, hot = [], []
-    if btiles and hv is not None and thr_hit and "hit" in hv:
-        hit, bn = hv["hit"], hv["bounces"]
+    if sim:
         weak = [t for t in btiles if mov_t[t] and hit[t] < thr_hit]
-        if weak:
+        if weak or broken:
             hot = [k for k, b in enumerate(cur) if not b.planned and bounces(b.type) and bn[k] >= 1
                    and hit[k] >= thr_hit]
     return broken, weak, hot
@@ -1789,6 +1800,8 @@ def fortress_check(L, tiles, launch, runs=16, mode=None, seed=CHECK_SEED, build_
     n = field.n
     stock = CONF["opts"].get("launch_stock")
     per = [0.0] * n
+    direct = [0.0] * n  # build points from the site's own bounces (all its points minus the Fortress's)
+    wasted = 0  # Fortress hits that gave no point (no site in range needing one: the hits after they all finished)
     nb = 0
     done_at = {}  # site -> [the Fortress bounce (count in that run) at which it completed, per run that completed it]
     for k, (lx, (ax, ay)) in enumerate(aim_set(launch, runs, mode, seed, stratified=False)):
@@ -1800,10 +1813,17 @@ def fortress_check(L, tiles, launch, runs=16, mode=None, seed=CHECK_SEED, build_
         r = harvest_sim.run_py(P, lx, ax, ay, seed * 1000 + k, log=log)
         nb += r[0][f]
         fb = 0
+        gave = {(ev[1], ev[2]) for ev in log if ev[0] == "fort" and ev[5] > 0}
+        wasted += sum(1 for ev in log if ev[0] == "hit" and ev[3] == f and (ev[1], ev[2]) not in gave)
+        run_fort = [0.0] * n
         for ev in log:
             if ev[0] == "fort":
-                per[ev[4]] += ev[5]
-            elif ev[0] == "at" and ev[3] == f:
+                run_fort[ev[4]] += ev[5]
+        for i in range(n):
+            per[i] += run_fort[i]
+            direct[i] += max(0.0, r[2][i] - run_fort[i])
+        for ev in log:
+            if ev[0] == "at" and ev[3] == f:
                 fb += 1
             elif ev[0] == "complete":
                 done_at.setdefault(ev[2], []).append(fb)
@@ -1813,11 +1833,17 @@ def fortress_check(L, tiles, launch, runs=16, mode=None, seed=CHECK_SEED, build_
     out = {"fort": L[f].id, "bonus": e[1] if e else 0, "bounces": nb / runs, "bp": sum(per) / runs,
            "per_site": {L[i].id: per[i] / runs for i in sites if per[i]}, "in_range": [L[i].id for i in inr],
            "sites": [L[i].id for i in sites], "runs": runs,
-           "done_at": {L[i].id: v for i, v in done_at.items() if i in inr}}
+           "done_at": {L[i].id: v for i, v in done_at.items() if i in inr},
+           "direct": {L[i].id: direct[i] / runs for i in sites if direct[i]}, "wasted_hits": wasted / runs,
+           "site_rows": [{"id": L[i].id, "name": L[i].name, "in_range": i in inr,
+                          "left": economy.bp_left(L[i], next((sb for sb in SAVE["buildings"] if sb["id"] == L[i].id), None)),
+                          "from_fortress": per[i] / runs, "direct": direct[i] / runs} for i in sites]}
     out["text"] = (f"Iron Fortress #{L[f].id} (+{out['bonus']:g} per bounce): {out['bounces']:.1f} bounces, gives "
                    f"{out['bp']:.1f} build points per harvest; {len(inr)} of the {len(sites)} build sites are in its range"
                    + (" (" + ", ".join(f"{L[i].name} #{L[i].id} {per[i] / runs:.1f}" for i in inr) + ")" if inr else
                       " (it can only give build points to a scaffold or upgrade in its range)")
+                   + f"; {wasted / runs:.1f} of its {nb / runs:.1f} hits a harvest give nothing (no site in range still "
+                     f"needing points)"
                    + f"; {runs} harvests, {mode or aim_mode()} aim"
                    + "".join(f"; {L[i].name} #{L[i].id} ({economy.bp_left(L[i], next((sb for sb in SAVE['buildings'] if sb['id'] == L[i].id), None))} "
                              f"points) completes in {len(done_at.get(i, []))} of {runs} runs"
@@ -1841,6 +1867,10 @@ def pocket_check(L, tiles, launch, runs=12, mode=None, secs=None, build_all=Fals
     mode = mode or aim_mode()
     trapped, worst, earning = 0, None, 0
     involved = set()
+    V = values()[0]
+    vals, held = [], []  # each run's harvest value (gold equivalents) and whether it trapped a worker
+    held_s, work_s = [], []  # each run's worker-seconds held in a failing pocket, and every worker's seconds in play
+    detail = []  # the trapped runs: {run, value, workers [{char, secs, until_end, shapes}]}
     # a Fortress pocket the worker LEAVES is allowed (3 Dec: "one worker's path goes into the Fortress pocket,
     # bounces there just long enough to finish every scaffold and upgrade in range, then leaves the pocket and carries
     # on harvesting"): a stretch whose walls include the active Iron Fortress, with a build site in its range, that
@@ -1852,7 +1882,10 @@ def pocket_check(L, tiles, launch, runs=12, mode=None, secs=None, build_all=Fals
     # the mode's spread with --aim-deg / --aim-x-tiles / --aim-dist for human aim, as the score (engine-rs pocket.rs too)
     for k, (lx, (ax, ay)) in enumerate(harvest_sim.aim_launches(launch[:2], runs, aim_spec_of(mode), seed=11)):
         log = []
-        harvest_sim.run_py(P, lx, ax, ay, k, log=log)
+        r_ = harvest_sim.run_py(P, lx, ax, ay, k, log=log)
+        m_ = harvest_sim.run_metrics(f, P, r_)
+        vals.append(sum(V.get("k" + u.capitalize(), 0.0) * m_.get(u, 0) for u in ("wheat", "wood", "stone", "gem"))
+                    + V["bp"] * m_["bp"] + V.get("kGold", 1.0) * m_["gold"])
         sp = harvest_sim.pocket_spans(log, P.nw)
         last = [0.0] * P.nw
         for ev in log:
@@ -1862,6 +1895,19 @@ def pocket_check(L, tiles, launch, runs=12, mode=None, secs=None, build_all=Fals
         bad = [v for w, v in enumerate(sp) if v[0] > secs and not left[w]]
         earning += any(v[0] > secs for v in sp) and not bad
         trapped += bool(bad)
+        held.append(bool(bad))
+        first = {}
+        for ev in log:
+            if ev[0] == "at" and ev[2] not in first:
+                first[ev[2]] = ev[1]
+        held_s.append(sum(v[0] for v in bad))
+        work_s.append(sum(last[w] - t0 for w, t0 in first.items()))
+        if bad:  # 3 Dec: per trapped run, who, how long, until the end or not, where, what it lost
+            detail.append({"run": k, "value": vals[-1], "workers": [
+                {"char": crew[w]["char"], "secs": round(v[0], 1), "until_end": v[2] >= last[w] - 1e-9,
+                 "shapes": [("the bottom wall" if s_ == harvest_sim.BOTTOM else "the town wall") if s_ < 0
+                            else f"{L[s_].name} #{L[s_].id}" for s_ in v[3]]}
+                for w, v in enumerate(sp) if v[0] > secs and not left[w]]})
         for v in bad:
             involved.update(s_ for s_ in v[3] if s_ >= 0)
         if stop_at is not None and trapped >= stop_at:  # the caller only wants to know it is no better
@@ -1873,16 +1919,54 @@ def pocket_check(L, tiles, launch, runs=12, mode=None, secs=None, build_all=Fals
                 worst = {"secs": v[0], "char": crew[w]["char"], "run": k,
                          "shapes": [("the bottom wall" if s_ == harvest_sim.BOTTOM else "the town wall") if s_ < 0
                                     else f"{L[s_].name} #{L[s_].id}" for s_ in v[3]]}
+    # what the trapped runs cost: the clean runs' mean value minus the mean of all, per hour (the check's mean prices
+    # this in; it is printed so the trade is visible)
+    clean = [v for v, h in zip(vals, held) if not h]
+    held_v = [v for v, h in zip(vals, held) if h]
+    mean = sum(vals) / len(vals) if vals else 0.0
+    mean_clean = sum(clean) / len(clean) if clean else mean
+    hph = economy.opts_with(CONF["opts"])["harvests_per_hour"]
+    cost_h = max(0.0, mean_clean - mean) * hph
+    done_runs = len(vals)
+    # every run trapped (17:47 plan, 3 Dec: 11 workers held ~5.5 s each between the bottom wall and Gold Mine #70 in
+    # 12 of 12 runs): no clean run to compare, so "the traps cost 0/h" hid the cost. Then the held time is priced at
+    # the trapped runs' own mean rate per worker-second: an upper bound when the held worker still earns (bouncing on
+    # a Gold Mine mines gold), and the comparison the director asked for is a launch or layout without the hold
+    hold_est_h = None
+    if held_v and not clean and sum(work_s) > 0:
+        hold_est_h = mean * sum(held_s) / sum(work_s) * hph
+    for d_ in detail:
+        d_["lost"] = mean_clean - d_["value"]  # against the untrapped runs' mean (gold equivalents a harvest)
     text = (f"{trapped} of {runs} simulated harvests ({mode} aim) trap a worker in a pocket for more than {secs:g} s"
+            + (f" ({trapped / done_runs:.0%}; a trapped run harvests {sum(held_v) / len(held_v):.0f} against "
+               f"{mean_clean:.0f} for a clean one: the traps cost {cost_h:.0f}/h"
+               + ")" if held_v and clean and done_runs == runs else "")
+            + (f" ({trapped / done_runs:.0%}: EVERY run traps, so no clean run to compare; workers held "
+               f"{sum(held_s) / len(held_s):.0f} of {sum(work_s) / len(work_s):.0f} worker-seconds a run "
+               f"({sum(held_s) / max(sum(work_s), 1e-9):.0%}); at the runs' mean rate that time is worth up to "
+               f"{hold_est_h:.0f}/h (an upper bound: a worker held on a Gold Mine still mines gold))"
+               if hold_est_h is not None and done_runs == runs else "")
+            + "".join(f"; run {d_['run']}: {len(d_['workers'])} worker{'s' if len(d_['workers']) > 1 else ''} held ("
+                      + ", ".join(f"{w_['char']} {w_['secs']:g} s{' to the end' if w_['until_end'] else ''} against "
+                                  f"{', '.join(w_['shapes'][:3])}" for w_ in d_["workers"][:4])
+                      + f"), lost {d_['lost']:.0f} of {mean_clean:.0f} a harvest" for d_ in detail[:4])
             + (f"; worst: {worst['char']} for {worst['secs']:.1f} s against {', '.join(worst['shapes'])}"
                if worst and worst["secs"] > secs else "")
             + (f"; in {earning} more a worker bounces on Iron Fortress #{L[fi].id} (build sites in its range) for more "
                f"than {secs:g} s and then leaves: allowed" if earning else ""))
     return {"runs": runs, "trapped": trapped, "secs": secs, "worst": worst, "text": text,
-            "involved": sorted(involved), "earning": earning}
+            "involved": sorted(involved), "earning": earning, "cost_h": cost_h, "value_h": mean_clean * hph,
+            "held_s": sum(held_s) / len(held_s) if held_s else 0.0, "work_s": sum(work_s) / len(work_s) if work_s else 0.0,
+            "hold_est_h": hold_est_h,
+            "detail": detail}
 
 
 POCKET_REPAIR_SECONDS = 90  # the final pick's pocket repair stops trying new moves after this long
+# 3 Dec: NO trap veto ("Even if a worker gets trapped and it scores much higher, that layout is better
+# surely?"): the final pick ranks by the check score (64 harvests over the measured spread), which already prices what
+# trapped runs lose. Only a trap that LIFTS the score (a worker stuck on an uncapped earner) is ranked without that
+# lift (assess: trap_runs -> check_pick, #63). The pocket check's trap rate, workers held, seconds and their cost are
+# printed per candidate so the trade is visible.
 
 
 def _pocket_trial(args):
@@ -2160,37 +2244,164 @@ def helper_launch(L, tiles, base, launch, human=None):
 # ---------------------------------------------------------------- the Rust search engine (engine-rs, `bxp anneal`)
 
 RUST_BIN = os.path.join(ROOT, "engine-rs", "target", "release", "bxp")
-# The search engine: "rust" runs each search in engine-rs (`bxp anneal`, the same score bit for bit: tools/parity_check.py
-# --engines ts,rust), "python" in this process (Python + the C harvest core). main() sets it from --engine; the default
-# is DEFAULT_ENGINE, "python" (3 Dec: new rules land in Python first and Rust catches up; the web app runs on
-# Rust). --engine rust is the opt-in: when target/release/bxp is not built, or the run needs a Python-only option, it
-# falls back to Python and says why. Build bxp with one line: tools/build_engine.sh. The final pick, the pocket check,
-# the earlier plans and every report stay in Python. main() prints the engine at the start ("search engine: ...") and
-# the end ("search engine used: ..."), and writes it in the plan JSON ("engine").
-DEFAULT_ENGINE = "python"
+# The search engine: "rust" runs every seed's whole search in engine-rs (one `bxp anneal` process for all the seeds of a
+# run, `--jobs` rayon threads; the same moves, PRNG stream, temperature rule and score as search(), so a seed and
+# --iters give the same plan: tools/parity_check.py search --engines rust), "python" in this process (Python + the C
+# harvest core). main() sets it from --engine; the default is DEFAULT_ENGINE. --engine rust falls back to Python and
+# says why when target/release/bxp is not built, the run needs a Python-only option, or a scoring rule of RUST_RULES the
+# run needs is not in engine-rs yet (`bxp caps`). The final pick, the pocket check, the earlier plans, every report and
+# the save writer stay in Python. main() prints the engine at the start ("search engine: ...") and the end ("search
+# engine used: ..."), and writes it in the plan JSON ("engine"). Build bxp with one line: tools/build_engine.sh.
+# Director, 3 Dec: Rust is the only engine (Python's simulator and rules are frozen); the Python search is a fallback
+# that prints loudly (FALLBACK, on stdout and stderr) until engine-rs has every rule a run needs (`bxp caps`).
+DEFAULT_ENGINE = "rust"
 ENGINE = "python"
-# --fps / --frame-jitter as given on the command line (main()): sent to the Rust engine; empty: its own defaults
-FRAME_OPTS = {}
 # The engines the searches of this run actually ran on ("rust", "python"): main() prints them and writes them in the plan.
 ENGINES_RAN = set()
+RUST_PROTOCOL = 2  # bxp anneal's request / event protocol layout.py speaks (engine-rs/engine/src/caps.rs PROTOCOL)
+# Benchmarks only: LAYOUT_RUST_RULES_GAP=1 lets --engine rust search although engine-rs lacks rules the run needs
+# (it then searches a different score: the plan says so in "engine_rules_gap"). Never for a plan the maintainer uses.
+RUST_GAP_ENV = "LAYOUT_RUST_RULES_GAP"
+RUST_GAP = []  # the rules a run with RUST_GAP_ENV searched without (main() reports them)
+# --strategy-seeds: engine-rs's seed source (engine-rs/engine/src/seeds.rs via seed_hook.rs) picks each seed's start
+# and launch instead of mixed_starts (main() sets it; needs a bxp built with the strategy-seeds feature: `bxp caps`)
+STRATEGY_SEEDS = False
+# {seed: strategy name} the engine-rs seed source builds the start of (bxp anneal's per-seed "strategy", caps
+# named_seeds): main() asks for Iron Fortress hubs (seeds.rs swap_hub: as many build sites in the Fortress's range as
+# fit) on two of the seeds mixed_starts gave the save, when the Fortress is active and the town has build sites
+# (fort-hub, 3 Dec: the Python fortress start needs every site in range and never ran on the 14:48 save's 13 sites)
+HUB_SEEDS = {}
+# With --iters, the seed source's piece table runs this many trial moves (bxp anneal strategy_table_trials) instead of
+# its 3 s, so a seeded run gives the same starts on the dev PC and the game PC (the dev PC scores 130-280 in its 3 s).
+STRATEGY_TABLE_TRIALS = 120
+# The player's frame rate (director, 3 Dec: the harvest takes one step per rendered frame and VSync is on by default, so
+# it runs at the monitor's refresh rate, 60..240; notes/frame-rate.md). main() sets it from --fps / --frame-jitter (the
+# player's answer) or --frame-rate (the helper's /api/status frame_rate); every harvest of the run uses it, in
+# engine-rs (the request's opts fps / frame_jitter) and in Python (harvest_sim.DEFAULT_OPTS). fps None: unknown, each
+# engine keeps its own default (engine-rs DEFAULT_FPS), and main() says so.
+FRAME = {"fps": None, "jitter": None, "source": None}
+
+
+# The tile rule's settings engine-rs scored with before 3 Dec (EconOpts::default()): any other value set with
+# --dead-penalty / --dead-min-bounces keeps the search in Python unless engine-rs has the rule "tile-rule-opts".
+RUST_DEAD_DEFAULTS = {"dead_penalty": 200.0, "dead_min_bounces": 0.25}
+
+
+def _rules_needed(L=None):
+    """[rule name]: the scoring rules beyond engine-rs's proven score (parity_check) this run's search needs, by the
+    names engine-rs/engine/src/caps.rs lists the ported ones under. L: the search's start layout, when known."""
+    o = CONF["opts"]
+    need = ["economy-3dec", "tile-rule-3dec"]  # always: economy.DEFAULT_OPTS and tile_rule as of 3 Dec
+    if sim_mode():
+        need.append("red-preview")
+    if o.get("site_job_penalty"):
+        need.append("site-jobs")
+    if o.get("fort_site_penalty") or o.get("fort_hub_weight"):
+        need.append("fortress-hub")
+    if o.get("inert_bounce_penalty"):
+        need.append("walls-earn")
+    if o.get("frag_penalty"):
+        need.append("compact")
+    if o.get("pocket_guard"):
+        need.append("pocket-guard")
+    if o.get("trap_bounces") or o.get("cover_slot_share"):
+        need.append("cover-traps")
+    if any(k in o and o[k] != v for k, v in RUST_DEAD_DEFAULTS.items()):
+        need.append("tile-rule-opts")
+    if SAVE is not None and economy.market_level(SAVE, o) is not None:
+        need.append("market-floor")
+    if L is not None and sim_mode() and any(b.type == harvest_sim.HUT for b in L):
+        need.append("gatherer-hut")
+    return need
+
+
+RULE_WHY = {"economy-3dec": "the economy of 3 Dec", "tile-rule-3dec": "the bounce-path tile rule",
+            "red-preview": "red-preview launches", "site-jobs": "sites for their job", "fortress-hub": "fortress hub",
+            "walls-earn": "walls that earn", "compact": "compact", "pocket-guard": "the pocket guard",
+            "tile-rule-opts": "--dead-penalty / --dead-min-bounces", "market-floor": "the Market value floor",
+            "cover-traps": "the trap check and cover slots in the search's score",
+            "gatherer-hut": "a Gatherer's Hut's mini-harvest"}
+_RUST_CAPS = {}
+RUST_CAPS_OVERRIDE = None  # selftest: stands in for `bxp caps`
+
+
+def rust_caps():
+    """`bxp caps` of the built engine ({"protocol", "rules", "multi_seed"}), {} when bxp has no caps (an old build);
+    cached per binary (path, mtime)."""
+    import subprocess
+    if RUST_CAPS_OVERRIDE is not None:
+        return RUST_CAPS_OVERRIDE
+    try:
+        key = (RUST_BIN, os.path.getmtime(RUST_BIN))
+    except OSError:
+        return {}
+    if key not in _RUST_CAPS:
+        try:
+            r = subprocess.run([RUST_BIN, "caps"], cwd=ROOT, capture_output=True, text=True, timeout=30)
+            _RUST_CAPS[key] = json.loads(r.stdout.strip().splitlines()[-1]) if r.returncode == 0 else {}
+        except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+            _RUST_CAPS[key] = {}
+    return _RUST_CAPS[key]
+
+
+def frame_rate_of(path):
+    """(fps, jitter, source) from the helper's /api/status JSON (its "frame_rate") or that object alone; fps None when
+    the helper does not know (source "unknown")."""
+    with open(path) as fh:
+        d = json.load(fh)
+    fr = d.get("frame_rate", d) if isinstance(d, dict) else {}
+    fps = fr.get("fps")
+    jit = fr.get("jitter")
+    return (float(fps) if fps else None, float(jit) if jit is not None and fps else None,
+            fr.get("source") or "helper")
+
+
+def set_frame_rate(fps=None, jitter=None, status=""):
+    """FRAME and harvest_sim.DEFAULT_OPTS from the player's answer (--fps / --frame-jitter) over the helper's
+    (--frame-rate FILE); prints the frame rate the run's harvests use."""
+    src = "--fps" if fps is not None else None
+    if status:
+        h_fps, h_jit, h_src = frame_rate_of(status)
+        if fps is None and h_fps is not None:
+            fps, src = h_fps, f"helper: {h_src}"
+            jitter = h_jit if jitter is None else jitter
+    FRAME.update(fps=fps, jitter=jitter, source=src)
+    if fps is not None:
+        harvest_sim.DEFAULT_OPTS["fps"] = fps
+    if jitter is not None:
+        harvest_sim.DEFAULT_OPTS["frame_jitter"] = jitter
+    if fps is None:
+        print("frame rate: unknown (no --fps, and the helper's frame_rate has none); each engine's default "
+              "(engine-rs 240 fps; the Python fallback 230)", flush=True)
+    else:
+        print(f"frame rate: {fps:g} fps" + (f", jitter {jitter:g}" if jitter is not None else "") + f" ({src})",
+              flush=True)
 
 
 def rust_engine_problem(L=None):
     """Why the Rust engine cannot run this search (None when it can). L: the search's start layout, when known."""
     if not os.access(RUST_BIN, os.X_OK):
-        return f"{os.path.relpath(RUST_BIN, ROOT)} is not built (build it: tools/build_engine.sh)"
+        return f"{paths.rel(RUST_BIN, ROOT)} is not built (build it: tools/build_engine.sh)"
     if first_hit_target():
         return "--first-hit is Python only"
     if min_first_leg():
         return "--min-first-leg is Python only"
-    # 3 Dec: engine-rs scores the tile rule (any --dead-* setting), build sites for their job, the rules of 3 Dec,
-    # the Market floor and any --fps / --frame-jitter (sent in the request: _search_rust), and its search runs the
-    # pocket guard (CONF opts pocket_guard: search.rs Scorer::traps -> pocket.rs guard_traps), bit for bit
-    # (parity_check --engines rust)
-    if L is not None and sim_mode() and any(b.type == harvest_sim.HUT for b in L):
-        return "a Gatherer's Hut's mini-harvest is Python only (tools/gatherer_hut.py)"
+    if (FRAME["fps"] is not None or FRAME["jitter"] is not None) and not rust_caps().get("frame_rate"):
+        return (f"{paths.rel(RUST_BIN, ROOT)} has no frame-rate input (bxp caps frame_rate; the fps-input change, "
+                "then rebuild: tools/build_engine.sh)")
     if SAVE_PATH is None:
         return "no decoded save file"
+    caps = rust_caps()
+    if caps.get("protocol", 1) < RUST_PROTOCOL:
+        return (f"{paths.rel(RUST_BIN, ROOT)} is an older build (bxp anneal protocol {caps.get('protocol', 1)}, "
+                f"layout.py needs {RUST_PROTOCOL}; rebuild it: tools/build_engine.sh)")
+    # engine policy: Python first, Rust follows in a scheduled port (caps.rs RULES), never silently
+    missing = [r for r in _rules_needed(L) if r not in set(caps.get("rules") or [])]
+    if missing and os.environ.get(RUST_GAP_ENV) == "1":
+        RUST_GAP[:] = sorted(set(RUST_GAP) | set(missing))
+        return None
+    if missing:
+        return "rules not in engine-rs yet: " + ", ".join(f"{RULE_WHY.get(r, r)} ({r})" for r in missing)
     return None
 
 
@@ -2228,7 +2439,8 @@ def use_rust_spread(log=print):
 
 def pick_engine(requested=None):
     """(engine, why it fell back or None): `requested` (--engine) or DEFAULT_ENGINE, with "rust" falling back to
-    "python" when the Rust engine cannot run (rust_engine_problem: bxp not built, a Python-only option)."""
+    "python" when the Rust engine cannot run (rust_engine_problem: bxp not built, a Python-only option, a rule not
+    ported)."""
     eng = requested or DEFAULT_ENGINE
     if eng == "rust":
         why = rust_engine_problem()
@@ -2250,55 +2462,202 @@ def _launch_of(v):
     return None if v is None else (v[0], tuple(v[1])) + ((tuple(v[2]),) if len(v) > 2 and v[2] else ())
 
 
-def _search_rust(start, tiles, base, launch, seconds=100, seed=1, log=print, movable=None, iters=None, stats=None,
-                 tune_launch=True, screen=None):
-    """layout.search in engine-rs (`bxp anneal`): the same moves, score (FastScore with run reuse), screen and launch
-    tuning, with the TypeScript engine's random stream (so not Python's trajectory for a seed). Returns (best layout,
-    score) and fills stats like search()."""
-    import subprocess
-    import tempfile
-    def blds(L):
-        return [{"id": b.id, "type": b.type, "x": b.x, "y": b.y, "rot": b.rot, "lvl": b.lvl, "state": b.state,
-                 "planned": bool(b.planned)} for b in L]
+def _blds_json(L):
+    return [{"id": b.id, "type": b.type, "x": b.x, "y": b.y, "rot": b.rot, "lvl": b.lvl, "state": b.state,
+             "planned": bool(b.planned)} for b in L]
+
+
+def _rust_request(tiles, base, launch, seconds, iters, movable=None, tune_launch=True, screen=None, jobs=1):
+    """The common part of a `bxp anneal` request (protocol 2): CONF's scoring options, the base, tiles and budget."""
     opts = {k: v for k, v in CONF["opts"].items() if k not in ("launch_stock",)}
     opts["screen_z"] = SCREEN_Z
-    # --fps / --frame-jitter when given (bxp anneal's CtxOpts fps / frame_jitter); otherwise engine-rs's own defaults
-    # (harvest.rs DEFAULT_FPS / DEFAULT_FRAME_JITTER: the live probe), not frozen harvest_sim's 230 / 0.1
-    opts.update(FRAME_OPTS)
+    if FRAME["fps"] is not None:  # the player's frame rate (engine-rs ScoreCtx.fps; its default only when unknown)
+        opts["fps"] = FRAME["fps"]
+    if FRAME["jitter"] is not None:
+        opts["frame_jitter"] = FRAME["jitter"]
     if screen is False:
         opts["screen"] = False
-    req = {"save": SAVE_PATH, "opts": opts, "values": CONF["values"], "launch": _launch_json(launch),
-           "save_launch": _launch_json(launch_params()), "start": blds(start), "base": blds(base),
-           "tiles": sorted([list(t) for t in tiles]), "seconds": seconds, "iters": iters or 0, "seed": seed,
-           "movable": sorted(movable) if movable is not None else None, "tune_launch": tune_launch,
-           "keep_bests": KEEP_BESTS, "keep_clean": KEEP_CLEAN}
-    with tempfile.TemporaryDirectory(prefix="bxp-", dir=os.path.join(ROOT, "data", "raw") if os.path.isdir(
-            os.path.join(ROOT, "data", "raw")) else None) as td:
-        rq, out = os.path.join(td, "request.json"), os.path.join(td, "result.json")
-        json.dump(req, open(rq, "w"), default=str)
-        if os.environ.get("BXP_KEEP_REQUEST"):  # debugging: keep a copy of the request (bxp anneal --request FILE)
-            json.dump(req, open(os.environ["BXP_KEEP_REQUEST"], "w"), default=str)
-        p = subprocess.Popen([RUST_BIN, "anneal", "--request", rq, "--out", out], cwd=ROOT, stdout=subprocess.PIPE,
-                             stderr=subprocess.PIPE, text=True)
-        for line in p.stdout:
-            log(line.rstrip("\n"))
-        err = p.stderr.read()
-        if p.wait() != 0:
-            raise SystemExit(f"bxp anneal failed ({p.returncode}): {err[-2000:]}")
-        r = json.load(open(out))
+    return {"save": SAVE_PATH, "opts": opts, "values": CONF["values"], "launch": _launch_json(launch),
+            "save_launch": _launch_json(launch_params()), "base": _blds_json(base),
+            "tiles": sorted([list(t) for t in tiles]), "seconds": seconds, "iters": iters or 0,
+            "movable": sorted(movable) if movable is not None else None, "tune_launch": tune_launch,
+            "keep_bests": KEEP_BESTS, "keep_clean": KEEP_CLEAN, "jobs": max(1, jobs), "progress_s": 10, "seeds": []}
+
+
+def _rust_stats(r, start, launch):
+    """(best layout, score, stats like search()'s) from one seed's `bxp anneal` result."""
+    by_id = {b.id: b for b in start}
+    ids = r.get("ids") or [b.id for b in start]  # the seed source's start may list the buildings in another order
+    if sorted(ids) != sorted(by_id):
+        raise RuntimeError(f"bxp anneal: seed {r.get('seed')}'s layout has other buildings than the start")
 
     def placed(pos):
-        L = [b.copy() for b in start]
-        for b, (x, y, rot) in zip(L, pos):
+        L = []
+        for i, (x, y, rot) in zip(ids, pos):
+            b = by_id[i].copy()
             b.x, b.y, b.rot = x, y, rot
+            L.append(b)
         return L
+    st = {"iters": r["iters"], "seconds": r["seconds"], "launch": _launch_of(r["launch"]), "harvest": r["harvest"],
+          "screened": r["screened"], "full_evals": r["full_evals"], "clean": r.get("clean", 0), "engine": "rust",
+          "bests": [(placed(q["pos"]), q["score"], _launch_of(q["launch"]) or launch) for q in r["bests"]]}
+    return placed(r["layout"]), r["score"], st
 
-    best = placed(r["layout"])
+
+def _rust_run(req, log=print, timeout=None, nice=False):
+    """Run `bxp anneal` on a protocol-2 request: its events are logged as layout.search logs (one "[seed N]" line per
+    progress tick and seed) while it runs. Returns ({seed: result}, {seed: error}); a seed with neither did not finish
+    (timeout: the process is killed after `timeout` seconds, the seeds already done are kept). nice: run it at
+    WORKER_NICE, as the Python pool's workers."""
+    import subprocess
+    import tempfile
+    import threading
+    tag = len(req["seeds"]) > 1
+    results, errors = {}, {}
+    with tempfile.TemporaryDirectory(prefix="bxp-", dir=os.path.join(ROOT, "data", "raw") if os.path.isdir(
+            os.path.join(ROOT, "data", "raw")) else None) as td:
+        rq = os.path.join(td, "request.json")
+        with open(rq, "w") as fh:
+            json.dump(req, fh, default=str)
+        if os.environ.get("BXP_KEEP_REQUEST"):  # debugging: keep a copy of the request (bxp anneal --request FILE)
+            with open(os.environ["BXP_KEEP_REQUEST"], "w") as fh:
+                json.dump(req, fh, default=str)
+        p = subprocess.Popen([RUST_BIN, "anneal", "--request", rq], cwd=ROOT, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, preexec_fn=_worker_init if nice and os.name == "posix" else None)
+        err = []
+        te = threading.Thread(target=lambda: err.append(p.stderr.read()), daemon=True)
+        te.start()
+        killed = threading.Event()
+
+        def kill():
+            killed.set()
+            p.kill()
+        timer = threading.Timer(timeout, kill) if timeout else None
+        if timer:
+            timer.daemon = True
+            timer.start()
+        try:
+            for line in p.stdout:
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    log(line.rstrip("\n"))
+                    continue
+                sd, k = ev.get("seed"), ev.get("ev")
+                pre = f"[seed {sd}]" if tag else ""
+                if k == "log":
+                    log(ev["text"])
+                elif k == "progress":
+                    log(f"{pre}  {ev['elapsed_s']:5.0f}s iter {ev['iters']:6d} T={ev['temperature']:6.2f} "
+                        f"current={ev['current']:9.1f} best={ev['best']:9.1f}")
+                elif k == "done":
+                    log(pre + ev["text"])
+                elif k == "result":
+                    results[sd] = ev["result"]
+                elif k == "error":
+                    errors[sd] = ev["error"]
+                    log(f"{pre}  FAILED in engine-rs: {ev['error']}")
+        finally:
+            rc = p.wait()
+            if timer:
+                timer.cancel()
+            te.join(5)
+    if killed.is_set():
+        log(f"bxp anneal TIMED OUT after {timeout:.0f}s: {len(results)} of {len(req['seeds'])} seeds finished")
+    elif rc != 0 and not errors:
+        raise SystemExit(f"bxp anneal failed ({rc}): {''.join(err)[-2000:]}")
+    return results, errors
+
+
+def _search_rust(start, tiles, base, launch, seconds=100, seed=1, log=print, movable=None, iters=None, stats=None,
+                 tune_launch=True, screen=None):
+    """layout.search in engine-rs (one seed, `bxp anneal`): the same moves, PRNG stream, score (FastScore with run
+    reuse), screen and launch tuning. Returns (best layout, score) and fills stats like search()."""
+    req = _rust_request(tiles, base, launch, seconds, iters, movable, tune_launch, screen)
+    req["seeds"] = [{"seed": seed, "start": _blds_json(start)}]
+    res, errs = _rust_run(req, log)
+    if seed not in res:
+        raise RuntimeError(f"bxp anneal: {errs.get(seed, 'no result')}")
+    best, s, st = _rust_stats(res[seed], start, launch)
     if stats is not None:
-        stats.update(iters=r["iters"], seconds=r["seconds"], launch=_launch_of(r["launch"]), harvest=r["harvest"],
-                     screened=r["screened"], full_evals=r["full_evals"], clean=r.get("clean", 0), engine="rust",
-                     bests=[(placed(q["pos"]), q["score"], _launch_of(q["launch"]) or launch) for q in r["bests"]])
-    return best, r["score"]
+        stats.update(st)
+    return best, s
+
+
+def _rust_fallback(why):
+    """3 Dec: "We should just be using Rust. The older Python is just there to look at, never to be used."
+    A run on engine-rs that cannot go on there stops with the reason (it used to search on in Python)."""
+    raise SystemExit(f"NO PLAN: engine-rs cannot run this search ({why}); the Python search is no fallback (Rust "
+                     f"only, the maintainer 3 Dec). Fix the cause, or run --engine python by hand to look at it")
+
+
+@contextlib.contextmanager
+def _engine(name):
+    """ENGINE = name inside the block (a seed engine-rs failed on searches in Python)."""
+    global ENGINE
+    saved, ENGINE = ENGINE, name
+    try:
+        yield
+    finally:
+        ENGINE = saved
+
+
+def _run_searches_rust(start, tiles, base, launch, seconds, seeds, jobs, iters, starts, aims, timeout):
+    """run_searches on engine-rs: every seed's whole search in one `bxp anneal` (jobs rayon threads), streamed; then,
+    in Python, a seed that failed there falls back as _search_job does (run_searches screens the bests after: screen_seeds).
+    None when a seed cannot search on Rust (rust_engine_problem of its start and aim): the caller
+    runs them all in Python, where each search says why."""
+    for s in seeds:
+        with _aim_for(aims.get(s)):
+            why = rust_engine_problem(starts.get(s, (start, launch))[0])
+            if why is not None:
+                _rust_fallback(f"seed {s}: {why}")
+    req = _rust_request(tiles, base, launch, seconds, iters, jobs=jobs)
+    strat = STRATEGY_SEEDS and rust_caps().get("strategy_seeds")
+    if STRATEGY_SEEDS and not strat:
+        print("note: --strategy-seeds: this bxp has no seed source (an older build or --no-default-features; "
+              "rebuild it: tools/build_engine.sh); the seeds start as layout.py chose", flush=True)
+    if strat:  # the seed source chooses every seed's start (from the save's layout) and launch
+        req["strategy_seeds"] = True
+        req["start"] = _blds_json(start)
+        starts = {}
+    named = {} if strat or not rust_caps().get("named_seeds") else HUB_SEEDS
+    if named:
+        req["start"] = _blds_json(start)  # a named seed whose strategy does not fit searches from the save
+    if (named or strat) and iters:  # the piece table by count, not time: the same starts on any machine
+        req["strategy_table_trials"] = STRATEGY_TABLE_TRIALS
+    for s in seeds:
+        s0, l0 = starts.get(s, (start, launch))
+        spec = ({"seed": s} if strat else {"seed": s, "strategy": named[s]} if s in named
+                else {"seed": s, "start": _blds_json(s0), "launch": _launch_json(l0)})
+        if aims.get(s):
+            spec["opts"] = {"aim": aims[s]}
+        req["seeds"].append(spec)
+    n = min(max(1, jobs), len(seeds))
+    budget = f"{iters} moves" if iters else f"{seconds:.0f}s"
+    print(f"search: {len(seeds)} seeds ({seeds[0]}..{seeds[-1]}), {budget} each, engine-rs (bxp anneal) on {n} "
+          f"threads at nice +{WORKER_NICE}", flush=True)
+    wait = seed_timeout(seconds, iters) if timeout is None else timeout
+    try:
+        res, errs = _rust_run(req, lambda m: print(m, flush=True), timeout=-(-len(seeds) // n) * wait,
+                              nice=True)
+    except SystemExit as e:  # the whole bxp anneal failed (a panic outside a seed, killed by a signal): Python, loudly
+        _rust_fallback(f"bxp anneal failed for the whole run: {e}")
+        return None
+    ENGINES_RAN.add("rust")
+    out = []
+    for s in seeds:
+        s0, l0 = starts.get(s, (start, launch))
+        if s in res:
+            out.append(_rust_stats(res[s], s0, l0))
+            if res[s].get("origin"):
+                out[-1][2]["origin"] = res[s]["origin"]
+        elif s in errs:  # Rust only (3 Dec): no Python search for a seed engine-rs failed on
+            _rust_fallback(f"seed {s} failed in bxp anneal: {errs[s]}")
+        else:
+            print(f"[seed {s}]  TIMED OUT; this seed returns its start unscored", flush=True)
+            out.append(([b.copy() for b in s0], -math.inf, {"error": "timeout", "screened": []}))
+    return out
 
 
 def search(start, tiles, base, launch, seconds=100, seed=1, t0=30.0, t1=0.3, log=print, movable=None,
@@ -2328,7 +2687,7 @@ def search(start, tiles, base, launch, seconds=100, seed=1, t0=30.0, t1=0.3, log
             ENGINES_RAN.add("rust")
             return _search_rust(start, tiles, base, launch, seconds, seed, log, movable, iters, stats, tune_launch,
                                 screen)
-        log(f"  note: searching in Python: {why}")
+        _rust_fallback(why)  # Rust only (3 Dec): no Python search behind engine-rs's back
     ENGINES_RAN.add("python")
     cur = [b.copy() for b in start]
     if movable is not None and not any(b.id in movable for b in cur):  # nothing may move: nothing to search
@@ -2365,6 +2724,7 @@ def search(start, tiles, base, launch, seconds=100, seed=1, t0=30.0, t1=0.3, log
     hs_of = dict(pairs)
     btiles = bounce_tiles(cur) if sim_mode() else []
     thr_hit = economy.opts_with(CONF["opts"])["dead_min_hit"]
+    thr_b = economy.opts_with(CONF["opts"])["dead_min_bounces"]
     mov_t = [movable is None or b.id in movable for b in cur]
 
     def swap_fit(a, b):
@@ -2492,12 +2852,13 @@ def search(start, tiles, base, launch, seconds=100, seed=1, t0=30.0, t1=0.3, log
             else:
                 launch = fs.launch = old_l
             continue
-        broken, weak, hot = repair_lists(cur, pairs, btiles, mov_t, fs.hv_acc, thr_hit)
+        broken, weak, hot = repair_lists(cur, pairs, btiles, mov_t, fs.hv_acc, thr_hit, thr_b)
         mv = None
         if (broken or weak) and rnd.random() < REPAIR_P:  # repair: a tile breaking the rule
             t = rnd.choice(broken + weak)
             a = cur[t]
-            if t not in hs_of:  # too few bounces: next to a building the harvest bounces on
+            # too few bounces, or (BOUNCE_PATH_P) out of range with a hot building: next to one the harvest bounces on
+            if t not in hs_of or (hot and rnd.random() < BOUNCE_PATH_P):
                 if not hot:
                     continue
                 q = cur[rnd.choice(hot)]
@@ -2622,6 +2983,7 @@ def _search_reference(start, tiles, base, launch, seconds=100, seed=1, t0=30.0, 
     hs_of = dict(pairs)
     btiles = bounce_tiles(cur) if sim_mode() else []
     thr_hit = economy.opts_with(CONF["opts"])["dead_min_hit"]
+    thr_b = economy.opts_with(CONF["opts"])["dead_min_bounces"]
     mov_t = [movable is None or b.id in movable for b in cur]
     idx = {b.id: k for k, b in enumerate(cur)}
     occ = {}
@@ -2709,12 +3071,12 @@ def _search_reference(start, tiles, base, launch, seconds=100, seed=1, t0=30.0, 
             else:
                 launch = old_l
             continue
-        broken, weak, hot = repair_lists(cur, pairs, btiles, mov_t, hv_cur, thr_hit)
+        broken, weak, hot = repair_lists(cur, pairs, btiles, mov_t, hv_cur, thr_hit, thr_b)
         mv = None
         if (broken or weak) and rnd.random() < REPAIR_P:  # repair (as search())
             t = rnd.choice(broken + weak)
             a = cur[t]
-            if t not in hs_of:
+            if t not in hs_of or (hot and rnd.random() < BOUNCE_PATH_P):
                 if not hot:
                     continue
                 q = cur[rnd.choice(hot)]
@@ -2843,19 +3205,28 @@ def min_presses_rot(t, cells_rel, from_rot):
     return min(opts, key=lambda r: (r - from_rot) % 4)
 
 
-def sequence(base, final, tiles, tries=400):
+# The move sequencer is a report (the save writer applies final positions directly): its randomised orders stop after
+# this many seconds (3 Dec: on h13's save 400 tries took 3.5 min and ended "could not sequence moves").
+SEQUENCE_SECONDS = 10.0
+
+
+def sequence(base, final, tiles, tries=400, seconds=None):
     """Order the moves so each placement lands on owned tiles free at that moment (a building's own old cells
     count as free: it is picked up first); park blockers in the top rows when stuck. Returns the steps.
     The deterministic order is tried first; when it gets stuck in a parking cycle (a tightly packed town), up
-    to `tries` seeded randomised orders (random blocker, random parking spot) are tried and the shortest
-    sequence found wins."""
+    to `tries` seeded randomised orders (random blocker, random parking spot) are tried, for at most `seconds`
+    (None: no limit), and the shortest sequence found wins."""
     try:
         return _sequence_once(base, final, tiles)
     except RuntimeError as e:
         err = e
     best = None
     found = 0
+    t_end = None if seconds is None else time.time() + seconds
     for k in range(tries):
+        if t_end is not None and time.time() >= t_end:
+            tries = f"{k} (stopped at {seconds:g} s)"
+            break
         try:
             steps = _sequence_once(base, final, tiles, random.Random(k))
         except RuntimeError:
@@ -3178,6 +3549,12 @@ def _selftest():
             print(("OK   " if g else "FAIL ") + n)
             ok &= g
     ok &= selftest_engine()
+    ok &= selftest_screen_seeds()
+    ok &= selftest_pick_build_first()
+    ok &= selftest_pick_1741()
+    ok &= selftest_gold_band()
+    ok &= selftest_forecast_spec()
+    ok &= selftest_trap_pick()
     ok &= harvest_sim.selftest()
     ok &= selftest_fast()
     ok &= selftest_reuse()
@@ -3245,6 +3622,13 @@ def selftest_rules_3dec(path=os.path.join(ROOT, "data/fixtures/save-3dec-0122.js
                     act.append((k, h & built if filt else h))
             return economy.fortress_hub(model(L_, src), act, built, hv)
 
+        def idle(L_):
+            src = sources(L_)
+            act = [(k, sum(1 << j for j in range(n) if cand >> j & 1 and in_range(L_[i], L_[j])) & (built if filt else -1))
+                   for k, (i, _, cand, filt) in enumerate(src) if built >> i & 1]
+            M_ = model(L_, src)
+            return economy.fortress_idle(M_, act, built, hv), economy.inert_bounces(M_, built, hv, act), M_
+
         p0, out0 = hub(L)
         L2 = [b.copy() for b in L]
         j = next(i for i in out0)
@@ -3253,10 +3637,27 @@ def selftest_rules_3dec(path=os.path.join(ROOT, "data/fixtures/save-3dec-0122.js
                      if in_range(L[f], Bld(0, L[j].type, x, y, L[j].rot, L[j].lvl))), None)
         L2[j].x, L2[j].y = spot
         p1, out1 = hub(L2)
-        chk(bonus and j in out0 and j not in out1 and abs(p1 - p0 - min(20.0 * bonus, 30.0)) < 1e-9,
+        left_j = M["bp_left"][j]
+        chk(bonus and j in out0 and j not in out1 and abs(p1 - p0 - min(20.0 * bonus, left_j)) < 1e-9,
             f"fortress hub (+{bonus} a bounce, 20 bounces): {L[j].name} #{L[j].id} moved into the Fortress's range leaves "
             f"the out list ({[L[i].id for i in out0]} -> {[L[i].id for i in out1]}) and adds {p1 - p0:g} potential "
-            f"points a harvest")
+            f"points a harvest (min(20 bounces x {bonus}, the {left_j:g} points it still needs))")
+        # 3 Dec: the Fortress is an inert wall but for the bounces that finish the sites in its range
+        (fi0, idle0), inert0, M0 = idle(L)
+        (fi1, idle1), inert1, M1 = idle(L2)
+        inr0 = [k for k in range(n) if M0["bp_left"][k] > 0 and k != f and in_range(L[f], L[k])]
+        use0 = max([M0["bp_left"][k] / bonus for k in inr0], default=0.0)
+        chk(fi0 == f and abs(idle0 - max(0.0, 20.0 - use0)) < 1e-9 and abs(idle1 - max(0.0, 20.0 - max(use0, left_j / bonus))) < 1e-9
+            and abs(inert0 - economy.inert_bounces(M0, built, hv) - idle0) < 1e-9,
+            f"fortress idle (20 bounces, +{bonus}): {idle0:g} idle with {len(inr0)} sites in range, {idle1:g} with "
+            f"{L[j].name} #{L[j].id} ({left_j:g} points left) moved in; the idle ones count as inert bounces")
+        # three sites needing 8 each: every bounce after the 8/3-th is idle
+        M3 = {"b": [{"fort_bonus": 3.0}, {}, {}, {}], "src": [(0, "aura_scaffold")], "bp_left": [0.0, 8.0, 8.0, 8.0]}
+        i3, id3 = economy.fortress_idle(M3, [(0, 0b1110)], 0b1111, {"bounces": [10.0, 0, 0, 0]})
+        i4, id4 = economy.fortress_idle(M3, [(0, 0)], 0b1111, {"bounces": [10.0, 0, 0, 0]})
+        chk(i3 == 0 and abs(id3 - (10.0 - 8.0 / 3.0)) < 1e-9 and abs(id4 - 10.0) < 1e-9,
+            f"fortress idle: 3 sites needing 8 each, +3 a bounce, 10 bounces -> {id3:.3f} idle (10 - 8/3); none in "
+            f"range -> {id4:g} (every bounce)")
     except Exception as e:
         chk(False, f"rules of 3 Dec raised {type(e).__name__}: {e}")
     finally:
@@ -3267,19 +3668,105 @@ def selftest_rules_3dec(path=os.path.join(ROOT, "data/fixtures/save-3dec-0122.js
 
 
 def selftest_pick_untrapped():
-    """pick_final never returns a plan that traps a worker (3 Dec): with no acceptable row, the least bad
-    untrapped one, however high a trapped row's check; with every row trapped, None."""
+    """pick_final (3 Dec): no trap veto. With no acceptable row, the best check wins whatever its pocket
+    runs (6 of 12 with check 9000 over a clean 100); build-first/unlock-first still rank first; among acceptable rows
+    too the best check wins. The 14:50 run's rows (seed 6 clean, check 2169; seed 3 1 of 12, check 8476, 1 site
+    unreached; seed 2 3 of 12, check 17106, 2 unreached) pick seed 3 (fewest sites unreached), and with equal
+    unreached seed 2's 17106."""
     row = {"ok": False, "unlock_open": 0, "sites_unreached": 0, "sites_short": 0, "n_dead": 0, "layout": [],
            "launch": None}
-    rows = [{**row, "trapped": 6, "check": 9000.0, "label": "trapped"},
-            {**row, "trapped": 0, "n_dead": 2, "check": 100.0, "label": "two dead tiles"},
-            {**row, "trapped": 0, "n_dead": 1, "check": 50.0, "label": "one dead tile"}]
+    rows = [{**row, "trapped": 6, "check": 9000.0, "label": "often trapped"},
+            {**row, "trapped": 1, "check": 800.0, "label": "rare"},
+            {**row, "trapped": 0, "check": 100.0, "label": "clean"},
+            {**row, "trapped": 0, "check": 99999.0, "unlock_open": 1, "label": "unlock open"}]
     p1, a1 = pick_final(rows, log=lambda m: None)
-    p2, a2 = pick_final([r for r in rows if r["trapped"]], log=lambda m: None)
-    g = p1["label"] == "one dead tile" and not a1 and p2 is None and not a2
-    print(("OK   " if g else "FAIL ") + f"pick_final never picks a trapped plan: no acceptable row -> {p1['label']!r} "
-          f"(not the trapped one with check 9000); every row trapped -> {p2}")
+    run1450 = [{**row, "trapped": 0, "check": 2168.7, "n_dead": 21, "sites_unreached": 3, "label": "seed 6"},
+               {**row, "trapped": 3, "check": 17106.1, "n_dead": 4, "sites_unreached": 2, "label": "seed 2"},
+               {**row, "trapped": 1, "check": 8476.4, "n_dead": 22, "sites_unreached": 1, "label": "seed 3"}]
+    p3, _ = pick_final(run1450, log=lambda m: None)
+    p5, _ = pick_final([{**r, "sites_unreached": 2} for r in run1450], log=lambda m: None)
+    p4, a4 = pick_final([{**r, "ok": True} for r in rows[:3]], log=lambda m: None)
+    g = (p1["label"] == "often trapped" and not a1 and p3["label"] == "seed 3" and p5["label"] == "seed 2"
+         and p4["label"] == "often trapped" and a4)
+    print(("OK   " if g else "FAIL ") + f"pick_final: no trap veto, best check: no acceptable row -> {p1['label']!r} "
+          f"(6 of 12 trapped, check 9000; an open unlock with 99999 ranks after); the 14:50 run -> {p3['label']!r}, "
+          f"with equal sites unreached -> {p5['label']!r}; acceptable rows -> {p4['label']!r}")
     return g
+
+
+def selftest_pick_build_first():
+    """pick_final, build first over unlock first (17:41 save, 3 Dec): with no acceptable row, a candidate that reaches
+    every build site beats one that leaves a site at 0 build points, whatever its unlocks; among candidates that reach
+    every site, fewer unlocks open first, then the check. The 17:41 rows: seed 9 (Farm #95 never built, unlocks open 0,
+    check -18244.6), seed 1 (every site reached, unlock open 1, check -12032.9), the save (1 unreached, -21156.7)."""
+    row = {"ok": False, "trapped": 0, "sites_short": 0, "n_dead": 17, "layout": [], "launch": None}
+    r1741 = [{**row, "unlock_open": 0, "sites_unreached": 1, "check": -18244.6, "label": "seed 9"},
+             {**row, "unlock_open": 1, "sites_unreached": 0, "check": -12032.9, "label": "seed 1"},
+             {**row, "unlock_open": 0, "sites_unreached": 1, "check": -21156.7, "label": "save"}]
+    p1, a1 = pick_final(r1741, log=lambda m: None)
+    # seed 1 with the worse check still wins over seed 9: exclusion, not a penalty
+    p2, _ = pick_final([{**r1741[0], "check": 50000.0}, r1741[1]], log=lambda m: None)
+    # among rows that reach every site, the unlock finished in one harvest first, then the check
+    p3, _ = pick_final([{**row, "unlock_open": 1, "sites_unreached": 0, "check": 900.0, "label": "unlock late"},
+                        {**row, "unlock_open": 0, "sites_unreached": 0, "check": 100.0, "label": "unlock done"}],
+                       log=lambda m: None)
+    g = p1["label"] == "seed 1" and not a1 and p2["label"] == "seed 1" and p3["label"] == "unlock done"
+    print(("OK   " if g else "FAIL ") + f"pick_final build first: the 17:41 rows -> {p1['label']!r} (every site "
+          f"reached); against a site never built with a far better check -> {p2['label']!r}; every site reached, "
+          f"unlock first -> {p3['label']!r}")
+    return g
+
+
+def selftest_pick_1741(path=os.path.join(ROOT, "data/fixtures/save-3dec-1741.json"),
+                       cands=os.path.join(ROOT, "data/fixtures/pick-1741.json")):
+    """Regression (17:41 save, 3 Dec): the final pick never returns a plan with a build site at 0 build points when a
+    seed had a candidate that reaches every site. On the real save, with the plan written at 17:47 (Farm #95 never
+    built, the better check) and the re-run's best all-sites candidate (worse check) as the same seed's bests: the
+    screen (one round, its deadline already past, as on the game PC) assesses the all-sites one, and pick_final takes it
+    over the 17:47 plan when both are assessed."""
+    if not (os.path.exists(path) and os.path.exists(cands)):
+        print("note: data/fixtures/save-3dec-1741.json or pick-1741.json missing; the 17:41 pick check skipped")
+        return True
+    global SAVE
+    saved, conf = SAVE, dict(CONF["opts"])
+    ok = True
+    try:
+        load_save(path)
+        configure(staff={}, aim="scripted", goal="build", site_min_bp=8, harvests_per_hour=1.6, **RULE_DEFAULTS)
+        _CACHE.clear()
+        base = town_from_save()
+        tiles = owned_tiles([])
+        launch = launch_params()
+        fx = json.load(open(cands))
+        lay = {}
+        for k in ("plan_1747", "all_reached"):
+            L, why = plan_layout(base, fx[k], tiles)
+            if L is None:
+                print(f"FAIL pick 17:41: {k} does not fit the save ({why})")
+                return False
+            lay[k] = (L, plan_launch(fx[k], launch))
+        c47, u47 = check_reach(lay["plan_1747"][0], tiles, base, lay["plan_1747"][1])
+        cal, ual = check_reach(lay["all_reached"][0], tiles, base, lay["all_reached"][1])
+        pre = u47 >= 1 and ual == 0 and c47 > cal  # the trap: the site-never-built plan has the better check
+        bests = [(lay["plan_1747"][0], 0.0, lay["plan_1747"][1]), (lay["all_reached"][0], 0.0, lay["all_reached"][1])]
+        scr = screen_seeds([bests], tiles, base, jobs=1, deadline=time.time() - 1, want=1, log=lambda m: None)[0]
+        first = scr[0] if scr else None
+        rows = [dict(first, label="screened")] if first else []
+        a47 = assess(lay["plan_1747"][0], tiles, base, lay["plan_1747"][1])
+        rows.append({**a47, "layout": lay["plan_1747"][0], "launch": lay["plan_1747"][1], "label": "17:47 plan"})
+        pick, _ = pick_final(rows, log=lambda m: None)
+        g = (pre and first is not None and first["sites_unreached"] == 0 and pick is not None
+             and pick["sites_unreached"] == 0 and a47["sites_unreached"] >= 1)
+        print(("OK   " if g else "FAIL ") + f"pick 17:41: the 17:47 plan (check {c47:.0f}, {u47} site(s) at 0 points) "
+              f"against an all-sites candidate (check {cal:.0f}, {ual} unreached): the one-round screen assessed "
+              f"{'the all-sites one' if first and first['sites_unreached'] == 0 else 'the 17:47 plan'}, the pick took "
+              f"{pick['label'] if pick else None!r} ({pick['sites_unreached'] if pick else '-'} unreached)")
+        ok &= g
+    finally:
+        SAVE = saved
+        CONF["opts"] = conf
+        _CACHE.clear()
+    return ok
 
 
 def selftest_stuck_seeds():
@@ -3547,61 +4034,278 @@ def selftest_pack(path=os.path.join(ROOT, "data/fixtures/save-2dec-2342.json"), 
 
 
 def selftest_engine():
-    """The default search engine is Python; --engine rust runs on Rust, or falls back to Python (with the reason) when
-    bxp is not built."""
-    global RUST_BIN
-    ok = DEFAULT_ENGINE == "python" and pick_engine(None) == ("python", None)
-    print(("OK   " if ok else "FAIL ") + f"default search engine is python (DEFAULT_ENGINE {DEFAULT_ENGINE!r})")
-    saved = RUST_BIN
+    """The default search engine is Rust; it runs on Rust when `bxp caps` has every rule the run needs,
+    or falls back to Python with the reason (bxp not built or too old, a Python-only option, a rule not ported).
+    With bxp built: the multi-seed loop (one bxp anneal, rayon threads) gives each seed the same result on 1 thread
+    and 2, and the same as the one-seed call."""
+    global RUST_BIN, RUST_CAPS_OVERRIDE
+    ok = DEFAULT_ENGINE == "rust" and pick_engine("python") == ("python", None)
+    eng, why = pick_engine(None)
+    ok &= eng == "rust" or bool(why)
+    print(("OK   " if ok else "FAIL ") + f"default search engine {DEFAULT_ENGINE!r} (this run: {eng}"
+          + (f", {why}" if why else "") + "); --engine python is python")
+    saved_bin, saved_opts, saved_caps = RUST_BIN, CONF["opts"], RUST_CAPS_OVERRIDE
+    saved_env = os.environ.pop(RUST_GAP_ENV, None)
+
+    def check(g, text):
+        print(("OK   " if g else "FAIL ") + text)
+        return g
     try:
         RUST_BIN = os.path.join(ROOT, "engine-rs", "target", "release", "bxp-missing-for-selftest")
         eng, why = pick_engine("rust")
-        g = eng == "python" and "is not built" in (why or "")
-        print(("OK   " if g else "FAIL ") + f"--engine rust, no bxp: falls back to python ({why})")
-        ok &= g
-    finally:
-        RUST_BIN = saved
-    saved_opts = CONF["opts"]
-    saved_bin = RUST_BIN
-    try:
-        RUST_BIN = sys.executable  # an executable stands in for bxp, so the reasons below show whether it is built or not
-        for k, v in (("dead_penalty", 0.0), ("dead_min_bounces", 1.0), ("market", 2), ("frag_penalty", 30.0)):
-            CONF["opts"] = {**saved_opts, k: v, "pocket_guard": False}
-            why = rust_engine_problem([])
-            g = why is None or "no decoded save" in why
-            print(("OK   " if g else "FAIL ") + f"--engine rust, {k} {v}: runs on Rust ({why})")
-            ok &= g
-        saved_fr = (harvest_sim.DEFAULT_OPTS["fps"], harvest_sim.DEFAULT_OPTS["frame_jitter"])
-        harvest_sim.DEFAULT_OPTS.update(fps=144.0, frame_jitter=0.05)
-        try:
-            why = rust_engine_problem([])
-        finally:
-            harvest_sim.DEFAULT_OPTS.update(fps=saved_fr[0], frame_jitter=saved_fr[1])
-        g = why is None or "no decoded save" in why
-        print(("OK   " if g else "FAIL ") + f"--engine rust, --fps 144 --frame-jitter 0.05: runs on Rust ({why})")
-        ok &= g
-        CONF["opts"] = {**saved_opts, "pocket_guard": True}
+        ok &= check(eng == "python" and "is not built" in (why or ""), f"--engine rust, no bxp: falls back to python ({why})")
+        RUST_BIN = sys.executable  # an executable stands in for bxp; RUST_CAPS_OVERRIDE for its `bxp caps`
+        RUST_CAPS_OVERRIDE = {"protocol": 1}
         why = rust_engine_problem([])
-        g = why is None or "no decoded save" in why
-        print(("OK   " if g else "FAIL ") + f"--engine rust with the pocket guard on: runs on Rust ({why})")
-        ok &= g
-        CONF["opts"] = {**saved_opts, "pocket_guard": False}
+        ok &= check("older build" in (why or ""), f"--engine rust, a bxp without caps / protocol 2: Python ({why})")
+        RUST_CAPS_OVERRIDE = {"protocol": RUST_PROTOCOL, "rules": sorted(RULE_WHY)}
+        saved_frame = dict(FRAME)
+        FRAME.update(fps=144.0, jitter=0.002, source="test")
+        why = rust_engine_problem([])
+        RUST_CAPS_OVERRIDE = {"protocol": RUST_PROTOCOL, "rules": sorted(RULE_WHY), "frame_rate": True}
+        why2 = rust_engine_problem([])
+        req = _rust_request(set(), [], launch_params() if SAVE is not None else (0.0, (0.0, 1.0)), 1, 1)
+        FRAME.clear()
+        FRAME.update(saved_frame)
+        ok &= check("frame-rate input" in (why or "") and why2 is None and rust_engine_problem([]) is None
+                    and (req["opts"].get("fps"), req["opts"].get("frame_jitter")) == (144.0, 0.002),
+                    f"--engine rust: a frame rate goes to bxp as opts fps / frame_jitter, Rust with any fps when bxp "
+                    f"takes one (caps frame_rate), else Python ({why})")
+        RUST_CAPS_OVERRIDE = {"protocol": RUST_PROTOCOL, "rules": []}
+        for k, v in (("dead_penalty", 0.0), ("dead_min_bounces", 1.0)):
+            CONF["opts"] = {**saved_opts, k: v}
+            why = rust_engine_problem()
+            ok &= check("--dead-penalty" in (why or ""), f"--engine rust, {k} {v}: Python until tile-rule-opts ({why})")
+        CONF["opts"] = {**saved_opts, **RUST_DEAD_DEFAULTS}
+        ok &= check("tile-rule-opts" not in (rust_engine_problem() or ""),
+                    "--engine rust, the pre-3-Dec dead_penalty / dead_min_bounces: no tile-rule-opts needed")
+        CONF["opts"] = {**saved_opts, "market": 2}
+        why = rust_engine_problem()
+        ok &= check("Market" in (why or ""), f"--engine rust, a Market (value floor): Python until market-floor ({why})")
+        CONF["opts"] = {**saved_opts, "fort_site_penalty": 400.0, "frag_penalty": 30.0, "pocket_guard": True}
+        why = rust_engine_problem([])
+        ok &= check(all(r in (why or "") for r in ("fortress-hub", "compact", "pocket-guard")),
+                    f"--engine rust, the rules of 3 Dec on: each named ({why})")
+        CONF["opts"] = saved_opts
+        hut = None
         if sim_mode():
             from types import SimpleNamespace
             hut = [SimpleNamespace(type=harvest_sim.HUT)]
             why = rust_engine_problem(hut)
-            g = "Gatherer's Hut" in (why or "") and "Gatherer's Hut" not in (rust_engine_problem([]) or "")
-            print(("OK   " if g else "FAIL ") + f"--engine rust, a Gatherer's Hut in the layout: Python only ({why})")
-            ok &= g
-        CONF["opts"] = {**saved_opts, "pocket_guard": False}
+            ok &= check("Gatherer's Hut" in (why or "") and "Gatherer's Hut" not in (rust_engine_problem([]) or ""),
+                        f"--engine rust, a Gatherer's Hut in the layout: Python until gatherer-hut ({why})")
         why = rust_engine_problem([])
-        g = "not in engine-rs" not in (why or "")
-        print(("OK   " if g else "FAIL ") + f"--engine rust with the pocket guard off: the "
-              f"rules of 3 Dec run on Rust ({why})")
-        ok &= g
+        ok &= check("not in engine-rs yet" in (why or ""), f"--engine rust, every option at its default, no rule ported: "
+                                                           f"Python ({why})")
+        os.environ[RUST_GAP_ENV] = "1"
+        RUST_GAP[:] = []
+        why = rust_engine_problem([])
+        ok &= check(why is None and "economy-3dec" in RUST_GAP, f"{RUST_GAP_ENV}=1 (benchmarks): Rust, the gap kept "
+                                                                f"for the plan ({', '.join(RUST_GAP)})")
+        os.environ.pop(RUST_GAP_ENV)
+        RUST_GAP[:] = []
+        RUST_CAPS_OVERRIDE = {"protocol": RUST_PROTOCOL, "rules": sorted(RULE_WHY)}
+        CONF["opts"] = {**saved_opts, "market": 2, "dead_penalty": 0.0, "fort_site_penalty": 400.0, "frag_penalty": 30.0,
+                        "inert_bounce_penalty": 1.0, "site_job_penalty": 100.0, "pocket_guard": True}
+        why = rust_engine_problem(hut)
+        ok &= check(why is None, f"--engine rust, every rule in bxp caps: Rust (the switch is DEFAULT_ENGINE) ({why})")
     finally:
-        CONF["opts"] = saved_opts
-        RUST_BIN = saved_bin
+        CONF["opts"], RUST_BIN, RUST_CAPS_OVERRIDE = saved_opts, saved_bin, saved_caps
+        if saved_env is not None:
+            os.environ[RUST_GAP_ENV] = saved_env
+        RUST_GAP[:] = []
+    if not os.access(RUST_BIN, os.X_OK):
+        print(f"note: {paths.rel(RUST_BIN, ROOT)} not built; the Rust loop checks are skipped")
+        return ok
+    caps = rust_caps()
+    ok &= check(caps.get("protocol", 0) >= RUST_PROTOCOL and caps.get("multi_seed"), f"bxp caps: {caps}")
+    unported = sorted(set(RULE_WHY) - set(caps.get("rules") or []))
+    ok &= check(unported == [], f"bxp caps: every rule is in engine-rs (the Gatherer's Hut since rust-search-2; not "
+                                f"ported: {', '.join(unported) or 'none'})")
+    if SAVE_PATH is None or not sim_mode():
+        return ok
+    return ok & selftest_rust_loop()
+
+
+def selftest_trap_pick():
+    """pick_final ranks by the check score without a trapped worker's lift (assess: trap_runs -> check_pick): a row
+    whose check leads only because of a trap outlier is not the pick, and the log names it."""
+    lines = []
+    row = {"layout": None, "launch": None, "ok": True, "unlock_open": 0, "trapped": 0, "n_dead": 0, "sites_unreached": 0,
+           "sites_short": 0}
+    a = dict(row, label="trap", check=1000.0, check_pick=700.0, trap_runs=2, trap_outlier=True)
+    b = dict(row, label="clean", check=900.0, check_pick=900.0, trap_runs=0, trap_outlier=False)
+    c = dict(row, label="old row without trap fields", check=800.0)
+    pick, acc = pick_final([a, b, c], log=lines.append)
+    g = pick is b and acc and any("TRAP OUTLIER" in ln and "trap" in ln for ln in lines)
+    # cover_slots: a building on (8, 2) and (9, 2) in chunk (1, 0) beside unbought chunk (0, 0): its column-8 cell
+    from types import SimpleNamespace as NS
+    bld = NS(planned=False, cells=lambda: [(8, 2), (9, 2)])
+    own = {(x, y) for x in range(8, 16) for y in range(6)}
+    s1 = cover_slots([bld], own)
+    s2 = cover_slots([bld], own | {(x, y) for x in range(8) for y in range(6)})  # chunk (0, 0) bought: no cover
+    g &= s1 == [(8, 2)] and s2 == []
+    # director, 3 Dec: the current layout (a row of known_plans) is kept when it passes and no passing row beats it,
+    # however high a failing row's check is
+    cur = dict(row, label="earlier: current (save)", check=100.0)
+    bad = dict(row, label="seed 1", check=5000.0, ok=False, n_dead=3)
+    worse = dict(row, label="seed 2", check=90.0)
+    pk, ac = pick_final([bad, worse, cur], log=lambda m: None)
+    g &= pk is cur and ac
+    print(("OK   " if g else "FAIL ") + f"final pick: a check lifted by a trapped worker (1000, 700 without it) loses to "
+          f"900 (picked: {pick and pick['label']}); TRAP_BOUNCES {TRAP_BOUNCES}, MIN_SCORE_RUNS {MIN_SCORE_RUNS}; "
+          f"cover_slots beside an unbought chunk {s1}, none once it is bought")
+    return g
+
+
+def selftest_forecast_spec():
+    """forecast_spec: scripted aim at engine-rs's measured spread whatever harvest_sim.AIM_MODES holds (a Python run),
+    human aim as aim_spec_of."""
+    saved = dict(harvest_sim.AIM_MODES["scripted"])
+    try:
+        harvest_sim.AIM_MODES["scripted"] = {"deg": 0.3, "x": 0.03 * harvest_sim.TILE, "dist": "uniform"}
+        sp, rs = forecast_spec("scripted"), rust_scripted_spread()
+        g = rs is not None and sp == rs and sp["deg"] < 0.3 and forecast_spec("human") == aim_spec_of("human")
+    finally:
+        harvest_sim.AIM_MODES["scripted"] = saved
+    print(("OK   " if g else "FAIL ") + f"forecast_spec: scripted at engine-rs's measured spread ({sp}) on a Python run "
+          f"too; human as aim_spec_of")
+    return g
+
+
+def selftest_gold_band():
+    """gold_band: GOLD_SPREAD_FACTOR x sd around the median, wider than the simulator's p10-p90, never below 0, shown
+    "calibrated"; the same factor and quantile as engine-rs/engine/src/calib.rs."""
+    import re
+    b = gold_band([10.0, 12.0, 14.0, 16.0, 18.0])
+    sd = math.sqrt(8.0)
+    g = (b["median"] == 14.0 and abs(b["sd"] - sd) < 1e-12 and abs(b["p90"] - (14 + Z90 * GOLD_SPREAD_FACTOR * sd)) < 1e-9
+         and b["p90"] - b["p10"] > b["sim_p90"] - b["sim_p10"] and gold_band([0.0, 0.0, 30.0])["p10"] == 0.0
+         and fmt_range(b).endswith(" calibrated") and not fmt_range({"median": 1, "p10": 0, "p90": 2}).endswith("calibrated"))
+    src = open(os.path.join(ROOT, "engine-rs", "engine", "src", "calib.rs")).read()
+    num = lambda name: float(re.search(rf"pub const {name}: f64 = ([0-9.]+);", src).group(1))  # noqa: E731
+    g2 = num("GOLD_SPREAD_FACTOR") == GOLD_SPREAD_FACTOR and num("Z90") == Z90
+    print(("OK   " if g and g2 else "FAIL ") + f"gold_band: x{GOLD_SPREAD_FACTOR:g} sd around the median, marked calibrated "
+          f"({fmt_range(b)} vs the simulator's {b['sim_p10']:.0f}-{b['sim_p90']:.0f}); calib.rs agrees: {g2}")
+    return g and g2
+
+
+class _StubB:
+    """selftest_screen_seeds: a one-building layout that pickles (the pool's tasks)."""
+
+    def __init__(self, id_):
+        self.id = id_
+
+    def pos(self):
+        return (self.id, 0, 0)
+
+
+def selftest_screen_seeds(trials=200):
+    """screen_seeds (every seed at once, a seed stops at its first acceptable best) picks what the serial screen
+    (screen_bests, FEASIBLE_PER_SEARCH each) picks, on random check scores and acceptability (assess and check_score
+    stubbed); with want = FEASIBLE_PER_SEARCH its rows are the serial screen's, row for row."""
+    g = globals()
+    saved = {k: g[k] for k in ("assess", "check_reach", "FirstBounce")}
+    rnd = random.Random(5)
+    table = {}
+
+    class FB:
+        def __init__(self, L, tiles):
+            pass
+
+        def ok(self, L, ln, target=None):
+            return table[L[0].id]["launch_ok"]
+    g["FirstBounce"] = FB
+    g["check_reach"] = lambda L, tiles, base, ln: (table[L[0].id]["check"], table[L[0].id]["a"]["sites_unreached"])
+    g["assess"] = lambda L, tiles, base, ln: dict(table[L[0].id]["a"])
+    ok = True
+    try:
+        for t in range(trials):
+            table.clear()
+            per = []
+            for k in range(rnd.randint(1, 5)):
+                bests = []
+                for i in range(rnd.randint(0, 12)):
+                    uid = len(table)
+                    good = rnd.random() < 0.25
+                    table[uid] = {"check": float(rnd.randint(0, 30)), "launch_ok": t % 2 == 0 or rnd.random() < 0.85,
+                                  "a": {"check": None, "ok": good, "trapped": 0 if good or rnd.random() < 0.5 else 1,
+                                        "unlock_open": 0, "n_dead": 0 if good else rnd.randint(0, 2),
+                                        "sites_unreached": 0 if good or rnd.random() < 0.6 else 1,
+                                        "sites_short": 0}}
+                    table[uid]["a"]["check"] = table[uid]["check"]
+                    bests.append(([_StubB(uid)], 0.0, (1.0, (1.0, 0.0))))
+                per.append(bests)
+            ser = [screen_bests(b, None, None) for b in per]
+            par = screen_seeds(per, None, None, jobs=1 + t % 3, want=1, log=lambda m: None)
+            par4 = screen_seeds(per, None, None, jobs=1 + t % 4, want=FEASIBLE_PER_SEARCH, log=lambda m: None)
+            ids = lambda xs: [[r["layout"][0].id for r in o] for o in xs]  # noqa: E731
+            lab = lambda xs: [dict(r, label=f"seed {k}") for k, o in enumerate(xs) for r in o]  # noqa: E731
+            def pick(xs):
+                try:
+                    return pick_final(lab(xs), tiles=set(), log=lambda m: None) if any(xs) else (None, False)
+                except SystemExit:  # no candidate's launch passes
+                    return None, False
+            pa, aa = pick(ser)
+            pb, ab = pick(par)
+            same = (pa is None and pb is None) or (pa is not None and pb is not None and
+                                                   pa["layout"][0].id == pb["layout"][0].id)
+            # rows: screen_bests counts acceptable rows whatever their launch, screen_seeds those pick_final keeps,
+            # so the rows agree when every launch passes (even trials)
+            if not (same and aa == ab and (t % 2 or ids(par4) == ids(ser))):
+                ok = False
+                print(f"FAIL screen_seeds trial {t}: pick {pa and pa['layout'][0].id} vs {pb and pb['layout'][0].id}")
+                break
+        # a deadline already past when the screen starts (slow check scores): the first round still runs
+        late = screen_seeds(per, None, None, jobs=2, deadline=time.time() - 1, want=1, log=lambda m: None)
+        g_late = all(bool(o) == bool(b) for o, b in zip(late, per))
+        print(("OK   " if g_late else "FAIL ") + "screen_seeds, a deadline past before the first round: every seed "
+              "with bests still has rows")
+        ok &= g_late
+    finally:
+        g.update(saved)
+    print(("OK   " if ok else "FAIL ") + f"screen_seeds: {trials} random screens, the pick == the serial screen's "
+          "(want 1), the rows == its rows (want 4, every launch allowed)")
+    return ok
+
+
+def selftest_rust_loop(iters=120, seeds=(3, 4, 5)):
+    """One bxp anneal for 3 seeds on 1 thread and on 2 == each seed alone (_search_rust): the same best score, layout,
+    launch, bests and move count, so --jobs never changes a seed's plan. Runs whatever rules bxp has (RUST_GAP_ENV)."""
+    global ENGINE
+    saved_env, saved_engine = os.environ.get(RUST_GAP_ENV), ENGINE
+    os.environ[RUST_GAP_ENV] = "1"
+    ok = True
+    try:
+        ENGINE = "rust"
+        launch = launch_params()
+        base, start, tiles, _ = build_start(argparse.Namespace(scaffold="", start_from="", extra_chunk=[],
+                                                               no_reserve=False, plan=""))
+        quiet = lambda m: None  # noqa: E731
+        key = lambda r: (r[1], [b.pos() for b in r[0]], r[2]["launch"], r[2]["iters"],  # noqa: E731
+                         [(s, [b.pos() for b in L]) for L, s, _ in r[2]["bests"]])
+        runs = {}
+        for jobs in (1, 2):
+            req = _rust_request(tiles, base, launch, 0, iters, jobs=jobs)
+            req["seeds"] = [{"seed": s, "start": _blds_json(start)} for s in seeds]
+            res, errs = _rust_run(req, quiet)
+            runs[jobs] = {s: key(_rust_stats(res[s], start, launch)) for s in seeds if s in res}
+        alone = {}
+        for s in seeds:
+            st = {}
+            L, sc = _search_rust(start, tiles, base, launch, 0, s, quiet, iters=iters, stats=st)
+            alone[s] = key((L, sc, st))
+        g = len(runs[1]) == len(seeds) and runs[1] == runs[2] == alone
+        ok &= g
+        print(("OK   " if g else "FAIL ") + f"bxp anneal, seeds {list(seeds)} x {iters} moves: 1 thread == 2 threads == "
+              f"each seed alone (best {', '.join(f'{runs[1][s][0]:.1f}' for s in seeds if s in runs[1])})")
+    finally:
+        ENGINE = saved_engine
+        RUST_GAP[:] = []
+        if saved_env is None:
+            os.environ.pop(RUST_GAP_ENV, None)
+        else:
+            os.environ[RUST_GAP_ENV] = saved_env
     return ok
 
 
@@ -4030,12 +4734,60 @@ def launch_info(launch):
             "order": list(crew_order(launch) or (SAVE or {}).get("char_worker_order") or [])}
 
 
+# Director, 3 Dec (sim-trace): over five memory-traced harvests the game's gold had z-scores -2.88, +0.89, -0.67, +0.34,
+# +4.37 against 64-seed simulated ensembles; the simulator's p10-p90 band covered 2 of 5 (stone, wood and wheat match).
+# Until the bit-exact f32 work closes it, every gold forecast shown uses a band GOLD_SPREAD_FACTOR x the ensemble's sd
+# around its median (normal p10 / p90, never below 0), labelled "calibrated". The same number and band:
+# engine-rs/engine/src/calib.rs (for the website and Buy next; selftest_gold_band checks both agree).
+GOLD_SPREAD_FACTOR = 2.7
+Z90 = 1.2815515655446004  # the standard normal's 90 % quantile
+
+
+def gold_band(runs):
+    """The calibrated gold band of per-run gold: {median, p10, p90, mean, sd, sim_p10, sim_p90, calibrated}."""
+    v = sorted(runs)
+    n = max(1, len(v))
+    mean = sum(v) / n
+    sd = math.sqrt(sum((x - mean) ** 2 for x in v) / n)
+    med = harvest_sim.quantile(v, 0.5)
+    w = Z90 * GOLD_SPREAD_FACTOR * sd
+    return {"median": med, "p10": max(0.0, med - w), "p90": med + w, "mean": mean, "sd": sd,
+            "sim_p10": harvest_sim.quantile(v, 0.1), "sim_p90": harvest_sim.quantile(v, 0.9),
+            "calibrated": f"x{GOLD_SPREAD_FACTOR:g} sd (sim-trace, 5 traced harvests)"}
+
+
+def fmt_range(q, nd=0):
+    """harvest_sim.fmt_range, with "calibrated" after a calibrated band (gold_band)."""
+    return harvest_sim.fmt_range(q, nd) + (" calibrated" if q.get("calibrated") else "")
+
+
+def forecast_spec(mode=None):
+    """The launch spread of a forecast (harvest_check: the plan summary, layout_now's per-harvest lines): scripted aim
+    (a launch the helper writes into the save) at the measured spread engine-rs scores with (rust_scripted_spread:
+    x exact, +-0.05 degrees; sim-trace's 8 memory-traced harvests of 3 Dec measured x ~1e-5 and the angle ~0.01
+    degree off), on either engine and in any process, so a Python fallback or layout_now's own process does not
+    forecast at frozen harvest_sim's +-0.3 degrees; human aim keeps its wide spread (aim_spec_of)."""
+    mode = mode or aim_mode()
+    if mode == "scripted":
+        sp = rust_scripted_spread()
+        if sp is not None:
+            return sp
+        if not _SPREAD_NOTED:
+            _SPREAD_NOTED.append(1)
+            print("note: engine-rs/engine/src/harvest.rs not found: the forecast takes harvest_sim's scripted spread "
+                  f"({harvest_sim.AIM_MODES['scripted']}), not the measured one", flush=True)
+    return aim_spec_of(mode)
+
+
+_SPREAD_NOTED = []  # forecast_spec said once that the measured spread is not available
+
+
 def harvest_check(L, tiles, launch, build_all=False, runs=64, seed=7, mode=None, stock=None):
     """An independent look at one stage's harvest: `runs` simulated harvests with another seed than the search
     used (launch jitter, tile stock, Gold Mine rolls, frame times), so a layout the search tuned to its own runs is
     judged fairly. stock: the tiles' stock at launch {index: units} (harvest_sim.project_stock; default
     CONF opts 'launch_stock', else sampled per run from the idle model). Returns {collected, bp, gold (means),
-    ranges: {wheat, wood, stone, gold, bp, completed: {median, p10, p90, mean}}, hit: {building label: share of
+    ranges: {wheat, wood, stone, gold, bp, completed: {median, p10, p90, mean}} (gold: the calibrated band, gold_band), hit: {building label: share of
     runs it was bounced on (wheat: touched)}, unreached wheat fields, per-building mean bounces}."""
     if stock is None:
         stock = CONF["opts"].get("launch_stock")
@@ -4044,7 +4796,7 @@ def harvest_check(L, tiles, launch, build_all=False, runs=64, seed=7, mode=None,
     crew = stage_crew(L, bmask, launch)
     ce, sm = harvest_sim.town_bonuses(L, bmask)
     model_ = harvest_sim.stock_model(L, tiles, bmask if build_all else None)
-    launches = aim_set(launch, runs, mode, seed, stratified=False)
+    launches = harvest_sim.aim_launches((launch[0], launch[1]), runs, forecast_spec(mode), seed, False)
     P = harvest_sim.pack(field, crew, None, ce, sm)
     base_held = list(P.held)
     n = field.n
@@ -4080,14 +4832,15 @@ def harvest_check(L, tiles, launch, build_all=False, runs=64, seed=7, mode=None,
                            "p10": harvest_sim.quantile([m[key] for m in per_run], 0.1),
                            "p90": harvest_sim.quantile([m[key] for m in per_run], 0.9),
                            "mean": sum(m[key] for m in per_run) / runs}
-                     for key in ("wheat", "wood", "stone", "gold", "bp", "completed")}
+                     for key in ("wheat", "wood", "stone", "bp", "completed")}
+    acc["ranges"]["gold"] = gold_band([m["gold"] for m in per_run])  # calibrated (GOLD_SPREAD_FACTOR)
     acc["stock"] = "at launch (projected from the save)" if stock else "sampled from the idle model"
     return acc
 
 
 def fmt_ranges(h, keys=("wheat", "wood", "stone", "gold", "bp", "completed")):
     """'median [10-90 %]' per key of a harvest_check, joined with ' / '."""
-    return " / ".join(harvest_sim.fmt_range(h["ranges"][k]) for k in keys)
+    return " / ".join(fmt_range(h["ranges"][k]) for k in keys)
 
 
 def _stage_sim(L, tiles, build_all):
@@ -4413,7 +5166,7 @@ def mixed_starts(seeds, known, start, tiles, launch, base=None, log=print):
     Fortress cluster, then to the save; with no earlier plan better than the save, "plan" starts from the save."""
     cur = full_launch(launch)
     save_check = next((r["check"] for r in known if r["path"] == "current (save)"), -math.inf)
-    plans = [r for r in known if r["path"] != "current (save)" and r["check"] > save_check]
+    plans = [r for r in known if not r["path"].startswith("current (save)") and r["check"] > save_check]
     out = {}
     forts = {}
     fort_ok = base is not None and fortress_of(start) is not None and any(needs_bp(b) and not b.planned
@@ -4525,28 +5278,124 @@ def known_paths(specs, exclude=()):
     return res
 
 
-def known_plans(start, tiles, base, launch, specs, exclude=(), log=print):
+def _known_row(L, ln, tiles, base):
+    return total_score(L, tiles, base, ln)[0], assess(L, tiles, base, ln)
+
+
+def _retune_row(start, tiles, base, cur):
+    """start_retune's job: the current layout at its re-tuned launch, scored and assessed ({path, launch, score, ...}),
+    None when the re-tune keeps the save's launch, or the reason there is no allowed launch (a string)."""
+    bl = _retune_current(start, tiles, cur)
+    if isinstance(bl, str) or _launch_json(bl) == _launch_json(cur):
+        return None if not isinstance(bl, str) else bl
+    sc, a_ = _known_row(start, bl, tiles, base)
+    return {"path": "current (save), re-tuned launch", "launch": bl, "score": sc, **a_}
+
+
+def start_retune(start, tiles, base, launch):
+    """The current layout's re-tuned launch row (_retune_row) in a process of its own while the search runs (3 Dec,
+    the game PC: the launch grid took most of the 23 s before the search). (pool, async result); finish_retune ends it."""
+    import multiprocessing as mp
+    pool = mp.get_context("fork" if "fork" in mp.get_all_start_methods() else None).Pool(1, initializer=_worker_init)
+    return pool, pool.apply_async(_retune_row, (start, tiles, base, full_launch(launch)))
+
+
+def finish_retune(job, known, start, log=print, timeout=None):
+    """Add start_retune's row to the earlier plans `known` (kept sorted as known_plans sorts them). With timeout, a
+    re-tune not finished by then is left out (the save's own row is always a candidate; the searches tune the launch
+    from the save's own too)."""
+    import multiprocessing as mp
+    pool, res = job
+    try:
+        r = res.get(timeout)
+    except mp.TimeoutError:
+        log(f"note: the current layout's re-tuned launch was not ready by the final pick ({timeout:.0f} s); left out")
+        return
+    finally:
+        pool.terminate()
+    if isinstance(r, str):
+        log(f"note: the current layout's re-tuned launch: {r}")
+    elif r is not None:
+        known.append({**r, "layout": [b.copy() for b in start]})
+        known.sort(key=lambda q: (not q["ok"], -q["check"]))
+        log(f"  {'OK ' if r['ok'] else 'NO '} check {r['check']:8.1f}  score {r['score']:8.1f}  sites unreached "
+            f"{r['sites_unreached']}, pocket runs {r['trapped']}, dead tiles {r['n_dead']}  {r['path']} (scored "
+            f"during the search)")
+
+
+def _retune_current(start, tiles, cur):
+    """known_plans: the current layout's best launch (best_launch), or the reason there is none (a string)."""
+    try:
+        return full_launch(best_launch(start, tiles, cur, log=lambda m: None)[0])
+    except (Exception, SystemExit) as e:
+        return str(e) or type(e).__name__
+
+
+def _map_rows(fn, args, jobs=None):
+    """[fn(*a) for a in args] on `jobs` forked processes (default every core; the workers inherit the configured
+    save and options), in this process when there is one row or one job. Each row is independent, so the results are
+    the serial loop's (3 Dec: 21 earlier plans scored one after another took 35 s of a 120 s search on the game PC)."""
+    jobs = jobs or os.cpu_count() or 1
+    if jobs <= 1 or len(args) <= 1:
+        return [fn(*a) for a in args]
+    import multiprocessing as mp
+    ctx = mp.get_context("fork" if "fork" in mp.get_all_start_methods() else None)
+    with ctx.Pool(min(jobs, len(args)), initializer=_worker_init) as pool:
+        return pool.starmap(fn, args, chunksize=1)
+
+
+def known_plans(start, tiles, base, launch, specs, exclude=(), log=print, jobs=None, retune=True):
     """Every earlier plan that still fits this town, scored on this save: [{path, layout, launch, score, check}],
-    best check score first. The save's own layout and launch is one of them (path 'current (save)')."""
+    best check score first. The save's own layout and launch is one of them (path 'current (save)'); with retune, the
+    current layout at its re-tuned launch too (else the caller adds it: start_retune / finish_retune)."""
     cur = full_launch(launch)
     rows = [{"path": "current (save)", "layout": [b.copy() for b in start], "launch": cur}]
+    t0 = time.time()
+    jobs = jobs or os.cpu_count() or 1
+    pool = None
+    if jobs > 1:
+        import multiprocessing as mp
+        pool = mp.get_context("fork" if "fork" in mp.get_all_start_methods() else None).Pool(jobs, initializer=_worker_init)
+    if not retune:
+        retune = None
+    elif sim_mode():  # director, 3 Dec: the current layout is always a candidate, with its own and a re-tuned launch
+        # the re-tune (a launch grid) runs in the pool beside the rows' assessments, not before them
+        retune = pool.apply_async(_retune_current, (start, tiles, cur)) if pool else _retune_current(start, tiles, cur)
+    else:
+        retune = None
     skipped = []
-    for p in known_paths(specs, exclude):
-        try:
-            plan = json.load(open(p))
-        except (OSError, ValueError) as e:
-            skipped.append((p, f"unreadable ({e})"))
-            continue
-        L, why = plan_layout(start, plan, tiles)
-        if L is None:
-            skipped.append((p, why))
-            continue
-        rows.append({"path": os.path.relpath(p, ROOT), "layout": L, "launch": plan_launch(plan, cur)})
-    for r in rows:
-        r["score"] = total_score(r["layout"], tiles, base, r["launch"])[0]
-        r.update(assess(r["layout"], tiles, base, r["launch"]))
+    try:
+        for p in known_paths(specs, exclude):
+            try:
+                plan = json.load(open(p))
+            except (OSError, ValueError) as e:
+                skipped.append((p, f"unreadable ({e})"))
+                continue
+            L, why = plan_layout(start, plan, tiles)
+            if L is None:
+                skipped.append((p, why))
+                continue
+            rows.append({"path": paths.rel(p, ROOT), "layout": L, "launch": plan_launch(plan, cur)})
+        args_ = [(r["layout"], r["launch"], tiles, base) for r in rows]
+        res = pool.starmap(_known_row, args_, chunksize=1) if pool else [_known_row(*x) for x in args_]
+        for r, (sc, a_) in zip(rows, res):
+            r["score"] = sc
+            r.update(a_)
+        if retune is not None:
+            bl = retune.get() if pool else retune
+            if isinstance(bl, str):  # no launch the rules allow: the save's own row stays
+                log(f"note: the current layout's re-tuned launch: {bl}")
+            elif _launch_json(bl) != _launch_json(cur):
+                r = {"path": "current (save), re-tuned launch", "layout": [b.copy() for b in start], "launch": bl}
+                r["score"], a_ = _known_row(r["layout"], bl, tiles, base)
+                r.update(a_)
+                rows.insert(1, r)
+    finally:
+        if pool:
+            pool.terminate()
+    log(f"earlier plans: {len(rows)} rows scored in {time.time() - t0:.1f}s on {jobs if pool else 1} process(es)")
     rows.sort(key=lambda r: (not r["ok"], -r["check"]))
-    log(f"earlier plans: {len(rows) - 1} fit this town, {len(skipped)} do not (other buildings or no room); "
+    log(f"earlier plans: {sum(not r['path'].startswith('current (save)') for r in rows)} fit this town, {len(skipped)} do not (other buildings or no room); "
         f"scored on this save ({aim_mode()} aim; check = {CHECK_RUNS} harvests over the aim spread):")
     for r in rows[:8]:
         log(f"  {'OK ' if r['ok'] else 'NO '} check {r['check']:8.1f}  score {r['score']:8.1f}  sites unreached "
@@ -4573,6 +5422,79 @@ def site_rows(L, hv, M):
 SITE_REACH_BP = 1.0  # a build site counts as reached when it gets at least min(this, points left) per harvest
 
 
+# A worker past this many bounces (walls included) in one simulated harvest is trapped, e.g. in the 0.0075-wide slot
+# between an unbought chunk's cover (x = 8.43) and column 8's cells (8.4375): the game has the slot and no anti-stuck
+# rule (sim-trace, 3 Dec: about 1 in 81 worker-runs; one trapped ball put 2684 hits into one building), while
+# the most any traced game worker made is 594. Real but rare, so a check score lifted by a trapped worker is an outlier.
+# Director, 3 Dec: the first trap seen in the game (n-20261203-0917, worker 5 wedged between a cover and Schoolhouse
+# #15 in column 8) made 1,910 bounces in its last 188 frames, so a trap that starts late stays under 2000: 1500 sits
+# above every untrapped simulated worker seen (0740: max 1016 in 400 runs; 0610: 99th percentile 1111).
+TRAP_BOUNCES = 1500
+# The fewest simulated harvests a layout's score is ever taken on (director, 3 Dec: one trapped worker in a few runs
+# swings a score; the defaults are 12 human / 8 scripted). layout.py's --harvest-runs is raised to it.
+MIN_SCORE_RUNS = 8
+
+
+# The penalty per cover slot (cover_slots), as a share of one hour of the layout's harvests (the mean value of one
+# harvest x harvests per hour), in the final pick and in the search's own score (engine-rs opts cover_slot_share,
+# rules.rs cover_slot_penalty). Measured (bxp traps, 3 Dec): the 10 traced harvests h04-h13 and n-20261203-0917, 400
+# runs each at the recorded launch, scripted aim: 98 runs of 4,400 wedged a worker in a cover slot, over 135 slot
+# cells, 0.0018 trapped runs per run per cell. Each trapped run is weighed as a whole lost harvest (a judgment: the
+# wedged worker's own share of the rest of the harvest is about 10x less, the director's earlier 2 % per empty-cell
+# slot about 10x more); 10-17 slot cells, typical of the traced towns, cost 2-3 % of an hour.
+SLOT_PENALTY_SHARE = 0.0018
+
+
+def cover_slots(L, tiles):
+    """The building cells flush with an unbought chunk's cover: column 8i (a chunk's first column, i >= 1) whose left
+    neighbour chunk is not bought (and is not the start chunk (2, 0), which has no cover). The cover's right face
+    (9i - 0.57, harvest.rs COVER) is 0.0075 left of the column's cells (9i - 0.5625), and a worker sliding up from the
+    bottom row can be wedged there against ANY building of the column for the rest of the harvest: the game's trap at
+    n-20261203-0917 was beside Schoolhouse #15 at (8, 16) in a fully built column, and every slot trap of bxp traps on
+    the traced harvests pinched a worker against a column-8 building, none in an empty cell. Chunks are 8 x 6 cells.
+    The layout as built now (planned buildings not yet). Same rule as engine-rs rules::cover_slots."""
+    out = []
+    for b in L:
+        if b.planned:
+            continue
+        for x, y in b.cells():
+            if x >= 8 and x % 8 == 0 and (x - 1, y) not in tiles and (x // 8 - 1, y // 6) != (2, 0):
+                out.append((x, y))
+    return sorted(out)
+
+
+def trap_runs(L, tiles, launch, runs=CHECK_RUNS, seed=CHECK_SEED):
+    """The check's harvests (its launches: score_launches inside checking(); the tiles' stock sampled per run) one by
+    one: {"runs", "trapped": runs where a worker bounced more than TRAP_BOUNCES times, "mean", "mean_clean": the mean
+    value of one harvest (gold equivalents: units x values, build points, gold) over every run and over the runs
+    without a trapped worker, "gain": how much the trapped runs lift the check score (mean - mean_clean, per hour at
+    the configured harvests per hour; 0 when they do not lift it)}. An estimate of the check's own lift: the same
+    launches and run seeds, but the built stage only (not total_score's STAGE2_WEIGHT share of the planned stage),
+    the stock from stock_model, and without what a trapped run changes in the score's penalties."""
+    V = values()[0]
+    field, ce, sm, model_, bmask = _stage_sim(L, tiles, False)  # the layout as built now (planned ones not yet)
+    crew = stage_crew(L, bmask, launch)
+    with checking():
+        launches = score_launches(launch, runs)
+    P = harvest_sim.pack(field, crew, None, ce, sm)
+    base_held = list(P.held)
+    vals, trapped = [], []
+    for k, (lx, (ax, ay)) in enumerate(launches):
+        st = harvest_sim.sample_stock(model_, random.Random(seed * 1000 + k + 1))
+        P.held = [max(0, int(st[i])) if i in st else base_held[i] for i in range(field.n)]
+        r = harvest_sim.run(P, lx, ax, ay, seed * 1000 + k)
+        m = harvest_sim.run_metrics(field, P, r)
+        vals.append(sum(V.get("k" + u.capitalize(), 0.0) * m.get(u, 0) for u in ("wheat", "wood", "stone", "gem"))
+                    + V["bp"] * m["bp"] + V.get("kGold", 1.0) * m["gold"])
+        trapped.append(max(r[8] or [0]) > TRAP_BOUNCES)
+    clean = [v for v, t in zip(vals, trapped) if not t]
+    mean = sum(vals) / len(vals) if vals else 0.0
+    mean_clean = sum(clean) / len(clean) if clean else mean
+    hph = economy.opts_with(CONF["opts"])["harvests_per_hour"]
+    return {"runs": len(vals), "trapped": sum(trapped), "mean": mean, "mean_clean": mean_clean,
+            "gain": max(0.0, mean - mean_clean) * hph}
+
+
 def assess(L, tiles, base, launch):
     """Is a finished layout acceptable? Its check score (checking()), its build sites on the check's harvests, and
     pocket_check (no worker trapped in any of its 12 harvests). ok = every build site reached (at least
@@ -4585,9 +5507,11 @@ def assess(L, tiles, base, launch):
     built = sum(1 << i for i, b in enumerate(L) if not b.planned)
     short = economy.site_shortfall(M, built, hv)[1] if M["opts"]["site_min_bp"] else 0
     sites = site_rows(L, hv, M)
-    unreached = sum(1 for r in sites if r["bp"] < min(SITE_REACH_BP, r["left"]) - 1e-9) \
-        if M["opts"]["site_min_bp"] else 0
-    # character unlocks: every point it needs on the mean of the score's own runs (scripted: 8 over +-0.3 degrees)
+    unreached = sites_unreached_of(L, r1)
+    # character unlocks: every point it needs on the mean of the CHECK's harvests (the same 64 as the sites). The
+    # search's own 8 score runs are kept for the record (bp_score_runs) but no longer decide it: 17:41 save, 3 Dec,
+    # Hidden Temple #139 (kTiptoer, 30 left) got 30.0 on seed 9's 8 score runs and 27.5 on its 64 check runs, and that
+    # noise ranked seed 9 (a site never built) over seed 1 (every site reached, check 6,212/h better)
     _, r1s, _ = total_score(L, tiles, base, launch)
     hs = r1s.get("harvest")
     unlock_open = []
@@ -4595,13 +5519,24 @@ def assess(L, tiles, base, launch):
         if r["unlock"]:
             i = next(k for k, b in enumerate(L) if b.id == r["id"])
             r["bp_score_runs"] = hs["bp_by"][i] if hs else 0.0
-            if r["bp_score_runs"] < r["left"] - 1e-6:
+            if r["bp"] < r["left"] - 1e-6:
                 unlock_open.append(r["id"])
     pk = pocket_check(L, tiles, launch) if sim_mode() else {"trapped": 0, "runs": 0, "text": "no simulated harvest"}
     dead = dead_rows(L, r1)
+    # a check score lifted by a trapped worker (TRAP_BOUNCES) is an outlier: the pick ranks the row without that lift
+    tr = trap_runs(L, tiles, launch) if sim_mode() else {"trapped": 0, "gain": 0.0, "mean_clean": 0.0}
+    # and a layout that leaves a cover slot's entry open pays SLOT_PENALTY_SHARE of an hour's harvests per slot
+    slots = cover_slots(L, tiles)
+    slot_pen = len(slots) * SLOT_PENALTY_SHARE * max(0.0, tr["mean_clean"]) * \
+        economy.opts_with(CONF["opts"])["harvests_per_hour"]
     return {"check": s, "sites_short": short, "sites_unreached": unreached, "unlock_open": len(unlock_open),
-            "sites": sites, "trapped": pk["trapped"], "pocket": pk["text"], "dead": dead, "n_dead": len(dead),
-            "ok": unreached == 0 and pk["trapped"] == 0 and not unlock_open and not dead}
+            "sites": sites, "trapped": pk["trapped"], "trap_cost_h": pk.get("cost_h", 0.0),
+            "trap_hold_h": pk.get("hold_est_h"), "trap_held_s": pk.get("held_s", 0.0),
+            "pocket": pk["text"], "trap_detail": pk.get("detail", []), "dead": dead,
+            "n_dead": len(dead),
+            "trap_runs": tr["trapped"], "trap_outlier": tr["gain"] > 0, "cover_slots": slots,
+            "check_pick": s - tr["gain"] - slot_pen,
+            "ok": unreached == 0 and not unlock_open and not dead}
 
 
 def tile_rows(L, r1):
@@ -4644,9 +5579,44 @@ def tile_rows(L, r1):
         if share > 0:
             txt += " -> BREAKS the rule (" + ", ".join(
                 (["out of range"] if not rok else []) + (["bounced too little"] if share - (0 if rok else 1) > 0 else [])) + ")"
-        out.append({"id": b.id, "name": b.name, "x": b.x, "y": b.y, "bounces": None if bn is None else round(bn, 3),
-                    "hit": None if hit is None else round(hit, 3),
+        out.append({"id": b.id, "name": b.name, "res": res, "x": b.x, "y": b.y,
+                    "bounces": None if bn is None else round(bn, 3), "hit": None if hit is None else round(hit, 3),
                     "range_ok": rok, "needs_bounce": need, "ok": share == 0, "harvesters": hs, "text": txt})
+    return out
+
+
+RES_WORD = {"kStone": "stone", "kWood": "wood", "kWheat": "wheat"}
+HARVESTER_HINT = {"kStone": "a stone harvester (a Stone Mine or another Theater)",
+                  "kWood": "a wood harvester (a Lumberyard or another Cozy Home)",
+                  "kWheat": "a wheat harvester (a Farm or another Single Family Home)"}
+
+
+def tile_shortfall(rows):
+    """Per resource with tiles breaking the rule (tile_rows' rows): how many tiles it has, how many sit in a harvester's
+    range, how many pass on the bounce path, which break it, and what would fix it. The search's repair move tries
+    both a harvester's range and the bounce path for every such tile (fort-hub, 3 Dec), so a dead tile left here had
+    no spot this search found: when the harvesters' range is full the fix is another harvester or fewer such tiles
+    (Buy next reads `need`). [] when none breaks the rule."""
+    out = []
+    for res in ("kStone", "kWood", "kWheat"):
+        rr = [r for r in rows if r.get("res") == res]
+        dead = [r for r in rr if not r["ok"]]
+        if not dead:
+            continue
+        inr = [r for r in rr if r["harvesters"]]
+        bp = [r for r in rr if r["ok"] and not r["harvesters"]]
+        hs = sorted({h for r in inr for h in r["harvesters"]})
+        name = dead[0]["name"] if len({r["name"] for r in dead}) == 1 else RES_WORD[res] + " tiles"
+        need = HARVESTER_HINT[res]
+        txt = (f"{RES_WORD[res]}: {len(rr)} tiles, {len(inr)} in range of " + (" + ".join(hs) or "no harvester")
+               + f", {len(bp)} bounced reliably, {len(dead)} with no such spot ("
+               + ", ".join(f"{r['name']} #{r['id']} at ({r['x']},{r['y']}), hit in {r['hit']:.0%}" if r.get("hit")
+                           is not None else f"{r['name']} #{r['id']} at ({r['x']},{r['y']})" for r in dead)
+               + f"): the search found no free cell in a harvester's range and no spot hit in enough harvests; {need} "
+               f"or fewer {name.lower()}s would fix it")
+        out.append({"res": res, "tiles": len(rr), "in_range": len(inr), "bounce_path": len(bp), "harvesters": hs,
+                    "dead": [{"id": r["id"], "name": r["name"], "x": r["x"], "y": r["y"], "hit": r.get("hit")}
+                             for r in dead], "need": need, "text": txt})
     return out
 
 
@@ -4760,8 +5730,9 @@ def screen_bests(bests, tiles, base, want=FEASIBLE_PER_SEARCH):
         key = (tuple(b.pos() for b in L), ln[0], tuple(ln[1]), tuple(ln[2]) if len(ln) > 2 else ())
         if key not in seen:
             seen.add(key)
-            rows.append({"layout": L, "launch": ln, "score": s, "check": check_score(L, tiles, base, ln)})
-    rows.sort(key=lambda r: -r["check"])
+            c, nu = check_reach(L, tiles, base, ln)
+            rows.append({"layout": L, "launch": ln, "score": s, "check": c, "unreached0": nu})
+    rows.sort(key=lambda r: (r["unreached0"], -r["check"]))  # build first, as screen_seeds
     out, n_ok = [], 0
     for r in rows:
         r.update(assess(r["layout"], tiles, base, r["launch"]))
@@ -4772,19 +5743,162 @@ def screen_bests(bests, tiles, base, want=FEASIBLE_PER_SEARCH):
     return out
 
 
+SCREEN_WANT = 1        # screen_seeds: a seed's screen stops at its first acceptable best (see screen_seeds)
+PICK_SLACK = 15.0      # seconds past the search budget the final pick's screen, pocket repair and site swap may take
+PICK_MIN_REPAIR = 5.0  # ... though a pocket repair or site swap that runs gets at least this long
+RETUNE_WAIT_MAX = 600.0  # finish_retune's wait when nothing else bounds it
+REPORT_RESERVE = 8.0   # ... and this much the reports after the pick take (the game PC, 3 Dec: 5.5-10 s)
+SCREEN_RESERVE = 12.0  # --seconds is the wall budget to the final pick: this much of it is the screen's (rust-search-2)
+
+
+def _assess_row(L, ln, tiles, base):
+    return assess(L, tiles, base, ln)
+
+
+def check_reach(L, tiles, base, ln):
+    """(check score, build sites unreached on the check's harvests): the screens' order key, from one checked score
+    (assess counts unreached the same way)."""
+    with checking():
+        s, r1, _ = total_score(L, tiles, base, ln)
+    return s, sites_unreached_of(L, r1)
+
+
+def _check_row(L, ln, tiles, base):
+    return check_reach(L, tiles, base, ln)
+
+
+def sites_unreached_of(L, r1):
+    """Build sites that get less than min(SITE_REACH_BP, points left) on stage 1's harvest (relations result r1): the
+    build-first count of assess(); 0 when the goal has no site target."""
+    M, hv = r1["model"], r1.get("harvest")
+    if not M["opts"]["site_min_bp"]:
+        return 0
+    return sum(1 for r in site_rows(L, hv, M) if r["bp"] < min(SITE_REACH_BP, r["left"]) - 1e-9)
+
+
+def screen_seeds(per_seed, tiles, base, jobs=None, deadline=None, want=SCREEN_WANT, log=print):
+    """screen_bests for every seed at once, on `jobs` processes (default every core), until `deadline` (time.time();
+    None: no limit). per_seed: [bests or None] (bests: [(layout, score, launch)]); returns [[row] or None] alike.
+
+    Each seed's candidates are deduplicated and ordered by check score as screen_bests does (check scores computed in
+    parallel), then assessed in that order, several per seed per round (the free processes shared among the seeds
+    still screening), until the seed has `want` acceptable rows whose launch pick_final keeps (no red preview,
+    --first-hit). Rows assessed past that point in a round are dropped, so a seed's rows are exactly the serial
+    screen's. With want 1 the final pick is the serial screen's (FEASIBLE_PER_SEARCH 4): pick_final takes the best
+    check among acceptable rows, and a seed's first acceptable row in check order is its best. What changes: the
+    plan's per-seed counts (screened, acceptable) and, past the deadline, the rows of the seeds not finished (logged).
+    The first round runs whatever the deadline, so every seed has its best-checked rows assessed.
+    Director, 3 Dec: 12 seeds x 40 candidates screened one after another took a 120 s search to 364 s."""
+    import multiprocessing as mp
+    jobs = jobs or os.cpu_count() or 1
+    target = first_hit_target()
+    rows_of = []
+    for bests in per_seed:
+        if bests is None:
+            rows_of.append(None)
+            continue
+        rows, seen = [], set()
+        for L, sc, ln in bests:
+            key = (tuple(b.pos() for b in L), ln[0], tuple(ln[1]), tuple(ln[2]) if len(ln) > 2 else ())
+            if key not in seen:
+                seen.add(key)
+                rows.append({"layout": L, "launch": ln, "score": sc})
+        rows_of.append(rows)
+    flat = [r for rows in rows_of if rows for r in rows]
+    ctx = mp.get_context("fork" if "fork" in mp.get_all_start_methods() else None)
+    pool = ctx.Pool(max(1, min(jobs, len(flat))), initializer=_worker_init) if jobs > 1 and len(flat) > 1 else None
+    try:
+        def run(fn, rs):
+            args_ = [(r["layout"], r["launch"], tiles, base) for r in rs]
+            return pool.starmap(fn, args_, chunksize=1) if pool else [fn(*x) for x in args_]
+        t_chk = time.time()
+        for r, (c, nu) in zip(flat, run(_check_row, flat)):
+            r["check"], r["unreached0"] = c, nu
+        log(f"final pick: check scores of {len(flat)} candidates in {time.time() - t_chk:.1f}s")
+        # build first (17:41 save, 3 Dec): a seed's candidates that reach every build site are assessed before the
+        # ones that leave a site at 0 points, whatever their check: the screen's deadline often allows one or two
+        # per seed, and the best-checked one was a site-never-built plan while the same seed held others
+        for rows in rows_of:
+            if rows:
+                rows.sort(key=lambda r: (r["unreached0"], -r["check"]))
+        out = [None if rows is None else [] for rows in rows_of]
+        nxt = [0] * len(rows_of)
+        n_ok = [0] * len(rows_of)
+        rounds = n_assessed = 0
+        while True:
+            live = [k for k, rows in enumerate(rows_of) if rows and n_ok[k] < want and nxt[k] < len(rows)]
+            if not live:
+                break
+            # the first round always runs: the check scores above take their time before it, and a deadline that
+            # passed during them must not leave every seed unscreened (the pick would keep the current layout)
+            if deadline is not None and rounds > 0 and time.time() >= deadline:
+                log(f"final pick: screen DEADLINE reached after {rounds} rounds, {n_assessed} candidates assessed; "
+                    f"{len(live)} seed(s) not finished: " + ", ".join(f"#{k + 1} ({nxt[k]} of {len(rows_of[k])} "
+                                                                      f"assessed)" for k in live))
+                break
+            per = max(1, -(-jobs // len(live)))
+            batch = [(k, rows_of[k][i]) for k in live for i in range(nxt[k], min(nxt[k] + per, len(rows_of[k])))]
+            for (k, r), a_ in zip(batch, run(_assess_row, [r for _, r in batch])):
+                r.update(a_)
+            rounds += 1
+            n_assessed += len(batch)
+            for k, r in batch:
+                if n_ok[k] >= want:  # this seed already has its rows: speculative work, dropped
+                    continue
+                out[k].append(r)
+                nxt[k] += 1
+                if r["ok"] and FirstBounce(r["layout"], tiles).ok(r["layout"], r["launch"], target):
+                    n_ok[k] += 1
+    finally:
+        if pool:
+            pool.terminate()
+    return out
+
+
 # the fields of a candidate row pick_final reads: assess() sets all but layout, launch and label
 PICK_KEYS = ("layout", "launch", "check", "label", "ok", "unlock_open", "trapped", "n_dead", "sites_unreached",
-             "sites_short")
+             "sites_short")  # pick_final also reads trap_outlier / trap_runs / check_pick when a row has them (assess)
+
+
+def _pick_check(r):
+    """The check score the final pick ranks a row by: without the lift of a trapped worker (assess: check_pick)."""
+    return r.get("check_pick", r["check"])
+
+
+def write_candidates(rows, pick, out):
+    """candidates.json beside the plan: every row the final pick saw (each seed's screened bests, the earlier plans),
+    with its final positions, launch and assessment, so a runner-up can be scored again, compared or kept as a test
+    fixture (17:41 save, 3 Dec: the seed the pick wrongly dropped was not on disk). Small: ~40 rows x ~160 buildings."""
+    keys = ("label", "check", "check_pick", "score", "ok", "unlock_open", "sites_unreached", "sites_short", "n_dead",
+            "trapped", "trap_runs", "trap_cost_h", "trap_hold_h", "trap_held_s")
+    out_rows = []
+    for r in rows:
+        if not r.get("layout"):
+            continue
+        d = {k: r.get(k) for k in keys}
+        d["picked"] = pick is not None and r is pick
+        d["sites"] = [{k: v for k, v in x.items() if k != "text"} for x in r.get("sites") or []]
+        d["dead"] = [x.get("id") for x in r.get("dead") or []]
+        d["launch_exact"] = launch_exact(r["launch"])
+        d["final"] = [{"id": b.id, "type": b.type, "pos": [b.x, b.y, b.rot], "planned": b.planned} for b in r["layout"]]
+        out_rows.append(d)
+    path = os.path.join(os.path.dirname(os.path.abspath(out)), "candidates.json")
+    with open(path, "w") as f:
+        json.dump({"rows": out_rows}, f, default=float)
+    print(f"candidates: {len(out_rows)} rows of the final pick -> {path}", flush=True)
 
 
 def pick_final(rows, tiles=None, log=print):
     """The final layout among assessed rows (each search's screened bests and the earlier plans, the save's own
-    included): the best check score among the acceptable ones (no build site short, no pocket). Since the earlier
-    plans are rows, the result is never below an acceptable earlier plan. If none is acceptable, the one with the
-    fewest tiles breaking the resource-tile rule, then the fewest sites unreached, then the best check among those
-    that trap no worker, and acceptable = False; a plan that traps a worker is never the pick (3 Dec: the
-    pocket check runs at the aim mode's real error, scripted +-0.3 degrees, the helper's measured 0.24): when every
-    candidate traps one, the pick is None and the log says so.
+    included): the best check score among the acceptable ones (every build site reached, every character unlock
+    finished in one harvest, no resource tile breaking the rule). Since the earlier plans are rows, the result is never
+    below an acceptable earlier plan. If none is acceptable: the fewest sites unreached (build first: a site that gets
+    no build points is never built, so a plan with one is excluded whenever another candidate reaches every site), then
+    the fewest unlocks open (unlock first: among plans that build every site, the one finishing the unlock in one
+    harvest), then the best check, and acceptable = False. 17:41 save, 3 Dec: ranked unlocks first, the pick took seed 9
+    (Farm #95 never built, check -18245) over seed 1 (every site reached, check -12033). 3 Dec: no trap veto; the check's 64 harvests already
+    count what a trapped worker loses, and a check lifted by a stuck worker is ranked without that lift (check_pick).
+    Each candidate's trap rate, workers held, seconds and cost are printed.
     With `tiles`, a row whose launch the game disables (a red aim preview: preview_red) is no candidate at all, nor,
     with --first-hit, one whose launch does not first hit the target (the searches' rows always do: the search keeps
     such a launch; earlier plans and the save may not)."""
@@ -4795,27 +5909,46 @@ def pick_final(rows, tiles=None, log=print):
                            + ([f"first leg {min_first_leg():g} tiles"] if min_first_leg() else []))
         for r in rows:
             if not any(r is k for k in keep):
-                log(f"  dropped (its launch does not {why}): {r['label']}")
+                log(f"  dropped (its launch breaks the launch rules: {why}): {r['label']}")
         if not keep:
             raise SystemExit(f"NO PLAN: no candidate's launch meets the launch rules ({why})")
         rows = keep
     ok = [r for r in rows if r["ok"]]
-    pool = ok or [r for r in rows if not r["trapped"]]
-    pool.sort(key=lambda r: (0, 0, 0, 0, -r["check"]) if ok else
-              (r["unlock_open"], r["trapped"], r["n_dead"], r["sites_unreached"], -r["check"]))
-    log(f"final pick: {len(ok)} of {len(rows)} candidates acceptable (character unlocks finish in one harvest, every "
-        f"build site reached, no pocket, every resource tile in its harvester's range or bounced); best by "
-        f"the check score ({CHECK_RUNS} harvests over the {aim_mode()} aim spread, seed {CHECK_SEED}):")
-    for r in sorted(rows, key=lambda r: (not r["ok"], -r["check"]))[:8]:
+    acc = bool(ok)
+    # ranked by the check score without the lift of a trapped worker (check_pick, assess: trap_runs), so a trap
+    # outlier is never chosen for that lift (sim-trace, 3 Dec: cover slots trap a worker about 1 in 81 runs)
+    pool = sorted(ok or rows, key=lambda r: (0, 0, -_pick_check(r)) if acc else
+                  (r["sites_unreached"], r["unlock_open"], -_pick_check(r)))
+    order = ("the check score" if acc else "fewest build sites unreached (build first: a site never built excludes "
+             "the plan while another reaches every site), then character unlocks open, then the check score")
+    log(f"final pick (first line; the runners-up after it): {len(ok)} of {len(rows)} candidates acceptable (character "
+        f"unlocks finish in one harvest, every build site reached, every resource tile in its harvester's range or "
+        f"bounced); ranked by {order} ({CHECK_RUNS} harvests over the {aim_mode()} aim spread, seed {CHECK_SEED}; "
+        f"what trapped runs lose is in it: no trap veto):")
+    for r in ([pool[0]] if pool else []) + sorted([r for r in rows if not (pool and r is pool[0])],
+                                                  key=lambda r: (not r["ok"], -r["check"]))[:8]:
+        tc = r.get("trap_cost_h")
         log(f"  {'OK ' if r['ok'] else 'NO '} check {r['check']:8.1f}  unlocks open {r['unlock_open']}, sites "
-            f"unreached {r['sites_unreached']}, below target {r['sites_short']}, pocket runs {r['trapped']}, dead tiles "
-            f"{r['n_dead']}  {r['label']}")
+            f"unreached {r['sites_unreached']}, below target {r['sites_short']}, pocket runs {r['trapped']} of 12"
+            + (f" ({r['trapped'] / 12:.0%}, every run held: {r.get('trap_held_s', 0):.0f} worker-s a run, worth up "
+               f"to {r['trap_hold_h']:.0f}/h)" if r["trapped"] and r.get("trap_hold_h") is not None else
+               f" ({r['trapped'] / 12:.0%}, costing {tc:.0f}/h)" if r["trapped"] and tc is not None else "")
+            + "".join(f" [run {d_['run']}: {len(d_['workers'])} held, "
+                      + "/".join(f"{w_['secs']:g}s{'*' if w_['until_end'] else ''}" for w_ in d_["workers"])
+                      + f" at {', '.join(sorted({sh for w_ in d_['workers'] for sh in w_['shapes'][:2]}))[:80]}, lost "
+                      f"{d_.get('lost', 0):.0f}]" for d_ in (r.get("trap_detail") or [])[:3])
+            + f", dead tiles {r['n_dead']}  {r['label']}"
+            + (f"  TRAP OUTLIER: {r['trap_runs']} of {CHECK_RUNS} check harvests trap a worker (over {TRAP_BOUNCES} "
+               f"bounces); ranked at check {_pick_check(r):.1f} without their lift" if r.get("trap_outlier") else "")
+            + (f"  COVER SLOTS {len(r['cover_slots'])} (building cells in column 8i flush with an unbought chunk's "
+               f"cover, {r['cover_slots'][:4]}...): ranked at {_pick_check(r):.1f}" if r.get("cover_slots")
+               else ""))
     if not pool:
-        log("  NO PLAN: every candidate traps a worker in a pocket; nothing is proposed")
+        log("  NO PLAN: no candidate")
         return None, False
     if not ok:
-        log("  NO ACCEPTABLE LAYOUT: every candidate leaves a build site short or breaks the resource-tile rule; the least "
-            "bad that traps no worker is proposed")
+        log("  NO ACCEPTABLE LAYOUT: every candidate leaves a build site unreached, a character unlock open or a "
+            "resource tile breaking the rule; the least bad is proposed (marked not acceptable)")
     return pool[0], bool(ok)
 
 
@@ -4848,7 +5981,7 @@ def harvest_cadence(save, history=None, window_h=6.0, min_gap_h=1.0):
     if best:
         on, oh, p = best
         r = (n - on) / (h - oh)
-        return r, (f"{n - on} harvests in the last {h - oh:.1f} h of play ({os.path.relpath(p, ROOT)}: {on} harvests at "
+        return r, (f"{n - on} harvests in the last {h - oh:.1f} h of play ({paths.rel(p, ROOT)}: {on} harvests at "
                    f"{oh:.1f} h; this save: {n} at {h:.1f} h)")
     if n >= 3 and h > 0:
         return n / h, f"this save's lifetime average: {n} harvests in {h:.1f} h of play"
@@ -4976,6 +6109,213 @@ def _fortress_arrange(L, f, pos, sites, tiles):
     if not _replace_displaced(L, occ, displaced, tiles) or validate(L, tiles):
         return None
     return L, sum(1 for i in sites if in_range(fort, L[i]))
+
+
+DISTRICT_CORNERS = ("br", "right", "tr", "bl")  # district_arrange's corners: bottom right, right side, top right, ...
+
+
+def district_group(L):
+    """The buildings a district start packs into one block (3 Dec, on the 17:47 layout: "buildings that do
+    nothing when bounced (Guild Hall, Clinic, Consulate, Mansion, Adventurer's Guild, Jeweler...) sit in the bounce
+    area taking space"; pro layouts put every non-resource building in one solid block to one side): built, inert
+    (economy building_model: a bounce does nothing), not a build site, not a harvester or a regrowth booster (their
+    range must reach their tiles) and not a house aura (the Veteran's Hut reaches the houses). Stat buildings and the
+    stat / any-building auras (Captain's Quarters, Mansion) go together, so their auras keep their targets."""
+    bm = model(L)["b"]
+    out = []
+    for i, b in enumerate(L):
+        r = roles(b.type)
+        if (b.planned or not bm[i].get("inert") or needs_bp(b) or r.get("resource") or r.get("harvest")
+                or r.get("regrow") or r.get("aura") == "house" or r.get("launch")):
+            continue
+        out.append(i)
+    return out
+
+
+def district_arrange(L, tiles, group, corner="br", fixed=()):
+    """L with the buildings `group` (layout indices) packed into one block at `corner` of the owned tiles (br: bottom
+    right, tr: top right, bl: bottom left, right: the right-hand columns bottom to top), biggest first, each at the
+    spot whose cells sit nearest the corner (Chebyshev distance, then the sum). The one-cell resource tiles are lifted
+    first (a full town has no hole for a displaced 2 x 3 building otherwise); a building the block displaces goes to
+    the free spot nearest where it was (_replace_displaced), then every lifted tile to the free cell nearest where it
+    was. `fixed` never moves. Returns the new layout or None when something does not fit."""
+    L = [b.copy() for b in L]
+    xs = sorted({x for x, _ in tiles})
+    ys = sorted({y for _, y in tiles})
+    x0, x1, y0, y1 = xs[0], xs[-1], ys[0], ys[-1]
+    asp = (x1 - x0 + 1) / (y1 - y0 + 1)
+
+    def ck(c):
+        x, y = c
+        dx = (x1 - x) if corner in ("br", "tr", "right") else (x - x0)
+        dy = (y - y0) if corner in ("br", "bl", "right") else (y1 - y)
+        if corner == "right":
+            return (dx, dy)
+        return (max(dx, dy * asp), dx + dy * asp)
+
+    gset, keep = set(group), set(fixed)
+    liquid = [i for i, b in enumerate(L) if i not in gset and i not in keep and not b.planned
+              and roles(b.type).get("resource") and len(b.cells()) == 1]
+    lset = set(liquid)
+    was = {i: L[i].cells()[0] for i in liquid}
+    occ = {c: i for i, b in enumerate(L) for c in b.cells() if i not in gset and i not in lset}
+    displaced = []
+    for i in sorted(group, key=lambda k: (-len(L[k].cells()), L[k].id)):
+        b = L[i]
+        best, bk = None, None
+        for rot in distinct_rots(b.type):
+            for y in ys:
+                for x in xs:
+                    q = Bld(0, b.type, x, y, rot)
+                    cs = q.cells()
+                    if not all(c in tiles and (occ.get(c) is None or occ[c] not in keep) for c in cs):
+                        continue
+                    ks = [ck(c) for c in cs]
+                    k_ = (max(ks), sum(k[0] * 100 + k[1] if corner == "right" else k[1] for k in ks), (x, y, rot))
+                    if bk is None or k_ < bk:
+                        best, bk = (x, y, rot), k_
+        if best is None:
+            return None
+        b.x, b.y, b.rot = best
+        for c in b.cells():
+            j = occ.get(c)
+            if j is not None and j not in displaced:
+                displaced.append(j)
+                for c2 in L[j].cells():
+                    if occ.get(c2) == j:
+                        del occ[c2]
+        for c in b.cells():
+            occ[c] = i
+        keep.add(i)
+    if not _replace_displaced(L, occ, displaced, tiles):
+        return None
+    free = {c for c in tiles if c not in occ}
+    for i in sorted(liquid, key=lambda k: L[k].id):
+        if not free:
+            return None
+        ox, oy = was[i]
+        c = min(free, key=lambda c: ((c[0] - ox) ** 2 + (c[1] - oy) ** 2, c))
+        free.discard(c)
+        L[i].x, L[i].y = c
+        occ[c] = i
+    if validate(L, tiles):
+        return None
+    return L
+
+
+def _lift_place(L, tiles, moves, fixed=()):
+    """Move a group in a full town: lift the one-cell resource tiles, then for each (index, ok, key) of `moves` in
+    order put L[index] at the spot (x, y, rot) where ok(Bld) holds whose key(Bld) is smallest, over cells that are free
+    or hold buildings outside `fixed` and the ones already placed (those are displaced and go to the free spot nearest
+    where they were), then every lifted tile to the free cell nearest where it was. A move with no spot stays home
+    when that is free, else it is displaced too. Returns (layout, indices placed) or None when a displaced building
+    finds no room."""
+    L = [b.copy() for b in L]
+    mv = {i for i, _, _ in moves}
+    keep = set(fixed)
+    liquid = [i for i, b in enumerate(L) if i not in mv and i not in keep and not b.planned
+              and roles(b.type).get("resource") and len(b.cells()) == 1]
+    lset = set(liquid)
+    was = {i: L[i].cells()[0] for i in liquid}
+    occ = {c: i for i, b in enumerate(L) for c in b.cells() if i not in mv and i not in lset}
+    xs = sorted({x for x, _ in tiles})
+    ys = sorted({y for _, y in tiles})
+    displaced, placed = [], []
+    home = {i: L[i].pos() for i in mv}
+    for i, ok, key in moves:
+        b = L[i]
+        best, bk = None, None
+        for rot in distinct_rots(b.type):
+            for y in ys:
+                for x in xs:
+                    q = Bld(0, b.type, x, y, rot)
+                    if not all(c in tiles and (occ.get(c) is None or occ[c] not in keep) for c in q.cells()):
+                        continue
+                    if ok is not None and not ok(q):
+                        continue
+                    k_ = (key(q), (x, y, rot))
+                    if bk is None or k_ < bk:
+                        best, bk = (x, y, rot), k_
+        if best is None:
+            b.x, b.y, b.rot = home[i]
+            if all(c in tiles and c not in occ for c in b.cells()):
+                for c in b.cells():
+                    occ[c] = i
+            else:
+                displaced.append(i)
+            continue
+        b.x, b.y, b.rot = best
+        for c in b.cells():
+            j = occ.get(c)
+            if j is not None and j not in displaced:
+                displaced.append(j)
+                for c2 in L[j].cells():
+                    if occ.get(c2) == j:
+                        del occ[c2]
+        for c in b.cells():
+            occ[c] = i
+        keep.add(i)
+        placed.append(i)
+    if not _replace_displaced(L, occ, displaced, tiles):
+        return None
+    free = {c for c in tiles if c not in occ}
+    for i in sorted(liquid, key=lambda k: L[k].id):
+        if not free:
+            return None
+        ox, oy = was[i]
+        c = min(free, key=lambda c: ((c[0] - ox) ** 2 + (c[1] - oy) ** 2, c))
+        free.discard(c)
+        L[i].x, L[i].y = c
+    if validate(L, tiles):
+        return None
+    return L, placed
+
+
+def hub_arrange(L, tiles, f, sites, fixed=()):
+    """Every build site of `sites` that fits into the Iron Fortress L[f]'s range, biggest first, at the spot in range
+    nearest the Fortress (_lift_place: the resource tiles are lifted, so a full town makes room); the Fortress and
+    `fixed` stay. Returns (layout, sites in range) or None."""
+    fort = L[f]
+    fx, fy = fort.centre()
+    moves = [(i, (lambda q: in_range(fort, q)), (lambda q: (q.centre()[0] - fx) ** 2 + (q.centre()[1] - fy) ** 2))
+             for i in sorted(sites, key=lambda k: -len(L[k].cells()))]
+    r = _lift_place(L, tiles, moves, set(fixed) | {f})
+    if r is None:
+        return None
+    L2 = r[0]
+    return L2, sum(1 for i in sites if in_range(L2[f], L2[i]))
+
+
+def district_start(start, tiles, base, launch, variant=0, log=print):
+    """A district start for the seed rotation (the maintainer's variant, 3 Dec): the district group (district_group) in one
+    block at DISTRICT_CORNERS[variant], then the Iron Fortress hub (when its ability is active and the town has build
+    sites: the Fortress where it stands or at the fortress_start spot, every build site that fits in its range,
+    _fortress_arrange), the resource tiles that broke the range rule packed round their harvesters (pack_layout
+    "broken"), and the launch re-tuned (best_launch). Returns (layout, launch, origin text) or None."""
+    corner = DISTRICT_CORNERS[variant % len(DISTRICT_CORNERS)]
+    group = district_group(start)
+    if len(group) < 2:
+        return None
+    L = district_arrange(start, tiles, group, corner)
+    if L is None:
+        log(f"district start {corner}: the displaced buildings did not fit")
+        return None
+    what = f"district {corner}: {len(group)} inert buildings ({sum(len(L[i].cells()) for i in group)} cells) in one block"
+    f = fortress_of(L)
+    sites = [i for i, b in enumerate(L) if not b.planned and needs_bp(b) and i != f]
+    if f is not None and sites:
+        r_ = hub_arrange(L, tiles, f, sites, fixed=group)
+        if r_ is not None:
+            L = r_[0]
+            what += f", Iron Fortress at {L[f].pos()[:2]} with {r_[1]} of {len(sites)} build sites in its range"
+    pk = pack_layout(L, tiles, mode="broken")
+    if pk is not None:
+        L = pk[0]
+    if validate(L, tiles):
+        return None
+    ln, _, _ = best_launch(L, tiles, launch, step_tiles=1.0, step_deg=10.0, log=lambda m: None)  # coarse: the search tunes it
+    log(f"district start {variant}: {what}; launch re-tuned")
+    return L, ln, what
 
 
 def harvesters_by_res(L):
@@ -5211,7 +6551,30 @@ def seed_timeout(seconds, iters):
 
 
 def run_searches(start, tiles, base, launch, seconds, seeds, jobs=1, iters=None, starts=None, assess_bests=False,
-                 aims=None, timeout=None):
+                 aims=None, timeout=None, pick_slack=None, pick_jobs=None):
+    """run_searches_only, then with assess_bests each seed's bests screened for the final pick (screen_seeds: every
+    seed at once on pick_jobs processes, default every core) into its stats' "screened". pick_slack: the screen
+    stops pick_slack seconds after the search budget (or after the searches, with iters); None: no limit."""
+    t0 = time.time()
+    out = run_searches_only(start, tiles, base, launch, seconds, seeds, jobs, iters, starts, aims, timeout)
+    if assess_bests:
+        starts = starts or {}
+        # stats' "screened" is first the search's count of screen-rejected trials, then the screened rows (below)
+        todo = [None if sc == -math.inf or "error" in st else
+                (st.get("bests") or [(L, sc, st.get("launch") or starts.get(sd, (start, launch))[1])])
+                for sd, (L, sc, st) in zip(seeds, out)]
+        t = time.time()
+        deadline = None if pick_slack is None else max(t, t0 + (0 if iters else seconds)) + pick_slack
+        for (_, _, st), scr in zip(out, screen_seeds(todo, tiles, base, pick_jobs, deadline)):
+            if scr is not None:
+                st["screened"] = scr
+        print(f"final pick: screened {sum(len(st.get('screened') or []) for _, _, st in out)} candidates of "
+              f"{sum(1 for x in todo if x is not None)} seeds in {time.time() - t:.1f}s", flush=True)
+    return out
+
+
+def run_searches_only(start, tiles, base, launch, seconds, seeds, jobs=1, iters=None, starts=None, aims=None,
+                      timeout=None):
     """One full-budget search per seed, `jobs` at a time in separate processes (jobs 1: in this process, one
     after the other, exactly as before). starts: {seed: (start layout, launch)} for seeds that start elsewhere
     (an earlier plan, a random layout); aims: {seed: aim mode} for seeds that search in another aim mode than the
@@ -5220,6 +6583,10 @@ def run_searches(start, tiles, base, launch, seconds, seeds, jobs=1, iters=None,
     so the final pick always runs. Returns [(layout, score, stats)] in seed order."""
     starts = starts or {}
     aims = aims or {}
+    if ENGINE == "rust":  # every seed's search in one bxp anneal (None: a seed needs Python, all go to Python)
+        out = _run_searches_rust(start, tiles, base, launch, seconds, seeds, jobs, iters, starts, aims, timeout)
+        if out is not None:
+            return out
     if jobs <= 1 or len(seeds) == 1:  # in this process: the same fallback to the save as a pool worker (no timeout)
         out = []
         for k, seed in enumerate(seeds):
@@ -5227,7 +6594,7 @@ def run_searches(start, tiles, base, launch, seconds, seeds, jobs=1, iters=None,
             print(f"search restart {k + 1}/{len(seeds)} (seed {seed}, {budget})", flush=True)
             s0, l0 = starts.get(seed, (start, launch))
             fb = (start, launch) if s0 is not start else None
-            out.append(_search_job(s0, tiles, base, l0, seconds, seed, iters, assess_bests, aims.get(seed), fb))
+            out.append(_search_job(s0, tiles, base, l0, seconds, seed, iters, False, aims.get(seed), fb))
         return out
     import multiprocessing as mp
     ctx = mp.get_context("fork" if "fork" in mp.get_all_start_methods() else None)
@@ -5242,7 +6609,7 @@ def run_searches(start, tiles, base, launch, seconds, seeds, jobs=1, iters=None,
         for s in seeds:
             s0, l0 = starts.get(s, (start, launch))
             fb = (start, launch) if s0 is not start else None
-            jobs_.append((s, s0, pool.apply_async(_search_job, (s0, tiles, base, l0, seconds, s, iters, assess_bests,
+            jobs_.append((s, s0, pool.apply_async(_search_job, (s0, tiles, base, l0, seconds, s, iters, False,
                                                                aims.get(s), fb))))
         # every seed runs at once (n >= seeds) or in waves: one deadline per seed, counted from the run's start
         t0 = _time.monotonic()
@@ -5262,12 +6629,30 @@ def run_searches(start, tiles, base, launch, seconds, seeds, jobs=1, iters=None,
         return out  # leaving the with block terminates any worker still running
 
 
+_STAGE = {"t0": time.time(), "last": time.time()}
+
+
+def stage_time(label):
+    """One 'time:' line per stage of main() (the stage's wall seconds and the total so far), so a run's wall time can
+    be read off its log stage by stage (layout_now's summary sums them)."""
+    t = time.time()
+    print(f"time: {label} {t - _STAGE['last']:.1f}s (total {t - _STAGE['t0']:.1f}s)", flush=True)
+    _STAGE["last"] = t
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("cmd", nargs="?", choices=["selftest"], help="selftest only")
     ap.add_argument("--save", default=os.path.join(ROOT, "data/save.json"))
     ap.add_argument("--out", default=os.path.join(ROOT, "data/layout-moves.json"))
-    ap.add_argument("--seconds", type=float, default=100)
+    ap.add_argument("--seconds", type=float, default=100,
+                    help="layout.py's wall budget: the earlier plans, the search, the final pick's screen (at most "
+                         f"{SCREEN_RESERVE:g} s, never more than --pick-seconds) and the reports after it (about "
+                         f"{REPORT_RESERVE:g} s) all come out of it; a pocket repair or site swap may run "
+                         f"{PICK_MIN_REPAIR:g} s each past it (default 100; --search-seconds-only: the search alone)")
+    ap.add_argument("--search-seconds-only", action="store_true",
+                    help="--seconds is the search's own budget, with the earlier plans before it and the screen "
+                         "(--pick-seconds) after it, as before 3 Dec")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--no-nice", action="store_true",
                     help="search processes keep normal priority (default: nice +10); layout-now passes it")
@@ -5279,6 +6664,11 @@ def main():
     ap.add_argument("--name", default="proposed")
     ap.add_argument("--out-dir", default="", help="write the renders (layout-NAME, layout-current) here instead of data/")
     ap.add_argument("--report", action="store_true", help="score the save's layout only")
+    ap.add_argument("--assess", default="", metavar="PLAN",
+                    help="no search: assess PLAN (a plan.json, its final positions and launch_exact) on this save as "
+                         "the final pick does (acceptable = every build site reached, no dead tile, 0 of 12 harvests "
+                         "trap a worker) and write it to --out with acceptable, check_score, pocket_text, "
+                         "sites_unreached and dead_tiles; exit 1 when it is not acceptable")
     ap.add_argument("--launch-only", action="store_true",
                     help="no moves: the best launch x, aim and worker order for the layout as it stands")
     ap.add_argument("--start-from", default="", help="layout-moves.json whose final positions are the start")
@@ -5342,9 +6732,10 @@ def main():
                     help="the shortest first leg, in tiles from the launcher to the first collision, a launch may have "
                          "(default 0 = off: 3 Dec, a tight first leg is better, since the preview bends at "
                          "the first hit and the aim check can measure both segments)")
-    ap.add_argument("--no-pocket-guard", action="store_true",
-                    help="let the search record bests that trap a worker (default: each new best gets the pocket "
-                         "check, and one that traps a worker is not recorded)")
+    ap.add_argument("--pocket-guard", action="store_true",
+                    help="opt-in (off since 3 Dec: no trap veto, the check score prices a trapped worker in): each "
+                         "new best gets the pocket check, and one that traps workers often is not recorded")
+    ap.add_argument("--no-pocket-guard", action="store_true", help="the default (kept for old command lines)")
     ap.add_argument("--site-job-penalty", type=float, default=None,
                     help="opt-in (default 0): gold equivalents per hour off per Farm/Lumberyard scaffold the harvest "
                          "finishes within 2 harvests that has nothing to harvest once built (economy.site_jobless)")
@@ -5365,14 +6756,40 @@ def main():
     ap.add_argument("--first-hit", default="", metavar="TYPE",
                     help="only launches whose exact aim first bounces on a building of this type, e.g. kHauntedHouse "
                          "(the search moves buildings under the same rule)")
+    ap.add_argument("--district-seeds", type=int, default=0, metavar="N",
+                    help="start N of the seeds that would start from the save from a district start instead (the "
+                         "inert buildings in one block at a corner, the Iron Fortress hub, tiles packed, launch "
+                         "re-tuned: district_start; corners br, right, tr, bl). Default 0 until tools/bench_towns.py "
+                         "shows no town worse")
+    ap.add_argument("--strategy-seeds", action="store_true",
+                    help="engine-rs's seed source (engine-rs/engine/src/seeds.rs) picks each seed's start and launch "
+                         "(bxp caps strategy_seeds; with an older bxp a note and the usual starts)")
+    ap.add_argument("--no-trap-rules", action="store_true",
+                    help="the search's score without the trap check and cover slots (engine-rs opts trap_bounces, "
+                         "cover_slot_share; the final pick keeps both)")
+    ap.add_argument("--no-sequence", action="store_true",
+                    help="no in-game move sequence (the default with --aim scripted: the save writer applies the final "
+                         f"positions); human aim tries randomised orders for at most {SEQUENCE_SECONDS:g} s")
+    ap.add_argument("--pick-seconds", type=float, default=PICK_SLACK,
+                    help=f"the final pick (screening the seeds' bests, pocket repair, site swap) ends this many seconds "
+                         f"after the search budget (default {PICK_SLACK:g}; 0: no limit)")
+    ap.add_argument("--pick-jobs", type=int, default=0,
+                    help="processes screening the seeds' bests for the final pick (default every core)")
     ap.add_argument("--engine", choices=["rust", "python"], default=None,
-                    help=f"search engine (default {DEFAULT_ENGINE}; rust needs engine-rs built, else it falls back to python): rust runs each "
-                         "search in engine-rs (`bxp anneal`, the same score; tools/parity_check.py --engines rust); "
-                         "the final pick, pocket check and reports stay in Python")
+                    help=f"search engine (default {DEFAULT_ENGINE}; rust needs engine-rs built and every scoring rule the "
+                         "run uses ported (`bxp caps`), else it falls back to python and says why): rust runs every "
+                         "seed's search in one engine-rs process (`bxp anneal`, --jobs threads, the same seed gives the "
+                         "same plan); the final pick, pocket check and reports stay in Python")
     ap.add_argument("--fps", type=float, default=None,
-                    help="simulated frames per second (default harvest_sim's 230, the game's; 60 is ~3x faster and gives "
-                         "the same totals unless the workers are trapped in a pocket: tools/replay.py --frames)")
-    ap.add_argument("--frame-jitter", type=float, default=None, help="frame time spread (default 0.1 = +-10 %%)")
+                    help="the player's frame rate (the monitor's refresh rate with VSync on, the default: the harvest "
+                         "takes one step per frame; notes/frame-rate.md); wins over --frame-rate. Default: --frame-rate's, "
+                         "else each engine's own (engine-rs 240)")
+    ap.add_argument("--frame-jitter", type=float, default=None,
+                    help="frame time spread, each frame (1 / fps) x (1 + this x u), u in [-1, 1) (default: --frame-rate's, "
+                         "else each engine's own)")
+    ap.add_argument("--frame-rate", default="", metavar="FILE",
+                    help="the helper's frame rate: a saved /api/status (or `python3 -m helper status`) JSON, or its "
+                         "frame_rate object ({fps, jitter, source}); fps null = unknown")
     ap.add_argument("--launch-secs", type=float, default=None,
                     help="town seconds from the save to the launch: the summary's harvest ranges then use the tiles' "
                          "stock at launch (harvest_sim.project_stock) instead of the idle model's typical stock")
@@ -5389,10 +6806,7 @@ def main():
     if a.out:  # the plan and the --out-dir files go into folders that may not exist yet (3 Dec: a crash at the end)
         os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     load_save(a.save)
-    if a.fps is not None:
-        harvest_sim.DEFAULT_OPTS["fps"] = FRAME_OPTS["fps"] = a.fps
-    if a.frame_jitter is not None:
-        harvest_sim.DEFAULT_OPTS["frame_jitter"] = FRAME_OPTS["frame_jitter"] = a.frame_jitter
+    set_frame_rate(a.fps, a.frame_jitter, a.frame_rate)
     ho = {"harvest_model": a.harvest_model, "goal": a.goal, "site_min_bp": a.site_min_bp}
     if a.cmd == "selftest":  # the selftests pin their own configurations (balanced values, no build-first rule)
         ho.update(goal="balanced", site_min_bp=0)
@@ -5402,6 +6816,10 @@ def main():
     if a.harvests_per_hour is None and a.cmd != "selftest":
         a.harvests_per_hour, hph_src = harvest_cadence(SAVE)
     if a.harvest_runs:
+        if a.harvest_runs < MIN_SCORE_RUNS and a.cmd != "selftest":
+            print(f"note: --harvest-runs {a.harvest_runs} raised to {MIN_SCORE_RUNS}: a layout is never scored on fewer "
+                  f"simulated harvests (one trapped worker swings a score taken on a few)", flush=True)
+            a.harvest_runs = MIN_SCORE_RUNS
         ho["harvest_runs"] = a.harvest_runs
     if a.wheat_touch:
         ho["wheat_touch"] = a.wheat_touch
@@ -5412,7 +6830,10 @@ def main():
     if a.site_job_penalty is not None:
         ho["site_job_penalty"] = a.site_job_penalty
     if a.cmd != "selftest":
-        ho["pocket_guard"] = not a.no_pocket_guard
+        ho["pocket_guard"] = a.pocket_guard and not a.no_pocket_guard
+        # the search's own score (engine-rs): a trapped worker's lift left out, cover slots penalised (as the pick)
+        ho["trap_bounces"] = 0 if a.no_trap_rules else TRAP_BOUNCES
+        ho["cover_slot_share"] = 0.0 if a.no_trap_rules else SLOT_PENALTY_SHARE
         ho["min_first_leg"] = a.min_first_leg or 0.0
         for k in RULE_KEYS:
             v = getattr(a, k)
@@ -5442,14 +6863,20 @@ def main():
     global ENGINE, WORKER_NICE
     if a.no_nice:
         WORKER_NICE = 0
+    globals()["STRATEGY_SEEDS"] = a.strategy_seeds
     ENGINE, why = pick_engine(a.engine)
-    print(f"search engine: {ENGINE}" + (f" ({why})" if why else ""), flush=True)
+    if why and a.cmd != "selftest":
+        _rust_fallback(why)
+    print(f"search engine: {ENGINE}" + (f" ({why})" if why else "")
+          + (f" (benchmark, {RUST_GAP_ENV}=1: without the rules {', '.join(RUST_GAP)}; not a plan to use)"
+             if ENGINE == "rust" and RUST_GAP else ""), flush=True)
     if ENGINE == "rust":
         use_rust_spread(lambda m: print(m, flush=True))
     gw = economy.opts_with(CONF["opts"])["goal_weight"]
     print(f"harvests per hour: {a.harvests_per_hour:.2f} ({hph_src}); goal: {a.goal}"
           + (f" ({economy.GOAL_LABEL[a.goal]} valued x{gw:g})" if economy.GOALS[a.goal] else ""), flush=True)
     launch = launch_params()
+    stage_time("setup")
     base, start, tiles, late = build_start(a)
     if a.launch_secs is not None:
         CONF["opts"]["launch_stock"] = harvest_sim.project_stock(base, SAVE, int(a.launch_secs), int(a.offline_secs))
@@ -5461,8 +6888,23 @@ def main():
             print("note: no room at the start for " + ", ".join(late) + "; placed after the search if room is made")
     txt, _, _ = report(base, tiles, base, launch, "current (save)")
     print(txt, flush=True)
+    stage_time("start and the current layout's report")
     if a.report:
         return
+    if a.assess:
+        plan = json.load(open(a.assess))
+        L, why = plan_layout(start, plan, tiles)
+        if L is None:
+            raise SystemExit(f"--assess {a.assess}: {why}")
+        ln = plan_launch(plan, full_launch(launch))
+        fa = assess(L, tiles, base, ln)
+        print(f"{'OK ' if fa['ok'] else 'NO '} check {fa['check']:.1f}; sites unreached {fa['sites_unreached']}, "
+              f"unlocks open {fa['unlock_open']}, dead tiles {fa['n_dead']}; {fa['pocket']}", flush=True)
+        plan.update(acceptable=fa["ok"], check_score=fa["check"], pocket_text=fa["pocket"],
+                    sites_unreached=fa["sites_unreached"], dead_tiles=fa["dead"], aim_mode=aim_mode(), goal=a.goal)
+        json.dump(plan, open(a.out, "w"), indent=1, default=str)
+        print("wrote", a.out)
+        sys.exit(0 if fa["ok"] else 1)
     if a.launch_only:
         bl, bv, v0 = best_launch(base, tiles, launch)
         hc0, hc1 = harvest_check(base, tiles, launch), harvest_check(base, tiles, bl)
@@ -5474,7 +6916,7 @@ def main():
                   + (", ".join(h["unreached_wheat"]) or "none"))
         aim_md, aim_d = aim_report(base, tiles, bl)
         print(aim_md)
-        json.dump({"save": os.path.relpath(a.save, ROOT), "aim_mode": aim_mode(), "as_saved": launch_info(launch),
+        json.dump({"save": paths.rel(a.save, ROOT), "aim_mode": aim_mode(), "as_saved": launch_info(launch),
                    "best": launch_info(bl), "launch_exact": launch_exact(bl),
                    "value_per_harvest": {"as_saved": v0, "best": bv}, "check_as_saved": hc0, "check_best": hc1,
                    "aim": aim_d}, open(a.out, "w"), indent=1, default=str)
@@ -5483,10 +6925,13 @@ def main():
     best, best_s = None, -1e18
     launch_best = launch
     known, pick, seed_rows = None, None, []
+    kept_current = False
     if not a.bench and (a.seconds > 0 or a.iters):
         # always (3 Dec: a run without --known took the best raw score, unassessed: 6 of 12 runs trapped a worker):
         # the save's own layout is a row even with no earlier plan, so the final pick (rules, pockets, repair) runs
-        known = known_plans(start, tiles, base, launch, a.known, exclude=[a.out])
+        known = known_plans(start, tiles, base, launch, a.known, exclude=[a.out], jobs=a.pick_jobs or None,
+                            retune=False)
+        stage_time(f"earlier plans ({len(known)} fit)")
     if a.seconds <= 0 and not a.iters:
         best, best_s = [b.copy() for b in start], total_score(start, tiles, base, launch)[0]
     else:
@@ -5505,14 +6950,49 @@ def main():
                     mix = mixed_starts(seeds, known, start, tiles, launch, base)
                     starts = {sd: (L, ln) for sd, (L, ln, _) in mix.items()}
             aims[seeds[-1]] = "human"
+        HUB_SEEDS.clear()
+        if (ENGINE == "rust" and not STRATEGY_SEEDS and fortress_of(start) is not None
+                and any(needs_bp(b) and not b.planned for b in start) and rust_caps().get("named_seeds")):
+            for sd in [sd for sd in seeds if sd not in aims and mix.get(sd, (0, 0, ""))[2] == "the save"][:2]:
+                HUB_SEEDS[sd] = "hub"
+                mix[sd] = (start, mix[sd][1], f"Iron Fortress hub {len(HUB_SEEDS) - 1} (engine-rs seeds.rs; the save if it "
+                                              "does not fit)")
+        if a.district_seeds and known:  # district starts (the maintainer's variant, 3 Dec) on seeds that start from the save
+            for k, sd in enumerate([sd for sd in seeds if sd not in aims and sd not in HUB_SEEDS
+                                    and mix.get(sd, (0, 0, ""))[2] == "the save"][:a.district_seeds]):
+                r_ = district_start(start, tiles, base, launch, variant=k, log=lambda m: print(m, flush=True))
+                if r_ is not None:
+                    mix[sd] = r_
+                    starts[sd] = (r_[0], r_[1])
         for sd, (L, ln, origin) in mix.items():
             if sd in aims:
                 mix[sd] = (L, ln, origin + f", searched in {aims[sd]} aim")
             print(f"seed {sd} starts from {mix[sd][2]}", flush=True)
+        stage_time("search starts")
+        retune_job = start_retune(start, tiles, base, launch) if known and sim_mode() else None
         t_wall = time.time()
-        results = run_searches(start, tiles, base, launch, a.seconds, seeds, a.jobs, a.iters or None, starts,
-                               assess_bests=bool(known), aims=aims)
+        # rust-search-2, 3 Dec (the game PC, 120 s loop run: 23 s earlier plans + 120 s search + 18 s screen): the
+        # budget is wall time to the final pick, so the search gets what the earlier plans and the screen leave
+        search_s, slack = a.seconds, a.pick_seconds
+        if not a.iters and not a.search_seconds_only and not a.bench:
+            slack = min(a.pick_seconds, SCREEN_RESERVE) if a.pick_seconds else 0  # 0: no limit, as before
+            search_s = max(10.0, a.seconds - (t_wall - _STAGE["t0"]) - (slack or SCREEN_RESERVE) - REPORT_RESERVE)
+            print(f"search: {search_s:.1f}s of the {a.seconds:g} s budget ({t_wall - _STAGE['t0']:.1f} s before it, "
+                  f"{slack:g} s for the screen and {REPORT_RESERVE:g} s for the reports after it)", flush=True)
+        results = run_searches(start, tiles, base, launch, search_s, seeds, a.jobs, a.iters or None, starts,
+                               assess_bests=bool(known), aims=aims, pick_slack=slack or None,
+                               pick_jobs=a.pick_jobs or None)
+        # the final pick's repairs end with the screen's budget, pick_seconds after the search budget (at least
+        # PICK_MIN_REPAIR s each when they run); 3 Dec: this was taken after the screen had used the slack, so the
+        # repairs got a second pick_seconds (the game PC: 17.6 s screen + 16.1 s pocket repair after a 120 s search)
+        pick_end = None if not slack else (t_wall + search_s if not a.iters else time.time()) + slack
         t_wall = time.time() - t_wall
+        if retune_job is not None:
+            # a timed run waits until the pick's deadline; --iters and no-limit runs wait for it (reproducible), at
+            # most RETUNE_WAIT_MAX s (a worker that died never answers)
+            finish_retune(retune_job, known, start, log=lambda m: print(m, flush=True),
+                          timeout=RETUNE_WAIT_MAX if a.iters or pick_end is None else max(2.0, pick_end - time.time()))
+        stage_time("search and the screen of its bests")
         best_l = launch
         ENGINES_RAN.update(st.get("engine", "python") for _, _, st in results)
         for L, s, st in results:
@@ -5522,7 +7002,9 @@ def main():
         if a.bench:
             n = sum(st["iters"] for _, _, st in results)
             per = [st["iters"] / max(st["seconds"], 1e-9) for _, _, st in results]
-            print(f"bench: {runs} search(es) on {min(a.jobs, runs)} process(es), {t_wall:.1f}s wall: {n} trial moves "
+            on = (f"{min(a.jobs, runs)} thread(s) of one bxp anneal" if engines_ran() == "rust"
+                  else f"{min(a.jobs, runs)} process(es)")
+            print(f"bench: {runs} search(es) on {on}, {t_wall:.1f}s wall: {n} trial moves "
                   f"= {n / t_wall:.0f}/s in total, {sum(per) / len(per):.0f}/s per search; "
                   f"best {best_s:.1f} (scores {', '.join(f'{s:.1f}' for _, s, _ in results)})", flush=True)
             return
@@ -5531,7 +7013,7 @@ def main():
             print("per seed (score = the search's own; check = 64 harvests over the aim spread, per hour; acceptable "
                   "= every build site reached, no pocket):", flush=True)
             for sd, (L, s, st) in zip(seeds, results):
-                origin = mix[sd][2]
+                origin = st.get("origin") or mix[sd][2]
                 scr = st.get("screened") or []
                 for r in scr:
                     r["label"] = f"seed {sd} (from {origin}): score {r['score']:.1f}"
@@ -5547,6 +7029,7 @@ def main():
             for r in known:
                 rows.append({**r, "label": f"earlier: {r['path']}"})
             pick, acceptable = pick_final(rows, tiles)
+            stage_time("final pick")
             if not acceptable:  # pocket repair on the best candidates that keep every rule but the pocket one
                 fh_ = first_hit_target()  # skip rows pick_final drops: a red-preview launch, or one missing --first-hit
                 cands = sorted((r for r in rows if r["n_dead"] == 0 and r["sites_unreached"] == 0
@@ -5554,8 +7037,10 @@ def main():
                                 and FirstBounce(r["layout"], tiles).ok(r["layout"], r["launch"], fh_)),
                                key=lambda r: (r["trapped"], -r["check"]))
                 t_end = time.time() + POCKET_REPAIR_SECONDS
+                if pick_end is not None:
+                    t_end = min(t_end, max(pick_end, time.time() + PICK_MIN_REPAIR))
                 print(f"pocket repair: {min(len(cands), POCKET_REPAIR_ROWS)} candidates keep every rule but trap a "
-                      f"worker; up to {POCKET_REPAIR_SECONDS} s", flush=True)
+                      f"worker; up to {t_end - time.time():.0f} s", flush=True)
                 fixed = []
                 for r in cands[:POCKET_REPAIR_ROWS]:
                     if time.time() >= t_end:
@@ -5569,17 +7054,26 @@ def main():
                 if fixed:
                     rows = rows + fixed
                     pick, acceptable = pick_final(rows, tiles)
+                stage_time("pocket repair")
             if pick is not None and acceptable and any("harv_built" in m for m in model(pick["layout"])["b"]):
-                print(f"site swap on the pick (up to {SITE_SWAP_SECONDS} s):", flush=True)
-                got = site_swap(pick["layout"], tiles, base, pick["launch"], time.time() + SITE_SWAP_SECONDS,
-                                log=lambda m: print(m, flush=True))
+                t_end = time.time() + SITE_SWAP_SECONDS
+                if pick_end is not None:
+                    t_end = min(t_end, max(pick_end, time.time() + PICK_MIN_REPAIR))
+                print(f"site swap on the pick (up to {t_end - time.time():.0f} s):", flush=True)
+                got = site_swap(pick["layout"], tiles, base, pick["launch"], t_end, log=lambda m: print(m, flush=True))
                 if got:
                     pick, acceptable = pick_final(rows + [{**pick, **a2, "layout": L2, "label": pick["label"] + " + site swap"}
                                                           for L2, a2, _ in got], tiles)
+                stage_time("site swap")
+            write_candidates(rows, pick, a.out)
             if pick is None:
                 raise SystemExit(f"NO PLAN: every candidate, the save's own layout included, traps a worker in a pocket "
                                  f"at the {aim_mode()} aim's error ({len(rows)} candidates); nothing is written")
             best, launch_best = [b.copy() for b in pick["layout"]], pick["launch"]
+            kept_current = pick["label"] in ("earlier: current (save)", "earlier: current (save), re-tuned launch")
+            if kept_current:
+                print(f"kept the current layout: nothing the searches found beats it on the final pick "
+                      f"({pick['label'][len('earlier: '):]}, check {pick['check']:.1f})", flush=True)
             best_s = total_score(best, tiles, base, launch_best)[0]
     if plan:  # phase 2: place what did not fit at the start in the room left, then optimise only the planned ones
         nid = 2100
@@ -5608,17 +7102,22 @@ def main():
     if sim_mode() and any(b.type == harvest_sim.HUT for b in best):
         import gatherer_hut  # the search held each hut's direction fixed: aim it again on the final layout
         gatherer_hut.retune_aims(best, tiles, log=lambda m: print(m, flush=True))
+    stage_time("stage 2 and validation")
     txt, r1, r2 = report(best, tiles, base, launch_best, "proposed")
     print(txt, flush=True)
+    stage_time("the proposal's report")
     seq_error = None
     try:
-        steps = sequence(base, best, tiles)
+        if a.no_sequence or aim_mode() == "scripted":  # the helper aims and the save writer moves: nobody follows steps
+            raise RuntimeError("not sequenced (" + ("--no-sequence" if a.no_sequence else "scripted aim") + ")")
+        steps = sequence(base, best, tiles, seconds=SEQUENCE_SECONDS)
         replay_check(base, steps, best, tiles)
         print(f"move sequence: {len(steps)} steps ({sum(s['parking'] for s in steps)} to parking), replay check OK")
     except RuntimeError as e:  # a full town can leave no free cell to park in: keep the layout, say so plainly
         steps, seq_error = [], str(e)
         print(f"note: no in-game move sequence for this layout ({e}); the plan has its final positions, which "
               "scripts/br-write-layout.sh writes into the save directly", flush=True)
+    stage_time("move sequence")
     odir = a.out_dir or os.path.join(ROOT, "data")
     os.makedirs(odir, exist_ok=True)
     stem = os.path.join(odir, f"layout-{a.name}")
@@ -5630,7 +7129,9 @@ def main():
         render_png(base, tiles, os.path.join(odir, "layout-current.png"), launch, "current (save)")
         open(os.path.join(odir, "layout-current.txt"), "w").write(
             render_txt(base, tiles, launch, "Layout 'current' (save)"))
+    stage_time("pictures")
     aim_md, aim_d = aim_report(best, tiles, launch_best, build_all=bool(r2)) if sim_mode() else ("", None)
+    stage_time("aim report")
     scores = {}
     if sim_mode():
         for mode in ("human", "scripted"):
@@ -5644,6 +7145,7 @@ def main():
         print(f"by hand: {scores['human']:.1f}; with the helper aiming: {h['score']:.1f} at x {h['launch'][0]:.4f}, "
               f"{fdlibm.degrees(fdlibm.atan2(h['launch'][1][1], h['launch'][1][0])):.3f} degrees "
               f"({h['given']:.1f} at the by-hand launch)", flush=True)
+    stage_time("scores in both aims and the helper's launch")
     pockets = {}
     if sim_mode():
         pockets = {"current": pocket_check(base, tiles, launch), "proposed": pocket_check(best, tiles, launch_best)}
@@ -5660,7 +7162,11 @@ def main():
             st_ = stone_text(L_, ((r_.get("harvest") or {}).get("collected") or {}).get("kStone", 0.0),
                              CONF["opts"].get("launch_stock"))
             fsp_ = free_space(L_, tiles)
-            rules[k_] = {"dead": dead_, "tiles": rows_, "fortress": fc_, "stone": st_, "free_space": fsp_}
+            sf_ = tile_shortfall(rows_)
+            rules[k_] = {"dead": dead_, "tiles": rows_, "fortress": fc_, "stone": st_, "free_space": fsp_,
+                         "shortfall": sf_}
+            for x_ in sf_:
+                print(f"tiles with no spot, {k_}: {x_['text']}", flush=True)
             print(f"stone, {k_}: {st_}", flush=True)
             print(f"{fsp_['text']} ({k_})", flush=True)
             print(f"resource tiles, {k_}: {tiles_text(rows_)}", flush=True)
@@ -5668,7 +7174,8 @@ def main():
                                                                   for d in dead_) or "none"), flush=True)
             if fc_:
                 print(f"fortress, {k_}: {fc_['text']}", flush=True)
-    out = {"save": os.path.relpath(a.save, ROOT), "score": best_s, "aim_mode": aim_mode(), "scores": scores, "helper": helper,
+    stage_time("pocket checks, tile rule, fortress, stone, free space")
+    out = {"save": paths.rel(a.save, ROOT), "score": best_s, "aim_mode": aim_mode(), "scores": scores, "helper": helper,
            "pocket": pockets, "first_hit": first_hit_target(), "sequence_error": seq_error,
            "launch_exact": launch_exact(launch_best), "aim": aim_d, "staff": CONF["opts"].get("staff") or {},
            "hut_aim": CONF["opts"].get("hut_aim") or {}, "launch_x_world": m["launch_x"],
@@ -5681,6 +7188,7 @@ def main():
            "goal": a.goal, "goal_weight": economy.opts_with(CONF["opts"])["goal_weight"],
            "harvests_per_hour": a.harvests_per_hour, "harvests_per_hour_source": hph_src,
            "dead_tiles": (rules.get("proposed") or {}).get("dead"), "tiles": (rules.get("proposed") or {}).get("tiles"),
+           "tile_shortfall": (rules.get("proposed") or {}).get("shortfall"),
            "fortress": (rules.get("proposed") or {}).get("fortress"), "rules_current": rules.get("current")}
     if known:
         fa = assess(best, tiles, base, launch_best)
@@ -5695,6 +7203,7 @@ def main():
         out["pocket_text"] = fa["pocket"]
         out["site_min_bp"] = a.site_min_bp
         out["pick"] = pick["label"] if pick else None
+        out["kept_current"] = kept_current
         for srow in fa["sites"]:
             print(f"site {srow['name']} #{srow['id']} ({srow['state'][1:].lower()}): {srow['bp']:.1f} build points per "
                   f"harvest (needs {srow['req']:g}), {srow['left']} left -> "
@@ -5712,7 +7221,11 @@ def main():
         print(f"check score ({CHECK_RUNS} harvests, {aim_mode()} aim spread): proposed {cs:.1f}, best earlier plan "
               f"{kb['check']:.1f} ({kb['path']})" + ("" if cs >= kb["check"] - 1e-9 or not kb["ok"] else "  BELOW (planned "
                                                                         "stage-2 placement changed it)"), flush=True)
+    stage_time("final assessment")
     out["engine"] = engines_ran()
+    out["frame_rate"] = dict(FRAME)
+    if RUST_GAP and "rust" in ENGINES_RAN:
+        out["engine_rules_gap"] = list(RUST_GAP)
     print(f"search engine used: {out['engine']}", flush=True)
     json.dump(out, open(a.out, "w"), indent=1)
     if aim_md:
@@ -5723,6 +7236,7 @@ def main():
                         + "".join(f"\nResource tiles, {k_}: {tiles_text(v_['tiles'])}.\n"
                                   + (f"\nFortress, {k_}: {v_['fortress']['text']}.\n" if v_["fortress"] else "")
                                   for k_, v_ in rules.items()))
+    stage_time("plan files")
     print("wrote", a.out, md, stem + ".txt", stem + ".png")
 
 

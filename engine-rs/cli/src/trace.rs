@@ -4,13 +4,21 @@
 //! Request: {"cases": [{"save": PATH or the decoded save, "buildings": [{id, type, x, y, rot, lvl, state, planned}],
 //! "tiles": [[x, y], ...], "stage": [bool] (default: not planned), "staff": {id: char}, "exclude": [char],
 //! "order": [char] | null, "stock": [[index, units]] | null, "launch": [x, [ax, ay]], "seeds": [u64],
-//! "frames": [seconds] (optional), "rolls": [gold] (optional), "paths": bool (optional),
-//! "fps": f, "frame_jitter": f, "frame_double": f, "frame_triple": f, "grid_walls": bool (optional field options)}]}.
+//! "frames": [seconds] (optional), "rolls": [gold] (optional), "launch_frames": [frame index per worker] (optional),
+//! "paths": bool (optional),
+//! "fps": f, "frame_jitter": f, "frame_double": f, "frame_triple": f, "grid_walls": bool, "exact_f32": bool
+//! (optional field options)}]}.
 //! Result: {"cases": [{"crew": [char], "clock0", "held": [units per index], "runs": [{"seed", "log": [[kind, ...]],
 //! "bounces", "took", "bp", "gold", "wall_bounces", "duration", "ends", "wb", "wt", "paths"}]}]}; log entries are
-//! harvest_sim.run_py's tuples: ["launch", t, w, speed], ["hit", t, w, s], ["at", t, w, s, x, y], ["complete", t, s],
+//! harvest_sim.run_py's tuples: ["launch", t, w, speed], ["hit", t, w, s], ["at", t, w, s, x, y], ["dir", t, w, s, dx, dy]
+//! (the direction after the bounce), ["complete", t, s],
 //! ["take", t, w, s, units, bounce], ["fort", t, w, fortress, target, points], ["gold", t, w, s, gold],
-//! ["inside", t, w, s, x, y].
+//! ["inside", t, w, s, x, y]; with "town": ["tick", t, n], ["htake", t, harvester, tile, units, left], ["regrow", t, tile, now].
+//!
+//! "town" (optional): {"secs": town seconds from the save to the launch, "offline": the reload's idle credit among them,
+//! "phase": the world clock's progress at the first frame (null: drawn per seed), "prev_dt": the frame before's dt}:
+//! the town ticks during the harvest (towntick.rs) from the save's timers projected to the launch; without "stock" the
+//! projected stock is the launch stock. Each run then also gives "ttook" (per tile, harvester takes), "regrown", "ticks".
 
 use bxp_engine::geometry::{tkey, Bld, Tiles};
 use bxp_engine::harvest::{self as hs, TraceEv};
@@ -26,6 +34,10 @@ fn ev_json(e: &TraceEv) -> Value {
         4 => json!(["take", e.t, e.w, e.s, e.a as i64, e.b as i64]),
         5 => json!(["fort", e.t, e.w, e.s, e.a as i64, e.b as i64]),
         6 => json!(["gold", e.t, e.w, e.s, e.a as i64]),
+        8 => json!(["dir", e.t, e.w, e.s, e.a, e.b]),
+        9 => json!(["tick", e.t, e.a as i64]),
+        10 => json!(["htake", e.t, e.w, e.s, e.a as i64, e.b as i64]),
+        11 => json!(["regrow", e.t, e.s, e.a as i64]),
         _ => json!(["inside", e.t, e.w, e.s, e.a, e.b]),
     }
 }
@@ -64,6 +76,7 @@ pub fn cmd_trace(args: &[String]) -> i32 {
             frame_double: c["frame_double"].as_f64(),
             frame_triple: c["frame_triple"].as_f64(),
             grid_walls: c["grid_walls"].as_bool().unwrap_or(false),
+            exact_f32: c["exact_f32"].as_bool().unwrap_or(false),
             ..Default::default()
         };
         let field = hs::Field::new(&gd, &l, &tiles, &town, Some(stage.clone()), &fo);
@@ -72,11 +85,29 @@ pub fn cmd_trace(args: &[String]) -> i32 {
         let (ce, sm) = hs::town_bonuses(&gd, &l, Some(&stage));
         let stock: Option<hs::Stock> =
             c["stock"].as_array().map(|a| a.iter().map(|p| (p[0].as_u64().unwrap() as usize, p[1].as_f64().unwrap())).collect());
-        let p = hs::pack(&field, &crew, stock.as_ref(), ce, sm);
+        let mut stock = stock;
+        let town_tick = c.get("town").filter(|v| v.is_object()).map(|tv| {
+            let plan = bxp_engine::towntick::idle_plan(&gd, &l, &town, Some(&stage), fo.staff.as_ref().unwrap());
+            let mut st = bxp_engine::towntick::TownTimers::from_save(&plan, &l, &town);
+            let secs = tv["secs"].as_f64().unwrap_or(0.0) as i64;
+            let offline = tv["offline"].as_f64().unwrap_or(0.0) as i64;
+            bxp_engine::towntick::project(&plan, &mut st, secs, offline.min(secs));
+            if stock.is_none() {
+                stock = Some(plan.tiles.iter().map(|t| (t.i, st.held[t.i] as f64)).collect());
+            }
+            hs::TickPack { timer: st.timer, plan, phase: tv["phase"].as_f64(), prev_dt: tv["prev_dt"].as_f64().unwrap_or(1.0 / 240.0) }
+        });
+        let mut p = hs::pack(&field, &crew, stock.as_ref(), ce, sm);
+        p.tick = town_tick.map(std::sync::Arc::new);
         let (lx, [ax, ay]) = super::lxy(&c["launch"]);
         let want_paths = c["paths"].as_bool().unwrap_or(false);
         let frames: Vec<f64> = c["frames"].as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).collect()).unwrap_or_default();
         let rolls: Vec<i64> = c["rolls"].as_array().map(|a| a.iter().filter_map(|x| x.as_i64()).collect()).unwrap_or_default();
+        let launch_frames: Vec<usize> = c["launch_frames"]
+            .as_array()
+            // a bad entry would move every later worker onto another frame: refused, not skipped
+            .map(|a| a.iter().map(|x| x.as_u64().expect("launch_frames: non-negative integers") as usize).collect())
+            .unwrap_or_default();
         let seeds: Vec<u64> =
             c["seeds"].as_array().map(|a| a.iter().filter_map(|x| x.as_u64()).collect()).unwrap_or_else(|| vec![0]);
         let mut runs = Vec::new();
@@ -84,12 +115,13 @@ pub fn cmd_trace(args: &[String]) -> i32 {
             let mut sc = hs::RunScratch::default();
             sc.frames = frames.clone();
             sc.rolls = rolls.clone();
+            sc.launch_frames = launch_frames.clone();
             sc.log = Some(Vec::new());
             let r = hs::run_full(&p, lx, ax, ay, seed, want_paths, None, &mut sc, None, None);
             let log: Vec<Value> = sc.log.as_ref().unwrap().iter().map(ev_json).collect();
             runs.push(json!({"seed": seed, "log": log, "bounces": r.bounces, "took": r.took, "bp": r.bp, "gold": r.gold,
                              "wall_bounces": r.wall_bounces, "duration": r.duration, "ends": r.ends, "wb": r.wb, "wt": r.wt,
-                             "paths": r.paths}));
+                             "paths": r.paths, "ttook": r.ttook, "regrown": r.regrown, "ticks": r.ticks}));
         }
         out.push(json!({"crew": crew.iter().map(|w| w.ch.clone()).collect::<Vec<_>>(), "clock0": p.clock0, "held": p.held,
                         "need": p.need, "walls": field.walls, "runs": runs}));

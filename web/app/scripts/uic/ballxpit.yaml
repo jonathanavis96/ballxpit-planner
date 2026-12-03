@@ -1,0 +1,79 @@
+# ui-clarity (~/code/ui-clarity) config for the BALL x PIT Planner website, built from web/app/dist.
+#   cd ~/code/ui-clarity && .venv/bin/python -m uic.space_audit CONFIG --repo CHECKOUT --out DIR
+# Every screen is built through the demo (the sample town, no save file): see ballxpit_driver.py.
+project: BALL x PIT Planner
+description: >-
+  A free fan-made website for the game BALL x PIT. Open your save (or try the sample town) to see your town, have it search
+  for a better building layout, follow the moves step by step, see the harvest replayed, and put the new layout back into the
+  game, by downloading a new save or with a small helper program on the gaming PC.
+fixture_notes: >-
+  Every screen is the demo: a sample town opened with no file, and in Fully automated a simulated helper. The numbers come
+  from that town and a 10-second search, so judge how they are shown, not whether they are right.
+serve: {root: web/app/dist}
+driver: ballxpit_driver.py
+content_selector: main
+sizes: [1440x900, 390x844]
+critic_size: 1440x900
+gate: {command: ~/bin/gaming-now, busy_exit: 0, poll_seconds: 60, max_wait_minutes: 60}
+plain_words:
+  allow: [BALL, PIT, XP, Steam, Windows, PC, 3D, Wheat, Wood, Stone, Gold]
+  same_thing:
+    - [Buy next, Upgrades]
+    - [helper, script, bot]
+    - [save, save file, meta1.yankai]
+    - [Optimise, search, optimize]
+    - [Your town, Sample town, the town]
+personas:
+  - id: player
+    who: "Sam, 24, plays BALL x PIT and knows its words (harvest, workers, buildings, Veteran's Hut). Not technical; reads short bits between runs, often on a phone."
+tasks:
+  - id: try-demo
+    goal: "Show me what this does without my file."
+    start: start
+    expected_path: [start, town_map, optimise_live, proposal, steps, replay, apply]
+    personas: [player]
+    done_when: "They saw a better layout, how to get there, and how it would go into the game."
+  - id: own-save
+    goal: "Open my save and find a better layout."
+    start: start
+    expected_path: [start, town_map, optimise_live, proposal]
+    personas: [player]
+    done_when: "They see how much better the proposal is."
+  - id: put-in-game
+    goal: "Put the new layout into my game."
+    start: proposal
+    expected_path: [proposal, apply]
+    undo: "Undo on the Town sheet after Use this layout; Download my original (backup) and Restore with the helper."
+    personas: [player]
+    done_when: "They have the new save, or the helper sent it, and know how to go back."
+  - id: connect-helper
+    goal: "Set up the automatic way."
+    start: start_auto
+    expected_path: [start_auto, helper_offline]
+    personas: [player]
+    done_when: "They know what to download and what to do when it does not connect."
+  - id: what-next
+    goal: "What should I buy and whom should I play next?"
+    start: buy_next
+    expected_path: [buy_next, characters]
+    personas: [player]
+    done_when: "They can name the next purchase and the next character."
+screens:
+  - {id: start, title: Start page, build: start, glance: {purpose: "Plans a better town layout for BALL x PIT from your save.", one_thing: "Open your save, or try the demo, to get bigger harvests.", click: "Open your save (or Try the demo)."}}
+  - {id: start_auto, title: Start page, Fully automated picked, build: start_auto, glance: {purpose: "The automatic way: a helper on the gaming PC does the file work.", one_thing: "Download the helper and run it; the page connects.", click: "Download the helper."}}
+  - {id: helper_offline, title: Helper did not answer, build: helper_offline, glance: {purpose: "Connecting to the helper failed.", one_thing: "The helper is not running or not reachable; start it and try again.", click: "Try again (after starting the helper)."}}
+  - {id: bad_file, title: Not a save file, build: bad_file, glance: {purpose: "The file opened is not a save.", one_thing: "That file could not be read; open meta1.yankai.", click: "Open your save again."}}
+  - {id: town_map, title: Town map (demo), build: town_map, glance: {purpose: "Your town's layout and how good it is.", one_thing: "Here is your town, with its score; next, optimise it.", click: "Next in the walk-through (Optimise)."}}
+  - {id: town_3d, title: Town in 3D, build: town_3d, glance: {purpose: "The same town as a 3D model.", one_thing: "Your town, in 3D.", click: "Nothing, or drag to turn it."}}
+  - {id: town_selected, title: Town, a building selected, build: town_selected, glance: {purpose: "One building's details and what it reaches.", one_thing: "What this building does where it stands.", click: "Drag it, or Turn."}}
+  - {id: optimise_live, title: Search running, build: optimise_live, glance: {purpose: "A search for a better layout, running now.", one_thing: "It is searching; the best score so far is going up.", click: "Nothing; wait (or Stop)."}}
+  - {id: proposal, title: Proposal found, build: proposal, glance: {purpose: "The better layout the search found.", one_thing: "This layout makes more per hour than yours.", click: "Use this layout."}}
+  - {id: steps, title: Proposal step by step, build: steps, glance: {purpose: "The moves to make in the game, in order.", one_thing: "Which building to move first, and where.", click: "Play the next step."}}
+  - {id: aim, title: Proposal, how to aim, build: aim, glance: {purpose: "Where to stand and aim for the harvest.", one_thing: "Stand here and aim at this building.", click: "Nothing."}}
+  - {id: replay, title: Harvest replay, build: replay, glance: {purpose: "A harvest played on both layouts.", one_thing: "The proposal brings in more than the town now.", click: "Nothing (or replay)."}}
+  - {id: apply_empty, title: Apply, nothing to write, build: apply_empty, glance: {purpose: "Putting a layout into the game.", one_thing: "Nothing has changed yet, so there is nothing to write; go find a better layout.", click: "Optimise."}}
+  - {id: apply, title: Apply, new layout, build: apply, glance: {purpose: "Putting the new layout into the game.", one_thing: "Download the new save and swap it in.", click: "Download new save."}}
+  - {id: apply_auto, title: Apply with the helper, build: apply_auto, glance: {purpose: "The helper puts the layout into the game.", one_thing: "Send it to the game; backups are kept.", click: "Send to game."}}
+  - {id: harvest, title: Harvest sheet, build: harvest, glance: {purpose: "How to run the next harvest: aim, worker order, construction.", one_thing: "Aim like this and order the workers like this.", click: "Nothing, or Use this for the next harvest."}}
+  - {id: buy_next, title: Buy next, build: buy_next, glance: {purpose: "What to buy next in the town.", one_thing: "The best next purchase.", click: "The top row."}}
+  - {id: characters, title: Characters, build: characters, glance: {purpose: "Which character to play next and blueprints to find.", one_thing: "Play this character next.", click: "Nothing."}}

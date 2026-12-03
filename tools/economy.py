@@ -57,8 +57,9 @@ Harvest burst. With harvest_model 'sim' (the default since 2 December) the harve
 tools/harvest_sim.py through evaluate()'s `harvest` callback: what the launched workers really bounce on, collect,
 build and mine, from tiles that hold what the idle model leaves in them (stock_params). With 'reach' (the old
 proxy) workers collect what the tiles they reach hold (bouncing tiles with a side on the harvest area, wheat inside
-it). One harvest per day and a day passes per run; harvests_per_hour (default 0.5, the 2 December session ran 3
-harvests in 6.5 hours of play) turns it into an hourly figure.
+it). A harvest is allowed again 600 world seconds after the last (BuildingMgr.GetHarvestRefreshLen; no per-day cap,
+so at most 6 an hour); harvests_per_hour (layout.harvest_cadence measures it from the saves; default 0.5, the
+2 December session ran 3 harvests in 6.5 hours of play) turns it into an hourly figure.
 
 Value. One number per layout: sum over resources of rate x value, plus XP/h x value, plus build points per hour on
 exposed scaffolds x value. Values are in gold equivalents and derived from the save (derive_values): a resource is
@@ -83,7 +84,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(__file__))
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# packaged in the helper .exe (packaging/helper.spec) the data folder is in the unpacked bundle, not beside this file
+ROOT = getattr(sys, "_MEIPASS", None) or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 B = json.load(open(os.path.join(ROOT, "data/buildings.json")))
 RES = ("kGold", "kWheat", "kWood", "kStone", "kGem")
 RES_NAME = {"kGold": "gold", "kWheat": "wheat", "kWood": "wood", "kStone": "stone", "kGem": "crystal"}
@@ -91,7 +93,7 @@ HOUSE_TIER_LVLS = (3, 6, 8)   # stored character levels where a house ability ga
 WORKSTATION_FLAG = "IsIdleHarvester"
 
 DEFAULT_OPTS = {
-    "harvests_per_hour": 0.5,     # one harvest per day, a day per run; 2 Dec: 3 harvests in 6.5 h of play
+    "harvests_per_hour": 0.5,     # when the saves cannot measure it; 2 Dec: 3 harvests in 6.5 h of play (game max 6/h)
     "lookahead_levels": 0,        # value a house ability that is this many resident levels away or fewer ...
     "lookahead_discount": 0.5,    # ... at discount ** levels_away
     "planned_house_weight": 0.5,  # XP aura on a house whose resident is not unlocked yet (reserved blueprint)
@@ -461,13 +463,12 @@ def fortress_hub(M, active, built, hv):
     within its range"): (potential, out) for the active Iron Fortress of this stage. out: the build sites (scaffolds,
     upgrades in progress) built in the stage outside its range. potential: build points per harvest the Fortress could
     still hand the sites in its range beyond what this harvest gives them: per site min(its bounces x bonus,
-    fort_site_potential) - the site's own points this harvest (a site takes nothing past its target, so tonight's small
+    the points the site still needs; until 3 Dec the flat fort_site_potential) - the site's own points this harvest (a site takes nothing past its target, so tonight's small
     sites waste most of a busy Fortress's points; the next site in range would not). (0, []) without a simulated
     harvest or an active Fortress."""
     if hv is None:
         return 0.0, []
     bm, src = M["b"], M["src"]
-    cap = M["opts"].get("fort_site_potential", 30.0)
     for k, h in active:
         i, kind = src[k]
         bonus = bm[i].get("fort_bonus")
@@ -479,7 +480,8 @@ def fortress_hub(M, active, built, hv):
             if left <= 0 or j == i or not built >> j & 1:
                 continue
             if h >> j & 1:
-                pot += max(0.0, min(give, cap) - hv["bp_by"][j])
+                # 3 Dec: a site takes no more than it still needs (left), not the flat fort_site_potential
+                pot += max(0.0, min(give, left) - hv["bp_by"][j])
             else:
                 out.append(j)
         return pot, out
@@ -500,16 +502,44 @@ def earning_fortress(M, active, built):
     return None
 
 
-def inert_bounces(M, built, hv):
+def fortress_idle(M, active, built, hv):
+    """The active Iron Fortress's bounces per harvest that give no build point (3 Dec: "it burns up
+    until the site is being built with the number of hits required and then it stops"): a bounce gives +bonus to every
+    site in its range that still needs points, so it earns for max over those sites of left / bonus bounces and the
+    rest are idle; with no site in range every bounce is idle. An estimate from the harvest's means (direct bounces on
+    a site are not taken off: it errs towards fewer idle bounces). (layout index, idle bounces) or None. As engine-rs
+    economy::fortress_idle."""
+    if hv is None:
+        return None
+    bm, src = M["b"], M["src"]
+    for k, h in active:
+        i, kind = src[k]
+        bonus = bm[i].get("fort_bonus")
+        if kind != "aura_scaffold" or not bonus:
+            continue
+        useful = 0.0
+        for j, left in enumerate(M["bp_left"]):
+            if left > 0 and j != i and built >> j & 1 and h >> j & 1:
+                useful = max(useful, left / bonus)
+        return i, max(0.0, hv["bounces"][i] - useful)
+    return None
+
+
+def inert_bounces(M, built, hv, active=()):
     """WALLS THAT EARN (3 Dec: inside the bounce zone, walls with a bounce effect; inert buildings such as
     the Guild Hall, Adventurer's Guild, Necromancer and trophies outside it): the simulated harvest's mean bounces per
-    harvest on the inert buildings built in this stage (building_model 'inert'); 0 without one."""
+    harvest on the inert buildings built in this stage (building_model 'inert'), and the active Iron Fortress's idle
+    ones (fortress_idle: no site in its range, or every one finished; active: the stage's sources and target masks);
+    0 without one."""
     if hv is None:
         return 0.0
     s = 0.0
     for i, m in enumerate(M["b"]):
         if m.get("inert") and built >> i & 1:
             s += hv["bounces"][i]
+    fi = fortress_idle(M, active, built, hv)
+    if fi is not None and built >> fi[0] & 1:
+        s += fi[1]
     return s
 
 

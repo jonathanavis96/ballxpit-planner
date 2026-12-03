@@ -20,7 +20,7 @@ pub const LAUNCH_GAP: f64 = 0.3;
 const BASE_SPEED: f64 = 5.0;
 const ACCEL: f64 = 0.2;
 const MAX_SPEED: f64 = 100.0;
-const PICKUP: f64 = 0.125;
+pub const PICKUP: f64 = 0.125;
 pub const SKIN: f64 = 0.001;
 const MAX_SUBSTEPS: i32 = 10;
 const WHEAT_BOX: f64 = 0.9;
@@ -91,8 +91,8 @@ pub fn scene_walls(tiles: &Tiles) -> Vec<(f64, f64, f64, f64)> {
 /// The nearest wall box along the ray within dist: (t, nx, ny). A box that contains the origin is ignored
 /// (Physics2DSettings.m_QueriesStartInColliders = false).
 #[inline]
-fn wall_hit(wl: &[f64], x: f64, y: f64, dx: f64, dy: f64, dist: f64) -> Option<(f64, f64, f64)> {
-    let mut best: Option<(f64, f64, f64)> = None;
+fn wall_hit(wl: &[f64], x: f64, y: f64, dx: f64, dy: f64, dist: f64) -> Option<(f64, f64, f64, f64)> {
+    let mut best: Option<(f64, f64, f64, f64)> = None;
     for b in wl.as_chunks::<4>().0 {
         let (x0, y0, x1, y1) = (b[0], b[1], b[2], b[3]);
         if x >= x0 && x <= x1 && y >= y0 && y <= y1 {
@@ -116,10 +116,15 @@ fn wall_hit(wl: &[f64], x: f64, y: f64, dx: f64, dy: f64, dist: f64) -> Option<(
         } else {
             (f64::NEG_INFINITY, f64::INFINITY, 0.0)
         };
-        let (te, nx, ny) = if ta > ua { (ta, na, 0.0) } else { (ua, 0.0, nb) };
+        // the face's coordinate too (x0 / x1 / y0 / y1), for the f32 ray cast (Pack.exact32)
+        let (te, nx, ny, face) = if ta > ua {
+            (ta, na, 0.0, if dx > 0.0 { x0 } else { x1 })
+        } else {
+            (ua, 0.0, nb, if dy > 0.0 { y0 } else { y1 })
+        };
         let tl = if tb < ub { tb } else { ub };
         if te <= tl && te >= 0.0 && te <= dist && best.is_none_or(|h| te < h.0) {
-            best = Some((te, nx, ny));
+            best = Some((te, nx, ny, face));
         }
     }
     best
@@ -349,6 +354,11 @@ pub struct FieldOpts {
     pub open_bottom: bool,
     /// The walls as WALL cells on the grid edges (the model until 3 Dec 2026) instead of the scene's boxes.
     pub grid_walls: bool,
+    /// Move the balls in f32 as the game does (BaseMgr.MoveBalls + Box2D's f32 ray casts): the hit, the reflection, the
+    /// 0.001 skin, the distance and the speed rounded as the game rounds them. Off: f64 (the search's model).
+    pub exact_f32: bool,
+    /// Count each building's hits inside wedges (RunResult.wedge, Ensemble.wedge; wedge.rs): the --wedge prototype.
+    pub wedge: bool,
 }
 
 /// harvest_sim.circle_overlay_cells: cells outside b's footprint its circle collider reaches into (the Guild Hall's and
@@ -391,6 +401,9 @@ pub struct Field {
     pub frame_jitter: f64,
     pub frame_double: f64,
     pub frame_triple: f64,
+    pub exact_f32: bool,
+    /// FieldOpts.wedge
+    pub wedge: bool,
     pub minx: i64,
     pub maxx: i64,
     pub miny: i64,
@@ -406,6 +419,9 @@ pub struct Field {
     pub cells: FxIndexMap<i64, i32>,
     /// tile key -> a circle building whose circle reaches into the cell from outside its footprint.
     pub ov: FxIndexMap<i64, usize>,
+    /// FieldOpts.exact_f32 only: the f32 Box2D edge of each outline face of a rotated building, by (cell x, cell y,
+    /// face 0 -x / 1 +x / 2 -y / 3 +y): [start vertex x, y, normal x, y] (rot_edges).
+    pub redge: FxHashMap<(i64, i64, u8), [f32; 4]>,
     pub kind: Vec<Option<Kind>>,
     pub circ: Vec<Option<(f64, f64, f64)>>,
     pub boxes: Vec<Option<(f64, f64, f64, f64)>>,
@@ -461,6 +477,8 @@ impl Field {
             frame_jitter,
             frame_double,
             frame_triple,
+            exact_f32: opts.exact_f32,
+            wedge: opts.wedge,
             minx,
             maxx,
             miny,
@@ -474,6 +492,7 @@ impl Field {
             walls: if opts.grid_walls { Vec::new() } else { scene_walls(tiles) },
             cells,
             ov: FxIndexMap::default(),
+            redge: FxHashMap::default(),
             kind: vec![None; n],
             circ: vec![None; n],
             boxes: vec![None; n],
@@ -572,6 +591,16 @@ impl Field {
                 }
             } else {
                 f.kind[i] = Some(Kind::Sq);
+                if opts.exact_f32 && b.rot.rem_euclid(4) != 0 {
+                    // a BoxCollider2D (collider 0) is the whole rotated footprint box (tile size x 1.125, centred like
+                    // centre()), whatever cells its grid marks; a polygon follows the cells
+                    let cs: Vec<(i64, i64)> = if rec.collider == Some(0) {
+                        (b.x..b.x + fp.w).flat_map(|x| (b.y..b.y + fp.h).map(move |y| (x, y))).collect()
+                    } else {
+                        cells_of(gd, b)
+                    };
+                    f.redge.extend(rot_edges(&cs, (cx, cy), b.rot));
+                }
             }
             for (x, y) in cells_of(gd, b) {
                 f.cells.insert(tkey(x, y), i as i32);
@@ -759,13 +788,42 @@ pub struct Pack {
     /// The share of frames of 2x and 3x the frame time (Field.frame_double / frame_triple).
     pub fdbl: f64,
     pub ftri: f64,
+    /// FieldOpts.exact_f32
+    pub exact32: bool,
+    /// FieldOpts.wedge
+    pub wedge: bool,
     pub bottom_top: f64,
     pub player_y: f64,
     pub top: f64,
     pub left: f64,
     pub right: f64,
     pub chars: Vec<String>,
+    /// A Gatherer's Hut's run (harvest_sim.mini_pack, gatherer.rs): launched at y `ly` (the hut's centre; a harvest
+    /// launches at player_y), the bounce counts start at `b0`, and with `mini` no mastery or Haunted House adds clock
+    /// and a bounce on building `own` ends the worker (WorkerHitBuilding -> RemoveWorker). -1: none.
+    pub ly: f64,
+    pub own: i32,
+    pub mini: bool,
+    pub b0: Vec<i32>,
+    /// Field.redge (exact32 only).
+    pub redge: FxHashMap<(i64, i64, u8), [f32; 4]>,
+    /// The town's idle tick during the harvest (towntick.rs): regrowth and harvester takes on the world clock. None: the
+    /// stock only changes by the workers (as before 3 Dec; the search and Python's harvest_sim).
+    pub tick: Option<std::sync::Arc<TickPack>>,
 }
+
+/// What the town tick needs in a harvest: the plan, the timers at the launch (towntick::project from the save), and the
+/// world clock's fractional progress at the first frame (None: drawn from the run seed, uniform) and the frame before's dt.
+#[derive(Clone, Debug)]
+pub struct TickPack {
+    pub plan: crate::towntick::IdlePlan,
+    pub timer: Vec<i32>,
+    pub phase: Option<f64>,
+    pub prev_dt: f64,
+}
+
+/// The tick-phase stream is splitmix64 seeded with (run seed XOR this).
+pub const TICK_SALT: u64 = 0x8CB92BA72F3D8DD7;
 
 /// JS Int32Array element conversion (ToInt32) of a float.
 #[inline]
@@ -877,6 +935,8 @@ pub fn pack(field: &Field, crew: &[Worker], stock: Option<&Stock>, clock_extra: 
         dt: 1.0 / field.fps,
         jit: if field.frame_jitter != 0.0 && !field.frame_jitter.is_nan() { field.frame_jitter } else { 0.0 },
         fdbl: field.frame_double,
+        exact32: field.exact_f32,
+        wedge: field.wedge,
         ftri: field.frame_triple,
         bottom_top: field.bottom_top,
         player_y: field.player_y,
@@ -884,6 +944,12 @@ pub fn pack(field: &Field, crew: &[Worker], stock: Option<&Stock>, clock_extra: 
         left: field.oob_left,
         right: field.oob_right,
         chars: crew.iter().map(|w| w.ch.clone()).collect(),
+        ly: field.player_y,
+        own: -1,
+        mini: false,
+        b0: vec![0; n],
+        redge: field.redge.clone(),
+        tick: None,
     };
     for (&k, &i) in &field.ov {
         let gx = tx(k) - gx0;
@@ -1032,6 +1098,8 @@ pub struct PackBuilder {
 impl PackBuilder {
     pub fn new(gd: &GameData, field: &Field, layout: &[Bld], crew: &[Worker], clock_extra: f64, speed_mult: f64) -> PackBuilder {
         let p0 = pack(field, crew, None, clock_extra, speed_mult);
+        // build() moves buildings but keeps p0's rotated f32 edges (Field.redge, keyed by the first layout's cells)
+        assert!(p0.redge.is_empty(), "PackBuilder does not support FieldOpts.exact_f32 (Pack.redge is not rebuilt)");
         let mut base_grid = vec![EMPTY; (p0.gw * p0.gh) as usize];
         for (&k, &sh) in &field.cells {
             let gx = tx(k) - p0.gx0;
@@ -1268,6 +1336,17 @@ pub struct RunResult {
     pub paths: Option<Vec<Vec<[f64; 3]>>>,
     pub wb: Vec<i32>,
     pub wt: Vec<i32>,
+    /// Per building, its hits inside wedges (wedge.rs: runs of MIN_LEGS bounces of one worker, each within LEG_MAX of
+    /// the last, a wall among them); empty unless Pack.wedge.
+    pub wedge: Vec<i32>,
+    /// Per building, its hits outside wedges, each weighted by the worker's launch speed over its speed after the hit
+    /// (the share of a launch-speed bounce's time it took); empty unless Pack.wedge.
+    pub slow: Vec<f64>,
+    /// Pack.tick: per tile, the units harvesters took from it during the harvest (the harvest's tally counts them), and
+    /// the units it regrew; the town ticks in the harvest. Empty / 0 without Pack.tick.
+    pub ttook: Vec<i32>,
+    pub regrown: Vec<i32>,
+    pub ticks: i32,
 }
 
 /// One event of a traced harvest for tools/trace_check.py (RunScratch.log): kind and fields as harvest_sim.run_py's
@@ -1293,6 +1372,14 @@ pub struct TraceEv {
 pub struct RunScratch {
     pub frames: Vec<f64>,
     pub rolls: Vec<i64>,
+    /// The game's launch frames (indices into frames, per worker in launch order) in place of LAUNCH_GAP, while they last.
+    pub launch_frames: Vec<usize>,
+    /// The world clock's progress at the first frame (Pack.tick), in place of TickPack.phase and the seed's draw.
+    pub tick_phase: Option<f64>,
+    /// In place of the run seed for the frame-time stream and for the Gold Mine rolls (forecast: which source makes a
+    /// range).
+    pub frame_seed: Option<u64>,
+    pub roll_seed: Option<u64>,
     pub log: Option<Vec<TraceEv>>,
     bx: Vec<f64>,
     by: Vec<f64>,
@@ -1370,20 +1457,34 @@ pub fn run_full(
     let mut done = vec![0u8; n];
     let mut town_mult = p.town_mult;
     let mut rk_on = false; // a Road Keeper completed: later launches use BASE_SPEED x town_mult x w_mult
-    let mut bounces = vec![0i32; n];
+    let mut bounces = p.b0.clone();
     let mut took = vec![0i32; n];
     let mut bp = vec![0i32; n];
     let mut gold: i64 = 0;
     let mut wallb: i64 = 0;
-    let mut rng: u64 = seed;
-    let mut frs: u64 = seed ^ FRAME_SALT; // frame-time stream (p.jit > 0)
+    let mut rng: u64 = sc.roll_seed.unwrap_or(seed);
+    let mut frs: u64 = sc.frame_seed.unwrap_or(seed) ^ FRAME_SALT; // frame-time stream (p.jit > 0)
     let jit = p.jit;
     let mut clock = p.clock0;
     let dt0 = p.dt;
     let an = (ax0 * ax0 + ay0 * ay0).sqrt();
-    let ax = ax0 / an;
-    let ay = ay0 / an;
+    // f32 (Pack.exact32): the aim as given, rounded to f32 (the game does not normalise LastHarvestAim: the first ball's
+    // aim is its bits, 1 - 1e-7 long); an aim that is not a unit vector (a search's) is normalised first
+    let (ax, ay) = if p.exact32 {
+        let (ux, uy) = if (an - 1.0).abs() > 1e-6 { (ax0 / an, ay0 / an) } else { (ax0, ay0) };
+        (ux as f32 as f64, uy as f32 as f64)
+    } else {
+        (ax0 / an, ay0 / an)
+    };
     let nw = p.nw;
+    // Pack.wedge: per worker its current run of short legs (last position, legs, a wall in it, the buildings hit)
+    let mut wedge: Vec<i32> = if p.wedge { vec![0; n] } else { Vec::new() };
+    let mut w_last: Vec<(f64, f64)> = if p.wedge { vec![(f64::NAN, f64::NAN); nw] } else { Vec::new() };
+    let mut w_len: Vec<usize> = if p.wedge { vec![0; nw] } else { Vec::new() };
+    let mut w_wall: Vec<bool> = if p.wedge { vec![false; nw] } else { Vec::new() };
+    let mut w_hit: Vec<Vec<(i32, f64)>> = if p.wedge { vec![Vec::new(); nw] } else { Vec::new() };
+    let mut w_v0: Vec<f64> = if p.wedge { vec![0.0; nw] } else { Vec::new() };
+    let mut slow: Vec<f64> = if p.wedge { vec![0.0; n] } else { Vec::new() };
     let mast_n = &mut sc.mast_n;
     mast_n.clear();
     mast_n.resize(nw * 5, 0);
@@ -1408,10 +1509,28 @@ pub fn run_full(
     let bt = p.bottom_top;
     let frames = &sc.frames;
     let rolls = &sc.rolls;
+    let launch_frames = &sc.launch_frames;
     let log = &mut sc.log;
     let mut fi = 0usize;
     let mut roll_i = 0usize;
     let walls = !p.wl.is_empty();
+    // Pack.tick: the town ticks on the world clock (towntick.rs) before the frame's movement (WorldTimeMgr.Update runs
+    // before TimeMgr.MyUpdate, whose fixed updaters move the balls)
+    let mut ttook: Vec<i32> = Vec::new();
+    let mut regrown: Vec<i32> = Vec::new();
+    let mut ticks = 0i32;
+    let mut ttimer: Vec<i32> = Vec::new();
+    let mut wclock = crate::towntick::WorldClock::new(0.0, dt0);
+    if let Some(tp) = p.tick.as_deref() {
+        ttook = vec![0; n];
+        regrown = vec![0; n];
+        ttimer = tp.timer.clone();
+        let phase = sc.tick_phase.or(tp.phase).unwrap_or_else(|| {
+            let mut st = seed ^ TICK_SALT;
+            (splitmix(&mut st) >> 11) as f64 * 1.1102230246251565e-16
+        });
+        wclock = crate::towntick::WorldClock::new(phase, tp.prev_dt);
+    }
     loop {
         // TimeMgr.MyUpdate: the frame's own delta (the game's when a memory trace gives it); a frame of at least the
         // fixed step runs min(3, floor(frame / step)) fixed updates of frame / n each (audit #4)
@@ -1434,19 +1553,56 @@ pub fn run_full(
                 }
             }
         }
+        if let Some(tp) = p.tick.as_deref() {
+            for _ in 0..wclock.frame(dt) {
+                ticks += 1;
+                if let Some(lg) = log.as_mut() {
+                    lg.push(TraceEv { kind: 9, t, w: -1, s: -1, a: ticks as f64, b: 0.0 });
+                }
+                let done_ = &done;
+                crate::towntick::tick(&tp.plan, held, &mut ttimer, true, &|i| done_[i] != 0, &mut |e| match e {
+                    crate::towntick::TickEv::Take { h, tile: j, units: a, left } => {
+                        ttook[j] += a;
+                        if left <= 0 && (kind[j] == 1 || kind[j] == 2) {
+                            alive[j] = 0;
+                        }
+                        if let Some(lg) = log.as_mut() {
+                            lg.push(TraceEv { kind: 10, t, w: h as i32, s: j as i32, a: a as f64, b: left as f64 });
+                        }
+                    }
+                    crate::towntick::TickEv::Regrow { tile: j, now } => {
+                        regrown[j] += 1;
+                        if kind[j] == 1 || kind[j] == 2 {
+                            alive[j] = 1;
+                        }
+                        if let Some(lg) = log.as_mut() {
+                            lg.push(TraceEv { kind: 11, t, w: -1, s: j as i32, a: now as f64, b: 0.0 });
+                        }
+                    }
+                });
+            }
+        }
         let npass = if dt >= FIXED_STEP { ((dt / FIXED_STEP).floor() as i64).min(MAX_PASSES) } else { 1 };
         let pdt = dt / npass as f64;
-        if nxt < nw && t - last >= LAUNCH_GAP {
-            bx.push(lx);
-            by.push(p.player_y);
+        let launch = if nxt < launch_frames.len() && launch_frames[nxt] < frames.len() {
+            fi > launch_frames[nxt]
+        } else {
+            t - last >= LAUNCH_GAP
+        };
+        if nxt < nw && launch {
+            bx.push(if p.exact32 { lx as f32 as f64 } else { lx });
+            by.push(if p.exact32 { p.ly as f32 as f64 } else { p.ly });
             bdx.push(ax);
             bdy.push(ay);
             bsp.push(if rk_on { BASE_SPEED * town_mult * p.w_mult[nxt] } else { p.w_speed[nxt] });
+            if p.wedge {
+                w_v0[nxt] = *bsp.last().unwrap();
+            }
             bflag.push(0);
             btouch.push(Vec::new());
             bw.push(nxt);
             if let Some(ps) = paths.as_mut() {
-                ps[nxt].push([lx, p.player_y, t]);
+                ps[nxt].push([lx, p.ly, t]);
             }
             if let Some(lg) = log.as_mut() {
                 lg.push(TraceEv { kind: 0, t, w: nxt as i32, s: -1, a: *bsp.last().unwrap(), b: 0.0 });
@@ -1458,16 +1614,25 @@ pub fn run_full(
             let mut k = 0usize;
             while k < bx.len() {
                 let wi = bw[k];
-                let mut dist = bsp[k] * pdt;
+                let mut dist = if p.exact32 { ((bsp[k] as f32) * (pdt as f32)) as f64 } else { bsp[k] * pdt };
                 let mut sub = 0;
                 let mut removed = false;
                 while dist > 0.0 && sub < MAX_SUBSTEPS {
                     let (x, y, dx, dy) = (bx[k], by[k], bdx[k], bdy[k]);
-                    let tx_ = x + dx * dist;
-                    let ty_ = y + dy * dist;
+                    let (tx_, ty_) = if p.exact32 {
+                        // MoveBalls: aim x dist + pos, per component, in f32
+                        (((dx as f32) * (dist as f32) + x as f32) as f64, ((dy as f32) * (dist as f32) + y as f32) as f64)
+                    } else {
+                        (x + dx * dist, y + dy * dist)
+                    };
                     // ---- raycast (grid DDA)
                     let mut hit_s = EMPTY;
                     let (mut th, mut hnx, mut hny) = (0.0f64, 0.0f64, 0.0f64);
+                    // what was hit, for the f32 cast (Pack.exact32): 1 a box face at coordinate hface (normal hnx, hny),
+                    // 2 the circle of building hcirc
+                    let (mut hkind, mut hface, mut hcirc) = (0u8, 0.0f64, 0usize);
+                    // a rotated building's f32 edge for that face (Pack.redge), else None
+                    let mut hedge: Option<[f32; 4]> = None;
                     let mut cx = (x / TILE + 0.5).floor() as i64;
                     let mut cy = (y / TILE + 0.5).floor() as i64;
                     let (sx, mut tmx, tdx): (i64, f64, f64);
@@ -1564,19 +1729,34 @@ pub fn run_full(
                                         th = tt;
                                         hnx = (x + dx * tt - p.cx[su]) / r;
                                         hny = (y + dy * tt - p.cy[su]) / r;
+                                        hkind = 2;
+                                        hcirc = su;
+                                        hedge = None;
                                         found = true;
                                     }
                                 }
                             } else if !first {
                                 hit_s = s;
                                 th = t_in;
+                                // the cell box's face, in f32 as the game's collider: cell x 1.125 -+ 0.5625
+                                const T32: f32 = TILE as f32;
+                                const H32: f32 = (TILE / 2.0) as f32;
                                 if axis == 1 {
                                     hnx = -(sx as f64);
                                     hny = 0.0;
+                                    hface = ((cx as f32) * T32 - (sx as f32) * H32) as f64;
                                 } else {
                                     hnx = 0.0;
                                     hny = -(sy as f64);
+                                    hface = ((cy as f32) * T32 - (sy as f32) * H32) as f64;
                                 }
+                                hkind = 1;
+                                hedge = if p.exact32 && !p.redge.is_empty() {
+                                    let face = if axis == 1 { if sx > 0 { 0 } else { 1 } } else if sy > 0 { 2 } else { 3 };
+                                    p.redge.get(&(cx, cy, face)).copied()
+                                } else {
+                                    None
+                                };
                                 found = true;
                             }
                         }
@@ -1596,6 +1776,9 @@ pub fn run_full(
                                     th = tt;
                                     hnx = (x + dx * tt - p.cx[ou]) / r;
                                     hny = (y + dy * tt - p.cy[ou]) / r;
+                                    hkind = 2;
+                                    hcirc = ou;
+                                    hedge = None;
                                     found = true;
                                 }
                             }
@@ -1618,27 +1801,44 @@ pub fn run_full(
                     }
                     // ---- the scene's wall boxes (audit #3)
                     if walls && near_wall {
-                        if let Some((tw, wx, wy)) = wall_hit(&p.wl, x, y, dx, dy, dist) {
-                            if hit_s == EMPTY || tw < th {
+                        if let Some((tw, wx, wy, wf)) = wall_hit(&p.wl, x, y, dx, dy, dist) {
+                            let first = if p.exact32 && hit_s != EMPTY {
+                                before32(p, x, y, dx, dy, dist, tw, wf, wx, wy, th, hkind, hface, hcirc, hnx, hny, hedge)
+                            } else {
+                                hit_s == EMPTY || tw < th
+                            };
+                            if first {
                                 hit_s = WALL;
                                 th = tw;
                                 hnx = wx;
                                 hny = wy;
+                                hkind = 1;
+                                hface = wf;
+                                hedge = None;
                             }
                         }
                     }
                     // ---- the bottom wall: the plane y = bt, unless the ray starts below it (inside the collider)
                     if !skipb && dy < 0.0 {
                         let tb = (bt - y) / dy;
-                        if tb <= dist && (hit_s == EMPTY || tb < th) {
+                        let first = if p.exact32 && hit_s != EMPTY && tb <= dist {
+                            before32(p, x, y, dx, dy, dist, tb, bt, 0.0, 1.0, th, hkind, hface, hcirc, hnx, hny, hedge)
+                        } else {
+                            hit_s == EMPTY || tb < th
+                        };
+                        if tb <= dist && first {
                             hit_s = BOTTOM;
                             th = tb;
                             hnx = 0.0;
                             hny = 1.0;
+                            hkind = 1;
+                            hface = bt;
+                            hedge = None;
                         }
                     }
                     // ---- hit handling
                     let (nx_, ny_);
+                    let mut home = false;
                     if hit_s == EMPTY {
                         nx_ = tx_;
                         ny_ = ty_;
@@ -1671,7 +1871,7 @@ pub fn run_full(
                                     }
                                     wt[ri] += amt;
                                     let ml = p.w_mast[ri];
-                                    if ml != 0 && mast_n[ri] < MASTER_MAX {
+                                    if ml != 0 && !p.mini && mast_n[ri] < MASTER_MAX {
                                         mast_n[ri] += 1;
                                         clock += MASTER_SECS * ml as f64;
                                     }
@@ -1761,7 +1961,7 @@ pub fn run_full(
                                             bsp[k] *= ea_;
                                         }
                                     } else if e == 3 {
-                                        if bounces[su] < el_ {
+                                        if bounces[su] < el_ && !p.mini {
                                             clock += ea_;
                                         }
                                     } else {
@@ -1800,6 +2000,9 @@ pub fn run_full(
                                 bounce = false;
                             }
                             bounces[su] += 1;
+                            if s == p.own {
+                                home = true;
+                            }
                         }
                         // BallObj.NumBounces counts real bounces only, not pierced hits (audit #7)
                         if bounce {
@@ -1809,6 +2012,16 @@ pub fn run_full(
                             nx_ = tx_;
                             ny_ = ty_;
                             dist = 0.0;
+                        } else if p.exact32 {
+                            let (nx3, ny3, rx3, ry3, d3) = exact_bounce(p, x, y, dx, dy, dist, th, hkind, hface, hcirc, hnx, hny, hedge);
+                            bdx[k] = rx3;
+                            bdy[k] = ry3;
+                            nx_ = nx3;
+                            ny_ = ny3;
+                            dist = d3;
+                            let sp = (bsp[k] as f32) + (ACCEL as f32);
+                            bsp[k] = (if sp < MAX_SPEED as f32 { sp } else { MAX_SPEED as f32 }) as f64;
+                            bflag[k] = 1;
                         } else {
                             let hx = x + dx * th;
                             let hy = y + dy * th;
@@ -1829,6 +2042,15 @@ pub fn run_full(
                             bsp[k] = if sp < MAX_SPEED { sp } else { MAX_SPEED };
                             bflag[k] = 1;
                         }
+                    }
+                    // ---- a mini-harvest worker that bounces on its own hut is removed (WorkerHitBuilding -> RemoveWorker)
+                    if home {
+                        removed = true;
+                        ends[wi] = -t - 1e-9;
+                        if let Some(ps) = paths.as_mut() {
+                            ps[wi].push([nx_, ny_, t]);
+                        }
+                        break;
                     }
                     // ---- bounds: below PlayerY while moving down; the top, left and right lines whatever the direction
                     // (MoveBalls 0x180488CD7..0x180488D45, audit #21)
@@ -1899,7 +2121,7 @@ pub fn run_full(
                                 }
                                 wt[ri] += amt;
                                 let ml = p.w_mast[ri];
-                                if ml != 0 && mast_n[ri] < MASTER_MAX {
+                                if ml != 0 && !p.mini && mast_n[ri] < MASTER_MAX {
                                     mast_n[ri] += 1;
                                     clock += MASTER_SECS * ml as f64;
                                 }
@@ -1920,9 +2142,29 @@ pub fn run_full(
                         }
                         if let Some(lg) = log.as_mut() {
                             lg.push(TraceEv { kind: 2, t, w: wi as i32, s: hit_s, a: nx_, b: ny_ });
+                            lg.push(TraceEv { kind: 8, t, w: wi as i32, s: hit_s, a: bdx[k], b: bdy[k] });
                         }
                         if let Some(a) = at_log.as_mut() {
                             a.push((t, wi, hit_s, nx_, ny_));
+                        }
+                        if p.wedge {
+                            let (px, py) = w_last[wi];
+                            if (nx_ - px).hypot(ny_ - py) < crate::wedge::LEG_MAX {
+                                w_len[wi] += 1;
+                            } else {
+                                wedge_flush(&mut wedge, &mut slow, &w_hit[wi], w_len[wi], w_wall[wi]);
+                                w_len[wi] = 1;
+                                w_wall[wi] = false;
+                                w_hit[wi].clear();
+                            }
+                            if hit_s < 0 {
+                                w_wall[wi] = true;
+                            } else {
+                                let wt_ = w_v0[wi] / bsp[k];
+                                slow[hit_s as usize] += wt_;
+                                w_hit[wi].push((hit_s, wt_));
+                            }
+                            w_last[wi] = (nx_, ny_);
                         }
                     }
                     sub += 1;
@@ -1957,7 +2199,21 @@ pub fn run_full(
         }
     }
     sc.at_log = at_log;
-    RunResult { bounces, took, bp, gold, wall_bounces: wallb, duration: t, ends, paths, wb, wt }
+    for w in 0..w_len.len() {
+        wedge_flush(&mut wedge, &mut slow, &w_hit[w], w_len[w], w_wall[w]);
+    }
+    RunResult { bounces, took, bp, gold, wall_bounces: wallb, duration: t, ends, paths, wb, wt, wedge, slow, ttook, regrown, ticks }
+}
+
+/// A run of short legs is a wedge when it is MIN_LEGS long with a wall in it: its building hits go to `wedge` and come
+/// out of `slow`.
+fn wedge_flush(wedge: &mut [i32], slow: &mut [f64], hits: &[(i32, f64)], legs: usize, wall: bool) {
+    if legs >= crate::wedge::MIN_LEGS && wall {
+        for &(s, w) in hits {
+            wedge[s as usize] += 1;
+            slow[s as usize] -= w;
+        }
+    }
 }
 
 // ---------------------------------------------------------------- launches
@@ -2203,12 +2459,22 @@ pub struct Ensemble {
     pub runs: usize,
     /// Per building, the share of the runs that bounced on it (wheat: touched it) at least once.
     pub hit: Vec<f64>,
+    /// Runs left out of the means because a trapped worker lifted them (aggregate_runs_trap); 0 otherwise.
+    pub trapped: usize,
+    /// Per building, its mean hits inside wedges (RunCore.wedge) and its mean speed-weighted hits outside them
+    /// (RunCore.slow); empty unless the runs counted them (Pack.wedge).
+    pub wedge: Vec<f64>,
+    pub slow: Vec<f64>,
 }
 
 impl Ensemble {
     pub fn to_json(&self) -> Value {
-        json!({"collected": self.collected, "bp": self.bp, "gold": self.gold, "bounces": self.bounces,
-               "took": self.took, "bp_by": self.bp_by, "runs": self.runs, "hit": self.hit})
+        let mut v = json!({"collected": self.collected, "bp": self.bp, "gold": self.gold, "bounces": self.bounces,
+               "took": self.took, "bp_by": self.bp_by, "runs": self.runs, "hit": self.hit});
+        if self.trapped > 0 {
+            v["trapped"] = json!(self.trapped);
+        }
+        v
     }
 }
 
@@ -2225,6 +2491,24 @@ pub fn ensemble_stock(
     speed_mult: f64,
     launches: Option<Vec<LaunchXY>>,
     p0: Option<&Pack>,
+) -> Ensemble {
+    ensemble_stock_trap(field, crew, launch, stock_params, runs, seed, clock_extra, speed_mult, launches, p0, None)
+}
+
+/// ensemble_stock under the score's trap check (aggregate_runs_trap; None: ensemble_stock).
+#[allow(clippy::too_many_arguments)]
+pub fn ensemble_stock_trap(
+    field: &Field,
+    crew: &[Worker],
+    launch: LaunchXY,
+    stock_params: &[StockParam],
+    runs: usize,
+    seed: i64,
+    clock_extra: f64,
+    speed_mult: f64,
+    launches: Option<Vec<LaunchXY>>,
+    p0: Option<&Pack>,
+    rule: Option<&TrapRule>,
 ) -> Ensemble {
     let ls = launches.unwrap_or_else(|| jitter_launches(launch, runs, seed, None, None));
     let owned;
@@ -2249,9 +2533,10 @@ pub fn ensemble_stock(
             };
         }
         let rr = run_with(p, lx, ax, ay, (seed * 1000 + k as i64) as u64, false, Some(&held), &mut sc);
-        results.push(RunCore { bounces: rr.bounces, took: rr.took, bp: rr.bp, gold: rr.gold });
+        results.push(RunCore::of(rr));
     }
-    aggregate_runs(&field.res, n, results.iter())
+    let refs: Vec<&RunCore> = results.iter().collect();
+    aggregate_runs_trap(&field.res, n, &refs, rule)
 }
 
 /// The parts of a run the ensemble means use.
@@ -2261,6 +2546,63 @@ pub struct RunCore {
     pub took: Vec<i32>,
     pub bp: Vec<i32>,
     pub gold: i64,
+    /// The most bounces (walls included) any worker made in the run (TrapRule).
+    pub max_wb: i32,
+    /// RunResult.wedge and .slow (empty unless Pack.wedge)
+    pub wedge: Vec<i32>,
+    pub slow: Vec<f64>,
+}
+
+impl RunCore {
+    pub fn of(r: RunResult) -> RunCore {
+        RunCore { max_wb: r.wb.iter().copied().max().unwrap_or(0), bounces: r.bounces, took: r.took, bp: r.bp, gold: r.gold, wedge: r.wedge, slow: r.slow }
+    }
+}
+
+/// The trap check of the score (EconOpts trap_bounces; layout.trap_runs): a run whose max_wb passes `limit` has a
+/// worker wedged (layout.TRAP_BOUNCES). Its value (gold equivalents, as trap_runs: units taken x the value of their
+/// resource, build points, gold) is compared with the other runs'.
+#[derive(Clone, Debug)]
+pub struct TrapRule {
+    pub limit: i32,
+    /// Per building (layout index): the value of one unit taken from it (0 for a building with no resource).
+    pub w_took: Vec<f64>,
+    pub w_bp: f64,
+    pub w_gold: f64,
+}
+
+impl TrapRule {
+    fn value(&self, r: &RunCore) -> f64 {
+        let mut v = 0.0;
+        for (i, &t) in r.took.iter().enumerate() {
+            if t != 0 {
+                v += self.w_took.get(i).copied().unwrap_or(0.0) * t as f64;
+            }
+        }
+        v + self.w_bp * r.bp.iter().map(|&b| b as f64).sum::<f64>() + self.w_gold * r.gold as f64
+    }
+}
+
+/// aggregate_runs under the trap check: when some runs trap a worker (rule.limit) and they lift the mean value above
+/// the other runs' (layout.trap_runs: gain > 0), the ensemble is the mean of the other runs only, and `trapped` says
+/// how many runs were left out; else aggregate_runs of every run (bit-identical; trapped 0). No rule: aggregate_runs.
+pub fn aggregate_runs_trap<'r>(res_of: &[Option<String>], n: usize, results: &[&'r RunCore], rule: Option<&TrapRule>) -> Ensemble {
+    if let Some(rule) = rule {
+        let trapped: Vec<bool> = results.iter().map(|r| r.max_wb > rule.limit).collect();
+        let k = trapped.iter().filter(|&&t| t).count();
+        if k > 0 && k < results.len() {
+            let vals: Vec<f64> = results.iter().map(|r| rule.value(r)).collect();
+            let mean = vals.iter().sum::<f64>() / vals.len() as f64;
+            let clean: Vec<f64> = vals.iter().zip(&trapped).filter(|(_, &t)| !t).map(|(v, _)| *v).collect();
+            let mean_clean = clean.iter().sum::<f64>() / clean.len() as f64;
+            if mean > mean_clean {
+                let mut e = aggregate_runs(res_of, n, results.iter().zip(&trapped).filter(|(_, &t)| !t).map(|(r, _)| *r));
+                e.trapped = k;
+                return e;
+            }
+        }
+    }
+    aggregate_runs(res_of, n, results.iter().copied())
 }
 
 /// harvest_sim.aggregate_runs: ensemble_stock's means over runs, in the order given (bit-identical to a fresh ensemble).
@@ -2271,7 +2613,17 @@ pub fn aggregate_runs<'r>(res_of: &[Option<String>], n: usize, results: impl Ite
     let mut acc_h = vec![0.0f64; n];
     let mut gold = 0.0f64;
     let mut m_ = 0usize;
+    let mut acc_w: Vec<f64> = Vec::new();
+    let mut acc_s: Vec<f64> = Vec::new();
     for rr in results {
+        if !rr.wedge.is_empty() {
+            acc_w.resize(n, 0.0);
+            acc_s.resize(n, 0.0);
+            for i in 0..n {
+                acc_w[i] += rr.wedge[i] as f64;
+                acc_s[i] += rr.slow[i];
+            }
+        }
         for i in 0..n {
             acc_b[i] += rr.bounces[i] as f64;
             acc_t[i] += rr.took[i] as f64;
@@ -2304,7 +2656,200 @@ pub fn aggregate_runs<'r>(res_of: &[Option<String>], n: usize, results: impl Ite
         bp_by: acc_p.iter().map(|v| v / m).collect(),
         runs: m_,
         hit: acc_h.iter().map(|v| v / m).collect(),
+        trapped: 0,
+        wedge: acc_w.iter().map(|v| v / m).collect(),
+        slow: acc_s.iter().map(|v| v / m).collect(),
     }
+}
+
+/// The f32 quaternion (z, w) of a rotated building's collider transform, per rot 1..3 (index 0 unused), fitted on the
+/// traced harvests of 3 Dec (sim-trace-4). BuildingObj.SetRot sets MeshWrapper's localEulerAngles to (0, 0, rot x -90)
+/// and gives ColWrapper (the colliders' transform) the angles read back from MeshWrapper: 270, 180, 90. Rot 2 is
+/// Quaternion.Euler(0, 0, 180) correctly rounded (sin 1, cos -4.371139e-8: a +180 rotation, not -180). For rot 1 and 3
+/// both components are 0.70710683, one ulp above the correctly rounded sin/cos of 45 degrees (Unity's sincos): the
+/// Hovel's (rot 1) bottom face then tilts by the measured 2 ulps and the Single Family Home's (rot 3) top face by 1 ulp,
+/// with their side faces exact, as in the game. (q and -q give the same matrix.)
+pub const ROT_Q: [(f32, f32); 4] = [(0.0, 1.0), (0.707_106_83, -0.707_106_83), (1.0, -4.371_139e-8), (-0.707_106_83, -0.707_106_83)];
+
+/// ColWrapper's rotation matrix in f32 for rot (Unity's QuaternionToMatrix of ROT_Q): (m00, m01, m10, m11).
+fn rot_matrix32(rot: usize) -> (f32, f32, f32, f32) {
+    let (z, w) = ROT_Q[rot];
+    let z2 = z * 2.0;
+    let zz = z * z2;
+    let wz = w * z2;
+    (1.0 - zz, -wz, wz, 1.0 - zz)
+}
+
+/// Box2D's f32 edges of a rotated building's collider (FieldOpts.exact_f32): the building's outline in its local frame
+/// (centred on the footprint's centre, as PolyColPoints + offset or the BoxCollider2D are), each vertex taken to the
+/// world through ColWrapper's f32 matrix (m x local, then + position) and each edge's normal from its two vertices as
+/// b2PolygonShape::Set computes it (cross(edge, 1), normalised in f32). The ray cast then uses the edge's start vertex
+/// (counter-clockwise) and that normal: a face of a rotated building tilts by an ulp or two, which the reflection keeps.
+/// Faces are whole straight runs of the outline. Returns ((cell x, cell y, face), [start x, start y, normal x, normal y]).
+pub fn rot_edges(cells: &[(i64, i64)], centre: (f64, f64), rot: i64) -> Vec<((i64, i64, u8), [f32; 4])> {
+    let r = rot.rem_euclid(4) as usize;
+    let (m00, m01, m10, m11) = rot_matrix32(r);
+    let set: std::collections::HashSet<(i64, i64)> = cells.iter().copied().collect();
+    const D: [(i64, i64); 4] = [(-1, 0), (1, 0), (0, -1), (0, 1)];
+    let world32 = |wx: f64, wy: f64| -> (f32, f32) {
+        // local = the inverse rotation (by +90 x rot, exact) of the offset from the centre
+        let (mut lx, mut ly) = (wx - centre.0, wy - centre.1);
+        for _ in 0..r {
+            (lx, ly) = (-ly, lx);
+        }
+        let (lx, ly, px, py) = (lx as f32, ly as f32, centre.0 as f32, centre.1 as f32);
+        ((m00 * lx + m01 * ly) + px, (m10 * lx + m11 * ly) + py)
+    };
+    let mut out = Vec::new();
+    for &(x, y) in cells {
+        for (d, &(ddx, ddy)) in D.iter().enumerate() {
+            if set.contains(&(x + ddx, y + ddy)) {
+                continue;
+            }
+            // the whole straight run of this face along the outline
+            let (ax, ay) = if d < 2 { (0, 1) } else { (1, 0) };
+            let open = |k: i64| set.contains(&(x + ax * k, y + ay * k)) && !set.contains(&(x + ax * k + ddx, y + ay * k + ddy));
+            let (mut lo, mut hi) = (0i64, 0i64);
+            while open(lo - 1) {
+                lo -= 1;
+            }
+            while open(hi + 1) {
+                hi += 1;
+            }
+            let (a, b) = if d < 2 {
+                let fx = (x as f64 + 0.5 * ddx as f64) * TILE;
+                ((fx, (y + lo) as f64 * TILE - HALF), (fx, (y + hi) as f64 * TILE + HALF))
+            } else {
+                let fy = (y as f64 + 0.5 * ddy as f64) * TILE;
+                (((x + lo) as f64 * TILE - HALF, fy), ((x + hi) as f64 * TILE + HALF, fy))
+            };
+            // counter-clockwise: -x runs down, +x up, -y right, +y left
+            let (s0, s1) = if d == 0 || d == 3 { (b, a) } else { (a, b) };
+            let (v0, v1) = (world32(s0.0, s0.1), world32(s1.0, s1.1));
+            let (ex, ey) = (v1.0 - v0.0, v1.1 - v0.1);
+            let (mut nx, mut ny) = (ey, -ex);
+            let len = (nx * nx + ny * ny).sqrt();
+            if len >= f32::EPSILON {
+                let inv = 1.0 / len;
+                nx *= inv;
+                ny *= inv;
+            }
+            out.push(((x, y, d as u8), [v0.0, v0.1, nx, ny]));
+        }
+    }
+    out
+}
+
+/// The ray's direction as Physics2D.Raycast casts it (Pack.exact32): the ball's aim normalized again in f32. Written as
+/// Vector2.normalized (x / |v|); the traces are consistent with it but cannot tell it from x * (1 / |v|). So p2 = p1 + dir x distance can differ from p1 + aim x distance by an ulp. Measured on
+/// the traced harvests: n-20261203-0917 worker 1's Boulder #100 bounce (its 2nd) is bit-exact only with it (1 -> 26
+/// exact bounces); no other worker of the 12 traced fixtures changes. A divide and a reciprocal-multiply normalize give
+/// the same counts.
+fn cast_dir32(ax: f32, ay: f32) -> (f32, f32) {
+    let m = (ax * ax + ay * ay).sqrt();
+    if m > 1e-5 { (ax / m, ay / m) } else { (ax, ay) }
+}
+
+/// One bounce in f32, as BaseMgr.MoveBalls and Box2D compute it (Pack.exact32; the Python prototype that checked it bit
+/// for bit against the game's traces: 130+ bounces per worker in n-20261203-0610): the ray p1 = pos, p2 = pos + dir x
+/// dist (cast_dir32); the hit fraction from b2PolygonShape::RayCast (num / den on the face) or b2CircleShape::RayCast; the hit point
+/// (1 - f) p1 + f p2; the reflection k = (-n . aim) x -2, aim + k (-n), Vector2.normalized; the new position
+/// aim x 0.001 + hit; dist minus the Vector3 length of the move. Returns (x, y, aim x, aim y, dist left), as f64.
+#[allow(clippy::too_many_arguments)]
+fn exact_bounce(
+    p: &Pack, x: f64, y: f64, dx: f64, dy: f64, dist: f64, th: f64, kind: u8, face: f64, circ: usize, hnx: f64, hny: f64,
+    edge: Option<[f32; 4]>,
+) -> (f64, f64, f64, f64, f64) {
+    let (x3, y3, ax, ay, d3) = (x as f32, y as f32, dx as f32, dy as f32, dist as f32);
+    let (cx, cy) = cast_dir32(ax, ay);
+    let p2x = x3 + cx * d3;
+    let p2y = y3 + cy * d3;
+    let (f, nx, ny) = match frac32(p, x, y, dx, dy, dist, kind, face, circ, hnx, hny, edge) {
+        Some(h) => h,
+        // no f32 hit where the f64 cast found one (a graze): the f64 fraction
+        None => {
+            let (nx, ny) = edge.map(|e| (e[2], e[3])).unwrap_or((hnx as f32, hny as f32));
+            ((if dist > 0.0 { th / dist } else { 0.0 }) as f32, nx, ny)
+        }
+    };
+    let hx = (1.0 - f) * x3 + f * p2x;
+    let hy = (1.0 - f) * y3 + f * p2y;
+    let (mx, my) = (-nx, -ny);
+    let k = (my * ay + mx * ax) * -2.0f32;
+    let (vx, vy) = (k * mx + ax, k * my + ay);
+    let mag = (vx * vx + vy * vy).sqrt();
+    let (ox, oy) = if mag > 1e-5 { (vx / mag, vy / mag) } else { (0.0, 0.0) };
+    let npx = ox * (SKIN as f32) + hx;
+    let npy = oy * (SKIN as f32) + hy;
+    let (ex, ey) = (npx - x3, npy - y3);
+    let left = d3 - (ex * ex + ey * ey + 0.0 * 0.0).sqrt();
+    (npx as f64, npy as f64, ox as f64, oy as f64, left as f64)
+}
+
+/// Box2D's f32 ray cast of one hit (Pack.exact32): the fraction along p1 -> p1 + cast_dir32(aim) x dist and the normal, for a box
+/// face (kind 1, at coordinate face, normal hnx, hny; or a rotated building's f32 edge: start vertex and normal, as
+/// b2PolygonShape::RayCast takes them) or the circle of building circ (kind 2); None when f32 misses.
+#[allow(clippy::too_many_arguments)]
+fn frac32(p: &Pack, x: f64, y: f64, dx: f64, dy: f64, dist: f64, kind: u8, face: f64, circ: usize, hnx: f64, hny: f64,
+    edge: Option<[f32; 4]>) -> Option<(f32, f32, f32)> {
+    let (x3, y3, ax, ay, d3) = (x as f32, y as f32, dx as f32, dy as f32, dist as f32);
+    let (ax, ay) = cast_dir32(ax, ay);
+    let p2x = x3 + ax * d3;
+    let p2y = y3 + ay * d3;
+    let (rx, ry) = (p2x - x3, p2y - y3);
+    let (mut f, mut nx, mut ny) = (0.0f32, hnx as f32, hny as f32);
+    let mut ok = false;
+    if kind == 2 {
+        let (cx, cy, r) = (p.cx[circ] as f32, p.cy[circ] as f32, p.cr[circ] as f32);
+        let (sx, sy) = (x3 - cx, y3 - cy);
+        let b = (sx * sx + sy * sy) - r * r;
+        let c = sx * rx + sy * ry;
+        let rr = rx * rx + ry * ry;
+        let sigma = c * c - rr * b;
+        if sigma >= 0.0 && rr >= f32::EPSILON {
+            let a = -(c + sigma.sqrt()) / rr;
+            let (mx, my) = (sx + a * rx, sy + a * ry);
+            let ln = (mx * mx + my * my).sqrt();
+            if ln >= f32::EPSILON {
+                let inv = 1.0 / ln;
+                nx = mx * inv;
+                ny = my * inv;
+            } else {
+                nx = mx;
+                ny = my;
+            }
+            f = a;
+            ok = (0.0..=1.0).contains(&a);   // b2CircleShape::RayCast: 0 <= a <= maxFraction
+        }
+    } else if let (1, Some(e)) = (kind, edge) {
+        // b2PolygonShape::RayCast: numerator dot(n, v - p1), denominator dot(n, p2 - p1)
+        nx = e[2];
+        ny = e[3];
+        let num = nx * (e[0] - x3) + ny * (e[1] - y3);
+        let den = nx * rx + ny * ry;
+        if den != 0.0 {
+            f = num / den;
+            ok = (0.0..=1.0).contains(&f);
+        }
+    } else if kind == 1 {
+        let v = face as f32;
+        let (num, den) = if nx != 0.0 { (nx * (v - x3), nx * rx) } else { (ny * (v - y3), ny * ry) };
+        if den != 0.0 {
+            f = num / den;
+            ok = (0.0..=1.0).contains(&f);   // outside the ray (a graze in f32): the f64 fraction instead
+        }
+    }
+    if ok { Some((f, nx, ny)) } else { None }
+}
+
+/// Pack.exact32: whether a wall or bottom hit (fraction tw, box face) comes before the hit found so far, by the f32
+/// fractions Box2D compares (a building's face and the bottom wall met within an ulp: the f64 order can differ).
+#[allow(clippy::too_many_arguments)]
+fn before32(p: &Pack, x: f64, y: f64, dx: f64, dy: f64, dist: f64, tw: f64, wface: f64, wnx: f64, wny: f64, th: f64,
+    kind: u8, face: f64, circ: usize, hnx: f64, hny: f64, edge: Option<[f32; 4]>) -> bool {
+    let fw = frac32(p, x, y, dx, dy, dist, 1, wface, 0, wnx, wny, None).map(|h| h.0).unwrap_or((tw / dist) as f32);
+    let fh = frac32(p, x, y, dx, dy, dist, kind, face, circ, hnx, hny, edge).map(|h| h.0).unwrap_or((th / dist) as f32);
+    fw < fh
 }
 
 // ---------------------------------------------------------------- first hits
@@ -2313,7 +2858,7 @@ pub fn aggregate_runs<'r>(res_of: &[Option<String>], n: usize, results: impl Ite
 pub fn raycast_pack(p: &Pack, alive: &[u8], x: f64, y: f64, dx: f64, dy: f64, dist: f64) -> Option<(f64, f64, f64, i32)> {
     let mut h = dda(p, alive, x, y, dx, dy, dist);
     if !p.wl.is_empty() {
-        if let Some((tw, wx, wy)) = wall_hit(&p.wl, x, y, dx, dy, dist) {
+        if let Some((tw, wx, wy, _)) = wall_hit(&p.wl, x, y, dx, dy, dist) {
             if h.map(|h| tw < h.0).unwrap_or(true) {
                 h = Some((tw, wx, wy, WALL));
             }
@@ -2524,6 +3069,54 @@ pub fn simulate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The score's trap check (layout.trap_runs): a run whose worker passed the limit is left out of the means only when
+    /// it lifts them; a trapped run below the others stays in; with no trapped run (or all trapped) the means are
+    /// aggregate_runs' exactly.
+    #[test]
+    fn trap_lift_left_out() {
+        let res = vec![Some("kWheat".to_string()), Some("kStone".to_string())];
+        let run = |w: i32, s: i32, wb: i32| RunCore { bounces: vec![1, 1], took: vec![w, s], bp: vec![0, 0], gold: 0, max_wb: wb, wedge: vec![], slow: vec![] };
+        let rule = TrapRule { limit: 1500, w_took: vec![1.0, 2.0], w_bp: 1.0, w_gold: 1.0 };
+        let (a, b, t) = (run(10, 1, 200), run(12, 1, 300), run(40, 5, 2400));
+        let all = aggregate_runs_trap(&res, 2, &[&a, &b, &t], Some(&rule));
+        assert_eq!((all.trapped, all.runs, all.collected["kWheat"]), (1, 2, 11.0));
+        let low = run(0, 0, 2400);
+        let kept = aggregate_runs_trap(&res, 2, &[&a, &b, &low], Some(&rule));
+        assert_eq!((kept.trapped, kept.runs), (0, 3));
+        let off = aggregate_runs_trap(&res, 2, &[&a, &b, &t], None);
+        assert_eq!((off.trapped, off.runs), (0, 3));
+        let plain = aggregate_runs(&res, 2, [&a, &b].into_iter());
+        let clean = aggregate_runs_trap(&res, 2, &[&a, &b], Some(&rule));
+        assert_eq!(plain.collected, clean.collected);
+        let only = aggregate_runs_trap(&res, 2, &[&t], Some(&rule));
+        assert_eq!((only.trapped, only.runs), (0, 1));
+    }
+
+    /// rot_edges against the face tilts measured on the 3 Dec traces (sim-trace-4): the Hovel #86 (rot 1, box 1x3 at
+    /// (16, 4)) bottom face normal x in [-4.242, -4.224]e-7, the Single Family Home #34 (rot 3, L of cells (12,2),
+    /// (13,1), (13,2)) top face in [-1.136, -1.04]e-7 with its +x faces exact; every normal outward, straight runs whole.
+    #[test]
+    fn rotated_edges_match_the_game() {
+        let hov = rot_edges(&[(16, 4), (16, 5), (16, 6)], (16.0 * TILE, 5.0 * TILE), 1);
+        let hov: FxHashMap<_, _> = hov.into_iter().collect();
+        assert_eq!(hov.len(), 8);
+        let bottom = hov[&(16, 4, 2)];
+        assert!((-4.242e-7..=-4.224e-7).contains(&bottom[2]), "{:e}", bottom[2]);
+        // one straight run per side: the three -x faces share their start vertex
+        assert_eq!(hov[&(16, 4, 0)][..2], hov[&(16, 6, 0)][..2]);
+        let sfh = rot_edges(&[(12, 2), (13, 1), (13, 2)], (12.5 * TILE, 1.5 * TILE), 3);
+        let sfh: FxHashMap<_, _> = sfh.into_iter().collect();
+        let top = sfh[&(13, 2, 3)];
+        assert!((-1.136e-7..=-1.04e-7).contains(&top[2]), "{:e}", top[2]);
+        assert_eq!(sfh[&(13, 1, 1)][3], 0.0);
+        for (r, cells) in [(1, vec![(0, 0), (1, 0), (1, 1)]), (2, vec![(0, 0), (1, 0), (1, 1)]), (3, vec![(0, 0), (0, 1), (0, 2)])] {
+            for ((_, _, face), e) in rot_edges(&cells, (1.0, 1.0), r) {
+                let (wx, wy) = [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)][face as usize];
+                assert!(e[2] * wx + e[3] * wy > 0.999, "rot {r} face {face}: normal {:?} not outward", &e[2..]);
+            }
+        }
+    }
 
     /// harvest_sim.py's selftest: Villa wheat at 25/h under a home drawing 24/h regrows 0.535 units between harvests
     /// (1.87/h). The fractional stock cap is rounded stochastically, the same 64 draws as Python and TypeScript.

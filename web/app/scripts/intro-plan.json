@@ -2,29 +2,29 @@
  "save": "data/fixtures/save-3dec-0122.json",
  "aim_mode": "human",
  "goal": "mixed",
- "check_score": 4983.673244419238,
+ "check_score": 2483.839750210929,
  "acceptable": true,
- "pocket_text": "0 of 12 simulated harvests (human aim) trap a worker in a pocket for more than 4 s",
+ "pocket_text": "0 of 12 simulated harvests (human aim) trap a worker in a pocket for more than 4 s; in 1 more a worker bounces on Iron Fortress #51 (build sites in its range) for more than 4 s and then leaves: allowed",
  "sites_unreached": 0,
  "dead_tiles": [],
  "launch_exact": {
-  "x_world": 17.08116048209509,
+  "x_world": 15.874376670828234,
   "aim": [
-   0.3246113836347083,
-   0.9458474769299542
+   0.437716528257223,
+   0.8991130300971306
   ],
-  "angle_deg": 71.05796754714747,
+  "angle_deg": 64.04172282083017,
   "player_y_world": -0.84375,
   "order": [
-   "kShade",
    "kRecaller",
    "kCohabitants",
-   "kEmbedded",
+   "kSpendthrift",
    "kDefault",
+   "kShade",
    "kBrickHead",
    "kItchyFinger",
+   "kEmbedded",
    "kCogitator",
-   "kSpendthrift",
    "kSisyphus",
    "kEmptyNester"
   ]
@@ -55,9 +55,9 @@
    "id": 5,
    "type": "kBoulder",
    "pos": [
-    8,
-    2,
-    0
+    14,
+    7,
+    1
    ],
    "planned": false
   },
@@ -85,9 +85,9 @@
    "id": 8,
    "type": "kBoulder",
    "pos": [
-    13,
-    7,
-    0
+    16,
+    4,
+    2
    ],
    "planned": false
   },
@@ -97,7 +97,7 @@
    "pos": [
     20,
     15,
-    0
+    3
    ],
    "planned": false
   },
@@ -105,8 +105,8 @@
    "id": 10,
    "type": "kHauntedHouse",
    "pos": [
-    16,
-    14,
+    19,
+    10,
     3
    ],
    "planned": false
@@ -125,8 +125,8 @@
    "id": 12,
    "type": "kGunsmith",
    "pos": [
-    19,
-    10,
+    20,
+    16,
     0
    ],
    "planned": false
@@ -135,8 +135,8 @@
    "id": 13,
    "type": "kClinic",
    "pos": [
-    8,
-    10,
+    9,
+    14,
     0
    ],
    "planned": false
@@ -145,8 +145,8 @@
    "id": 14,
    "type": "kShoemaker",
    "pos": [
-    20,
-    16,
+    22,
+    0,
     0
    ],
    "planned": false
@@ -155,8 +155,8 @@
    "id": 15,
    "type": "kSchoolhouse",
    "pos": [
-    17,
-    10,
+    16,
+    14,
     0
    ],
    "planned": false
@@ -165,9 +165,9 @@
    "id": 17,
    "type": "kConsulate",
    "pos": [
-    9,
-    14,
-    0
+    18,
+    15,
+    3
    ],
    "planned": false
   },
@@ -187,7 +187,7 @@
    "pos": [
     17,
     4,
-    0
+    2
    ],
    "planned": false
   },
@@ -195,8 +195,8 @@
    "id": 20,
    "type": "kBoulder",
    "pos": [
-    15,
-    4,
+    16,
+    3,
     0
    ],
    "planned": false
@@ -206,8 +206,8 @@
    "type": "kBoulder",
    "pos": [
     15,
-    8,
-    0
+    1,
+    3
    ],
    "planned": false
   },
@@ -217,7 +217,7 @@
    "pos": [
     15,
     15,
-    0
+    2
    ],
    "planned": false
   },
@@ -245,9 +245,9 @@
    "id": 25,
    "type": "kWheatField",
    "pos": [
-    19,
-    0,
-    0
+    15,
+    12,
+    3
    ],
    "planned": false
   },
@@ -266,7 +266,7 @@
    "type": "kBattlefieldIdol",
    "pos": [
     23,
-    6,
+    9,
     0
    ],
    "planned": false
@@ -285,9 +285,9 @@
    "id": 29,
    "type": "kIdleLumberyard",
    "pos": [
-    8,
-    5,
-    0
+    16,
+    16,
+    2
    ],
    "planned": false
   },
@@ -295,9 +295,9 @@
    "id": 30,
    "type": "kForest",
    "pos": [
-    16,
-    16,
-    0
+    11,
+    8,
+    1
    ],
    "planned": false
   },
@@ -307,7 +307,7 @@
    "pos": [
     22,
     2,
-    0
+    1
    ],
    "planned": false
   },
@@ -315,8 +315,8 @@
    "id": 33,
    "type": "kWheelwright",
    "pos": [
-    8,
-    16,
+    21,
+    7,
     0
    ],
    "planned": false
@@ -335,9 +335,9 @@
    "id": 35,
    "type": "kBoulder",
    "pos": [
-    12,
-    6,
-    0
+    16,
+    5,
+    3
    ],
    "planned": false
   },
@@ -345,9 +345,9 @@
    "id": 36,
    "type": "kDesertIdol",
    "pos": [
-    11,
-    4,
-    0
+    13,
+    13,
+    3
    ],
    "planned": false
   },
@@ -365,8 +365,8 @@
    "id": 38,
    "type": "kMilitaryAcademy",
    "pos": [
-    21,
-    7,
+    8,
+    16,
     0
    ],
    "planned": false
@@ -385,8 +385,8 @@
    "id": 40,
    "type": "kBoulder",
    "pos": [
-    13,
-    13,
+    11,
+    4,
     0
    ],
    "planned": false
@@ -395,8 +395,8 @@
    "id": 41,
    "type": "kGoldMine",
    "pos": [
+    13,
     8,
-    3,
     0
    ],
    "planned": false
@@ -415,8 +415,8 @@
    "id": 43,
    "type": "kBoulder",
    "pos": [
+    13,
     10,
-    5,
     0
    ],
    "planned": false
@@ -436,7 +436,7 @@
    "type": "kBoulder",
    "pos": [
     12,
-    7,
+    11,
     0
    ],
    "planned": false
@@ -465,9 +465,9 @@
    "id": 48,
    "type": "kRockyHill",
    "pos": [
-    18,
-    15,
-    0
+    17,
+    10,
+    2
    ],
    "planned": false
   },
@@ -475,9 +475,9 @@
    "id": 49,
    "type": "kShroomIdol",
    "pos": [
-    16,
-    1,
-    0
+    11,
+    5,
+    1
    ],
    "planned": false
   },
@@ -515,8 +515,8 @@
    "id": 53,
    "type": "kBoulder",
    "pos": [
-    11,
-    5,
+    15,
+    8,
     0
    ],
    "planned": false
@@ -525,8 +525,8 @@
    "id": 54,
    "type": "kBoulder",
    "pos": [
-    19,
-    12,
+    17,
+    6,
     0
    ],
    "planned": false
@@ -535,9 +535,9 @@
    "id": 55,
    "type": "kBoulder",
    "pos": [
-    16,
-    4,
-    0
+    10,
+    3,
+    2
    ],
    "planned": false
   },
@@ -547,7 +547,7 @@
    "pos": [
     16,
     11,
-    0
+    3
    ],
    "planned": false
   },
@@ -555,9 +555,9 @@
    "id": 57,
    "type": "kBoulder",
    "pos": [
-    13,
-    10,
-    0
+    8,
+    8,
+    3
    ],
    "planned": false
   },
@@ -567,7 +567,7 @@
    "pos": [
     9,
     7,
-    0
+    3
    ],
    "planned": false
   },
@@ -575,8 +575,8 @@
    "id": 59,
    "type": "kBoulder",
    "pos": [
-    12,
-    11,
+    10,
+    13,
     0
    ],
    "planned": false
@@ -585,8 +585,8 @@
    "id": 60,
    "type": "kBoulder",
    "pos": [
-    15,
-    6,
+    14,
+    1,
     0
    ],
    "planned": false
@@ -607,7 +607,7 @@
    "pos": [
     8,
     7,
-    0
+    1
    ],
    "planned": false
   },
@@ -615,8 +615,8 @@
    "id": 63,
    "type": "kBoulder",
    "pos": [
-    16,
-    3,
+    17,
+    13,
     0
    ],
    "planned": false
@@ -625,9 +625,9 @@
    "id": 64,
    "type": "kBoulder",
    "pos": [
-    15,
+    13,
     7,
-    0
+    2
    ],
    "planned": false
   },
@@ -635,9 +635,9 @@
    "id": 65,
    "type": "kGoldMine",
    "pos": [
-    16,
-    7,
-    0
+    8,
+    2,
+    1
    ],
    "planned": false
   },
@@ -645,8 +645,8 @@
    "id": 66,
    "type": "kGoldMine",
    "pos": [
-    11,
     8,
+    5,
     0
    ],
    "planned": false
@@ -665,8 +665,8 @@
    "id": 70,
    "type": "kGoldMine",
    "pos": [
-    11,
-    12,
+    8,
+    10,
     0
    ],
    "planned": false
@@ -695,9 +695,9 @@
    "id": 73,
    "type": "kForest",
    "pos": [
-    15,
+    11,
     12,
-    0
+    2
    ],
    "planned": false
   },
@@ -716,7 +716,7 @@
    "type": "kDenseWheat",
    "pos": [
     15,
-    0,
+    6,
     0
    ],
    "planned": false
@@ -725,9 +725,9 @@
    "id": 76,
    "type": "kDenseWheat",
    "pos": [
-    23,
-    1,
-    0
+    17,
+    12,
+    2
    ],
    "planned": false
   },
@@ -735,9 +735,9 @@
    "id": 77,
    "type": "kDenseWheat",
    "pos": [
-    14,
-    3,
-    0
+    19,
+    12,
+    2
    ],
    "planned": false
   },
@@ -746,8 +746,8 @@
    "type": "kDenseWheat",
    "pos": [
     14,
-    2,
-    0
+    3,
+    2
    ],
    "planned": false
   },
@@ -765,9 +765,9 @@
    "id": 80,
    "type": "kDenseWheat",
    "pos": [
-    23,
-    0,
-    0
+    13,
+    15,
+    3
    ],
    "planned": false
   },
@@ -775,9 +775,9 @@
    "id": 81,
    "type": "kDenseWheat",
    "pos": [
-    18,
-    0,
-    0
+    10,
+    12,
+    1
    ],
    "planned": false
   },
@@ -795,9 +795,9 @@
    "id": 83,
    "type": "kDenseWheat",
    "pos": [
-    15,
-    2,
-    0
+    12,
+    10,
+    3
    ],
    "planned": false
   },
@@ -805,9 +805,9 @@
    "id": 84,
    "type": "kDenseWheat",
    "pos": [
-    13,
-    3,
-    0
+    16,
+    0,
+    2
    ],
    "planned": false
   },
@@ -815,7 +815,7 @@
    "id": 85,
    "type": "kSavannaIdol",
    "pos": [
-    12,
+    15,
     4,
     0
    ],
@@ -835,9 +835,9 @@
    "id": 87,
    "type": "kDenseWheat",
    "pos": [
-    14,
-    1,
-    0
+    18,
+    12,
+    1
    ],
    "planned": false
   },
@@ -845,9 +845,9 @@
    "id": 88,
    "type": "kDenseWheat",
    "pos": [
-    10,
-    2,
-    0
+    12,
+    6,
+    3
    ],
    "planned": false
   },
@@ -855,9 +855,9 @@
    "id": 89,
    "type": "kDenseWheat",
    "pos": [
-    15,
-    3,
-    0
+    19,
+    1,
+    3
    ],
    "planned": false
   },
@@ -875,9 +875,9 @@
    "id": 91,
    "type": "kDenseWheat",
    "pos": [
-    11,
-    3,
-    0
+    15,
+    0,
+    1
    ],
    "planned": false
   },
@@ -885,8 +885,8 @@
    "id": 92,
    "type": "kDenseWheat",
    "pos": [
-    18,
-    2,
+    12,
+    5,
     0
    ],
    "planned": false
@@ -895,9 +895,9 @@
    "id": 93,
    "type": "kDenseWheat",
    "pos": [
-    18,
-    1,
-    0
+    15,
+    3,
+    3
    ],
    "planned": false
   },
@@ -905,8 +905,8 @@
    "id": 94,
    "type": "kDenseWheat",
    "pos": [
-    13,
-    4,
+    21,
+    0,
     0
    ],
    "planned": false
@@ -915,8 +915,8 @@
    "id": 95,
    "type": "kIdleFarm",
    "pos": [
-    13,
-    8,
+    16,
+    7,
     0
    ],
    "planned": false
@@ -925,9 +925,9 @@
    "id": 96,
    "type": "kBoulder",
    "pos": [
-    12,
-    10,
-    0
+    15,
+    2,
+    2
    ],
    "planned": false
   },
@@ -935,8 +935,8 @@
    "id": 97,
    "type": "kBoulder",
    "pos": [
-    8,
-    9,
+    11,
+    3,
     0
    ],
    "planned": false
@@ -945,9 +945,9 @@
    "id": 98,
    "type": "kBoulder",
    "pos": [
-    16,
-    6,
-    0
+    10,
+    5,
+    1
    ],
    "planned": false
   },
@@ -955,8 +955,8 @@
    "id": 99,
    "type": "kBoulder",
    "pos": [
-    17,
-    6,
+    16,
+    1,
     0
    ],
    "planned": false
@@ -976,7 +976,7 @@
    "type": "kBoulder",
    "pos": [
     14,
-    7,
+    2,
     0
    ],
    "planned": false
@@ -987,7 +987,7 @@
    "pos": [
     13,
     11,
-    0
+    3
    ],
    "planned": false
   }
@@ -1009,5 +1009,87 @@
   "generator": "web/app/scripts/novice-town.ts",
   "seed": 50,
   "attempt": 193
+ },
+ "intro_search": {
+  "tool": "bxp intro-search",
+  "seed": 211,
+  "seconds": 600.0,
+  "cost": -0.2996,
+  "start": "s13.json (round 1: seed 13 from the 3 Dec plan, 600 s)",
+  "shown": {
+   "tiles": 47,
+   "tiles_left": 0,
+   "units_left": 0,
+   "sites": 3,
+   "sites_left": 0,
+   "bp_missing": 0,
+   "bp": 50,
+   "stone": 91.0,
+   "gold": 588,
+   "bounces": 1434,
+   "left_ids": [],
+   "site_ids": []
+  },
+  "before": {
+   "tiles": 45,
+   "tiles_left": 42,
+   "units_left": 150,
+   "sites": 3,
+   "sites_left": 2,
+   "bp_missing": 34,
+   "bp": 16,
+   "stone": 23.0,
+   "gold": 113,
+   "bounces": 313,
+   "left_ids": [
+    5,
+    6,
+    7,
+    20,
+    21,
+    25,
+    32,
+    40,
+    43,
+    44,
+    45,
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59,
+    60,
+    62,
+    63,
+    64,
+    74,
+    77,
+    78,
+    79,
+    80,
+    83,
+    84,
+    87,
+    88,
+    91,
+    92,
+    93,
+    94,
+    96,
+    97,
+    98,
+    99,
+    100,
+    101,
+    102
+   ],
+   "site_ids": [
+    85,
+    86
+   ]
+  },
+  "evals": 43088
  }
 }

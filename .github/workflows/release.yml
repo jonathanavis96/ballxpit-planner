@@ -19,17 +19,30 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: harvest packages (only when the tree carries the harvest's files; packaging/helper.spec)
+        shell: pwsh
+        run: |
+          if ((Test-Path tools/harvest_aim.py) -and (Test-Path data/ref)) { python -m pip install numpy scipy pillow }
       - name: build
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
           python -m pip install --upgrade pip
-          python -m pip install "pyinstaller==6.*"
+          python -m pip install "pyinstaller>=6.9,<7" "cryptography>=42"
+          python packaging/stamp_version.py "$env:TAG"
           pyinstaller --noconfirm --clean --distpath dist --workpath build packaging/helper.spec
       - name: smoke test
         shell: pwsh
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          BALLXPIT_HELPER_NO_UPDATE: "1"  # the exe under test must not update itself from the live site
         run: |
           $exe = "dist\ballxpit-helper.exe"
           & $exe --help | Out-String | Write-Host
           if ($LASTEXITCODE -ne 0) { throw "--help failed" }
+          # the exe knows its own version (the self-update compares it with the site's manifest)
+          $v = (& $exe --version | Out-String).Trim()
+          if ($v -ne $env:TAG.TrimStart("v")) { throw "the exe says version '$v', the tag is $env:TAG" }
           # status without a config must say so and exit 2, not crash
           & $exe status 2>&1 | Out-String | Write-Host
           if ($LASTEXITCODE -ne 2) { throw "status without config: exit $LASTEXITCODE" }
@@ -67,10 +80,19 @@ jobs:
             Stop-Process -Name ballxpit-helper -Force -ErrorAction SilentlyContinue
           }
           (Get-FileHash $exe -Algorithm SHA256).Hash | Set-Content dist\ballxpit-helper.exe.sha256
+      # the self-update manifest (helper/update.py): version, SHA-256 and size, signed with the Ed25519 key that only
+      # this secret holds; installed helpers take an update only when this signature verifies against their built-in key
+      - name: sign the update manifest
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          HELPER_UPDATE_SIGNING_KEY: ${{ secrets.HELPER_UPDATE_SIGNING_KEY }}
+        run: python packaging/sign_manifest.py dist/ballxpit-helper.exe "$env:TAG" dist/helper.json
       - uses: actions/upload-artifact@v4
         with:
           name: ballxpit-helper
-          path: dist/ballxpit-helper.exe*
+          path: |
+            dist/ballxpit-helper.exe*
+            dist/helper.json
           retention-days: 7
       - name: release
         shell: bash
@@ -79,4 +101,4 @@ jobs:
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Helper $TAG" --notes "ballxpit-helper.exe for Windows: the optional helper for the BALL x PIT Planner's Fully automated mode. See helper/README.md. The SHA-256 is in ballxpit-helper.exe.sha256."
-          gh release upload "$TAG" dist/ballxpit-helper.exe dist/ballxpit-helper.exe.sha256 --clobber
+          gh release upload "$TAG" dist/ballxpit-helper.exe dist/ballxpit-helper.exe.sha256 dist/helper.json --clobber

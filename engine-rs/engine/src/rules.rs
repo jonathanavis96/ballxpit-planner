@@ -35,6 +35,57 @@ pub fn frag_cells(occ: &Occ, tiles: &Tiles) -> i64 {
     tiles.iter().filter(|&&k| !occ.contains_key(&k) && !cov.contains(&k)).count() as i64
 }
 
+/// layout.cover_slots (COVER SLOTS): the building cells (of the buildings with their bit in `built`) flush with an
+/// unbought chunk's cover: column 8i (i >= 1) with the chunk to the left not bought (its cell (x - 1, y) not owned) and
+/// not the start chunk (2, 0). The cover's right face (x = 9i - 0.57, harvest::COVER) sits 0.0075 left of the
+/// column's cells (9i - 0.5625): a worker sliding up from the bottom row can wedge between the cover and ANY building
+/// there for the rest of the harvest. Measured (bxp traps, the 10 traced harvests h04-h13 and n-20261203-0917, 400
+/// runs each at the recorded launch, scripted aim): every slot trap pinched a worker at x = 8.43 against a building in
+/// column 8, the game's own at 0917 against Schoolhouse #15 at (8, 16) in a fully built column. Sorted (x, y).
+pub fn cover_slots(gd: &crate::gamedata::GameData, l: &[Bld], built: &[u32], tiles: &Tiles) -> Vec<(i64, i64)> {
+    let mut out = Vec::new();
+    for (i, b) in l.iter().enumerate() {
+        if !bit(built, i) {
+            continue;
+        }
+        for (x, y) in crate::geometry::cells_of(gd, b) {
+            if x >= 8 && x % 8 == 0 && !tiles.contains(&tkey(x - 1, y)) && (x / 8 - 1, y.div_euclid(6)) != (2, 0) {
+                out.push((x, y));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The cover-slot penalty of a stage (gold equivalents per hour): cover_slots x opts cover_slot_share x the value of
+/// one simulated harvest of the stage (hv; units taken, build points and gold at their values, as layout.trap_runs) x
+/// harvests per hour. 0 with the share off or no simulated harvest. Returns (penalty, slots).
+pub fn cover_slot_penalty(
+    gd: &crate::gamedata::GameData,
+    o: &EconOpts,
+    l: &[Bld],
+    built: &[u32],
+    tiles: &Tiles,
+    hv: Option<&Ensemble>,
+    v: &crate::economy::PreparedValues,
+) -> (f64, usize) {
+    if !(o.cover_slot_share > 0.0) {
+        return (0.0, 0);
+    }
+    let n = cover_slots(gd, l, built, tiles).len();
+    let Some(h) = hv else { return (0.0, n) };
+    let mut val = v.bp * h.bp + v.res[0] * h.gold;
+    for (r, u) in &h.collected {
+        if let Some(k) = crate::economy::RES.iter().position(|q| q == r) {
+            if k > 0 {
+                val += v.res[k] * u;
+            }
+        }
+    }
+    (n as f64 * o.cover_slot_share * val.max(0.0) * o.harvests_per_hour, n)
+}
+
 /// The parts of rule_terms for one stage (gold equivalents per hour) and what they count.
 #[derive(Clone, Debug, Default)]
 pub struct RuleParts {
@@ -67,7 +118,7 @@ pub fn rule_terms(
     }
     let hph = o.harvests_per_hour;
     let (pot, out) = fortress_hub(m, ks, hk, built, hv);
-    let inert = inert_bounces(m, built, hv);
+    let inert = inert_bounces(m, ks, hk, built, hv);
     let fc = frag();
     let p = RuleParts {
         fort_out: o.fort_site_penalty * out.len() as f64,

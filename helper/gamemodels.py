@@ -5,6 +5,7 @@ GET /api/assets                     what there is: {"available", "reason", "unit
 GET /api/assets/model/<type>.glb    one building as binary glTF (?lvl=N: the upgrade level as the game shows it, 1-5;
                                     for a resource tile its growth stage, 0 harvested to 3 full)
 GET /api/assets/texture/<name>.png  a texture the models name (material extras.texture), as a PNG
+GET /api/assets/scene.glb           the town's ground, pit and chunk covers from the game's town scene (gamescene.py)
 
 BALL x PIT draws its town with real meshes: every building is a prefab `Building_<Name>` in sharedassets1.assets, a
 "Building" mesh (Building_<Name>_0N, one per upgrade level) on a "Platform" mesh, sometimes with moving parts in
@@ -24,7 +25,6 @@ looks along +Z, so a building's height grows towards -Z). The glTF is right-hand
 the building's footprint centre at the origin in the layout of rotation 0: x = tile x, y = up, z = -tile y. The page
 puts it at the footprint centre and turns it by the building's rotation.
 """
-import glob
 import hashlib
 import json
 import math
@@ -34,8 +34,10 @@ import struct
 import threading
 
 from .config import HOME_DIR, ROOT
-from .gameart import (ArtError, SerializedFile, TEX_VARIANTS, find_data_dir, norm, orient, png, read_texture,
+from .gameart import (ArtError, SerializedFile, TEX_VARIANTS, norm, orient, png, read_texture,
                       region)
+from .gameeffects import find_effect
+from .gamefiles import Busy, LocalFiles, files_for
 
 CLS_GAMEOBJECT = 1
 CLS_TRANSFORM = 4
@@ -44,10 +46,16 @@ CLS_MESHRENDERER = 23
 CLS_TEXTURE2D = 28
 CLS_MESHFILTER = 33
 CLS_MESH = 43
+CLS_MONOBEHAVIOUR = 114
+CLS_MONOSCRIPT = 115
 
 TILE = 1.125            # world units per tile (web/engine/src/decode.ts TILE)
-FORMAT = 3              # bump when the GLB output changes: old caches are not reused
+FORMAT = 5              # bump when the GLB output changes: old caches are not reused (4: moving parts as nodes,
+#                         5: particle effects in extras.effects)
+MAX_EFFECTS = 40        # per model
 MAX_VERTS = 200_000     # per model, all parts together
+SCENE_MAX_VERTS = 600_000   # one mesh of the town scene (its static-batched meshes hold many objects each)
+SCENE_FILE = "level2"   # the town scene (gamescene.py)
 LEVELS = range(0, 6)     # upgrade levels 1-5; resource tiles use 0-3 for their growth stages (_00 harvested)
 
 # VertexFormat (2019+): bytes per component
@@ -102,7 +110,8 @@ def read_meshrenderer(r):
     r.unpack("HH")              # lightmap indices
     r.unpack("8f")              # lightmap tiling offsets
     mats = [r.pptr() for _ in range(r.count(256))]
-    return {"enabled": bool(flags[0]), "materials": mats}
+    first, count = r.unpack("HH")     # m_StaticBatchInfo: the renderer's sub-meshes of a static-batched combined mesh
+    return {"enabled": bool(flags[0]), "materials": mats, "batch": (first, count)}
 
 
 def read_material(r):
@@ -139,6 +148,74 @@ def read_material(r):
     return {"name": name, "tex": tex, "floats": floats, "colors": colors}
 
 
+def read_behaviour(r):
+    """MonoBehaviour: its script (PPtr to a MonoScript) and the reader at its own fields."""
+    r.pptr()                    # m_GameObject
+    r.u8()                      # m_Enabled
+    r.align()
+    script = r.pptr()
+    r.string()                  # m_Name
+    return script, r
+
+
+# Scripts that move a part of a building, read from the game's code (data/raw/cpp2il):
+#   BasicRotator.Update: transform.Rotate(rotationSpeed * Time.deltaTime, Space.Self), rotationSpeed a Vector3 (deg/s)
+#   GoldMineAnimation.Update: local euler z eases from fromAngle to toAngle at rotationSpeed deg/s, waits waitTime s,
+#   then swaps the two (Init: toAngle = -100)
+MOVERS = ("BasicRotator", "GoldMineAnimation")
+
+
+def read_mover(script, r):
+    if script == "BasicRotator":
+        v = r.unpack("3f")
+        if not all(math.isfinite(c) for c in v) or not any(v):
+            return None
+        return {"kind": "spin", "speed": v}
+    if script == "GoldMineAnimation":
+        speed, wait = r.unpack("2f")
+        if not (math.isfinite(speed) and math.isfinite(wait)) or speed <= 0:
+            return None
+        return {"kind": "swing", "speed": speed, "wait": max(0.0, wait), "to": -100.0}
+    return None
+
+
+def view_matrix(m):
+    """A Unity-frame model matrix (row-major) as the glTF node matrix (column-major) of the same move in the view
+    frame: C m C^-1, with C the frame change of to_view (a mirror and the tile scale)."""
+    c = [1 / TILE, 0, 0, 0, 0, 0, -1 / TILE, 0, 0, -1 / TILE, 0, 0, 0, 0, 0, 1]
+    ci = [TILE, 0, 0, 0, 0, 0, -TILE, 0, 0, -TILE, 0, 0, 0, 0, 0, 1]
+    v = mul(mul(c, m), ci)
+    return [v[r * 4 + col] for col in range(4) for r in range(4)]
+
+
+def mover_extras(mv):
+    """The move in the node's own (view) frame: Unity's local axis a turns about (a.x, -a.z, -a.y) the other way
+    round, as the frame change is a mirror."""
+    if mv["kind"] == "spin":
+        x, y, z = mv["speed"]
+        n = math.sqrt(x * x + y * y + z * z)
+        return {"spin": {"axis": [x / n, -z / n, -y / n], "deg_s": -n}}
+    return {"swing": {"axis": [0.0, -1.0, 0.0], "deg": -mv["to"], "deg_s": mv["speed"], "wait_s": mv["wait"]}}
+
+
+def texture_of(inst, sf, mat, textures):
+    """The name of a material's main texture (remembered in `textures` for /api/assets/texture), or None."""
+    for k in ("_Albedo", "_MainTex", "_BaseMap", "_BaseColorMap"):
+        t = mat["tex"].get(k)
+        if not t:
+            continue
+        try:
+            ref = inst.resolve(sf, t["ptr"])
+        except BuiltinRef:
+            continue
+        if not ref or ref[0].objects.get(ref[1], (None,))[0] != CLS_TEXTURE2D:
+            continue
+        name = ref[0].read(ref[1], 1 << 16).string()
+        textures.setdefault(name, ref)
+        return name
+    return None
+
+
 def _skip_bytes(r, limit=256 << 20):
     r.take(r.count(limit))
     r.align()
@@ -160,7 +237,8 @@ def read_mesh(r):
     for _ in range(r.count(4096)):
         first_byte, index_count, topology, base_vertex, first_vertex, vertex_count = r.unpack("IIiIII")
         r.unpack("6f")          # localAABB
-        subs.append({"first_byte": first_byte, "count": index_count, "topology": topology, "base": base_vertex})
+        subs.append({"first_byte": first_byte, "count": index_count, "topology": topology, "base": base_vertex,
+                     "first_vertex": first_vertex, "vertex_count": vertex_count})
     # m_Shapes
     r.take(40 * r.count(1 << 22))
     for _ in range(r.count(1 << 16)):
@@ -199,15 +277,17 @@ def read_mesh(r):
     path = r.string()
     if index_format not in (0, 1):
         raise ArtError("mesh index format")
-    if not 0 < vcount <= MAX_VERTS:
+    if not 0 < vcount <= SCENE_MAX_VERTS:
         raise ArtError("mesh vertex count")
     return {"name": name, "subs": subs, "compression": compression, "index_format": index_format, "index": index,
             "vcount": vcount, "channels": channels, "vdata": vdata, "stream": (off, size, path)}
 
 
-def vertex_attrs(mesh, vdata):
+def vertex_attrs(mesh, vdata, max_verts=MAX_VERTS):
     """{channel: list of tuples} for position, normal, colour and uv0 (the streams laid out as Unity 2019+ does)."""
     n = mesh["vcount"]
+    if n > max_verts:
+        raise ArtError("mesh vertex count")
     chans = mesh["channels"]
     streams = {}
     for s, off, fmt, dim in chans:
@@ -248,12 +328,13 @@ def vertex_attrs(mesh, vdata):
     return out
 
 
-def triangles(mesh):
-    """Triangle index triples (sub-mesh by sub-mesh, base vertex added). Topology 0 (triangles) only."""
+def triangles(mesh, subs=None):
+    """Triangle index triples (sub-mesh by sub-mesh, base vertex added). Topology 0 (triangles) only.
+    subs: only these sub-meshes (default all)."""
     fmt = "H" if mesh["index_format"] == 0 else "I"
     size = 2 if fmt == "H" else 4
     buf, out = mesh["index"], []
-    for sm in mesh["subs"]:
+    for sm in (mesh["subs"] if subs is None else subs):
         if sm["topology"] != 0:
             continue
         start, count = sm["first_byte"], sm["count"]
@@ -324,11 +405,15 @@ def to_view_dir(v):
 # ---------------------------------------------------------------- glTF
 
 
-def glb(parts, extras=None):
+def glb(parts, extras=None, nodes=None):
     """parts: [{material, texture, pos, nrm, uv, col, tri}] in the view frame -> GLB bytes. One mesh, one primitive per
-    part (material); no images: each material names its texture in extras.texture (GET /api/assets/texture/<name>)."""
+    part (material); no images: each material names its texture in extras.texture (GET /api/assets/texture/<name>).
+
+    nodes (optional): more meshes under the root, each {name, parts, matrix (16 floats, column-major as glTF), extras}:
+    the moving parts of a building (extras.spin) or the pieces of the town scene the page shows or hides (the chunk
+    covers). Their geometry is in their own frame; materials are shared by name."""
     bin_ = bytearray()
-    views, accessors, prims, materials = [], [], [], []
+    views, accessors, meshes, materials, mat_index = [], [], [], [], {}
 
     def add(data, target=None):
         while len(bin_) % 4:
@@ -341,36 +426,67 @@ def glb(parts, extras=None):
         accessors.append({"bufferView": view, "componentType": ctype, "count": count, "type": typ, **kw})
         return len(accessors) - 1
 
-    for p in parts:
-        n = len(p["pos"])
-        attrs = {}
-        flat = [c for v in p["pos"] for c in v]
-        mins = [min(flat[i::3]) for i in range(3)]
-        maxs = [max(flat[i::3]) for i in range(3)]
-        attrs["POSITION"] = acc(add(struct.pack(f"<{3 * n}f", *flat), 34962), 5126, n, "VEC3", min=mins, max=maxs)
-        if p.get("nrm"):
-            attrs["NORMAL"] = acc(add(struct.pack(f"<{3 * n}f", *[c for v in p["nrm"] for c in v]), 34962), 5126, n,
-                                  "VEC3")
-        if p.get("uv"):
-            attrs["TEXCOORD_0"] = acc(add(struct.pack(f"<{2 * n}f", *[c for v in p["uv"] for c in v]), 34962), 5126, n,
-                                      "VEC2")
-        if p.get("col"):
-            cb = bytes(max(0, min(255, int(round(c * 255)))) for v in p["col"] for c in (tuple(v) + (1.0,) * 4)[:4])
-            attrs["COLOR_0"] = acc(add(cb, 34962), 5121, n, "VEC4", normalized=True)
-        tri = [i for t in p["tri"] for i in t]
-        if n <= 65535:
-            iv = add(struct.pack(f"<{len(tri)}H", *tri), 34963)
-            ia = acc(iv, 5123, len(tri), "SCALAR")
-        else:
-            iv = add(struct.pack(f"<{len(tri)}I", *tri), 34963)
-            ia = acc(iv, 5125, len(tri), "SCALAR")
-        materials.append({"name": p["material"], "pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 1],
-                          "metallicFactor": 0, "roughnessFactor": 1}, "extras": {"texture": p.get("texture")}})
-        prims.append({"attributes": attrs, "indices": ia, "material": len(materials) - 1, "mode": 4})
+    def material(p):
+        k = (p["material"], p.get("texture"))
+        if k not in mat_index:
+            materials.append({"name": p["material"], "pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 1],
+                              "metallicFactor": 0, "roughnessFactor": 1}, "extras": {"texture": p.get("texture")}})
+            mat_index[k] = len(materials) - 1
+        return mat_index[k]
+
+    def mesh(plist):
+        prims = []
+        for p in plist:
+            n = len(p["pos"])
+            if not n or not p["tri"]:
+                continue
+            attrs = {}
+            flat = [c for v in p["pos"] for c in v]
+            mins = [min(flat[i::3]) for i in range(3)]
+            maxs = [max(flat[i::3]) for i in range(3)]
+            attrs["POSITION"] = acc(add(struct.pack(f"<{3 * n}f", *flat), 34962), 5126, n, "VEC3", min=mins, max=maxs)
+            if p.get("nrm"):
+                attrs["NORMAL"] = acc(add(struct.pack(f"<{3 * n}f", *[c for v in p["nrm"] for c in v]), 34962), 5126, n,
+                                      "VEC3")
+            if p.get("uv"):
+                attrs["TEXCOORD_0"] = acc(add(struct.pack(f"<{2 * n}f", *[c for v in p["uv"] for c in v]), 34962), 5126,
+                                          n, "VEC2")
+            if p.get("col"):
+                cb = bytes(max(0, min(255, int(round(c * 255)))) for v in p["col"] for c in (tuple(v) + (1.0,) * 4)[:4])
+                attrs["COLOR_0"] = acc(add(cb, 34962), 5121, n, "VEC4", normalized=True)
+            tri = [i for t in p["tri"] for i in t]
+            if n <= 65535:
+                ia = acc(add(struct.pack(f"<{len(tri)}H", *tri), 34963), 5123, len(tri), "SCALAR")
+            else:
+                ia = acc(add(struct.pack(f"<{len(tri)}I", *tri), 34963), 5125, len(tri), "SCALAR")
+            prims.append({"attributes": attrs, "indices": ia, "material": material(p), "mode": 4})
+        if not prims:
+            return None
+        meshes.append({"primitives": prims})
+        return len(meshes) - 1
+
+    root = {"name": (extras or {}).get("prefab", "")}
+    m0 = mesh(parts)
+    if m0 is not None:
+        root["mesh"] = m0
+    gl_nodes = [root]
+    for nd in nodes or []:
+        mi = mesh(nd["parts"])
+        if mi is None:
+            continue
+        node = {"name": nd.get("name", ""), "mesh": mi}
+        if nd.get("matrix"):
+            node["matrix"] = [round(v, 7) for v in nd["matrix"]]
+        if nd.get("extras"):
+            node["extras"] = nd["extras"]
+        gl_nodes.append(node)
+    if len(gl_nodes) > 1:
+        root["children"] = list(range(1, len(gl_nodes)))
     doc = {"asset": {"version": "2.0", "generator": "ballxpit-helper (read from the player's own install)"},
-           "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0, "name": (extras or {}).get("prefab", "")}],
-           "meshes": [{"primitives": prims}], "materials": materials, "accessors": accessors, "bufferViews": views,
-           "buffers": [{"byteLength": len(bin_)}], "extras": extras or {}}
+           "scene": 0, "scenes": [{"nodes": [0]}], "nodes": gl_nodes, "materials": materials,
+           "accessors": accessors, "bufferViews": views, "buffers": [{"byteLength": len(bin_)}], "extras": extras or {}}
+    if meshes:
+        doc["meshes"] = meshes
     js = json.dumps(doc, separators=(",", ":")).encode()
     js += b" " * (-len(js) % 4)
     while len(bin_) % 4:
@@ -463,8 +579,10 @@ class BuiltinRef(ArtError):
 class Install:
     """The game's data folder: serialized files opened on demand, objects resolved across files."""
 
-    def __init__(self, data_dir):
+    def __init__(self, data_dir, src=None):
+        """src: a gamefiles source (LocalFiles, or RemoteFiles for the game PC); default the folder on this PC."""
         self.dir = data_dir
+        self.src = src if src is not None else LocalFiles(data_dir)
         self.files = {}
         self.lock = threading.Lock()
 
@@ -472,12 +590,14 @@ class Install:
         key = os.path.basename(name.replace("\\", "/"))
         with self.lock:
             sf = self.files.get(key)
-            if sf is None:
-                path = os.path.join(self.dir, key)
-                if not os.path.isfile(path):
-                    raise ArtError(f"{key} is not in the data folder")
-                sf = self.files[key] = SerializedFile(path)
-            return sf
+        if sf is None:
+            # outside the lock: on the game PC the first read of a file's table takes a round trip
+            if not self.src.exists(key):
+                raise ArtError(f"{key} is not in the data folder")
+            new = SerializedFile(self.src.path(key), src=self.src)
+            with self.lock:
+                sf = self.files.setdefault(key, new)
+        return sf
 
     def resolve(self, sf, ptr):
         """(file, pathID) a PPtr points at, or None for a null reference."""
@@ -501,12 +621,10 @@ class Install:
         return sf.read(pid, limit)
 
     def stream(self, sf, off, size, path):
-        p = os.path.join(os.path.dirname(sf.path), os.path.basename(path.replace("\\", "/")))
-        if not os.path.isfile(p):
+        name = os.path.basename(path.replace("\\", "/"))
+        if not self.src.exists(name):
             raise ArtError("streamed data file missing")
-        with open(p, "rb") as f:
-            f.seek(off)
-            data = f.read(size)
+        data = self.src.read(name, off, size)
         if len(data) != size:
             raise ArtError("streamed data cut short")
         return data
@@ -514,80 +632,171 @@ class Install:
     def key(self):
         """Changes when the install does: names, sizes and times of the files read."""
         h = hashlib.sha1(str(FORMAT).encode())
-        for p in sorted(glob.glob(os.path.join(self.dir, "*.assets")) + glob.glob(os.path.join(self.dir, "*.resS"))):
-            st = os.stat(p)
-            h.update(f"{os.path.basename(p)}|{st.st_size}|{int(st.st_mtime)}".encode())
+        for name, size, mtime in sorted(self.src.entries()):
+            h.update(f"{name}|{size}|{mtime}".encode())
         return h.hexdigest()[:16]
 
 
 class Models:
     """Scans the install once (on the first request), then builds each model on demand and keeps it."""
 
-    def __init__(self, game, data_dir=None, buildings=None, cache_dir=None):
+    def __init__(self, game, data_dir=None, buildings=None, cache_dir=None, clock=None, files=None):
+        """files: a gamefiles source to read (tests); default gamefiles.files_for (this PC, or the game PC)."""
+        import time
         self.game = game
+        self.files = files
         self.data_dir = data_dir
         self.buildings = buildings
         self.cache_root = cache_dir if cache_dir is not None else os.path.join(HOME_DIR, "cache", "models")
+        self.clock = clock or time.monotonic
         self.lock = threading.Lock()
         self.inst = None
-        self.index = None          # type -> {"prefab", "file", "pid"}
+        self.index = None          # type -> {"prefab", "file", "pid"} (file: a SerializedFile or its name)
         self.meshes = {}           # mesh name -> (file, pid) for the level swap
         self.reason = None
         self.unity = None
         self.cache_dir = None
         self.memo = {}
         self.textures = {}         # name -> (file, pid)
+        self.retry_at = None       # the game PC was busy or unreachable: scan again after this time
+        self.saved = None          # what index.json holds (so it is written only when it changes)
+        self.gen = 0               # scans so far
+        self.save_lock = threading.Lock()
 
     # --- scan
     def scan(self):
         with self.lock:
-            if self.index is not None:
+            if self.index is not None and (self.retry_at is None or self.clock() < self.retry_at):
                 return
-            index, reason = {}, None
+            index, reason, self.retry_at = {}, None, None
+            self.meshes, self.textures, self.memo = {}, {}, {}
+            self.gen += 1          # an answer worked out before this scan is not kept in the new memo
             try:
                 blds = self.buildings if self.buildings is not None else load_buildings()
-                d = self.data_dir or find_data_dir(self.game, self.game.cfg)
-                self.data_dir = d
-                self.inst = Install(d)
-                roots = {}
-                for path in sorted(glob.glob(os.path.join(d, "sharedassets*.assets"))):
-                    try:
-                        sf = self.inst.file(path)
-                    except (ArtError, OSError, ValueError, struct.error):
-                        continue
-                    self.unity = self.unity or sf.unity
-                    for pid in sf.of_class(CLS_MESH):
-                        try:
-                            self.meshes.setdefault(sf.read(pid, 1 << 16).string(), (sf, pid))
-                        except (ArtError, struct.error):
-                            continue
-                    for pid in sf.of_class(CLS_GAMEOBJECT):
-                        try:
-                            go = read_gameobject(self.inst.read(sf, pid, CLS_GAMEOBJECT, 1 << 20))
-                        except (ArtError, struct.error):
-                            continue
-                        if not PREFAB_NAME.match(go["name"]) or go["name"] in roots:
-                            continue
-                        # a prefab, or one nested in a group prefab (the resource tiles: Wheat/Building_Wheat
-                        # Variant); a part inside a building is not named like one, and its own name is found first
-                        # as the prefab itself
-                        tr = self._transform_of(sf, go)
-                        if tr is not None and _has_children_or_mesh(self.inst, sf, go, tr[2]):
-                            roots[go["name"]] = (sf, pid)
-                pick = match_prefabs(blds, list(roots))
-                for t, name in pick.items():
-                    sf, pid = roots[name]
-                    index[t] = {"prefab": name, "file": sf, "pid": pid, "type": t}
                 self.buildings = blds
+                src = self.files or files_for(self.game, self.game.cfg, self.data_dir)
+                d = src.locate() if src.remote else src.dir
+                if self.inst is not None and self.inst.src is not src:
+                    self.inst.src.close()
+                self.inst = Install(d, src)
+                # cache_dir "": no cache at all (tools/unity_parity.py reads the install fresh every run)
+                self.cache_dir = os.path.join(self.cache_root, self.inst.key()) if self.cache_root else None
+                index = self._load_index(blds) if self.cache_dir else None
+                if index is None:
+                    failures = src.failures
+                    index = self._scan_files(blds)
+                    if src.failures != failures:
+                        raise Busy("the game PC stopped answering during the scan")
+                    if index:
+                        self.index = index
+                        self._save_index()
                 if not index:
                     reason = "no building models found in the game's files"
-                else:
-                    self.cache_dir = os.path.join(self.cache_root, self.inst.key())
+                    self.cache_dir = None
+            except Busy as e:
+                reason, index, self.retry_at = str(e), {}, self.clock() + 30
             except ArtError as e:
                 reason = str(e)
             except OSError as e:
                 reason = f"could not read the game's files ({e.strerror or e})"
-            self.index, self.reason = index, reason
+            self.index, self.reason = index or {}, reason   # {}: scanned, nothing (a failed scan is not redone)
+
+    def _scan_files(self, blds):
+        """Read every building prefab's root out of the sharedassets files: type -> entry."""
+        roots, index = {}, {}
+        for name in self.inst.src.names("sharedassets*.assets"):
+            try:
+                sf = self.inst.file(name)
+            except Busy:
+                raise
+            except (ArtError, OSError, ValueError, struct.error):
+                continue
+            self.unity = self.unity or sf.unity
+            for pid in sf.of_class(CLS_MESH):
+                try:
+                    self.meshes.setdefault(sf.read(pid, 1 << 16).string(), (sf, pid))
+                except Busy:
+                    raise
+                except (ArtError, struct.error):
+                    continue
+            for pid in sf.of_class(CLS_GAMEOBJECT):
+                try:
+                    go = read_gameobject(self.inst.read(sf, pid, CLS_GAMEOBJECT, 1 << 20))
+                except Busy:
+                    raise
+                except (ArtError, struct.error):
+                    continue
+                if not PREFAB_NAME.match(go["name"]) or go["name"] in roots:
+                    continue
+                # a prefab, or one nested in a group prefab (the resource tiles: Wheat/Building_Wheat
+                # Variant); a part inside a building is not named like one, and its own name is found first
+                # as the prefab itself
+                tr = self._transform_of(sf, go)
+                if tr is not None and _has_children_or_mesh(self.inst, sf, go, tr[2]):
+                    roots[go["name"]] = (sf, pid)
+        for t, name in match_prefabs(blds, list(roots)).items():
+            sf, pid = roots[name]
+            index[t] = {"prefab": name, "file": sf, "pid": pid, "type": t}
+        return index
+
+    # --- the scan, kept next to the models: a restart (or the game PC) need not read the prefabs again
+    def _blds_sig(self, blds):
+        return hashlib.sha1(json.dumps(blds, sort_keys=True, default=str).encode()).hexdigest()[:12]
+
+    def _index_doc(self):
+        def nm(x):
+            return x if isinstance(x, str) else x.name
+        return {"v": 1, "buildings": self._blds_sig(self.buildings or {}), "unity": self.unity,
+                "index": {t: {"prefab": e["prefab"], "file": nm(e["file"]), "pid": e["pid"]} for t, e in (self.index or {}).items()},
+                "meshes": {k: [nm(f), p] for k, (f, p) in sorted(self.meshes.items())},
+                "textures": {k: [nm(f), p] for k, (f, p) in sorted(self.textures.items())}}
+
+    def _save_index(self):
+        if not self.cache_dir:
+            return
+        try:
+            p = os.path.join(self.cache_dir, "index.json")
+            with self.save_lock:      # several requests can finish at once: the last written is the newest
+                doc = self._index_doc()
+                if doc == self.saved:
+                    return
+                os.makedirs(self.cache_dir, exist_ok=True)
+                tmp = f"{p}.{threading.get_ident()}.tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(doc, f, separators=(",", ":"))
+                os.replace(tmp, p)
+                self.saved = doc
+        except (OSError, TypeError, ValueError, AttributeError):
+            pass  # a scan that cannot be kept only costs time
+
+    def _load_index(self, blds):
+        try:
+            with open(os.path.join(self.cache_dir, "index.json"), encoding="utf-8") as f:
+                doc = json.load(f)
+            if doc.get("v") != 1 or doc.get("buildings") != self._blds_sig(blds):
+                return None
+            index = {t: {"prefab": e["prefab"], "file": e["file"], "pid": int(e["pid"]), "type": t}
+                     for t, e in doc["index"].items()}
+            self.meshes = {k: (f, int(p)) for k, (f, p) in doc.get("meshes", {}).items()}
+            self.textures = {k: (f, int(p)) for k, (f, p) in doc.get("textures", {}).items()}
+            self.unity = doc.get("unity")
+            self.saved = doc
+            return index or None
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+    def _keep_memo(self, key, out, gen):
+        if gen == self.gen:
+            self.memo[key] = out
+
+    def _failed_since(self, failures):
+        """A read of the game PC failed since `failures` was read: whatever was worked out meanwhile may lack parts
+        (an inner `except ArtError` can swallow a Busy), so it is neither kept nor taken as "none"."""
+        return self.inst.src.failures != failures
+
+    def _sf(self, f):
+        """A SerializedFile for an index entry's file (a name when the scan came from index.json)."""
+        return self.inst.file(f) if isinstance(f, str) else f
 
     def _transform_of(self, sf, go):
         for ptr in go["components"]:
@@ -600,13 +809,69 @@ class Models:
         self.scan()
         return {"available": bool(self.index), "reason": self.reason, "unity": self.unity, "format": FORMAT,
                 "buildings": {t: {"prefab": v["prefab"]} for t, v in sorted(self.index.items())},
-                "textures": sorted(self.textures)}
+                "textures": sorted(self.textures), "scene": bool(self.index) and self._has_scene(),
+                # the game PC was busy or away: ask again in this many seconds
+                "retry_s": (max(1, round(self.retry_at - self.clock())) if self.retry_at is not None else None)}
+
+    def _has_scene(self):
+        try:
+            return self.inst.src.exists(SCENE_FILE)
+        except (OSError, AttributeError, ArtError):
+            return False
+
+    # --- the town scene
+    def scene(self):
+        """GLB bytes of the town's surroundings (gamescene.build_scene), or None."""
+        self.scan()
+        gen = self.gen
+        failures = self.inst.src.failures if self.inst is not None else 0
+        if not self.index:
+            return None
+        if ("scene",) in self.memo:
+            return self.memo[("scene",)]
+        transient = False
+        p = os.path.join(self.cache_dir, "scene.glb") if self.cache_dir else None
+        out = None
+        try:
+            with open(p, "rb") as f:
+                out = f.read()
+            self._register_textures(read_glb_json(out))
+        except (OSError, TypeError, ArtError, ValueError, struct.error):
+            out = None
+        if out is None:
+            from .gamescene import build_scene
+            try:
+                env, nodes, info = build_scene(self.inst, self.textures)
+                out = glb(env, {"scene": SCENE_FILE, **info}, nodes)
+            except Busy:
+                return None
+            except OSError:
+                out, transient = None, True
+            except (ArtError, ValueError, struct.error, KeyError, IndexError, ZeroDivisionError):
+                out = None
+            if self._failed_since(failures):
+                return None
+            if out is not None and p:
+                try:
+                    os.makedirs(os.path.dirname(p), exist_ok=True)
+                    with open(p + ".tmp", "wb") as f:
+                        f.write(out)
+                    os.replace(p + ".tmp", p)
+                except OSError:
+                    pass
+            self._save_index()
+        # a failure to read the files may pass (the page asks again later); one in what they hold will not
+        if out is not None or not transient:
+            self._keep_memo(("scene",), out, gen)
+        return out
 
     # --- one model
     def model(self, btype, level=None):
         """GLB bytes of one building at an upgrade level (1-5, or a resource tile's stage 0-3; None: as the prefab
         is), or None."""
         self.scan()
+        gen = self.gen
+        failures = self.inst.src.failures if self.inst is not None else 0
         ent = self.index.get(btype)
         if not ent:
             return None
@@ -614,15 +879,25 @@ class Models:
         key = (btype, lvl)
         if key in self.memo:
             return self.memo[key]
+        transient = False
         out = self._cached(btype, lvl)
         if out is None:
             try:
                 out = self._build(ent, lvl)
-            except (ArtError, OSError, ValueError, struct.error, KeyError, IndexError, ZeroDivisionError):
+            except Busy:
+                return None           # the game PC is busy or away: not kept, the next request tries again
+            except OSError:
+                out, transient = None, True
+            except (ArtError, ValueError, struct.error, KeyError, IndexError, ZeroDivisionError):
                 out = None
+            if self._failed_since(failures):
+                return None
             if out is not None:
                 self._store(btype, lvl, out)
-        self.memo[key] = out
+                self._save_index()    # the textures it named
+        # a failure to read the files may pass (the page asks again later); one in what they hold will not
+        if out is not None or not transient:
+            self._keep_memo(key, out, gen)
         return out
 
     def _cache_path(self, btype, lvl):
@@ -635,11 +910,7 @@ class Models:
         try:
             with open(p, "rb") as f:
                 data = f.read()
-            doc = read_glb_json(data)
-            for m in doc.get("materials", []):
-                t = (m.get("extras") or {}).get("texture")
-                if t and t not in self.textures:
-                    self._find_texture(t)
+            self._register_textures(read_glb_json(data))
             return data
         except (OSError, TypeError, ArtError, ValueError, struct.error):
             return None
@@ -657,6 +928,14 @@ class Models:
         except OSError:
             pass  # a cache that cannot be written only costs time
 
+    def _register_textures(self, doc):
+        """The textures a cached GLB names (its materials' and its effects' sprites), found again in the install."""
+        names = [(m.get("extras") or {}).get("texture") for m in doc.get("materials", [])]
+        names += [fx.get("texture") for fx in ((doc.get("extras") or {}).get("effects") or []) if isinstance(fx, dict)]
+        for t in names:
+            if t and t not in self.textures:
+                self._find_texture(t)
+
     def _find_texture(self, name):
         """Cached models name their textures; find them again in the install (first time after a restart)."""
         for sf in list(self.inst.files.values()) + [self.inst.file("resources.assets")]:
@@ -665,22 +944,28 @@ class Models:
                     if sf.read(pid, 1 << 16).string() == name:
                         self.textures[name] = (sf, pid)
                         return
+                except Busy:
+                    raise
                 except (ArtError, struct.error):
                     continue
 
     def _build(self, ent, lvl):
         inst = self.inst
-        sf = ent["file"]
+        sf = self._sf(ent["file"])
         go = read_gameobject(inst.read(sf, ent["pid"], CLS_GAMEOBJECT, 1 << 20))
         root = self._transform_of(sf, go)
         if root is None:
             raise ArtError("prefab has no transform")
         parts = {}       # material name -> part
+        movers = []      # moving parts: {name, parts, frame (Unity matrix from the root), extras}
+        effects = []     # particle effects (gameeffects.py), in the view frame from the root
+        fx_mats = {}
         skipped = []
-        stack = [(root[0], root[2], IDENTITY, True)]
+        # (file, transform, matrix from the current frame, is root, the parts it adds to)
+        stack = [(root[0], root[2], IDENTITY, True, parts, None)]
         nodes = 0
         while stack:
-            tsf, tr, parent_m, is_root = stack.pop()
+            tsf, tr, parent_m, is_root, into, frame = stack.pop()
             nodes += 1
             if nodes > 2000:
                 raise ArtError("prefab too large")
@@ -697,17 +982,65 @@ class Models:
                         continue
                 elif not g["active"]:
                     continue
-            self._renderers(gref[0], g, m, lvl, parts, skipped)
+                mv = self._mover(gref[0], g)
+                if mv is not None and len(movers) < 32:
+                    # this part and everything under it turn about its own pivot: a node of its own, its geometry in
+                    # its own frame
+                    full = m if frame is None else mul(frame, m)
+                    into = {}
+                    movers.append({"name": g["name"], "parts": into, "frame": full, "extras": mover_extras(mv)})
+                    frame, m = full, IDENTITY
+            self._renderers(gref[0], g, m, lvl, into, skipped)
+            if len(effects) < MAX_EFFECTS:
+                try:
+                    fx = find_effect(inst, gref[0], g, m if frame is None else mul(frame, m), tr["scale"][0], to_view,
+                                     to_view_dir, fx_mats, lambda f, mat: texture_of(inst, f, mat, self.textures))
+                except Busy:
+                    raise
+                except (ArtError, struct.error, ValueError, OverflowError, ZeroDivisionError):
+                    fx = None
+                if fx is not None:
+                    effects.append(fx)
             for ch in tr["children"]:
                 cref = inst.resolve(tsf, ch)
                 if cref:
                     stack.append((cref[0], read_transform(inst.read(cref[0], cref[1], CLS_TRANSFORM, 1 << 20)), m,
-                                  False))
-        if not parts:
+                                  False, into, frame))
+        if not parts and not any(mv["parts"] for mv in movers):
             raise ArtError("no drawable parts")
         shift = align_to_footprint(list(parts.values()), (self.buildings or {}).get(ent.get("type")) or {})
+        nodes_out = []
+        for mv in movers:
+            if not mv["parts"]:
+                continue
+            mat = view_matrix(mv["frame"])
+            mat[12] += shift[0]
+            mat[14] += shift[1]
+            nodes_out.append({"name": mv["name"], "parts": list(mv["parts"].values()), "matrix": mat,
+                              "extras": mv["extras"]})
+        for fx in effects:
+            fx["pos"][0] = round(fx["pos"][0] + shift[0], 4)
+            fx["pos"][2] = round(fx["pos"][2] + shift[1], 4)
         return glb(list(parts.values()), {"prefab": ent["prefab"], "level": lvl, "skipped": sorted(set(skipped)),
-                                          "shift": shift})
+                                          "shift": shift, "effects": effects}, nodes_out)
+
+    def _mover(self, sf, g):
+        """BasicRotator / GoldMineAnimation on this object: its move (read_mover), or None."""
+        for ptr in g["components"]:
+            ref = self.inst.resolve(sf, ptr)
+            if not ref or ref[0].objects.get(ref[1], (None,))[0] != CLS_MONOBEHAVIOUR:
+                continue
+            try:
+                script, r = read_behaviour(ref[0].read(ref[1], 1 << 16))
+                sref = self.inst.resolve(ref[0], script)
+                if not sref or sref[0].objects.get(sref[1], (None,))[0] != CLS_MONOSCRIPT:
+                    continue
+                name = sref[0].read(sref[1], 1 << 16).string()
+                if name in MOVERS:
+                    return read_mover(name, r)
+            except (ArtError, struct.error, BuiltinRef):
+                continue
+        return None
 
     def _renderers(self, sf, g, m, lvl, parts, skipped):
         inst = self.inst
@@ -736,6 +1069,7 @@ class Models:
             if mm and int(mm.group(2)) != lvl:
                 alt = self.meshes.get(f"{mm.group(1)}_0{lvl}")
                 if alt:
+                    alt = (self._sf(alt[0]), alt[1])
                     mesh = read_mesh(inst.read(alt[0], alt[1], CLS_MESH))
                     mesh_ref = alt
         if mesh["compression"]:
@@ -785,26 +1119,18 @@ class Models:
             part["tri"].append((base + a, base + b, base + c) if flip else (base + a, base + c, base + b))
 
     def _texture_of(self, sf, mat):
-        for k in ("_Albedo", "_MainTex", "_BaseMap", "_BaseColorMap"):
-            t = mat["tex"].get(k)
-            if not t:
-                continue
-            ref = self.inst.resolve(sf, t["ptr"])
-            if not ref or ref[0].objects.get(ref[1], (None,))[0] != CLS_TEXTURE2D:
-                continue
-            name = ref[0].read(ref[1], 1 << 16).string()
-            self.textures.setdefault(name, ref)
-            return name
-        return None
+        return texture_of(self.inst, sf, mat, self.textures)
 
     # --- textures
     def texture(self, name):
         """PNG bytes of a texture a model names, or None."""
         self.scan()
+        gen = self.gen
+        failures = self.inst.src.failures if self.inst is not None else 0
         key = ("tex", name)
         if key in self.memo:
             return self.memo[key]
-        out = None
+        out, transient = None, False
         p = os.path.join(self.cache_dir, "tex-" + re.sub(r"[^A-Za-z0-9_.-]", "_", name) + ".png") if self.cache_dir else None
         if p and os.path.isfile(p):
             with open(p, "rb") as f:
@@ -812,9 +1138,15 @@ class Models:
         ref = self.textures.get(name)
         if out is None and ref:
             try:
-                out = self._render_texture(*ref)
-            except (ArtError, OSError, ValueError, struct.error):
+                out = self._render_texture(self._sf(ref[0]), ref[1])
+            except Busy:
+                return None           # not kept: asked again, it is read again
+            except OSError:
+                out, transient = None, True
+            except (ArtError, ValueError, struct.error):
                 out = None
+            if self._failed_since(failures):
+                return None
             if out is not None and p:
                 try:
                     os.makedirs(os.path.dirname(p), exist_ok=True)
@@ -823,7 +1155,10 @@ class Models:
                     os.replace(p + ".tmp", p)
                 except OSError:
                     pass
-        self.memo[key] = out
+        # kept: an answer, or a failure in what the files hold; a name not known yet (a model may name it later)
+        # or a failure to read the files is asked again
+        if out is not None or (ref and not transient):
+            self._keep_memo(key, out, gen)
         return out
 
     def _render_texture(self, sf, pid):
@@ -864,7 +1199,7 @@ def align_to_footprint(parts, info):
     if not info:
         return [0, 0]
     w, h, cells = footprint_cells(info)
-    ground = [v for p in parts for v in p["pos"] if v[1] < GROUND]
+    ground = [v for p in parts for v in p["pos"] if v[1] < GROUND]   # moving parts (in their own frames) are no ground
     if not ground:
         return [0, 0]
 

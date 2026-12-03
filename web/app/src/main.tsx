@@ -7,10 +7,15 @@ import '@fontsource/barlow/600.css';
 import '@fontsource/barlow-semi-condensed/500.css';
 import '@fontsource/barlow-semi-condensed/600.css';
 import '@fontsource/barlow-semi-condensed/700.css';
+import './styles/font-fallbacks.css';
 import './styles/tokens.css';
 import './styles/app.css';
 import './styles/crt.css';
 import './styles/intro.css';
+// the start page uses its .demo-cta row rule, so it loads with the page, not with the lazy DemoTour sheet
+import './styles/demo.css';
 import { App } from './app';
 
+// The start page arrives already drawn (index.html, prerendered at build time by src/prerender.tsx): render() takes
+// that markup over in place
 render(<App />, document.getElementById('app')!);

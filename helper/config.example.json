@@ -14,5 +14,7 @@
   "menu_timeout": 180,
   "gone_timeout": 90,
   "confirm_wait": 20,
-  "menu": null
+  "menu": null,
+  "auto_update": true,
+  "update_url": null
 }

@@ -44,9 +44,11 @@
   --r-gem: #4fb4c2;
 
   /* type */
-  --f-display: 'Pixelify Sans', 'Barlow Semi Condensed', system-ui, sans-serif;
-  --f-label: 'Barlow Semi Condensed', 'Barlow', system-ui, sans-serif;
-  --f-text: 'Barlow', system-ui, sans-serif;
+  /* each 'X fallback' is a local font sized to X's metrics (styles/font-fallbacks.css): it stands in while X loads, so
+     the text does not move when X arrives */
+  --f-display: 'Pixelify Sans', 'Barlow Semi Condensed', 'Pixelify Sans fallback', system-ui, sans-serif;
+  --f-label: 'Barlow Semi Condensed', 'Barlow', 'Barlow Semi Condensed fallback', system-ui, sans-serif;
+  --f-text: 'Barlow', 'Barlow fallback', system-ui, sans-serif;
   --t-xs: 0.8125rem;
   --t-s: 0.875rem;
   --t-m: 0.9375rem;

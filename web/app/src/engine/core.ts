@@ -58,7 +58,8 @@ export function loadSave(eng: Engine, gd: GameData, bytes: Uint8Array): Loaded {
     // a decoded save (data/fixtures/*.json, tools/decode_save.py's shape) loads too: tests and screenshots use them
     r = bytes[0] === 0x7b ? decodedSave(bytes) : eng.readSaveWithLaunch(bytes);
   } catch (e) {
-    throw new Error('This file could not be read as a BALL x PIT save (meta1.yankai). ' + (e as Error).message);
+    throw new Error('This file is not a BALL x PIT save, or it is damaged. Open meta1.yankai from the save folder (Copy folder, under Manual, gives the path). '
+      + `Details: ${(e as Error).message}`);
   }
   const launch: Launch = r.launch && r.launch.x ? r.launch : DEFAULT_LAUNCH;
   const town = { ...r.town, last_harvest: launch } as EngineTown;
@@ -480,14 +481,32 @@ function buySide(r: BuyResult): BuySide {
 
 const cellsKey = (c: [number, number][]) => c.map((x) => x.join(',')).sort().join(';');
 
-/** tools/buy_next.py in the worker (engine-rs buynext.rs), with the before / after of every ranked row (and the
- *  dismantle options). */
-export function buyNextView(S: Loaded, req: BuyNextRequest, progress: (done: number, what: string) => void): BuyNextView {
-  const { out, results, base: baseResult } = S.eng.buyNext('', {
+/** The options Buy next runs with (the same object on the coordinator and every helper worker). */
+export function buyOpts(req: BuyNextRequest): Record<string, unknown> {
+  return {
     aim: req.aim, harvestsPerHour: req.harvestsPerHour, harvestsPerHourSource: req.harvestsPerHourSource,
     goldPerRun: req.goldPerRun ?? null, steps: req.steps ?? 5, fps: req.fps, frameJitter: req.frameJitter,
     frameDouble: req.frameDouble, frameTriple: req.frameTriple,
-  }, (done, _t, what) => progress(done, what)) as { out: BuyNextOut; results: Record<string, BuyResult>; base: BuyResult };
+  };
+}
+
+/** tools/buy_next.py in the worker (engine-rs buynext.rs), with the before / after of every ranked row (and the
+ *  dismantle options). One worker alone; local.ts runs the same job on several (buyNextStep). */
+export function buyNextView(S: Loaded, req: BuyNextRequest, progress: (done: number, what: string) => void): BuyNextView {
+  return buyNextViewOf(S.eng.buyNext('', buyOpts(req), (done, _t, what) => progress(done, what)));
+}
+
+/** One step of Buy next as a job (this worker its coordinator): start it (id null) or hand it batch id's results (the
+ *  helpers' buyNextTask strings, in task order). {batches: the batches newly out (their JSON: S.eng.buyNextBatch(id)),
+ *  log} while it runs, else {view, log}. */
+export function buyNextStep(S: Loaded, req: BuyNextRequest, id: number | null, results: string[] | null):
+  { batches?: { id: number; tasks: number }[]; log: string[]; view?: BuyNextView } {
+  const r = id === null ? S.eng.buyNextStart('', buyOpts(req)) : S.eng.buyNextResume(id, '[' + (results ?? []).join(',') + ']');
+  return r.done !== undefined ? { log: r.log, view: buyNextViewOf(r.done) } : { batches: r.batches, log: r.log };
+}
+
+function buyNextViewOf(raw: unknown): BuyNextView {
+  const { out, results, base: baseResult } = raw as { out: BuyNextOut; results: Record<string, BuyResult>; base: BuyResult };
   const before = buySide(baseResult);
   const b0 = new Map(baseResult.town.buildings.map((b) => [b.id, b]));
   const details: Record<string, BuyDetail> = {};

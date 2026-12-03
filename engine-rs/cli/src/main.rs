@@ -5,17 +5,21 @@
 //!   upgrades [--save data/save.json] [--json | --classify] | roles | geom --fixture FILE [--out FILE]
 //!   report [--json] | score [--layout PLAN] [--json] | score --fixture FILE [--out FILE]
 //!   fastcheck [--moves 3000] [--seed 7] | reuse --fixture FILE [--out FILE]
-//!   anneal --request FILE [--out FILE]   one search for tools/layout.py --engine rust (its request / result JSON)
-//!   search [--iters N | --seconds S] [--seed 1] [--jobs N] [--json] [--out FILE]
+//!   anneal --request FILE [--out FILE]   every seed's search for tools/layout.py --engine rust (anneal.rs)
+//!   caps                                 what `bxp anneal` scores (protocol, ported rules; layout.py asks first)
+//!   search [--iters N | --seconds S] [--seed 1] [--jobs N] [--json] [--out FILE] [--strategy-seeds]
 //!   trace --request FILE [--out FILE]   simulated harvests with their event log (tools/trace_check.py; trace.rs)
 //!   harvest --fixture FILE [--out FILE] | aim [--layout PLAN] [--json] | launch-only [--json] | paths [--json]
 //!   bench [--harvests N] [--iters N] [--jobs N]       harvests/s and trial moves/s, one thread and all threads
+//!   intro-search --save TOWN --start PLAN [--seconds S] [--seed N] [--out FILE] [--eval]   the start page's AFTER
+//!                                       scene: every resource tile emptied and every site finished (intro_cmd.rs)
 //! Scoring options as layout.py / cli.ts (--lookahead, --harvests-per-hour, --goal, --goal-weight, --site-min-bp,
 //! --no-screen, --no-reuse, --screen-z, --px-per-tile, --value, --scaffold, --plan, --no-reserve,
 //! --extra-chunk, --start-from, --harvest-model, --harvest-runs, --wheat-touch, --aim, --aim-deg, --aim-x-tiles,
 //! --aim-dist, --staff, --launch-x, --launch-aim, --order, --staff-id, --fps, --frame-jitter, --frame-double, --frame-triple).
 
 mod app_cmds;
+mod intro_cmd;
 use bxp_engine::decode::{default_launch, launch_of, read_save};
 use bxp_engine::economy::{res_name, Goal, HarvestModel, RES};
 use bxp_engine::gamedata::GameData;
@@ -36,7 +40,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
+mod anneal;
+mod forecast;
 mod trace;
+mod wedge_cmd;
 
 fn repo() -> PathBuf {
     if let Ok(r) = std::env::var("BXP_REPO") {
@@ -77,7 +84,7 @@ fn opt_all(args: &[String], name: &str) -> Vec<String> {
 fn has(args: &[String], f: &str) -> bool {
     args.iter().any(|a| a == f)
 }
-const FLAGS: [&str; 7] = ["--json", "--classify", "--bench", "--no-reserve", "--build-all", "--no-screen", "--no-reuse"];
+const FLAGS: [&str; 8] = ["--json", "--classify", "--bench", "--no-reserve", "--build-all", "--no-screen", "--no-reuse", "--strategy-seeds"];
 fn positional(args: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     let mut i = 0;
@@ -189,6 +196,7 @@ fn score_opts(args: &[String], town: &Town) -> ScoreOpts {
         o.frame_jitter = Some(pf(v));
     }
     o.pocket_guard = has(args, "--pocket-guard"); // the search's pocket guard (layout.py's CONF opts pocket_guard)
+    o.wedge = has(args, "--wedge"); // the wedge prototype (ScoreCtx.wedge, engine/src/wedge.rs)
     if let Some(v) = opt(args, "--frame-double").filter(|s| !s.is_empty()) {
         o.frame_double = Some(pf(v));
     }
@@ -232,6 +240,10 @@ fn score_opts(args: &[String], town: &Town) -> ScoreOpts {
     }
     o.no_screen = has(args, "--no-screen");
     o.no_reuse = has(args, "--no-reuse");
+    o.strategy_seeds = has(args, "--strategy-seeds"); // the search's seed source (seed_hook.rs; off by default)
+    if let Some(v) = opt(args, "--strategy-table-ms").filter(|s| !s.is_empty()) {
+        o.strategy_table_ms = Some(pf(v));
+    }
     if let Some(v) = opt(args, "--screen-z").filter(|s| !s.is_empty()) {
         o.screen_z = Some(pf(v));
     }
@@ -750,6 +762,9 @@ fn cmd_score(args: &[String]) -> i32 {
                 ..Default::default()
             },
         );
+        let mut ctx = ctx;
+        bxp_engine::gatherer::set_opts(&mut ctx, c); // a config's Gatherer's Hut direction and aim mode
+        let ctx = ctx;
         let so = StartOpts {
             scaffold: c["scaffold"].as_array().unwrap().iter().map(|x| x.as_i64().unwrap()).collect(),
             extra_chunks: c["extra_chunks"].as_array().unwrap().iter().map(|x| (x[0].as_i64().unwrap(), x[1].as_i64().unwrap())).collect(),
@@ -896,7 +911,8 @@ fn cmd_search(args: &[String]) -> i32 {
                    "movesPerSec": per_search, "wall": wall, "jobs": jobs, "totalIters": total_iters,
                    "movesPerSecAll": total_iters as f64 / wall.max(1e-9),
                    "scores": res["score"]["scores"], "launch": res["launch"], "launchExact": res["launchExact"], "staff": res["staff"],
-                   "harvest": res.get("harvest"), "screened": res.get("screened")})
+                   "harvest": res.get("harvest"), "screened": res.get("screened"),
+                   "keptCurrent": res.get("keptCurrent"), "assess": res.get("assess")})
         );
     } else {
         let h = &res["harvest"];
@@ -1069,6 +1085,9 @@ fn cmd_reuse(args: &[String]) -> i32 {
                 ..Default::default()
             },
         );
+        let mut ctx = ctx;
+        bxp_engine::gatherer::set_opts(&mut ctx, c); // a config's Gatherer's Hut direction and aim mode
+        let ctx = ctx;
         let so = StartOpts {
             scaffold: c["scaffold"].as_array().unwrap().iter().map(|x| x.as_i64().unwrap()).collect(),
             extra_chunks: c["extra_chunks"].as_array().unwrap().iter().map(|x| (x[0].as_i64().unwrap(), x[1].as_i64().unwrap())).collect(),
@@ -1116,150 +1135,6 @@ fn cmd_reuse(args: &[String]) -> i32 {
         res.push(json!({"name": cfg["name"], "start_score": start, "scores": scores, "counts": counts}));
     }
     out_or_print(args, &Value::Array(res).to_string());
-    0
-}
-
-/// tools/layout.py --engine rust: one layout.search on the request's start, tiles, base and launch with its scoring
-/// options (layout.py's CONF); the result has the best layout, its score and launch, the last bests and the counters.
-/// Progress lines go to stdout as layout.search logs them; the result JSON to --out (or stdout).
-fn cmd_anneal(args: &[String]) -> i32 {
-    use bxp_engine::search::{anneal, AnnealOpts, Tune};
-    let gd = game_data();
-    let rq = read_json(opt(args, "--request").unwrap());
-    let town = Arc::new(Town::from_value(read_json(rq["save"].as_str().unwrap())).unwrap());
-    let ln = |v: &Value| Launch {
-        x: v[0].as_f64().unwrap(),
-        aim: [v[1][0].as_f64().unwrap(), v[1][1].as_f64().unwrap()],
-        order: v.get(2).and_then(|o| o.as_array()).map(|a| a.iter().map(|x| x.as_str().unwrap().to_string()).collect()),
-    };
-    let launch = ln(&rq["launch"]);
-    let save_launch = ln(&rq["save_launch"]);
-    let o = &rq["opts"];
-    let f = |k: &str| o.get(k).and_then(|x| x.as_f64());
-    let staff = o.get("staff").and_then(|s| s.as_object()).map(|m| {
-        m.iter().map(|(k, v)| (k.parse::<i64>().unwrap(), v.as_str().unwrap().to_string())).collect::<std::collections::BTreeMap<_, _>>()
-    });
-    let mut ctx = make_ctx(
-        gd.clone(),
-        town.clone(),
-        &CtxOpts {
-            launch: Some(launch.clone()),
-            save_launch: Some(save_launch),
-            lookahead_levels: f("lookahead_levels"),
-            harvests_per_hour: f("harvests_per_hour"),
-            harvest_cycle_s: f("harvest_cycle_s"),
-            values: rq["values"].as_object().map(|m| m.iter().map(|(k, v)| (k.clone(), v.as_f64().unwrap())).collect()),
-            harvest_model: o.get("harvest_model").and_then(|x| x.as_str()).and_then(HarvestModel::parse),
-            harvest_runs: o.get("harvest_runs").and_then(|x| x.as_u64()).map(|x| x as usize),
-            aim: o.get("aim").and_then(|x| x.as_str()).and_then(AimMode::parse),
-            aim_deg: f("aim_deg"),
-            aim_dist: o.get("aim_dist").and_then(|x| x.as_str()).and_then(Dist::parse),
-            staff: Some(staff.unwrap_or_default()),
-            wheat_touch: f("wheat_touch"),
-            fps: f("fps"),
-            frame_jitter: f("frame_jitter"),
-            frame_double: f("frame_double"),
-            frame_triple: f("frame_triple"),
-            goal: o.get("goal").and_then(|x| x.as_str()).and_then(Goal::parse),
-            goal_weight: f("goal_weight"),
-            site_min_bp: f("site_min_bp"),
-            rules: bxp_engine::economy::RuleOpts::from_json(o),
-            ..Default::default()
-        },
-    );
-    if let Some(x) = f("aim_x") {
-        ctx.aim_x.set(Some(x)); // world units, as layout.py's CONF
-    }
-    ctx.reuse = o.get("reuse").and_then(|x| x.as_bool()).unwrap_or(true);
-    ctx.screen = o.get("screen").and_then(|x| x.as_bool()).unwrap_or(true);
-    ctx.pocket_guard = o.get("pocket_guard").and_then(|x| x.as_bool()).unwrap_or(false); // layout.py CONF opts
-    let blds = |k: &str| -> Vec<Bld> {
-        rq[k].as_array()
-            .unwrap()
-            .iter()
-            .map(|b| Bld {
-                id: b["id"].as_i64().unwrap(),
-                ty: b["type"].as_str().unwrap().to_string(),
-                x: b["x"].as_i64().unwrap(),
-                y: b["y"].as_i64().unwrap(),
-                rot: b["rot"].as_i64().unwrap(),
-                lvl: b["lvl"].as_i64().unwrap_or(0),
-                state: b["state"].as_str().unwrap_or("kNormal").to_string(),
-                planned: b["planned"].as_bool().unwrap_or(false),
-            })
-            .collect()
-    };
-    let start = blds("start");
-    let base = blds("base");
-    let tiles: Tiles = rq["tiles"].as_array().unwrap().iter().map(|t| tkey(t[0].as_i64().unwrap(), t[1].as_i64().unwrap())).collect();
-    let sim = sim_mode(&ctx);
-    let tune = if sim && rq["tune_launch"].as_bool().unwrap_or(true) {
-        Some(Tune { launch: bxp_engine::sim::full_launch(&town, &launch), xr: bxp_engine::sim::launch_range(&tiles), mv: bxp_engine::sim::launch_move })
-    } else {
-        None
-    };
-    let iters = rq["iters"].as_u64().filter(|x| *x > 0);
-    let seed = rq["seed"].as_i64().unwrap_or(1);
-    let mut last = 0.0;
-    let r = anneal(
-        &gd,
-        &start,
-        &tiles,
-        &base,
-        &mut |l| lay::make_scorer(&ctx, &tiles, &base, l),
-        AnnealOpts {
-            seed: seed as u32,
-            iters,
-            seconds: if iters.is_some() { None } else { Some(rq["seconds"].as_f64().unwrap_or(100.0)) },
-            movable: rq["movable"].as_array().map(|a| a.iter().map(|x| x.as_i64().unwrap()).collect()),
-            tune,
-            screen: lay::screen_of(&ctx, f("screen_z")),
-            keep_bests: rq["keep_bests"].as_u64().unwrap_or(40) as usize,
-            keep_clean: rq["keep_clean"].as_u64().unwrap_or(20) as usize,
-            repair: Some(bxp_engine::score::repair_info(&ctx, &start)),
-            ..Default::default()
-        },
-        &mut |p| {
-            if p.elapsed_ms - last >= 10000.0 {
-                last = p.elapsed_ms;
-                println!(
-                    "  {}s iter {} T={} current={} best={}",
-                    lpad(&py_fmt_f(p.elapsed_ms / 1000.0, 0), 5),
-                    lpad(&p.iters.to_string(), 6),
-                    ff(p.temperature, 2, 6),
-                    ff(p.current, 1, 9),
-                    ff(p.best, 1, 9)
-                );
-            }
-        },
-    );
-    let pos = |l: &[Bld]| -> Value { Value::Array(l.iter().map(|b| json!([b.x, b.y, b.rot])).collect()) };
-    let lj = |l: &Option<Launch>| -> Value {
-        match l {
-            Some(l) => json!([l.x, l.aim, l.order]),
-            None => Value::Null,
-        }
-    };
-    let hs = r.harvest.unwrap_or_default();
-    let secs = r.elapsed_ms / 1000.0;
-    let mut extra = String::new();
-    if hs.runs > 0 {
-        extra = format!("; harvest runs {}, {}% reused", hs.runs, py_fmt_f(100.0 * hs.reused as f64 / hs.runs as f64, 0));
-        if lay::screen_of(&ctx, None).is_some() {
-            extra += &format!("; screen rejected {} of {} scored trials", r.screened, r.screened + r.full_evals);
-        }
-    }
-    println!("  done: {} iterations, best {} ({} trial moves/s{}) [rust]", r.iters, py_fmt_f(r.score, 1), py_fmt_f(r.iters as f64 / secs.max(1e-9), 0), extra);
-    let out = json!({
-        "layout": pos(&r.layout), "score": r.score, "launch": lj(&r.launch), "iters": r.iters, "seconds": secs,
-        "harvest": {"runs": hs.runs, "reused": hs.reused, "evals": hs.evals}, "screened": r.screened, "full_evals": r.full_evals, "clean": r.clean,
-        "bests": r.bests.iter().map(|(l, s, ln)| json!({"pos": pos(l), "score": s, "launch": lj(ln)})).collect::<Vec<_>>(),
-        "staff": ctx.staff.borrow().iter().map(|(k, v)| (k.to_string(), Value::from(v.clone()))).collect::<Map<String, Value>>(),
-    });
-    match opt(args, "--out") {
-        Some(p) => std::fs::write(p, out.to_string()).unwrap(),
-        None => println!("{}", out),
-    }
     0
 }
 
@@ -1369,6 +1244,53 @@ fn cmd_paths(args: &[String]) -> i32 {
     0
 }
 
+/// bxp traps --save S [--layout PLAN] [--runs N] [--aim scripted|human] [--limit 1500] [--tail 2]
+/// [--launch-x X --launch-aim AX,AY]: N simulated harvests over the aim spread (pocket::trap_scan); prints every worker
+/// that passed --limit bounces, where it sat in its last --tail seconds and what it bounced on (cells, building names).
+fn cmd_traps(args: &[String]) -> i32 {
+    let gd = game_data();
+    let (town, _) = load_town(args);
+    let o = score_opts(args, &town);
+    let ctx = lay::ctx_for(gd, town, &o);
+    let b = lay::layout_blds(&ctx, plan_layout(args).as_ref(), &o).unwrap();
+    let mut launch = ctx.launch.clone();
+    if let (Some(x), Some(a)) = (opt(args, "--launch-x"), opt(args, "--launch-aim")) {
+        let v: Vec<f64> = a.split(',').map(pf).collect();
+        launch.x = pf(x);
+        launch.aim = [v[0], v[1]];
+    }
+    let runs = opt(args, "--runs").map(|v| pi(v) as usize).unwrap_or(400);
+    let limit = opt(args, "--limit").map(|v| pi(v) as i32).unwrap_or(1500);
+    let tail = opt(args, "--tail").map(pf).unwrap_or(2.0);
+    let hits = bxp_engine::pocket::trap_scan(&ctx, &b.l, &b.tiles, &launch, runs, None, limit, tail);
+    let name = |s: i32| -> String {
+        if s >= 0 {
+            let x = &b.l[s as usize];
+            format!("{} #{} at ({},{})", x.ty, x.id, x.x, x.y)
+        } else if s == hs::WALL {
+            "wall".into()
+        } else {
+            "bottom".into()
+        }
+    };
+    let mut rows = Vec::new();
+    for h in &hits {
+        println!(
+            "run {} {}: {} bounces; last {}s in cells x {}..{} y {}..{} (world x {:.3}..{:.3} y {:.3}..{:.3}); on {}",
+            h.run, h.ch, h.bounces, tail, h.cells[0], h.cells[2], h.cells[1], h.cells[3], h.world[0], h.world[2], h.world[1], h.world[3],
+            h.shapes.iter().take(4).map(|(s, n)| format!("{} x{}", name(*s), n)).collect::<Vec<_>>().join(", ")
+        );
+        rows.push(json!({"run": h.run, "char": h.ch, "bounces": h.bounces, "cells": h.cells, "world": h.world,
+                         "shapes": h.shapes.iter().map(|(s, n)| json!([name(*s), n])).collect::<Vec<_>>()}));
+    }
+    let runs_trapped: std::collections::BTreeSet<usize> = hits.iter().map(|h| h.run).collect();
+    println!("{} of {} runs trapped a worker (over {} bounces)", runs_trapped.len(), runs, limit);
+    if let Some(p) = opt(args, "--json") {
+        std::fs::write(p, serde_json::to_string(&json!({"runs": runs, "trapped": runs_trapped.len(), "hits": rows})).unwrap()).unwrap();
+    }
+    0
+}
+
 /// Speed: harvests per second (one thread and all threads) and trial moves per second of the search.
 fn cmd_bench(args: &[String]) -> i32 {
     use rayon::prelude::*;
@@ -1433,7 +1355,7 @@ fn cmd_bench(args: &[String]) -> i32 {
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     if argv.is_empty() {
-        eprintln!("usage: bxp decode|write|check|upgrades|roles|geom|report|score|fastcheck|search|harvest|aim|launch-only|paths|bench ...");
+        eprintln!("usage: bxp decode|write|check|upgrades|roles|geom|report|score|fastcheck|search|harvest|aim|launch-only|paths|bench|anneal|caps ...");
         std::process::exit(2);
     }
     let (cmd, args) = (argv[0].as_str(), &argv[1..]);
@@ -1450,16 +1372,21 @@ fn main() {
         "search" => cmd_search(args),
         "harvest" => cmd_harvest(args),
         "trace" => trace::cmd_trace(args),
+        "forecast" => forecast::cmd_forecast(args),
+        "wedge" => wedge_cmd::cmd_wedge(args),
+        "intro-search" => intro_cmd::cmd_intro_search(args),
         "reuse" => cmd_reuse(args),
-        "anneal" => cmd_anneal(args),
+        "anneal" => anneal::cmd_anneal(args),
+        "caps" => anneal::cmd_caps(),
         "aim" => cmd_aim(args),
         "launch-only" => cmd_launch_only(args),
         "paths" => cmd_paths(args),
+        "traps" => cmd_traps(args),
         "pocket" => cmd_pocket(args),
         "buy-next" => app_cmds::cmd_buy_next(args),
         "bench" => cmd_bench(args),
         _ => {
-            eprintln!("usage: bxp decode|write|check|upgrades|roles|geom|report|score|fastcheck|search|harvest|aim|launch-only|paths|bench ...");
+            eprintln!("usage: bxp decode|write|check|upgrades|roles|geom|report|score|fastcheck|search|harvest|aim|launch-only|paths|bench|anneal|caps ...");
             2
         }
     };

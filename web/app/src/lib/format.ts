@@ -34,3 +34,9 @@ export const resName = (r: Res) => RES_NAME[r];
 export function plural(n: number, one: string, many = one + 's') {
   return `${num(n)} ${n === 1 ? one : many}`;
 }
+
+/** A date and time the way the page shows it (a save's or a job's), from epoch seconds or an ISO string. */
+export function when(epoch: number | string): string {
+  const d = typeof epoch === 'number' ? new Date(epoch * 1000) : new Date(epoch);
+  return isNaN(d.getTime()) ? String(epoch) : d.toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' });
+}

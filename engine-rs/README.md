@@ -58,27 +58,52 @@ Everything the Python tools do as of 2 Dec, bit for bit:
 
 Since 3 Dec also the pocket check (`pocket.rs`, `bxp pocket`), the helper's own launch (`helper.rs`) and the
 harvest cadence (`cadence.rs`). Python-only: the final pick among each search's last bests and the earlier plans,
-`--first-hit`, `--fps` / `--frame-jitter`, `project_stock` / `forecast` / replay. `layout.py --engine rust` keeps
-those in Python and hands each search to `bxp anneal` (below).
+`--first-hit`, `project_stock` / `forecast` / replay. `layout.py` (Rust by default) keeps those in Python and hands
+every seed's search to `bxp anneal` (below).
 
 ## Rust is the only engine (3 Dec)
 
 The web app runs on Rust (WebAssembly) only; the TypeScript engine `web/engine` is gone. The Python simulator and
 scoring are frozen after the 3 Dec ports: new rules go into Rust, and Python stays as glue (save decode and writer,
-remote search jobs, the helper) and as `parity_check`'s reference for what it already has.
+remote search jobs, the helper), as `parity_check`'s reference for what it already has, and as layout.py's loud
+fallback search.
 
 Build, one line: `tools/build_engine.sh` (native `bxp`, plus `wasm/pkg-node` and `wasm/pkg-web` when the wasm32 target
 and `wasm-bindgen-cli` are installed; `--native` for `bxp` only). The web build (`npm run build`) builds `pkg-web` itself
 (`web/app/scripts/ensure-wasm.mjs`).
 
-- `tools/layout.py` (and `layout_now.py`, which runs it; pass `--engine rust` through): `DEFAULT_ENGINE = "python"`.
-  With `--engine rust` every search (each seed's, and the stage-2 placement) runs as `bxp anneal --request FILE --out
-  FILE`: the request carries the start, base, tiles, launch and layout.py's scoring options; the result the best layout,
-  its score and launch, the search's last 40 bests (for the final pick) and its counters. It prints `search engine: ...`
-  at the start and `search engine used: ...` at the end, and writes `engine` in the plan JSON (`layout_now.py` prints
-  it). When `bxp` is not built, or the run needs a Python-only option (`--first-hit`, `--fps`, `--frame-jitter`), it
-  searches in Python + C and prints why (`search engine: python (... is not built ...)`). Test: `layout.py selftest`
-  (`selftest_engine`: the default is python; `--engine rust` without `bxp` falls back to python).
+- `tools/layout.py` (and `layout_now.py`, which runs it): `DEFAULT_ENGINE = "rust"` (director, 3 Dec: Rust is the only
+  engine; Python's simulator and rules are frozen). Every seed's whole search runs in ONE `bxp anneal` process
+  (`cli/src/anneal.rs`, protocol 2): `--jobs` rayon threads, one scoring context per seed, so a seed and `--iters` give
+  the same plan on 1 thread or 16 (`layout.py selftest`: `selftest_rust_loop`). The request carries layout.py's
+  scoring options, base, tiles, budget and per seed its start, launch and aim; bxp streams JSON lines on stdout
+  (`start`, `progress` every 10 s, `done`, `result`, `error`, `log`, `end`), which layout.py prints as its usual
+  `[seed N] ...` lines, so a killed or timed-out run keeps the seeds already done. Python keeps the starts
+  (`mixed_starts`), the final pick (`screen_seeds`: every seed's bests assessed at once on every core, a seed stops at
+  its first acceptable one, which gives the serial screen's pick; it ends `--pick-seconds` after the budget), the
+  reports and the save writer.
+- Engine choice: layout.py asks `bxp caps` (`{"protocol", "rules", "multi_seed", "strategy_seeds"}`) and searches in
+  Python only when bxp is not built or too old, the run needs a Python-only option (`--first-hit`, `--min-first-leg`,
+  a frame rate when `bxp caps` has no `frame_rate`) or a scoring rule it uses is not in `engine/src/caps.rs` `RULES` yet
+  (layout.py `_rules_needed`; since the 3 Dec port every rule is there but `gatherer-hut`, a Gatherer's Hut's
+  mini-harvest, so only a layout with a Hut searches in Python). The pocket guard (`pocket-guard`) runs inside the Rust
+  search (`pocket::guard_traps`); a run on Rust scores scripted aim at engine-rs's spread in Python too (the final pick,
+  the pocket check, the reports: layout.use_rust_spread). That fallback is loud
+  (a `FALLBACK` banner on stderr, `search engine: python (FALLBACK from rust: ...)`). A rule's port adds its name to
+  `RULES` with the rule; nothing in layout.py changes. Benchmarks only: `LAYOUT_RUST_RULES_GAP=1` searches on Rust
+  despite missing rules (the plan's `engine_rules_gap` names them).
+- Frame rate: the harvest takes one step per rendered frame, at the player's monitor refresh rate with VSync on
+  (notes/frame-rate.md). `layout.py --fps` / `--frame-jitter` (the player's answer) or `--frame-rate FILE` (the
+  helper's `/api/status` `frame_rate`) go into the request's opts `fps` / `frame_jitter`, which `bxp anneal` scores
+  with (ScoreCtx.fps); unknown: engine-rs's `DEFAULT_FPS`. The plan records it (`frame_rate`).
+- Calibrated gold band (sim-trace, 3 Dec: the simulator's gold spread is ~2.5x too narrow against five traced
+  harvests): `engine/src/calib.rs` `GOLD_SPREAD_FACTOR` (2.7) and `gold_band`: median -/+ Z90 x 2.7 x sd, never below
+  0, shown "calibrated". layout.py's harvest check (the plan summary, layout_now) uses the same (`gold_band`; its
+  selftest checks both numbers agree); the website and Buy next take it from calib.rs.
+- Seed source: `engine/src/seed_hook.rs` calls `seeds::seed_starts` (engine-rs/engine/src/seeds.rs) behind the cargo
+  feature `strategy-seeds` (on by default); at run time `bxp search
+  --strategy-seeds`, ScoreOpts `strategySeeds`, the anneal request's `strategy_seeds`, `layout.py --strategy-seeds`.
+  Each seed then starts from its start and launch, and its origin is in the result and the plan's seed rows.
 - Web app: the search workers and the service worker load `engine-rs/wasm` (`web/app/src/engine/engine.worker.ts`);
   every view (score, values, harvest and aim views, best launch, Buy next, the writer) runs on it. There is no
   fallback: the site needs `wasm/pkg-web` (`npm run build` builds it, `web/app/scripts/ensure-wasm.mjs`).

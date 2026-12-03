@@ -3,7 +3,8 @@ import { engine } from '../engine';
 import type { Evaluation } from '../engine';
 import { Delta } from '../components/Delta';
 import { Panel } from '../components/Plan';
-import { AimPanel, aimLine, HarvestReplayView, ReplayLegend } from '../components/Replay';
+import { AimPanel, aimLine, HarvestReplayView, ReplayLegend, townByAimOf } from '../components/Replay';
+import { useAsync } from '../lib/useAsync';
 import { Scene, SimWait, Stage } from '../components/Stage';
 import { constructionLayout, wayBackFor, wayBackRecord, workerOrder, type WayBack } from '../lib/harvest';
 import { harvestFor, type HarvestBundle } from '../lib/replay';
@@ -39,6 +40,10 @@ export function Harvest() {
       .catch((e) => { if (live) setReps({ now: null, save: null, error: (e as Error).message }); });
     return () => { live = false; };
   }, [layout.value, planned.value, aimMode.value, moved, simFps.value]);
+
+  // both aims in what the town makes (the aim view's scores are the search's totals, penalties taken off)
+  const townNow = useAsync(() => (reps.now ? townByAimOf(reps.now.aim, layout.value, planned.value, scoreOpts()) : null), [reps.now]);
+  const townSave = useAsync(() => (reps.save ? townByAimOf(reps.save.aim, saveLayout(), [], { ...scoreOpts(), launch: undefined, staff: undefined }) : null), [reps.save]);
 
   const stored = localStorage.getItem(WAY_BACK);
   let rec: WayBack | null = null;
@@ -76,7 +81,8 @@ export function Harvest() {
         </Stage>
         <aside class="side">
           <Panel title="Aim">
-            <AimPanel aim={reps.now?.aim} compare={reps.save?.aim} />
+            <AimPanel aim={reps.now?.aim} compare={reps.save?.aim} town={townNow.value} compareTown={townSave.value} />
+            {townNow.error || townSave.error ? <p class="error">{townNow.error ?? townSave.error}</p> : null}
             {line && reps.now ? (
               <div class="mini-map">
                 <Scene map={m} buildings={buildings} overlays={{ ...overlays.value, reach: false, aura: false, covered: false, launch: false }}

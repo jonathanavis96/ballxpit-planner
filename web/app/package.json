@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "dev": "node scripts/ensure-wasm.mjs && vite",
-    "build": "node scripts/ensure-wasm.mjs && tsc --noEmit && vite build",
+    "build": "node scripts/ensure-wasm.mjs && tsc --noEmit && vite build && vite build --ssr src/prerender.tsx --outDir .prerender --emptyOutDir && node scripts/prerender.mjs",
     "wasm": "node scripts/ensure-wasm.mjs --force",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
@@ -27,8 +27,11 @@
   },
   "devDependencies": {
     "@preact/preset-vite": "^2.10.6",
+    "@types/node": "^24.19.4",
     "@types/three": "^0.187.0",
+    "fontaine": "^1.1.0",
     "playwright-core": "^1.65.2",
+    "preact-render-to-string": "^6.8.3",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vite": "^8.4.1",

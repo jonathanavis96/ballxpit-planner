@@ -5,11 +5,12 @@ import {
   DodecahedronGeometry, Float32BufferAttribute, Group, HemisphereLight, InstancedMesh, Line, LineBasicMaterial, LineSegments,
   LineDashedMaterial, Mesh, MeshBasicMaterial, MeshStandardMaterial, NearestFilter, Object3D, PerspectiveCamera,
   PlaneGeometry, QuadraticBezierCurve3, Scene, SphereGeometry, SRGBColorSpace, TubeGeometry, Vector2, Vector3, WebGLRenderer,
-  Raycaster, PCFShadowMap, Fog, RingGeometry, DoubleSide, LinearMipmapLinearFilter, Texture, type Material,
+  Raycaster, PCFShadowMap, Fog, RingGeometry, DoubleSide, LinearMipmapLinearFilter, Texture, Quaternion, type Material,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { ModelSource } from '../../lib/gameModels';
+import { Emitter, pointScale, type EffectDef } from './effects';
 import type { BuildingView, Cell, MapInfo } from '../../engine';
 import { bdef } from '../../lib/appdata';
 import { iconOf, paintGlyph } from '../../lib/icons';
@@ -77,6 +78,19 @@ function mat(hex: number, opts: { opacity?: number; emissive?: number; rough?: n
   return m;
 }
 
+/** Free what an object made for itself (userData.own: its own geometry and material, not the shared ones), and the
+ *  lit copies made for a highlight. The game's model instances share their template's buffers and are left alone. */
+function disposeOwn(root: Object3D) {
+  root.traverse((o) => {
+    (o.userData.hiMat as Material | undefined)?.dispose();
+    if (!o.userData.own) return;
+    const m = o as Mesh;
+    if (o instanceof InstancedMesh) o.dispose();   // its instance matrix and colour buffers
+    m.geometry?.dispose();
+    for (const x of Array.isArray(m.material) ? m.material : [m.material]) x?.dispose();
+  });
+}
+
 const box = new BoxGeometry(1, 1, 1);
 const cone = new ConeGeometry(0.32, 0.8, 6);
 const trunk = new CylinderGeometry(0.06, 0.08, 0.25, 5);
@@ -87,6 +101,21 @@ const ballGeo = new SphereGeometry(0.17, 12, 8);
  *  instead (Building_Wheat_00 harvested .. _03 full): drawn full, as the planner counts them. */
 export const FULL_STAGE = 3;
 export const shownLevel = (b: BuildingView) => (b.role === 'resource' ? FULL_STAGE : Math.max(1, Math.min(5, (b.lvl ?? 0) + 1)));
+/** A resource tile's growth stage for the share of its stock left: _00 when empty, then thirds up to _03 full. */
+export const stageOf = (stock: number) => (stock <= 0.001 ? 0 : Math.max(1, Math.min(FULL_STAGE, Math.ceil(stock * FULL_STAGE - 1e-6))));
+
+/** How a moving part turns (helper/gamemodels.py mover_extras), as an angle in radians at time t seconds. */
+export function moverAngle(u: { spin?: { deg_s: number }; swing?: { deg: number; deg_s: number; wait_s: number } }, t: number): number {
+  if (u.spin) return ((u.spin.deg_s * t) % 360) * (Math.PI / 180);
+  const w = u.swing;
+  if (!w || !(w.deg_s > 0)) return 0;
+  const move = Math.abs(w.deg) / w.deg_s, period = 2 * (move + w.wait_s);
+  const p = ((t % period) + period) % period;
+  // out, wait at the far end, back, wait at the start (GoldMineAnimation: ease from one angle to the other, wait, swap)
+  const f = p < move ? p / move : p < move + w.wait_s ? 1 : p < 2 * move + w.wait_s ? 1 - (p - move - w.wait_s) / move : 0;
+  const e = f * f * (3 - 2 * f);
+  return e * w.deg * (Math.PI / 180);
+}
 
 /**
  * The game's own models, from the player's helper (lib/gameModels.ts): GLB per building type and level, made by
@@ -94,24 +123,132 @@ export const shownLevel = (b: BuildingView) => (b.role === 'resource' ? FULL_STA
  * cloned per building (geometry and materials shared). `get` answers at once: a model, or null while it loads (the
  * page's own model is drawn meanwhile) or when the game has none; `onReady` runs when one arrives.
  */
+function freeTemplate(g: Group | null | undefined) {
+  g?.traverse((o) => {
+    const m = o as Mesh;
+    if (m.userData.emitter) { (m.userData.emitter as Emitter).dispose(); return; }
+    m.geometry?.dispose();
+    for (const x of Array.isArray(m.material) ? m.material : [m.material]) x?.dispose();
+  });
+}
+
+/** A model or the scene the helper could not give (or gave without a texture): asked again after 30 s, then 1, 2,
+ *  4 and 8 min (a job can keep the game PC busy a while), MAX_TRIES in all. What is drawn stays until a better one
+ *  has arrived. */
+const RETRY_MS = 30_000;
+const MAX_TRIES = 6;
+const retryDelay = (tries: number) => RETRY_MS * 2 ** (tries - 1);
+
 export class GameModels {
   private templates = new Map<string, Group | null>();
   private loading = new Set<string>();
   private textures = new Map<string, Promise<Texture | null>>();
   private faded = new Map<string, Material>();
   private loader = new GLTFLoader();
+  private disposed = false;
+  /** templates replaced by a retry, freed with the rest (an instance may still draw one until the redraw) */
+  private stale: Group[] = [];
+  private attempts = new Map<string, number>();
+  private tries(k: string) { const n = (this.attempts.get(k) ?? 0) + 1; this.attempts.set(k, n); return n; }
   constructor(readonly src: ModelSource, private onReady: () => void) {}
+
+  /** Free the templates a retry replaced: call after a full redraw, which draws none of them any more. */
+  freeStale() {
+    for (const t of this.stale) freeTemplate(t);
+    this.stale = [];
+  }
+
+  /** Free every buffer, material and texture these models put on the GPU (the models were swapped or the view closed). */
+  dispose() {
+    this.disposed = true;
+    const free = freeTemplate;
+    for (const t of this.templates.values()) free(t);
+    this.freeStale();
+    free(this.sceneTpl);
+    for (const m of this.faded.values()) m.dispose();
+    for (const p of [...this.textures.values(), ...this.sprites.values()]) void p.then((t) => t?.dispose());
+    this.templates.clear();
+    this.faded.clear();
+  }
 
   has(type: string) { return this.src.types.has(type); }
 
-  get(b: BuildingView): Group | null {
-    if (!this.has(b.type)) return null;
-    const lvl = shownLevel(b);
-    const k = `${b.type}:${lvl ?? 0}`;
+  get(b: BuildingView): Group | null { return this.at(b.type, shownLevel(b)); }
+
+  /** The model of a type at a level (or a resource tile's stage); null while it loads or when there is none. */
+  at(type: string, lvl: number): Group | null {
+    if (!this.has(type)) return null;
+    const k = `${type}:${lvl}`;
     const t = this.templates.get(k);
     if (t !== undefined) return t;
-    if (!this.loading.has(k)) { this.loading.add(k); void this.load(k, b.type, lvl); }
+    if (!this.loading.has(k)) { this.loading.add(k); void this.load(k, type, lvl); }
     return null;
+  }
+
+  private sceneTpl: Group | null | undefined;
+  private sceneLoading = false;
+  private sceneTries = 0;
+  /** The game's town scene (ground, pit, chunk covers): null while it loads or when there is none. */
+  scene(): Group | null {
+    if (this.sceneTpl !== undefined) return this.sceneTpl;
+    if (!this.src.scene) { this.sceneTpl = null; return null; }
+    if (!this.sceneLoading) this.loadScene();
+    return null;
+  }
+
+  private loadScene() {
+    const get = this.src.scene;
+    if (!get) return;
+    this.sceneLoading = true;
+    void get().then((buf) => this.parse(buf)).then((g) => {
+      g.traverse((o) => { if (o instanceof Mesh) { o.castShadow = false; o.receiveShadow = true; } });
+      g.userData.scene = true;
+      this.addEffects(g, g.userData.effects as EffectDef[]);
+      return g;
+    }).catch(() => null).then((g) => {
+      this.sceneLoading = false;
+      if (this.disposed) { if (g) this.stale.push(g); this.dispose(); return; }
+      const n = ++this.sceneTries;
+      if (g) {
+        const old = this.sceneTpl;
+        if (old) this.stale.push(old);    // the ground drawn until the redraw: freed with the rest
+        this.sceneTpl = g;
+        this.onReady();
+      } else if (this.sceneTpl === undefined) {
+        this.sceneTpl = null;             // the page's own ground meanwhile
+      }
+      if ((!g || g.userData.missingTex) && n < MAX_TRIES) {
+        setTimeout(() => { if (!this.disposed && !this.sceneLoading) this.loadScene(); }, retryDelay(n));
+      }
+    });
+  }
+
+  /** A GLB from the helper as a group: textures put on, the game's vertex colours (shader masks) off. */
+  private async parse(buf: ArrayBuffer): Promise<Group> {
+    const gltf = await this.loader.parseAsync(buf, '');
+    const meshes: Mesh[] = [];
+    let missing = false;
+    gltf.scene.traverse((o) => { if (o instanceof Mesh) meshes.push(o); });
+    for (const m of meshes) {
+      const mat = m.material as MeshStandardMaterial;
+      const name = (mat.userData?.texture as string | undefined) ?? null;
+      const tex = name ? await this.texture(name) : null;
+      if (name && !tex) missing = true;
+      if (tex && mat.map !== tex) { mat.map = tex; mat.needsUpdate = true; }
+      mat.vertexColors = false;   // the game's vertex colours are shader masks, not tints
+      mat.roughness = 0.9;
+      mat.metalness = 0;
+      m.castShadow = true;
+      m.receiveShadow = true;
+    }
+    const g = new Group();
+    g.add(...gltf.scene.children);
+    g.userData.missingTex = missing;
+    const fx = (gltf.userData as { effects?: EffectDef[] } | undefined)?.effects;
+    g.userData.effects = Array.isArray(fx) ? fx : [];
+    // moving parts (extras.spin / extras.swing, GLTFLoader puts them in userData): remember their rest pose
+    g.traverse((o) => { if (o.userData.spin || o.userData.swing) { o.userData.q0 = o.quaternion.clone(); g.userData.moves = true; } });
+    return g;
   }
 
   private texture(name: string): Promise<Texture | null> {
@@ -126,7 +263,10 @@ export class GameModels {
         tex.minFilter = LinearMipmapLinearFilter;
         tex.needsUpdate = true;
         return tex;
-      }).catch(() => null);
+      }).catch(() => {
+        setTimeout(() => this.textures.delete(name), RETRY_MS);   // a model parsed after that asks again
+        return null;
+      });
       this.textures.set(name, p);
     }
     return p;
@@ -135,35 +275,64 @@ export class GameModels {
   private async load(k: string, type: string, lvl: number | null) {
     let tpl: Group | null = null;
     try {
-      const buf = await this.src.model(type, lvl);
-      const gltf = await this.loader.parseAsync(buf, '');
-      const meshes: Mesh[] = [];
-      gltf.scene.traverse((o) => { if (o instanceof Mesh) meshes.push(o); });
-      for (const m of meshes) {
-        const mat = m.material as MeshStandardMaterial;
-        const name = (mat.userData?.texture as string | undefined) ?? null;
-        const tex = name ? await this.texture(name) : null;
-        if (tex) { mat.map = tex; mat.needsUpdate = true; }
-        mat.vertexColors = false;   // the game's vertex colours are shader masks, not tints
-        mat.roughness = 0.9;
-        mat.metalness = 0;
-        m.castShadow = true;
-        m.receiveShadow = true;
-      }
-      tpl = new Group();
-      tpl.add(...gltf.scene.children);
+      tpl = await this.parse(await this.src.model(type, lvl));
       tpl.userData.game = true;
     } catch {
       tpl = null;
     }
-    this.templates.set(k, tpl);
     this.loading.delete(k);
-    if (tpl) this.onReady();
+    if (this.disposed) { if (tpl) this.stale.push(tpl); this.dispose(); return; }
+    const n = this.tries(k);
+    const old = this.templates.get(k);
+    if (tpl) {
+      if (old) this.stale.push(old);      // instances may draw it until the redraw: freed with the rest
+      this.templates.set(k, tpl);
+      this.onReady();
+    } else if (old === undefined) {
+      this.templates.set(k, null);        // the page's own model meanwhile
+    }
+    if ((!tpl || tpl.userData.missingTex) && n < MAX_TRIES) {
+      setTimeout(() => {
+        if (this.disposed || this.loading.has(k)) return;
+        this.loading.add(k);
+        void this.load(k, type, lvl);
+      }, retryDelay(n));
+    }
+  }
+
+  private sprites = new Map<string, Promise<Texture | null>>();
+  /** A particle texture: v up (the sprite's top row at v = 1), unlike the models' glTF textures. */
+  private sprite(name: string): Promise<Texture | null> {
+    let p = this.sprites.get(name);
+    if (!p) {
+      p = this.src.texture(name).then(async (blob) => {
+        const bmp = await createImageBitmap(blob, { imageOrientation: 'flipY', premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+        const tex = new Texture(bmp);
+        tex.flipY = false;
+        tex.colorSpace = SRGBColorSpace;
+        tex.needsUpdate = true;
+        return tex;
+      }).catch(() => { setTimeout(() => this.sprites.delete(name), RETRY_MS); return null; });
+      this.sprites.set(name, p);
+    }
+    return p;
+  }
+
+  /** The game's particle effects of a model (helper/gameeffects.py), played in the model's own frame. */
+  addEffects(g: Group, defs: EffectDef[] | undefined) {
+    for (const d of defs ?? []) {
+      const name = d.texture;
+      try { g.add(new Emitter(d, name ? () => this.sprite(name) : null).points); } catch { /* a malformed effect is left out */ }
+    }
   }
 
   /** A copy for one building: shared geometry; see-through materials (planned, scaffold) made once per opacity. */
   instance(tpl: Group, opacity: number): Group {
     const g = tpl.clone(true);
+    // clone() copies userData through JSON: give each moving part its own rest pose again
+    g.traverse((o) => { if (o.userData.spin || o.userData.swing) o.userData.q0 = o.quaternion.clone(); });
+    // effects only on what stands (not on a planned or half-built building)
+    if (opacity >= 1) this.addEffects(g, tpl.userData.effects as EffectDef[]);
     if (opacity < 1) {
       g.traverse((o) => {
         if (!(o instanceof Mesh)) return;
@@ -192,9 +361,11 @@ function buildingMesh(b: BuildingView, lib?: GameModels | null): Group {
     // the game's own model: turned by the building's rotation (clockwise steps on the town grid)
     const inst = lib.instance(tpl, b.state === 'kScaffold' ? 0.55 : op);
     inst.rotation.y = -((b.rot ?? 0) * Math.PI) / 2;
-    if (b.role === 'resource') inst.traverse((o) => { o.userData.res = true; });
+    inst.userData.gameInst = true;
     g.add(inst);
     g.userData.game = true;
+    // a resource tile follows its stock with the game's growth stages (applyLayers), full until told otherwise
+    if (b.role === 'resource') g.userData.stage = { type: b.type, at: FULL_STAGE, rot: b.rot ?? 0, op };
     if (b.state === 'kScaffold') {
       const pts: number[] = [];
       const [x0, y0, x1, y1] = bbox(b.cells);
@@ -204,6 +375,7 @@ function buildingMesh(b: BuildingView, lib?: GameModels | null): Group {
       lg.setAttribute('position', new Float32BufferAttribute(pts, 3));
       const lines = new LineSegments(lg, new LineBasicMaterial({ color: 0xffdca0 }));
       lines.userData.scaffold = true;
+      lines.userData.own = true;
       g.add(lines);
     }
   } else if (b.role === 'resource') {
@@ -270,6 +442,7 @@ function buildingMesh(b: BuildingView, lib?: GameModels | null): Group {
     const s = Math.min(lr.w, lr.h) * 0.7;
     const icon = new Mesh(new PlaneGeometry(s, s), new MeshBasicMaterial({ map: iconTexture(b.type), transparent: true, opacity: op }));
     icon.rotation.x = -Math.PI / 2;
+    icon.userData.own = true;     // its texture is the shared icon (iconTexture): only the plane and material
     icon.position.set(lr.x + lr.w / 2 - cx, h + 0.07, -(lr.y + lr.h / 2 - cy));
     g.add(icon);
     if (b.state === 'kScaffold') {
@@ -280,12 +453,26 @@ function buildingMesh(b: BuildingView, lib?: GameModels | null): Group {
       lg.setAttribute('position', new Float32BufferAttribute(pts, 3));
       const lines = new LineSegments(lg, new LineBasicMaterial({ color: 0xffdca0 }));
       lines.userData.scaffold = true;
+      lines.userData.own = true;
       g.add(lines);
     }
   }
   g.position.set(cx, 0, -cy);
   g.userData.centre = [cx, cy];
   return g;
+}
+
+/** Whether the game shows a chunk cover ("base:i,j", "vert:i,j", "horz:i,j", "corner:i,j") with these chunks bought
+ *  ("i,j"): helper/gamescene.py cover_visible, from BaseGridMgr.RefreshChunkCovers. */
+export function coverVisible(cover: string, bought: Set<string>): boolean {
+  const m = /^(base|vert|horz|corner):(-?\d+),(-?\d+)$/.exec(cover);
+  if (!m) return true;
+  const i = Number(m[2]), j = Number(m[3]);
+  const b = (a: number, c: number) => bought.has(`${a},${c}`);
+  if (m[1] === 'base') return !b(i, j);
+  if (m[1] === 'vert') return !b(i - 1, j) && !b(i, j);
+  if (m[1] === 'horz') return !b(i, j - 1) && !b(i, j);
+  return !(b(i - 1, j - 1) || b(i, j - 1) || b(i - 1, j) || b(i, j));
 }
 
 function outlinePts(cells: Cell[], y: number): number[] {
@@ -339,6 +526,7 @@ export function createScene(el: HTMLElement, onSelect?: (id: number | null) => v
   scene.add(groupA, groupB, overlayA, overlayB);
 
   let mapRef: MapInfo | null = null;
+  let moversDirty = true;
   let props: Scene3DProps | null = null;
   let lib: GameModels | null = null;
   let rebuildQueued = false;
@@ -346,14 +534,38 @@ export function createScene(el: HTMLElement, onSelect?: (id: number | null) => v
   let builtKey = { A: '', B: '' };
   let disposed = false;
   let raf = 0;
+  /** the town's shaders: being compiled (no drawing meanwhile), then compiled (update() below) */
+  let compiling = false, compiled = false;
   const size = new Vector2();
 
-  function buildWorld(map: MapInfo) {
+  /** Which ground is drawn ('game': the game's town scene from the helper, 'own': the page's dirt and rock) */
+  let ground: { map: MapInfo | null; kind: 'game' | 'own' | ''; tpl: Group | null } = { map: null, kind: '', tpl: null };
+
+  /** The ground and the pit: the game's own town scene when the helper serves it, else the page's dirt and rock. */
+  function drawGround(map: MapInfo) {
+    const sceneTpl = lib?.scene() ?? null;
+    const kind = sceneTpl ? 'game' : 'own';
+    if (ground.map === map && ground.kind === kind && ground.tpl === sceneTpl) return;
+    ground = { map, kind, tpl: sceneTpl };
+    for (const c of world.children) disposeOwn(c);   // the page's own ground; the game scene is the models'
     world.clear();
+    dirty = true;
+    if (sceneTpl) {
+      // the covers over chunks not bought (helper/gamescene.py cover_visible, BaseGridMgr.RefreshChunkCovers)
+      const bought = new Set(map.tiles.map(([x, y]) => `${Math.floor(x / 8)},${Math.floor(y / 6)}`));
+      sceneTpl.traverse((o) => {
+        const c = o.userData.cover as string | undefined;
+        if (c) o.visible = coverVisible(c, bought);
+      });
+      world.add(sceneTpl);
+      scene.fog = new Fog(0x0e0a07, 45, 110);
+      return;
+    }
+    scene.fog = new Fog(0x0e0a07, 30, 70);
     const owned = new Set(map.tiles.map(([x, y]) => key(x, y)));
     const v = viewBox(map, false);
     const pad = 6;
-    const dirt = new InstancedMesh(box, new MeshStandardMaterial({ color: 0x4a3624, roughness: 1, flatShading: true }), map.tiles.length);
+    const dirt = new InstancedMesh(new BoxGeometry(1, 1, 1), new MeshStandardMaterial({ color: 0x4a3624, roughness: 1, flatShading: true }), map.tiles.length);
     const o = new Object3D();
     map.tiles.forEach(([x, y], i) => {
       o.position.set(x + 0.5, -0.05, -(y + 0.5));
@@ -363,6 +575,7 @@ export function createScene(el: HTMLElement, onSelect?: (id: number | null) => v
       dirt.setColorAt(i, new Color(0x4a3624).offsetHSL(0, 0, (hash(x, y) - 0.5) * 0.05));
     });
     dirt.receiveShadow = true;
+    dirt.userData.own = true;
     world.add(dirt);
     // the pit: rock all round the land, stepped up the further it is from the town
     const rocks: [number, number, number][] = [];
@@ -376,7 +589,7 @@ export function createScene(el: HTMLElement, onSelect?: (id: number | null) => v
         rocks.push([x, y, h]);
       }
     }
-    const rockMesh = new InstancedMesh(box, new MeshStandardMaterial({ color: 0x2a2017, roughness: 1, flatShading: true }), rocks.length);
+    const rockMesh = new InstancedMesh(new BoxGeometry(1, 1, 1), new MeshStandardMaterial({ color: 0x2a2017, roughness: 1, flatShading: true }), rocks.length);
     rocks.forEach(([x, y, h], i) => {
       o.position.set(x + 0.5, h / 2 - 0.1, -(y + 0.5));
       o.scale.set(1, h, 1);
@@ -386,12 +599,18 @@ export function createScene(el: HTMLElement, onSelect?: (id: number | null) => v
     });
     rockMesh.castShadow = true;
     rockMesh.receiveShadow = true;
+    rockMesh.userData.own = true;
     world.add(rockMesh);
     const floor = new Mesh(new PlaneGeometry(200, 200), new MeshStandardMaterial({ color: 0x120d09, roughness: 1 }));
     floor.rotation.x = -Math.PI / 2;
     floor.position.y = -0.12;
+    floor.userData.own = true;
     world.add(floor);
+  }
 
+  /** The camera back over the town. */
+  function frameCamera(map: MapInfo) {
+    const v = viewBox(map, false);
     const cx = (v.x0 + v.x1) / 2, cy = (v.y0 + v.y1) / 2;
     controls.target.set(cx, 0, -cy + 0.5);
     camera.position.set(cx - 2, 15, -cy + 16);
@@ -400,12 +619,36 @@ export function createScene(el: HTMLElement, onSelect?: (id: number | null) => v
     controls.update();
   }
 
+  function buildWorld(map: MapInfo) {
+    drawGround(map);
+    frameCamera(map);
+  }
+
+  /** The parts that move (wheels, saws, blades: helper/gamemodels.py movers), collected after every rebuild. */
+  let movers: Object3D[] = [];
+  let emitters = new Set<Emitter>();
+  function collectMovers() {
+    movers = [];
+    const next = new Set<Emitter>();
+    for (const grp of [groupA, groupB, world]) {
+      grp.traverse((o) => {
+        if (o.userData.q0) movers.push(o);
+        const e = o.userData.emitter as Emitter | undefined;
+        if (e) next.add(e);
+      });
+    }
+    // effects of buildings no longer drawn: free their buffers (the scene's own stay with its template)
+    for (const e of emitters) if (!next.has(e)) e.dispose();
+    emitters = next;
+  }
+
   function syncBuildings(which: 'A' | 'B', list: BuildingView[]) {
     const grp = which === 'A' ? groupA : groupB;
-    const k = list.map((b) => `${b.id}:${b.x},${b.y},${b.rot},${b.state},${b.planned ? 1 : 0}`).join('|');
+    // the level is in it: it picks the game's model
+    const k = list.map((b) => `${b.id}:${b.x},${b.y},${b.rot},${b.state},${b.planned ? 1 : 0},${b.lvl ?? ''}`).join('|');
     if (k === builtKey[which]) return;
     builtKey[which] = k;
-    grp.traverse((o) => { (o.userData.hiMat as Material | undefined)?.dispose(); });
+    disposeOwn(grp);
     grp.clear();
     meshes[which].clear();
     for (const b of list) {
@@ -425,6 +668,22 @@ export function createScene(el: HTMLElement, onSelect?: (id: number | null) => v
       g.rotation.y = -((p?.angle ?? 0) * Math.PI) / 180;
       const st = layers?.stock?.get(id);
       const hi = id === sel || focus.has(id);
+      const stg = g.userData.stage as { type: string; at: number; rot: number; op: number } | undefined;
+      if (stg && lib) {
+        // the game's growth stage for the stock left (full when no stock is shown); the old one stays until it loads
+        const want = st != null ? stageOf(st) : FULL_STAGE;
+        const tpl = want !== stg.at ? lib.at(stg.type, want) : null;
+        if (tpl) {
+          const old = g.children.find((c) => c.userData.gameInst);
+          if (old) { disposeOwn(old); g.remove(old); }
+          const inst = lib.instance(tpl, stg.op);
+          inst.rotation.y = -(stg.rot * Math.PI) / 2;
+          inst.userData.gameInst = true;
+          g.add(inst);
+          stg.at = want;
+          moversDirty = true;
+        }
+      }
       g.traverse((o) => {
         if (o instanceof Mesh && o.material instanceof MeshStandardMaterial) {
           if (o.userData.res && st != null) o.visible = st > 0.001 ? true : false;
@@ -450,6 +709,7 @@ export function createScene(el: HTMLElement, onSelect?: (id: number | null) => v
   function clearOverlay(grp: Group) {
     grp.traverse((o) => {
       const m = o as Mesh;
+      if (o instanceof InstancedMesh) o.dispose();   // its instance buffers (the geometry is not freed by it)
       if (m.geometry && m.geometry !== ballGeo && m.geometry !== box) m.geometry.dispose();
       const mat = m.material as Material | Material[] | undefined;
       if (Array.isArray(mat)) mat.forEach((x) => x.dispose()); else mat?.dispose();
@@ -568,14 +828,38 @@ export function createScene(el: HTMLElement, onSelect?: (id: number | null) => v
     renderer.setSize(w, h, false);
     camera.aspect = w / Math.max(1, h);
     camera.updateProjectionMatrix();
+    pointScale.value = (h * renderer.getPixelRatio()) / (2 * Math.tan((camera.fov * Math.PI) / 360));
     dirty = true;
   }
   const ro = new ResizeObserver(resize);
   ro.observe(el);
 
-  function frame() {
+  const clock0 = performance.now();
+  let lastMove = 0;
+  const q = new Quaternion();
+  function animate(now: number) {
+    if (moversDirty) { collectMovers(); moversDirty = false; }
+    if ((!movers.length && !emitters.size) || props?.reducedMotion || document.hidden) return;
+    if (now - lastMove < 1000 / 30) return;   // moving parts at 30 frames a second: enough for a wheel, half the work
+    const dt = Math.min(0.1, (now - (lastMove || now)) / 1000);
+    lastMove = now;
+    const t = (now - clock0) / 1000;
+    for (const e of emitters) e.step(dt);
+    for (const o of movers) {
+      const u = o.userData as { q0: Quaternion; spin?: { axis: number[]; deg_s: number }; swing?: { axis: number[]; deg: number; deg_s: number; wait_s: number } };
+      const ax = (u.spin ?? u.swing)!.axis;
+      q.setFromAxisAngle(axis.set(ax[0], ax[1], ax[2]), moverAngle(u, t));
+      o.quaternion.copy(u.q0).multiply(q);
+    }
+    dirty = true;
+  }
+  const axis = new Vector3();
+
+  function frame(now: number = performance.now()) {
     if (disposed) return;
     raf = requestAnimationFrame(frame);
+    if (compiling) return;
+    animate(now);
     // controls.update() is true while the camera still moves (damping after a drag)
     if (!controls.update() && !dirty) return;
     dirty = false;
@@ -602,14 +886,22 @@ export function createScene(el: HTMLElement, onSelect?: (id: number | null) => v
   frame();
 
   /** Models arrived: draw the town again with them (once per frame, however many arrived). */
+  /** Models swapped out, freed once the redraw no longer draws them (a frame before it still could). */
+  let retired: GameModels[] = [];
   function modelsChanged() {
     if (rebuildQueued) return;
     rebuildQueued = true;
     requestAnimationFrame(() => {
       rebuildQueued = false;
-      if (disposed || !props) return;
-      builtKey = { A: '', B: '' };
-      api.update(props);
+      if (disposed) return;
+      if (props) {
+        builtKey = { A: '', B: '' };
+        if (mapRef) drawGround(mapRef);
+        api.update(props);
+      }
+      for (const old of retired) old.dispose();
+      retired = [];
+      lib?.freeStale();       // templates a retry replaced: the redraw above no longer draws them
     });
   }
 
@@ -617,9 +909,13 @@ export function createScene(el: HTMLElement, onSelect?: (id: number | null) => v
     /** The game's models from the player's helper, or null for the page's own (lib/gameModels.ts). */
     setModels(src: ModelSource | null) {
       if ((lib?.src ?? null) === src) return;
+      const old = lib;
       lib = src ? new GameModels(src, modelsChanged) : null;
+      if (old) retired.push(old);   // freed by the redraw below, after it stops drawing them
       modelsChanged();
     },
+    /** the ground drawn: the game's own town scene, or the page's */
+    groundKind() { return ground.kind; },
     /** how many buildings are drawn with the game's model, of how many */
     modelCount() {
       let n = 0;
@@ -630,6 +926,7 @@ export function createScene(el: HTMLElement, onSelect?: (id: number | null) => v
       props = p;
       dirty = true;
       if (p.map !== mapRef) { mapRef = p.map; buildWorld(p.map); builtKey = { A: '', B: '' }; }
+      moversDirty = true;
       syncBuildings('A', p.buildings);
       applyLayers('A', p.layers, p.selected);
       overlays('A', p.layers);
@@ -638,12 +935,23 @@ export function createScene(el: HTMLElement, onSelect?: (id: number | null) => v
         applyLayers('B', p.compare.layers, p.selected);
         overlays('B', p.compare.layers);
       } else {
-        groupB.clear(); clearOverlay(overlayB); meshes.B.clear(); builtKey.B = '';
+        disposeOwn(groupB); groupB.clear(); clearOverlay(overlayB); meshes.B.clear(); builtKey.B = '';
+      }
+      if (!compiled && !compiling) {
+        // the first draw waits for the town's shaders, compiled without holding the page (in parallel where the browser
+        // can, otherwise in short steps): drawing first compiled them all inside one long task
+        compiling = true;
+        void renderer.compileAsync(scene, camera).catch(() => undefined).then(() => { compiling = false; compiled = true; dirty = true; });
       }
     },
-    resetView() { if (mapRef) buildWorld(mapRef); dirty = true; },
+    resetView() { if (mapRef) frameCamera(mapRef); dirty = true; },
     dispose() {
       disposed = true;
+      disposeOwn(groupA); disposeOwn(groupB); for (const c of world.children) disposeOwn(c);
+      for (const e of emitters) e.dispose();
+      for (const grp of [groupA, groupB]) grp.traverse((o) => (o.userData.emitter as Emitter | undefined)?.dispose());
+      lib?.dispose();
+      for (const old of retired) old.dispose();
       cancelAnimationFrame(raf);
       ro.disconnect();
       controls.dispose();

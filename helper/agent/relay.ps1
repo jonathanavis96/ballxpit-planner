@@ -3,7 +3,8 @@
 # desktop, so it:
 #  1. leaves the arguments for agent.ps1 (port, token, ...) in bxp-agent\agent-args.json,
 #  2. starts agent.ps1 in the player's desktop session as a one-off interactive scheduled task,
-#  3. waits for the agent's ready file (it listens on 127.0.0.1:<port>), deletes the task, prints BXPR,
+#  3. waits for the agent's ready file (it listens on 127.0.0.1:<port>), deletes the task, prints BXPR (or, when the
+#     agent's bind was refused, BXPB + the agent's 'bind-refused ...' line, and exits: the client tries another port),
 #  4. keeps this ssh session (and with it the client's port forward) open until the agent exits.
 # stdin is not used: Windows OpenSSH runs this under its default shell (PowerShell), which swallows stdin.
 $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
@@ -30,8 +31,13 @@ try {
     Start-Sleep -Milliseconds 50
   }
   Start-Sleep -Milliseconds 20
-  $agentPid = [int](((Get-Content $rp -Raw).Trim() -split ' ')[0])
+  $content = (Get-Content $rp -Raw).Trim()
   Remove-Item $rp -ErrorAction SilentlyContinue
+  if ($content.StartsWith('bind-refused')) {  # the port is reserved or taken: BXPB tells the client to try another
+    [Console]::Out.Write('BXPB' + $content); [Console]::Out.Flush()
+    exit 0
+  }
+  $agentPid = [int](($content -split ' ')[0])
   if (-not $a.inline) { Sch /delete /tn $task /f }
   [Console]::Out.Write('BXPR'); [Console]::Out.Flush()
   $p = Get-Process -Id $agentPid -ErrorAction SilentlyContinue

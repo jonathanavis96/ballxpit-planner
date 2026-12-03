@@ -31,8 +31,7 @@ export function Characters() {
         <section class="callout next-char" aria-labelledby="next-h">
           <Portrait type={top.row.c.type} size={72} />
           <div>
-            <p class="eyebrow">Play next</p>
-            <h2 id="next-h">{top.row.c.name}</h2>
+            <h2 id="next-h">Play next: {top.row.c.name}</h2>
             <p>{top.reason}</p>
           </div>
         </section>

@@ -7,16 +7,52 @@ status window. A second double-click while it runs just opens the web app again.
 
 With arguments it behaves like `python -m helper` (for example `ballxpit-helper.exe --setup` for the two-PC setup,
 `ballxpit-helper.exe --setup --new-token` or `ballxpit-helper.exe status`).
+
+The helper runs some tools as programs: `[sys.executable, ROOT/tools/decode_save.py, ...]` (the harvest's aim check,
+Harvest now's search, which the .exe refuses). In the .exe, sys.executable is this program, so `ballxpit-helper.exe <bundle>/tools/X.py ARGS`
+runs the bundled module X as a script (tool_script); X must be one of TOOL_SCRIPTS, never a file from elsewhere.
 """
+import multiprocessing
 import os
+import runpy
 import sys
 
 from helper import config
 from helper.__main__ import main
 
 
+# run as programs on the harvest path (helper/harvest.py's aim-preview check, tools/save_layout.py). Not layout_now,
+# layout or buy_next: the .exe does not search (helper/now.py), and layout.py's process pools need fork (Windows spawns)
+TOOL_SCRIPTS = {"decode_save"}
+
+
+def tool_script(args):
+    """The bundled tool module that `args` (argv[1:]) starts as a script, or None: a first argument .../tools/X.py
+    with X in TOOL_SCRIPTS. The module is run from the bundle, so the path only names it."""
+    if not args or not args[0].lower().endswith(".py"):
+        return None
+    head, name = os.path.split(args[0])
+    mod = name[:-3]
+    return mod if os.path.basename(head).lower() == "tools" and mod in TOOL_SCRIPTS else None
+
+
+def run_tool(mod, args):
+    sys.argv = [args[0]] + list(args[1:])
+    try:
+        runpy.run_module(mod, run_name="__main__", alter_sys=True)
+    except SystemExit as e:
+        if e.code is None or isinstance(e.code, int):
+            return e.code or 0
+        print(e.code, file=sys.stderr)  # SystemExit("NO PLAN: ..."): Python prints the text, so this does too
+        return 1
+    return 0
+
+
 def run():
     args = sys.argv[1:]
+    mod = tool_script(args)
+    if mod:
+        return run_tool(mod, args)
     try:
         if not args:
             if not os.path.exists(config.CONFIG_PATH):
@@ -32,6 +68,9 @@ def run():
 
 
 if __name__ == "__main__":
+    # a tool's process pool (tools/layout.py's Python search) starts workers as `exe --multiprocessing-fork ...`:
+    # freeze_support runs them (PyInstaller's hook) before anything here reads the arguments
+    multiprocessing.freeze_support()
     code = run()
     if not sys.argv[1:] and code:  # double-clicked and it stopped on a problem: keep the message on screen
         try:

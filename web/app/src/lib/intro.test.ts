@@ -9,7 +9,7 @@ import { townFromSave } from '../engine/core';
 import type { Town } from '../engine/engine-types';
 import { newEngine } from '../engine/test-engine';
 import raw from '../data/intro.json';
-import { afterLine, beforeLine, coverage, MARGIN, movePoses, RESOURCES, timeline, totals, type IntroData, type IntroLaunch } from './intro';
+import { afterLine, beforeLine, cleared, clearedLine, coverage, MARGIN, movePoses, moveShare, moveSteps, poseOf, RESOURCES, sceneAt, timeline, totals, type IntroData, type IntroLaunch } from './intro';
 import { replayFrame, toReplay } from './replay';
 
 const d = raw as unknown as IntroData;
@@ -125,6 +125,48 @@ describe('intro data', () => {
     expect(d.moved).toBeGreaterThan(0);
   });
 
+  it('AFTER empties every field, forest and boulder in the picture and finishes every build site; BEFORE does not', () => {
+    const start = (s: 'before' | 'after') => replayFrame(rep(s), 0, d[s].buildings);
+    const b = cleared(start('before'), end('before')), a = cleared(start('after'), end('after'));
+    // every resource tile that starts with stock counts (the view box is the owned tiles plus a margin: all in frame)
+    const stocked = (s: 'before' | 'after') => Object.values(d[s].harvest.traced.stock ?? {}).filter((x) => x.held > 0).length;
+    expect(a.tiles).toBe(stocked('after'));
+    expect(b.tiles).toBe(stocked('before'));
+    expect(a.tiles).toBeGreaterThan(30);
+    expect(a.empty).toBe(a.tiles);
+    expect(a.sites).toBeGreaterThan(0);
+    expect(a.done).toBe(a.sites);
+    expect(b.empty).toBeLessThan(b.tiles);
+    expect(clearedLine(b, a)).toBe(`Before: ${b.empty} of ${b.tiles} fields, forests and boulders emptied, ${b.done} of ${b.sites} building sites finished. `
+      + 'After: every field, forest and boulder emptied and every building site finished.');
+    expect(clearedLine(b, { ...a, empty: a.tiles - 2 })).toContain(`After: ${a.tiles - 2} of ${a.tiles} fields, forests and boulders emptied, ${a.done} of ${a.sites} building sites finished.`);
+  });
+
+  it('the frame-by-frame move (the poses Intro.tsx writes into the map) matches movePoses', () => {
+    const steps = moveSteps(d.before.buildings, d.after.buildings);
+    expect(steps.length).toBe(d.moved);
+    for (const u of [0, 0.1, 0.33, 0.5, 0.77, 0.99]) {
+      const m = movePoses(d.before.buildings, d.after.buildings, u);
+      for (const st of steps) {
+        const e = moveShare(st, steps.length, u);
+        const want = m.poses.get(st.id);
+        if (e >= 1) {
+          // landed: movePoses draws it on its new cells; the intro's pose until then is the full slide, set down
+          expect(m.buildings.find((b) => b.id === st.id)).toEqual(st.to);
+          expect(poseOf(st, e).lift).toBe(0);
+        } else if (e > 0) {
+          const p = poseOf(st, e);
+          expect(p.dx).toBeCloseTo(want!.dx, 9);
+          expect(p.dy).toBeCloseTo(want!.dy, 9);
+          expect(p.angle).toBeCloseTo(want!.angle, 9);
+          expect(p.lift).toBeCloseTo(want!.lift, 9);
+        } else {
+          expect(want).toBeUndefined();
+        }
+      }
+    }
+  });
+
   it('plays before, then the moves, then after, then holds', () => {
     const T = timeline(rep('before'), rep('after'));
     expect(0).toBeLessThan(T.a);
@@ -132,5 +174,6 @@ describe('intro data', () => {
     expect(T.b).toBeLessThan(T.c);
     expect(T.c).toBeLessThan(T.d);
     expect(T.total).toBe(T.d);
+    expect([0, T.a - 0.01, T.a, T.b - 0.01, T.b, T.c - 0.01, T.c, T.d - 0.01].map((t) => sceneAt(T, t))).toEqual([0, 0, 1, 1, 2, 2, 3, 3]);
   });
 });

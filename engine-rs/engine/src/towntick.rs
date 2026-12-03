@@ -1,0 +1,536 @@
+//! The town's idle tick (harvest_sim.idle_plan / project_stock, ported and carried into the harvest).
+//!
+//! `WorldTimeMgr.Update` adds max(TimeMgr._gameDeltaTime, Time.deltaTime) to a float every frame and, each whole second
+//! in the town scene, calls `AddWorldSeconds(n)`: WorldTime += n and `BuildingInst.AddTaskSecs(n)` on every building in
+//! the save's order. WorldTimeMgr runs before TimeMgr.MyUpdate, so `_gameDeltaTime` is still the previous frame's: the
+//! clock gains max(dt[i-1], dt[i]) per frame and runs ~8 % fast at 240 fps with 9 % doubled frames (3 Dec, five memory
+//! traces: every regrowth and Farm take in their K lines falls on such a tick). It has no harvest-state gate: during a
+//! harvest resource tiles regrow (a drained tile turns solid again) and Farms, Lumberyards, Stone Mines and houses
+//! whose resident has the ability take from the tiles in their range, and the harvest's tally counts those takes.
+//!
+//! A tile below its capacity runs its timer and gains 1 unit at its target (timer back to 0); a full tile's timer
+//! stands still. A harvester's timer runs; at its target it takes min(units, held) from every tile of its resource in
+//! range that holds at least 1. Offline time (the reload's idle credit) regrows tiles; harvesters stand still.
+
+use crate::economy::{build_model, needs_bp, EconOptsPartial};
+use crate::gamedata::GameData;
+use crate::geometry::{in_range, Bld};
+use crate::py::py_round;
+use crate::score::sources;
+use crate::economy::SrcKind;
+use crate::town::Town;
+use std::collections::BTreeMap;
+
+/// A resource tile's regrowth, now ([0]) and once its upgrade in progress completes ([1]). `tgt` has the boosters in
+/// range at their level now (BuildingInst.GetTaskTgtSecs = RoundToInt(base / (1 + speed))); `base` is without them and
+/// `boost` lists each booster (layout index) with its bonus on this tile now and once its own upgrade completes, so a
+/// booster upgraded mid-harvest changes the target from then on. `scaffold`: a scaffold has no active task
+/// (BuildingInst.HasActiveTask is false for CurState kScaffold): it neither regrows nor is taken from until built.
+#[derive(Clone, Debug)]
+pub struct TickTile {
+    pub i: usize,
+    pub res: i32,
+    pub tgt: [i32; 2],
+    pub cap: [i32; 2],
+    pub base: [i32; 2],
+    pub boost: Vec<(usize, [f64; 2])>,
+    pub scaffold: bool,
+}
+
+impl TickTile {
+    /// The timer target now: its own level (`own1`: its upgrade completed) and each booster's (`lvl1`).
+    #[inline]
+    fn target(&self, own1: bool, lvl1: &dyn Fn(usize) -> bool) -> i32 {
+        let s = own1 as usize;
+        if self.boost.is_empty() || !self.boost.iter().any(|&(b, _)| lvl1(b)) {
+            return self.tgt[s];
+        }
+        let bonus = self.boost.iter().map(|&(b, v)| v[lvl1(b) as usize]).fold(0.0f64, f64::max);
+        if bonus > 0.0 {
+            (py_round(self.base[s] as f64 / (1.0 + bonus)) as i32).max(1)
+        } else {
+            self.base[s]
+        }
+    }
+}
+
+/// A harvester: units per visit and its visit timer, now ([0]) and once its upgrade completes ([1]); 0 units: none.
+/// `scaffold`: its timer stands still until it is built (BuildingInst.HasActiveTask).
+#[derive(Clone, Debug)]
+pub struct TickHarv {
+    pub i: usize,
+    pub res: i32,
+    pub units: [i32; 2],
+    pub tgt: [i32; 2],
+    pub reach: [Vec<usize>; 2],
+    pub scaffold: bool,
+}
+
+/// Per layout index: 1 a tile (index into tiles), 2 a harvester (index into harv); the tick runs in index order.
+#[derive(Clone, Debug, Default)]
+pub struct IdlePlan {
+    pub n: usize,
+    pub tiles: Vec<TickTile>,
+    pub harv: Vec<TickHarv>,
+    pub order: Vec<(u8, usize)>,
+    /// Per layout index: the resource of the tile there, -1 when none.
+    pub res: Vec<i32>,
+}
+
+impl IdlePlan {
+    #[inline]
+    pub fn res_at(&self, j: usize) -> i32 {
+        self.res[j]
+    }
+}
+
+/// The ticking state: per layout index units held, a tile's timer, a harvester's timer.
+#[derive(Clone, Debug, Default)]
+pub struct TownTimers {
+    pub held: Vec<i32>,
+    pub timer: Vec<i32>,
+}
+
+fn i32_of(v: Option<f64>) -> i32 {
+    v.filter(|x| x.is_finite()).map(|x| x.trunc() as i32).unwrap_or(0)
+}
+
+/// The layout once every upgrade or scaffold in progress has completed (what a mid-harvest completion turns it into).
+fn completed(l: &[Bld]) -> Vec<Bld> {
+    l.iter()
+        .map(|b| {
+            let mut c = b.clone();
+            if needs_bp(&b.state) {
+                if b.state != "kScaffold" {
+                    c.lvl += 1;
+                }
+                c.state = "kNormal".into();
+            }
+            c
+        })
+        .collect()
+}
+
+/// harvest_sim.idle_plan for layout `l` (built: `stage`, default every building not planned), with the level after
+/// each upgrade in progress as the second set of parameters.
+pub fn idle_plan(gd: &GameData, l: &[Bld], town: &Town, stage: Option<&[bool]>, staff: &BTreeMap<i64, String>) -> IdlePlan {
+    let n = l.len();
+    let built: Vec<bool> = match stage {
+        Some(s) => s.to_vec(),
+        None => l.iter().map(|b| !b.planned).collect(),
+    };
+    let l1 = completed(l);
+    let src = sources(gd, l);
+    let opts = EconOptsPartial::default();
+    let m = [
+        build_model(gd, l, town, &opts, staff, src.iter().map(|x| (x.i, x.kind)).collect()),
+        build_model(gd, &l1, town, &opts, staff, src.iter().map(|x| (x.i, x.kind)).collect()),
+    ];
+    let mut tile_of: Vec<Option<usize>> = vec![None; n];
+    let mut tiles: Vec<TickTile> = Vec::new();
+    for i in 0..n {
+        if !built[i] {
+            continue;
+        }
+        if let Some((res, tts0, cap)) = m[0].b[i].tile {
+            let (t1, c1) = m[1].b[i].tile.map(|(_, a, b)| (a, b)).unwrap_or((tts0, cap));
+            tile_of[i] = Some(tiles.len());
+            let base = [i32_of(tts0), i32_of(t1)];
+            tiles.push(TickTile { i, res, tgt: base, cap: [i32_of(cap), i32_of(c1)], base, boost: Vec::new(), scaffold: l[i].state == "kScaffold" });
+        }
+    }
+    let mut harv: Vec<TickHarv> = Vec::new();
+    // per tile: each booster in range, its bonus now and once its own upgrade (or scaffold) completes
+    let mut boost: BTreeMap<usize, Vec<(usize, [f64; 2])>> = BTreeMap::new();
+    for s in &src {
+        let i = s.i;
+        if !built[i] {
+            continue;
+        }
+        let reach = |lv: &[Bld]| -> Vec<usize> {
+            (0..n).filter(|&j| crate::bits::bit(&s.cand, j) && built[j] && in_range(gd, &lv[i], &lv[j]) && tile_of[j].is_some()).collect()
+        };
+        match s.kind {
+            SrcKind::Ws | SrcKind::House => {
+                let lv = |k: usize| -> (i32, i32, i32) {
+                    match m[k].b[i].harv {
+                        Some((res, units, secs, w)) if w >= 1.0 && secs.map(|x| x != 0.0).unwrap_or(false) => {
+                            (res, units as i32, i32_of(secs))
+                        }
+                        _ => (-1, 0, 0),
+                    }
+                };
+                let (a, b) = (lv(0), lv(1));
+                if a.1 > 0 || b.1 > 0 {
+                    let res = if a.1 > 0 { a.0 } else { b.0 };
+                    harv.push(TickHarv { i, res, units: [a.1, b.1], tgt: [a.2, b.2], reach: [reach(l), reach(&l1)], scaffold: l[i].state == "kScaffold" });
+                }
+            }
+            SrcKind::Regrow => {
+                // a scaffold's boost starts once built; [k]: the bonus on tile j at level k (0 when out of reach)
+                let on = |k: usize| -> Option<(i32, f64)> {
+                    match m[k].b[i].boost {
+                        Some((res, bonus, w)) if w >= 1.0 && bonus > 0.0 && (k == 1 || l[i].state != "kScaffold") => Some((res, bonus)),
+                        _ => None,
+                    }
+                };
+                let r = [reach(l), reach(&l1)];
+                let mut per: BTreeMap<usize, [f64; 2]> = BTreeMap::new();
+                for k in 0..2 {
+                    if let Some((res, bonus)) = on(k) {
+                        for &j in &r[k] {
+                            if tiles[tile_of[j].unwrap()].res == res {
+                                per.entry(j).or_insert([0.0, 0.0])[k] = bonus;
+                            }
+                        }
+                    }
+                }
+                for (j, v) in per {
+                    boost.entry(j).or_default().push((i, v));
+                }
+            }
+            _ => {}
+        }
+    }
+    for (j, list) in boost {
+        let t = &mut tiles[tile_of[j].unwrap()];
+        // now: every booster at its current level (as harvest_sim.idle_plan)
+        let bonus = list.iter().map(|&(_, v)| v[0]).fold(0.0f64, f64::max);
+        if bonus > 0.0 {
+            for k in 0..2 {
+                t.tgt[k] = (py_round(t.base[k] as f64 / (1.0 + bonus)) as i32).max(1);
+            }
+        }
+        t.boost = list;
+    }
+    let mut order: Vec<(u8, usize)> = Vec::new();
+    let harv_of: BTreeMap<usize, usize> = harv.iter().enumerate().map(|(q, h)| (h.i, q)).collect();
+    for i in 0..n {
+        if let Some(q) = tile_of[i] {
+            order.push((1, q));
+        }
+        if let Some(&q) = harv_of.get(&i) {
+            order.push((2, q));
+        }
+    }
+    let mut res = vec![-1; n];
+    for t in &tiles {
+        res[t.i] = t.res;
+    }
+    IdlePlan { n, tiles, harv, order, res }
+}
+
+impl TownTimers {
+    /// The save's stock (at most the capacity; full when the save has none) and timers (CurTaskSecs).
+    pub fn from_save(plan: &IdlePlan, l: &[Bld], town: &Town) -> TownTimers {
+        let by_id: BTreeMap<i64, &crate::town::TownBuilding> = town.buildings.iter().map(|b| (b.id, b)).collect();
+        let mut st = TownTimers { held: vec![0; plan.n], timer: vec![0; plan.n] };
+        for t in &plan.tiles {
+            let sb = by_id.get(&l[t.i].id);
+            let cap = t.cap[0];
+            let h = sb
+                .and_then(|b| b.held_resources.as_ref())
+                .and_then(|h| h.get(crate::harvest::rname(t.res)).copied())
+                .map(|v| v as i32)
+                .unwrap_or(cap);
+            st.held[t.i] = h.min(cap);
+            st.timer[t.i] = sb.and_then(|b| b.cur_task_secs).map(|v| v as i32).unwrap_or(0);
+        }
+        for h in &plan.harv {
+            st.timer[h.i] = by_id.get(&l[h.i].id).and_then(|b| b.cur_task_secs).map(|v| v as i32).unwrap_or(0);
+        }
+        st
+    }
+}
+
+/// A change one tick made: harvester `h` took `units` from tile `tile`, which holds `left` now; tile `tile` regrew to `now`.
+#[derive(Clone, Copy, Debug)]
+pub enum TickEv {
+    Take { h: usize, tile: usize, units: i32, left: i32 },
+    Regrow { tile: usize, now: i32 },
+}
+
+/// One AddTaskSecs(1) over the town, in index order, on `held` and `timer` (per layout index). `lvl1(i)`: building i's
+/// upgrade has completed (its second set of parameters applies). `town`: false offline (harvesters stand still).
+pub fn tick(plan: &IdlePlan, held: &mut [i32], timer: &mut [i32], town: bool, lvl1: &dyn Fn(usize) -> bool, ev: &mut dyn FnMut(TickEv)) {
+    for &(k, q) in &plan.order {
+        if k == 1 {
+            let t = &plan.tiles[q];
+            let own1 = lvl1(t.i);
+            if t.scaffold && !own1 {
+                continue;
+            }
+            let s = own1 as usize;
+            if held[t.i] < t.cap[s] {
+                timer[t.i] += 1;
+                if timer[t.i] >= t.target(own1, lvl1) {
+                    held[t.i] += 1;
+                    timer[t.i] = 0;
+                    ev(TickEv::Regrow { tile: t.i, now: held[t.i] });
+                }
+            }
+        } else if town {
+            let h = &plan.harv[q];
+            let own1 = lvl1(h.i);
+            if h.scaffold && !own1 {
+                continue;
+            }
+            let s = own1 as usize;
+            if h.units[s] <= 0 {
+                continue;
+            }
+            timer[h.i] += 1;
+            if timer[h.i] >= h.tgt[s] {
+                timer[h.i] = 0;
+                for &j in &h.reach[s] {
+                    if plan.res_at(j) == h.res && held[j] >= 1 {
+                        let a = h.units[s].min(held[j]);
+                        held[j] -= a;
+                        ev(TickEv::Take { h: h.i, tile: j, units: a, left: held[j] });
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// harvest_sim.project_stock: the state `secs` town seconds after the save, the first `offline` of them offline.
+/// Returns the units each harvester took ([layout index] -> units).
+pub fn project(plan: &IdlePlan, st: &mut TownTimers, secs: i64, offline: i64) -> Vec<i32> {
+    let mut took = vec![0i32; plan.n];
+    for sec in 0..secs.max(0) {
+        tick(plan, &mut st.held, &mut st.timer, sec >= offline, &|_| false, &mut |e| {
+            if let TickEv::Take { h, units, .. } = e {
+                took[h] += units;
+            }
+        });
+    }
+    took
+}
+
+fn world_time(save: &serde_json::Value) -> Option<i64> {
+    save.get("saved")?.get("world_time")?.as_f64().map(|v| v as i64)
+}
+
+/// The offline seconds before the launch from the save before and the save after the harvest: (offline, online ticks,
+/// harvesters agreeing, town seconds between the saves). The town's harvesters (idle plan) run their timers only while
+/// the game runs (offline they stand still), so a harvester that did not fire in between gained exactly the online
+/// seconds; the rest of the town seconds between the saves were offline, all before the launch (the job reloads the
+/// game only before it). A harvester that fired has a smaller gain: the gain shared by the most harvesters (at least
+/// two; ties to the larger) wins. Scaffolds and harvesters idle until an upgrade do not vote. None without two
+/// agreeing harvesters, world times or a plausible fit. (3 Dec 15:34: online 41 of 52 s, offline 11, the
+/// split the Farms' ticks in the memory trace gave; 06:40: 67, its fixture said 0.)
+pub fn offline_from_timers(plan: &IdlePlan, l: &[Bld], before: &Town, after: &serde_json::Value, secs: i64) -> Option<(i64, i64, usize, i64)> {
+    let total = world_time(after)? - world_time(&before.raw)?;
+    if total < secs || total > 86400 {
+        return None;
+    }
+    let by = |town_b: &[serde_json::Value], id: i64| -> Option<f64> {
+        town_b.iter().find(|b| b.get("id").and_then(|x| x.as_i64()) == Some(id))?.get("cur_task_secs")?.as_f64()
+    };
+    let ab = after.get("buildings")?.as_array()?;
+    let mut count: std::collections::BTreeMap<i64, usize> = std::collections::BTreeMap::new();
+    for h in &plan.harv {
+        // only a harvester that ticks now: a scaffold's timer stands still, one with no visit before its upgrade too
+        if h.scaffold || h.units[0] <= 0 {
+            continue;
+        }
+        let id = l[h.i].id;
+        let b0 = before.buildings.iter().find(|b| b.id == id).and_then(|b| b.cur_task_secs);
+        let (Some(t0), Some(t1)) = (b0, by(ab, id)) else { continue };
+        let d = (t1 - t0) as i64;
+        // the online seconds are at least total - secs (the offline part lies before the launch); a smaller gain is a
+        // harvester that fired in between
+        if d >= (total - secs).max(0) && d <= total {
+            *count.entry(d).or_insert(0) += 1;
+        }
+    }
+    let (&online, &n) = count.iter().max_by_key(|(d, n)| (**n, **d))?;
+    let off = total - online;
+    // two harvesters must agree: one alone may have fired at a gain that still looks plausible
+    if n < 2 || off < 0 || off > secs {
+        return None;
+    }
+    Some((off, online, n, total))
+}
+
+/// The world clock (WorldTimeMgr._timeProgress, f32) through a harvest's frames: per frame it gains max(previous dt,
+/// dt) and ticks on each whole second. `phase`: its fractional progress before the first frame; `prev_dt`: the frame
+/// before's dt. Returns the number of ticks due this frame (usually 0 or 1).
+#[derive(Clone, Copy, Debug)]
+pub struct WorldClock {
+    pub progress: f32,
+    pub prev_dt: f32,
+}
+
+impl WorldClock {
+    pub fn new(phase: f64, prev_dt: f64) -> WorldClock {
+        WorldClock { progress: phase as f32, prev_dt: prev_dt as f32 }
+    }
+    #[inline]
+    pub fn frame(&mut self, dt: f64) -> i32 {
+        let d = dt as f32;
+        self.progress += if d > self.prev_dt { d } else { self.prev_dt };
+        self.prev_dt = d;
+        if self.progress >= 1.0 {
+            let n = self.progress.floor();
+            self.progress -= n;
+            n as i32
+        } else {
+            0
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geometry::{owned_tiles, town_from_save};
+    use crate::harvest::{self as hs, FieldOpts, RunScratch};
+    use std::sync::Arc;
+
+    fn repo(p: &str) -> String {
+        std::fs::read_to_string(format!("{}/../../{}", env!("CARGO_MANIFEST_DIR"), p)).unwrap()
+    }
+
+    /// The 3 Dec 15:34 harvest (fixture n-20261203-1534, memory trace): the plan finds the two Farms with their timers,
+    /// the projection to the launch (20 town seconds, 11 of them offline) gives the stock the K lines show, and in the
+    /// harvest Farm #95 (level 0 -> 1 at +1.03 s) and Farm #24 fire on the 6th and 13th tick: 2 + 29 wheat.
+    #[test]
+    fn farms_fire_during_the_1534_harvest() {
+        let gd = Arc::new(GameData::from_json_str(&repo("web/app/src/data/gamedata.json")).unwrap());
+        let town = Town::from_json_str(&repo("data/fixtures/harvests/n-20261203-1534/before.json")).unwrap();
+        let l = town_from_save(&town, &[]);
+        let plan = idle_plan(&gd, &l, &town, None, &BTreeMap::new());
+        let idx = |id: i64| l.iter().position(|b| b.id == id).unwrap();
+        let f24 = plan.harv.iter().find(|h| h.i == idx(24)).expect("Farm #24");
+        let f95 = plan.harv.iter().find(|h| h.i == idx(95)).expect("Farm #95");
+        assert_eq!((f24.units, f24.tgt), ([3, 3], [240, 240]));
+        assert_eq!((f95.units, f95.tgt), ([1, 2], [360, 300]));
+        let mut ids24: Vec<i64> = f24.reach[0].iter().map(|&j| l[j].id).collect();
+        ids24.sort();
+        // the ten fields it took from in the game (78, 81 and 84 are in range too, empty when it fired)
+        for id in [76, 77, 79, 80, 82, 83, 87, 89, 93, 94] {
+            assert!(ids24.contains(&id), "Farm #24 reaches #{id}: {ids24:?}");
+        }
+        assert!(f95.reach[1].iter().any(|&j| l[j].id == 92));
+        let mut st = TownTimers::from_save(&plan, &l, &town);
+        project(&plan, &mut st, 20, 11);
+        assert_eq!((st.timer[idx(24)], st.timer[idx(95)]), (227, 294));
+        let sum = |r: i32| plan.tiles.iter().filter(|t| t.res == r).map(|t| st.held[t.i]).sum::<i32>();
+        // the K lines' first held: wheat 93, wood 84, stone 167
+        assert_eq!((sum(1), sum(2), sum(3)), (93, 84, 167));
+        // the harvest with the town ticking
+        let tiles = owned_tiles(&town, &[]);
+        let field = hs::Field::new(&gd, &l, &tiles, &town, None, &FieldOpts { staff: Some(BTreeMap::new()), ..Default::default() });
+        let order: Vec<String> = town.char_worker_order.clone();
+        let crew = hs::crew_from_save(&town, &[], Some(&order));
+        let (ce, sm) = hs::town_bonuses(&gd, &l, None);
+        let stock: hs::Stock = plan.tiles.iter().map(|t| (t.i, st.held[t.i] as f64)).collect();
+        let mut p = hs::pack(&field, &crew, Some(&stock), ce, sm);
+        p.tick = Some(Arc::new(hs::TickPack { plan: plan.clone(), timer: st.timer.clone(), phase: Some(0.773), prev_dt: 1.0 / 240.0 }));
+        let mut sc = RunScratch::default();
+        sc.log = Some(Vec::new());
+        let r = hs::run_full(&p, 14.772899627685547, 0.6691612601280212, 0.7431172132492065, 1, false, None, &mut sc, None, None);
+        let log = sc.log.unwrap();
+        let tick_no = |h: usize| -> Vec<i64> {
+            let mut n = 0i64;
+            let mut out = Vec::new();
+            for e in &log {
+                if e.kind == 9 {
+                    n = e.a as i64;
+                } else if e.kind == 10 && e.w as usize == h && out.last() != Some(&n) {
+                    out.push(n);
+                }
+            }
+            out
+        };
+        assert_eq!(tick_no(idx(95)), vec![6]);
+        assert_eq!(tick_no(idx(24)), vec![13]);
+        assert!(r.ticks >= 31 && r.ticks <= 35, "ticks {}", r.ticks);
+        let wheat: i32 = (0..p.n).filter(|&i| p.res[i] == 1).map(|i| r.took[i] + r.ttook[i]).sum();
+        assert!(wheat >= 75, "wheat {}", wheat);
+    }
+
+    /// A plan of one tile (index 0, wheat, below capacity) and, at index 1, its regrowth booster / at index 2 a Farm.
+    fn tiny(scaffold_tile: bool, scaffold_farm: bool) -> IdlePlan {
+        let t = TickTile { i: 0, res: 1, tgt: [20, 20], cap: [5, 5], base: [30, 30], boost: vec![(1, [0.5, 1.0])], scaffold: scaffold_tile };
+        let h = TickHarv { i: 2, res: 1, units: [2, 2], tgt: [10, 10], reach: [vec![0], vec![0]], scaffold: scaffold_farm };
+        IdlePlan { n: 3, tiles: vec![t], harv: vec![h], order: vec![(1, 0), (2, 0)], res: vec![1, -1, -1] }
+    }
+
+    fn regrow_secs(plan: &IdlePlan, lvl1: &dyn Fn(usize) -> bool) -> Option<i32> {
+        let (mut held, mut timer) = (vec![0, 0, 0], vec![0, 0, 0]);
+        for sec in 1..=100 {
+            let mut grew = false;
+            tick(plan, &mut held, &mut timer, false, lvl1, &mut |e| grew |= matches!(e, TickEv::Regrow { .. }));
+            if grew {
+                return Some(sec);
+            }
+        }
+        None
+    }
+
+    /// sim-exact review: a regrowth booster upgraded mid-harvest speeds the tile up from then on (round(30 / 2) = 15 s
+    /// at its new bonus, 20 s at its old one).
+    #[test]
+    fn booster_upgrade_changes_the_target() {
+        let plan = tiny(false, false);
+        assert_eq!(regrow_secs(&plan, &|_| false), Some(20));
+        assert_eq!(regrow_secs(&plan, &|i| i == 1), Some(15));
+        // the tile's own upgrade alone keeps the booster's current bonus
+        assert_eq!(regrow_secs(&plan, &|i| i == 0), Some(20));
+    }
+
+    /// A scaffold has no active task (BuildingInst.HasActiveTask: CurState kScaffold): it neither regrows nor visits
+    /// its tiles until it is built.
+    #[test]
+    fn scaffolds_stand_still_until_built() {
+        let plan = tiny(true, false);
+        assert_eq!(regrow_secs(&plan, &|_| false), None);
+        assert_eq!(regrow_secs(&plan, &|i| i == 0), Some(20));
+        let plan = tiny(false, true);
+        let (mut held, mut timer) = (vec![5, 0, 0], vec![0, 0, 0]);
+        let mut took = 0;
+        for _ in 0..30 {
+            tick(&plan, &mut held, &mut timer, true, &|_| false, &mut |e| if let TickEv::Take { units, .. } = e { took += units });
+        }
+        assert_eq!((took, timer[2]), (0, 0));
+        for _ in 0..10 {
+            tick(&plan, &mut held, &mut timer, true, &|i| i == 2, &mut |e| if let TickEv::Take { units, .. } = e { took += units });
+        }
+        assert_eq!(took, 2);
+    }
+
+    /// The saves around a harvest settle the offline split: 15:34 online 41 of 52 town seconds, so 11 offline (what
+    /// the Farms' ticks in the memory trace gave); 06:40 67 (its fixture said 0); 08:55 23 (the two clocks said 26).
+    #[test]
+    fn offline_split_from_the_harvesters_timers() {
+        let gd = Arc::new(GameData::from_json_str(&repo("web/app/src/data/gamedata.json")).unwrap());
+        for (id, secs, want) in [("n-20261203-1534", 20, 11), ("n-20261203-0640", 86, 67), ("n-20261203-0855", 45, 23)] {
+            let town = Town::from_json_str(&repo(&format!("data/fixtures/harvests/{id}/before.json"))).unwrap();
+            let after: serde_json::Value = serde_json::from_str(&repo(&format!("data/fixtures/harvests/{id}/after.json"))).unwrap();
+            let l = town_from_save(&town, &[]);
+            let plan = idle_plan(&gd, &l, &town, None, &BTreeMap::new());
+            let fit = offline_from_timers(&plan, &l, &town, &after, secs).expect(id);
+            assert_eq!(fit.0, want, "{id}: {fit:?}");
+        }
+    }
+
+    #[test]
+    fn clock_counts_doubled_frames_twice() {
+        // 240 fps with every 10th frame doubled: the frame after a doubled one counts it again (max(prev, dt))
+        // phase 0.5 keeps the end (12.5) off a whole second, where f32 rounding decides
+        let mut c = WorldClock::new(0.5, 1.0 / 240.0);
+        let mut ticks = 0;
+        let mut t = 0.0;
+        for k in 0..2400 {
+            let dt = if k % 10 == 9 { 2.0 / 240.0 } else { 1.0 / 240.0 };
+            t += dt;
+            ticks += c.frame(dt);
+        }
+        // game time 11 s (2400 frames, 240 of them doubled); the clock 11 s + 240 x 1/240 s = 12 s past its phase
+        assert!((t - 11.0f64).abs() < 1e-9);
+        assert_eq!(ticks, 12);
+    }
+}

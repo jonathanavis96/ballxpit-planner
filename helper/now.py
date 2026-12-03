@@ -17,13 +17,40 @@ import sys
 import threading
 import time
 
-from .config import ROOT
+from .config import FROZEN, HOME_DIR, ROOT
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+import paths  # noqa: E402  (tools/paths.py)
 
 SEARCH_DEFAULTS = {"seconds": 120, "goal": "build", "aim": "scripted"}
 
 
+# each Harvest now's save copy, plan and summary; in ballxpit-helper.exe ROOT is the unpacked bundle (deleted when the
+# program exits), so they go beside the program instead
+NOW_DIR = os.path.join(HOME_DIR, "now") if FROZEN else os.path.join(ROOT, "data", "now")
+
+
+def _new_dir(parent, ts):
+    """parent/ts made new, else parent/ts-2, -3, ...: two runs in the same second (the selftest runs them side by
+    side) never share, or remove, each other's folder."""
+    os.makedirs(parent, exist_ok=True)
+    for n in range(1, 1000):
+        d = os.path.join(parent, ts if n == 1 else f"{ts}-{n}")
+        try:
+            os.mkdir(d)
+            return d
+        except FileExistsError:
+            continue
+    raise RuntimeError(f"no free folder for {ts} in {parent}")
+
+
+from .harvest import force_names, plan_refusal  # noqa: E402,F401  (the gate lives in harvest.validate, every caller's path)
+
+
 def run(game, job, plan, o, search=None):
     """plan: a plan dict, or None with search={seconds, goal, aim, extra} to make one from the save."""
+    if plan is None and FROZEN:  # refused before the game is touched
+        job.fail("search", "ballxpit-helper.exe does not search for a layout (the website makes the plan and sends it "
+                           "with Harvest now); run the search from the repository (python3 -m helper now --search)")
     from . import harvest
     h = game.host
     # 0. the game: if it runs, its window must be on the game monitor; save through the pause menu, then quit
@@ -40,16 +67,15 @@ def run(game, job, plan, o, search=None):
 
     # 1. that save, copied here
     ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    d = os.path.join(ROOT, "data", "now", ts)
-    os.makedirs(d, exist_ok=True)
+    d = _new_dir(NOW_DIR, ts)
     data = game.read_save()
     raw = os.path.join(d, "meta1.yankai")
     with open(raw, "wb") as f:
         f.write(data)
     from .host import sha1_bytes
     sha = sha1_bytes(data)
-    job.result["save_copy"] = os.path.relpath(raw, ROOT)
-    job.ok("copy the save", f"meta1.yankai {sha[:12]} ({len(data)} bytes) -> {os.path.relpath(raw, ROOT)}")
+    job.result["save_copy"] = paths.rel(raw, ROOT)
+    job.ok("copy the save", f"meta1.yankai {sha[:12]} ({len(data)} bytes) -> {paths.rel(raw, ROOT)}")
 
     # 2. the plan: given, or searched on that exact save while the cloud check and the backup run beside it
     if plan is None:
@@ -74,11 +100,11 @@ def run(game, job, plan, o, search=None):
             r = subprocess.run(cmd, cwd=ROOT, stdout=out, stderr=subprocess.STDOUT)
         t.join()
         if r.returncode:
-            job.fail("search", f"tools/layout_now.py failed ({r.returncode}); see {os.path.relpath(d, ROOT)}"
+            job.fail("search", f"tools/layout_now.py failed ({r.returncode}); see {paths.rel(d, ROOT)}"
                                "/now-search.txt")
         with open(os.path.join(d, "plan.json")) as f:
             plan = json.load(f)
-        job.result["plan"] = os.path.relpath(os.path.join(d, "plan.json"), ROOT)
+        job.result["plan"] = paths.rel(os.path.join(d, "plan.json"), ROOT)
         job.ok("search", f"{s['seconds']} s budget, goal {s['goal']}, {s['aim']} aim: done in "
                          f"{time.monotonic() - t0:.0f} s; plan {job.result['plan']} (summary.txt beside it)")
         if "error" not in prep and prep.get("hashes", {}).get("meta1.yankai") == sha:
@@ -86,16 +112,44 @@ def run(game, job, plan, o, search=None):
     else:
         job.result["plan"] = "given"
 
+    why = plan_refusal(plan, o.get("force"))
+    if why:
+        job.fail("plan", why)
+    if plan_refusal(plan):  # not acceptable, and the force given covers every rule it fails
+        names = sorted(force_names(o.get("force")) - {"*"})
+        job.ok("plan", "--force" + (" " + ",".join(names) if names else "") + ": writing it although "
+               + plan_refusal(plan))
     # 3. the harvest job: write layout + launch + order, relaunch, Continue, aim, check, launch, report
     harvest.validate(plan, o)
     harvest.run(game, job, plan, o)
-    fc, got = job.result.get("forecast") or {}, job.result.get("gathered") or {}
+    fc = job.result.get("forecast") or {}
     if fc:
-        names = {"gold": "kGold", "stone": "kStone", "wheat": "kWheat", "wood": "kWood"}
-        job.result["forecast_vs_actual"] = {
-            k: {"forecast": fc[k].get("median") if isinstance(fc.get(k), dict) else fc.get(k),
-                "range": [fc[k].get("p10"), fc[k].get("p90")] if isinstance(fc.get(k), dict) else None,
-                "actual": got.get(v)} for k, v in names.items() if k in fc}
+        job.result["forecast_vs_actual"] = forecast_vs_actual(fc, job.result)
+
+
+SAVE_KEYS = {"gold": "kGold", "stone": "kStone", "wheat": "kWheat", "wood": "kWood"}
+
+
+def forecast_vs_actual(fc, result):
+    """{resource: {forecast, range, actual, source[, saves]}}. actual: the harvest's own counters when the job kept a
+    memory trace (helper/memtrace.counters: reset at the launch, so without the idle earnings the load credits, and
+    with the last Gold Mine payouts the save after misses); else the save difference, marked as such. The save
+    difference is kept beside the counters ("saves") for comparison."""
+    cnt = (result.get("mem_trace") or {}).get("gathered")
+    got = result.get("gathered") or {}
+    out = {}
+    for k, v in SAVE_KEYS.items():
+        if k not in fc:
+            continue
+        f = fc[k]
+        row = {"forecast": f.get("median") if isinstance(f, dict) else f,
+               "range": [f.get("p10"), f.get("p90")] if isinstance(f, dict) else None}
+        if cnt is not None:
+            row.update(actual=cnt.get(k), source="counters", saves=got.get(v))
+        else:
+            row.update(actual=got.get(v), source="saves")
+        out[k] = row
+    return out
 
 
 def report(job):
@@ -110,7 +164,10 @@ def report(job):
         lines += ["", "Forecast vs actual:"]
         for k, v in res["forecast_vs_actual"].items():
             rg = v.get("range") or [None, None]
-            lines.append(f"  {k:6s} forecast {v['forecast']} [{rg[0]}-{rg[1]}]   actual {v['actual']}")
+            src = ("the harvest's counters" + (f"; the save difference {v['saves']}" if v.get("saves") is not None
+                                               else "") if v.get("source") == "counters" else
+                   "the save difference: no memory trace, so it includes the idle earnings credited at the load")
+            lines.append(f"  {k:6s} forecast {v['forecast']} [{rg[0]}-{rg[1]}]   actual {v['actual']} ({src})")
     for k in ("recording", "recording_trimmed", "downloads"):
         if res.get(k):
             lines.append(f"{k}: {res[k]}")

@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import {
   connectHelper, demo, forgetHelper, go, helper, helperError, helperOffline, helperPairing, helperStatus, helperToken, loadError, loadSave,
-  loading, localNetwork, map, playMode, readLocalNetwork, retryHelper, setPlayMode, town,
+  loading, localNetwork, map, playMode, readLocalNetwork, refreshHelper, retryHelper, setPlayMode, town,
 } from '../state';
+import { updateLine, type HelperUpdate } from '../helper/client';
 import { beforeConnectHint } from '../lib/localNetwork';
 import { demoBusy, endDemo, leaveDemo, setDemoMode, startDemo } from '../lib/demo';
 import { Glyph, UIIcon } from '../components/Icon';
-import { when } from './Apply';
+import { when } from '../lib/format';
 import { Intro } from '../components/Intro';
 import { HELPER_DOCS_URL, HELPER_EXE_URL } from '../lib/links';
 import { savePicker, type SaveHandle } from '../lib/savePicker';
@@ -75,9 +76,9 @@ export function Start() {
       {/* the brand bar, across the page: before a save is loaded there is no masthead */}
       {!map.value ? (
         <div class="hero-brand">
-          <a class="wordmark" href="#/start" aria-label="BALL x PIT Planner, fan made: start">
+          <a class="wordmark" href="#/start" aria-label="BALL x PIT Planner: start">
             <Glyph name="ball" size={26} />
-            <span class="wm-text"><span class="wm-main">BALL x PIT Planner</span><span class="wm-sub">fan made</span></span>
+            <span class="wm-text"><span class="wm-main">BALL x PIT Planner</span></span>
           </a>
           <CrtToggle />
         </div>
@@ -86,9 +87,9 @@ export function Start() {
         <div class="hero-copy">
           <h1>Lay out your town for bigger harvests</h1>
           <p class="lede">
-            Open your save to see your town as it stands. The planner rearranges your buildings so the bouncing workers
-            bring in more each harvest, shows every move, replays the harvest before and after, and puts the new layout
-            back into your game.
+            Open your save to see your town as it stands. The planner moves your buildings so the bouncing workers bring in
+            more each harvest. It shows every move, replays the harvest before and after, and puts the new layout back into
+            your game.
           </p>
           <div class="hero-cta">
             {t && map.value ? (
@@ -114,7 +115,7 @@ export function Start() {
             </p>
           ) : null}
           <ul class="hero-notes">
-            <li class="hn-ok"><UIIcon name="check" /><span><b>Nothing is uploaded.</b> Your save stays on your computer.</span></li>
+            <li class="hn-ok"><UIIcon name="check" /><span><b>Nothing is uploaded.</b> Your save stays on your PC.</span></li>
             {noDemo ? (
               <li><UIIcon name="play" /><span><b>The demo</b> is a sample town, no file needed, played {playMode.value === 'auto'
                 ? 'Fully automated, with a simulated helper' : 'the Manual way'}. Pick a way below to switch.</span></li>
@@ -173,6 +174,7 @@ export function Start() {
             {helperStatus.value ? (
               <div class="helper-on">
                 <p><b>Connected{helper.value?.mock ? ' to the simulated helper (the demo: no helper is running and nothing is written)' : ''}.</b> Save: <code>{helperStatus.value.save_path}</code>, last written {when(helperStatus.value.save_mtime)}. The game is {helperStatus.value.game_running ? 'running' : 'closed'}.</p>
+                {helperStatus.value.update && !helper.value?.mock ? <HelperUpdateRow u={helperStatus.value.update} /> : null}
                 <div class="row">
                   <button type="button" class="btn btn-primary" disabled={busy} onClick={(e) => { e.stopPropagation(); void fromGame(); }}>{busy ? 'Reading…' : 'Load the save from the game'}</button>
                   <button type="button" class="btn btn-quiet" onClick={(e) => { e.stopPropagation(); if (demo.value) setDemoMode('manual'); else forgetHelper(); }}>Disconnect</button>
@@ -239,11 +241,49 @@ export function Start() {
           <div><dt><UIIcon name="map" /> Town</dt><dd>Every building at its true size and turn, on a map or in 3D, with what it reaches and a live score.</dd></div>
           <div><dt><UIIcon name="bolt" /> Optimise</dt><dd>Searches for a better layout, then shows it before and after, step by step, and as a replayed harvest.</dd></div>
           <div><dt><UIIcon name="harvest" /> Harvest</dt><dd>Where to stand and aim, a worker order, and a harvest that finishes buildings under construction.</dd></div>
-          <div><dt><UIIcon name="steps" /> Upgrades</dt><dd>Every upgrade path, and an order to buy them in.</dd></div>
-          <div><dt><UIIcon name="info" /> Characters</dt><dd>Levels, the next unlock for each, whom to play next, and blueprints still to find.</dd></div>
           <div><dt><UIIcon name="download" /> Apply</dt><dd>Download the new save with your original as a backup, or send it with the helper.</dd></div>
+          <div><dt><UIIcon name="steps" /> Buy next</dt><dd>What to buy next, and every building's upgrade path.</dd></div>
+          <div><dt><UIIcon name="info" /> Characters</dt><dd>Levels, the next unlock for each, whom to play next, and blueprints still to find.</dd></div>
         </dl>
       </section>
     </div>
+  );
+}
+
+/** The helper's version and self-update (helper/update.py): "updated to vX", "update available", and the switch for
+ *  automatic updates (on by default; the helper keeps it in its config.json). */
+function HelperUpdateRow({ u }: { u: HelperUpdate }) {
+  const [working, setWorking] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const line = updateLine(u);
+  if (!line) return null;
+  const act = async (change: { auto?: boolean; install?: boolean }) => {
+    const h = helper.value;
+    if (!h) return;
+    setWorking(true); setErr(null);
+    let ok = true;
+    try { await h.update(change); } catch (e) { ok = false; setErr((e as Error).message); }
+    if (change.install && ok) {
+      // the helper restarts between jobs (a few seconds without an answer): ask it directly, so the page does not show
+      // it as gone meanwhile, and refresh once the new version answers (or after a minute)
+      for (let i = 0; i < 30; i++) {
+        await new Promise((r) => setTimeout(r, 2000));
+        const st = await h.status().catch(() => null);
+        if (st && st.update && (st.update.version !== u.version || !st.update.available)) break;
+      }
+    }
+    await refreshHelper();
+    setWorking(false);
+  };
+  const canInstall = !!u.available && !(u.staged && u.auto) && u.phase !== 'restarting';
+  return (
+    <p class="hint helper-update">
+      {line}{' '}
+      {canInstall ? <button type="button" class="btn btn-quiet btn-s" disabled={working} onClick={(e) => { e.stopPropagation(); void act({ install: true }); }}>Install now</button> : null}{' '}
+      <button type="button" class="btn btn-quiet btn-s" disabled={working} onClick={(e) => { e.stopPropagation(); void act({ auto: !u.auto }); }}>
+        {u.auto ? 'Turn automatic updates off' : 'Turn automatic updates on'}
+      </button>
+      {err ? <span class="error" role="alert"> {err}</span> : null}
+    </p>
   );
 }

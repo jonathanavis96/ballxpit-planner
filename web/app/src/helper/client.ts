@@ -17,15 +17,46 @@ export interface HelperStatus {
   /** the player's frame rate for the simulator (helper/framerate.py resolve): fps and frame-time jitter measured from
    *  the game's memory, else from its settings and the monitor; fps null: unknown. Absent: an older helper. */
   frame_rate?: HelperFrameRate | null;
+  /** the helper .exe's self-update (helper/update.py Updater.status). Absent: a helper from before it. */
+  update?: HelperUpdate | null;
+}
+/** The self-update as the helper reports it. `active` false: a run from source, which never updates itself. */
+export interface HelperUpdate {
+  version: string; active: boolean; auto: boolean; phase: 'idle' | 'checking' | 'downloading' | 'ready' | 'restarting' | string;
+  /** the newest version the site's signed manifest names; `available` only when newer and not failed before */
+  latest: string | null; available: string | null;
+  /** the available version is downloaded and checked: it installs when no job runs */
+  staged: boolean;
+  /** epoch seconds of the last check */
+  checked_at: number | null;
+  /** this version came in by an update, from `from` */
+  updated: { from: string; to: string; at: number } | null;
+  /** a version that did not pass its start check; the helper went back to the one before */
+  failed: { version: string; at: number; why: string } | null;
+  error: string | null;
 }
 export interface HelperFrameRate { fps: number | null; jitter: number | null; double?: number | null; triple?: number | null; source: 'memory' | 'settings' | 'unknown' | string }
-export interface JobStep { name: string; ok: boolean | null; detail: string }
+/** `at`: seconds from the job's start to the step's end; `secs`: how long the step took (helper/jobs.py Job._stamp). */
+export interface JobStep { name: string; ok: boolean | null; detail: string; at?: number; secs?: number }
+/** One resource in the harvest job's forecast (tools/harvest_sim.forecast: 64 seeded runs). */
+export interface ForecastRange { median: number; p10: number; p90: number }
 export interface Job {
-  id: string; kind: 'apply' | 'restore'; status: 'running' | 'done' | 'failed'; steps: JobStep[]; log: string[];
+  id: string; kind: 'apply' | 'restore' | 'harvest'; status: 'running' | 'done' | 'failed'; steps: JobStep[]; log: string[];
   result?: {
     backup?: string; moved?: unknown[]; written?: boolean; restored?: string; pre_restore_backup?: string;
     /** the job replaced at least one save file (a restore that failed part way included) */
-    save_changed?: boolean; restored_files?: string[]; [k: string]: unknown;
+    save_changed?: boolean; restored_files?: string[];
+    /** harvest: the simulator's forecast from the save before the launch, at the launch the game recorded */
+    forecast?: { gold?: ForecastRange; stone?: ForecastRange; wheat?: ForecastRange; wood?: ForecastRange; [k: string]: unknown };
+    /** harvest: resources gathered, the save after minus the save before (kGold, kStone, kWheat, kWood, ...) */
+    gathered?: Record<string, number>;
+    /** harvest: the launch the game recorded, against the plan's */
+    recorded_launch?: { x_world: number; angle_deg: number; dx_tiles: number; dangle: number };
+    /** harvest: the recording, as a path on the helper's PC (relative to its folder) or a URL */
+    recording?: string; recording_trimmed?: string; downloads?: string;
+    /** harvest: every step's time, also when it failed */
+    timings?: { step: string; secs: number | null; at: number | null }[];
+    [k: string]: unknown;
   };
   created?: number; finished?: number | null; screenshot?: boolean;
 }
@@ -45,6 +76,10 @@ export interface Helper {
   job(id: string): Promise<Job>;
   /** the PNG the helper took after pressing Continue, as an object URL */
   screenshot(id: string): Promise<string>;
+  /** The whole harvest (POST /api/harvest, helper/harvest.py): write the layout, launch and worker order when the save
+   *  needs them, start the game, Continue, harvest mode, aim, check, launch, read the save back. Resolves to the job's
+   *  id; a plan without launch_exact, or one the helper refuses outright, rejects before anything is touched. */
+  harvest(plan: Plan, options: HarvestOptions): Promise<string>;
   backups(): Promise<Backup[]>;
   restore(id: string, relaunch: boolean): Promise<string>;
   /** The game's own character art, read by the helper from the install on its PC: character type -> object URL of a
@@ -57,22 +92,54 @@ export interface Helper {
   model(type: string, lvl: number | null): Promise<ArrayBuffer>;
   /** A texture a model's material names (extras.texture), as a PNG blob. */
   texture(name: string): Promise<Blob>;
+  /** The town's ground, pit and chunk covers from the game's town scene, as binary glTF (helper/gamescene.py). */
+  scene(): Promise<ArrayBuffer>;
   /** Whether the helper can show the game window live, and how often at most. */
   liveInfo(): Promise<LiveInfo>;
   /** One picture of the game window now, at most `width` pixels wide. HelperError 'other' when there is no window. */
   liveFrame(width: number): Promise<Blob>;
+  /** The self-update: switch automatic updates on or off, or install the available version now (between jobs; the
+   *  helper restarts, which takes a few seconds). Resolves to the new update status. */
+  update(change: { auto?: boolean; install?: boolean; check?: boolean }): Promise<HelperUpdate>;
+}
+
+/** The options the page sends with a harvest (helper/harvest.py DEFAULTS; the helper ignores any others). */
+export interface HarvestOptions {
+  /** write the plan's building positions too when the town differs (one button: always) */
+  apply_layout?: boolean;
+  /** the save already holds the plan and the game is closed: start it */
+  launch_if_closed?: boolean;
+  /** aim and check, never click to launch */
+  dry_run?: boolean;
+  /** run a plan its own search marked NOT ACCEPTABLE (the helper refuses it without this: HelperError 'refused') */
+  force?: boolean;
+}
+/** One button: the layout, launch and order are written when needed, and a closed game is started. */
+export const HARVEST_NOW: HarvestOptions = { apply_layout: true, launch_if_closed: true };
+/** The only options the page ever sends. Never model_aim (launch without a readable preview: the page launches only
+ *  after the helper's aim check passed), any_order or mem_trace (the read-only memory trace stays the helper's own
+ *  choice: off unless its PC sets BXP_MEM_TRACE=1, approved for the maintainer's own game only). */
+const HARVEST_KEYS = ['apply_layout', 'launch_if_closed', 'dry_run', 'force'] as const;
+export function harvestBody(plan: Plan, options: HarvestOptions): { plan: Plan; options: HarvestOptions } {
+  const o: HarvestOptions = {};
+  for (const k of HARVEST_KEYS) if (typeof options[k] === 'boolean') o[k] = options[k];
+  return { plan, options: o };
 }
 
 export interface AssetManifest {
   available: boolean; reason: string | null; unity?: string | null; format?: number;
   buildings: Record<string, { prefab: string }>; textures?: string[];
+  /** the game's town scene can be served (GET /api/assets/scene.glb) */
+  scene?: boolean;
+  /** not available for now (the game PC busy with a job, or away): ask again in this many seconds */
+  retry_s?: number | null;
 }
 export interface LiveInfo { available: boolean; reason: string | null; mode?: string | null; max_fps: number; window?: number[] | null }
 
 export const HELPER_URL = 'http://127.0.0.1:8766';
 
 export class HelperError extends Error {
-  constructor(msg: string, readonly code: 'offline' | 'token' | 'origin' | 'busy' | 'unreachable' | 'other', readonly job?: string) { super(msg); }
+  constructor(msg: string, readonly code: 'offline' | 'token' | 'origin' | 'busy' | 'unreachable' | 'refused' | 'other', readonly job?: string) { super(msg); }
 }
 
 /** The helper's address on this PC: the default port, or the one a pairing link named. */
@@ -107,11 +174,14 @@ export function realHelper(token: string, base = HELPER_URL): Helper {
     try {
       r = await fetch(base + path, { ...init, headers: { ...(init.headers ?? {}), 'X-Helper-Token': token } });
     } catch {
-      throw new HelperError('The helper is not answering on this PC (127.0.0.1:8766). Is it running?', 'offline');
+      throw new HelperError('The helper is not answering on this PC. Start it (double-click ballxpit-helper.exe), then try again.', 'offline');
     }
     if (r.ok) return r;
-    const body = (await r.json().catch(() => ({}))) as { error?: string; job?: string };
+    const body = (await r.json().catch(() => ({}))) as { error?: string; job?: string; refused?: string };
     const why = body.error ?? `answer ${r.status}`;
+    // a plan its own search marked NOT ACCEPTABLE (helper/harvest.py validate): the page may offer "run anyway";
+    // refused "hard_rule" (build-first / unlock-first failed) falls through to 'other': force cannot override it
+    if (r.status === 400 && body.refused === 'not_acceptable') throw new HelperError(why, 'refused');
     if (r.status === 401) throw new HelperError('The helper refused the token. Copy it again from the helper window.', 'token');
     if (r.status === 403) throw new HelperError(`The helper does not accept requests from this page (${why}).`, 'origin');
     if (r.status === 409) throw new HelperError(`The helper is busy with another job (${why}).`, 'busy', body.job);
@@ -129,6 +199,7 @@ export function realHelper(token: string, base = HELPER_URL): Helper {
     apply: async (plan, relaunch) => (await post<{ job: string }>('/api/apply', { plan, relaunch })).job,
     job: (id) => json(`/api/job/${encodeURIComponent(id)}`),
     screenshot: async (id) => URL.createObjectURL(await (await req(`/api/job/${encodeURIComponent(id)}/screenshot`)).blob()),
+    harvest: async (plan, options) => (await post<{ job: string }>('/api/harvest', harvestBody(plan, options))).job,
     backups: () => json('/api/backups'),
     restore: async (id, relaunch) => (await post<{ job: string }>('/api/restore', { id, relaunch })).job,
     characterArt: async () => {
@@ -145,14 +216,17 @@ export function realHelper(token: string, base = HELPER_URL): Helper {
     assets: () => json('/api/assets'),
     model: async (type, lvl) => {
       if (!/^k[A-Za-z0-9]{1,40}$/.test(type)) throw new HelperError('bad building type', 'other');
-      return (await req(`/api/assets/model/${type}.glb${lvl ? `?lvl=${lvl}` : ''}`)).arrayBuffer();
+      // lvl 0 is a resource tile's harvested stage: sent like any other
+      return (await req(`/api/assets/model/${type}.glb${lvl != null ? `?lvl=${lvl}` : ''}`)).arrayBuffer();
     },
     texture: async (name) => {
       if (!/^[A-Za-z0-9_.-]{1,80}$/.test(name)) throw new HelperError('bad texture name', 'other');
       return (await req(`/api/assets/texture/${name}.png`)).blob();
     },
+    scene: async () => (await req('/api/assets/scene.glb')).arrayBuffer(),
     liveInfo: () => json('/api/live'),
     liveFrame: async (width) => (await req(`/api/live/frame?w=${Math.round(width)}`)).blob(),
+    update: (change) => post('/api/update', change),
   };
 }
 
@@ -167,8 +241,32 @@ const APPLY_STEPS = [
   ['Check the town loaded', 'the town shows the new layout'],
 ];
 
+// the harvest job's steps as helper/harvest.py names them, with simulated times (ms): the demo runs them about 10x
+// faster than the game does
+const HARVEST_STEPS: [string, string, number][] = [
+  ['read the save', 'launch in the save: x 9.0000, 90.000 degrees; {n} plan positions, {moved} differ from the town', 500],
+  ['quit the game', 'Balls.exe closed after its own save', 1100],
+  ['Steam Auto-Cloud in sync', 'meta1.yankai = cloud cache', 700],
+  ['back up the save folder', 'save-backups\\{ts}\\ (3 files, hashes match)', 600],
+  ['write the save', 'positions, launch and worker order written; re-read and checked', 600],
+  ['launch the game', 'game started', 1500],
+  ['click Continue', 'Continue clicked', 900],
+  ['town loaded', 'the town shows the new layout', 700],
+  ['harvest mode', 'Harvest button clicked; harvest mode open', 600],
+  ['camera', 'standard view, fitted from the wheat fields', 700],
+  ['worker order', 'the game loaded the plan\'s worker order', 400],
+  ['aim', 'preview read back: launcher x within 0.02 tile, angle within 0.11 degrees', 800],
+  ['launch', 'clicked without moving the cursor', 300],
+  ['summary', 'A Bountiful Harvest: closed', 2400],
+  ['save after the harvest', 'the game recorded the plan\'s launch (+0.004 tile, +0.08 degrees)', 900],
+];
+// what the demo's harvest "gathers": a forecast and an actual near it (made up, labelled simulated on the page)
+const DEMO_FORECAST = { gold: { median: 412, p10: 380, p90: 446 }, stone: { median: 96, p10: 84, p90: 109 },
+  wheat: { median: 233, p10: 211, p90: 252 }, wood: { median: 151, p10: 137, p90: 166 } };
+const DEMO_GATHERED = { kGold: 425, kStone: 91, kWheat: 238, kWood: 148 };
+
 export function mockHelper(bytes: () => Uint8Array | null): Helper {
-  const jobs = new Map<string, { t0: number; kind: 'apply' | 'restore'; steps: string[][] }>();
+  const jobs = new Map<string, { t0: number; kind: 'apply' | 'restore' | 'harvest'; steps: string[][]; ms?: number[] }>();
   const files = ['meta1.yankai', 'meta1_backup.yankai', 'saveslotinfo.balls', 'SHA1SUMS.txt', 'plan.json'];
   const backups: Backup[] = [
     { id: '20261202-111602', time: '2026-12-02T11:16:02', files, note: 'before layout write', verified: true },
@@ -177,9 +275,9 @@ export function mockHelper(bytes: () => Uint8Array | null): Helper {
   const pad = (n: number) => String(n).padStart(2, '0');
   const local = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
   const ts = () => local().replace(/[-:]/g, '').replace('T', '-');
-  const start = (kind: 'apply' | 'restore', steps: string[][]) => {
+  const start = (kind: 'apply' | 'restore' | 'harvest', steps: string[][], ms?: number[]) => {
     const id = `${ts()}-${kind}-${Math.random().toString(16).slice(2, 8)}`;
-    jobs.set(id, { t0: Date.now(), kind, steps });
+    jobs.set(id, { t0: Date.now(), kind, steps, ms });
     return id;
   };
   return {
@@ -199,14 +297,34 @@ export function mockHelper(bytes: () => Uint8Array | null): Helper {
       backups.unshift({ id, time: local(), files, note: 'before layout write', verified: true });
       return start('apply', APPLY_STEPS.map(([n, d]) => [n, d.replace('{ts}', id)]));
     },
+    harvest: async (plan) => {
+      if (!plan.launch_exact) throw new HelperError("The helper said: plan has no 'launch_exact' to write", 'other');
+      const b = bytes();
+      const c = b ? await engine.checkPlan(b, plan) : null;
+      if (c && !c.ok) throw new HelperError(`The helper said: ${c.refused}`, 'other');
+      const id = ts();
+      backups.unshift({ id, time: local(), files, note: 'before layout write', verified: true });
+      const n = plan.final.filter((f) => !f.planned).length;
+      return start('harvest', HARVEST_STEPS.map(([name, d]) => [name, d.replace('{ts}', id).replace('{n}', String(n)).replace('{moved}', String(c?.changes.length ?? 0))]),
+        HARVEST_STEPS.map((x) => x[2]));
+    },
     job: async (id) => {
       const j = jobs.get(id);
       if (!j) throw new HelperError('No such job.', 'other');
-      const done = Math.min(j.steps.length, Math.floor((Date.now() - j.t0) / 900));
-      const steps = j.steps.map(([name, detail], i) => ({ name, ok: i < done ? true : null, detail: i < done ? detail : '' }));
+      const ms = j.ms ?? j.steps.map(() => 900);
+      const ends = ms.map((_, i) => ms.slice(0, i + 1).reduce((a, x) => a + x, 0));
+      const now = Date.now() - j.t0;
+      const done = ends.filter((e) => e <= now).length;
+      const steps: JobStep[] = j.steps.map(([name, detail], i) => (i < done
+        ? { name, ok: true, detail, at: ends[i] / 1000, secs: ms[i] / 1000 } : { name, ok: null, detail: '' }));
       const finished = done >= j.steps.length;
-      return { id, kind: j.kind, status: finished ? 'done' : 'running', steps, screenshot: false,
-        log: steps.filter((x) => x.ok).map((x) => `${x.name}: ${x.detail}`), result: finished ? { written: j.kind === 'apply' } : undefined };
+      const result: Job['result'] = !finished ? undefined : j.kind === 'harvest'
+        ? { written: true, save_changed: true, forecast: DEMO_FORECAST, gathered: DEMO_GATHERED,
+          timings: steps.map((x) => ({ step: x.name, secs: x.secs ?? null, at: x.at ?? null })) }
+        : { written: j.kind === 'apply' };
+      return { id, kind: j.kind, status: finished ? 'done' : 'running', steps, screenshot: false, created: j.t0 / 1000,
+        finished: finished ? (j.t0 + ends[ends.length - 1]) / 1000 : null,
+        log: steps.filter((x) => x.ok).map((x) => `${x.name}: ${x.detail}`), result };
     },
     screenshot: async () => { throw new HelperError('The demo helper takes no screenshots.', 'other'); },
     backups: async () => backups,
@@ -216,7 +334,24 @@ export function mockHelper(bytes: () => Uint8Array | null): Helper {
     assets: async () => ({ available: false, reason: 'the demo has no game install', buildings: {} }),
     model: async () => { throw new HelperError('The demo has no game models.', 'other'); },
     texture: async () => { throw new HelperError('The demo has no game textures.', 'other'); },
+    scene: async () => { throw new HelperError('The demo has no game scene.', 'other'); },
     liveInfo: async () => ({ available: false, reason: 'the demo has no game to watch', max_fps: 0 }),
     liveFrame: async () => { throw new HelperError('The demo has no game to watch.', 'other'); },
+    update: async () => { throw new HelperError('The demo helper does not update.', 'other'); },
   };
+}
+
+/** The self-update in one line for the page, or null when there is nothing to say (an older helper, a run from source). */
+export function updateLine(u: HelperUpdate | null | undefined): string | null {
+  if (!u || !u.active) return null;
+  const off = u.auto ? '' : ' Automatic updates are off.';
+  if (u.phase === 'restarting') return `Helper v${u.version}: restarting as v${u.available}…`;
+  if (u.phase === 'downloading') return `Helper v${u.version}: downloading v${u.available}…`;
+  if (u.available) {
+    return u.staged && u.auto ? `Helper v${u.version}: v${u.available} is downloaded and installs when no job runs (a restart of a few seconds).`
+      : `Helper v${u.version}: update available, v${u.available}.${off}`;
+  }
+  if (u.failed) return `Helper v${u.version}: v${u.failed.version} did not start, so the helper went back to v${u.version}.${off}`;
+  if (u.updated) return `Helper v${u.version}: updated to v${u.updated.to} (from v${u.updated.from}).${off}`;
+  return `Helper v${u.version}${u.checked_at ? ', up to date' : ''}.${off}`;
 }

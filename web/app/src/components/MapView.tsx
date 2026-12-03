@@ -1,4 +1,4 @@
-import type { ComponentChildren } from 'preact';
+import type { ComponentChildren, VNode } from 'preact';
 import { createPortal } from 'preact/compat';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { BuildingView, Cell, Layout, MapInfo, Relations, Rot } from '../engine';
@@ -82,13 +82,35 @@ const ROLE_LABEL: Record<string, string> = {
   wall: 'building', scaffold: 'building under construction',
 };
 
-function poseTransform(p: Pose | undefined, c: [number, number]): string | undefined {
+/** The transform of a building drawn with an animation pose (c: its centre in the map's own units); also set directly
+ *  by the start page's intro (components/Intro.tsx), which moves buildings without drawing the map again. */
+export function poseTransform(p: Pose | undefined, c: [number, number]): string | undefined {
   if (!p || (!p.dx && !p.dy && !p.angle && !p.lift)) return undefined;
   const s = 1 + 0.1 * p.lift;
   return `translate(${p.dx} ${-p.dy}) rotate(${p.angle} ${c[0]} ${c[1]}) translate(${c[0]} ${c[1]}) scale(${s}) translate(${-c[0]} ${-c[1]})`;
 }
 
 let mapSeq = 0;
+
+/** Renders what it is given. A <Keep> vnode handed back unchanged on the next render is skipped whole by Preact (it
+ *  compares component vnodes by identity), so the parts of the map that did not change cost nothing to draw again: the
+ *  harvest replays redraw the map every animation frame, and most of it stands still. */
+function Keep({ children }: { children: ComponentChildren }) { return <>{children}</>; }
+const sameSig = (a: readonly unknown[], b: readonly unknown[]) => a.length === b.length && a.every((x, i) => Object.is(x, b[i]));
+
+/** Event handlers for one building that stay the same between renders (a kept building's vnode holds on to them): each
+ *  reads the map's latest handlers and the building as last drawn from `live` when it runs. */
+interface BldHandlers {
+  down: (e: PointerEvent) => void; key: (e: KeyboardEvent) => void; hover: (e: PointerEvent) => void; leave: () => void; focus: () => void;
+}
+interface Live {
+  drawn: Map<number, BuildingView>;
+  onDown: (b: BuildingView) => (e: PointerEvent) => void;
+  onKey: (b: BuildingView) => (e: KeyboardEvent) => void;
+  pointHover: (b: BuildingView) => (e: PointerEvent) => void;
+  leave: (id: number) => () => void;
+  onSelect?: (id: number | null) => void;
+}
 
 export function MapView(p: SceneProps) {
   const { map } = p;
@@ -100,6 +122,25 @@ export function MapView(p: SceneProps) {
   // the card under the pointer; `at` is where the building stood, so a card never outlives a move (undo, a drop)
   const [hover, setHover] = useState<{ id: number; px: number; py: number; at: string } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const live = useRef<Live | null>(null);
+  const handlers = useRef(new Map<number, BldHandlers>());
+  const handlersFor = (id: number): BldHandlers => {
+    let h = handlers.current.get(id);
+    if (!h) {
+      const b = () => live.current!.drawn.get(id);
+      h = {
+        down: (e) => { const x = b(); if (x) live.current!.onDown(x)(e); },
+        key: (e) => { const x = b(); if (x) live.current!.onKey(x)(e); },
+        hover: (e) => { const x = b(); if (x) live.current!.pointHover(x)(e); },
+        leave: () => live.current!.leave(id)(),
+        focus: () => live.current!.onSelect?.(id),
+      };
+      handlers.current.set(id, h);
+    }
+    return h;
+  };
+  /** each building's last drawn group and what it was drawn from */
+  const kept = useRef(new Map<number, { sig: unknown[]; v: VNode }>());
 
   const owned = useMemo(() => new Set(map.tiles.map(([x, y]) => key(x, y))), [map]);
   const view = useMemo(() => viewBox(map, p.whole), [map, p.whole]);
@@ -203,53 +244,20 @@ export function MapView(p: SceneProps) {
   const drawn = p.buildings.map((b) => (drag && drag.id === b.id ? { ...b, x: drag.x, y: drag.y, rot: drag.rot, cells: cellsAt(map, b, drag.x, drag.y, drag.rot) } : b));
   // lifted buildings go last so they pass over the others
   const order = [...drawn].sort((a, b) => (L.poses?.get(a.id)?.lift ?? 0) - (L.poses?.get(b.id)?.lift ?? 0) || (a.id === drag?.id ? 1 : 0) - (b.id === drag?.id ? 1 : 0));
+  // a building no longer drawn (another save, a dismantle) lets go of its kept group and handlers
+  if (kept.current.size > order.length) {
+    const ids = new Set(order.map((b) => b.id));
+    for (const id of kept.current.keys()) if (!ids.has(id)) { kept.current.delete(id); handlers.current.delete(id); }
+  }
 
-  const chunks = map.chunks.filter((c) => {
-    const x0 = c.cx * 8, y0 = c.cy * 6;
-    return x0 < view.x1 && x0 + 8 > view.x0 && y0 < view.y1 && y0 + 6 > view.y0;
-  });
-  const landEdge = useMemo(() => outline(map.tiles, X, Y), [map, view, M]);
-
-  const spot = (b: BuildingView) => `${b.x},${b.y},${b.rot}`;
-  const hovered = hover ? byId.get(hover.id) : undefined;
-  const hoverB = hovered && spot(hovered) === hover!.at ? hovered : undefined;
-  // a mouse or pen shows the card; a finger selects (the side panel shows the card) and never leaves one behind
-  const pointHover = (b: BuildingView) => (e: PointerEvent) => {
-    if (e.pointerType === 'touch') { setHover(null); return; }
-    if (!drag) setHover({ id: b.id, px: e.clientX, py: e.clientY, at: spot(b) });
-  };
-  const leave = (id: number) => () => setHover((h) => (h && h.id === id ? null : h));
-  const inRangeOf = (id: number) => {
-    const r = rel?.ranges.find((q) => q.id === id);
-    if (!r || !r.reach.length) return null;
-    const names = new Map<string, number>();
-    r.reach.forEach((i) => { const n = byId.get(i)?.name; if (n) names.set(n, (names.get(n) ?? 0) + 1); });
-    return [...names].map(([n, c]) => (c > 1 ? `${n} ×${c}` : n)).join(', ');
-  };
-
-  const ballR = p.compact ? 0.2 : 0.17;
-  // the pins keep a readable size on screen however small the map is drawn
-  const [pxPerTile, setPxPerTile] = useState<number | null>(null);
-  const hasPins = !!L.callouts?.length;
-  useEffect(() => {
-    const svg = svgRef.current;
-    if (!hasPins || !svg || typeof ResizeObserver === 'undefined') return;
-    // the drawn scale, not the box width: a height-capped map is drawn smaller than its box is wide
-    const measure = () => setPxPerTile(renderedPxPerTile(svg.getBoundingClientRect(), vw, vh));
-    const ro = new ResizeObserver(measure);
-    ro.observe(svg);
-    measure();
-    return () => ro.disconnect();
-  }, [hasPins, vw, vh]);
-  const pinR = pinRadius(pxPerTile);
-  const pins = useMemo(() => placePins(L.callouts ?? [], p.buildings, pinR, view), [L.callouts, p.buildings, pinR, view]);
-  // the launch marker (or the aiming guide's stand) sits on the x axis: the tile numbers under it make way
-  const markX = !p.compact ? (L.guide ? L.guide.stand[0] : L.launchX ?? map.launch?.x) : undefined;
-
-  return (
-    <div class={`map${p.compact ? ' is-compact' : ''}`} onPointerMove={onMoveEvt} onPointerUp={onUp} onPointerLeave={() => setHover(null)}
-      onPointerCancel={() => setHover(null)}>
-      <svg ref={svgRef} viewBox={`0 0 ${vw} ${vh}`} role="group" aria-label={p.label} class={drag ? 'is-dragging' : ''}>
+  // the ground (patterns, rock, land, tiles, the land's edge) changes only with the map and its frame
+  const ground = useMemo(() => {
+    const chunks = map.chunks.filter((c) => {
+      const x0 = c.cx * 8, y0 = c.cy * 6;
+      return x0 < view.x1 && x0 + 8 > view.x0 && y0 < view.y1 && y0 + 6 > view.y0;
+    });
+    return (
+      <Keep>
         <defs>
           <pattern id={`${uid}pt-rock`} width="0.5" height="0.5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
             <rect width="0.5" height="0.5" fill="var(--rock)" />
@@ -285,10 +293,58 @@ export function MapView(p: SceneProps) {
             width={Math.min(c.cx * 8 + 8, view.x1) - Math.max(c.cx * 8, view.x0)} height={Math.min(c.cy * 6 + 6, view.y1) - Math.max(c.cy * 6, view.y0)}
             class="land" />
         ))}
+        {/* every tile square as one path: the same picture as a rect per tile, in one element instead of hundreds */}
         <g class="grid" aria-hidden="true">
-          {map.tiles.map(([x, y]) => <rect key={key(x, y)} x={X(x) + 0.03} y={Y(y + 1) + 0.03} width="0.94" height="0.94" class="tile" />)}
+          <path d={map.tiles.map(([x, y]) => `M${+(X(x) + 0.03).toFixed(3)} ${+(Y(y + 1) + 0.03).toFixed(3)}h0.94v0.94h-0.94z`).join('')} class="tile" />
         </g>
-        <path d={landEdge} class="land-edge" />
+        <path d={outline(map.tiles, X, Y)} class="land-edge" />
+      </Keep>
+    );
+  }, [map, view, M, uid, vw, vh]);
+
+  const spot = (b: BuildingView) => `${b.x},${b.y},${b.rot}`;
+  const hovered = hover ? byId.get(hover.id) : undefined;
+  const hoverB = hovered && spot(hovered) === hover!.at ? hovered : undefined;
+  // a mouse or pen shows the card; a finger selects (the side panel shows the card) and never leaves one behind
+  const pointHover = (b: BuildingView) => (e: PointerEvent) => {
+    if (e.pointerType === 'touch') { setHover(null); return; }
+    if (!drag) setHover({ id: b.id, px: e.clientX, py: e.clientY, at: spot(b) });
+  };
+  const leave = (id: number) => () => setHover((h) => (h && h.id === id ? null : h));
+  const inRangeOf = (id: number) => {
+    const r = rel?.ranges.find((q) => q.id === id);
+    if (!r || !r.reach.length) return null;
+    const names = new Map<string, number>();
+    r.reach.forEach((i) => { const n = byId.get(i)?.name; if (n) names.set(n, (names.get(n) ?? 0) + 1); });
+    return [...names].map(([n, c]) => (c > 1 ? `${n} ×${c}` : n)).join(', ');
+  };
+
+  live.current = { drawn: new Map(drawn.map((b) => [b.id, b])), onDown, onKey, pointHover, leave, onSelect: p.onSelect };
+
+  const ballR = p.compact ? 0.2 : 0.17;
+  // the pins keep a readable size on screen however small the map is drawn
+  const [pxPerTile, setPxPerTile] = useState<number | null>(null);
+  const hasPins = !!L.callouts?.length;
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!hasPins || !svg || typeof ResizeObserver === 'undefined') return;
+    // the drawn scale, not the box width: a height-capped map is drawn smaller than its box is wide
+    const measure = () => setPxPerTile(renderedPxPerTile(svg.getBoundingClientRect(), vw, vh));
+    const ro = new ResizeObserver(measure);
+    ro.observe(svg);
+    measure();
+    return () => ro.disconnect();
+  }, [hasPins, vw, vh]);
+  const pinR = pinRadius(pxPerTile);
+  const pins = useMemo(() => placePins(L.callouts ?? [], p.buildings, pinR, view), [L.callouts, p.buildings, pinR, view]);
+  // the launch marker (or the aiming guide's stand) sits on the x axis: the tile numbers under it make way
+  const markX = !p.compact ? (L.guide ? L.guide.stand[0] : L.launchX ?? map.launch?.x) : undefined;
+
+  return (
+    <div class={`map${p.compact ? ' is-compact' : ''}`} onPointerMove={onMoveEvt} onPointerUp={onUp} onPointerLeave={() => setHover(null)}
+      onPointerCancel={() => setHover(null)}>
+      <svg ref={svgRef} viewBox={`0 0 ${vw} ${vh}`} role="group" aria-label={p.label} class={drag ? 'is-dragging' : ''}>
+        {ground}
 
         {!p.compact ? (
           <g class="coords" aria-hidden="true">
@@ -317,15 +373,22 @@ export function MapView(p: SceneProps) {
         <g class="buildings">
           {order.map((b) => {
             const pose = L.poses?.get(b.id);
-            const lb = labelBox(b.cells);
-            const d = bdef(b.type);
-            const c = centre(b.cells);
-            const cs: [number, number] = [X(c[0]), Y(c[1])];
             const dragging = drag?.id === b.id;
             const bad = dragging && drag!.moved && !fits(b.id, b.cells);
             const stock = L.stock?.get(b.id);
             const built = L.built?.get(b.id);
+            const uncovered = !!(p.overlays.covered && b.role === 'resource' && rel && !covered.has(b.id) && !b.planned);
+            // everything the group below is drawn from: when none of it changed, the last one is kept as it is
+            const sig = [b, pose?.dx, pose?.dy, pose?.angle, pose?.lift, pose?.opacity, dragging, bad, stock, built, uncovered,
+              p.selected === b.id, focus.has(b.id), !!p.onSelect, p.compact, view, M, uid];
+            const was = kept.current.get(b.id);
+            if (was && sameSig(was.sig, sig)) return was.v;
+            const lb = labelBox(b.cells);
+            const d = bdef(b.type);
+            const c = centre(b.cells);
+            const cs: [number, number] = [X(c[0]), Y(c[1])];
             const empty = stock != null && stock <= 0;
+            const h = handlersFor(b.id);
             const iconSize = Math.min(0.82, lb.h * 0.62, lb.w * 0.62) * (p.compact ? 1.1 : 1);
             const iconTop = Y(lb.cy) - (lb.h >= 1.6 || lb.w >= 2 ? iconSize * 0.75 : iconSize / 2);
             const roomUnder = (lb.h - (iconSize + 0.12)) + (lb.h < 1.6 && lb.w >= 2 ? 0 : 0);
@@ -334,18 +397,19 @@ export function MapView(p: SceneProps) {
             const cls = ['bld', `role-${b.role}`, b.planned ? 'is-planned' : '', b.state === 'kUpgrading' ? 'is-upgrading' : '',
               p.selected === b.id ? 'is-selected' : '', focus.has(b.id) ? 'is-focus' : '', dragging ? 'is-dragging' : '', bad ? 'is-bad' : '',
               empty ? 'is-empty' : '', pose && pose.lift > 0.01 ? 'is-lifted' : '',
-              p.overlays.covered && b.role === 'resource' && rel && !covered.has(b.id) && !b.planned ? 'is-uncovered' : ''].join(' ');
+              uncovered ? 'is-uncovered' : ''].join(' ');
             const fill = roleColour(b, d?.resource);
             const pat = b.role === 'resource' ? (d?.resource === 'kWheat' ? `url(#${uid}pt-wheat)` : d?.resource === 'kWood' ? `url(#${uid}pt-forest)` : `url(#${uid}pt-stone)`) : null;
             const iconX = sideName ? X(lb.cx) - (iconSize + 0.1 + sideName.lines[0].length * 0.48 * sideName.size) / 2 : X(lb.cx) - iconSize / 2;
-            return (
-              <g key={b.id} class={cls} tabIndex={p.onSelect ? 0 : -1} role={p.onSelect ? 'button' : undefined}
+            const v = (
+              <Keep key={b.id}>
+              <g data-id={b.id} class={cls} tabIndex={p.onSelect ? 0 : -1} role={p.onSelect ? 'button' : 'img'}
                 aria-label={`${b.name}, level ${b.lvl + 1}${b.state === 'kScaffold' ? ', under construction' : ''}, at ${b.x},${b.y}`}
                 transform={poseTransform(pose, cs)} style={pose?.opacity != null ? { opacity: pose.opacity } : undefined}
                 filter={pose && pose.lift > 0.01 ? `url(#${uid}lift-hi)` : `url(#${uid}lift)`}
-                onPointerDown={onDown(b) as never} onKeyDown={onKey(b) as never}
-                onPointerEnter={pointHover(b) as never} onPointerMove={pointHover(b) as never} onPointerLeave={leave(b.id)}
-                onFocus={() => p.onSelect?.(b.id)}>
+                onPointerDown={h.down as never} onKeyDown={h.key as never}
+                onPointerEnter={h.hover as never} onPointerMove={h.hover as never} onPointerLeave={h.leave}
+                onFocus={h.focus}>
                 <path d={fillPath(b.cells, X, Y)} style={{ fill, opacity: stock != null ? 0.35 + 0.65 * Math.max(0, Math.min(1, stock)) : undefined }} class="cell" />
                 {pat ? <path d={fillPath(b.cells, X, Y)} fill={pat} class="tex" style={stock != null ? { opacity: 0.3 + 0.7 * Math.max(0, Math.min(1, stock)) } : undefined} /> : null}
                 {(b.state === 'kScaffold' || b.role === 'scaffold') ? <path d={fillPath(b.cells, X, Y)} fill={`url(#${uid}pt-scaffold)`} /> : null}
@@ -364,7 +428,10 @@ export function MapView(p: SceneProps) {
                   return <g class="lvl-pip"><rect x={X(x1) - 0.42} y={Y(y1) + 0.06} width="0.36" height="0.3" /><text x={X(x1) - 0.24} y={Y(y1) + 0.29}>{b.lvl + 1}</text></g>;
                 })() : null}
               </g>
+              </Keep>
             );
+            kept.current.set(b.id, { sig, v });
+            return v;
           })}
         </g>
 
@@ -405,6 +472,11 @@ export function MapView(p: SceneProps) {
         ) : null}
 
         {L.guide ? <GuideLayer g={L.guide} view={view} X={X} Y={Y} compact={!!p.compact} target={L.guide.hitId != null ? byId.get(L.guide.hitId) : undefined} /> : null}
+      </svg>
+
+      {/* what moves (workers, trails, coins, the move arrow) and what sits over it (pins, the launcher), in an svg of its
+          own over the map: a frame of a harvest replay repaints only this, not every building under it */}
+      <svg viewBox={`0 0 ${vw} ${vh}`} class="map-top" aria-hidden="true">
 
         {(L.trails ?? []).length ? (
           <g class="trails" aria-hidden="true">

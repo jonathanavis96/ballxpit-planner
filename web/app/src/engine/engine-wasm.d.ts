@@ -24,6 +24,13 @@ declare module '@ballxpit/engine-wasm' {
     pocketCheck(town: unknown, L: unknown, opts: unknown, launch?: unknown, runs?: number, mode?: string, buildAll?: boolean): J;
     pocketSpans(paths: [number, number, number][][], shapes?: number[][] | null, box?: number): [number, number, number, number[]][];
     buyNext(town: unknown, opts: unknown, onProgress?: (done: number, total: number, what: string) => void): J;
+    buyNextStart(town: unknown, opts: unknown): { batches?: { id: number; tasks: number }[]; log: string[]; done?: J };
+    buyNextResume(id: number, results: string): { batches?: { id: number; tasks: number }[]; log: string[]; done?: J };
+    buyNextBatch(id: number): string;
+    buyNextLoad(opts: unknown, id: number, batch: string): void;
+    buyNextTask(id: number, i: number): string;
+    buyNextDrop(id: number): void;
+    buyNextTicks(): string[];
   }
   export function loadEngine(gamedata: unknown, wasmUrl?: string): Promise<Engine>;
 }

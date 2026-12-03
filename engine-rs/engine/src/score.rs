@@ -57,7 +57,7 @@ pub struct ScoreCtx {
     pub frame_double: f64,
     pub frame_triple: f64,
     pub model_cache: RefCell<FxHashMap<String, Rc<Model>>>,
-    pub values_cache: RefCell<Option<Rc<(Values, ValuesWhy)>>>,
+    pub values_cache: RefCell<Option<Arc<(Values, ValuesWhy)>>>,
     pub hcache: RefCell<FxHashMap<Vec<u8>, Rc<Ensemble>>>,
     /// Reuse simulated runs run by run in FastScore (default true; layout.py --no-reuse).
     pub reuse: bool,
@@ -65,14 +65,27 @@ pub struct ScoreCtx {
     pub screen: bool,
     /// Screen pixels per tile in the harvest view (the aim report's cursor error; layout.PX_PER_TILE).
     pub px_per_tile: Option<f64>,
-    /// The search's pocket guard (layout.py CONF opts pocket_guard; the command line's default is on): a new best that
-    /// traps a worker in a pocket is not recorded (pocket::guard_traps). Default false.
+    /// The search's pocket guard (layout.py CONF opts pocket_guard; opt-in, --pocket-guard): a new best that traps
+    /// workers in more than pocket::GUARD_MAX_TRAPPED of the 12 runs is not recorded (pocket::guard_traps). Default false.
     pub pocket_guard: bool,
+    /// --wedge (prototype, wedge.rs): the harvests move the balls in f32 as the game does (exact_f32) and count the hits
+    /// inside wedges, which the inert-bounce rule then leaves out; best_launch also tries the slots' entry launches.
+    /// Default false.
+    pub wedge: bool,
     /// layout.checking(): every score is the independent check's (this many simulated harvests, seed CHECK_SEED,
     /// launches not stratified); None: the score's own runs (score.ts checkRuns).
     pub check_runs: Cell<Option<usize>>,
     /// (harvest_runs, scripted_runs) in place of the options' for a while (buy_next.runs_as; sim::with_runs).
     pub runs_override: Cell<Option<(usize, usize)>>,
+    /// Gatherer's Huts (gatherer.rs): each hut's direction in degrees by building id (layout.py CONF opts hut_aim;
+    /// else the save's LauncherAimDir, else gatherer::best_aim), and the aim mode its runs are spread by (CONF opts
+    /// hut_aim_mode; default human).
+    pub hut_aim: BTreeMap<i64, f64>,
+    pub hut_mode: AimMode,
+    pub hut_aim_cache: RefCell<FxHashMap<Vec<u8>, (f64, f64)>>,
+    /// The trap check (EconOpts trap_bounces) applies to the check's harvests too (keep::assess's pick score, as
+    /// layout.assess's check_pick: the check without a trapped worker's lift). Default false.
+    pub check_trap: Cell<bool>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -155,8 +168,13 @@ pub fn make_ctx(gd: Arc<GameData>, town: Arc<Town>, o: &CtxOpts) -> ScoreCtx {
         screen: true,
         px_per_tile: None,
         pocket_guard: false,
+        wedge: false,
         check_runs: Cell::new(None),
         runs_override: Cell::new(None),
+        hut_aim: BTreeMap::new(),
+        hut_mode: AimMode::Human,
+        hut_aim_cache: RefCell::new(FxHashMap::default()),
+        check_trap: Cell::new(false),
     }
 }
 
@@ -169,6 +187,8 @@ impl ScoreCtx {
             frame_jitter: Some(self.frame_jitter),
             frame_double: Some(self.frame_double),
             frame_triple: Some(self.frame_triple),
+            exact_f32: self.wedge,
+            wedge: self.wedge,
             ..Default::default()
         }
     }
@@ -284,7 +304,7 @@ pub fn structure_value(entry: f64, reach: f64, first: f64, row0: f64, walls: f64
 }
 
 /// layout.values(): values derived from the save's own town, with overrides; cached.
-pub fn values(ctx: &ScoreCtx) -> Rc<(Values, ValuesWhy)> {
+pub fn values(ctx: &ScoreCtx) -> Arc<(Values, ValuesWhy)> {
     if let Some(v) = ctx.values_cache.borrow().as_ref() {
         return v.clone();
     }
@@ -295,7 +315,7 @@ pub fn values(ctx: &ScoreCtx) -> Rc<(Values, ValuesWhy)> {
         relations(ctx, &base, &tiles, false, VArg::None, &sl, false)
     });
     let rates = rates_per_hour(&r.economy, r.model.opts.harvests_per_hour);
-    let v = Rc::new(derive_values(&ctx.gd, &ctx.town, &rates, &r.model.opts, &ctx.values));
+    let v = Arc::new(derive_values(&ctx.gd, &ctx.town, &rates, &r.model.opts, &ctx.values));
     *ctx.values_cache.borrow_mut() = Some(v.clone());
     v
 }
@@ -314,6 +334,9 @@ pub struct Rel {
     pub model: Rc<Model>,
     pub active: Vec<(usize, Mask)>,
     pub harvest: Option<Rc<Ensemble>>,
+    /// Stage tiles breaking the resource-tile rule (economy::dead_tiles), counted even when its penalty is off
+    /// (layout.dead_rows; keep::assess); None without a harvest.
+    pub dead_n: Option<usize>,
 }
 
 fn n(v: i64) -> Value {
@@ -548,6 +571,7 @@ pub fn relations(ctx: &ScoreCtx, layout: &[Bld], tiles: &Tiles, build_all: bool,
     m.insert("site_future_h".into(), Value::Object(sf));
     m.insert("lane_weight".into(), Value::from(lane_w));
     let mut value = f64::NAN;
+    let mut dead_n: Option<usize> = None;
     if let (Some(val), Some(vv)) = (val, vv) {
         let sv = structure_value(
             has_entry as f64,
@@ -580,6 +604,7 @@ pub fn relations(ctx: &ScoreCtx, layout: &[Bld], tiles: &Tiles, build_all: bool,
             let dead = dead_tiles(&mm, &ks, &hk, &bmask, hv.as_deref(), &reached);
             let dp = dead_penalty(&mm, &ks, &hk, &bmask, hv.as_deref(), &reached);
             m.insert("dead_tiles".into(), Value::from(dead.len()));
+            dead_n = Some(dead.len());
             m.insert("dead".into(), Value::from(dead.iter().map(|(t, _)| layout[*t].id).collect::<Vec<_>>()));
             m.insert("v_dead_penalty".into(), Value::from(py_round_to(-dp, 3)));
             pen += dp;
@@ -590,6 +615,15 @@ pub fn relations(ctx: &ScoreCtx, layout: &[Bld], tiles: &Tiles, build_all: bool,
             m.insert("sites_jobless".into(), Value::from(jl.iter().map(|&i| layout[i].id).collect::<Vec<_>>()));
             m.insert("v_site_job_penalty".into(), Value::from(py_round_to(-jp, 3)));
             pen += jp;
+        }
+        let (cp, nslots) = crate::rules::cover_slot_penalty(&ctx.gd, &mm.opts, layout, &bmask, tiles, hv.as_deref(), &crate::economy::prepare_values(vv));
+        if mm.opts.cover_slot_share > 0.0 {
+            m.insert("cover_slots".into(), Value::from(nslots));
+            m.insert("v_cover_slots".into(), Value::from(py_round_to(-cp, 3)));
+            pen += cp;
+        }
+        if let Some(h) = hv.as_ref().filter(|h| h.trapped > 0) {
+            m.insert("trapped_runs".into(), Value::from(h.trapped));
         }
         if let Some((rp, parts)) =
             crate::rules::rule_terms(&mm, &ks, &hk, &bmask, hv.as_deref(), &mut || crate::rules::frag_cells(&occ, tiles), g("bp"))
@@ -605,10 +639,13 @@ pub fn relations(ctx: &ScoreCtx, layout: &[Bld], tiles: &Tiles, build_all: bool,
             );
             pen += rp;
         }
+        if dead_n.is_none() && hv.is_some() {
+            dead_n = Some(dead_tiles(&mm, &ks, &hk, &bmask, hv.as_deref(), &reached).len());
+        }
         value = val + sv - pen;
         m.insert("value".into(), Value::from(value));
     }
-    Rel { reach, metrics: m, value, economy: info, model: mm, active, harvest: hv }
+    Rel { reach, metrics: m, value, economy: info, model: mm, active, harvest: hv, dead_n }
 }
 
 /// Buildings (not planned) whose cells differ from the base's.
@@ -752,6 +789,9 @@ pub struct RepairInfo {
     pub btiles: Vec<usize>,
     /// Share of the simulated harvests each of those must be hit in.
     pub thr_hit: f64,
+    /// Bounces a harvest a tile out of its harvesters' range needs on average to pass on the bounce path
+    /// (economy dead_min_bounces): one that has them and thr_hit is not repaired.
+    pub thr_b: f64,
 }
 
 /// layout.repair_pairs and layout.bounce_tiles for l (planned buildings excluded).
@@ -789,5 +829,5 @@ pub fn repair_info(ctx: &ScoreCtx, l: &[Bld]) -> RepairInfo {
             btiles.push(t);
         }
     }
-    RepairInfo { pairs, btiles, thr_hit: m.opts.dead_min_hit }
+    RepairInfo { pairs, btiles, thr_hit: m.opts.dead_min_hit, thr_b: m.opts.dead_min_bounces }
 }

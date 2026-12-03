@@ -8,12 +8,14 @@
 // then this script; to refresh after a rule or simulator change, run it again:
 //   web/app/scripts/build-intro.sh [--seconds 120]
 // This script alone rebuilds the scene from the kept plan (scripts/intro-plan.json) with the current simulator:
-//   cd web && npx tsx app/scripts/build-intro.ts [--plan PLAN.json] [--dry] [SAVE.json]
+//   cd web && npx tsx app/scripts/build-intro.ts [--plan PLAN.json] [--dry] [--town-out TOWN.json] [SAVE.json]
 // It refuses (exit 1) a plan the search did not accept, a BEFORE or AFTER whose harvests trap a worker (the pocket check,
 // engine-rs pocket.rs, the port of tools/layout.py's), or an AFTER whose shown harvest does not beat BEFORE: more bounces,
 // and building hits, stone and gold each up by at least MARGIN (src/lib/intro.ts; with a novice BEFORE, otherwise just
 // more building hits); exit 3 when the workers cross fewer of the town's tiles than before (they crowd a corner:
-// build-intro.sh then searches again).
+// build-intro.sh then searches again); exit 4 when the AFTER harvest leaves a resource tile with stock or a build site
+// unfinished (layout.py's search does not aim for that: scripts/intro-clear.sh searches the shown harvest for a plan
+// that clears the town).
 import { readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,6 +23,7 @@ import { evaluate, harvestView, loadSave, mapInfo, townFromSave } from '../src/e
 import type { Launch, Town as EngineTown } from '../src/engine/engine-types';
 import { gd, newEngine } from './engine-node';
 import { coverage, MARGIN } from '../src/lib/intro';
+import { toReplay } from '../src/lib/replay';
 import { NOVICE_SAVE, noviceTown } from './novice-town';
 import type { BuildingView, HarvestViewResult, Layout, MapInfo, Rot, ScoreOpts, WorldLaunch } from '../src/engine/types';
 
@@ -48,7 +51,7 @@ interface PlanFile {
 }
 const plan = JSON.parse(readFileSync(planPath, 'utf8')) as PlanFile;
 // the town: as given, else the save the plan was searched on, else the 3 Dec fixture
-const savePath = resolve(args.find((a) => a.endsWith('.json') && a !== opt('--plan')) ?? join(root, plan.save ?? NOVICE_SAVE));
+const savePath = resolve(args.find((a) => a.endsWith('.json') && a !== opt('--plan') && a !== opt('--town-out')) ?? join(root, plan.save ?? NOVICE_SAVE));
 const fail = (m: string): never => { console.error(`build-intro: ${m}`); process.exit(1); };
 if (plan.acceptable !== true) fail(`${planPath}: the search did not accept this plan (acceptable: ${plan.acceptable})`);
 if (plan.final.some((f) => f.planned)) fail('the plan places buildings the save does not have; the intro shows built ones only');
@@ -64,6 +67,8 @@ const saveLaunch: Launch = town.last_harvest && town.last_harvest.x
   ? town.last_harvest : { x: 18.98130226135254, aim: [0.9053872227668762, 0.42458686232566833] };
 const eng = newEngine();
 const S = loadSave(eng, gd, new TextEncoder().encode(JSON.stringify({ ...town, last_harvest: saveLaunch } as EngineTown)));
+// --town-out FILE: the town exactly as loaded here (the BEFORE layout and its launch), for `bxp intro-search --save`
+if (opt('--town-out')) writeFileSync(resolve(opt('--town-out')!), JSON.stringify({ ...town, last_harvest: saveLaunch }));
 const POCKET_SECS = eng.constants().POCKET_SECS as number;
 
 const le = plan.launch_exact;
@@ -96,21 +101,34 @@ const hvAfter = harvestView(S, after, [], { ...optsAfter, replayStock: 'model' }
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
 const slimB = (bs: BuildingView[]) => bs.map((b) => ({ ...b, card: [] as string[] }));
 
-/** The harvest as lib/replay's toReplay reads it, with only what the replay draws. Times stay exact: toReplay matches
- *  each bounce event to its path point by time. */
+/** Times to 1/10000 s (the page draws at most 120 frames a second): the after harvest's replay is half the bytes. */
+const r4 = (v: number) => Math.round(v * 10000) / 10000;
+
+/** The harvest as lib/replay's toReplay reads it, with only what the replay draws. Point and event times are rounded
+ *  by the same r4, so a bounce event still meets its path point (toReplay matches them by time; sameHits checks it). */
 function slimH(v: HarvestViewResult) {
   const t = v.traced;
   return {
     launchFrom: v.launchFrom.map(r3),
-    paths: v.paths.map((p) => ({ char: p.char, end: p.end, points: p.points.map(([x, y, tt]) => [r3(x), r3(y), tt]) })),
+    paths: v.paths.map((p) => ({ char: p.char, end: p.end, points: p.points.map(([x, y, tt]) => [r3(x), r3(y), r4(tt)]) })),
     traced: {
-      duration: t.duration, speed: t.speed, events: t.events, stock: t.stock, need: t.need, stockFrom: t.stockFrom,
+      duration: t.duration, speed: t.speed, stock: t.stock, need: t.need, stockFrom: t.stockFrom,
+      events: (t.events ?? []).map(([te, ...rest]) => [r4(te), ...rest]),
       collected: t.collected, gold: t.gold,
     },
   };
 }
 
-/** The shown harvest's longest stay of a worker in a 2 x 2 tile box (map units: one tile = 1). */
+/** The slim harvest tags the same path points with the same hits as the exact one (no bounce lost or moved). */
+function sameHits(v: HarvestViewResult, name: string) {
+  const tags = (h: HarvestViewResult) => toReplay(h, null).workers.map((w) => w.path.map((q, i) => (q[3] === null ? '' : `${i}:${q[3]}`)).join());
+  const a = tags(v), b = tags(slimH(v) as unknown as HarvestViewResult);
+  const bad = a.findIndex((x, i) => x !== b[i]);
+  if (bad >= 0) fail(`${name}: rounding the replay's times moves a bounce of worker ${bad}`);
+}
+sameHits(hvBefore, 'before');
+sameHits(hvAfter, 'after');
+
 const shownStay = (v: HarvestViewResult) => Math.max(0, ...eng.pocketSpans(v.paths.map((p) => p.points), null, 2).map((s) => s[0]));
 const stay = { before: shownStay(hvBefore), after: shownStay(hvAfter) };
 if (stay.after > POCKET_SECS) fail(`the shown harvest keeps a worker in one spot for ${stay.after.toFixed(1)} s`);
@@ -132,6 +150,35 @@ if (novice) {
     }
   }
 }
+// AFTER clears the town in the harvest the page shows (3 Dec: "gathers every resource visible on the screen
+// and builds every building visible"): every wheat field, forest and boulder that starts with stock ends empty and
+// every build site gets all its points, counted from the replay data as the page plays it (lib/replay replayFrame)
+function leftOf(v: HarvestViewResult) {
+  const t = v.traced, held = new Map<number, number>(), bp = new Map<number, number>();
+  // the tiles that start with stock (one already empty has nothing to gather)
+  for (const [id, st] of Object.entries(t.stock ?? {})) if (st.held > 0) held.set(Number(id), st.held);
+  for (const [, , id, kind, a] of t.events ?? []) {
+    if (typeof id !== 'number') continue;
+    if (kind === 1 && held.has(id)) held.set(id, Math.max(0, held.get(id)! - a));
+    if (kind === 2) bp.set(id, (bp.get(id) ?? 0) + a);
+  }
+  const need = Object.entries(t.need ?? {}).map(([id, n]) => [Number(id), n] as const);
+  return {
+    tiles: held.size, tilesLeft: [...held].filter(([, h]) => h > 0).map(([id]) => id),
+    sites: need.length, sitesLeft: need.filter(([id, n]) => (bp.get(id) ?? 0) < n).map(([id]) => id),
+  };
+}
+const left = { before: leftOf(hvBefore), after: leftOf(hvAfter) };
+for (const k of ['before', 'after'] as const) {
+  const l = left[k];
+  console.error(`${k}: ${l.tiles - l.tilesLeft.length} of ${l.tiles} resource tiles emptied, ${l.sites - l.sitesLeft.length} of ${l.sites} build sites finished`
+    + (l.tilesLeft.length || l.sitesLeft.length ? ` (left: tiles ${l.tilesLeft.join(', ') || 'none'}; sites ${l.sitesLeft.join(', ') || 'none'})` : ''));
+}
+if (left.after.tilesLeft.length || left.after.sitesLeft.length) {
+  console.error('build-intro: the AFTER harvest leaves resource tiles with stock or build sites unfinished (scripts/intro-clear.sh searches for one that clears them)');
+  process.exit(4);
+}
+
 // the workers must spread over the town, not crowd one corner: their paths cross at least as many tiles as before
 const tilesOwned = mapInfo(S).tiles;
 // measured on the paths as written (rounded to 1/1000 tile, as the page and the test read them): bounces sit on tile edges

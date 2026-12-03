@@ -1,7 +1,7 @@
 // The helper's double-click link: #pair=<one-time code>[&port=N]. The page reads it, swaps the code for the token
 // (POST /api/pair, no token sent) and keeps nothing of it in the address bar.
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { HELPER_URL, helperBase, pairHelper, readPairLink, realHelper } from './client';
+import { HELPER_URL, helperBase, pairHelper, readPairLink, realHelper, updateLine, type HelperUpdate } from './client';
 
 describe('readPairLink', () => {
   it('reads the code and the port', () => {
@@ -60,5 +60,33 @@ describe('characterArt', () => {
     const calls = fetch.mock.calls as unknown as [string, RequestInit][];
     expect(calls.map(([u]) => u.replace(HELPER_URL, ''))).toEqual(['/api/art/characters', '/api/art/character/kDefault.png', '/api/art/character/kShade.png']);
     for (const [, init] of calls) expect(JSON.stringify(init.headers)).toContain('tok');
+  });
+});
+
+describe('updateLine (the helper .exe updates itself)', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const u = (o: Partial<HelperUpdate> = {}): HelperUpdate => ({ version: '0.2.6', active: true, auto: true, phase: 'idle', latest: '0.2.6',
+    available: null, staged: false, checked_at: 1, updated: null, failed: null, error: null, ...o });
+  it('says nothing for an older helper or a run from source', () => {
+    expect(updateLine(undefined)).toBeNull();
+    expect(updateLine(u({ active: false }))).toBeNull();
+  });
+  it('names the version, an update and the switch', () => {
+    expect(updateLine(u())).toBe('Helper v0.2.6, up to date.');
+    expect(updateLine(u({ updated: { from: '0.2.5', to: '0.2.6', at: 1 } }))).toBe('Helper v0.2.6: updated to v0.2.6 (from v0.2.5).');
+    expect(updateLine(u({ available: '0.2.7', staged: true }))).toContain('installs when no job runs');
+    expect(updateLine(u({ available: '0.2.7', auto: false }))).toBe('Helper v0.2.6: update available, v0.2.7. Automatic updates are off.');
+    expect(updateLine(u({ failed: { version: '0.2.7', at: 1, why: 'x' } }))).toContain('went back to v0.2.6');
+    expect(updateLine(u({ phase: 'restarting', available: '0.2.7' }))).toContain('restarting as v0.2.7');
+  });
+  it('posts the switch to /api/update with the token', async () => {
+    const calls: [string, RequestInit][] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => { calls.push([url, init]); return new Response(JSON.stringify(u({ auto: false })), { status: 200 }); }));
+    const got = await realHelper('tok').update({ auto: false });
+    expect(got.auto).toBe(false);
+    expect(calls[0][0]).toBe(`${HELPER_URL}/api/update`);
+    expect(calls[0][1].method).toBe('POST');
+    expect(JSON.parse(String(calls[0][1].body))).toEqual({ auto: false });
+    expect((calls[0][1].headers as Record<string, string>)['X-Helper-Token']).toBe('tok');
   });
 });

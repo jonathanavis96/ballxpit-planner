@@ -19,7 +19,8 @@ import odin  # noqa: E402
 from enums import (BUILDING_TYPE, CHAR_TYPE, LEVEL_TYPE, RESOURCES, HARVEST_UPGRADE,  # noqa: E402
                    BUILDING_STATE, CHAR_STATE, BASE_TILE, STAT)
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# packaged in the helper .exe (packaging/helper.spec) the data folder is in the unpacked bundle, not beside this file
+ROOT = getattr(sys, "_MEIPASS", None) or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TILE = 1.125
 CHUNK_W, CHUNK_H, CHUNKS = 8, 6, 5
 

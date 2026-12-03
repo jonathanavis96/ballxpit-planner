@@ -100,7 +100,8 @@ from statistics import NormalDist
 sys.path.insert(0, os.path.dirname(__file__))
 import fdlibm  # noqa: E402  (portable sin/cos/atan2: web/engine computes bit-identical launches)
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# packaged in the helper .exe (packaging/helper.spec) the data folder is in the unpacked bundle, not beside this file
+ROOT = getattr(sys, "_MEIPASS", None) or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 B = json.load(open(os.path.join(ROOT, "data/buildings.json")))
 TILE = 1.125
 HALF = TILE / 2
@@ -1075,8 +1076,8 @@ def _core():
     if _C["tried"]:
         return _C["lib"]
     _C["tried"] = True
-    if os.environ.get("HARVEST_PY"):
-        return None
+    if os.environ.get("HARVEST_PY") or getattr(sys, "frozen", False):  # the helper .exe has no C compiler (and no
+        return None                                                     # harvest_core.c): the Python loop, same results
     import ctypes
     import subprocess
     src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "harvest_core.c")
@@ -1523,9 +1524,15 @@ def preview_polyline(P, x, aim, alive=None):
     if h2 is None:
         out["pts"].append((hx + rx * PREVIEW_NO_HIT, hy + ry * PREVIEW_NO_HIT))
     else:
-        out["pts"].append((hx + rx * (h2[0] + SKIN), hy + ry * (h2[0] + SKIN)))
+        ex, ey = hx + rx * (h2[0] + SKIN), hy + ry * (h2[0] + SKIN)
+        out["pts"].append((ex, ey))
         out["shapes"].append(h2[3])
         out["normals"].append((h2[1], h2[2]))
+        # A BounceLine that runs below the bottom face (inside the BottomCollider, which a ray started there ignores)
+        # ends on the simulator's grid edge, which the game has no collider for: its line goes on into the pit until
+        # the pit's cliffs or props stop it (3 Dec 07:00: 2 units farther; 07:22: 0.5 unit short of the grid edge, at
+        # the left cliff). Where it ends is not known, only its direction (read_bent treats it as open).
+        out["open_end"] = h2[3] == WALL and ey < BOTTOM_Y
     return out
 
 
@@ -2033,7 +2040,7 @@ def idle_plan(L, save, stage_mask=None):
                 harv.append((i, res, s, int(secs), [j for j in hit if j in tiles]))
         elif kind == "regrow":
             res, bonus, w = bm[i]["boost"]
-            if w >= 1.0 and bonus > 0:
+            if w >= 1.0 and bonus > 0 and L[i].state != "kScaffold":   # a scaffold boosts nothing until built
                 for j in hit:
                     if j in tiles and tiles[j][0] == res:
                         boost[j] = max(boost.get(j, 0.0), bonus)
@@ -2060,7 +2067,8 @@ def project_stock(L, save, secs, offline=0, stage_mask=None, detail=False):
         timer[i] = int(sb.get("cur_task_secs") or 0)
     htimer = {h[0]: int((by_id.get(L[h[0]].id) or {}).get("cur_task_secs") or 0) for h in harv}
     took = {h[0]: 0 for h in harv}
-    order = sorted(set(tiles) | set(htimer))
+    # a scaffold has no active task (BuildingInst.HasActiveTask is false for CurState kScaffold): no regrowth, no visits
+    order = sorted(i for i in set(tiles) | set(htimer) if L[i].state != "kScaffold")
     hmap = {h[0]: h for h in harv}
     for sec in range(int(secs)):
         town = sec >= offline

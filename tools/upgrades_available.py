@@ -12,7 +12,8 @@ import json
 import os
 import sys
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# packaged in the helper .exe (packaging/helper.spec) the data folder is in the unpacked bundle, not beside this file
+ROOT = getattr(sys, "_MEIPASS", None) or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RES = ("kGold", "kWheat", "kWood", "kStone")
 NAMES = {"kGold": "gold", "kWheat": "wheat", "kWood": "wood", "kStone": "stone"}
 

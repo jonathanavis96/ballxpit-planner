@@ -10,6 +10,13 @@ install them): saving a running game through its pause menu before closing it (c
 changes the game has not saved), and the harvest job. Without them, a job that finds the game running stops before
 pressing anything and says so. The API is `docs/contracts.md` section 2.
 
+The `.exe` carries them when it is built from a tree that has the harvest's own files (`tools/harvest_aim.py`,
+`harvest_camera.py`, `harvest_model.py`, the calibrations `data/harvest-*.json` and the screen templates under
+`data/ref/`): about 56 MB instead of 11 MB, with only the SciPy parts the harvest imports (`packaging/helper.spec`).
+A build without them (the public export today) answers a harvest request with what it lacks.
+`ballxpit-helper.exe harvest-check [FRAME.png]` says what a build carries and, given a screenshot of the game
+monitor, runs the camera check on it. Touches nothing.
+
 ## Set up the helper (one PC, Windows)
 
 You need this if the game and the web app are on the same Windows PC. Nothing to type, nothing to copy.
@@ -44,6 +51,22 @@ Steam and press Continue. Every step is shown in the web app. If anything looks 
 If it says "Steam has not synced": wait a minute after closing the game and try again. If you have Steam Cloud
 turned off for BALL x PIT, open `config.json` in Notepad and change `"cloud_check": true` to `false`.
 
+## Updates
+
+The .exe keeps itself up to date. A few times a day it asks the site whether there is a newer version
+(`download/helper.json`, a few hundred bytes; usually the answer is "unchanged"). When there is, it downloads it next to
+itself, and the next time no job is running it restarts as the new version: the window closes and opens again, and the
+web app keeps working with the same token after a few seconds. A job (writing a layout, a harvest, a restore) is never
+interrupted. The web app shows the version and "updated to vX" or "update available"; its "Turn automatic updates off"
+switch (or `"auto_update": false` in `config.json`) stops it, and "Install now" installs an available one anyway.
+
+Safety: an update is used only when it is signed with the project's release key, which the helper has built in and
+which only the release build holds; whoever controls the website alone cannot make the helper run anything else. The
+file must also have the signed size and SHA-256, and only a newer version is taken. The version before stays next to
+it as `ballxpit-helper.previous.exe`; if a new version does not start properly, the helper puts the old one back,
+says so, and does not try that version again. Files it keeps next to itself: `update-state.json` and, while one is
+waiting, `ballxpit-helper.update.exe`.
+
 ## Set up the helper (two PCs, advanced)
 
 If you plan on one PC and play on another, run the helper (from source) on the PC with the browser and let it
@@ -63,7 +86,7 @@ reach the game PC over ssh:
     python3 -m helper --open --window
                                   what a double-click on the .exe does: start the service, open the web app
                                   connected (one-time pairing code) and show the small status window
-    python3 -m helper selftest    the fake-game-PC tests (never touches a real game)
+    python3 -m helper selftest    the fake-game-PC tests (never touches a real game; -j N worker processes)
     python3 -m helper status      print the status once (read-only)
     python3 -m helper backups     list the backups
     python3 -m helper fake        serve a pretend game PC (a copy of the save in a temp folder, token
@@ -139,7 +162,11 @@ One job at a time: a second apply or restore while one runs gets `409`.
 `helper/harvest.py`: write the plan's `launch_exact` and its worker order into the save when they are not there yet
 (the apply steps above, with the launch and `CharWorkerOrder`), open harvest mode with the Harvest button, fit the
 camera from the frame's wheat fields, check the worker order the game loaded against the plan, put the cursor on the far point of the aim ray, read the dotted preview back from one
-screenshot (launcher x within 0.1 tile, angle within max(0.5, 2.5 sigma) degrees), click without moving the cursor,
+screenshot (launcher x within 0.1 tile, angle within max(0.5, 2.5 sigma) degrees; once more from the next pixel on the
+ray when it has too few dots; a preview with only 1-2 dots near the plan's predicted one, as a tight first leg gives,
+is aimed by the camera model when those dots agree with it within 3 sigma or the angle tolerance, the plan's preview
+is white and no red dot lies on it: `check.aimed_by` says "bent fit" or "model, N dots agree"), click without moving
+the cursor,
 wait for the summary, close it, and read the launch the game recorded and the resources gathered from the save.
 `dry_run` stops before the click. Desktop steps run as one interactive task per round (`desktop_steps`), in
 game-monitor pixels, with screenshots of that monitor only. Any surprise stops the job before the click; nothing is
@@ -307,12 +334,24 @@ building models, for the 3D view; `helper/gamemodels.py`): the building prefabs 
 the same install are read on request with the standard library only, every part's mesh baked into one binary glTF
 per building and level (`lvl` 1-5 as the game shows it; for a wheat field, forest or rock its growth stage, 0 harvested
 to 3 full), one unit per tile, centred on the footprint in rotation 0. Materials name their texture in
-`extras.texture` (the 1024 x 1024 village atlas), served once as a PNG. Effects (fire, smoke, god rays, the ground
-decals) are left out. Results are kept in `cache/models/<install key>/` next to the helper, so the next start answers
+`extras.texture` (the 1024 x 1024 village atlas), served once as a PNG. Moving parts (`BasicRotator`, the gold mine's
+`GoldMineAnimation`) are child nodes with `extras.spin` / `extras.swing`; the looping particle effects (smoke, bees,
+rays, embers, bats; `helper/gameeffects.py`) are numbers in `extras.effects` that the page plays as sprites with the
+effect's own texture. `GET /api/assets/scene.glb` (`helper/gamescene.py`) is the town scene from `level2`: the ground,
+the pit's walls and rocks (static-batched meshes, already in world space), and the chunk covers as nodes named
+`cover:<base|vert|horz|corner>:i,j` that the page shows or hides from the bought chunks, as
+`BaseGridMgr.RefreshChunkCovers` does; about 7.5 MB, built in about 3 s once. Results are kept in `cache/models/<install key>/` next to the helper, so the next start answers
 at once; a new game version has another key. Nothing is ever uploaded, and the site ships none of it: without a
-helper (or with the demo) the 3D view draws its own models. Same token and origin checks; remote mode answers
-`available: false` unless `game_dir` names a local copy of `Balls_Data`. `tools/unity_parity.py` checks this reader
-against UnityPy on a copy of the install (3 Dec: 287 meshes, 18 materials, 2 textures, 0 mismatches).
+helper (or with the demo) the 3D view draws its own models. Same token and origin checks. In remote mode (the helper on
+another PC) the models are read from the game PC itself through the job agent (`helper/gamefiles.py`: the agent's
+read-only `list` and `read` ops, 1 MB blocks kept in memory; `Balls_Data` found through the game PC's Steam libraries,
+or `game_dir` in `config.json` as a Windows path there; a local copy of `Balls_Data` named in `game_dir` is read
+instead when there is one). The connection opens on the first read and closes after 30 s without one; while a job runs
+the game PC is not read (the models answer later, not "none"). The scan (which prefab is which building, the mesh and
+texture tables) is kept in `index.json` beside the cached models, so after the first time a restart lists the data
+folder once (the install key) and reads nothing else. `tools/unity_parity.py` checks this reader
+against UnityPy on a copy of the install (3 Dec: 287 meshes, 18 materials, 2 textures, 0 mismatches); with `--effects`,
+the particle reader (3 Dec: 1340 particle systems and renderers in sharedassets1 and level1-3, 0 mismatches).
 
 `GET /api/live` and `GET /api/live/frame?w=960` (the live game view; `helper/live.py`): one picture of the game
 window per request, at most 3 a second (a faster request gets the last picture again), nothing captured between
@@ -355,8 +394,11 @@ another window: 404 with the reason.
 
 ## Tests
 
-`python3 -m helper selftest`: 55 tests against `FakeHost` (a temporary folder with a copy of the real save and a
-`remotecache.vdf` in Steam's format; a simulated game, Steam sync and menu). Apply and restore run twice, with and
+`python3 -m helper selftest`: 194 tests against `FakeHost` (a temporary folder with a copy of the real save and a
+`remotecache.vdf` in Steam's format; a simulated game, Steam sync and menu). They run in worker processes, one per
+CPU core within the memory free at the start (`-j N` to choose, `-j 1` for all in one process), longest first from
+the last run's times (`~/.cache/bxp-selftest-times.json`); the output is unittest's, in finishing order, with the
+slowest ten listed before the summary. About 77 s on the dev PC (6 cores) against 11-17 minutes in one process. Apply and restore run twice, with and
 without a game-PC backup copy. Failure cases: the game will not close, Steam out of sync (and syncing after a
 wait), two Steam accounts, a corrupted upload, a writer refusal, the game started or the save changed during the
 write, no main menu, a load error in `Player.log`, the game falling back to `meta1_backup.yankai`, a tampered

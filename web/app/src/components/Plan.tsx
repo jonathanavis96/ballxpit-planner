@@ -1,6 +1,6 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import type { BuildingView, Evaluation, HarvestCheck, MapInfo, Relations } from '../engine';
+import type { AimMode, BuildingView, Evaluation, HarvestCheck, MapInfo, Relations } from '../engine';
 import type { MoveStep } from '../lib/sequence';
 import { bdef } from '../lib/appdata';
 import { ruleCount, score, signedScore, townOf } from '../lib/format';
@@ -222,10 +222,14 @@ const RATE_ROWS: [string, string, string][] = [
   ['xp_h', 'xp', 'Bonus XP'], ['bp_h', 'bp', 'Build points'],
 ];
 
-export function StatStrip({ before, after, moves, steps, aim, helper }: {
-  before: Evaluation; after: Evaluation; moves: number; steps: number; aim: 'human' | 'scripted';
-  /** the helper's scores at its own best launch (AimViewResult.helper), before and after, when worked out */
-  helper?: { before?: number; after?: number };
+/** What the town makes (gold equivalents an hour, no layout-rule penalties or move costs) in both aim modes, the helper
+ *  at its own best launch: the same unit as the strip's headline. */
+export interface TownByAim { before: Record<AimMode, number>; after: Record<AimMode, number> }
+
+export function StatStrip({ before, after, moves, steps, aim, town }: {
+  before: Evaluation; after: Evaluation; moves: number; steps: number; aim: AimMode;
+  /** both aim modes in the headline's unit, once worked out */
+  town?: TownByAim | null;
 }) {
   const b = new Map(before.score.metrics.map((m) => [m.key, m]));
   const a = new Map(after.score.metrics.map((m) => [m.key, m]));
@@ -233,11 +237,10 @@ export function StatStrip({ before, after, moves, steps, aim, helper }: {
   const tb = townOf(before.score), ta = townOf(after.score);
   const d = ta - tb;
   const rb = ruleCount(before.score), ra = ruleCount(after.score);
-  // the other aim mode, so both scores are on the strip
-  const other = aim === 'human' ? 'scripted' : 'human';
-  // the helper aims exactly, so it is scored at its own best launch (aimView), not at the one tuned for aiming by hand
-  const hb = other === 'scripted' ? helper?.before : after.sim?.saveScores[other];
-  const ha = other === 'scripted' ? helper?.after : after.sim?.scores[other];
+  // the other aim mode, so both are on the strip, in the headline's unit (what the town makes: the search's totals also
+  // take off rule penalties and move costs, which would mix two units on one strip)
+  const other: AimMode = (after.sim?.aimMode ?? aim) === 'human' ? 'scripted' : 'human';
+  const hb = town?.before[other], ha = town?.after[other];
   return (
     <div class="stat-strip" role="group" aria-label="Now and the proposal compared">
       <div class="stat stat-main">
@@ -256,7 +259,7 @@ export function StatStrip({ before, after, moves, steps, aim, helper }: {
         <div class="stat">
           <span class="stat-label">{other === 'human' ? 'If you aim by hand' : 'With the helper aiming'}</span>
           <span class="stat-pair"><span class="was">{score(hb)}</span><UIIcon name="next" size={12} /><b>{score(ha)}</b></span>
-          <span class={`stat-delta ${ha >= hb ? 'is-up' : 'is-down'}`}>{signedScore(ha - hb)}</span>
+          <span class={`stat-delta ${ha >= hb ? 'is-up' : 'is-down'}`}>{signedScore(ha - hb)}{after.econ ? ' gold eq.' : ''}</span>
         </div>
       ) : null}
       {RATE_ROWS.filter(([k]) => a.has(k)).map(([k, res, label]) => {

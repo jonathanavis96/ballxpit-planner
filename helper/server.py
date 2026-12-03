@@ -122,6 +122,7 @@ class Handler(BaseHTTPRequestHandler):
     art = None     # the game's character art from the install on this PC (gameart.py)
     models = None  # the game's building models from the install on this PC (gamemodels.py)
     live = None    # the live picture of the game window (live.py)
+    updater = None  # the self-update (update.py); None in the fake and the tests that do not need it
 
     # --- plumbing
     def log_message(self, fmt, *args):
@@ -224,7 +225,14 @@ class Handler(BaseHTTPRequestHandler):
         g = self.game
         try:
             if path == "/api/status":
-                return self.send(200, g.status())
+                st = g.status()
+                if self.updater:
+                    st["update"] = self.updater.status()
+                return self.send(200, st)
+            if path == "/api/update":
+                if not self.updater:
+                    return self.error(404, "this helper does not update itself")
+                return self.send(200, self.updater.status())
             if path == "/api/save":
                 data = g.read_save()
                 import hashlib
@@ -243,6 +251,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, img, "image/png")
             if path == "/api/assets":
                 return self.send(200, self.models.manifest())
+            if path == "/api/assets/scene.glb":
+                glb = self.models.scene()
+                if glb is None:
+                    return self.error(404, "no town scene in the game's files")
+                return self.send(200, glb, "model/gltf-binary")
             m = MODEL_PATH.match(path)
             if m:
                 q = parse_qs(url.query)
@@ -279,8 +292,9 @@ class Handler(BaseHTTPRequestHandler):
                     p = os.path.join(g.jobs_dir, m.group(1), "screenshot.png")
                     if not os.path.exists(p):
                         return self.error(404, "no screenshot for this job")
-                    with open(p, "rb") as f:
-                        return self.send(200, f.read(), "image/png")
+                    with open(p, "rb") as f:  # the last look kept: PNG, or JPEG (the main menu's, a quick look)
+                        img = f.read()
+                    return self.send(200, img, "image/jpeg" if img[:2] == b"\xff\xd8" else "image/png")
                 return self.send(200, job)
             return self.error(404, "not found")
         except HostError as e:
@@ -335,6 +349,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.error(400, "body needs a plan")
                 job = g.start_harvest(body["plan"], body.get("options") or {})
                 return self.send(202, {"job": job.id})
+            if path == "/api/update":
+                return self.post_update(body)
             if path == "/api/restore":
                 job = g.start_restore(str(body.get("id") or ""), relaunch=bool(body.get("relaunch", True)))
                 return self.send(202, {"job": job.id})
@@ -342,12 +358,35 @@ class Handler(BaseHTTPRequestHandler):
         except Busy as e:
             return self.error(409, "another job is running", job=str(e))
         except save_layout.SaveError as e:
+            if type(e).__name__ == "PlanRefused":  # harvest.PlanRefused: the page offers "run anyway" (force), but not
+                # for a build-first / unlock-first failure, which force true cannot override (refused "hard_rule")
+                return self.error(400, str(e), refused="hard_rule" if getattr(e, "hard", False) else "not_acceptable")
             return self.error(400, str(e))
         except HostError as e:
             return self.error(502, f"game PC: {e}")
         except Exception as e:
             traceback.print_exc()
             return self.error(500, str(e))
+
+
+    def post_update(self, body):
+        """POST /api/update {auto?: bool, check?: true, install?: true}: switch automatic updates on or off, look for
+        one now, or install the available one between jobs (also with auto off). Answers the update status."""
+        u = self.updater
+        if not u:
+            return self.error(404, "this helper does not update itself")
+        if "auto" in body:
+            if not isinstance(body["auto"], bool):
+                return self.error(400, "auto must be true or false")
+            u.set_auto(body["auto"])
+        if body.get("install") is True:
+            if not u.active:
+                return self.error(409, "only the .exe updates itself; from source, update with git")
+            if not u.install_now():
+                return self.error(409, "no newer version to install")
+        elif body.get("check") is True:
+            u.wake.set()
+        return self.send(200, u.status())
 
 
 class Server(ThreadingHTTPServer):
@@ -363,13 +402,13 @@ class Server(ThreadingHTTPServer):
         super().server_bind()
 
 
-def make_server(game, token, port=8766, quiet=False):
+def make_server(game, token, port=8766, quiet=False, updater=None):
     """The service; `srv.pairing` makes one-time codes for the site link, `srv.activity` says what the page did."""
     pairing, activity = Pairing(), Activity()
     handler = type("BoundHandler", (Handler,), {"game": game, "token": token, "quiet": quiet,
                                                 "pairing": pairing, "activity": activity,
                                                 "art": CharacterArt(game), "models": Models(game),
-                                                "live": LiveView(game)})
+                                                "live": LiveView(game), "updater": updater})
     srv = Server(("127.0.0.1", port), handler)
     srv.pairing, srv.activity = pairing, activity
     return srv

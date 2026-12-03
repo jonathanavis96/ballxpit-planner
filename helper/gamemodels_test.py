@@ -44,11 +44,21 @@ def mf_bytes(go, mesh, fid=0):
     return pptr(0, go) + pptr(fid, mesh)
 
 
-def mr_bytes(go, mats, enabled=True):
+def mr_bytes(go, mats, enabled=True, batch=(0, 0)):
     b = pptr(0, go) + bytes((1 if enabled else 0,)) + b"\0" * 12
     b = align(b)
     b += struct.pack("<IiHH", 1, 0, 0, 0) + struct.pack("<8f", *([0.0] * 8))
-    return b + struct.pack("<i", len(mats)) + b"".join(pptr(f, m) for f, m in mats)
+    b += struct.pack("<i", len(mats)) + b"".join(pptr(f, m) for f, m in mats)
+    return b + struct.pack("<HH", *batch) + pptr(0, 0) * 3 + struct.pack("<ihh", 0, 0, 0)
+
+
+def mb_bytes(go, script, fields=b""):
+    """MonoBehaviour: its GameObject, enabled, its script (a MonoScript), no name, then its own fields."""
+    return align(pptr(0, go) + b"\1") + pptr(0, script) + s_("") + fields
+
+
+def script_bytes(name):
+    return s_(name) + struct.pack("<i", 0) + b"\0" * 16 + s_(name) + s_("") + s_("Assembly-CSharp.dll")
 
 
 def mat_bytes(name, tex_pid, tex_fid=0):
@@ -62,13 +72,20 @@ def mat_bytes(name, tex_pid, tex_fid=0):
     return b + struct.pack("<i", 0)                                   # m_BuildTextureStacks
 
 
-def mesh_bytes(name, verts, tris, uvs=None, cols=None, stream=None):
-    """Positions (+ normal, colour UNorm8, uv0) in one interleaved stream, 16-bit indices, one sub-mesh."""
+def mesh_bytes(name, verts, tris, uvs=None, cols=None, stream=None, subs=None):
+    """Positions (+ normal, colour UNorm8, uv0) in one interleaved stream, 16-bit indices, one sub-mesh (or `subs`:
+    lists of triangles, one sub-mesh each, as a static-batched combined mesh has)."""
     n = len(verts)
     uvs = uvs or [(0.25, 0.75)] * n
     cols = cols or [(255, 255, 255, 255)] * n
-    idx = b"".join(struct.pack("<3H", *t) for t in tris)
-    b = s_(name) + struct.pack("<i", 1) + struct.pack("<IIiIII", 0, len(tris) * 3, 0, 0, 0, n) + struct.pack("<6f", *([0.0] * 6))
+    subs = subs or [tris]
+    idx, head = b"", b""
+    for st in subs:
+        used = [i for t in st for i in t]
+        head += struct.pack("<IIiIII", len(idx), len(st) * 3, 0, 0, min(used), max(used) - min(used) + 1)
+        head += struct.pack("<6f", *([0.0] * 6))
+        idx += b"".join(struct.pack("<3H", *t) for t in st)
+    b = s_(name) + struct.pack("<i", len(subs)) + head
     b += struct.pack("<i", 0) * 4          # blend shapes: vertices, shapes, channels, fullWeights
     b += struct.pack("<i", 0) * 2 + struct.pack("<I", 0) + struct.pack("<i", 0) * 2
     b += bytes((0, 1, 1, 1))               # compression, readable, keep vertices, keep indices
@@ -97,7 +114,7 @@ def serialized_file(objects, externals=()):
     classes = sorted({c for _p, c, _b in objects})
     meta = b"6000.0.62f1\0" + struct.pack("<i", 19) + b"\0" + struct.pack("<i", len(classes))
     for c in classes:
-        meta += struct.pack("<i", c) + b"\0" + struct.pack("<h", -1) + b"\0" * 16
+        meta += struct.pack("<i", c) + b"\0" + struct.pack("<h", -1) + b"\0" * (32 if c == 114 else 16)  # + script id
     meta += struct.pack("<i", len(objects))
     data, offsets = b"", []
     for _p, _c, body in objects:
@@ -172,7 +189,9 @@ class ModelTests(unittest.TestCase):
             (21, gm.CLS_MESHFILTER, mf_bytes(18, 31)),
             (22, gm.CLS_MESHRENDERER, mr_bytes(18, [(0, 41)])),
             (19, gm.CLS_TRANSFORM, tr_bytes(20, pos=(0, 0, -2.25), rot=Q_UP, father=9)),
-            (20, gm.CLS_GAMEOBJECT, go_bytes("Wheel_01", [19, 23, 24])),
+            (20, gm.CLS_GAMEOBJECT, go_bytes("Wheel_01", [19, 23, 24, 25])),
+            (25, gm.CLS_MONOBEHAVIOUR, mb_bytes(20, 26, struct.pack("<3f", 0, 0, 60))),   # turns 60 deg/s
+            (26, gm.CLS_MONOSCRIPT, script_bytes("BasicRotator")),
             (23, gm.CLS_MESHFILTER, mf_bytes(20, 32)),
             (24, gm.CLS_MESHRENDERER, mr_bytes(20, [(0, 40)])),
             # an alchemist named after its lab
@@ -201,15 +220,19 @@ class ModelTests(unittest.TestCase):
         return gm.read_glb_json(data)
 
     def positions(self, data):
+        """Positions of each mesh (all its primitives together), in the order of the meshes."""
         doc = self.doc(data)
         n, kind = struct.unpack_from("<II", data, 12)
         bin_at = 20 + n + 8
         out = []
-        for prim in doc["meshes"][0]["primitives"]:
-            a = doc["accessors"][prim["attributes"]["POSITION"]]
-            v = doc["bufferViews"][a["bufferView"]]
-            vals = struct.unpack_from(f"<{a['count'] * 3}f", data, bin_at + v["byteOffset"])
-            out.append([tuple(round(x, 4) for x in vals[i:i + 3]) for i in range(0, len(vals), 3)])
+        for mesh in doc["meshes"]:
+            pts = []
+            for prim in mesh["primitives"]:
+                a = doc["accessors"][prim["attributes"]["POSITION"]]
+                v = doc["bufferViews"][a["bufferView"]]
+                vals = struct.unpack_from(f"<{a['count'] * 3}f", data, bin_at + v["byteOffset"])
+                pts += [tuple(round(x, 4) for x in vals[i:i + 3]) for i in range(0, len(vals), 3)]
+            out.append(pts)
         return out
 
     def test_manifest(self):
@@ -239,9 +262,19 @@ class ModelTests(unittest.TestCase):
     def test_levels(self):
         lv1 = self.positions(self.models.model("kWheelwright", 1))[0]
         self.assertEqual(len(lv1), 3 + 3)         # Building_Wheelwright_01 swapped in; no level 2 group
-        lv2 = self.positions(self.models.model("kWheelwright", 2))[0]
-        self.assertEqual(len(lv2), 4 + 3 + 3)     # no _02 mesh: _03 stays; the Wheelwright_02 group and its wheel
-        self.assertIn((0.0, 2.0, 0.0), lv2)       # the wheel 2.25 units up (Unity -Z) = 2 tiles
+        lv2_data = self.models.model("kWheelwright", 2)
+        lv2 = self.positions(lv2_data)
+        self.assertEqual(len(lv2[0]), 4 + 3)      # no _02 mesh: _03 stays; the Wheelwright_02 group's wheel turns:
+        self.assertEqual(len(lv2[1]), 3)          # it is a node of its own (BasicRotator), its mesh in its own frame
+        node = self.doc(lv2_data)["nodes"][1]
+        self.assertEqual(node["name"], "Wheel_01")
+        # Unity's local +Z (the BasicRotator axis) is the view's -Y in the node's frame; the mirror turns it back
+        self.assertEqual(node["extras"]["spin"], {"axis": [0.0, -1.0, -0.0], "deg_s": -60.0})
+        mtx = node["matrix"]                      # column-major
+        placed = {tuple(round(mtx[r] * x + mtx[4 + r] * y + mtx[8 + r] * z + mtx[12 + r], 4) + 0.0 for r in range(3))
+                  for x, y, z in lv2[1]}
+        # where the wheel stood before it became a node: 2.25 units up (Unity -Z) = 2 tiles, the triangle stood up
+        self.assertEqual(placed, {(0.0, 2.0, 0.0), (1.0, 2.0, 0.0), (0.0, 3.0, 0.0)})
         lv3 = self.positions(self.models.model("kWheelwright", 3))[0]
         self.assertEqual(len(lv3), 4 + 3)
 
@@ -297,8 +330,8 @@ class ModelTests(unittest.TestCase):
             class host:
                 mode = "remote"
         m = gm.Models(Remote(), buildings=BUILDINGS, cache_dir=self.cache).manifest()
-        self.assertFalse(m["available"])
-        self.assertIn("another PC", m["reason"])
+        self.assertFalse(m["available"])          # no ssh host to reach the game PC by
+        self.assertIn("could not reach the game PC", m["reason"])
 
     def test_served_only_with_the_token(self):
         from .server import make_server
@@ -325,6 +358,8 @@ class ModelTests(unittest.TestCase):
             self.assertEqual((code, ctype), (200, "model/gltf-binary"))
             self.assertEqual(body[:4], b"glTF")
             self.assertEqual(get("/api/assets/model/kNowhere.glb", "tok")[0], 404)
+            self.assertEqual(get("/api/assets/scene.glb")[0], 401)
+            self.assertEqual(get("/api/assets/scene.glb", "tok")[0], 404)     # this fake install has no level2
             self.assertEqual(get("/api/assets/model/..%2Fx.glb", "tok")[0], 404)
             code, ctype, _b = get("/api/assets/texture/T_Village_Misc_Master.png", "tok")
             self.assertEqual((code, ctype), (200, "image/png"))
@@ -333,6 +368,20 @@ class ModelTests(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+
+    def test_an_empty_cache_dir_keeps_nothing(self):
+        here = os.getcwd()
+        os.chdir(self.tmp)
+        try:
+            before = sorted(os.listdir(self.tmp))
+            for _ in range(2):            # the second run reads the install again, not a file the first left
+                m = gm.Models(FakeGame(), data_dir=self.tmp, buildings=BUILDINGS, cache_dir="")
+                self.assertIsNotNone(m.model("kWheelwright"))
+                self.assertIsNone(m.cache_dir)
+                self.assertNotIsInstance(m.index["kWheelwright"]["file"], str)
+            self.assertEqual(sorted(os.listdir(self.tmp)), before)   # nothing written where it ran
+        finally:
+            os.chdir(here)
 
 class LiveTests(unittest.TestCase):
     class Game:
@@ -428,3 +477,216 @@ def read_png_rgb(b):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RemoteTests(unittest.TestCase):
+    """Remote mode: the same fake install, read on the pretend game PC through the job agent's wire protocol."""
+
+    def setUp(self):
+        from . import selftest as st
+        from .fakeagent import FakeAgent
+        src = st.find_save_src()
+        if not src:
+            self.skipTest("no save to build the pretend game PC with")
+        self.local = ModelTests("test_manifest")
+        self.local.setUp()                        # the fake install, in self.local.tmp
+        self.fake = st.FakeHost(src, running=False)
+        steam = os.path.dirname(self.fake.userdata)
+        lib = os.path.join(self.fake.root, "Games")
+        self.data = os.path.join(lib, "steamapps", "common", "BALLxPIT", "Balls_Data")
+        shutil.copytree(self.local.tmp, self.data, ignore=shutil.ignore_patterns("cache"))
+        os.makedirs(os.path.join(steam, "steamapps"), exist_ok=True)
+        with open(os.path.join(steam, "steamapps", "libraryfolders.vdf"), "w") as f:
+            f.write('"libraryfolders"\n{\n\t"0"\n\t{\n\t\t"path"\t\t"%s"\n\t}\n\t"1"\n\t{\n\t\t"path"\t\t"%s"\n\t}\n}\n'
+                    % (steam, lib))
+        self.agents = []
+
+        def connect():
+            from .agent import AgentHost
+            srv = FakeAgent(self.fake, token="t")
+            self.agents.append(srv)
+            return AgentHost("fake", "w", conn=srv.conn(), token="t")
+        self.connect = connect
+        self.busy = False
+        self.now = [0.0]
+
+    def tearDown(self):
+        self.local.tearDown()
+        shutil.rmtree(self.fake.root, ignore_errors=True)
+
+    def models(self, cache):
+        from .gamefiles import RemoteFiles
+
+        class Remote(FakeGame):
+            class host:
+                mode = "remote"
+        files = RemoteFiles(self.connect, {}, busy=lambda: self.busy, clock=lambda: self.now[0])
+        return gm.Models(Remote(), buildings=BUILDINGS, cache_dir=cache, clock=lambda: self.now[0], files=files), files
+
+    def reads(self):
+        return sum(a.ops.count("read") for a in self.agents)
+
+    def test_same_models_as_on_the_game_pc(self):
+        cache = os.path.join(self.local.tmp, "remote-cache")
+        m, files = self.models(cache)
+        man = m.manifest()
+        self.assertTrue(man["available"], man["reason"])
+        self.assertEqual(files.dir, self.data)    # found through the second Steam library
+        self.assertEqual(man["buildings"], self.local.models.manifest()["buildings"])
+        for lvl in (None, 2):
+            self.assertEqual(m.model("kWheelwright", lvl), self.local.models.model("kWheelwright", lvl))
+        self.assertEqual(m.texture("T_Village_Misc_Master"), self.local.models.texture("T_Village_Misc_Master"))
+        self.assertEqual(files.stats["connects"], 1)
+        self.assertGreater(self.reads(), 0)
+        files.close()
+        # a restart with the models kept on this PC: the game PC is only listed (the install key), nothing read
+        before = self.reads()
+        again, files2 = self.models(cache)
+        self.assertTrue(again.manifest()["available"])
+        self.assertEqual(again.model("kWheelwright", 2), m.model("kWheelwright", 2))
+        self.assertIsNotNone(again.texture("T_Village_Misc_Master"))
+        self.assertEqual(self.reads(), before + 1)  # libraryfolders.vdf only
+        files2.close()
+
+    def test_busy_game_pc_is_tried_again(self):
+        self.busy = True
+        m, files = self.models(os.path.join(self.local.tmp, "remote-cache"))
+        man = m.manifest()
+        self.assertFalse(man["available"])
+        self.assertIn("a job is using the game PC", man["reason"])
+        self.assertEqual(man["retry_s"], 30)
+        self.assertEqual(self.agents, [])        # no agent started while the job has the game PC
+        self.busy = False
+        self.assertFalse(m.manifest()["available"])   # not before 30 s
+        self.now[0] += 31
+        self.assertTrue(m.manifest()["available"])
+        # a model asked for while the connection is gone and a job runs: None, and not kept as "no model"
+        files.close()
+        self.busy = True
+        self.assertIsNone(m.model("kWheelwright", 3))
+        self.busy = False
+        self.assertIsNotNone(m.model("kWheelwright", 3))
+        files.close()
+
+    def test_block_reads(self):
+        from . import gamefiles as gf
+        files = gf.RemoteFiles(self.connect, {}, max_cached=3 * gf.BLOCK)
+        big = os.path.join(self.data, "big.resS")
+        blob = bytes(range(256)) * (gf.BLOCK * 5 // 256 + 7)
+        with open(big, "wb") as f:
+            f.write(blob)
+        self.assertEqual(files.read("big.resS", gf.BLOCK - 10, 30), blob[gf.BLOCK - 10:gf.BLOCK + 20])
+        n = self.reads()
+        self.assertEqual(files.read("big.resS", gf.BLOCK + 5, 10), blob[gf.BLOCK + 5:gf.BLOCK + 15])
+        self.assertEqual(self.reads(), n)          # block 1 kept
+        self.assertEqual(files.read("big.resS", 0, len(blob) + 99), blob)   # cut at the end; more than the cache
+        self.assertLessEqual(files.cached, 3 * gf.BLOCK)
+        self.assertEqual(files.read("big.resS", len(blob), 5), b"")
+        with self.assertRaises(gm.ArtError):
+            files.read("nope.assets", 0, 4)
+        files.close()
+        self.assertTrue(gf._windows_path(r"D:\Games\BALLxPIT") and not gf._windows_path("/opt/x"))
+
+    def test_dropped_connection_while_looking_is_busy(self):
+        from . import gamefiles as gf
+        from .host import HostError
+
+        class Flaky:
+            hello = {"steam": "C:\\Steam"}
+
+            def __init__(self, err):
+                self.err = err
+
+            def call(self, op, **_a):
+                raise HostError(self.err)
+
+            def close(self):
+                pass
+        # the connection broke: "try again", not "the game is not installed"
+        files = gf.RemoteFiles(lambda: Flaky("the game-PC agent connection broke (reset)"), {})
+        with self.assertRaises(gf.Busy):
+            files.locate()
+        # the agent answered that a read failed there for another reason (a locked file): Busy, and counted
+        files = gf.RemoteFiles(self.connect, {})
+        files.locate()
+        files.agent.call = lambda op, **a: (_ for _ in ()).throw(HostError("game PC: read: IOException: locked"))
+        n = files.failures
+        with self.assertRaises(gf.Busy):
+            files.read("resources.assets", 0, 4)
+        self.assertEqual(files.failures, n + 1)
+        files.agent.call = lambda op, **a: (_ for _ in ()).throw(HostError("game PC: read: FileNotFoundException: x"))
+        with self.assertRaises(gm.ArtError) as cm:
+            files.read("sharedassets1.assets", 0, 4)   # listed, but gone when read
+        self.assertNotIsInstance(cm.exception, gf.Busy)
+        files.close()
+
+    def test_texture_asked_while_busy_comes_later(self):
+        m, files = self.models(os.path.join(self.local.tmp, "remote-cache"))
+        self.assertTrue(m.manifest()["available"])
+        self.assertIsNotNone(m.model("kAlchemist"))      # names the atlas (not read yet: no PNG made)
+        files.close()
+        files.blocks.clear()                            # nothing of it kept here: the read goes to the game PC
+        files.cached = 0
+        self.busy = True
+        self.assertIsNone(m.texture("T_Village_Misc_Master"))
+        self.busy = False
+        self.local.models.model("kAlchemist")
+        self.assertEqual(m.texture("T_Village_Misc_Master"), self.local.models.texture("T_Village_Misc_Master"))
+        files.close()
+
+    def test_an_unreadable_library_is_passed_over(self):
+        from . import gamefiles as gf
+        from .host import HostError
+        files = gf.RemoteFiles(self.connect, {})
+        files._agent()
+        real = files.agent.call
+
+        def call(op, **a):
+            if op == "list" and "Steam" in a.get("dir", ""):   # the first library: a drive not ready
+                raise HostError("game PC: list: IOException: The device is not ready")
+            return real(op, **a)
+        files.agent.call = call
+        self.assertEqual(files.locate(), self.data)       # found in the second library
+        files.close()
+
+    def test_a_job_starting_mid_read_stops_the_reads(self):
+        from . import gamefiles as gf
+        files = gf.RemoteFiles(self.connect, {}, busy=lambda: self.busy)
+        files.locate()
+        self.busy = True
+        with self.assertRaises(gf.Busy):
+            files.read("resources.assets", 0, 4)
+        self.assertIsNone(files.agent)             # the connection closed for the job
+        self.busy = False
+        self.assertEqual(len(files.read("resources.assets", 0, 4)), 4)
+        files.close()
+
+    def test_a_failed_scan_answers_unavailable(self):
+        m, files = self.models(os.path.join(self.local.tmp, "remote-cache"))
+
+        def odd(_blds):
+            raise gm.ArtError("odd table")
+        m._scan_files = odd
+        man = m.manifest()
+        self.assertFalse(man["available"])
+        self.assertEqual(man["reason"], "odd table")
+        self.assertIsNone(m.model("kWheelwright"))
+        files.close()
+
+    def test_an_unreadable_library_list_is_tried_again(self):
+        from . import gamefiles as gf
+        from .host import HostError
+        files = gf.RemoteFiles(self.connect, {})
+        files._agent()
+        real = files.agent.call
+
+        def call(op, **a):
+            if op == "read" and a.get("path", "").endswith("libraryfolders.vdf"):
+                raise HostError("game PC: read: UnauthorizedAccessException: denied")
+            return real(op, **a)
+        files.agent.call = call
+        with self.assertRaises(gf.Busy):     # the game is in the second library, which that list names
+            files.locate()
+        files.close()
+
+

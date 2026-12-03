@@ -94,7 +94,7 @@ await overflow('harvest');
 await shot('5-harvest');
 await next(); // apply
 await page.waitForURL(/#\/apply/);
-await page.waitForSelector('.apply-plan table', { timeout: 60000 });
+await page.waitForSelector('.apply-plan table', { timeout: 60000, state: 'attached' });
 res.apply = (await page.textContent('.apply-plan p'))?.replace(/\s+/g, ' ').trim().slice(0, 160);
 await overflow('apply');
 await shot('6-apply');

@@ -21,10 +21,34 @@ describe('game models', () => {
     expect(h.texture).toHaveBeenCalledTimes(1);
   });
 
+  it('fetches the town scene once, and only when the helper has one', async () => {
+    const h = { scene: vi.fn(async () => new ArrayBuffer(8)) } as unknown as Helper;
+    expect(sourceFor(h, { available: true, reason: null, buildings: {} }).scene).toBeNull();
+    const src = sourceFor(h, { available: true, reason: null, buildings: {}, scene: true });
+    await src.scene!();
+    await src.scene!();
+    expect(h.scene).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks for a resource tile harvested stage (level 0) by number', async () => {
+    const { realHelper } = await import('../helper/client');
+    const urls: string[] = [];
+    const orig = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (u: RequestInfo | URL) => { urls.push(String(u)); return new Response(new ArrayBuffer(4)); }) as typeof fetch;
+    try {
+      const h = realHelper('tok', 'http://127.0.0.1:8766');
+      await h.model('kWheatField', 0);
+      await h.model('kWheatField', null);
+    } finally { globalThis.fetch = orig; }
+    expect(urls[0]).toMatch(/kWheatField\.glb\?lvl=0$/);
+    expect(urls[1]).toMatch(/kWheatField\.glb$/);
+  });
+
   it('the demo helper has no game models and no live view', async () => {
     const m = mockHelper(() => null);
     expect((await m.assets()).available).toBe(false);
     expect((await m.liveInfo()).available).toBe(false);
     await expect(m.model('kFarm', 1)).rejects.toThrow();
+    await expect(m.scene()).rejects.toThrow();
   });
 });

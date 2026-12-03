@@ -9,6 +9,10 @@ license.workspace = true
 name = "bxp"
 path = "src/main.rs"
 
+[features]
+# bxp with the search's seed source (engine-rs/engine/src/seeds.rs; see engine/src/seed_hook.rs)
+strategy-seeds = ["bxp-engine/strategy-seeds"]
+
 [dependencies]
 bxp-engine = { path = "../engine", features = ["parallel"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }

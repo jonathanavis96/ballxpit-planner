@@ -55,6 +55,8 @@ pub struct ScoreOpts {
     pub frame_jitter: Option<f64>,
     /// --pocket-guard (JSON pocketGuard): the search's pocket guard (ScoreCtx.pocket_guard; layout.py's CONF opts).
     pub pocket_guard: bool,
+    /// --wedge (JSON wedge): the wedge prototype (ScoreCtx.wedge).
+    pub wedge: bool,
     pub frame_double: Option<f64>,
     pub frame_triple: Option<f64>,
     /// --no-reuse: simulate every run of every trial again (benchmarks).
@@ -65,6 +67,10 @@ pub struct ScoreOpts {
     pub screen_z: Option<f64>,
     /// --px-per-tile: screen pixels per tile in the harvest view, for the aim report's cursor error (default 78).
     pub px_per_tile: Option<f64>,
+    /// --strategy-seeds: the search starts from the seed source's start for its seed (seed_hook.rs; off by default).
+    pub strategy_seeds: bool,
+    /// ... and gives its table this many ms (default seed_hook::TABLE_MS).
+    pub strategy_table_ms: Option<f64>,
     /// The tile rule's settings, the rules of 3 Dec and the Market (economy.DEFAULT_OPTS keys, snake_case; the
     /// contract's `rules` object).
     pub rules: crate::economy::RuleOpts,
@@ -99,9 +105,12 @@ impl ScoreOpts {
         o.no_screen = g("noScreen").and_then(|x| x.as_bool()).unwrap_or(false);
         o.screen_z = g("screenZ").and_then(|x| x.as_f64());
         o.px_per_tile = g("pxPerTile").and_then(|x| x.as_f64());
+        o.strategy_seeds = g("strategySeeds").and_then(|x| x.as_bool()).unwrap_or(false);
+        o.strategy_table_ms = g("strategyTableMs").and_then(|x| x.as_f64());
         o.fps = g("fps").and_then(|x| x.as_f64()).filter(|v| v.is_finite() && *v > 0.0);
         o.frame_jitter = g("frameJitter").and_then(|x| x.as_f64()).filter(|v| v.is_finite() && *v >= 0.0);
         o.pocket_guard = g("pocketGuard").and_then(|x| x.as_bool()).unwrap_or(false);
+        o.wedge = g("wedge").and_then(|x| x.as_bool()).unwrap_or(false);
         o.frame_double = g("frameDouble").and_then(|x| x.as_f64()).filter(|v| (0.0..1.0).contains(v));
         o.frame_triple = g("frameTriple").and_then(|x| x.as_f64()).filter(|v| (0.0..1.0).contains(v));
         if let Some(m) = g("values").and_then(|x| x.as_object()) {
@@ -178,6 +187,7 @@ pub fn ctx_for(gd: Arc<GameData>, town: Arc<Town>, o: &ScoreOpts) -> ScoreCtx {
         ctx.screen = false;
     }
     ctx.pocket_guard = o.pocket_guard;
+    ctx.wedge = o.wedge;
     if o.px_per_tile.map(|v| v != 0.0 && !v.is_nan()).unwrap_or(false) {
         ctx.px_per_tile = o.px_per_tile;
     }
@@ -556,6 +566,7 @@ pub fn search(
     let tiles = st.tiles;
     let late = st.late;
     let mut l0 = st.start;
+    let current = l0.clone(); // the save's own layout (keep::keep_current), before any other start
     if let Some(s) = start {
         for b in l0.iter_mut() {
             if let Some(&(x, y, r)) = s.get(&b.id) {
@@ -565,7 +576,23 @@ pub fn search(
             }
         }
     }
-    let launch = ctx.launch.clone();
+    let mut launch = ctx.launch.clone();
+    // the seed source (seed_hook.rs, off by default): this seed's start layout and the tuned launch's start
+    let mut seed_origin: Option<String> = None;
+    if so.strategy_seeds {
+        let tms = so.strategy_table_ms.unwrap_or(crate::seed_hook::TABLE_MS);
+        match crate::seed_hook::strategy_starts(&ctx, &l0, &tiles, &base, &launch, &[opts.seed], tms, 0, log) {
+            Ok(mut v) if !v.is_empty() => {
+                let s = v.swap_remove(0);
+                log(format!("seed {} starts from {}", opts.seed, s.origin));
+                l0 = s.layout;
+                launch = s.launch;
+                seed_origin = Some(s.origin);
+            }
+            Ok(_) => log("note: strategy seeds gave no start; the search starts from the save".into()),
+            Err(e) => log(format!("note: strategy seeds off: {e}")),
+        }
+    }
     let plan = !late.is_empty() || l0.iter().any(|b| b.planned && b.id >= 2000);
     staff_planned(&ctx, &l0, &tiles, so, &launch, log); // every Gold Mine without a worker, built or planned
     let sim = sim_mode(&ctx);
@@ -623,6 +650,23 @@ pub fn search(
         main_score = res.score;
     }
     let (main_iters, main_ms) = (iters, ms);
+    // the current layout is always a candidate (keep.rs): a search never walks away from a layout that passes
+    let mut kept: Option<(crate::keep::Assess, crate::keep::Assess)> = None;
+    if sim && (iters > 0 || ms > 0.0) {
+        let ca = crate::keep::assess(&ctx, &current, &tiles, &base, &ctx.launch);
+        let ba = crate::keep::assess(&ctx, &best, &tiles, &base, &launch_best);
+        if crate::keep::keep_current(&ca, &ba) {
+            log(format!(
+                "kept the current layout: nothing the search found beats it (current: {}; the search's best: {})",
+                ca.text(),
+                ba.text()
+            ));
+            best = current.clone();
+            launch_best = ctx.launch.clone();
+            main_score = total_score(&ctx, &best, &tiles, &base, &launch_best).0;
+        }
+        kept = Some((ca, ba));
+    }
     if plan {
         let mut nid = 2100;
         for t in &late {
@@ -705,6 +749,14 @@ pub fn search(
         out.insert("launch".into(), serde_json::to_value(&full).unwrap());
     }
     out.insert("score".into(), sc);
+    if let Some(o) = seed_origin {
+        out.insert("seedOrigin".into(), json!(o));
+    }
+    if let Some((ca, ba)) = &kept {
+        let k = crate::keep::keep_current(ca, ba);
+        out.insert("keptCurrent".into(), json!(k));
+        out.insert("assess".into(), json!({"current": ca.text(), "currentOk": ca.ok(), "best": ba.text(), "bestOk": ba.ok()}));
+    }
     Ok(SearchRun { result: Value::Object(out), buildings: best, main_iters, main_elapsed_ms: main_ms, main_score, harvest, screened })
 }
 

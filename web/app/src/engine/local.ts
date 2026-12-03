@@ -8,7 +8,6 @@
 //   - writeSave / checkPlan / upgrades run on the page (fast, no scoring; the writer loads the engine on first use)
 // Numbers are layout.py's: tools/parity_check.py checks engine-rs against the Python tools bit for bit.
 
-import gamedata from '../data/gamedata.json';
 import type { Engine } from '@ballxpit/engine-wasm';
 import type {
   AimViewResult, AppEngine, BestLaunchResult, EconInfo, Evaluation, HarvestViewResult, Layout, MapInfo, Plan, PlanCheck,
@@ -22,10 +21,19 @@ import { signal } from '@preact/signals';
 /** The footer's "Engine: ..." text. */
 export const engineName = signal('engine-rs (Rust, WebAssembly) in this browser');
 
+/** The game data the engine starts from (src/data/gamedata.json): its own chunk, fetched when the save writer first
+ *  starts, so the first screen does not wait for it. The workers import their own copy (engine.worker.ts 'init'). */
+let gamedataP: Promise<unknown> | null = null;
+function gamedata(): Promise<unknown> {
+  gamedataP ??= import('../data/gamedata.json').then((m) => m.default);
+  gamedataP.catch(() => { gamedataP = null; });
+  return gamedataP;
+}
+
 /** The engine on the page, for the save writer (loaded on first use: its own chunk and .wasm file). */
 let pageEngine: Promise<Engine> | null = null;
 function writer(): Promise<Engine> {
-  pageEngine ??= import('@ballxpit/engine-wasm').then((m) => m.loadEngine(gamedata));
+  pageEngine ??= Promise.all([import('@ballxpit/engine-wasm'), gamedata()]).then(([m, gd]) => m.loadEngine(gd));
   pageEngine.catch(() => { pageEngine = null; });
   return pageEngine;
 }
@@ -70,6 +78,8 @@ class EngineWorker {
 const stopped = () => new DOMException('Search stopped', 'AbortError');
 
 let svc: EngineWorker | null = null;
+/** the service worker's init: every call waits for it, so nothing reaches the worker before the game data */
+let svcInit: Promise<unknown> | null = null;
 let bytesNow: Uint8Array | null = null;
 /** the load bytesNow came from (loadGen moves on as soon as another load starts) */
 let bytesGen = 0;
@@ -79,11 +89,27 @@ let lastTown: Town | null = null;
 
 async function service(): Promise<EngineWorker> {
   if (!svc) {
-    svc = new EngineWorker();
-    await svc.call('init', [gamedata]).done;
+    const w = (svc = new EngineWorker());
+    svcInit = w.call('init', []).done;
+    // the worker's game data did not arrive (offline) or init failed: the next call starts afresh
+    svcInit.catch(() => { if (svc === w) { svc = null; svcInit = null; w.terminate(); } });
   }
-  return svc;
+  const w = svc;
+  await svcInit;
+  return w;
 }
+
+/** A new service worker with the current save, in place of one a Buy next step failed on (a wasm panic leaves its
+ *  instance unusable: its Buy next job stays borrowed). */
+async function renewService(): Promise<void> {
+  const old = svc;
+  svc = null;
+  old?.terminate(new Error('The engine was restarted after an error.'));
+  if (bytesNow) await (await service()).call('load', [bytesNow]).done;
+}
+
+/** Buy next runs in progress: a new save stops them (their workers hold the old one). */
+const buyRuns = new Set<() => void>();
 
 async function call<T>(op: string, args: unknown[]): Promise<T> {
   return (await service()).call<T>(op, args).done;
@@ -93,6 +119,12 @@ async function call<T>(op: string, args: unknown[]): Promise<T> {
 function defaultJobs(): number {
   const n = (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 2;
   return Math.max(1, Math.min(8, n - 1));
+}
+
+/** Workers Buy next runs its tasks on: the cores the browser reports less one (1..12). */
+function buyJobs(): number {
+  const n = (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 2;
+  return Math.max(1, Math.min(12, n - 1));
 }
 
 /** Left at the end of a search's budget for scoring the best layout on the service worker and posting it back. */
@@ -107,8 +139,8 @@ function newSearcher(): Searcher {
   const w = new EngineWorker();
   const bytes = bytesNow!;
   const ready = (async () => {
-    await w.call('init', [gamedata]).done;
-    await w.call('load', [bytes]).done;
+    await w.call('init', []).done;
+    await w.call('load', [bytes, true]).done;
   })();
   ready.catch(() => undefined);
   return { w, ready, gen: bytesGen };
@@ -141,6 +173,7 @@ export const engine: AppEngine = {
 
   async load(bytes) {
     const s = await service();
+    for (const stop of buyRuns) stop();
     loadGen++;
     const gen = loadGen;
     const r = await s.call<{ town: Town; map: MapInfo; econ: EconInfo | null }>('load', [bytes]).done;
@@ -286,17 +319,85 @@ export const engine: AppEngine = {
   async buyNext(req: BuyNextRequest, onProgress: (p: BuyNextProgress) => void, signal: AbortSignal): Promise<BuyNextView> {
     if (!bytesNow) throw new Error('No save loaded yet.');
     if (signal.aborted) throw stopped();
-    // its own worker, so the map and the score stay responsive; Stop (or leaving the sheet) terminates it
-    const w = new EngineWorker();
-    const onAbort = () => w.terminate();
-    signal.addEventListener('abort', onAbort, { once: true });
+    // engine-rs's Buy next job (buynext.rs BuyJob): the service worker holds the job (its steps are quick) and the search
+    // workers (kept warm, the save loaded) run its tasks, from every batch it has out at once, one task at a time as a
+    // worker comes free; each batch's results go back in task order as soon as it is done, so the result is the
+    // one-thread result. Stop terminates the task workers (the job on the service worker is dropped at the next start).
+    const gen = loadGen;
+    const coord = await service();
+    // Stop, or a new save (engine.load), ends the run: one signal for both
+    type Step = { batches?: { id: number; tasks: number }[]; log: string[]; view?: BuyNextView };
+    const ctl = new AbortController();
+    const stop = () => ctl.abort();
+    if (signal.aborted) throw stopped();
+    signal.addEventListener('abort', stop, { once: true });
+    buyRuns.add(stop);
+    const used = takeSearchers(buyJobs());
+    const onAbort = () => { for (const s of used) s.w.terminate(); };
+    ctl.signal.addEventListener('abort', onAbort, { once: true });
+    const aborted = new Promise<never>((_, rej) => ctl.signal.addEventListener('abort', () => rej(stopped()), { once: true }));
+    aborted.catch(() => undefined);
+    let ok = false;
+    let coordFailed = false;
+    const step = (id: number | null, outs: string[] | null) =>
+      coord.call<Step>('buyNextStep', [req, id, outs]).done.catch((e: unknown) => { coordFailed = true; throw e; });
     try {
-      await w.call('init', [gamedata]).done;
-      await w.call('load', [bytesNow]).done;
-      return await w.call<BuyNextView>('buyNext', [req], (p) => onProgress(p as BuyNextProgress)).done;
+      interface Live { left: number; outs: string[]; json: Promise<string> | null; loaded: Set<EngineWorker> }
+      const live = new Map<number, Live>();
+      const queue: [number, number][] = [];
+      const st: { view: BuyNextView | null; failed: unknown } = { view: null, failed: null };
+      let wake: () => void = () => undefined;
+      let more = new Promise<void>((r) => { wake = r; });
+      const notify = () => { const w = wake; more = new Promise<void>((r) => { wake = r; }); w(); };
+      let done = 0;
+      const take = (step: Step) => {
+        // the job's own log (its phases and their times, as `bxp buy-next` prints them): the console's debug level
+        for (const m of step.log) console.debug(`[buy next] ${m}`);
+        if (step.view !== undefined) st.view = step.view;
+        for (const b of step.batches ?? []) {
+          live.set(b.id, { left: b.tasks, outs: new Array<string>(b.tasks), json: null, loaded: new Set() });
+          for (let i = 0; i < b.tasks; i++) queue.push([b.id, i]);
+        }
+        notify();
+      };
+      const work = async (s: Searcher) => {
+        await s.ready;
+        while (st.view === null && st.failed === null) {
+          const it = queue.shift();
+          if (!it) { await more; continue; }
+          const [id, i] = it;
+          const b = live.get(id)!;
+          if (!b.loaded.has(s.w)) {
+            b.json ??= coord.call<string>('buyNextBatch', [id]).done;
+            await s.w.call('buyNextLoad', [req, id, await b.json]).done;
+            b.loaded.add(s.w);
+          }
+          const r = await s.w.call<{ done: string; ticks: string[] }>('buyNextTask', [id, i]).done;
+          b.outs[i] = r.done;
+          for (const what of r.ticks) onProgress({ done: ++done, what });
+          if (--b.left === 0) {
+            live.delete(id);
+            for (const w of b.loaded) w.call('buyNextDrop', [id]).done.catch(() => undefined);
+            take(await step(id, b.outs));
+          }
+        }
+      };
+      take(await Promise.race([step(null, null), aborted]));
+      await Promise.race([Promise.all(used.map((s) => work(s).catch((e: unknown) => { st.failed ??= e; notify(); }))), aborted]);
+      if (ctl.signal.aborted || gen !== loadGen) throw stopped();
+      if (st.failed !== null) throw st.failed;
+      ok = true;
+      return st.view!;
     } finally {
-      signal.removeEventListener('abort', onAbort);
-      w.terminate();
+      signal.removeEventListener('abort', stop);
+      ctl.signal.removeEventListener('abort', onAbort);
+      buyRuns.delete(stop);
+      // back to the pool, up to buyJobs() warm workers in all (Optimise's warm() may have added some meanwhile)
+      const keep = ok && gen === loadGen ? used.slice(0, Math.max(0, buyJobs() - pool.length)) : [];
+      pool.push(...keep);
+      for (const s of used) if (!keep.includes(s)) s.w.terminate();
+      // a failed step leaves the service worker's job borrowed (a wasm panic does not unwind): a new one in its place
+      if (coordFailed && svc === coord) await renewService().catch(() => undefined);
     }
   },
 

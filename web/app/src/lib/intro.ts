@@ -110,3 +110,53 @@ export function movePoses(before: BuildingView[], after: BuildingView[], u: numb
   });
   return { buildings, poses };
 }
+
+/** The scene at intro time t: 0 BEFORE's harvest, 1 the move, 2 AFTER's harvest, 3 the before/after still. */
+export const sceneAt = (T: Timeline, t: number): 0 | 1 | 2 | 3 => (t < T.a ? 0 : t < T.b ? 1 : t < T.c ? 2 : 3);
+
+/** Where a moved building stands at share u of the move scene (movePoses' clock): its pose drawn on its BEFORE cells,
+ *  and whether it has landed (movePoses then draws it on its new cells instead). A landed building's pose is the full
+ *  slide and turn, set down (no lift): the intro draws that until the map is drawn again with the new cells. */
+export interface MoveStep { id: number; from: BuildingView; to: BuildingView; i: number }
+export function moveSteps(before: BuildingView[], after: BuildingView[]): MoveStep[] {
+  const to = new Map(after.map((b) => [b.id, b]));
+  const moving = before.filter((b) => { const a = to.get(b.id); return a && (a.x !== b.x || a.y !== b.y || a.rot !== b.rot); });
+  return moving.map((b, i) => ({ id: b.id, from: b, to: to.get(b.id)!, i }));
+}
+const SPAN = 0.42;
+/** A moved building's progress at share u of the move scene: 0 before it lifts, 1 once landed (movePoses' formula). */
+export function moveShare(step: MoveStep, n: number, u: number): number {
+  if (u >= 1) return 1;
+  return ease((u - (step.i / Math.max(1, n)) * (1 - SPAN)) / SPAN);
+}
+export function poseOf(step: MoveStep, e: number): Pose {
+  const [bx, by] = centre(step.from.cells), [ax, ay] = centre(step.to.cells);
+  const turn = (((step.to.rot - step.from.rot) % 4) + 4) % 4;
+  const k = Math.min(1, Math.max(0, e));
+  return { dx: (ax - bx) * k, dy: (ay - by) * k, angle: (turn === 3 ? -90 : turn * 90) * k, lift: k >= 1 ? 0 : Math.sin(Math.PI * k) };
+}
+
+/** What a shown harvest cleared (replayFrame's stock and built shares): the wheat fields, forests and boulders with
+ *  stock and how many end empty, the build sites and how many end finished. */
+export interface Cleared { tiles: number; empty: number; sites: number; done: number }
+type StockBuilt = { layers: { stock?: Map<number, number>; built?: Map<number, number> } };
+/** What a harvest cleared, from its first and last frames: the tiles that start with stock (a tile already empty has
+ *  nothing to gather) and how many of them end empty; the sites unfinished at the start and how many end finished. */
+export function cleared(first: StockBuilt, last: StockBuilt): Cleared {
+  const tiles = [...(first.layers.stock ?? [])].filter(([, v]) => v > 1e-9).map(([id]) => id);
+  const sites = [...(first.layers.built ?? [])].filter(([, v]) => v < 1 - 1e-9).map(([id]) => id);
+  const end = (m: Map<number, number> | undefined, id: number, v0: number) => m?.get(id) ?? v0;
+  return {
+    tiles: tiles.length, empty: tiles.filter((id) => end(last.layers.stock, id, 1) <= 1e-9).length,
+    sites: sites.length, done: sites.filter((id) => end(last.layers.built, id, 0) >= 1 - 1e-9).length,
+  };
+}
+/** The still's line on what each harvest cleared: every field, forest and boulder and every site when it did. */
+export function clearedLine(b: Cleared, a: Cleared): string {
+  const sites = (c: Cleared) => `${c.done} of ${c.sites} building ${c.sites === 1 ? 'site' : 'sites'} finished`;
+  const all = a.empty === a.tiles && a.done === a.sites;
+  const after = all
+    ? `every field, forest and boulder emptied and every building site finished`
+    : `${a.empty} of ${a.tiles} fields, forests and boulders emptied, ${sites(a)}`;
+  return `Before: ${b.empty} of ${b.tiles} fields, forests and boulders emptied, ${sites(b)}. After: ${after}.`;
+}

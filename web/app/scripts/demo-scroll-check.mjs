@@ -3,8 +3,9 @@
 //   node web/app/scripts/demo-scroll-check.mjs [http://127.0.0.1:8792]
 // Try the demo, then before every Next, Back and a few numbered steps the page is scrolled down as far as that button
 // stays in view below the masthead; after the click the page must stay exactly where it was (or as far down as a
-// shorter sheet goes). Only on a phone may the search step bring its live stats into view, when they are wholly off
-// screen. Then, with the page at the top, every numbered step and Next / Back: the page must stay at the top.
+// shorter sheet goes, or went at its shortest while it loaded: a page that once fits the window puts the browser at
+// the top, so on such a step an app's own scroll to the top cannot be told from that reset). Only on a phone may the
+// search step bring its live stats into view, when they are wholly off screen. Then, with the page at the top, every numbered step and Next / Back: the page must stay at the top.
 // Before the fix the search step moved the page down to its live stats on a desktop too (74 -> 123 at 1440x900), and
 // opening Step by step moved the page down to its list (the list's scrollIntoView moved the page as well as the list).
 // Last, on Step by step, the player's "next step" button 14 times: the list follows the current move, the page stays.
@@ -25,7 +26,7 @@ function chromePath() {
 
 const browser = await chromium.launch({ executablePath: chromePath() });
 const res = { runs: [] };
-for (const [width, height] of (process.env.VIEWPORTS ?? '2560x1300,1440x900,1080x960,390x844').split(',').map((v) => v.split('x').map(Number))) {
+for (const [width, height] of (process.env.VIEWPORTS ?? '2560x1300,1440x900,1080x960,390x844,360x740').split(',').map((v) => v.split('x').map(Number))) {
   const page = await browser.newPage({ viewport: { width, height } });
   const phone = width <= 560;
   const errors = [];
@@ -61,13 +62,35 @@ for (const [width, height] of (process.env.VIEWPORTS ?? '2560x1300,1440x900,1080
     }, selector);
     await page.waitForTimeout(250);
     const at = await page.evaluate(() => scrollY);
+    // the shortest the page gets while the next sheet loads: a page no taller than the window puts any browser at the top
+    // and whether the page ever went higher than it had to: above where it was, or above the shortest the page had been so
+    // far (a scroll to the top by the app, not the browser's reset on a page that once fitted the window)
+    await page.evaluate((at) => {
+      const w = window; w.__least = Infinity; w.__drop = false;
+      const gen = w.__gen = (w.__gen ?? 0) + 1; // a step's sampler stops when the next step starts its own
+      const t0 = performance.now();
+      const f = () => {
+        if (w.__gen !== gen) return;
+        const range = document.documentElement.scrollHeight - innerHeight;
+        w.__least = Math.min(w.__least, range);
+        if (scrollY < Math.min(at, Math.max(0, w.__least)) - 1) w.__drop = true;
+        if (performance.now() - t0 < 4000) requestAnimationFrame(f);
+      };
+      requestAnimationFrame(f);
+    }, at);
     await press(selector);
     await page.waitForTimeout(own ? 1500 : 3500);
-    const [after, most] = await page.evaluate(() => [scrollY, document.documentElement.scrollHeight - innerHeight]);
-    // where it was, or as far down as a shorter sheet now goes; never the top
+    const [after, most, least, drop, hidden] = await page.evaluate(() => {
+      // a heading under the sticky masthead: on screen by the window's edges, but covered
+      const top = document.querySelector('.masthead').getBoundingClientRect().bottom;
+      const h = document.getElementById('prog-h')?.getBoundingClientRect();
+      return [scrollY, document.documentElement.scrollHeight - innerHeight, window.__least, window.__drop, !!h && h.bottom > 0 && h.top < top - 1];
+    });
+    // where it was, or as far down as a shorter sheet now goes (or went, at its shortest while loading); never the top
     // (a numbered step sits right under the masthead on a desktop: clicked with the page at the top, it must stay there)
-    const ok = (own && phone) ? after > 0 || at === 0 : Math.abs(after - Math.min(at, most)) <= 1;
-    steps.push({ label, at, after, most, ok, hash: await page.evaluate(() => location.hash), asked: before });
+    const ok = (own && phone) ? (after > 0 || at === 0) && !hidden
+      : Math.abs(after - Math.min(at, most)) <= 1 || (!drop && Math.abs(after - Math.min(at, Math.max(0, least))) <= 1);
+    steps.push({ label, at, after, most, least, drop, hidden, ok, hash: await page.evaluate(() => location.hash), asked: before });
   };
   const next = '.demo-actions .btn-primary';
   await step('Next: Optimise (search)', next, { own: true });

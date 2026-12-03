@@ -1,0 +1,378 @@
+//! `bxp anneal` and `bxp caps`: the search loop of tools/layout.py --engine rust.
+//!
+//! layout.py keeps the orchestration (seeds, starts, the final pick, reports, the save writer) and hands the searches
+//! to one `bxp anneal` process: every seed's whole annealing loop runs here, `jobs` seeds at a time on rayon threads,
+//! each with its own scoring context, so a seed's search is the same on 1 thread or 16 (same seed, same `iters`, same
+//! plan). Each seed runs as layout.search would (same moves, PRNG stream, temperature rule, screen, run reuse, launch
+//! tuning, last bests).
+//!
+//! Request (JSON, --request FILE): the common part `save`, `opts` (layout.py's CONF opts), `values`, `launch`,
+//! `save_launch`, `base`, `tiles`, `seconds`, `iters` (0: run on `seconds`), `movable`, `tune_launch`, `keep_bests`,
+//! `progress_s` (default 10), `jobs`, `keep_clean` (default 20); opts `fps` / `frame_jitter` / `frame_double` /
+//! `frame_triple`: the player's frame rate (ScoreCtx.fps), `harvest_cycle_s`, `pocket_guard`, `wedge` (wedge.rs prototype) and the rules' settings
+//! (economy::RuleOpts keys); and `seeds`: [{`seed`, `start` (default the common `start`), `launch` (default
+//! the common one), `opts` (merged over the common opts, e.g. {"aim": "human"} for a seed searched in another aim
+//! mode)}]; `strategy_seeds` true: the seed source (seed_hook.rs) gives each seed without a `start` its start, launch
+//! and `origin` (`strategy_table_ms`, default seed_hook::TABLE_MS; `strategy_table_trials` N > 0: exactly N trial moves instead, the
+//! same starts on any machine, which layout.py sends with --iters); without it a seed with `strategy` ("hub", "pocket",
+//! "stone", "table") and no `start` gets that strategy's start (seeds::named_starts; caps `named_seeds`). Without `seeds` it is the protocol-1 request of one search (`seed`, `start`): text progress on stdout and
+//! the result to --out, as before.
+//!
+//! Output with `seeds`: one JSON object per line on stdout, flushed as it happens, in completion order:
+//!   {"ev": "log", "text"}               a line to show (the seed source's notes)
+//!   {"ev": "start", "seed", "thread"}
+//!   {"ev": "progress", "seed", "elapsed_s", "iters", "temperature", "current", "best"}   every progress_s
+//!   {"ev": "done", "seed", "text"}       layout.search's last log line ("done: N iterations, best ...")
+//!   {"ev": "result", "seed", "result"}   the seed's result (below); a killed run keeps the seeds already done
+//!   {"ev": "error", "seed", "error"}     the seed's search failed (layout.py falls back for that seed)
+//!   {"ev": "end", "seeds", "jobs", "seconds", "iters"}                                  every seed finished
+//! A result: `ids` and `layout` ([[x, y, rot]] in the start's order), `origin` (the seed source's, or null), `score`, `launch`, `iters`, `seconds`, `harvest` {runs,
+//! reused, evals}, `screened`, `full_evals`, `clean`, `bests` [{pos, score, launch}] (the last keep_bests best states),
+//! `staff`. With --out the results also go to FILE as {"results": [...]} in the request's seed order.
+
+use crate::{ff, game_data, opt, read_json};
+use bxp_engine::caps::{PROTOCOL, RULES};
+use bxp_engine::economy::{Goal, HarvestModel};
+use bxp_engine::gamedata::GameData;
+use bxp_engine::geometry::{tkey, Bld, Tiles};
+use bxp_engine::harvest::{AimMode, Dist};
+use bxp_engine::layout as lay;
+use bxp_engine::py::{lpad, py_fmt_f};
+use bxp_engine::score::{make_ctx, CtxOpts, ScoreCtx};
+use bxp_engine::search::{anneal, AnnealOpts, Tune};
+use bxp_engine::seed_hook;
+use bxp_engine::sim::sim_mode;
+use bxp_engine::town::{Launch, Town};
+use rayon::prelude::*;
+use serde_json::{json, Map, Value};
+use std::io::Write;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+/// `bxp caps`: {"protocol", "rules", "multi_seed", "strategy_seeds", "frame_rate"} (layout.rust_engine_problem asks
+/// before choosing Rust). frame_rate: the request's opts fps / frame_jitter are scored with (ScoreCtx.fps).
+pub(crate) fn cmd_caps() -> i32 {
+    println!("{}", json!({"protocol": PROTOCOL, "rules": RULES, "multi_seed": true, "strategy_seeds": seed_hook::AVAILABLE, "named_seeds": seed_hook::AVAILABLE,
+        "frame_rate": true}));
+    0
+}
+
+fn launch_of(v: &Value) -> Launch {
+    Launch {
+        x: v[0].as_f64().unwrap(),
+        aim: [v[1][0].as_f64().unwrap(), v[1][1].as_f64().unwrap()],
+        order: v.get(2).and_then(|o| o.as_array()).map(|a| a.iter().map(|x| x.as_str().unwrap().to_string()).collect()),
+    }
+}
+
+fn blds_of(v: &Value) -> Vec<Bld> {
+    v.as_array()
+        .expect("a building list")
+        .iter()
+        .map(|b| Bld {
+            id: b["id"].as_i64().unwrap(),
+            ty: b["type"].as_str().unwrap().to_string(),
+            x: b["x"].as_i64().unwrap(),
+            y: b["y"].as_i64().unwrap(),
+            rot: b["rot"].as_i64().unwrap(),
+            lvl: b["lvl"].as_i64().unwrap_or(0),
+            state: b["state"].as_str().unwrap_or("kNormal").to_string(),
+            planned: b["planned"].as_bool().unwrap_or(false),
+        })
+        .collect()
+}
+
+fn pos_json(l: &[Bld]) -> Value {
+    Value::Array(l.iter().map(|b| json!([b.x, b.y, b.rot])).collect())
+}
+
+fn launch_json(l: &Option<Launch>) -> Value {
+    match l {
+        Some(l) => json!([l.x, l.aim, l.order]),
+        None => Value::Null,
+    }
+}
+
+/// Progress of one seed as it happens.
+enum Prog<'a> {
+    /// protocol 1: layout.search's own text line every 10 s
+    Text,
+    /// protocol 2: a JSON event every progress_s
+    Json(&'a (dyn Fn(Value) + Sync), f64),
+}
+
+/// The scoring context of a request's opts `o` (layout.py's CONF opts) at `launch`.
+fn ctx_of(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, o: &Value, launch: &Launch) -> ScoreCtx {
+    let save_launch = launch_of(&rq["save_launch"]);
+    let f = |k: &str| o.get(k).and_then(|x| x.as_f64());
+    let staff = o.get("staff").and_then(|s| s.as_object()).map(|m| {
+        m.iter().map(|(k, v)| (k.parse::<i64>().unwrap(), v.as_str().unwrap().to_string())).collect::<std::collections::BTreeMap<_, _>>()
+    });
+    let ctx = make_ctx(
+        gd.clone(),
+        town.clone(),
+        &CtxOpts {
+            launch: Some(launch.clone()),
+            save_launch: Some(save_launch),
+            lookahead_levels: f("lookahead_levels"),
+            harvests_per_hour: f("harvests_per_hour"),
+            harvest_cycle_s: f("harvest_cycle_s"),
+            values: rq["values"].as_object().map(|m| m.iter().map(|(k, v)| (k.clone(), v.as_f64().unwrap())).collect()),
+            harvest_model: o.get("harvest_model").and_then(|x| x.as_str()).and_then(HarvestModel::parse),
+            harvest_runs: o.get("harvest_runs").and_then(|x| x.as_u64()).map(|x| x as usize),
+            aim: o.get("aim").and_then(|x| x.as_str()).and_then(AimMode::parse),
+            aim_deg: f("aim_deg"),
+            aim_dist: o.get("aim_dist").and_then(|x| x.as_str()).and_then(Dist::parse),
+            staff: Some(staff.unwrap_or_default()),
+            wheat_touch: f("wheat_touch"),
+            fps: f("fps"), // the player's frame rate (layout.py FRAME); engine-rs's default only when unknown
+            frame_jitter: f("frame_jitter"),
+            frame_double: f("frame_double"),
+            frame_triple: f("frame_triple"),
+            goal: o.get("goal").and_then(|x| x.as_str()).and_then(Goal::parse),
+            goal_weight: f("goal_weight"),
+            site_min_bp: f("site_min_bp"),
+            rules: bxp_engine::economy::RuleOpts::from_json(o), // the 3 Dec rules' settings (economy.DEFAULT_OPTS keys)
+            ..Default::default()
+        },
+    );
+    if let Some(x) = f("aim_x") {
+        ctx.aim_x.set(Some(x)); // world units, as layout.py's CONF
+    }
+    let mut ctx = ctx;
+    ctx.reuse = o.get("reuse").and_then(|x| x.as_bool()).unwrap_or(true);
+    ctx.screen = o.get("screen").and_then(|x| x.as_bool()).unwrap_or(true);
+    // the search's pocket guard (layout.py's CONF opts pocket_guard): search.rs Scorer::traps -> pocket::guard_traps
+    ctx.pocket_guard = o.get("pocket_guard").and_then(|x| x.as_bool()).unwrap_or(false);
+    // Gatherer's Huts (gatherer.rs): layout.py's CONF opts hut_aim {building id: degrees} and hut_aim_mode
+    bxp_engine::gatherer::set_opts(&mut ctx, o);
+    ctx.wedge = o.get("wedge").and_then(|x| x.as_bool()).unwrap_or(false); // the wedge prototype (wedge.rs)
+    ctx
+}
+
+/// One seed's search: `rq` the common request, `spec` the seed's own part ({seed, start?, launch?, opts?}).
+/// Returns (result JSON, layout.search's "done" line).
+fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog: &Prog) -> (Value, String) {
+    let mut opts = rq["opts"].as_object().cloned().unwrap_or_default();
+    if let Some(o) = spec.get("opts").and_then(|o| o.as_object()) {
+        for (k, v) in o {
+            opts.insert(k.clone(), v.clone());
+        }
+    }
+    let o = Value::Object(opts);
+    let launch = launch_of(spec.get("launch").filter(|v| !v.is_null()).unwrap_or(&rq["launch"]));
+    let ctx = ctx_of(gd, town, rq, &o, &launch);
+    let f = |k: &str| o.get(k).and_then(|x| x.as_f64());
+    let start = blds_of(spec.get("start").filter(|v| !v.is_null()).unwrap_or(&rq["start"]));
+    let base = blds_of(&rq["base"]);
+    let tiles: Tiles = rq["tiles"].as_array().unwrap().iter().map(|t| tkey(t[0].as_i64().unwrap(), t[1].as_i64().unwrap())).collect();
+    let sim = sim_mode(&ctx);
+    let tune = if sim && rq["tune_launch"].as_bool().unwrap_or(true) {
+        Some(Tune { launch: bxp_engine::sim::full_launch(town, &launch), xr: bxp_engine::sim::launch_range(&tiles), mv: bxp_engine::sim::launch_move })
+    } else {
+        None
+    };
+    let iters = rq["iters"].as_u64().filter(|x| *x > 0);
+    let seed = spec["seed"].as_i64().unwrap_or(1);
+    let every_ms = match prog {
+        Prog::Text => 10000.0,
+        Prog::Json(_, s) => s * 1000.0,
+    };
+    let mut last = 0.0;
+    let r = anneal(
+        gd,
+        &start,
+        &tiles,
+        &base,
+        &mut |l| lay::make_scorer(&ctx, &tiles, &base, l),
+        AnnealOpts {
+            seed: seed as u32,
+            iters,
+            seconds: if iters.is_some() { None } else { Some(rq["seconds"].as_f64().unwrap_or(100.0)) },
+            movable: rq["movable"].as_array().map(|a| a.iter().map(|x| x.as_i64().unwrap()).collect()),
+            tune,
+            screen: lay::screen_of(&ctx, f("screen_z")),
+            keep_bests: rq["keep_bests"].as_u64().unwrap_or(40) as usize,
+            keep_clean: rq["keep_clean"].as_u64().unwrap_or(20) as usize,
+            repair: Some(bxp_engine::score::repair_info(&ctx, &start)),
+            ..Default::default()
+        },
+        &mut |p| {
+            if p.elapsed_ms - last >= every_ms {
+                last = p.elapsed_ms;
+                match prog {
+                    Prog::Text => println!(
+                        "  {}s iter {} T={} current={} best={}",
+                        lpad(&py_fmt_f(p.elapsed_ms / 1000.0, 0), 5),
+                        lpad(&p.iters.to_string(), 6),
+                        ff(p.temperature, 2, 6),
+                        ff(p.current, 1, 9),
+                        ff(p.best, 1, 9)
+                    ),
+                    Prog::Json(emit, _) => emit(json!({"ev": "progress", "seed": seed, "elapsed_s": p.elapsed_ms / 1000.0,
+                        "iters": p.iters, "temperature": p.temperature, "current": p.current, "best": p.best})),
+                }
+            }
+        },
+    );
+    let hs = r.harvest.unwrap_or_default();
+    let secs = r.elapsed_ms / 1000.0;
+    let mut extra = String::new();
+    if hs.runs > 0 {
+        extra = format!("; harvest runs {}, {}% reused", hs.runs, py_fmt_f(100.0 * hs.reused as f64 / hs.runs as f64, 0));
+        if lay::screen_of(&ctx, None).is_some() {
+            extra += &format!("; screen rejected {} of {} scored trials", r.screened, r.screened + r.full_evals);
+        }
+    }
+    let done = format!(
+        "  done: {} iterations, best {} ({} trial moves/s{}) [rust]",
+        r.iters,
+        py_fmt_f(r.score, 1),
+        py_fmt_f(r.iters as f64 / secs.max(1e-9), 0),
+        extra
+    );
+    let out = json!({
+        "seed": seed,
+        "ids": r.layout.iter().map(|b| b.id).collect::<Vec<_>>(),
+        "origin": spec.get("origin").cloned().unwrap_or(Value::Null),
+        "layout": pos_json(&r.layout), "score": r.score, "launch": launch_json(&r.launch), "iters": r.iters, "seconds": secs,
+        "harvest": {"runs": hs.runs, "reused": hs.reused, "evals": hs.evals}, "screened": r.screened, "full_evals": r.full_evals,
+        "clean": r.clean,
+        "bests": r.bests.iter().map(|(l, s, ln)| json!({"pos": pos_json(l), "score": s, "launch": launch_json(ln)})).collect::<Vec<_>>(),
+        "staff": ctx.staff.borrow().iter().map(|(k, v)| (k.to_string(), Value::from(v.clone()))).collect::<Map<String, Value>>(),
+    });
+    (out, done)
+}
+
+/// The seed source (seed_hook.rs, seeds.rs) gives each seed without its own `start` a start layout, launch and origin;
+/// when it cannot (a build without the feature, an error) the seeds keep the request's start, and a log line says so.
+fn strategy_specs(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, specs: &mut [Value]) {
+    let todo: Vec<usize> = (0..specs.len()).filter(|&k| specs[k].get("start").is_none_or(|v| v.is_null())).collect();
+    if todo.is_empty() {
+        return;
+    }
+    let launch = launch_of(&rq["launch"]);
+    let ctx = ctx_of(gd, town, rq, &rq["opts"], &launch);
+    let start = blds_of(&rq["start"]);
+    let base = blds_of(&rq["base"]);
+    let tiles: Tiles = rq["tiles"].as_array().unwrap().iter().map(|t| tkey(t[0].as_i64().unwrap(), t[1].as_i64().unwrap())).collect();
+    let seeds: Vec<u32> = todo.iter().map(|&k| specs[k]["seed"].as_i64().unwrap_or(1) as u32).collect();
+    let tms = rq["strategy_table_ms"].as_f64().unwrap_or(seed_hook::TABLE_MS);
+    let ttr = rq["strategy_table_trials"].as_u64().unwrap_or(0) as usize;
+    let say = |m: String| println!("{}", json!({"ev": "log", "text": m}));
+    match seed_hook::strategy_starts(&ctx, &start, &tiles, &base, &launch, &seeds, tms, ttr, &mut |m| say(m)) {
+        Ok(ss) => {
+            for (&k, s) in todo.iter().zip(ss) {
+                let sp = specs[k].as_object_mut().unwrap();
+                sp.insert("start".into(), Value::Array(s.layout.iter().map(|b| json!({"id": b.id, "type": b.ty, "x": b.x, "y": b.y,
+                    "rot": b.rot, "lvl": b.lvl, "state": b.state, "planned": b.planned})).collect()));
+                sp.insert("launch".into(), launch_json(&Some(s.launch)));
+                sp.insert("origin".into(), json!(s.origin));
+            }
+        }
+        Err(e) => say(format!("note: strategy seeds off: {e}; the seeds start from the request's start")),
+    }
+}
+
+/// Seeds that name their strategy (`"strategy": "hub"`, no `start`; layout.py's default path asks for Fortress hubs
+/// this way): the seed source gives each its start, launch and origin (seeds::named_starts); a seed whose strategy
+/// does not fit keeps the request's start, and a log line says so.
+fn named_specs(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, specs: &mut [Value]) {
+    let todo: Vec<usize> = (0..specs.len())
+        .filter(|&k| specs[k].get("strategy").and_then(|v| v.as_str()).is_some() && specs[k].get("start").is_none_or(|v| v.is_null()))
+        .collect();
+    if todo.is_empty() {
+        return;
+    }
+    let launch = launch_of(&rq["launch"]);
+    let ctx = ctx_of(gd, town, rq, &rq["opts"], &launch);
+    let start = blds_of(&rq["start"]);
+    let base = blds_of(&rq["base"]);
+    let tiles: Tiles = rq["tiles"].as_array().unwrap().iter().map(|t| tkey(t[0].as_i64().unwrap(), t[1].as_i64().unwrap())).collect();
+    let named: Vec<(u32, String)> =
+        todo.iter().map(|&k| (specs[k]["seed"].as_i64().unwrap_or(1) as u32, specs[k]["strategy"].as_str().unwrap().to_string())).collect();
+    let tms = rq["strategy_table_ms"].as_f64().unwrap_or(seed_hook::TABLE_MS);
+    let ttr = rq["strategy_table_trials"].as_u64().unwrap_or(0) as usize;
+    let say = |m: String| println!("{}", json!({"ev": "log", "text": m}));
+    match seed_hook::named_starts(&ctx, &start, &tiles, &base, &launch, &named, tms, ttr, &mut |m| say(m)) {
+        Ok(ss) => {
+            for (&k, s) in todo.iter().zip(ss) {
+                let Some(s) = s else { continue };
+                let sp = specs[k].as_object_mut().unwrap();
+                sp.insert("start".into(), Value::Array(s.layout.iter().map(|b| json!({"id": b.id, "type": b.ty, "x": b.x, "y": b.y,
+                    "rot": b.rot, "lvl": b.lvl, "state": b.state, "planned": b.planned})).collect()));
+                sp.insert("launch".into(), launch_json(&Some(s.launch)));
+                sp.insert("origin".into(), json!(s.origin));
+            }
+        }
+        Err(e) => say(format!("note: named strategy seeds off: {e}; those seeds start from the request's start")),
+    }
+}
+
+fn panic_text(e: &(dyn std::any::Any + Send)) -> String {
+    e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_else(|| "panic".into())
+}
+
+/// `bxp anneal --request FILE [--out FILE]` (see the module comment).
+pub(crate) fn cmd_anneal(args: &[String]) -> i32 {
+    let gd = game_data();
+    let rq = read_json(opt(args, "--request").expect("--request FILE"));
+    let town = Arc::new(Town::from_value(read_json(rq["save"].as_str().unwrap())).unwrap());
+    let Some(mut specs) = rq.get("seeds").and_then(|s| s.as_array()).cloned() else {
+        // protocol 1: one search, text progress, the result to --out (or stdout)
+        let (out, done) = run_seed(&gd, &town, &rq, &json!({"seed": rq["seed"]}), &Prog::Text);
+        println!("{done}");
+        match opt(args, "--out") {
+            Some(p) => std::fs::write(p, out.to_string()).unwrap(),
+            None => println!("{}", out),
+        }
+        return 0;
+    };
+    let jobs = (rq["jobs"].as_u64().unwrap_or(1) as usize).clamp(1, specs.len().max(1));
+    if rq["strategy_seeds"].as_bool().unwrap_or(false) {
+        strategy_specs(&gd, &town, &rq, &mut specs);
+    } else {
+        named_specs(&gd, &town, &rq, &mut specs);
+    }
+    let progress_s = rq["progress_s"].as_f64().unwrap_or(10.0);
+    let stdout = Mutex::new(std::io::stdout());
+    let emit = |v: Value| {
+        let mut o = stdout.lock().unwrap();
+        let _ = writeln!(o, "{v}");
+        let _ = o.flush();
+    };
+    let t0 = Instant::now();
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(jobs).build().unwrap();
+    let results: Vec<Option<Value>> = pool.install(|| {
+        specs
+            .par_iter()
+            .with_max_len(1) // one seed per task: seeds start in request order as threads free up
+            .map(|spec| {
+                let seed = spec["seed"].as_i64().unwrap_or(1);
+                emit(json!({"ev": "start", "seed": seed, "thread": rayon::current_thread_index()}));
+                let prog = Prog::Json(&emit, progress_s);
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_seed(&gd, &town, &rq, spec, &prog))) {
+                    Ok((out, done)) => {
+                        emit(json!({"ev": "done", "seed": seed, "text": done}));
+                        emit(json!({"ev": "result", "seed": seed, "result": out}));
+                        Some(out)
+                    }
+                    Err(e) => {
+                        emit(json!({"ev": "error", "seed": seed, "error": panic_text(&*e)}));
+                        None
+                    }
+                }
+            })
+            .collect()
+    });
+    let iters: u64 = results.iter().flatten().map(|r| r["iters"].as_u64().unwrap_or(0)).sum();
+    emit(json!({"ev": "end", "seeds": specs.len(), "jobs": jobs, "seconds": t0.elapsed().as_secs_f64(), "iters": iters}));
+    if let Some(p) = opt(args, "--out") {
+        std::fs::write(p, json!({"results": results}).to_string()).unwrap();
+    }
+    if results.iter().all(|r| r.is_some()) {
+        0
+    } else {
+        1
+    }
+}

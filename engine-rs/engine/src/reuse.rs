@@ -14,7 +14,7 @@ use crate::bits::bit;
 use crate::economy::{needs_bp, StockParam};
 use crate::geometry::{bounces, Bld, Tiles};
 use crate::harvest::{
-    aggregate_runs, run_full, town_bonuses, Effect, Ensemble, Field, LaunchXY, Pack, PackBuilder, RunCore,
+    aggregate_runs_trap, run_full, town_bonuses, Effect, Ensemble, Field, LaunchXY, Pack, PackBuilder, RunCore,
     RunScratch, Seen, StockDraws,
 };
 use crate::score::ScoreCtx;
@@ -326,7 +326,7 @@ impl StageHarvest {
                     let (lx, [ax, ay]) = lk[k];
                     let mut seen = Seen::new(pk);
                     let r = run_full(pk, lx, ax, ay, k as u64, false, Some(&held), &mut self.scratch, Some(&mut seen), None);
-                    Rc::new(Entry { r: RunCore { bounces: r.bounces, took: r.took, bp: r.bp, gold: r.gold }, seen })
+                    Rc::new(Entry { r: RunCore::of(r), seen })
                 }
             };
             nw.runs[k] = Some(got.clone());
@@ -335,7 +335,9 @@ impl StageHarvest {
         }
         nw.complete = nw.runs.iter().all(|e| e.is_some());
         self.last = Some(Rc::new(nw));
-        let hv = Rc::new(aggregate_runs(&self.res, self.n, results.iter().map(|e| &e.r)));
+        let rule = if ctx.check_runs.get().filter(|c| *c > 0).is_some() { None } else { crate::sim::trap_rule(ctx, &self.res) };
+        let refs: Vec<&RunCore> = results.iter().map(|e| &e.r).collect();
+        let hv = Rc::new(aggregate_runs_trap(&self.res, self.n, &refs, rule.as_ref()));
         self.last_hv = Some(hv.clone());
         hv
     }

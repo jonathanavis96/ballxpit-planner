@@ -169,6 +169,24 @@ Additions for the one-click helper (2 December, `site-helper`; optional for the 
   `proof: HMAC-SHA256(token, "client|" + nonce)` and gets `{ code }` (`401` otherwise; a nonce works once, for 60 s).
   Both refuse any request with an `Origin` (`403`): they are not for pages.
 
+Additions for the self-updating .exe (3 December, `helper-update`; optional for the app, nothing above changed):
+
+- `GET /api/status` also returns `update` (also alone at `GET /api/update`): `{ version, active, auto, phase,
+  latest, available, staged, checked_at, updated: { from, to, at } | null, failed: { version, at, why } | null,
+  error }`. `active` is false for a run from source (only the packaged .exe updates itself). `available` is a newer
+  version from the site's signed manifest that has not failed before; `staged` means it is downloaded and checked and
+  installs the next time no job runs (`phase` goes `restarting`, the helper is gone for a few seconds and comes back on
+  the same port with the same token).
+- `POST /api/update { auto?: bool, check?: true, install?: true }`: `auto` switches automatic updates on or off (kept
+  in config.json as `auto_update`, default on); `check` looks for one now; `install` downloads and installs the
+  available version between jobs even with `auto` off (`409` when there is none, or for a run from source). Answers
+  the `update` object.
+- The manifest is `https://ballxpit.alldonesites.com/download/helper.json` (`update_url` in the config overrides it):
+  `{ version, url, sha256, size, published, signature }`, `signature` = base64 Ed25519 over
+  `"ballxpit-helper update v1\nversion=<v>\nsha256=<hex>\nsize=<n>\n"`, made by the release workflow with the
+  Actions secret `HELPER_UPDATE_SIGNING_KEY` (packaging/sign_manifest.py) and checked against the key built into the
+  helper (helper/update.py `PUBLIC_KEYS`).
+
 ## 3. Web app (`web/app/`)
 
 - Works with **no helper**: the user drops in `meta1.yankai`, edits and optimises in the browser, and downloads the new

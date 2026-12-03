@@ -13,3 +13,7 @@
   Content-Type: application/vnd.microsoft.portable-executable
   Content-Disposition: attachment; filename="ballxpit-helper.exe"
   Cache-Control: public, max-age=300, must-revalidate
+# The signed self-update manifest installed helpers check (helper/update.py): short cache, revalidated with its ETag.
+/download/helper.json
+  Content-Type: application/json
+  Cache-Control: public, max-age=60, must-revalidate

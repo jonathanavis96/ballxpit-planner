@@ -9,12 +9,14 @@ license.workspace = true
 name = "bxp_engine"
 
 [features]
-default = []
+default = ["strategy-seeds"]
 # rayon threads for parallel searches (native only; WASM uses Web Workers instead)
 parallel = ["dep:rayon"]
+# the search's seed source, engine-rs/engine/src/seeds.rs (seed_hook.rs); on by default since seeds.rs landed (main, #50)
+strategy-seeds = []
 
 [dependencies]
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 indexmap = { version = "2", features = ["serde"] }
 rustc-hash = "2"

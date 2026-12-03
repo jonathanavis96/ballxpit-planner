@@ -8,11 +8,15 @@
 
 pub mod bits;
 pub mod cadence;
+pub mod calib;
+pub mod caps;
 pub mod decode;
 pub mod economy;
 pub mod fastscore;
 pub mod fdlibm;
 pub mod gamedata;
+pub mod gatherer;
+pub mod keep;
 pub mod geometry;
 pub mod harvest;
 pub mod helper;
@@ -26,10 +30,13 @@ pub mod rng;
 pub mod rules;
 pub mod score;
 pub mod search;
+pub mod seed_hook;
 pub mod seeds;
 pub mod sim;
 pub mod town;
+pub mod towntick;
 pub mod upgrades;
+pub mod wedge;
 pub mod writer;
 
 pub use gamedata::GameData;

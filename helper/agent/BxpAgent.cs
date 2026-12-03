@@ -37,6 +37,8 @@ public static class BxpAgent {
   [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
+  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT p);
+  [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint flags);
   [DllImport("user32.dll")] static extern void mouse_event(uint f, uint dx, uint dy, uint d, UIntPtr e);
   [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte sc, uint fl, UIntPtr e);
   [DllImport("user32.dll")] static extern uint MapVirtualKey(uint c, uint t);
@@ -88,7 +90,15 @@ public static class BxpAgent {
     int rc = 0;
     try {
       var listener = new TcpListener(IPAddress.Loopback, port);
-      listener.Start(1);
+      try { listener.Start(1); }
+      catch (SocketException e) {
+        // a port in a range Windows reserves (10013, access denied) or one already taken (10048): the relay reads this
+        // marker from the ready file and tells the client, which retries on another port; any other failure is fatal
+        if (e.ErrorCode != 10013 && e.ErrorCode != 10048) throw;
+        Log("bind refused on port " + port + ": " + e.ErrorCode + " " + e.Message);
+        File.WriteAllText(readyPath, "bind-refused " + e.ErrorCode + " " + e.Message);
+        return 5;
+      }
       File.WriteAllText(readyPath, Process.GetCurrentProcess().Id + " " + port);  // the relay waits for this
       var ar = listener.BeginAcceptTcpClient(null, null);
       if (!ar.AsyncWaitHandle.WaitOne(60000)) { Log("nobody connected within 60 s"); listener.Stop(); return 2; }
@@ -405,6 +415,16 @@ public static class BxpAgent {
     return b;
   }
   static byte[] Png(Bitmap b) { using (var ms = new MemoryStream()) { b.Save(ms, ImageFormat.Png); return ms.ToArray(); } }
+  // a look that is only classified (helper/harvest.py, pause.py): JPEG quality 92, about 25 ms and 1 MB for the game
+  // monitor against the PNG's 0.35 s and 8 MB (3 Dec); the templates read it within 0.005 NCC of the PNG
+  static byte[] Jpg(Bitmap b, int quality) {
+    var enc = Array.Find(ImageCodecInfo.GetImageEncoders(), c => c.FormatID == ImageFormat.Jpeg.Guid);
+    using (var ps = new EncoderParameters(1)) {
+      ps.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, (long)Math.Max(30, Math.Min(100, quality)));
+      using (var ms = new MemoryStream()) { b.Save(ms, enc, ps); return ms.ToArray(); }
+    }
+  }
+  static byte[] Encode(Bitmap b, string fmt) { return fmt == "jpg" ? Jpg(b, 92) : Png(b); }
   // a point of the monitor shot (0 .. Mon.Width-1, 0 .. Mon.Height-1) as a desktop point; anything else is refused
   static Point OnMon(int x, int y) {
     if (x < 0 || y < 0 || x >= Mon.Width || y >= Mon.Height)
@@ -440,6 +460,37 @@ public static class BxpAgent {
       r["w"] = ow; r["h"] = oh; r["type"] = "image/jpeg";
       using (var ms = new MemoryStream()) { o.Save(ms, enc, ps); return ms.ToArray(); }
     }
+  }
+  static Point SkipPt(Tuple<IntPtr, Rectangle> w, double[] f) {
+    return new Point(w.Item2.Left + (int)(f[0] * w.Item2.Width), w.Item2.Top + (int)(f[1] * w.Item2.Height));
+  }
+  // the game window itself (not a window over it: a Steam popup, his own) is the one under the splash click point
+  static bool GameAt(Tuple<IntPtr, Rectangle> w, double[] f) {
+    var sp = SkipPt(w, f); var p = new POINT { X = sp.X, Y = sp.Y };
+    var h = WindowFromPoint(p);
+    return h != IntPtr.Zero && GetAncestor(h, 2) == w.Item1;  // GA_ROOT
+  }
+  static void Gate(Dictionary<string, object> r, string why) {  // how often each gate held the splash click back
+    if (!r.ContainsKey("splash_gates")) r["splash_gates"] = new Dictionary<string, object>();
+    var g = (Dictionary<string, object>)r["splash_gates"];
+    g[why] = (g.ContainsKey(why) ? Convert.ToInt32(g[why]) : 0) + 1;
+  }
+  // one splash click, re-checked after the move: the point in the game window and on the game monitor, the cursor on the
+  // game monitor before (never taken from the other monitor, where he may be working) and still at the point after,
+  // the game window unchanged and still the window under the point. Returns null when clicked, else why not.
+  static string SplashClick(Tuple<IntPtr, Rectangle> w, double[] f) {
+    var pt = SkipPt(w, f);
+    if (!Mon.Contains(pt) || !w.Item2.Contains(pt)) return "point off the game window";
+    POINT c; GetCursorPos(out c);
+    if (!Mon.Contains(new Point(c.X, c.Y))) return "cursor off the game monitor";
+    SetCursorPos(pt.X, pt.Y); Thread.Sleep(100);
+    GetCursorPos(out c); var w2 = GameWin();
+    if (c.X != pt.X || c.Y != pt.Y) return "cursor moved";
+    if (w2 == null || w2.Item1 != w.Item1 || w2.Item2 != w.Item2 || !GameAt(w, f)) return "window changed";
+    GetCursorPos(out c);  // once more, right before the press
+    if (c.X != pt.X || c.Y != pt.Y) return "cursor moved";
+    mouse_event(2, 0, 0, 0, UIntPtr.Zero); Thread.Sleep(80); mouse_event(4, 0, 0, 0, UIntPtr.Zero);
+    return null;
   }
   static void Click(int x, int y) {
     SetCursorPos(x, y); Thread.Sleep(300);
@@ -477,11 +528,44 @@ public static class BxpAgent {
     var m = (Dictionary<string, object>)q["menu"]; int poll = Int(q, "poll_ms", 150);
     r["menu_after"] = null; r["clicked"] = false; r["gone_after"] = null; r["window"] = null; r["click"] = null;
     var sw = Stopwatch.StartNew(); Tuple<IntPtr, Rectangle> w;
+    // skip_splash [fx, fy]: the game's splash (logo, health notice) ends at any button release (MainMenuUI.MyUpdate:
+    // IsRunningSplashScreen and Rewired GetAnyButtonUp -> _skipSplash). Clicked there (window fractions, empty background
+    // on the main menu) every 400 ms until the menu shows, but only once the game's own black loading screen has shown
+    // with the click point in the game window on the game monitor and the game the window under it: never a click on
+    // another window or the desktop
+    double[] skip = q.ContainsKey("skip_splash") && q["skip_splash"] != null ? Dbls(q["skip_splash"]) : null;
+    if (skip != null && (skip.Length != 2 || skip[0] < 0.05 || skip[0] > 0.95 || skip[1] < 0.05 || skip[1] > 0.95))
+      throw new Exception("skip_splash must be two window fractions within 0.05 .. 0.95");
+    bool armed = false; int skips = 0; var lastSkip = Stopwatch.StartNew();
     while (sw.ElapsedMilliseconds < Int(q, "menu_timeout", 180) * 1000L) {
       if (MenuNow(m, out w)) { r["menu_after"] = Math.Round(sw.ElapsedMilliseconds / 1000.0, 2); break; }
       if (w != null && !Mon.Contains(w.Item2)) { r["off_monitor"] = true; break; }
+      // at most 8 clicks (~4 s from the black screen: the splash only; live 11:08 the menu showed 3 s after arming),
+      // so a screen that is not the expected menu (a modal, another layout) never gets a run of blind clicks
+      if (skip != null && armed && skips >= 8) { }
+      else if (skip != null && w != null && !(Mon.Contains(w.Item2) && w.Item2.Contains(SkipPt(w, skip)))) {
+        Gate(r, "click point not in the game window on the game monitor");
+        r["splash_window_seen"] = new int[] { w.Item2.Left, w.Item2.Top, w.Item2.Width, w.Item2.Height };
+      }
+      else if (skip != null && w != null && !GameAt(w, skip)) Gate(r, "another window over the click point");
+      else if (skip != null && w != null) {
+        if (!armed) {
+          var bk = Grab(w.Item2); double sum = 0; int n = 0;
+          try { for (int i = 1; i < 16; i++) for (int j = 1; j < 9; j++) {
+            var c = bk.GetPixel(bk.Width * i / 16, bk.Height * j / 9); sum += (c.R + c.G + c.B) / 3.0; n++; } }
+          finally { bk.Dispose(); }
+          if (sum / n < 10) { armed = true; r["splash_armed_after"] = Math.Round(sw.ElapsedMilliseconds / 1000.0, 2); }
+          else Gate(r, "no black loading screen yet");
+        }
+        if (armed && lastSkip.ElapsedMilliseconds >= 400) {
+          string why = SplashClick(w, skip);
+          if (why == null) skips++; else r["splash_skipped_click"] = why;
+          lastSkip.Restart();
+        }
+      }
       Thread.Sleep(poll);
     }
+    r["splash_clicks"] = skips;
     if (r["menu_after"] != null && Bool(q, "click", true)) {
       Thread.Sleep(Int(q, "settle_ms", 1000));
       if (MenuNow(m, out w)) {
@@ -502,7 +586,7 @@ public static class BxpAgent {
     w = GameWin();
     Rectangle shot = Mon;
     if (w != null && Mon.Contains(w.Item2)) { r["window"] = new int[] { w.Item2.Left, w.Item2.Top, w.Item2.Width, w.Item2.Height }; shot = w.Item2; }
-    var bb = Grab(shot); try { return Png(bb); } finally { bb.Dispose(); }
+    var bb = Grab(shot); try { return Encode(bb, Str(q, "shot_fmt", "png")); } finally { bb.Dispose(); }
   }
 
   // harvest-job steps (host.py PS_STEPS), game-monitor pixels
@@ -526,8 +610,8 @@ public static class BxpAgent {
       var s = (ArrayList)o; string op = Convert.ToString(s[0]);
       Func<int, int> I = delegate(int i) { return Convert.ToInt32(s[i]); };
       if (op == "move") { SetCursorPos(Mon.Left + I(1), Mon.Top + I(2)); Thread.Sleep(I(3)); }
-      else if (op == "shot") {
-        var b = Grab(Mon); byte[] png; try { png = Png(b); } finally { b.Dispose(); }
+      else if (op == "shot") {  // shot NAME [png|jpg]
+        var b = Grab(Mon); byte[] png; try { png = Encode(b, s.Count > 2 ? Convert.ToString(s[2]) : "png"); } finally { b.Dispose(); }
         data.Write(png, 0, png.Length); shots.Add(Convert.ToString(s[1])); sizes.Add(png.Length);
       }
       else if (op == "click") { Click(Mon.Left + I(1), Mon.Top + I(2)); times["click"] = Now(); Thread.Sleep(I(3)); }
@@ -685,12 +769,19 @@ public static class BxpAgent {
   const uint PROCESS_VM_READ = 0x0010, PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
   static IntPtr MemH = IntPtr.Zero; static long MemGA; static int MemPid;
   static Dictionary<string, object> MemL;
-  // one trace run: its own stop flag, buffers and counters, so a thread that outlives a timed-out stop can neither
-  // write into the next run nor be woken by it
+  // One trace run: its own stop flag, buffers and counters, so a thread that outlives a timed-out stop can neither
+  // write into the next run nor be woken by it. Neither reader allocates per sample (a collection stops every thread
+  // of the agent: the trace of n-20261203-0833 counted ~3 gen-2 collections a second and 678 gaps over 8 ms): each
+  // writes ints into its own buffer, allocated once at the start (the sample thread Rec, the frame reader DRec, 7 ints
+  // a frame, sized for 1200 frames a second), and publishes its count only once a whole sample is in; the text is made
+  // at the stop (MemTraceStop -> MemText).
   class MemRun {
-    public volatile bool Stop; public bool Taken; public double T0;
-    public readonly StringBuilder Out = new StringBuilder(), FOut = new StringBuilder();
-    public long Samples, Torn, Frames; public volatile string Err; public volatile string FrameTimer;
+    public volatile bool Stop; public bool Taken, Pos; public double T0; public string Head;
+    public int[] Rec, DRec;
+    public int RecN, DRecN;
+    public readonly List<string> Errs = new List<string>(), FErrs = new List<string>();
+    public long Samples, Torn, Frames, Full, FramesFull; public volatile string Err; public volatile string FrameTimer;
+    public MemRun(int maxMs) { Rec = new int[8 << 20]; DRec = new int[7 * Math.Max(200000, maxMs / 1000 * 1200)]; }
     public Thread T, FT;
     public bool Alive() { return (T != null && T.IsAlive) || (FT != null && FT.IsAlive); }
   }
@@ -700,12 +791,12 @@ public static class BxpAgent {
   static int L(string k) { object v; if (MemL == null || !MemL.TryGetValue(k, out v)) throw new Exception("mem layout has no " + k); return Convert.ToInt32(v); }
   static long LL(string k) { object v; if (MemL == null || !MemL.TryGetValue(k, out v)) throw new Exception("mem layout has no " + k); return Convert.ToInt64(v); }
 
-  static byte[] MemRead(long addr, int n) {
+  static byte[] MemRead(long addr, int n) { var b = new byte[n]; MemReadInto(addr, b, n); return b; }
+  static void MemReadInto(long addr, byte[] b, int n) {  // into the caller's buffer: no allocation unless it fails
     if (addr <= 0x10000) throw new Exception("null pointer read at 0x" + addr.ToString("X"));
-    var b = new byte[n]; IntPtr got;
+    IntPtr got;
     if (!ReadProcessMemory(MemH, new IntPtr(addr), b, new IntPtr(n), out got) || got.ToInt64() != n)
       throw new Exception("read failed at 0x" + addr.ToString("X") + " (" + Marshal.GetLastWin32Error() + ")");
-    return b;
   }
   static long Ptr(long addr) { return BitConverter.ToInt64(MemRead(addr, 8), 0); }
   static string CStr(long addr, int max) {
@@ -777,14 +868,89 @@ public static class BxpAgent {
   static int I(byte[] b, int o) { return BitConverter.ToInt32(b, o); }
   static long P(byte[] b, int o) { return BitConverter.ToInt64(b, o); }
   static string Fs(float v) { return v.ToString("R", System.Globalization.CultureInfo.InvariantCulture); }
-  static int[] CostNums(long cost) {  // Cost.Num (int[5]) of a Cost object, or null
-    if (cost == 0) return null;
-    long arr = Ptr(cost + L("Cost_Num"));
-    if (arr == 0) return null;
-    int n = Math.Min(8, I(MemRead(arr + L("arr_len"), 4), 0));
-    var b = MemRead(arr + L("arr_items"), 4 * n); var r = new int[n];
-    for (int i = 0; i < n; i++) r[i] = I(b, 4 * i);
-    return r;
+
+  // ---- positions: Unity's native Transform (UnityPlayer.dll, Unity 6000.0; tools/unity_layout.py reads the offsets
+  // from the DLL's own Component::get_transform and Transform::GetPosition). A harvest worker's position is in no C#
+  // field (BaseMgr.MoveBalls moves it with Transform.set_position), so it is read where Unity keeps it:
+  //   managed component +m_CachedPtr -> native component; +gameObject -> native GameObject; its component array
+  //   (+components) holds the Transform first (+comp0); Transform +hierarchy -> TransformHierarchy, +index -> its slot;
+  //   hierarchy +trs -> local {pos, rot (quaternion), scale} per slot (ntrs_size bytes), +parents -> each slot's parent
+  //   (-1 at the root); world position = walk to the root: p = parent.rot * (p * parent.scale) + parent.pos.
+  // Checked before use: the native component's managed back-reference is the managed object (unless it is a tagged
+  // handle), and the Transform's own GameObject is the component's. A failed check gives no position (NaN), never a
+  // wrong one. Read-only like the rest; read at a line the trace writes anyway (not a change key: no extra lines).
+  [StructLayout(LayoutKind.Explicit)] struct FI { [FieldOffset(0)] public float f; [FieldOffset(0)] public int i; }   // a float's bits, no allocation
+  static long NativeTransform(long managed, byte[] s) { string why; return NativeTransform(managed, s, out why); }
+  static long NativeTransform(long managed, byte[] s, out string why) {   // why: the check that failed (probe only)
+    why = null;
+    MemReadInto(managed + L("uobj_cachedPtr"), s, 8); long nat = P(s, 0);
+    if (nat == 0) { why = "m_CachedPtr is 0"; return 0; }
+    MemReadInto(nat + L("ncomp_managed"), s, 8); long back = P(s, 0);   // the managed back-reference (its slot)
+    if (back != 0 && (back & 1) == 0) {
+      MemReadInto(back, s, 8);
+      if (P(s, 0) != managed) { why = "native back-reference is not the managed object"; return 0; }
+    }
+    MemReadInto(nat + L("ncomp_gameObject"), s, 8); long go = P(s, 0);
+    if (go == 0) { why = "native GameObject is 0"; return 0; }
+    MemReadInto(go + L("ngo_components"), s, 8); long arr = P(s, 0);
+    if (arr == 0) { why = "component array is 0"; return 0; }
+    MemReadInto(arr + L("ngo_comp0_ptr"), s, 8); long tf = P(s, 0);
+    if (tf == 0) { why = "first component is 0"; return 0; }
+    MemReadInto(tf + L("ncomp_gameObject"), s, 8);
+    if (P(s, 0) != go) { why = "first component's GameObject differs (not the Transform?)"; return 0; }
+    return tf;
+  }
+  // the world position of a native Transform into xyz[0..2]; false (NaN) when it cannot be read. s: >= 64 bytes.
+  static int[] NOff;   // the native offsets, looked up once per layout (WorldPos runs for every changed ball every frame)
+  static Dictionary<string, object> NOffOf;
+  static bool WorldPos(long tf, byte[] s, float[] xyz) {
+    xyz[0] = xyz[1] = xyz[2] = float.NaN;
+    if (tf == 0) return false;
+    if (NOffOf != MemL) {
+      NOff = new int[] { L("ntrs_rot"), L("ntrs_scale"), L("ntrs_size"), L("ntf_hierarchy"), L("ntf_index"), L("nth_trs"), L("nth_parents") };
+      NOffOf = MemL;
+    }
+    int oT = NOff[0], oS = NOff[1], tsz = NOff[2];
+    MemReadInto(tf + NOff[3], s, 8); long h = P(s, 0);
+    MemReadInto(tf + NOff[4], s, 4); int idx = I(s, 0);
+    if (h == 0 || idx < 0) return false;
+    MemReadInto(h + NOff[5], s, 8); long trs = P(s, 0);
+    MemReadInto(h + NOff[6], s, 8); long par = P(s, 0);
+    if (trs == 0 || par == 0) return false;
+    MemReadInto(trs + (long)idx * tsz, s, tsz);
+    double x = F(s, 0), y = F(s, 4), z = F(s, 8);
+    MemReadInto(par + 4L * idx, s, 4); int p = I(s, 0);
+    for (int depth = 0; p >= 0; depth++) {
+      if (depth > 64) return false;
+      MemReadInto(trs + (long)p * tsz, s, tsz);
+      x *= F(s, oS); y *= F(s, oS + 4); z *= F(s, oS + 8);
+      double qx = F(s, oT), qy = F(s, oT + 4), qz = F(s, oT + 8), qw = F(s, oT + 12);
+      // v' = v + 2w(q x v) + 2 q x (q x v)
+      double cx = qy * z - qz * y, cy = qz * x - qx * z, cz = qx * y - qy * x;
+      double dx = qy * cz - qz * cy, dy = qz * cx - qx * cz, dz = qx * cy - qy * cx;
+      x += 2 * (qw * cx + dx); y += 2 * (qw * cy + dy); z += 2 * (qw * cz + dz);
+      x += F(s, 0); y += F(s, 4); z += F(s, 8);
+      MemReadInto(par + 4L * p, s, 4); p = I(s, 0);
+    }
+    if (double.IsNaN(x) || double.IsInfinity(x) || double.IsNaN(y) || double.IsInfinity(y) || double.IsNaN(z) || double.IsInfinity(z))
+      return false;   // NaN, never Infinity, in the trace
+    xyz[0] = (float)x; xyz[1] = (float)y; xyz[2] = (float)z;
+    return true;
+  }
+  // every building's tile (BuildingInst.X, Y) and world position (its BuildingObj's Transform): "id,X,Y,wx,wy" each;
+  // ties a worker's position to the town's tiles (python3 -m helper mem-probe fits the map)
+  static List<string> BuildingPositions(List<long> blds) {
+    var outp = new List<string>(); var s = new byte[64]; var xyz = new float[3];
+    int oX = L("BuildingInst_X"), oY = L("BuildingInst_Y"), oObj = L("BuildingInst_Obj"), oId = L("BuildingInst_Id");
+    foreach (var k in blds) {
+      var b = MemRead(k, Math.Max(oObj + 8, oY + 4));
+      long obj = P(b, oObj); long tf = 0;
+      try { if (obj != 0) { Expect(obj, "BuildingObj"); tf = NativeTransform(obj, s); } } catch (Exception) { tf = 0; }
+      try { WorldPos(tf, s, xyz); } catch (Exception) { xyz[0] = xyz[1] = float.NaN; }
+      outp.Add(I(b, oId).ToString(System.Globalization.CultureInfo.InvariantCulture) + "," + Fs(F(b, oX)) + "," + Fs(F(b, oY)) +
+               "," + Fs(xyz[0]) + "," + Fs(xyz[1]));
+    }
+    return outp;
   }
 
   static byte[] MemProbe(Dictionary<string, object> q, Dictionary<string, object> r) {
@@ -796,12 +962,41 @@ public static class BxpAgent {
     r["game_time"] = F(tb, L("TimeMgr_gameTime")); r["game_dt"] = F(tb, L("TimeMgr_gameDeltaTime"));
     r["game_fixed_dt"] = F(tb, L("TimeMgr_gameFixedDeltaTime"));
     long balls = P(bb, L("BaseMgr_ActiveBalls"));
-    r["balls"] = balls == 0 ? 0 : ListItems(balls, "BallObj").Length;
+    var bls = balls == 0 ? new long[0] : ListItems(balls, "BallObj");
+    r["balls"] = bls.Length;
     var blds = AllBuildings(); r["buildings"] = blds.Count;
     var ids = new List<int>();
     foreach (var x in blds) ids.Add(I(MemRead(x + L("BuildingInst_Id"), 4), 0));
     ids.Sort(); r["building_ids"] = ids;
     r["read_ms"] = sw.Elapsed.TotalMilliseconds;
+    if (MemL.ContainsKey("ntf_hierarchy")) {   // positions (a layout without the native offsets: an older helper)
+      var sw2 = Stopwatch.StartNew();
+      r["building_positions"] = BuildingPositions(blds);
+      var bp = new List<string>(); var s = new byte[64]; var xyz = new float[3];
+      foreach (var b in bls) {
+        if (b == 0) continue;
+        long tf = 0; try { tf = NativeTransform(b, s); WorldPos(tf, s, xyz); } catch (Exception) { xyz[0] = xyz[1] = float.NaN; }
+        bp.Add("0x" + b.ToString("X") + "," + Fs(xyz[0]) + "," + Fs(xyz[1]));
+      }
+      r["ball_positions"] = bp;
+      // the first building's and ball's chain, step by step, for a probe that finds no positions
+      var diag = new List<string>();
+      if (blds.Count > 0) {
+        string why = "BuildingInst.Obj is 0";
+        try {
+          long obj = P(MemRead(blds[0], L("BuildingInst_Obj") + 8), L("BuildingInst_Obj"));
+          if (obj != 0) NativeTransform(obj, s, out why);
+        } catch (Exception e) { why = e.Message; }
+        diag.Add("building: " + (why ?? "ok"));
+      }
+      foreach (var b in bls) {
+        if (b == 0) continue;
+        string why; try { NativeTransform(b, s, out why); } catch (Exception e) { why = e.Message; }
+        diag.Add("ball: " + (why ?? "ok")); break;
+      }
+      r["position_checks"] = diag;
+      r["positions_ms"] = sw2.Elapsed.TotalMilliseconds;
+    }
     r["classes"] = new string[] { "BaseMgr", "BuildingMgr", "TimeMgr", "BuildingInst" };
     return null;
   }
@@ -811,9 +1006,15 @@ public static class BxpAgent {
     MemOpen(q);
     long bmgr = Singleton("BaseMgr"), tmgr = Singleton("TimeMgr");
     var blds = AllBuildings();
-    int maxMs = Int(q, "max_secs", 180) * 1000;
-    var run = new MemRun(); run.T0 = Now();
-    run.Out.Append("# bxp mem trace v1 t0_unix_ms=" + run.T0.ToString("R", System.Globalization.CultureInfo.InvariantCulture) + "\n");
+    // at most 30 minutes: the records keep time as int microseconds
+    int maxMs = Math.Min(1800, Math.Max(1, Int(q, "max_secs", 180))) * 1000;
+    var run = new MemRun(maxMs); run.T0 = Now();
+    // v2: B lines end with the worker's world position (x, y); P lines: every building's tile and world position
+    bool pos = MemL.ContainsKey("ntf_hierarchy");
+    var head = new StringBuilder("# bxp mem trace " + (pos ? "v2" : "v1") + " t0_unix_ms=" +
+                                 run.T0.ToString("R", System.Globalization.CultureInfo.InvariantCulture) + "\n");
+    if (pos) foreach (var ln in BuildingPositions(blds)) head.Append("P,").Append(ln).Append('\n');
+    run.Head = head.ToString(); run.Pos = pos;
     MemCur = run;
     run.T = new Thread(delegate() {
       try { MemLoop(run, bmgr, tmgr, blds, maxMs); } catch (Exception e) { run.Err = e.GetType().Name + ": " + e.Message; Log("mem trace: " + e); }
@@ -823,21 +1024,27 @@ public static class BxpAgent {
     // full sample takes longer than a frame (the F lines skip ~0.5 % of frames)
     run.FT = new Thread(delegate() {
       try { MemFrameLoop(run, tmgr, maxMs); }
-      catch (Exception e) { lock (run.FOut) run.FOut.Append("E,frames," + e.Message.Replace(",", ";").Replace("\n", " ") + "\n"); }
+      catch (Exception e) { lock (run.FErrs) run.FErrs.Add("E,frames," + e.Message.Replace(",", ";").Replace("\n", " ")); }
     });
     run.FT.IsBackground = true; run.FT.Priority = ThreadPriority.BelowNormal; run.FT.Start();
-    r["buildings"] = blds.Count; r["t0_unix_ms"] = run.T0;
+    r["buildings"] = blds.Count; r["t0_unix_ms"] = run.T0; r["max_secs"] = maxMs / 1000;
     return null;
   }
 
   // One sample per game frame: wait until TimeMgr._gameTime moves, read everything, then read _gameTime again; a sample
   // during which the frame moved on is marked torn (T line) and the next one is taken at once. Lines (CSV):
   //   F,ms,gameTime,gameDt,fixedDt,baseState,remainingSecs,nBalls[,gathered gold..gem]   a frame
-  //   B,ms,gameTime,ball,char,state,numBounces,numWall,speed,aimX,aimY,lastHitCol,speedMult   a ball that changed
+  //   B,ms,gameTime,ball,char,state,numBounces,numWall,speed,aimX,aimY,lastHitCol,speedMult[,x,y]   a ball that changed
   //   K,ms,gameTime,id,type,bouncesThisHarvest,upgradePts,upgradeLvl,state,held0..4   a building that changed
+  // (numWall and lastHitCol stay 0 in a harvest: only the battle's BallMgr.MoveBall sets them, BaseMgr.MoveBalls does
+  // not; x, y: the worker's world position when the line is written, read from its native Transform, not a change key)
+  // Records in MemRun.Rec (ints; floats as their bits, a ball's key floats with -0 as 0 and one NaN (Fk), pointers as two
+  // ints, ms as microseconds since T0; ~8 M ints last well past a 3-minute harvest, buffer_full says when not):
+  //   1 F: us gt dt fdt state rem nBalls ng g[ng]      2 B: us gt ballLo ballHi char + 9 key ints + x y
+  //   3 K: us gt id type + 10 key ints (bounces pts lvl state nHeld held0..4)   4 T: gt gt2   5 E: index in Errs
+  const int MaxBalls = 4096;
   static void MemLoop(MemRun run, long bmgr, long tmgr, List<long> blds, int maxMs) {
     var sw = Stopwatch.StartNew();
-    var ic = System.Globalization.CultureInfo.InvariantCulture;
     int oTime = L("TimeMgr_gameTime"), oDt = L("TimeMgr_gameDeltaTime"), oFdt = L("TimeMgr_gameFixedDeltaTime");
     int oState = L("BaseMgr_CurState"), oRem = L("BaseMgr_RemainingHarvestSecs"), oBalls = L("BaseMgr_ActiveBalls"), oGath = L("BaseMgr_ResourcesGathered");
     int bN = L("BallObj_size");
@@ -847,68 +1054,124 @@ public static class BxpAgent {
     int kN = L("BuildingInst_size"), oId = L("BuildingInst_Id"), oTy = L("BuildingInst_Type"), oPts = L("BuildingInst_UpgradePts"),
         oLvl = L("BuildingInst_UpgradeLvl"), oNbh = L("BuildingInst_NumBouncesThisHarvest"), oKs = L("BuildingInst_CurState"),
         oHeld = L("BuildingInst_HeldResources");
-    var lastBall = new Dictionary<long, string>(); var lastK = new Dictionary<long, string>();
-    var charOf = new Dictionary<long, int>();
-    var heldArr = new Dictionary<long, long>();
+    int oLsz = L("list_size"), oLit = L("list_items"), oArr = L("arr_items"), oAlen = L("arr_len"), oCN = L("Cost_Num");
+    int nk = blds.Count;
+    // every buffer is made here, once
+    byte[] tb = new byte[0x80], bb = new byte[0x100], ob = new byte[Math.Max(bN, kN)], sm = new byte[64], lb = new byte[8 * MaxBalls];
+    long[] bl = new long[MaxBalls];
+    var slotOf = new Dictionary<long, int>(); int slots = 0;   // a ball's slot (its last key, its character)
+    int[] lastB = new int[256 * 9], chOf = new int[256]; bool[] hasB = new bool[256];   // grown when full
+    long[] tfOf = new long[256];   // each ball's native Transform (0: none or not checked out)
+    byte[] ps = new byte[64]; float[] xyz = new float[3]; bool pos = run.Pos;
+    int[] lastK = new int[Math.Max(1, nk) * 10]; bool[] hasK = new bool[Math.Max(1, nk)];
+    long[] heldArr = new long[Math.Max(1, nk)]; bool[] heldSet = new bool[Math.Max(1, nk)];
+    int[] pend = new int[2 * MaxBalls], pendK = new int[2 * Math.Max(1, nk)];
+    int[] R = run.Rec;
+    int worst = 32 + 17 * MaxBalls + 15 * nk;   // the most one sample can write
     float lastT = float.NaN;
     int errs = 0;
     while (!run.Stop && sw.ElapsedMilliseconds < maxMs) {
-      var tb = MemRead(tmgr, 0x80);
+      MemReadInto(tmgr, tb, 0x80);
       float gt = F(tb, oTime);
       if (gt == lastT) { Thread.Sleep(0); continue; }
+      int n0 = run.RecN;
+      if (n0 + worst + 2 > R.Length) { run.Full = 1; break; }   // ~8 M ints: far beyond a 3-minute harvest
+      int n = n0, np = 0, npk = 0, gtb = I(tb, oTime);
       try {
-      double ms = Now() - run.T0;
-      var bb = MemRead(bmgr, 0x100);
+      int us = (int)Math.Round((Now() - run.T0) * 1000);
+      MemReadInto(bmgr, bb, 0x100);
       long balls = P(bb, oBalls);
-      long[] bl = balls == 0 ? new long[0] : ListItems(balls, null);
-      var sb = new StringBuilder();
-      // change keys are remembered only once the whole sample is written: a sample that fails partway must not
-      // swallow the changes it had already seen (the next sample emits them again)
-      var pend = new List<KeyValuePair<long, string>>();
-      var pendK = new List<KeyValuePair<long, string>>();
-      int[] g = CostNums(P(bb, oGath));
-      sb.Append("F," + ms.ToString("0.###", ic) + "," + Fs(gt) + "," + Fs(F(tb, oDt)) + "," + Fs(F(tb, oFdt)) + "," +
-                I(bb, oState) + "," + Fs(F(bb, oRem)) + "," + bl.Length);
-      if (g != null) foreach (var v in g) sb.Append("," + v);
-      sb.Append("\n");
-      foreach (var ball in bl) {
+      int nbl = 0;
+      if (balls != 0) {
+        MemReadInto(balls + oLsz, sm, 4); nbl = I(sm, 0);
+        if (nbl < 0 || nbl > MaxBalls) throw new Exception("list size " + nbl);
+        if (nbl > 0) {
+          MemReadInto(balls + oLit, sm, 8); long arr = P(sm, 0);
+          MemReadInto(arr + oArr, lb, 8 * nbl);
+          for (int i = 0; i < nbl; i++) bl[i] = P(lb, 8 * i);
+        }
+      }
+      R[n++] = 1; R[n++] = us; R[n++] = gtb; R[n++] = I(tb, oDt); R[n++] = I(tb, oFdt); R[n++] = I(bb, oState); R[n++] = I(bb, oRem);
+      R[n++] = nbl;
+      int ng = 0; long cost = P(bb, oGath);   // ResourcesGathered (Cost.Num, int[5])
+      if (cost != 0) {
+        MemReadInto(cost + oCN, sm, 8); long arr = P(sm, 0);
+        if (arr != 0) {
+          MemReadInto(arr + oAlen, sm, 4); ng = Math.Min(8, I(sm, 0));
+          if (ng > 0) { MemReadInto(arr + oArr, sm, 4 * ng); } else ng = 0;
+        }
+      }
+      R[n++] = ng; for (int i = 0; i < ng; i++) R[n++] = I(sm, 4 * i);
+      for (int i = 0; i < nbl; i++) {
+        long ball = bl[i];
         if (ball == 0) continue;
-        if (!lastBall.ContainsKey(ball)) Expect(ball, "BallObj");
-        var b = MemRead(ball, bN);
-        int ch;
-        if (!charOf.TryGetValue(ball, out ch)) { long w = P(b, oW); ch = w == 0 ? -1 : I(MemRead(w + oCT, 4), 0); charOf[ball] = ch; }
-        string key = I(b, oBState) + "," + I(b, oNB) + "," + I(b, oNW) + "," + Fs(F(b, oSpeed)) + "," + Fs(F(b, oAim)) + "," +
-                     Fs(F(b, oAim + 4)) + ",0x" + P(b, oHit).ToString("X") + "," + Fs(F(b, oSM));
-        string prev;
-        if (!lastBall.TryGetValue(ball, out prev) || prev != key) {
-          pend.Add(new KeyValuePair<long, string>(ball, key));
-          sb.Append("B," + ms.ToString("0.###", ic) + "," + Fs(gt) + ",0x" + ball.ToString("X") + "," + ch + "," + key + "\n");
+        int slot;
+        if (!slotOf.TryGetValue(ball, out slot)) {   // a ball first seen (allocates, once per ball)
+          Expect(ball, "BallObj");
+          if (slots == chOf.Length) {   // more distinct balls than slots (the game pools them: rare)
+            Array.Resize(ref lastB, lastB.Length * 2); Array.Resize(ref chOf, chOf.Length * 2); Array.Resize(ref hasB, hasB.Length * 2);
+            Array.Resize(ref tfOf, tfOf.Length * 2);
+          }
+          MemReadInto(ball, ob, bN); long w = P(ob, oW); int ch = -1;
+          if (w != 0) { MemReadInto(w + oCT, sm, 4); ch = I(sm, 0); }
+          slot = slots++; chOf[slot] = ch; slotOf[ball] = slot;
+          if (pos) { try { tfOf[slot] = NativeTransform(ball, ps); } catch (Exception) { tfOf[slot] = 0; } }
+        }
+        MemReadInto(ball, ob, bN);
+        long hit = P(ob, oHit);
+        int k0 = I(ob, oBState), k1 = I(ob, oNB), k2 = I(ob, oNW), k3 = Fk(I(ob, oSpeed)), k4 = Fk(I(ob, oAim)),
+            k5 = Fk(I(ob, oAim + 4)), k6 = (int)hit, k7 = (int)(hit >> 32), k8 = Fk(I(ob, oSM));
+        int q = slot * 9;
+        if (!hasB[slot] || lastB[q] != k0 || lastB[q + 1] != k1 || lastB[q + 2] != k2 || lastB[q + 3] != k3 || lastB[q + 4] != k4 ||
+            lastB[q + 5] != k5 || lastB[q + 6] != k6 || lastB[q + 7] != k7 || lastB[q + 8] != k8) {
+          R[n++] = 2; R[n++] = us; R[n++] = gtb; R[n++] = (int)ball; R[n++] = (int)(ball >> 32); R[n++] = chOf[slot];
+          // change keys are remembered only once the whole sample is in: a sample that fails partway must not swallow
+          // the changes it had already seen (the next sample records them again)
+          pend[np++] = slot; pend[np++] = n;
+          R[n++] = k0; R[n++] = k1; R[n++] = k2; R[n++] = k3; R[n++] = k4; R[n++] = k5; R[n++] = k6; R[n++] = k7; R[n++] = k8;
+          if (pos) {
+            try { WorldPos(tfOf[slot], ps, xyz); } catch (Exception) { xyz[0] = xyz[1] = float.NaN; }
+            FI fi; fi.i = 0; fi.f = xyz[0]; R[n++] = fi.i; fi.f = xyz[1]; R[n++] = fi.i;
+          }
         }
       }
-      foreach (var k in blds) {
-        var b = MemRead(k, kN);
-        long held = P(b, oHeld); long arr;
-        if (!heldArr.TryGetValue(k, out arr)) { arr = held == 0 ? 0 : Ptr(held + L("Cost_Num")); heldArr[k] = arr; }
-        string hs = "";
-        if (arr != 0) { var hb = MemRead(arr + L("arr_items"), 20); for (int i = 0; i < 5; i++) hs += "," + I(hb, 4 * i); }
-        string key = I(b, oNbh) + "," + I(b, oPts) + "," + I(b, oLvl) + "," + I(b, oKs) + hs;
-        string prev;
-        if (!lastK.TryGetValue(k, out prev) || prev != key) {
-          pendK.Add(new KeyValuePair<long, string>(k, key));
-          sb.Append("K," + ms.ToString("0.###", ic) + "," + Fs(gt) + "," + I(b, oId) + "," + I(b, oTy) + "," + key + "\n");
+      for (int i = 0; i < nk; i++) {
+        long k = blds[i];
+        MemReadInto(k, ob, kN);
+        if (!heldSet[i]) {
+          long held = P(ob, oHeld); long arr = 0;
+          if (held != 0) { MemReadInto(held + oCN, sm, 8); arr = P(sm, 0); }
+          heldArr[i] = arr; heldSet[i] = true;
+        }
+        int nh = 0;
+        if (heldArr[i] != 0) { MemReadInto(heldArr[i] + oArr, sm, 20); nh = 5; }
+        int q = i * 10;
+        bool same = hasK[i] && lastK[q] == I(ob, oNbh) && lastK[q + 1] == I(ob, oPts) && lastK[q + 2] == I(ob, oLvl) &&
+                    lastK[q + 3] == I(ob, oKs) && lastK[q + 4] == nh;
+        for (int j = 0; j < nh && same; j++) same = lastK[q + 5 + j] == I(sm, 4 * j);
+        if (!same) {
+          R[n++] = 3; R[n++] = us; R[n++] = gtb; R[n++] = I(ob, oId); R[n++] = I(ob, oTy);
+          pendK[npk++] = i; pendK[npk++] = n;
+          R[n++] = I(ob, oNbh); R[n++] = I(ob, oPts); R[n++] = I(ob, oLvl); R[n++] = I(ob, oKs); R[n++] = nh;
+          for (int j = 0; j < 5; j++) R[n++] = j < nh ? I(sm, 4 * j) : 0;
         }
       }
-      float gt2 = F(MemRead(tmgr + oTime, 4), 0);
-      if (gt2 != gt) { run.Torn++; sb.Append("T," + Fs(gt) + "," + Fs(gt2) + "\n"); }
-      lock (run.Out) { if (run.Out.Length < 64 << 20) run.Out.Append(sb.ToString()); }
-      foreach (var kv in pend) lastBall[kv.Key] = kv.Value;
-      foreach (var kv in pendK) lastK[kv.Key] = kv.Value;
+      MemReadInto(tmgr + oTime, sm, 4);
+      int gt2 = I(sm, 0);
+      if (gt2 != gtb) { run.Torn++; R[n++] = 4; R[n++] = gtb; R[n++] = gt2; }
+      Volatile.Write(ref run.RecN, n);   // the sample is in
+      for (int j = 0; j < np; j += 2) { Array.Copy(R, pend[j + 1], lastB, pend[j] * 9, 9); hasB[pend[j]] = true; }
+      for (int j = 0; j < npk; j += 2) { Array.Copy(R, pendK[j + 1], lastK, pendK[j] * 10, 10); hasK[pendK[j]] = true; }
       run.Samples++;
       } catch (Exception e) {
         // a worker removed between reading the list and reading it, a building replaced: this sample is lost (E
-        // line), the trace goes on; after 2000 failed samples it gives up (the layout is wrong for this game build)
+        // record, its partial records dropped), the trace goes on; after 2000 failed samples it gives up (the layout
+        // is wrong for this game build)
         errs++;
-        lock (run.Out) { if (errs <= 50) run.Out.Append("E," + Fs(gt) + "," + e.Message.Replace(",", ";").Replace("\n", " ") + "\n"); }
+        if (errs <= 50) {
+          int ix; lock (run.Errs) { ix = run.Errs.Count; run.Errs.Add("E," + Fs(gt) + "," + e.Message.Replace(",", ";").Replace("\n", " ")); }
+          R[n0] = 5; R[n0 + 1] = ix; Volatile.Write(ref run.RecN, n0 + 2);
+        }
         if (errs >= 2000) throw;
       }
       lastT = gt;
@@ -917,27 +1180,28 @@ public static class BxpAgent {
 
   static void MemFrameLoop(MemRun run, long tmgr, int maxMs) {
     var sw = Stopwatch.StartNew();
-    var ic = System.Globalization.CultureInfo.InvariantCulture;
     int oTime = L("TimeMgr_gameTime"), oDt = L("TimeMgr_gameDeltaTime"), oFdt = L("TimeMgr_gameFixedDeltaTime");
     float lastT = float.NaN; int errs = 0;
+    byte[] tb = new byte[0x80]; int[] D = run.DRec;
     IntPtr timer = IntPtr.Zero; bool period = false;
     var latency = System.Runtime.GCSettings.LatencyMode;
     try {
       timeBeginPeriod(1); period = true;
       timer = CreateWaitableTimerExW(IntPtr.Zero, null, 0x2 /* HIGH_RESOLUTION */, 0x1F0003 /* TIMER_ALL_ACCESS */);
       run.FrameTimer = timer != IntPtr.Zero ? "high-resolution 0.5 ms" : "Sleep(1)";
-      // fewer blocking full collections in this process while it traces (the sample thread allocates; gen 0/1
-      // collections still stop every thread); the D lines carry the GC counts, so a gap in both readers can be
-      // matched to a collection
+      // fewer blocking full collections in this process while it traces; the D records carry the GC counts, so a gap
+      // in both readers can be matched to a collection (neither reader allocates per sample now)
       System.Runtime.GCSettings.LatencyMode = System.Runtime.GCLatencyMode.SustainedLowLatency;
       while (!run.Stop && sw.ElapsedMilliseconds < maxMs) {
         try {
-          var tb = MemRead(tmgr, 0x80);
+          MemReadInto(tmgr, tb, 0x80);
           float gt = F(tb, oTime);
           if (gt != lastT) {
-            string ln = "D," + (Now() - run.T0).ToString("0.###", ic) + "," + Fs(gt) + "," + Fs(F(tb, oDt)) + "," + Fs(F(tb, oFdt)) +
-                        "," + GC.CollectionCount(0) + "," + GC.CollectionCount(1) + "," + GC.CollectionCount(2) + "\n";
-            lock (run.FOut) { if (run.FOut.Length < 16 << 20) run.FOut.Append(ln); }
+            int n = run.DRecN;
+            if (n + 7 > D.Length) { run.FramesFull = 1; break; }   // sized for 1200 frames a second
+            D[n] = (int)Math.Round((Now() - run.T0) * 1000); D[n + 1] = I(tb, oTime); D[n + 2] = I(tb, oDt); D[n + 3] = I(tb, oFdt);
+            D[n + 4] = GC.CollectionCount(0); D[n + 5] = GC.CollectionCount(1); D[n + 6] = GC.CollectionCount(2);
+            Volatile.Write(ref run.DRecN, n + 7);
             Interlocked.Increment(ref run.Frames); lastT = gt;
           }
         } catch (Exception) { if (++errs >= 4000) throw; }   // ~2 s of failed reads at ~0.5 ms
@@ -954,6 +1218,62 @@ public static class BxpAgent {
     }
   }
 
+  // The trace as text (CSV lines, as before the records: F/B/K/T/E from the sample thread, then D and E,frames):
+  //   F,ms,gameTime,gameDt,fixedDt,baseState,remainingSecs,nBalls[,gathered gold..gem]   a frame
+  //   B,ms,gameTime,ball,char,state,numBounces,numWall,speed,aimX,aimY,lastHitCol,speedMult[,x,y]   a ball that changed
+  //   K,ms,gameTime,id,type,bouncesThisHarvest,upgradePts,upgradeLvl,state,held0..4   a building that changed
+  //   P,id,tileX,tileY,worldX,worldY   a building's place (v2, in the head)
+  //   T,gameTime,gameTime after   a torn sample      D,ms,gameTime,gameDt,fixedDt,gc0,gc1,gc2   the frame reader
+  static string MemText(MemRun run) {
+    var ic = System.Globalization.CultureInfo.InvariantCulture;
+    var sb = new StringBuilder(run.Head);
+    int[] R = run.Rec; int n = Volatile.Read(ref run.RecN);
+    string[] errs; lock (run.Errs) errs = run.Errs.ToArray();
+    int i = 0;
+    while (i < n) {
+      int tag = R[i];
+      if (tag == 1) {
+        int ng = R[i + 8];
+        sb.Append("F,").Append(Ms(R[i + 1])).Append(',').Append(Fb(R[i + 2])).Append(',').Append(Fb(R[i + 3])).Append(',')
+          .Append(Fb(R[i + 4])).Append(',').Append(R[i + 5].ToString(ic)).Append(',').Append(Fb(R[i + 6])).Append(',')
+          .Append(R[i + 7].ToString(ic));
+        for (int j = 0; j < ng; j++) sb.Append(',').Append(R[i + 9 + j].ToString(ic));
+        sb.Append('\n'); i += 9 + ng;
+      } else if (tag == 2) {
+        long ball = (uint)R[i + 3] | ((long)R[i + 4] << 32), hit = (uint)R[i + 12] | ((long)R[i + 13] << 32);
+        sb.Append("B,").Append(Ms(R[i + 1])).Append(',').Append(Fb(R[i + 2])).Append(",0x").Append(ball.ToString("X")).Append(',')
+          .Append(R[i + 5].ToString(ic)).Append(',').Append(R[i + 6].ToString(ic)).Append(',').Append(R[i + 7].ToString(ic)).Append(',')
+          .Append(R[i + 8].ToString(ic)).Append(',').Append(Fb(R[i + 9])).Append(',').Append(Fb(R[i + 10])).Append(',')
+          .Append(Fb(R[i + 11])).Append(",0x").Append(hit.ToString("X")).Append(',').Append(Fb(R[i + 14]));
+        i += 15;
+        if (run.Pos) { sb.Append(',').Append(Fb(R[i])).Append(',').Append(Fb(R[i + 1])); i += 2; }
+        sb.Append('\n');
+      } else if (tag == 3) {
+        sb.Append("K,").Append(Ms(R[i + 1])).Append(',').Append(Fb(R[i + 2]));
+        for (int j = 3; j <= 8; j++) sb.Append(',').Append(R[i + j].ToString(ic));
+        for (int j = 0; j < R[i + 9]; j++) sb.Append(',').Append(R[i + 10 + j].ToString(ic));
+        sb.Append('\n'); i += 15;
+      } else if (tag == 4) {
+        sb.Append("T,").Append(Fb(R[i + 1])).Append(',').Append(Fb(R[i + 2])).Append('\n'); i += 3;
+      } else if (tag == 5) {
+        sb.Append(R[i + 1] < errs.Length ? errs[R[i + 1]] : "E,?").Append('\n'); i += 2;
+      } else { sb.Append("E,records,unknown tag ").Append(tag.ToString(ic)).Append('\n'); break; }
+    }
+    int[] D = run.DRec; int dn = Volatile.Read(ref run.DRecN);
+    for (int k = 0; k + 7 <= dn; k += 7)
+      sb.Append("D,").Append(Ms(D[k])).Append(',').Append(Fb(D[k + 1])).Append(',').Append(Fb(D[k + 2])).Append(',').Append(Fb(D[k + 3]))
+        .Append(',').Append(D[k + 4].ToString(ic)).Append(',').Append(D[k + 5].ToString(ic)).Append(',').Append(D[k + 6].ToString(ic)).Append('\n');
+    lock (run.FErrs) foreach (var e in run.FErrs) sb.Append(e).Append('\n');
+    return sb.ToString();
+  }
+  // a float's bits as a change key: -0 as 0 and every NaN as one, as their text (Fs) shows them
+  static int Fk(int bits) {
+    if (bits == unchecked((int)0x80000000)) return 0;
+    return (bits & 0x7F800000) == 0x7F800000 && (bits & 0x7FFFFF) != 0 ? 0x7FC00000 : bits;
+  }
+  static string Ms(int us) { return (us / 1000.0).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture); }
+  static string Fb(int bits) { return Fs(BitConverter.ToSingle(BitConverter.GetBytes(bits), 0)); }
+
   static byte[] MemTraceStop(Dictionary<string, object> q, Dictionary<string, object> r) {
     var run = MemCur;
     if (run == null || run.Taken) throw new Exception("not tracing");
@@ -963,10 +1283,10 @@ public static class BxpAgent {
     run.Taken = true;
     r["frame_lines"] = Interlocked.Read(ref run.Frames); r["frame_timer"] = run.FrameTimer;
     r["samples"] = Interlocked.Read(ref run.Samples); r["torn"] = Interlocked.Read(ref run.Torn); r["error"] = run.Err;
-    r["t0_unix_ms"] = run.T0; r["stop_unix_ms"] = Now();
-    string s; lock (run.Out) s = run.Out.ToString();
-    lock (run.FOut) s += run.FOut.ToString();
-    if (!run.Alive()) { run.Out.Clear(); run.FOut.Clear(); }   // the buffers (up to 80 MB) once both threads ended
+    r["t0_unix_ms"] = run.T0; r["stop_unix_ms"] = Now(); r["buffer_full"] = Interlocked.Read(ref run.Full) != 0;
+    r["frame_buffer_full"] = Interlocked.Read(ref run.FramesFull) != 0;
+    string s = MemText(run);
+    if (!run.Alive()) { run.Rec = null; run.DRec = null; }   // the buffers (~38 MB at 180 s, up to ~92 MB) once both threads ended
     return Encoding.UTF8.GetBytes(s);
   }
 }

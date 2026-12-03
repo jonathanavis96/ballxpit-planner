@@ -17,6 +17,7 @@ export function Town3D(p: SceneProps & { compare?: { buildings: BuildingView[]; 
   const sel = useRef(p.onSelect);
   sel.current = p.onSelect;
   const [count, setCount] = useState<{ game: number; all: number } | null>(null);
+  const [env, setEnv] = useState<string>('');
 
   useEffect(() => {
     let live = true;
@@ -37,8 +38,11 @@ export function Town3D(p: SceneProps & { compare?: { buildings: BuildingView[]; 
   const src = useGameModels.value ? gameModels.value : null;
   useEffect(() => {
     handle.current?.setModels(src);
-    if (!src) { setCount(null); return; }
-    const t = setInterval(() => { const c = handle.current?.modelCount(); if (c) setCount(c); }, 1000);
+    if (!src) { setCount(null); setEnv(''); return; }
+    const t = setInterval(() => {
+      const c = handle.current?.modelCount(); if (c) setCount(c);
+      setEnv(handle.current?.groundKind() ?? '');
+    }, 1000);
     return () => clearInterval(t);
   }, [state, src]);
 
@@ -51,7 +55,7 @@ export function Town3D(p: SceneProps & { compare?: { buildings: BuildingView[]; 
     p.compare?.buildings, p.compare?.layers, p.compare?.split, reducedMotion.value]);
 
   return (
-    <div class="town3d" role="img" aria-label={`${p.label} (3D model; the Map view has the same buildings and is keyboard friendly)`}>
+    <div class="town3d" data-env={env || undefined} role="img" aria-label={`${p.label} (3D model; the Map view has the same buildings and is keyboard friendly)`}>
       <div class="town3d-host" ref={host} />
       {state === 'loading' ? <p class="town3d-note">Building the 3D model…</p> : null}
       {state === 'failed' ? <p class="town3d-note">This browser could not start 3D (WebGL). The Map view shows the same town.</p> : null}

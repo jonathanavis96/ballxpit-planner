@@ -2,7 +2,7 @@
 """Write a town layout straight into a BALL x PIT save (meta1.yankai), by patching values in place.
 
 Usage:
-    python3 tools/save_layout.py write --save IN.yankai --plan PLAN.json --out OUT.yankai [--launch]
+    python3 tools/save_layout.py write --save IN.yankai --plan PLAN.json --out OUT.yankai [--launch] [--order] [--hut-aim]
     python3 tools/save_layout.py check --save IN.yankai --plan PLAN.json [--launch]  # validate + list, write nothing
     python3 tools/save_layout.py selftest [--save PATH ...]                 # proof of safety (see selftest())
 
@@ -14,7 +14,11 @@ With --launch the plan's "launch_exact" ({"x_world", "aim": [ax, ay]}, from tool
 MetaSaveData.LastHarvestX / LastHarvestAim (approved 2026-12-02 16:10). A plan holding only
 "launch_exact" writes the launch and moves nothing. With --order also MetaSaveData.CharWorkerOrder from the plan's
 launch_exact.order (approved 2026-12-02 18:40): the named workers first, the save's others after them in their order;
-only a reordering of the same list (same length, same characters), in place.
+only a reordering of the same list (same length, same characters), in place. With --hut-aim each Gatherer's Hut's
+direction from the plan's "hut_aim" ({id: degrees}, tools/gatherer_hut.py via tools/layout.py) into that building's
+Buildings[].LauncherAimDir (a UnityEngine.Vector2, the unit vector (cos, sin)), kIdleLauncher buildings only
+(approved 2026-12-03 10:10), plus ShouldRecalculateLaunchers = true when a direction changes, so the game recomputes
+the hut's LauncherHitBuildings at load (notes/gatherer-hut.md). Planned huts (not built yet) are skipped.
 
 What changes in the file (read from the game's code, see notes/save-writing.md):
   Buildings[i].X, .Y (float32 world centre) and .Rotation (int32) for every building whose position changes,
@@ -42,11 +46,13 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(__file__))
+import paths  # noqa: E402  (tools/paths.py)
 import odin  # noqa: E402
 from decode_save import footprint_cells  # noqa: E402
 from enums import BUILDING_TYPE  # noqa: E402
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# packaged in the helper .exe (packaging/helper.spec) the data folder is in the unpacked bundle, not beside this file
+ROOT = getattr(sys, "_MEIPASS", None) or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TILE = 1.125
 CHUNK_W, CHUNK_H, CHUNKS = 8, 6, 5
 GRID_W, GRID_H = CHUNK_W * CHUNKS, CHUNK_H * CHUNKS
@@ -69,7 +75,9 @@ AUTHORIZED_FIELDS = {
     "LastHarvestX": "the harvest launch (--launch), 2026-12-02 16:10",
     "LastHarvestAim": "the harvest launch (--launch), 2026-12-02 16:10",
     "CharWorkerOrder": "the worker order (--order), 2026-12-02 18:40",
+    "Buildings[].LauncherAimDir": "a Gatherer's Hut's direction (--hut-aim, kIdleLauncher buildings only), 2026-12-03 10:10",
 }
+HUT_TYPE = "kIdleLauncher"  # Gatherer's Hut: the only building whose LauncherAimDir the writer may change
 
 
 # ----------------------------------------------------------------------------------------------- parsing
@@ -86,20 +94,26 @@ class OffsetReader(odin.OdinReader):
 
     def read_array_body(self):
         """odin's, recording each element's (offset, entry) when it is an unnamed fixed-size value (self._elem_off,
-        None when any element is not): e.g. a List<CharType> written as one Int32 entry per element."""
-        start, offs = self.p, []
-        self.unpack("<q")
+        None when any element is not): e.g. a List<CharType> written as one Int32 entry per element. One pass (it
+        used to read each array twice, and so a nested array 2^depth times)."""
+        self.unpack("<q")  # declared length
+        out, ranks, offs = [], None, []
         while True:
             t = self.u8()
             if t == 7:
                 break
-            self.p -= 1
-            t = self.u8()
-            name, val = odin.OdinReader.read_value(self, t)
+            name, val = self.read_value(t)
             offs.append((self.p - SCALAR_SIZE[t - 1], t) if (t % 2 == 0 and (t - 1) in SCALAR_SIZE and name is None
                                                             and not isinstance(val, (dict, list, tuple))) else None)
-        self.p = start
-        out = super().read_array_body()
+            if isinstance(val, tuple) and val and val[0] == "$prim":
+                val = self.decode_prim(None, val)
+            if name == "ranks":  # multi-dimensional array: "3|3" (as odin.OdinReader.read_array_body)
+                ranks = [int(x) for x in val.split("|")]
+                continue
+            out.append(val)
+        if ranks and len(ranks) == 2:
+            w = ranks[1]
+            out = [out[i * w:(i + 1) * w] for i in range(ranks[0])]
         self._elem_off = offs if offs and None not in offs and len(offs) == len(out) else None
         return out
 
@@ -203,7 +217,7 @@ def load_plan(path_or_obj):
         for b in d["buildings"]:
             target[b["id"]] = (b["x"], b["y"], b.get("rotation", 0))
             types[b["id"]] = b["type"]
-    elif "launch_exact" in d:  # a launch-only plan: no building moves
+    elif "launch_exact" in d or "hut_aim" in d:  # a launch-only or hut-direction-only plan: no building moves
         pass
     else:
         raise SaveError("plan has neither 'final' nor 'moves'")
@@ -296,6 +310,68 @@ def check_order(root, order):
     return want + [v for v in cur if v not in want]
 
 
+def load_hut_aim(path_or_obj):
+    """({id: degrees}, {planned ids}) from a plan's "hut_aim" (tools/layout.py writes CONF hut_aim: one direction per
+    staffed Gatherer's Hut, built or planned), or SaveError when the plan has none."""
+    d = json.load(open(path_or_obj)) if isinstance(path_or_obj, str) else path_or_obj
+    ha = d.get("hut_aim") if isinstance(d, dict) else None
+    if not isinstance(ha, dict):
+        raise SaveError("plan has no 'hut_aim' to write (tools/layout.py writes it with every plan)")
+    aims = {}
+    for k, v in ha.items():
+        try:
+            if isinstance(v, bool):
+                raise ValueError
+            bid, deg = int(k), float(v)
+        except (TypeError, ValueError, OverflowError):
+            raise SaveError(f"bad hut_aim entry {k!r}: {v!r} (it needs a building id and a number of degrees)")
+        if bid in aims:
+            raise SaveError(f"hut_aim names building {bid} twice")
+        aims[bid] = deg
+    try:
+        planned = {int(e["id"]) for e in d.get("final") or [] if e.get("planned")}
+    except (KeyError, TypeError, ValueError):
+        raise SaveError("a planned entry of the plan's 'final' has no numeric id")
+    return aims, planned
+
+
+def check_hut_aim(root, aims, planned=()):
+    """{id: (float32 ax, float32 ay)} the writer will store in Buildings[id].LauncherAimDir, or SaveError. Only a
+    Gatherer's Hut (kIdleLauncher) may be aimed; the angle must be in the game's 20-160 degree range (the hut's aim
+    preview is the harvest's own, BallPreview.SetAimDirWorker). A planned hut the save does not hold yet is skipped.
+    A direction equal (1e-6 degrees) to the save's own keeps the save's bytes, so writing the save's own aim is
+    byte-identical."""
+    from fdlibm import atan2, cos, degrees, radians, sin
+    by_id = {b["Id"]: b for b in buildings(root)}
+    out = {}
+    for bid, deg in sorted(aims.items()):
+        if bid not in by_id:
+            if bid in planned:
+                continue
+            raise SaveError(f"hut_aim names building {bid}, which is not in the save")
+        b = by_id[bid]
+        t = BUILDING_TYPE[b["Type"]]
+        if t != HUT_TYPE:
+            raise SaveError(f"hut_aim names building {bid} ({t}): only a Gatherer's Hut ({HUT_TYPE}) has a direction "
+                            "the writer may set")
+        la = b.get("LauncherAimDir")
+        if not (isinstance(la, dict) and str(la.get("$type", "")).startswith("UnityEngine.Vector2")
+                and len(la.get("$items", [])) == 2 and set(la.get("$ioff", {})) == {0, 1}
+                and all(e == 32 for _, e in la["$ioff"].values())):
+            raise SaveError(f"Gatherer's Hut {bid}: LauncherAimDir is not a Vector2 of two float entries")
+        old = tuple(float(v) for v in la["$items"])
+        if not math.isfinite(deg):
+            raise SaveError(f"Gatherer's Hut {bid}: direction {deg} is not a finite number of degrees")
+        if (old[0] or old[1]) and abs(degrees(atan2(old[1], old[0])) - deg) <= 1e-6:
+            out[bid] = old  # the save's own direction (set in game): kept as it is, even outside 20-160
+        elif not (AIM_MIN_DEG - 1e-3 <= deg <= AIM_MAX_DEG + 1e-3):
+            raise SaveError(f"Gatherer's Hut {bid}: direction {deg} degrees is outside the game's 20-160 degree range")
+        else:
+            a = radians(deg)
+            out[bid] = (f32(cos(a)), f32(sin(a)))
+    return out
+
+
 def resolve(root, target, types=None, strict_ids=True):
     """Full {id: (x, y, rot)} for every building in the save, after applying the plan, validated."""
     types = types or {}
@@ -340,15 +416,18 @@ def check_layout(root, final):
 
 # ----------------------------------------------------------------------------------------------- writing
 
-def build(data, target, types=None, launch=None, order=None):
+def build(data, target, types=None, launch=None, order=None, hut_aim=None, planned=()):
     """Return (new_bytes, report). Raises SaveError when the plan is unsafe or the result fails verification.
     launch: (x_world, (ax, ay)) to store in LastHarvestX / LastHarvestAim, or None to leave them.
-    order: CharType names to launch first (CharWorkerOrder, approved 2026-12-02 18:40), or None to leave it."""
+    order: CharType names to launch first (CharWorkerOrder, approved 2026-12-02 18:40), or None to leave it.
+    hut_aim: {id: degrees} for Gatherer's Huts (Buildings[].LauncherAimDir, approved 2026-12-03 10:10), or None;
+    planned: plan ids not built yet (a hut_aim for one is skipped)."""
     from enums import CHAR_TYPE
     root = parse(data)
     final = resolve(root, target, types)
     want_launch = check_launch(root, launch) if launch is not None else None
     want_order = check_order(root, order) if order is not None else None
+    want_huts = check_hut_aim(root, hut_aim, planned) if hut_aim is not None else None
     cur = current_layout(root)
     out = bytearray(data)
     patched = []  # (offset, size) of every value written
@@ -370,7 +449,10 @@ def build(data, target, types=None, launch=None, order=None):
             patched.append((p, 4))
         if cur[bid] != final[bid]:
             moved.append((bid, t, cur[bid], final[bid]))
-    if moved:
+    by_id = {b["Id"]: b for b in buildings(root)}
+    aimed = {bid: v for bid, v in (want_huts or {}).items()
+             if v != tuple(float(x) for x in by_id[bid]["LauncherAimDir"]["$items"])}
+    if moved or aimed:
         p, entry = root["$off"]["ShouldRecalculateLaunchers"]
         if entry != 43:
             raise SaveError("ShouldRecalculateLaunchers is not a boolean entry")
@@ -405,9 +487,24 @@ def build(data, target, types=None, launch=None, order=None):
             patched.append((q, 8))
         rep_order = {"from": [CHAR_TYPE[v] for v in old_order], "to": [CHAR_TYPE[v] for v in want_order],
                      "changed": old_order != want_order}
+    rep_huts = None
+    if want_huts is not None:
+        from fdlibm import atan2, degrees
+        rep_huts = []
+        for bid, (ax, ay) in want_huts.items():
+            la = by_id[bid]["LauncherAimDir"]
+            old = tuple(float(v) for v in la["$items"])
+            for i, v in ((0, ax), (1, ay)):
+                q, _ = la["$ioff"][i]
+                struct.pack_into("<f", out, q, v)
+                patched.append((q, 4))
+            rep_huts.append({"id": bid, "from": list(old),
+                             "from_deg": degrees(atan2(old[1], old[0])) if (old[0] or old[1]) else None,
+                             "to": [ax, ay], "to_deg": degrees(atan2(ay, ax)), "changed": bid in aimed})
     out = bytes(out)
-    verify(data, out, final, patched, bool(moved), want_launch, want_order)
-    return out, {"moved": moved, "n_buildings": len(final), "launch": rep_launch, "order": rep_order}
+    verify(data, out, final, patched, bool(moved), want_launch, want_order, want_huts, bool(aimed))
+    return out, {"moved": moved, "n_buildings": len(final), "launch": rep_launch, "order": rep_order,
+                 "hut_aim": rep_huts}
 
 
 def strip(node):
@@ -439,11 +536,11 @@ def tree_diff(a, b, path="", out=None):
     return out
 
 
-def authorized_bytes(root, moved, launch, order):
+def authorized_bytes(root, moved, launch, order, huts=()):
     """{field: set of byte offsets} of the value bytes of the AUTHORIZED_FIELDS a write may change, read from the
     original save's own offsets (not from what build() says it patched): the positions always (an unmoved building is
     rewritten with its own bytes), ShouldRecalculateLaunchers when something moved, the launch and the worker order
-    only when asked for."""
+    only when asked for, and LauncherAimDir only of the huts asked for that the save itself says are Gatherer's Huts."""
     out = {f: set() for f in AUTHORIZED_FIELDS}
     for b in buildings(root):
         for k in ("X", "Y", "Rotation"):
@@ -460,12 +557,17 @@ def authorized_bytes(root, moved, launch, order):
     if order:
         for q, _ in root["CharWorkerOrder"]["$eoff"]:
             out["CharWorkerOrder"].update(range(q, q + 8))
+    for b in buildings(root):
+        if b["Id"] in huts and BUILDING_TYPE[b["Type"]] == HUT_TYPE:
+            for q, _ in b["LauncherAimDir"]["$ioff"].values():
+                out["Buildings[].LauncherAimDir"].update(range(q, q + 4))
     return out
 
 
-def verify(old, new, final, patched, moved, launch=None, order=None):
+def verify(old, new, final, patched, moved, launch=None, order=None, huts=None, aimed=False):
     """Independent re-read of the output with the plain odin reader. launch: float32 (x, ax, ay) written, or None.
-    order: the CharWorkerOrder ints written, or None."""
+    order: the CharWorkerOrder ints written, or None. huts: {id: float32 (ax, ay)} written into Gatherer's Huts'
+    LauncherAimDir, or None; aimed: a hut's direction changed (ShouldRecalculateLaunchers may be set)."""
     if len(old) != len(new):
         raise SaveError("size changed")
     changed = [i for i in range(len(old)) if old[i] != new[i]]
@@ -476,7 +578,7 @@ def verify(old, new, final, patched, moved, launch=None, order=None):
     if stray:
         raise SaveError(f"{len(stray)} bytes changed outside the patched values, first at {stray[0]}")
     root_old = parse(old)
-    auth = authorized_bytes(root_old, moved, launch is not None, order is not None)
+    auth = authorized_bytes(root_old, moved or aimed, launch is not None, order is not None, set(huts or ()))
     every = set().union(*auth.values())
     outside = [i for i in changed if i not in every]
     if outside:
@@ -492,7 +594,7 @@ def verify(old, new, final, patched, moved, launch=None, order=None):
     except Exception as e:  # a file the game cannot read would make it fall back to the backup
         raise SaveError(f"output does not parse: {e}")
     blds_a = {x["Id"]: i for i, x in enumerate(arr(a["Buildings"]))}
-    ok_paths = {".ShouldRecalculateLaunchers"} if moved else set()
+    ok_paths = {".ShouldRecalculateLaunchers"} if moved or aimed else set()
     for bid, i in blds_a.items():
         for k in ("X", "Y", "Rotation"):
             ok_paths.add(f".Buildings.$array[{i}].{k}")
@@ -500,10 +602,12 @@ def verify(old, new, final, patched, moved, launch=None, order=None):
         ok_paths |= {".LastHarvestX", ".LastHarvestAim.$items[0]", ".LastHarvestAim.$items[1]"}
     if order is not None:
         ok_paths |= {f".CharWorkerOrder.$array[{i}]" for i in range(len(order))}
+    for bid in huts or ():
+        ok_paths |= {f".Buildings.$array[{blds_a[bid]}].LauncherAimDir.$items[{j}]" for j in (0, 1)}
     bad = [d for d in tree_diff(a, b) if d[0] not in ok_paths]
     if bad:
         raise SaveError(f"unexpected changes in the parsed tree: {bad[:5]}")
-    if moved and b["ShouldRecalculateLaunchers"] is not True:
+    if (moved or aimed) and b["ShouldRecalculateLaunchers"] is not True:
         raise SaveError("ShouldRecalculateLaunchers not set")
     if launch is not None:
         got_l = (b["LastHarvestX"], *b["LastHarvestAim"]["$items"])
@@ -512,6 +616,16 @@ def verify(old, new, final, patched, moved, launch=None, order=None):
     if order is not None:
         if list(arr(b["CharWorkerOrder"])) != list(order) or sorted(order) != sorted(arr(a["CharWorkerOrder"])):
             raise SaveError("worker order read back differs from the plan's, or is not a reordering of the save's")
+    if aimed and not any(tuple(x["LauncherAimDir"]["$items"]) != tuple(y["LauncherAimDir"]["$items"])
+                         for x, y in zip(arr(a["Buildings"]), arr(b["Buildings"])) if x["Id"] in (huts or ())):
+        raise SaveError("a hut direction change was claimed but no Gatherer's Hut's direction changed")
+    if huts:
+        for x, y in zip(arr(a["Buildings"]), arr(b["Buildings"])):
+            if x["Id"] in huts:
+                if BUILDING_TYPE[x["Type"]] != HUT_TYPE or BUILDING_TYPE[y["Type"]] != HUT_TYPE:
+                    raise SaveError(f"building {x['Id']} is not a Gatherer's Hut: its LauncherAimDir may not change")
+                if tuple(y["LauncherAimDir"]["$items"]) != tuple(huts[x["Id"]]):
+                    raise SaveError(f"Gatherer's Hut {x['Id']}: direction read back differs from the plan's")
     got = {x["Id"]: grid_pos(x) for x in arr(b["Buildings"])}
     if got != final:
         diff = {k: (got.get(k), final.get(k)) for k in set(got) | set(final) if got.get(k) != final.get(k)}
@@ -585,7 +699,7 @@ def selftest(saves):
 
     for save in saves:
         data = open(save, "rb").read()
-        name = os.path.relpath(save, ROOT)
+        name = paths.rel(save, ROOT)
         print(f"== {name} ({len(data)} bytes, sha1 {sha1(data)[:12]})")
         root = parse(data)
         cur = current_layout(root)
@@ -682,6 +796,8 @@ def selftest(saves):
         selftest_launch(data, root, cur, before, tmp, report)
         # 7. the worker order (CharWorkerOrder)
         selftest_order(data, root, cur, before, tmp, report)
+        # 8. a Gatherer's Hut's direction (Buildings[].LauncherAimDir)
+        selftest_hut(data, root, cur, before, tmp, report)
     print(f"{'ALL PASS' if not fails else f'{fails} FAILED'}")
     return fails == 0
 
@@ -807,6 +923,142 @@ def selftest_order(data, root, cur, before, tmp, report):
     return 0
 
 
+def with_hut(data, root):
+    """(bytes, hut id, other id): the save with one 2x2 building turned into a Gatherer's Hut (its Type entry patched in
+    memory, a test copy only), for saves that hold no hut yet. A save that has a hut is returned as it is."""
+    bs = buildings(root)
+    hut = next((b for b in bs if BUILDING_TYPE[b["Type"]] == HUT_TYPE), None)
+    other = next(b for b in bs if BUILDING_TYPE[b["Type"]] != HUT_TYPE)
+    if hut:
+        return data, hut["Id"], other["Id"]
+    for hut in bs:  # the first same-sized building whose swap leaves a valid layout
+        if hut is other or tuple(B[BUILDING_TYPE[hut["Type"]]]["tile_size"]) != tuple(B[HUT_TYPE]["tile_size"]):
+            continue
+        p, entry = hut["$off"]["Type"]
+        out = bytearray(data)
+        struct.pack_into("<Q" if SCALAR_SIZE[entry] == 8 else "<I", out, p, BUILDING_TYPE.index(HUT_TYPE))
+        r = parse(bytes(out))
+        try:
+            check_layout(r, current_layout(r))
+        except SaveError:
+            continue
+        return bytes(out), hut["Id"], other["Id"]
+    raise SaveError("no building in the save can stand in for a Gatherer's Hut in the test copy")
+
+
+def selftest_hut(data, root, cur, before, tmp, report):
+    """The hut-direction writer: a plan's hut_aim writes exactly the hut's LauncherAimDir bytes (and the launcher
+    flag), the save's own direction is byte-identical, refusals (not a hut, out of range, unknown id, stray bytes).
+    Returns 0 (report() counts)."""
+    from fdlibm import cos, radians, sin
+    hdata, hid, oid = with_hut(data, root)
+    fp = parse(hdata)["$off"]["ShouldRecalculateLaunchers"][0]
+    hdata = hdata[:fp] + b"\x00" + hdata[fp + 1:]  # flag cleared, so the test sees whether a write sets it
+    hroot = parse(hdata)
+    hb = next(b for b in buildings(hroot) if b["Id"] == hid)
+    aim_bytes = {q + k for q, _ in hb["LauncherAimDir"]["$ioff"].values() for k in range(4)}
+    flag = hroot["$off"]["ShouldRecalculateLaunchers"][0]
+    synth = hdata != data
+    if synth:
+        hp = os.path.join(tmp, "hut-base.yankai")
+        open(hp, "wb").write(hdata)
+        hbefore = decode_json(hp, tmp)
+    else:
+        hbefore = before
+    print(f"   (hut test on building {hid}{', turned into a Gatherer' + chr(39) + 's Hut in a test copy' if synth else ''})")
+    out, rep = build(hdata, {}, hut_aim={})
+    report(out == hdata and rep["hut_aim"] == [], "empty hut_aim -> byte-identical file")
+    # the save's own direction, set in game (also outside 20-160): byte-identical, launcher flag left clear
+    for own in (64.0, 12.0):
+        a = radians(own)
+        odata = bytearray(hdata)
+        for i, v in ((0, cos(a)), (1, sin(a))):
+            struct.pack_into("<f", odata, hb["LauncherAimDir"]["$ioff"][i][0], v)
+        odata = bytes(odata)
+        from fdlibm import atan2, degrees
+        ov = [struct.unpack_from("<f", odata, hb["LauncherAimDir"]["$ioff"][i][0])[0] for i in (0, 1)]
+        out, rep = build(odata, {}, hut_aim={hid: degrees(atan2(ov[1], ov[0]))})
+        report(out == odata and not rep["hut_aim"][0]["changed"] and parse(out)["ShouldRecalculateLaunchers"] is False,
+               f"hut {hid}'s own direction ({own} degrees, as the game stored it) -> byte-identical file, launcher "
+               "flag left clear")
+    for deg in (90.0, 20.0, 160.0, 47.3):
+        plan = {"final": [{"id": hid, "pos": list(cur[hid])}], "hut_aim": {str(hid): deg}}
+        aims, planned = load_hut_aim(plan)
+        out, rep = build(hdata, load_plan(plan)[0], None, None, None, aims, planned)
+        changed = {i for i in range(len(hdata)) if hdata[i] != out[i]}
+        r = parse(out)
+        got = tuple(next(b for b in buildings(r) if b["Id"] == hid)["LauncherAimDir"]["$items"])
+        want = (f32(cos(radians(deg))), f32(sin(radians(deg))))
+        others = all(tuple(x["LauncherAimDir"]["$items"]) == tuple(y["LauncherAimDir"]["$items"])
+                     for x, y in zip(buildings(hroot), buildings(r)) if x["Id"] != hid)
+        flag_ok = r["ShouldRecalculateLaunchers"] is True
+        report(changed <= aim_bytes | {flag} and changed & aim_bytes and flag in changed and got == want and others
+               and flag_ok
+               and current_layout(r) == cur and not rep["moved"],
+               f"hut {hid} aimed at {deg} degrees: {len(changed)} bytes changed, all in its LauncherAimDir "
+               f"(+ ShouldRecalculateLaunchers); read back ({got[0]:.6f}, {got[1]:.6f}); other buildings unchanged")
+        outp = os.path.join(tmp, "hut.yankai")
+        open(outp, "wb").write(out)
+        after = decode_json(outp, tmp)
+        probs = [p for p in decoder_diff(hbefore, after, cur) if p != f"building {hid}.launcher_aim changed"]
+        dec = next(x for x in after["buildings"] if x["id"] == hid)["launcher_aim"]
+        dec = dec.get("$items") if isinstance(dec, dict) else dec
+        report(not probs and tuple(dec) == want, f"hut {hid} at {deg}: decoder output unchanged apart from its "
+                                                 f"direction ({dec})" + ("" if not probs else f": {probs[:5]}"))
+        back, rep2 = build(out, {}, hut_aim={hid: deg})
+        report(back == out and not rep2["hut_aim"][0]["changed"],
+               f"hut {hid} at {deg}: writing the same direction again is byte-identical")
+    out, rep = build(hdata, {}, hut_aim={hid: 90.0, 99999: 80.0}, planned={99999})
+    report([h["id"] for h in rep["hut_aim"]] == [hid], "a planned hut (not in the save yet) is skipped")
+    try:
+        fset = hdata[:fp] + b"\x01" + hdata[fp + 1:]  # flag already set, so only the direction check can refuse
+        verify(fset, fset, cur, [], False, None, None, {hid: tuple(hb["LauncherAimDir"]["$items"])}, True)
+        report(False, "a claimed hut direction change with no direction changed: accepted")
+    except SaveError as e:
+        report(True, f"a claimed hut direction change with no direction changed: refused: {e}")
+    for label, aims in (("a building that is not a Gatherer's Hut", {oid: 90.0}),
+                        ("an angle below 20", {hid: 10.0}), ("an angle above 160", {hid: 170.0}),
+                        ("an angle that is not finite", {hid: float("nan")}),
+                        ("a building not in the save", {99999: 90.0})):
+        try:
+            build(hdata, {}, hut_aim=aims)
+            report(False, f"unsafe hut aim ({label}) was accepted")
+        except SaveError as e:
+            report(True, f"unsafe hut aim ({label}) refused: {e}")
+    # stray bytes: a non-hut's LauncherAimDir changed in the output, presented to verify() as an asked-for hut aim
+    ob = next(b for b in buildings(hroot) if b["Id"] == oid)
+    bad = bytearray(hdata)
+    slots = []
+    for i, v in ((0, 0.0), (1, 1.0)):
+        q, _ = ob["LauncherAimDir"]["$ioff"][i]
+        struct.pack_into("<f", bad, q, v)
+        slots.append((q, 4))
+    try:
+        verify(hdata, bytes(bad), cur, slots, False, None, None, {oid: (0.0, 1.0)}, True)
+        report(False, "a non-hut's LauncherAimDir change: accepted")
+    except SaveError as e:
+        report(True, f"a non-hut's LauncherAimDir change: refused: {e}")
+    hq = [(q, 4) for q, _ in hb["LauncherAimDir"]["$ioff"].values()]
+    hbad = bytearray(hdata)
+    for q, _ in hq:
+        struct.pack_into("<f", hbad, q, 0.5)
+    try:
+        verify(hdata, bytes(hbad), cur, hq, False)
+        report(False, "a hut's LauncherAimDir change without --hut-aim: accepted")
+    except SaveError as e:
+        report(True, f"a hut's LauncherAimDir change without --hut-aim: refused: {e}")
+    for label, plan in (("no hut_aim", {"final": []}), ("a hut_aim entry that is not a number", {"hut_aim": {"3": "x"}}),
+                        ("a building named twice", {"hut_aim": {"3": 90, "03": 80}}),
+                        ("a number too large for a float", {"hut_aim": {"3": 10 ** 400}}),
+                        ("a planned entry without an id", {"hut_aim": {}, "final": [{"planned": True}]})):
+        try:
+            load_hut_aim(plan)
+            report(False, f"plan with {label} accepted for --hut-aim")
+        except SaveError as e:
+            report(True, f"plan with {label} refused for --hut-aim: {e}")
+    return 0
+
+
 def park_new(root, target):
     """target + a free spot (same rotation) for every building the save has and target lacks."""
     owned = purchased_tiles(root)
@@ -852,11 +1104,14 @@ def main():
     w.add_argument("--out", required=True)
     w.add_argument("--launch", action="store_true", help="also write the plan's launch_exact (LastHarvestX / Aim)")
     w.add_argument("--order", action="store_true", help="also write the plan's launch_exact.order (CharWorkerOrder)")
+    w.add_argument("--hut-aim", action="store_true",
+                   help="also write the plan's hut_aim into each Gatherer's Hut's LauncherAimDir")
     c = sub.add_parser("check")
     c.add_argument("--save", required=True)
     c.add_argument("--plan", required=True)
     c.add_argument("--launch", action="store_true", help="also check the plan's launch_exact")
     c.add_argument("--order", action="store_true", help="also check the plan's worker order")
+    c.add_argument("--hut-aim", action="store_true", help="also check the plan's Gatherer's Hut directions")
     s = sub.add_parser("selftest")
     s.add_argument("--save", action="append", default=[])
     args = ap.parse_args()
@@ -874,7 +1129,8 @@ def main():
         order = load_order(args.plan) if args.order else None
         if args.order and order is None:
             raise SaveError("plan has no launch_exact.order to write")
-        out, rep = build(data, target, types, launch, order)
+        hut_aim, planned = load_hut_aim(args.plan) if args.hut_aim else (None, ())
+        out, rep = build(data, target, types, launch, order, hut_aim, planned)
     except SaveError as e:
         print(f"REFUSED: {e}", file=sys.stderr)
         sys.exit(2)
@@ -887,9 +1143,18 @@ def main():
               f"({b['aim'][0]:.6f}, {b['aim'][1]:.6f})")
     if rep["order"]:
         print(f"  worker order: {rep['order']['from']} -> {rep['order']['to']}")
+    for h in rep["hut_aim"] or []:
+        fd = "none" if h["from_deg"] is None else f"{h['from_deg']:.3f}"
+        print(f"  Gatherer's Hut {h['id']}: direction {fd} -> {h['to_deg']:.3f} degrees, LauncherAimDir "
+              f"({h['from'][0]:.6f}, {h['from'][1]:.6f}) -> ({h['to'][0]:.6f}, {h['to'][1]:.6f})"
+              + ("" if h["changed"] else " (unchanged)"))
+    if args.hut_aim and not rep["hut_aim"]:
+        print("  no Gatherer's Hut in the save to aim (planned huts are skipped)")
     changed = "X/Y/Rotation" + (" + ShouldRecalculateLaunchers" if rep["moved"] else "") + \
-              (" + LastHarvestX/LastHarvestAim" if rep["launch"] else "") + (" + CharWorkerOrder" if rep["order"] else "")
-    print(f"{len(rep['moved'])} of {rep['n_buildings']} buildings move; verified (only {changed} change)")
+              (" + LastHarvestX/LastHarvestAim" if rep["launch"] else "") + (" + CharWorkerOrder" if rep["order"] else "") + \
+              (" + Gatherer's Hut LauncherAimDir" if any(h["changed"] for h in rep["hut_aim"] or []) else "")
+    flag = " + ShouldRecalculateLaunchers" if not rep["moved"] and any(h["changed"] for h in rep["hut_aim"] or []) else ""
+    print(f"{len(rep['moved'])} of {rep['n_buildings']} buildings move; verified (only {changed}{flag} change)")
     if args.cmd == "write":
         if os.path.abspath(args.out) == os.path.abspath(args.save):
             print("REFUSED: --out must differ from --save", file=sys.stderr)

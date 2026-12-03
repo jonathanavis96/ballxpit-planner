@@ -133,15 +133,21 @@ pub fn fortress_of(ctx: &ScoreCtx, l: &[Bld], bmask: &[u32]) -> Option<usize> {
     None
 }
 
-/// layout.new_best_traps: the search's pocket guard. With ctx.pocket_guard, does l trap a worker at this launch (the
-/// search's current one; else ctx.launch)? pocket_check's 12 runs over the aim mode's spread, stopping at the first
-/// trapped run (a Fortress pocket the worker leaves is allowed). Without the guard: false.
+/// Trapped runs of pocket_check's 12 the search's opt-in guard allows (layout.new_best_traps; 3 Dec: a trap
+/// is no veto, the check score prices it in).
+pub const GUARD_MAX_TRAPPED: usize = 2;
+
+/// layout.new_best_traps: the search's pocket guard. With ctx.pocket_guard, does l trap workers OFTEN at this launch
+/// (the search's current one; else ctx.launch)? pocket_check's 12 runs over the aim mode's spread, stopping once more
+/// than GUARD_MAX_TRAPPED runs trap one (a Fortress pocket the worker leaves is allowed). Without the guard: false.
+/// fort-hub, 3 Dec: with "any trap" every improving state of the Fortress-hub seed (a hub is a pocket by design) was
+/// refused as a best, and its best stayed at its start for the whole search.
 pub fn guard_traps(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: Option<&Launch>) -> bool {
     if !ctx.pocket_guard {
         return false;
     }
     let ln = launch.cloned().unwrap_or_else(|| ctx.launch.clone());
-    pocket_check(ctx, l, tiles, &ln, 12, None, POCKET_SECS, false, Some(1)).trapped > 0
+    pocket_check(ctx, l, tiles, &ln, 12, None, POCKET_SECS, false, Some(GUARD_MAX_TRAPPED + 1)).trapped > GUARD_MAX_TRAPPED
 }
 
 /// layout.pocket_check: `runs` simulated harvests of L's built stage (all of it with build_all) over the aim mode's
@@ -267,4 +273,78 @@ mod tests {
         let sp = pocket_spans(&[p], Some(&[vec![3, 4, 3, 5, 6, 6]]), POCKET_BOX);
         assert_eq!(sp[0], PocketSpan { secs: 6.0, t0: 4.0, t1: 10.0, shapes: vec![5, 6] });
     }
+}
+
+/// One worker that passed `limit` bounces (walls included) in a simulated harvest (layout.TRAP_BOUNCES): where it was
+/// in its last `tail` seconds of harvest clock (world box, cells x0..=x1, y0..=y1 by TILE) and what it bounced on then.
+#[derive(Clone, Debug)]
+pub struct TrapHit {
+    pub run: usize,
+    pub ch: String,
+    pub bounces: i32,
+    pub launch: (f64, [f64; 2]),
+    pub world: [f64; 4],
+    pub cells: [i64; 4],
+    /// (shape: layout index, WALL or BOTTOM; bounces on it in the tail)
+    pub shapes: Vec<(i32, usize)>,
+}
+
+/// bxp traps: `runs` simulated harvests of l's built stage over the aim mode's spread around launch (seed 11, as
+/// pocket_check, stock sampled per run as the score does), and every worker that passed `limit` bounces in one.
+#[allow(clippy::too_many_arguments)]
+pub fn trap_scan(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, runs: usize, mode: Option<AimMode>, limit: i32, tail: f64) -> Vec<TrapHit> {
+    use crate::harvest::PyRandom;
+    let gd = &ctx.gd;
+    let bmask = mask_of(l.len(), |i| !l[i].planned);
+    let stage: Vec<bool> = (0..l.len()).map(|i| bit(&bmask, i)).collect();
+    let field = Field::new(gd, l, tiles, &ctx.town, Some(stage.clone()), &ctx.field_opts());
+    let (ce, sm) = town_bonuses(gd, l, Some(&stage));
+    let full = full_launch(&ctx.town, launch);
+    let crew = stage_crew(ctx, l, &bmask, &full);
+    let model = stock_model(ctx, l, tiles, false);
+    let p = pack(&field, &crew, None, ce, sm);
+    let m = mode.unwrap_or(ctx.aim.get());
+    let mut out = Vec::new();
+    let mut sc = RunScratch::default();
+    for (k, (lx, [ax, ay])) in aim_launches((full.x, full.aim), runs, aim_spec_of(ctx, Some(m)), 11, true).into_iter().enumerate() {
+        let mut r_ = PyRandom::from_i64(11 * 1000 + k as i64 + 1);
+        let st = sample_stock(&model, Some(&mut r_));
+        let held: Vec<i32> = (0..field.n).map(|i| st.get(&i).map(|v| v.trunc().max(0.0) as i32).unwrap_or(p.held[i])).collect();
+        let mut events: Vec<RunEvent> = Vec::new();
+        let r = run_full(&p, lx, ax, ay, 11 * 1000 + k as u64, true, Some(&held), &mut sc, None, Some(&mut events));
+        let paths = r.paths.unwrap_or_default();
+        for (w, &wb) in r.wb.iter().enumerate() {
+            if wb <= limit {
+                continue;
+            }
+            let path = &paths[w];
+            let t_end = path.last().map(|q| q[2]).unwrap_or(0.0);
+            let pts: Vec<&[f64; 3]> = path.iter().filter(|q| q[2] >= t_end - tail).collect();
+            let mut bx = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+            for q in &pts {
+                bx = [bx[0].min(q[0]), bx[1].min(q[1]), bx[2].max(q[0]), bx[3].max(q[1])];
+            }
+            let mut shapes: Vec<(i32, usize)> = Vec::new();
+            for &(t, ew, s, kind, _) in &events {
+                if ew == w && kind == 0 && t >= t_end - tail {
+                    match shapes.iter_mut().find(|e| e.0 == s) {
+                        Some(e) => e.1 += 1,
+                        None => shapes.push((s, 1)),
+                    }
+                }
+            }
+            shapes.sort_by(|a, b| b.1.cmp(&a.1));
+            let c = |v: f64| (v / TILE).round() as i64;
+            out.push(TrapHit {
+                run: k,
+                ch: crew[w].ch.clone(),
+                bounces: wb,
+                launch: (lx, [ax, ay]),
+                world: bx,
+                cells: [c(bx[0]), c(bx[1]), c(bx[2]), c(bx[3])],
+                shapes,
+            });
+        }
+    }
+    out
 }
