@@ -17,6 +17,9 @@ from .window import StatusWindow
 
 TITLE = "BALL x PIT helper"
 ICON = os.path.join(ROOT, "packaging", "helper.ico")
+# the icon for each state: plain while it waits, a green dot while the planner is connected, an ember dot while a job runs
+ICONS = {"waiting": ICON, "connected": os.path.join(ROOT, "packaging", "helper-connected.ico"),
+         "busy": os.path.join(ROOT, "packaging", "helper-busy.ico")}
 CONNECTED_SECS = 90   # the planner asked something this recently: it is connected
 JOB_TEXT = {"harvest": "Harvesting", "now": "New layout + harvest", "apply": "Writing the new layout",
             "restore": "Restoring a backup", "newday": "Starting a new day"}
@@ -60,6 +63,14 @@ class TrayApp(StatusWindow):
             return job
         seen = self.srv.activity.last_seen
         return "Connected to the planner" if seen and time.time() - seen < CONNECTED_SECS else "Waiting for the planner"
+
+    def icon_state(self):
+        """Which icon shows: "busy" (a job or an update runs), "connected" (the planner asked lately) or "waiting"."""
+        u = self.updater
+        if self.job_text() or (u and u.active and u.phase in ("restarting", "downloading")):
+            return "busy"
+        seen = self.srv.activity.last_seen
+        return "connected" if seen and time.time() - seen < CONNECTED_SECS else "waiting"
 
     def version_text(self):
         line = self.update_line()
@@ -198,6 +209,8 @@ class Win32Tray:
         self.app = app
         self.hwnd = None
         self.added = False
+        self.state = "waiting"
+        self.icons = {}
         self.tip = None
         self.pending = []      # notices asked for before the icon is there, or from another thread
         self._types()
@@ -263,15 +276,16 @@ class Win32Tray:
         d = self.NOTIFYICONDATAW()
         d.cbSize = ctypes.sizeof(d)
         d.hWnd, d.uID, d.uFlags = self.hwnd, 1, flags
-        d.uCallbackMessage, d.hIcon = CALLBACK, self.icon
+        d.uCallbackMessage, d.hIcon = CALLBACK, self.icons.get(self.state) or self.icons["waiting"]
         return d
 
     def _show(self):
-        """Add the icon, or bring its tooltip up to date. Windows refuses while the taskbar is not there yet (sign-in):
-        tried again every second."""
-        tip = self.app.tooltip()
-        if self.added and tip == self.tip:
+        """Add the icon, or bring its tooltip and state dot up to date. Windows refuses while the taskbar is not there yet
+        (sign-in): tried again every second."""
+        tip, state = self.app.tooltip(), self.app.icon_state()
+        if self.added and tip == self.tip and state == self.state:
             return
+        self.state = state
         d = self._data(NIF_MESSAGE | NIF_ICON | NIF_TIP)
         d.szTip = tip
         # an add that timed out may have worked all the same: a change of it then succeeds
@@ -381,8 +395,10 @@ class Win32Tray:
         if not self.u.RegisterClassW(ctypes.byref(cls)):
             raise ctypes.WinError(ctypes.get_last_error())
         size = self.u.GetSystemMetrics(49)  # SM_CXSMICON: the small icon's size at this display scale
-        self.icon = (self.u.LoadImageW(None, ICON, 1, size, size, 0x10)  # IMAGE_ICON, from the file
-                     or self.u.LoadIconW(None, 32512))                   # Windows' own program icon
+        plain = (self.u.LoadImageW(None, ICON, 1, size, size, 0x10)  # IMAGE_ICON, from the file
+                 or self.u.LoadIconW(None, 32512))                   # Windows' own program icon
+        self.icons = {k: (plain if f == ICON else self.u.LoadImageW(None, f, 1, size, size, 0x10)) or plain
+                      for k, f in ICONS.items()}
         self.hwnd = self.u.CreateWindowExW(0, cls.lpszClassName, TITLE, 0, 0, 0, 0, 0, None, None, inst, None)
         if not self.hwnd:
             raise ctypes.WinError(ctypes.get_last_error())

@@ -64,6 +64,11 @@ hatched rock (`rock`). Panels are slabs of earth: a 1 px `seam` edge, a soft top
 It is game-adjacent, not a copy of the game: every icon and picture is drawn for this site (pixel glyphs on a 10 x 10
 grid in `src/lib/icons.ts`); none of the game's art, logo or lettering is used.
 
+The mark (favicon, the helper's .exe and tray icon) is a gold ball over the pit, off a bounce from a house on the town's
+ledge, drawn pixel for pixel at 16, 24 and 32 (`scripts/brand-art.py` writes every size; larger files are whole-number
+enlargements). The tray adds a state dot: green while the planner is connected, ember while a job runs. The share picture
+(`public/og.png`, `scripts/og-image.ts`) is the mark, the name and one line beside a tilted town of the same glyphs.
+
 Dark is the identity; there is no light theme.
 
 ## Colour

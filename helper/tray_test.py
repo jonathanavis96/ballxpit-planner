@@ -150,6 +150,15 @@ class TrayTests(unittest.TestCase):
         self.assertLessEqual(len(app.tooltip()), 127)
         self.assertNotIn("t0k3n", app.tooltip())
 
+    def test_icon_state(self):
+        app = self.make()
+        self.assertEqual(app.icon_state(), "waiting")
+        app.srv.activity.seen("https://x.test")
+        self.assertEqual(app.icon_state(), "connected")
+        app.game.current = types.SimpleNamespace(kind="harvest", status="running")
+        app.game.game_lock.acquire()
+        self.assertEqual(app.icon_state(), "busy")
+
     def test_finished_job_is_not_running(self):
         app = self.make()
         app.game.current = types.SimpleNamespace(kind="harvest", status="done")
@@ -249,8 +258,9 @@ class TrayTests(unittest.TestCase):
             self.assertIs(type(window.make_window(*args)), tray.TrayApp)
 
     def test_icon_file(self):
-        with open(tray.ICON, "rb") as f:
-            self.assertEqual(f.read(4), b"\0\0\1\0")
+        for path in tray.ICONS.values():  # every state's icon is a Windows .ico the .exe carries
+            with open(path, "rb") as f:
+                self.assertEqual(f.read(4), b"\0\0\1\0", path)
 
 
 class ConnectTests(unittest.TestCase):

@@ -64,7 +64,10 @@ a = Analysis(
     pathex=[root, os.path.join(root, "tools")],
     binaries=engine_bin,
     datas=[
+        # the mark (web/app/scripts/brand-art.py): the plain icon, and the tray's with a state dot (helper/tray.py ICONS)
         (os.path.join(root, "packaging", "helper.ico"), "packaging"),
+        (os.path.join(root, "packaging", "helper-connected.ico"), "packaging"),
+        (os.path.join(root, "packaging", "helper-busy.ico"), "packaging"),
         (os.path.join(root, "data", "buildings.json"), "data"),
         (os.path.join(root, "data", "characters.json"), "data"),
         (os.path.join(root, "tools", "save_layout.py"), "tools"),
