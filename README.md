@@ -42,13 +42,25 @@ save before it, the engine forecast the wheat, wood and stone to the unit.
 | Stone | **315** | **315** |
 | Gold | 859 (754 to 969) | 847 |
 
-<sub>Gold is a range: each Gold Mine hit rolls its amount at random in the game. [How it was measured, and the command
-to rerun it.](#measured-results)</sub>
+<sub>Gold is a range: each Gold Mine hit rolls its amount at random in the game. [How it was
+measured.](#measured-results)</sub>
+
+Rerun this forecast from a clone of this repository (needs Rust and jq):
+
+```sh
+scripts/reproduce-1357.sh
+```
 
 ## Quickstart
 
-**1. Open <https://ballxpit.alldonesites.com>.** Nothing to install. Press **Try the demo** to look around a sample
-town, or **Load save** and pick your own:
+**1. Open <https://ballxpit.alldonesites.com> and pick one of three ways to use it:**
+
+- **Try the demo**: a sample town, no save needed.
+- **Plan by hand**: load your save, then move the buildings and aim the harvest yourself.
+- **Fully automatic, with the helper**: it backs up your save, writes the new layout, aims and launches the harvest,
+  and can harvest by itself while you are away.
+
+**Load save** opens your own:
 
     %USERPROFILE%\AppData\LocalLow\Kenny Sun\BALL x PIT\meta1.yankai
 
@@ -128,6 +140,10 @@ The repository:
 5. **Write it back.** The new layout goes into the save field by field, as the game writes it; the file is read back and
    compared, and the writer refuses any change outside its list rather than guess.
 
+The four pieces that make a helper harvest forecast exactly (the aim read from memory, a fixed frame time, the game's
+32-bit physics, the aim written and fired), and the hard problems met on the way:
+[docs/how-it-works.md](docs/how-it-works.md).
+
 ## Measured results
 
 | What | Result | How it was measured |
@@ -143,9 +159,12 @@ To rerun the 4 Dec forecast: [`data/fixtures/harvests/n-20261204-1357/`](data/fi
 holds the save before the harvest (decoded) and the request (the recorded launch, the worker order, the town seconds,
 1/240 s frames, 64 runs). Wheat, wood and stone come out the same in every run; gold differs only by the Gold Mine rolls.
 
-    cd engine-rs && cargo build --release -p bxp-cli && cd ..
-    engine-rs/target/release/bxp forecast --request data/fixtures/harvests/n-20261204-1357/forecast-request.json \
-      | jq '.keys | map_values(.total | {p10, median, p90})'
+```sh
+scripts/reproduce-1357.sh
+```
+
+It builds the engine's command line if needed (Rust), then runs `bxp forecast` on that request and prints each
+resource's p10, median and p90 (jq). The script shows the exact command at its top.
 
 On the site's sample town, one 30-second search in the browser (aiming by hand) took the town from **1,715** to
 **2,321** gold equivalents an hour (**+35 %**, 63 buildings moved), and the helper aiming at the same spot and angle
