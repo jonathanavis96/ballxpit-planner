@@ -221,5 +221,5 @@ in `data/raw/save/meta1.yankai` (git-ignored) and skip without it. Release histo
 
 ## Licence
 
-MIT, for this project's own code and drawings ([LICENSE](LICENSE)). BALL x PIT and its art, audio and text belong to
+MIT, for this project's own code and drawings ([LICENSE](LICENSE), [NOTICE](NOTICE)). BALL x PIT and its art, audio and text belong to
 their owners; none of it is included here. Unofficial fan tool, not affiliated with the game's developers or publisher.
