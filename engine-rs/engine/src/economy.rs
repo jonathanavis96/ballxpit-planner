@@ -1350,6 +1350,8 @@ pub struct ValuesWhy {
     pub market_sell: IndexMap<String, f64>,
     /// The resources the floor raised.
     pub raised: Vec<String>,
+    /// The resource whose Market buy price raised V[gold] (market_bounds), if any.
+    pub gold_by: Option<String>,
     /// value_basis "plan": the full plan the values were weighed on (None otherwise, or when nothing is left to plan).
     pub plan: Option<PlanInfo>,
 }
@@ -1553,6 +1555,48 @@ pub fn market_floor(v: &mut Values, sell: &IndexMap<String, f64>) -> Vec<String>
     raised
 }
 
+/// MarketUI's order sizes (1, 5, 10, 25, 100; x100 while Shift is held): one order sells at ONE price, the price before
+/// it (MarketUI.SelectItem), so the biggest order the stock allows pays the most a unit.
+pub const MARKET_ORDERS: [i64; 9] = [1, 5, 10, 25, 100, 500, 1000, 2500, 10000];
+/// Build points the Market's upgrades take (stored level 0 -> 1, 1 -> 2), as the game shows them (4 Dec, his Market):
+/// data/buildings.json has no upgrade_pts for kMarket.
+pub const MARKET_UPGRADE_BP: [f64; 2] = [5.0, 15.0];
+
+/// One sale of qty units at a Market of shown level lvl with MarketResources[rt] = sold (MarketUI.SelectItem): (gold
+/// paid, MarketResources[rt] after it). economy.py market_order.
+pub fn market_order(rt: &str, lvl: i64, sold: f64, qty: i64) -> (f64, f64) {
+    ((market_price(rt, lvl, sold) * qty) as f64, sold + qty as f64)
+}
+
+/// The biggest order (MARKET_ORDERS) of at most `n` units, or None below one unit.
+pub fn market_order_size(n: f64) -> Option<i64> {
+    MARKET_ORDERS.iter().rev().copied().find(|q| (*q as f64) <= n)
+}
+
+/// No arbitrage at the Market (shown level lvl): gold buys a unit of r for its buy price (GetBuyCost) and a unit sells
+/// for `sell[r]` (GetSellCost x market_sell_share), so V[r] / V[gold] must lie between them. First V[gold] rises to
+/// the most any resource is worth per gold of its buy price (gold that buys a short resource is worth what it buys),
+/// then the floor raises what sells for more than it is worth. Returns (the resource whose buy price set V[gold], if
+/// it rose; the resources the floor raised).
+pub fn market_bounds(v: &mut Values, lvl: Option<i64>, sell: &IndexMap<String, f64>) -> (Option<String>, Vec<String>) {
+    let mut by = None;
+    if let Some(l) = lvl {
+        let mut g = v.get("kGold").copied().unwrap_or(f64::NAN);
+        for r in MARKET_SELLABLE {
+            let b = market_buy_price(r, l) as f64;
+            let x = v.get(r).copied().unwrap_or(0.0);
+            if b > 0.0 && x / b > g {
+                g = x / b;
+                by = Some(r.to_string());
+            }
+        }
+        if by.is_some() {
+            v.insert("kGold".into(), g);
+        }
+    }
+    (by, market_floor(v, sell))
+}
+
 /// economy.derive_values: gold-equivalent value per unit of each resource, and the table that explains it.
 pub fn derive_values(gd: &GameData, town: &Town, rates: &IndexMap<String, f64>, opts: &EconOpts, overrides: &Values) -> (Values, ValuesWhy) {
     let (need, items) = shopping_list(gd, town);
@@ -1629,7 +1673,7 @@ pub fn derive_values(gd: &GameData, town: &Town, rates: &IndexMap<String, f64>, 
     let null = serde_json::Value::Null;
     let sold = town.raw.get("market_resources").unwrap_or(&null);
     let market_sell = market_sell(market_lvl, opts, sold);
-    let raised = market_floor(&mut v, &market_sell);
+    let (gold_by, raised) = market_bounds(&mut v, market_lvl, &market_sell);
     for row in rows.iter_mut() {
         row.value = v[&row.res];
     }
@@ -1637,7 +1681,7 @@ pub fn derive_values(gd: &GameData, town: &Town, rates: &IndexMap<String, f64>, 
         v.insert(k.clone(), *x);
     }
     let goal_weight = if gk.is_empty() { 1.0 } else { opts.goal_weight };
-    (v, ValuesWhy { rows, items, run_gold_h, goal: opts.goal, goal_weight, market_lvl, market_sell, raised, plan })
+    (v, ValuesWhy { rows, items, run_gold_h, goal: opts.goal, goal_weight, market_lvl, market_sell, raised, gold_by, plan })
 }
 
 /// economy.site_shortfall: build first (opts site_min_bp > 0): (shortfall, sites short) of one stage's simulated
@@ -1874,6 +1918,49 @@ mod market_tests {
         assert_eq!(raised, vec!["kWheat".to_string(), "kStone".to_string()]);
         assert_eq!((v["kWheat"], v["kWood"], v["kStone"], v["kGold"]), (4.0, 12.0, 40.0, 1.0));
         assert!(market_sell(None, &o, &serde_json::Value::Null).is_empty());
+    }
+
+    fn vals(x: [f64; 4]) -> Values {
+        ["kGold", "kWheat", "kWood", "kStone"].iter().zip(x).map(|(k, v)| (k.to_string(), v)).collect()
+    }
+
+    #[test]
+    fn bounds_keep_values_between_sell_and_buy() {
+        // values by need with gold far from short (4 Dec, his save): wheat 38, wood 47, stone 1.6, gold 0.065 a unit
+        let o = opts_with(&Default::default());
+        let sell = market_sell(Some(1), &o, &serde_json::Value::Null);
+        let mut v = vals([0.065, 38.0, 47.0, 1.6]);
+        let (by, raised) = market_bounds(&mut v, Some(1), &sell);
+        // gold buys wheat for 20: a gold is worth 38 / 20; stone sells for 20 gold, so no less than 20 x 1.9
+        assert_eq!(by.as_deref(), Some("kWheat"));
+        assert!((v["kGold"] - 1.9).abs() < 1e-12);
+        assert_eq!(raised, vec!["kStone".to_string()]);
+        assert!((v["kStone"] - 38.0).abs() < 1e-9);
+        assert_eq!((v["kWheat"], v["kWood"]), (38.0, 47.0));
+        for r in MARKET_SELLABLE {
+            let per_gold = v[r] / v["kGold"];
+            assert!(per_gold >= sell[r] - 1e-9 && per_gold <= market_buy_price(r, 1) as f64 + 1e-9, "{r} {per_gold}");
+        }
+        // gold short (the shopping list): nothing above its buy price, gold stays 1, the floor alone acts
+        let mut v = vals([1.0, 0.25, 12.0, 9.6]);
+        let (by, raised) = market_bounds(&mut v, Some(3), &market_sell(Some(3), &o, &serde_json::Value::Null));
+        assert_eq!((by, raised.len()), (None, 2));
+        assert_eq!((v["kGold"], v["kWheat"], v["kStone"]), (1.0, 4.0, 40.0));
+        // no Market: nothing moves
+        let mut v = vals([0.065, 38.0, 47.0, 1.6]);
+        assert_eq!(market_bounds(&mut v, None, &IndexMap::new()), (None, vec![]));
+        assert_eq!(v["kGold"], 0.065);
+    }
+
+    #[test]
+    fn one_order_sells_at_the_price_before_it() {
+        // level 1: 2,500 stone at 20 = 50,000; the next unit then sells for 4 (MarketUI.SelectItem, GetSellCost)
+        assert_eq!(market_order("kStone", 1, 0.0, 2500), (50000.0, 2500.0));
+        assert_eq!(market_price("kStone", 1, 2500.0), 4);
+        assert_eq!(market_order("kStone", 3, 0.0, 10000), (400000.0, 10000.0));
+        assert_eq!(market_order_size(11280.0), Some(10000));
+        assert_eq!(market_order_size(9999.0), Some(2500));
+        assert_eq!(market_order_size(0.5), None);
     }
 }
 

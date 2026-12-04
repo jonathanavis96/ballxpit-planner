@@ -646,15 +646,26 @@ fn cmd_report(args: &[String]) -> i32 {
             py_fmt_f(row.share, 2),
             ff(row.income_h, 1, 7),
             py_fmt_g(v[&row.res], 3),
-            if why.raised.contains(&row.res) { " (Market floor)" } else { "" }
+            if why.raised.contains(&row.res) {
+                " (Market floor)"
+            } else if row.res == "kGold" && why.gold_by.is_some() {
+                " (buys what is short at the Market)"
+            } else {
+                ""
+            }
         ));
     }
     // economy.py's Market floor (market_sell from the game's code, 3 Dec)
     out.push(match why.market_lvl {
         Some(lv) => format!(
-            "  Market: level {}, sells {} gold per unit (floor on their values)",
+            "  Market: level {}, sells {} gold per unit (floor on their values), buys {} (ceiling: gold is worth what it buys)",
             lv,
-            why.market_sell.iter().map(|(r, p)| format!("{} {}", res_name(r), py_fmt_g(*p, 6))).collect::<Vec<_>>().join(", ")
+            why.market_sell.iter().map(|(r, p)| format!("{} {}", res_name(r), py_fmt_g(*p, 6))).collect::<Vec<_>>().join(", "),
+            bxp_engine::economy::MARKET_SELLABLE
+                .iter()
+                .map(|r| format!("{} {}", res_name(r), bxp_engine::economy::market_buy_price(r, lv)))
+                .collect::<Vec<_>>()
+                .join(", ")
         ),
         None => "  Market: none (no floor on resource values)".to_string(),
     });

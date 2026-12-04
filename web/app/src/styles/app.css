@@ -1492,6 +1492,10 @@ a.hero-install { text-decoration: none; }
 .char-row .rank-no { align-self: center; font: 700 var(--t-xl) / 1 var(--f-display); color: var(--gold-2); text-align: center; }
 .char-row.is-top { border-color: var(--gold); box-shadow: inset 0 0 0 1px rgba(255, 211, 107, 0.25); }
 .char-main .char-gain { margin-left: auto; font: 700 var(--t-s) / 1 var(--f-label); color: var(--ok); font-variant-numeric: tabular-nums; }
+/* Buy next: the Market (upgrade first, then the sales that pay; shown, never pressed) */
+.buy-market { margin: var(--s3) 0; border: 1px solid var(--seam); background: var(--pit-2); padding: var(--s3) var(--s4); }
+.buy-market h3 { margin: 0 0 var(--s2); font-size: 1rem; }
+.buy-market ol { margin: 0; padding-left: 1.4em; display: grid; gap: var(--s1); }
 
 /* ---- the result's counter: what the town makes an hour, now and new, rolling up as the harvests play ---- */
 .tally { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s5); padding: var(--s3) var(--s4);

@@ -615,6 +615,18 @@ export interface BuyResult {
   harvest?: { collected: Record<string, number>; gold: number; bp: number } | null;
 }
 
+export interface MarketSale {
+  res: string; qty: number; have: number; keep: number; worth: number;
+  price_now: number; gold_now: number; price_max: number; gold_max: number; price_after: number; pays: boolean;
+}
+
+export interface MarketAdvice {
+  level: number; max_level: number; id: number;
+  upgrades: { to: number; cost: Record<string, number>; bp: number; harvests: number | null }[];
+  upgrade_gold: number; upgrade_bp: number; hits_per_harvest: number; upgrade_harvests: number | null;
+  upgrade_first: boolean; upgrade_adds: number; gold_by: string | null; sales: MarketSale[];
+}
+
 export interface BuyNextOut {
   aim: string; goal: string; harvests_per_hour: number; harvests_per_hour_source: string;
   values: Record<string, number>; market: boolean; stock: Record<string, number>; income_h: Record<string, number>;
@@ -632,6 +644,10 @@ export interface BuyNextOut {
   /** Resource values: "plan" (by need) or "next" (the shopping list's); the plan they were weighed on, or null. */
   values_basis?: string;
   plan?: BuyPlan | null;
+  /** Gold a unit of each resource is worth by the values (values / values.kGold): the engine's, never worked out here. */
+  values_gold?: Record<string, number>;
+  /** The Market (null: none built): its upgrades to the max level and the sales that pay. Shown, never pressed. */
+  market_advice?: MarketAdvice | null;
   /** Not in the Python JSON: the towns behind the rows (by key) and the town now, for before/after views. */
   results?: Record<string, BuyResult>;
   /** The base every row is scored on (its re-layout when one is used): baseResult.town. */

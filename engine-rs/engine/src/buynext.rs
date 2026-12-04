@@ -3695,6 +3695,10 @@ pub struct BuyNextOut {
     pub plan: Option<Value>,
     /// The pocket check's harvests (Fixed::pocket_n), for the trap lines.
     pub pocket_runs: usize,
+    /// What a unit is worth in gold by the values (values / values[gold]), and the Market: its upgrades to the max
+    /// level and the sales that pay (market_advice). Shown, never pressed.
+    pub values_gold: IndexMap<String, f64>,
+    pub market_advice: Option<Value>,
 }
 
 impl BuyNextOut {
@@ -3710,6 +3714,7 @@ impl BuyNextOut {
             "order": self.order.iter().map(|s| s.to_json()).collect::<Vec<_>>(),
             "harvesters": self.harvesters.iter().map(|h| h.to_json()).collect::<Vec<_>>(), "seconds": self.seconds,
             "values_basis": self.values_basis, "plan": self.plan.clone().unwrap_or(Value::Null),
+            "values_gold": resmap_json(&self.values_gold), "market_advice": self.market_advice.clone().unwrap_or(Value::Null),
         });
         // only when scored (BuyNextOpts::levels): tools/buy_next.py's JSON has none
         if !self.levels.is_empty() {
@@ -5339,6 +5344,8 @@ fn assemble(
         now_town: now.town.clone(),
         values_basis: g.values_basis.clone(),
         pocket_runs: g.pocket_n,
+        values_gold: values_gold(&vw.0),
+        market_advice: market_advice(g, now, town),
         plan: plan_of(g).map(|p| {
             // hours: each resource's at the town's own income now, as plan_h_now (the values were weighed on the
             // derivation's income, p.income_h)
@@ -5348,6 +5355,85 @@ fn assemble(
                    "plan_h_now": t_now, "plan_h": plan_h_of(g, p, &st.check_rates, None)})
         }),
     }
+}
+
+/// {resource: gold a unit is worth} by the values (values / values[gold]; empty when gold is worth nothing).
+fn values_gold(v: &Values) -> IndexMap<String, f64> {
+    let g = v.get("kGold").copied().unwrap_or(0.0);
+    if !(g > 0.0) {
+        return IndexMap::new();
+    }
+    RES4.iter().map(|r| (r.to_string(), v.get(*r).copied().unwrap_or(0.0) / g)).collect()
+}
+
+/// The Market of the town as it stands (None: none built): its upgrades to the max level (each level raises the sell
+/// price: BuildingUtl.GetSellCost (0.1 + 0.05 x UpgradeLvl) x SellCosts, so stone 20 / 30 / 40), and for each of
+/// wheat, wood and stone the biggest order (MarketUI: one price for the whole order, the price before it) of what is
+/// left over the shopping list, with the gold it pays at today's level and at the max level, and whether selling pays
+/// (a unit sells at the max level for at least what it is worth by the values). The upgrades go first when they add
+/// more gold to the sales that pay than they cost. Their build points come from harvest hits on the Market (one point
+/// a hit, the town's simulated harvest).
+fn market_advice(g: &G, now: &State, town: &Town) -> Option<Value> {
+    use crate::economy::{market_order, market_order_size, market_price, MARKET_MAX_LVL, MARKET_SELLABLE, MARKET_UPGRADE_BP};
+    let why = &g.vw.1;
+    let lvl = why.market_lvl?;
+    let mkt = town.buildings.iter().filter(|b| b.ty == "kMarket" && b.state != "kScaffold").max_by_key(|b| b.upgrade_lvl)?;
+    let worth = values_gold(&g.vw.0);
+    let null = Value::Null;
+    let sold_of = |r: &str| town.raw.get("market_resources").unwrap_or(&null).get(r).and_then(|x| x.as_f64()).unwrap_or(0.0);
+    let hits = bounces_of(&now.sum, mkt.id, &layout_of(&now.town)).unwrap_or(0.0);
+    let def = g.gd.buildings.get("kMarket");
+    let mut ups = Vec::new();
+    let mut up_gold = 0.0;
+    let mut up_bp = 0.0;
+    for l in lvl..MARKET_MAX_LVL {
+        let stored = l - 1;
+        let cost = crate::upgrades::next_cost(def, stored);
+        let bp = MARKET_UPGRADE_BP.get(stored as usize).copied().unwrap_or(0.0);
+        up_gold += cost.get("kGold").copied().unwrap_or(0.0);
+        up_bp += bp;
+        ups.push(json!({"to": l + 1, "cost": resmap_json(&cost), "bp": bp,
+                        "harvests": if hits > 0.0 { json!((bp / hits).ceil()) } else { Value::Null }}));
+    }
+    let mut sales = Vec::new();
+    let mut extra = 0.0;
+    for r in MARKET_SELLABLE {
+        let have = town.resources.get(r).copied().unwrap_or(0.0);
+        let keep = why.rows.iter().find(|x| x.res == r).map(|x| x.need).unwrap_or(0.0);
+        let q = match market_order_size(have - keep) {
+            Some(q) => q,
+            None => continue,
+        };
+        let s = sold_of(r);
+        let (gold_now, after) = market_order(r, lvl, s, q);
+        let (gold_max, _) = market_order(r, MARKET_MAX_LVL, s, q);
+        let w = worth.get(r).copied().unwrap_or(f64::INFINITY);
+        let price_max = market_price(r, MARKET_MAX_LVL, s) as f64;
+        let price_now = market_price(r, lvl, s) as f64;
+        if price_max >= w {
+            extra += gold_max - gold_now;
+        }
+        sales.push(json!({"res": r, "qty": q, "have": have, "keep": keep, "worth": w,
+                          "price_now": price_now, "gold_now": gold_now,
+                          "price_max": price_max, "gold_max": gold_max,
+                          "after_now": market_price(r, lvl, after), "after_max": market_price(r, MARKET_MAX_LVL, after)}));
+    }
+    // the level the sales happen at: the max level when its upgrades add more than they cost, else today's; a sale pays
+    // when a unit sells there for at least what it is worth, and "price_after" is the price it leaves there
+    let upgrade_first = !ups.is_empty() && extra > up_gold;
+    let at_max = upgrade_first || ups.is_empty();
+    for sale in sales.iter_mut() {
+        let (p, a) = if at_max { (sale["price_max"].clone(), sale["after_max"].clone()) } else { (sale["price_now"].clone(), sale["after_now"].clone()) };
+        let pays = p.as_f64().unwrap_or(0.0) >= sale["worth"].as_f64().unwrap_or(f64::INFINITY);
+        let o = sale.as_object_mut().unwrap();
+        o.insert("pays".into(), json!(pays));
+        o.insert("price_after".into(), a);
+    }
+    Some(json!({"level": lvl, "max_level": MARKET_MAX_LVL, "id": mkt.id, "upgrades": ups, "upgrade_gold": up_gold,
+                "upgrade_bp": up_bp, "hits_per_harvest": hits,
+                "upgrade_harvests": if up_bp == 0.0 { json!(0) } else if hits > 0.0 { json!((up_bp / hits).ceil()) } else { Value::Null },
+                "upgrade_first": upgrade_first, "upgrade_adds": extra,
+                "gold_by": why.gold_by, "sales": sales}))
 }
 
 /// Buy next as a job: next() hands out the batches of tasks one by one (run them with run_batch on threads, or on Web
@@ -5853,6 +5939,49 @@ pub fn trap_lines(out: &BuyNextOut) -> Vec<String> {
     lines
 }
 
+/// The Market advice (BuyNextOut::market_advice) as text: the upgrades first when they pay, then the sales that pay.
+pub fn market_lines(out: &BuyNextOut) -> Vec<String> {
+    let m = match &out.market_advice {
+        Some(m) if !m.is_null() => m,
+        _ => return vec![],
+    };
+    let f = |k: &str| m[k].as_f64().unwrap_or(0.0);
+    let mut lines = Vec::new();
+    let first = m["upgrade_first"].as_bool().unwrap_or(false);
+    let at_max = first || f("level") >= f("max_level");
+    for s in m["sales"].as_array().into_iter().flatten().filter(|s| s["pays"].as_bool() == Some(true)) {
+        let r = s["res"].as_str().unwrap_or("");
+        let (price, gold) = if at_max { (s["price_max"].as_f64(), s["gold_max"].as_f64()) } else { (s["price_now"].as_f64(), s["gold_now"].as_f64()) };
+        lines.push(format!(
+            "Market: sell {} {} in one order at {} gold each: +{} gold (keeps {} for the shopping list; it then sells for {}).",
+            js_num(s["qty"].as_f64().unwrap_or(0.0)),
+            rname(r),
+            js_num(price.unwrap_or(0.0)),
+            js_num(gold.unwrap_or(0.0)),
+            js_num(s["keep"].as_f64().unwrap_or(0.0)),
+            js_num(s["price_after"].as_f64().unwrap_or(0.0))
+        ));
+    }
+    if first && !lines.is_empty() {
+        let h = match m["upgrade_harvests"].as_f64() {
+            Some(n) => format!("about {} harvest{}", js_num(n), if n != 1.0 { "s" } else { "" }),
+            None => "no harvest hits it yet".to_string(),
+        };
+        lines.insert(
+            0,
+            format!(
+                "Market first: upgrade it to level {} ({} gold, {} build points: {}); the sales below then pay {} gold more.",
+                js_num(f("max_level")),
+                js_num(f("upgrade_gold")),
+                js_num(f("upgrade_bp")),
+                h,
+                js_num(f("upgrade_adds"))
+            ),
+        );
+    }
+    lines
+}
+
 /// tools/buy_next.table: the text layout-now prints.
 pub fn buy_next_text(out: &BuyNextOut, top: usize) -> String {
     let hph = out.harvests_per_hour;
@@ -5886,9 +6015,16 @@ pub fn buy_next_text(out: &BuyNextOut, top: usize) -> String {
         ),
         format!(
             "Costs valued at the model's values ({}).",
-            if out.market { "a Market is built, but its prices are not extracted yet" } else { "no Market: nothing can be bought for gold" }
+            if out.market { "a Market is built: each value lies between what a unit sells and costs there" } else { "no Market: nothing can be bought for gold" }
         ),
     ]);
+    if !out.values_gold.is_empty() {
+        lines.push(format!(
+            "In gold: {}.",
+            RES4.iter().skip(1).map(|r| format!("1 {} = {} gold", rname(r), py_fmt_g(out.values_gold[*r], 3))).collect::<Vec<_>>().join(", ")
+        ));
+    }
+    lines.extend(market_lines(out));
     lines.extend(trap_lines(out));
     lines.push(String::new());
     // re-laid with the purchase (relaid): its gain on today's layout too, next to the gain after the re-layout

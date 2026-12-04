@@ -2,6 +2,7 @@
 // worker), the order of the next purchases, and per row the town before and after it.
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import type { BuyDetail, BuyNextProgress, BuyRow, BuyStep, Cell, Cost, MapInfo, Res } from '../engine';
+import type { MarketAdvice } from '../engine/engine-types';
 import { RES, RES_NAME } from '../lib/appdata';
 import { buyAll, buyCtx, ownedText, relaidMoves, rowBuy, type Rm, type RowBuy } from '../lib/autobuy';
 import { setDemoStock } from '../lib/autobuyDemo';
@@ -16,8 +17,44 @@ import { buyActions, rowStep, stepDetail, type BuyAction } from '../lib/buyActio
 
 export { cadence } from '../lib/buynext';
 
+/** The run's value of one gold (out.values.kGold): gains are shown in gold. Set by the panel as it renders. */
+let perGold = 1;
+
 function signedH(v: number): string {
   return `${v >= 0 ? '+' : '−'}${num1(Math.abs(v))}`;
+}
+
+/** A gain in the engine's values (gain_h, upgrade_gain_h), shown in gold. */
+function signedGain(v: number): string {
+  return signedH(v / perGold);
+}
+
+/** "1 wheat = 20 gold, 1 wood = 25 gold, 1 stone = 20 gold": what the engine counts a unit as (out.values_gold). */
+function worthLine(vg: Record<string, number> | undefined): string | null {
+  if (!vg) return null;
+  const parts = RES.filter((r) => r !== 'kGold' && vg[r] != null).map((r) => `1 ${RES_NAME[r]} = ${num1(vg[r])} gold`);
+  return parts.length ? parts.join(', ') : null;
+}
+
+/** The Market: upgrade it first when that pays, then the sales that pay (MarketAdvice). Shown, never pressed. */
+function MarketTip({ m }: { m: MarketAdvice }) {
+  const sales = m.sales.filter((s) => s.pays);
+  if (!sales.length) return null;
+  const atMax = m.upgrade_first || m.level >= m.max_level;
+  const when = m.upgrade_harvests == null ? 'once a harvest hits it' : m.upgrade_harvests === 0 ? 'now' : `in about ${m.upgrade_harvests} harvest${m.upgrade_harvests === 1 ? '' : 's'}`;
+  return (
+    <div class="buy-market" role="note">
+      <h3>At the Market</h3>
+      <ol>
+        {m.upgrade_first && (
+          <li>Upgrade the Market to level {m.max_level} first: {num(m.upgrade_gold)} gold and {num(m.upgrade_bp)} build points, done {when}. The sales below then pay {num(m.upgrade_adds)} gold more.</li>
+        )}
+        {sales.map((s) => (
+          <li key={s.res}>Sell {num(s.qty)} {RES_NAME[s.res as Res]} in one order: <b class="gain">+{num(atMax ? s.gold_max : s.gold_now)} gold</b> at {num(atMax ? s.price_max : s.price_now)} each (keeps {num(s.keep)} for what you buy next; it then sells for {num(s.price_after)})</li>
+        ))}
+      </ol>
+    </div>
+  );
 }
 
 function affordText(r: BuyRow): string {
@@ -42,6 +79,8 @@ export function BuyNextPanel() {
   const out = view?.out ?? prog?.soFar;
   const skipped = view?.skipped ?? [], unchecked = view?.unchecked ?? [];
   const rows = out ? rankRows(out.rows, rankBy.value) : [];
+  perGold = out?.values?.kGold && out.values.kGold > 0 ? out.values.kGold : 1;
+  const worth = worthLine(out?.values_gold);
   const close = rows.filter((r) => !r.rough);
   // the closely checked rows; while there are none (it runs, it was stopped, none of them gains) the best rough ones
   const first = close.length ? close : rows.slice(0, STREAM);
@@ -95,7 +134,7 @@ export function BuyNextPanel() {
           ))}
         </div>
       </div>
-      <p class="hint">Wheat, wood and stone count as gold, by how much you need them.</p>
+      <p class="hint">{worth ? `Counted as gold by how much you still need them${out?.market ? ' and what the Market pays' : ''}: ${worth}.` : 'Wheat, wood and stone count as gold, by how much you need them.'}</p>
       {prog && <Working key={s!.key} p={prog} onStop={stopBuyNext} />}
       {s?.error && <p class="error" role="alert">{s.error} <button type="button" class="btn btn-s" onClick={() => ensureBuyNext(true)}>Try again</button></p>}
       {s?.stoppedEmpty && <p class="buy-note" role="status">Stopped before anything was scored.</p>}
@@ -104,11 +143,12 @@ export function BuyNextPanel() {
       {unchecked.length > 0 && <p class="buy-note" role="note">Scored roughly only, the closer look took too long: {unchecked.join(', ')}.</p>}
       {out && (
         <>
+          {out.market_advice && <MarketTip m={out.market_advice} />}
           {out.now.trapped > 0 && <p class="buy-warn" role="note">A worker gets stuck in {out.now.trapped} of 12 simulated harvests of your town now.</p>}
           {first.length ? (
             <>
               <div class="buy-main buy-head" aria-hidden="true">
-                <span /><span>Purchase</span><span>Cost</span><span class="buy-gain">Gain an hour</span><span class="buy-pay">Pays back in</span><span>Can you buy it?</span>
+                <span /><span>Purchase</span><span>Cost</span><span class="buy-gain">Gain an hour, in gold</span><span class="buy-pay">Pays back in</span><span>Can you buy it?</span>
               </div>
               <ol class="buy-rank">{first.map(item)}</ol>
             </>
@@ -138,7 +178,7 @@ export function BuyNextPanel() {
           {out.dismantle.length > 0 && (
             <details class="buy-more">
               <summary>Only by removing a trophy, idol or stat building ({out.dismantle.length})</summary>
-              <ul>{[...out.dismantle].sort((a, b) => (b.gain_h ?? 0) - (a.gain_h ?? 0)).map((r) => <li key={r.key}>{r.label}: <b class="gain">{signedH(r.gain_h ?? 0)}/h</b> for {costText(r.cost as Cost)}</li>)}</ul>
+              <ul>{[...out.dismantle].sort((a, b) => (b.gain_h ?? 0) - (a.gain_h ?? 0)).map((r) => <li key={r.key}>{r.label}: <b class="gain">{signedGain(r.gain_h ?? 0)}/h</b> for {costText(r.cost as Cost)}</li>)}</ul>
             </details>
           )}
           {out.harvesters.length > 0 && (
@@ -151,13 +191,13 @@ export function BuyNextPanel() {
           {(out.levels?.length ?? 0) > 0 && (
             <details class="buy-more">
               <summary>When a character levels up ({out.levels!.length})</summary>
-              <ul>{out.levels!.map((r) => <li key={r.key}><span>{r.label ?? r.name}</span>: <b class="gain">{signedH(r.gain_h ?? 0)}/h</b></li>)}</ul>
+              <ul>{out.levels!.map((r) => <li key={r.key}><span>{r.label ?? r.name}</span>: <b class="gain">{signedGain(r.gain_h ?? 0)}/h</b></li>)}</ul>
             </details>
           )}
           {out.unranked.length > 0 && view && (
             <details class="buy-more">
               <summary>Not worth it, or no room ({out.unranked.length})</summary>
-              <ul>{out.unranked.map((r) => <li key={r.key}><span>{r.label ?? r.name}</span>: <span class="muted">{r.skip ?? (r.gain_h !== undefined ? `${signedH(r.gain_h)}/h` : '')}</span></li>)}</ul>
+              <ul>{out.unranked.map((r) => <li key={r.key}><span>{r.label ?? r.name}</span>: <span class="muted">{r.skip ?? (r.gain_h !== undefined ? `${signedGain(r.gain_h)}/h` : '')}</span></li>)}</ul>
             </details>
           )}
         </>
@@ -202,7 +242,7 @@ function BuyItem({ r, i, open, onToggle, detail, waiting, mapInfo, baseCells, bu
           {sub && <span class="buy-why">{sub}</span>}
         </span>
         <span class="buy-cost" title="What it costs">{buyCostText(r.cost as Cost)}</span>
-        <span class="buy-gain" title="How much more your town makes an hour with it, counted in gold"><b>{signedH(r.gain_h ?? 0)}</b><small>/h</small>
+        <span class="buy-gain" title="How much more your town makes an hour with it, in gold (wheat, wood and stone at the values above)"><b>{signedGain(r.gain_h ?? 0)}</b><small>/h</small>
           {r.rough && <small class="buy-today" title="From 32 simulated harvests on the layout as it is: not checked closely yet">rough</small>}</span>
         <span class="buy-pay" title="How long it takes to earn back its cost">{r.payback_h == null ? 'never' : r.payback_h <= 0 ? 'at once' : duration(r.payback_h)}<small class="narrow"> to pay back</small></span>
         <span class={`tag ${r.afford_now ? 'tag-afford' : 'tag-short'}`}>{affordText(r)}</span>
@@ -248,14 +288,14 @@ function Detail({ r, d, mapInfo, baseCells }: { r: BuyRow; d: BuyDetail; mapInfo
             })}
             {hb && ha && <tr><th scope="row">Gold Mine gold per harvest</th><td class="n">{num1(hb.gold)}</td><td class="n">{num1(ha.gold)}</td><td class="n">{signedH(ha.gold - hb.gold)}</td></tr>}
             {hb && ha && <tr><th scope="row">Build points per harvest</th><td class="n">{num1(hb.bp)}</td><td class="n">{num1(ha.bp)}</td><td class="n">{signedH(ha.bp - hb.bp)}</td></tr>}
-            <tr class="total"><th scope="row">All of it per hour, counted in gold</th><td class="n">{num1(d.before.value)}</td><td class="n">{num1(d.after.value)}</td><td class="n up">{signedH(d.after.value - d.before.value)}</td></tr>
+            <tr class="total"><th scope="row">All of it per hour, counted in gold</th><td class="n">{num1(d.before.value / perGold)}</td><td class="n">{num1(d.after.value / perGold)}</td><td class="n up">{signedGain(d.after.value - d.before.value)}</td></tr>
           </tbody>
         </table>
         {acts.length > 1 ? <h4 class="bo-acts-h">In the game, in this order</h4> : null}
         <Actions acts={acts} />
         <ul class="buy-facts">
-          {r.gain_now_h !== undefined && <li>Without moving anything: {signedH(r.gain_now_h)}/h</li>}
-          {r.upgrade_gain_h !== undefined && <li>Upgrading the same tiles instead: {signedH(r.upgrade_gain_h)}/h</li>}
+          {r.gain_now_h !== undefined && <li>Without moving anything: {signedGain(r.gain_now_h)}/h</li>}
+          {r.upgrade_gain_h !== undefined && <li>Upgrading the same tiles instead: {signedGain(r.upgrade_gain_h)}/h</li>}
           {r.why && <li>{plainWhy(r.why)}</li>}
           {r.staff && <li>Worked by <b>{r.staff}</b>{r.type === 'kGoldMine' ? `: stays home from the harvest (costs ${num1(r.staff_loss_h ?? 0)}/h, the least of the idle characters)` : ' (still harvests)'}</li>}
           {r.bounces != null && <li title="A worker hit: one bounce of a worker off this building in a harvest. Each one brings in some of its resource, or adds to its building work.">Worker hits per harvest: {num(r.bounces)}</li>}
@@ -362,7 +402,7 @@ function Order({ steps, rows, details, mapInfo, baseCells }: { steps: BuyStep[];
         <div class="bo-text">
           <div class="bo-when">{s.wait_h < 1e-9 ? 'Now' : `After ${s.harvests} harvest${s.harvests === 1 ? '' : 's'}`}</div>
           <p class="guide-what">{s.label}</p>
-          <p class="bo-what">{buyCostText(s.cost as Cost)} · <b class="gain">{signedH(s.gain_h)}/h</b>{s.payback_h != null ? <> · pays back in {s.payback_h <= 0 ? 'no time' : duration(s.payback_h)}</> : null}</p>
+          <p class="bo-what">{buyCostText(s.cost as Cost)} · <b class="gain">{signedGain(s.gain_h)}/h</b>{s.payback_h != null ? <> · pays back in {s.payback_h <= 0 ? 'no time' : duration(s.payback_h)}</> : null}</p>
           {why ? <p class="guide-why">{why}</p> : null}
           <Actions acts={acts} />
           <div class="guide-act">
