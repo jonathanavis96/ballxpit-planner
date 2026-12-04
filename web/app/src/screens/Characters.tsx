@@ -11,6 +11,7 @@ import { currentBuyRequest } from '../lib/buyStore';
 import { requestKey } from '../lib/buynext';
 import { ensureReroll, rerollState } from '../lib/rerollStore';
 import { ensurePlayOrder, playBusy, playEnded, playState } from '../lib/playStore';
+import { whyNot, xpLine } from '../lib/playRows';
 import type { PlayRow } from '../engine';
 import { helperStatus, searching, town } from '../state';
 
@@ -52,10 +53,45 @@ export function Characters() {
   const rows = list.map((r, i) => ({ r, i, p: play.get(r.c.type), rr: best.get(r.c.type) }))
     .sort((a, b) => (a.p?.rank ?? Infinity) - (b.p?.rank ?? Infinity) || a.i - b.i);
   const ranked = play.size > 0;
+  // numbered: the unlocks that add to the town, most per XP first; after them the rest, nearest unlock first, unnumbered
+  const isValue = (p: PlayRow | undefined) => p?.tier === 'value' && !!p.target;
+  const top = ranked ? rows.filter((x) => isValue(x.p)) : rows;
+  const rest = ranked ? rows.filter((x) => !isValue(x.p)) : [];
+  const aimName = ps?.out?.aim === 'scripted' ? 'helper aim' : 'hand aim';
   const locked = lockedCharacters(t);
   const bp = blueprints(t);
   const on = !!helperStatus.value;
   useEffect(() => { loadCharArt(); }, [on]);
+
+  type Row = (typeof rows)[number];
+  const row = ({ r, p, rr }: Row, no: number | null) => {
+    const pct = r.xpNeeded ? Math.min(100, (r.c.cur_xp / r.xpNeeded) * 100) : 100;
+    const line = nextLine(p, r.house, r.houseName);
+    const xp = p ? xpLine(p) : null;
+    const why = p ? whyNot(p) : null;
+    return (
+      <li key={r.c.type} class={`char-row${no === 1 ? ' is-top' : ''}`}>
+        {no != null ? <span class="rank-no" aria-label={`Number ${no}`}>{no}</span> : null}
+        <Portrait type={r.c.type} size={56} />
+        <div class="char-main">
+          <h3>{r.c.name} <span class="lvl">Level {r.shown}</span>
+            {p?.tier === 'value' && p.target ? <span class="char-gain" title={`What its next unlock adds to your town, by the simulated harvest (${aimName}).`}>+{num1(p.target.gainH)}/h</span> : null}</h3>
+          <div class="char-xp">
+            <span class="xp-bar" aria-hidden="true"><span style={{ width: `${pct}%` }} /></span>
+            <span class="xp-num">{r.xpNeeded ? `${num(r.c.cur_xp)} / ${num(r.xpNeeded)} XP` : 'Top level'}</span>
+          </div>
+          {line ? <p class="char-next">{line}</p> : r.houseName ? <p class="char-next">{r.houseName}: {houseDoes(r.house, r.c.lvl)}</p> : null}
+          {xp ? <p class="char-unlock">{xp}{why ? <> · <span class="char-why">{why}</span></> : null}</p> : null}
+          {rr ? (
+            <p class="char-reroll" title={`${rr.tried} outcomes scored. Chance one re-roll lands it: ${Math.round(rr.chance * 100)} %.`}>
+              <b>Re-roll to:</b> {upgradeList(rr.best)} <b class="gain">{pctText(rr.gainPct)}</b>{' '}
+              <span class="char-reroll-cost">+{num1(rr.gainH)}/h · {costLine(rr)}</span>
+            </p>
+          ) : null}
+        </div>
+      </li>
+    );
+  };
 
   return (
     <div class="characters">
@@ -64,39 +100,21 @@ export function Characters() {
         <h2 id="ch-h">{ranked ? 'Who to play next' : 'Characters'} <span class="count">{rows.length}</span></h2>
         <p class="reroll-note">{ps?.error ? `The order failed: ${ps.error}`
           : ps?.prog ? `Working out who to play next${ps.prog.total ? ` · ${Math.min(ps.prog.done + 1, ps.prog.total)} of ${ps.prog.total}` : ''}…`
-          : busy && !ranked ? 'The order waits for the search to end.' : null}</p>
+          : busy && !ranked ? 'The order waits for the search to end.'
+          : ranked ? 'A run gives the same XP whoever plays it, so the order is what each next unlock adds per XP.' : null}</p>
         <p class="reroll-note">{!open ? unlockLine(t)
           : rs?.error ? `Re-roll advice failed: ${rs.error}`
           : rs?.prog ? `Working out the best re-rolls${rs.prog.total ? ` · ${Math.min(rs.prog.done + 1, rs.prog.total)} of ${rs.prog.total}` : ''}…`
           : rs?.out ? (best.size ? `Guild Hall re-rolls (${rs.out.aim === 'scripted' ? 'helper aim' : 'hand aim'}) under the characters they help.` : noRerollLine(small))
           : null}</p>
-        <ol class={`char-list${ranked ? ' is-ranked' : ''}`}>
-          {rows.map(({ r, p, rr }) => {
-            const pct = r.xpNeeded ? Math.min(100, (r.c.cur_xp / r.xpNeeded) * 100) : 100;
-            const line = nextLine(p, r.house, r.houseName);
-            return (
-              <li key={r.c.type} class={`char-row${p?.rank === 1 && p.tier === 'value' ? ' is-top' : ''}`}>
-                {p ? <span class="rank-no" aria-label={`Number ${p.rank}`}>{p.rank}</span> : null}
-                <Portrait type={r.c.type} size={56} />
-                <div class="char-main">
-                  <h3>{r.c.name} <span class="lvl">Level {r.shown}</span>
-                    {p?.tier === 'value' && p.target ? <span class="char-gain" title={`What its next unlock adds to your town, by the simulated harvest (${ps?.out?.aim === 'scripted' ? 'helper aim' : 'hand aim'}).`}>+{num1(p.target.gainH)}/h</span> : null}</h3>
-                  <div class="char-xp">
-                    <span class="xp-bar" aria-hidden="true"><span style={{ width: `${pct}%` }} /></span>
-                    <span class="xp-num">{r.xpNeeded ? `${num(r.c.cur_xp)} / ${num(r.xpNeeded)} XP` : 'Top level'}</span>
-                  </div>
-                  {line ? <p class="char-next">{line}</p> : r.houseName ? <p class="char-next">{r.houseName}: {houseDoes(r.house, r.c.lvl)}</p> : null}
-                  {rr ? (
-                    <p class="char-reroll" title={`${rr.tried} outcomes scored. Chance one re-roll lands it: ${Math.round(rr.chance * 100)} %.`}>
-                      <b>Re-roll to:</b> {upgradeList(rr.best)} <b class="gain">{pctText(rr.gainPct)}</b>{' '}
-                      <span class="char-reroll-cost">+{num1(rr.gainH)}/h · {costLine(rr)}</span>
-                    </p>
-                  ) : null}
-                </div>
-              </li>
-            );
-          })}
-        </ol>
+        {top.length ? <ol class={`char-list${ranked ? ' is-ranked' : ''}`}>{top.map((x, k) => row(x, ranked ? k + 1 : null))}</ol> : null}
+        {rest.length ? (
+          <>
+            <h3 class="char-sub">{top.length ? 'No gain yet' : 'No unlock adds to your harvest yet'} <span class="count">{rest.length}</span></h3>
+            <p class="reroll-note">What their next unlock does is not in your harvest ({aimName}) yet, or adds under 0.1 %. Nearest unlock first.</p>
+            <ul class="char-list is-later">{rest.map((x) => row(x, null))}</ul>
+          </>
+        ) : null}
       </section>
 
       {locked.length ? (

@@ -100,6 +100,8 @@ DEFAULTS = {
     "apply_layout": False,   # also write the plan's building positions when the town differs
     "restart": False,        # the game running and nothing to write: save, quit and start it again first (the auto-harvest,
                              # a session past the frame rate's exact window: fixeddt.safe_secs); a string says why
+    "clock_read": True,      # the harvest clock read from memory just after the launch, for the countdown (_harvest_eta); off
+                             # for a player's auto-harvest (no memory reads there)
     "any_order": False,      # launch even when the game's worker order (or who works where) differs from the plan's
     "model_aim": False,      # no readable preview line: launch on the camera model alone (save mode only)
     "read_aim": True,        # read the aim the game will launch with before the click (helper/aimread.py); the camera
@@ -1302,7 +1304,8 @@ def _run(game, job, plan, o):
         job.rec["launch_unix_ms"] = (r.get("times") or {}).get("click_here")
     keep(job, "launched", (r.get("shots") or {}).get("launched"))
     t_launch = time.monotonic()
-    _harvest_eta(game, job)   # the harvest clock read from the game: the countdown from what is left of it
+    if o.get("clock_read", True):
+        _harvest_eta(game, job)   # the harvest clock read from the game: the countdown from what is left of it
     if tg.get("aim_read"):
         job.result["aim_read"]["launched"] = True
     job.ok("launch", f"the aim written into the game and launched with the Shoot key: {tg['read']['angle_deg']:.6f}"

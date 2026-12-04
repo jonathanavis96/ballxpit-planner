@@ -440,9 +440,15 @@ def norm(s):
     return re.sub(r"[^a-z0-9]", "", s.lower())
 
 
+# Portraits named after neither the type nor the English name (checked on the game's files, 4 Dec: without these the
+# Physicist and the Hoary Hoarder had no sprite and the page drew its own portrait; hud_<name> is not a face).
+SPRITE_ALIASES = {"kPhysicist": ("mad_scientist",), "kPackRat": ("hoarder",)}
+
+
 def char_keys(ctype, info):
-    """Words a sprite of this character may be named after: its type, its file slug and its English name."""
-    keys = {norm(ctype[1:] if ctype.startswith("k") else ctype)}
+    """Words a sprite of this character may be named after: its type, its file slug, its English name and the game's
+    own name for its portrait when that is neither (SPRITE_ALIASES)."""
+    keys = {norm(ctype[1:] if ctype.startswith("k") else ctype)} | {norm(a) for a in SPRITE_ALIASES.get(ctype, ())}
     slug = (info.get("slug") or "").split("_", 1)[-1]
     if slug:
         keys.add(norm(slug))

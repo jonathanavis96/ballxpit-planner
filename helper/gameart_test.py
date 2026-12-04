@@ -370,6 +370,16 @@ class GameArtTests(unittest.TestCase):
         self.assertIsNone(gameart.pick_sprite("kTunneller", info, ["Wheat_0", "Forest"]))
         self.assertEqual(gameart.library_dirs(self.tmp), [self.tmp])
 
+    def test_portraits_named_otherwise(self):
+        # the game's own names (sprite list of the shipped files, 4 Dec): the Physicist's portrait is mad_scientist and
+        # the Hoary Hoarder's portrait_hoarder; hud_<name> (a weapon frame) and look-alikes are not them
+        names = ["hud_physicist", "mad_scientist", "hud_hoarder", "portrait_hoarder", "rat_0", "balls_pdlc1_pack",
+                 "portrait_tunneller", "char_portrait"]
+        self.assertEqual(gameart.pick_sprite("kPhysicist", {"name": "The Physicist", "slug": "char_physicist"}, names),
+                         "mad_scientist")
+        self.assertEqual(gameart.pick_sprite("kPackRat", {"name": "The Hoary Hoarder", "slug": "char_packrat"}, names),
+                         "portrait_hoarder")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1469,6 +1469,7 @@ fn main() {
         "pocket" => cmd_pocket(args),
         "buy-next" => app_cmds::cmd_buy_next(args),
         "reroll" => app_cmds::cmd_reroll(args),
+        "play" => app_cmds::cmd_play(args),
         "bench" => cmd_bench(args),
         _ => {
             eprintln!("usage: bxp decode|write|check|upgrades|roles|geom|report|score|fastcheck|search|harvest|aim|launch-only|paths|bench|anneal|caps ...");

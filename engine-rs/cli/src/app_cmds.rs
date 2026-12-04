@@ -108,6 +108,43 @@ pub fn cmd_buy_next(args: &[String]) -> i32 {
     0
 }
 
+/// bxp play --save SAVE --harvests-per-hour H [--aim human|scripted] [--frame-dt S] [--chars a,b] [--jobs N] [--out F]: who to
+/// play next (buynext::play), as JSON (and a table on stderr): each character's next unlock, the XP to it, the engine's gain.
+pub fn cmd_play(args: &[String]) -> i32 {
+    use bxp_engine::buynext::{play::play_order, BuyNextOpts};
+    let gd = crate::game_data();
+    let (town, _) = crate::load_town(args);
+    let d = BuyNextOpts::default();
+    let opts = BuyNextOpts {
+        aim: AimMode::parse(opt_or(args, "--aim", "human")).expect("--aim human|scripted"),
+        harvests_per_hour: opt(args, "--harvests-per-hour").filter(|s| !s.is_empty()).map(pf).unwrap_or(d.harvests_per_hour),
+        gold_per_run: opt(args, "--gold-per-run").filter(|s| !s.is_empty()).map(pf),
+        frame_dt: opt(args, "--frame-dt").filter(|s| !s.is_empty()).map(pf).filter(|v: &f64| v.is_finite() && *v > 0.0),
+        fast: true,
+        dead_penalty: Some(0.0),
+        ..d
+    };
+    let only: Option<Vec<String>> = opt(args, "--chars").filter(|s| !s.is_empty()).map(|s| s.split(',').map(String::from).collect());
+    let jobs = opt(args, "--jobs").filter(|s| !s.is_empty()).map(|s| pi(s).max(1) as usize).unwrap_or(0);
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(jobs).build().unwrap();
+    let out = pool.install(|| play_order(gd, &town, &opts, only.as_deref(), &mut |k, n, what| if !what.is_empty() { eprintln!("  {}/{} {}", k + 1, n, what) }));
+    eprintln!("play: aim {}, base {:.1}/h, {:.0} ms on {} threads", out.aim, out.base, out.ms, pool.current_num_threads());
+    for r in &out.rows {
+        match &r.target {
+            Some(u) => eprintln!("  {:>2} {:<24} {:<6} to level {:>2}: {:>5.0} XP, {} upgrade(s), house tier {:?}: {:+.2}/h ({:+.3} %), {:.3}/h per 1000 XP",
+                                 r.rank, r.name, r.tier, u.shown, u.xp_left, u.upgrades, u.house_tier, u.gain_h, u.gain_pct, r.per_kxp),
+            None => eprintln!("  {:>2} {:<24} {}", r.rank, r.name, r.tier),
+        }
+    }
+    let j = serde_json::to_string(&out).unwrap();
+    if let Some(f) = opt(args, "--out") {
+        std::fs::write(f, &j).expect("write --out");
+    } else {
+        println!("{}", j);
+    }
+    0
+}
+
 /// bxp reroll --save SAVE --harvests-per-hour H [--aim human|scripted] [--frame-dt S] [--chars a,b] [--jobs N] [--out F]: the Guild Hall
 /// re-rolls worth making per character (buynext::reroll), as JSON (and a table on stderr).
 pub fn cmd_reroll(args: &[String]) -> i32 {
