@@ -115,6 +115,9 @@ class Base(unittest.TestCase):
         from . import framerate   # the held frame rate: the test's own file, never the helper's (helper/held-rate.json)
         self.addCleanup(setattr, framerate, "HELD_STORE", framerate.HELD_STORE)
         framerate.HELD_STORE = os.path.join(self.tmp, "held-rate.json")
+        from . import steptimes   # the countdown's measured step times: the test's own file (helper/step-times.json)
+        self.addCleanup(setattr, steptimes, "STORE", steptimes.STORE)
+        steptimes.STORE = os.path.join(self.tmp, "step-times.json")
         if self.save_src:
             need(self.save_src)
         self.fake = FakeHost(self.save_src or selftest_save(), root=os.path.join(self.tmp, "pc"), game_side_backups=self.game_side,
@@ -672,6 +675,9 @@ class HarvestTests(Base):
         self.assertIn("nothing to write", j["steps"][1]["detail"])
         self.assertEqual(j["steps"][-1]["name"], "dry run")
         self.assertIsNone(self.fake.launched_aim)
+        from . import steptimes   # a dry run is not a harvest: none of its seconds feed the countdown (Codex, #283)
+        self.assertEqual(steptimes.load(), {})
+        self.assertNotIn("step_secs", j["result"])
 
     def test_red_launch_refused_before_any_write(self):
         """A launch the game would draw red (the first hit a face looking straight down right at the launcher) is

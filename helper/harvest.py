@@ -445,6 +445,14 @@ def run(game, job, plan, o):
 
 
 def _run_and_finish(game, job, plan, o):
+    try:   # the countdown's seconds: measured on this PC in this mode (helper/steptimes.py)
+        from . import steptimes
+        cfg = getattr(game, "cfg", None) or {}
+        fast = o.get("fast") if o.get("fast") is not None else bool(cfg.get("fast_harvest", False))
+        if not o.get("dry_run"):   # a dry run stops after the aim check: its steps are not a harvest's (Codex, #283)
+            job.set_mode(steptimes.mode_of(fast, o.get("fixed_dt") is not None))
+    except Exception as e:
+        job.log(f"step times: not used ({type(e).__name__}: {e})")
     try:
         try:
             _run(game, job, plan, o)
@@ -1331,6 +1339,7 @@ def _run(game, job, plan, o):
         writes as the summary closes, read the moment it is written (the agent watches it on the game PC) and its result
         published, before the looks that follow the click, the memory trace and the recording. Never stops the job: step
         9 reads the save as before when this did not."""
+        job.summary_at = getattr(job, "summary_at", None) or time.time()   # the flight's end (helper/steptimes.py)
         if getattr(job, "fixed_dt_on", False):
             _fixed_dt_restore(game, job)
         try:
@@ -1363,6 +1372,12 @@ def _run(game, job, plan, o):
         except Exception as e:  # never in place of the summary step's own failure
             job.log(f"evidence not kept: {type(e).__name__}: {e}")
         raise
+    # the flight's real pace, from the clock's read to the summary's Cool click (or the summary step's end), before the
+    # trace and the recording are kept (helper/steptimes.py: the next countdowns; Codex, #283)
+    hc = getattr(job, "harvest_clock", None)
+    if hc:
+        end = getattr(job, "summary_at", None) or time.time()
+        job.result["harvest_flight"] = {"game_s": round(hc[1] + FLIGHT_TAIL_SECS, 2), "real_s": round(end - hc[0], 2)}
     # the recording stopped now, copied after the result (a copy of ~200 MB took 13-29 s, in front of the result, in every
     # harvest of 4 Dec; notes/harvest-speed.md)
     _keep_harvest_evidence(game, job, o, mem, fast, rec, fetch=False)
@@ -2335,14 +2350,21 @@ def harvest_ratio(job):
 
 
 def _harvest_eta(game, job):
-    """The harvest step's countdown in real seconds at the fixed frame time: before the launch from a usual flight
-    (HARVEST_GAME_SECS), after it from the harvest clock the game holds (BaseMgr.RemainingHarvestSecs, a read-only memory
-    probe), each divided by harvest_ratio. Never stops the job."""
+    """The harvest step's countdown in real seconds at the fixed frame time. Before the launch: the real seconds the
+    step took in this mode on this PC (helper/steptimes.py), else a usual flight (HARVEST_GAME_SECS) over harvest_ratio.
+    After it: the harvest clock the game holds (BaseMgr.RemainingHarvestSecs, a read-only memory probe) over the game
+    seconds per real second flights ran at here in this mode (steptimes.flight_ratio), else harvest_ratio; the clock's
+    read is kept (job.harvest_clock) so the flight's real ratio is measured for the next job. Never stops the job."""
     try:
+        from . import steptimes
+        mode = getattr(job, "mode", None)
+        store = steptimes.load()
+        measured = (((store.get(mode) or {}).get("steps") or {}).get("harvest") if mode else None)
         ratio = harvest_ratio(job)
         if ratio is None:
             return
         game_left = HARVEST_GAME_SECS
+        src = "usual"
         if game is not None:
             from . import memtrace
             pr = memtrace.probe(game.host)
@@ -2350,10 +2372,18 @@ def _harvest_eta(game, job):
             if not isinstance(rem, (int, float)) or isinstance(rem, bool) or rem < 0:
                 return
             game_left = float(rem)
-        left = (game_left + FLIGHT_TAIL_SECS) / ratio
+            job.harvest_clock = (time.time(), game_left)
+            ratio = steptimes.flight_ratio(mode, store) or ratio
+            src = "clock"
+            left = (game_left + FLIGHT_TAIL_SECS) / ratio
+        elif measured:
+            left = steptimes.step_secs(mode, store)["harvest"]
+            src = "measured"
+        else:
+            left = (game_left + FLIGHT_TAIL_SECS) / ratio
         job.expect("harvest", left)
         job.result.setdefault("harvest_eta", []).append({"game_s": round(game_left, 2), "ratio": round(ratio, 3),
-                                                         "real_s": round(left, 1), "from": "clock" if game else "usual"})
+                                                         "real_s": round(left, 1), "from": src})
     except Exception as e:   # the countdown is for the player; the harvest goes on
         job.log(f"harvest countdown: not updated ({type(e).__name__}: {e})")
 
