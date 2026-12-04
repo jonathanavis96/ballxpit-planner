@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { AimMode, BuildingView, Evaluation, HarvestCheck, MapInfo, Relations } from '../engine';
 import type { MoveStep } from '../engine';
 import { bdef } from '../lib/appdata';
-import { ruleCount, score, signedScore, townOf } from '../lib/format';
+import { score, signedScore, townOf } from '../lib/format';
 import { centre, type AimGuide, type Callout, type Layers } from '../lib/scene';
 import { frameAt, groupOf, groupsDone, saveStep, type StepGroup } from '../lib/steps';
 import { reducedMotion, selected, view } from '../state';
@@ -258,8 +258,8 @@ const RATE_ROWS: [string, string, string][] = [
   ['xp_h', 'xp', 'Bonus XP'], ['bp_h', 'bp', 'Build points'],
 ];
 
-/** What the town makes (gold equivalents an hour, no layout-rule penalties or move costs) in both aim modes, the helper
- *  at its own best launch: the same unit as the strip's headline. */
+/** What the town makes (gold equivalents an hour, no layout-rule penalties or move costs) in both aim modes, each
+ *  layout at its own launch: the same unit as the strip's headline. */
 export interface TownByAim { before: Record<AimMode, number>; after: Record<AimMode, number> }
 
 export function StatStrip({ before, after, moves, steps, aim, town }: {
@@ -272,7 +272,6 @@ export function StatStrip({ before, after, moves, steps, aim, town }: {
   // what the town makes, before and after (no layout-rule penalties: those are counted on their own below)
   const tb = townOf(before.score), ta = townOf(after.score);
   const d = ta - tb;
-  const rb = ruleCount(before.score), ra = ruleCount(after.score);
   // the other aim mode, so both are on the strip, in the headline's unit (what the town makes: the search's totals also
   // take off rule penalties and move costs, which would mix two units on one strip)
   const other: AimMode = (after.sim?.aimMode ?? aim) === 'human' ? 'scripted' : 'human';
@@ -284,13 +283,6 @@ export function StatStrip({ before, after, moves, steps, aim, town }: {
         <span class="stat-pair"><span class="was">{score(tb)}</span><UIIcon name="next" size={12} /><b>{score(ta)}</b></span>
         <span class={`stat-delta ${d >= 0 ? 'is-up' : 'is-down'}`}>{signedScore(d)}{after.econ ? ' gold eq.' : ''}</span>
       </div>
-      {ra ? (
-        <div class="stat" title={(after.score.rules ?? []).map((r) => r.text).join('\n') || 'Every layout rule is met'}>
-          <span class="stat-label">Layout rules not met</span>
-          <span class="stat-pair"><span class="was">{rb}</span><UIIcon name="next" size={12} /><b>{ra}</b></span>
-          <span class={`stat-delta ${ra <= rb ? 'is-up' : 'is-down'}`}>{ra === rb ? 'same' : ra < rb ? `${rb - ra} fixed` : `${ra - rb} more`}</span>
-        </div>
-      ) : null}
       {hb != null && ha != null ? (
         <div class="stat">
           <span class="stat-label">{other === 'human' ? 'If you aim by hand' : 'With the helper aiming'}</span>

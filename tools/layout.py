@@ -4401,6 +4401,9 @@ def selftest_one_run():
         lucky = dict(row0, label="lucky", one_run=1600.0, launched=900.0)
         steady = dict(row0, label="steady", one_run=1500.0, launched=1200.0)
         g &= pick_final([lucky, steady], log=lambda m: None)[0] is lucky
+        # a near tie: the one that stays best on the next harvests (next_harvest_scores) wins
+        lasting = dict(row0, label="lasting", one_run=1595.0, next_mean=1500.0, tie_top=1600.0)
+        g &= pick_final([dict(lucky, next_mean=1000.0, tie_top=1600.0), lasting], log=lambda m: None)[0] is lasting
         CONF["opts"], FRAME["dt"], RUST_CAPS_OVERRIDE = {**saved[2], "aim": "scripted"}, 1 / 240, {"one_run": True}
         g &= set_one_run("on") and not ONE_RUN["check"]
         # the aim clicked (--aim-not-written): confirmations, the pick by the mean over other stocks, the 64-run net
@@ -5657,10 +5660,13 @@ def start_kind_report(rows, pick, town=None, log=print):
         if k is None or not r.get("ok", True):
             continue
         v = _pick_rank(r)
+        v = (v[0], r["one_run"]) if v[0] == 1 and r.get("one_run") is not None and ONE_RUN["written"] else v[:2]
         if k not in best or v > best[k]:
             best[k] = v
     win = pick.get("start_kind") if pick else None
-    ptop = _pick_rank(pick) if pick else None
+    ptop = _pick_rank(pick)[:2] if pick else None
+    if ptop and ptop[0] == 1 and pick.get("one_run") is not None and ONE_RUN["written"]:
+        ptop = (1, pick["one_run"])
     # values on the pick's own measure only (a row the one-run scoring did not reach is ranked by its check: no gap)
     best = {k: v[1] for k, v in best.items() if ptop is None or v[0] == ptop[0]}
     top = ptop[1] if ptop else None
@@ -6355,7 +6361,10 @@ def _pick_rank(r):
     if not ONE_RUN["on"]:
         return (0, _pick_check(r))
     v = r.get("one_run" if ONE_RUN["written"] else "launched")
-    return (0, _pick_check(r)) if v is None else (1, v)
+    if v is None:
+        return (0, _pick_check(r))
+    # a near tie at the top (TIE_SHARE) is broken by the next harvests (next_harvest_scores): the pick that stays best
+    return (1, r["tie_top"], r["next_mean"]) if r.get("next_mean") is not None else (1, v, -math.inf)
 
 
 def one_run_scores(rows, tiles, base, log=print):
@@ -6385,6 +6394,52 @@ def one_run_scores(rows, tiles, base, log=print):
                  one_detail=o.get("one"))
     log(f"one-run scoring: {len(todo)} candidates scored on one exact harvest at the planned aim"
         + ("" if ONE_RUN["written"] else f", and on {ONE_RUN_DRAWS} other stocks"))
+
+
+TIE_SHARE = 0.005   # candidates within 0.5 % of the best one-run score are a near tie (Director, 4 Dec)
+NEXT_HARVESTS = 3   # broken by their scores on the next 3 harvests' stock, one exact run each
+
+
+def next_harvest_scores(rows, tiles, base, log=print):
+    """Helper aim (exact_aim): the acceptable candidates within TIE_SHARE of the best one-run score get row["next_mean"], the
+    mean of their one exact run on each of the NEXT_HARVESTS harvests after the coming one (bxp rescore next_harvests: the stock
+    the harvest before leaves, projected 600 world s on), and row["tie_top"], the best score; _pick_rank then orders them by
+    next_mean ahead of the rest. So the pick is the one that stays best, not a 0.1 % winner of one harvest."""
+    import subprocess
+    import tempfile
+    for r in rows:
+        r.pop("next_mean", None)
+        r.pop("tie_top", None)
+    if not exact_aim() or not LAUNCH_AT:
+        return
+    sc = [r for r in rows if r.get("ok", True) and r.get("one_run") is not None and r.get("layout")]
+    target = first_hit_target()
+    if target or min_first_leg():  # the rows pick_final keeps (review of #182)
+        sc = [r for r in sc if FirstBounce(r["layout"], tiles).ok(r["layout"], r["launch"], target)]
+    if len(sc) < 2:
+        return
+    top = max(r["one_run"] for r in sc)
+    tied = [r for r in sc if r["one_run"] >= top - TIE_SHARE * abs(top)]
+    if len(tied) < 2:
+        return
+    req = _rust_request(tiles, base, tied[0]["launch"], 0, 0, jobs=max(1, os.cpu_count() or 1))
+    req.update(aim_err_deg=[], stock_draws=0, next_harvests=NEXT_HARVESTS,
+               items=[{"layout": _blds_json(r["layout"]), "launch": _launch_json(r["launch"])} for r in tied])
+    with tempfile.TemporaryDirectory(prefix="bxp-") as td:
+        p = os.path.join(td, "rescore.json")
+        with open(p, "w") as fh:
+            json.dump(req, fh, default=str)
+        q = subprocess.run([RUST_BIN, "rescore", "--request", p], cwd=ROOT, capture_output=True, text=True)
+    if q.returncode:
+        raise SystemExit(f"bxp rescore failed ({q.returncode}): {q.stderr[-800:]}")
+    for r, o in zip(tied, json.loads(q.stdout)["rows"]):
+        nx = o.get("next") or []
+        if nx:
+            r.update(next_mean=sum(nx) / len(nx), tie_top=top)
+    log(f"near tie: {len(tied)} candidates within {TIE_SHARE:.1%} of the best one run ({top:,.1f}); ranked by their next "
+        f"{NEXT_HARVESTS} harvests: " + ", ".join(f"{r['label'][:40]} {r['one_run']:,.1f} -> {r['next_mean']:,.1f}"
+                                                 for r in sorted(tied, key=lambda r: -(r["next_mean"] if r.get("next_mean") is not None else -math.inf))
+                                                 if r.get("next_mean") is not None))
 
 
 def one_run_net(pick, rows, log=print, tiles=None):
@@ -6491,7 +6546,9 @@ def pick_final(rows, tiles=None, log=print):
                                                   key=lambda r: (not r["ok"], *((-x for x in _pick_rank(r)) if ONE_RUN["on"] else (-r["check"],))))[:8]:
         tc = r.get("trap_cost_h")
         log(f"  {'OK ' if r['ok'] else 'NO '} "
-            + (f"one-run {r['one_run']:8.1f} (on other stocks {r['launched']:8.1f}) " if r.get("one_run") is not None else "")
+            + ((f"one run {r['one_run']:8.1f} " if exact_aim() else f"one-run {r['one_run']:8.1f} (on other stocks {r.get('launched', r['one_run']):8.1f}) ")
+               + (f"(next {NEXT_HARVESTS} harvests {r['next_mean']:8.1f}) " if r.get("next_mean") is not None else "")
+               if r.get("one_run") is not None else "")
             + f"check {r['check']:8.1f}  unlocks open {r['unlock_open']}, sites "
             f"unreached {r['sites_unreached']}, below target {r['sites_short']}, pocket runs {r['trapped']} of 12"
             + (f" ({r['trapped'] / 12:.0%}, every run held: {r.get('trap_held_s', 0):.0f} worker-s a run, worth up "
@@ -7761,6 +7818,7 @@ def main():
                 rows.append({**r, "label": f"earlier: {r['path']}",
                              "start_kind": "current layout, unsearched" if r["path"].startswith("current (save)") else "earlier plan, unsearched"})
             one_run_scores(rows, tiles, base)
+            next_harvest_scores(rows, tiles, base)
             pick, acceptable = pick_final(rows, tiles)
             stage_time("final pick")
             if not acceptable:  # pocket repair on the best candidates that keep every rule but the pocket one
@@ -7784,11 +7842,12 @@ def main():
                                         log=lambda m: print(m, flush=True))
                     if got is not None:
                         L2, a2 = got
-                        fixed.append({**{k: v for k, v in r.items() if k not in ("one_run", "launched")}, **a2, "layout": L2,
+                        fixed.append({**{k: v for k, v in r.items() if k not in ("one_run", "launched", "one_detail", "next_mean", "tie_top")}, **a2, "layout": L2,
                                       "label": r["label"] + " + pocket repair"})
                 if fixed:
                     rows = rows + fixed
                     one_run_scores(rows, tiles, base)
+                    next_harvest_scores(rows, tiles, base)
                     pick, acceptable = pick_final(rows, tiles)
                 stage_time("pocket repair")
             if pick is not None and acceptable and any("harv_built" in m for m in model(pick["layout"])["b"]):
@@ -7798,10 +7857,11 @@ def main():
                 print(f"site swap on the pick (up to {t_end - time.time():.0f} s):", flush=True)
                 got = site_swap(pick["layout"], tiles, base, pick["launch"], t_end, log=lambda m: print(m, flush=True))
                 if got:
-                    swapped = [{**{k: v for k, v in pick.items() if k not in ("one_run", "launched")}, **a2, "layout": L2,
+                    swapped = [{**{k: v for k, v in pick.items() if k not in ("one_run", "launched", "one_detail", "next_mean", "tie_top")}, **a2, "layout": L2,
                                 "label": pick["label"] + " + site swap"} for L2, a2, _ in got]
                     rows = rows + swapped
                     one_run_scores(rows, tiles, base)
+                    next_harvest_scores(rows, tiles, base)
                     pick, acceptable = pick_final(rows, tiles)
                 stage_time("site swap")
             write_candidates(rows, pick, a.out)

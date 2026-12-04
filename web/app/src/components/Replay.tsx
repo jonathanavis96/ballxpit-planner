@@ -146,30 +146,24 @@ export function AimSwitch() {
   );
 }
 
-/** What the helper changes: it aims exactly, so it uses its own best launch near the one tuned for aiming by hand. */
-export function helperChange(aim: AimViewResult): string {
-  const h = aim.helper;
-  if (!h) return 'The helper sets the launch exactly, every harvest.';
-  const dx = h.launchInfo.x_tile - aim.launchInfo.x_tile;
-  const dd = h.launchInfo.angle_deg - aim.launchInfo.angle_deg;
-  const moves = Math.abs(dx) >= 0.005, turns = Math.abs(dd) >= 0.05;
-  if (!moves && !turns) return 'The helper uses the same spot and angle, but hits them exactly every harvest.';
-  const parts = [moves ? `stands at x ${mapX(h.launchInfo.x_tile).toFixed(2)} (by hand ${mapX(aim.launchInfo.x_tile).toFixed(2)})` : null,
-    turns ? `aims ${h.launchInfo.angle_deg.toFixed(1)}° (by hand ${aim.launchInfo.angle_deg.toFixed(1)}°)` : null].filter(Boolean);
-  return `The helper ${parts.join(' and ')}, exactly, every harvest: a shot too fine to rely on by eye.`;
+/** What the helper changes: the same launch as by hand, hit exactly every harvest. */
+export function helperChange(_aim: AimViewResult): string {
+  // the helper launches from the layout's own spot and angle (the figures beside this are at that launch)
+  return 'The helper uses the same spot and angle, but hits them exactly every harvest.';
 }
 
 /** What a layout makes in both aims, in gold equivalents an hour with no layout-rule penalties or move costs (the aim
- *  view's own scores are the search's totals, which take those off and can go below zero): by hand at `o.launch`, the
- *  helper at its own best launch (aim.helper), as the aim view scores them. */
-export function townByAimOf(aim: AimViewResult, lay: Layout, pl: PlannedBuilding[], o: ScoreOpts, town: Town | null): Promise<Record<AimMode, number>> {
+ *  view's own scores are the search's totals, which take those off and can go below zero). Both at the layout's own
+ *  launch (`o.launch`; none: the save's), what a harvest would actually do: one number per aim mode on every page, never
+ *  a best-launch upper bound (the maintainer's decision, 4 Dec). `_aim` is kept for the callers' signature. */
+export function townByAimOf(_aim: AimViewResult, lay: Layout, pl: PlannedBuilding[], o: ScoreOpts, town: Town | null): Promise<Record<AimMode, number>> {
   return Promise.all([
     evaluateOnce(lay, pl, { ...o, aim: 'human' }, town),
-    evaluateOnce(lay, pl, { ...o, aim: 'scripted', launch: aim.helper?.launch ?? o.launch }, town),
+    evaluateOnce(lay, pl, { ...o, aim: 'scripted' }, town),
   ]).then(([h, x]) => ({ human: townOf(h.score), scripted: townOf(x.score) }));
 }
 
-/** Both aims' value (the helper at its own best launch; `town`, `compareTown`: townByAimOf), the aiming instruction in
+/** Both aims' value at the layout's own launch (`town`, `compareTown`: townByAimOf), the aiming instruction in
  *  buildings, and how one harvest's value falls off when the aim is off. */
 export function AimPanel({ aim, compare, town, compareTown }: {
   aim: AimViewResult | null | undefined; compare?: AimViewResult | null;

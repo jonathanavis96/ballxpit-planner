@@ -448,7 +448,34 @@ pub(crate) fn cmd_rescore(args: &[String]) -> i32 {
                         v
                     })
                     .collect();
-                json!({"one_run": one_run, "one": one_detail, "stock": stock, "stock_runs": runs, "aim": aim, "check": check, "harvest_check": hc, "metrics": metrics})
+                // the next harvests (request "next_harvests": n; one-run scoring with a launch stock only): each one exact run at
+                // the stock the one before leaves, projected 600 world s on (the harvest refresh), the town's idle tick included;
+                // the final pick breaks a near tie on them (Director, 4 Dec: the pick that stays best, not a 0.1 % winner)
+                let mut next: Vec<f64> = Vec::new();
+                let nh = rq["next_harvests"].as_u64().unwrap_or(0) as usize;
+                if let (true, Some(ls0), Some(h0)) = (nh > 0 && one.det(), one.launch_stock.clone(), r_one.harvest.clone()) {
+                    let mut c = ctx(&launch, &[("deterministic", json!(true))]);
+                    let stage: Vec<bool> = l.iter().map(|b| !b.planned).collect();
+                    let plan = bxp_engine::towntick::idle_plan(&gd, &l, &town, Some(&stage), &std::collections::BTreeMap::new());
+                    let mut cur: std::collections::HashMap<i64, i32> = ls0.iter().map(|(k, v)| (*k, *v)).collect();
+                    let mut took: Vec<f64> = h0.took.clone();
+                    for _ in 0..nh {
+                        let mut st = bxp_engine::towntick::TownTimers::from_save(&plan, &l, &town);
+                        for t in &plan.tiles {
+                            let h = cur.get(&l[t.i].id).copied().unwrap_or(st.held[t.i]);
+                            st.held[t.i] = (h - took.get(t.i).copied().unwrap_or(0.0).round() as i32).max(0);
+                        }
+                        bxp_engine::towntick::project(&plan, &mut st, 600, 0);
+                        cur = plan.tiles.iter().map(|t| (l[t.i].id, st.held[t.i])).collect();
+                        c.launch_stock = Some(std::sync::Arc::new(cur.iter().map(|(k, v)| (*k, *v)).collect()));
+                        c.clear_caches();
+                        let (v, r, _) = bxp_engine::score::total_score(&c, &l, &tiles, &base, &launch);
+                        next.push(v);
+                        let Some(h) = r.harvest.as_ref() else { break };
+                        took = h.took.clone();
+                    }
+                }
+                json!({"one_run": one_run, "one": one_detail, "next": next, "stock": stock, "stock_runs": runs, "aim": aim, "check": check, "harvest_check": hc, "metrics": metrics})
             })
             .collect()
     });

@@ -264,16 +264,16 @@ export function Optimise() {
   const repAfter = useAsync<HarvestBundle>(() => (prop ? harvestFor(prop.layout, prop.planned, { ...opts, launch: prop.launch, staff: prop.evaluation.sim?.staff }, town.value) : null), [prop, simFps.value]);
 
   const saveEval = useAsync<Evaluation>(() => (prop ? evaluateOnce(saveLayout(), [], { ...scoreOpts(), launch: undefined, staff: undefined }, town.value) : null), [prop, simFps.value]);
-  // what the town makes in both aims, now and proposed (the helper at its own best launch): the headline's unit, for the
+  // what the town makes in both aims, now and proposed (each layout at its own launch): the headline's unit, for the
   // strip's other-aim figure and the title's two aims. The aim view's scores are the search's totals, which also take
   // off layout-rule penalties and the cost of each move.
   const townByAim = useAsync<TownByAim>(() => {
     const b = repBefore.value?.aim, a = repAfter.value?.aim;
     if (!prop || !b || !a) return null;
-    // both layouts at the proposal's launch and staff, as the headline scores them (pe.save); the helper at each
-    // layout's own best launch
+    // each layout at its own launch, in both aims: the save at its saved launch, the proposal at the search's launch
+    // and staff (the headline's figures; one number per aim mode on every page)
     const o = { ...opts, launch: prop.launch, staff: prop.evaluation.sim?.staff };
-    return Promise.all([townByAimOf(b, saveLayout(), [], o, town.value), townByAimOf(a, prop.layout, prop.planned, o, town.value)])
+    return Promise.all([townByAimOf(b, saveLayout(), [], opts, town.value), townByAimOf(a, prop.layout, prop.planned, o, town.value)])
       .then(([before, after]) => ({ before, after }));
   }, [repBefore.value, repAfter.value]);
   const hb = repBefore.value?.view.check[aimMode.value], ha = repAfter.value?.view.check[aimMode.value];
