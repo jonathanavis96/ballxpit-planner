@@ -10,6 +10,17 @@
   </head>
   <body>
     <div id="app"></div>
+    <script>
+      /* a button pressed before the page's script has loaded: kept, and pressed again once it has (src/lib/earlyClick.ts) */
+      (function () {
+        function keep(e) {
+          var b = e.target && e.target.closest && e.target.closest('button');
+          if (b) window.__early = { at: Date.now(), el: b, text: (b.textContent || '').trim() };
+        }
+        addEventListener('click', keep, true);
+        window.__earlyOff = function () { removeEventListener('click', keep, true); };
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

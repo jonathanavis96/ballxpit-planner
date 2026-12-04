@@ -1,5 +1,4 @@
-import { useEffect, useMemo, useState } from 'preact/hooks';
-import { engine } from '../engine';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { Evaluation } from '../engine';
 import { Delta } from '../components/Delta';
 import { Panel } from '../components/Plan';
@@ -7,7 +6,7 @@ import { AimPanel, aimLine, HarvestReplayView, NOW_LABEL, newLabel, ReplayLegend
 import { useAsync } from '../lib/useAsync';
 import { Scene, SimWait, Stage } from '../components/Stage';
 import { constructionLayout, wayBackFor, wayBackRecord, workerOrder, type WayBack } from '../lib/harvest';
-import { harvestFor, type HarvestBundle } from '../lib/replay';
+import { evaluateOnce, harvestFor, type HarvestBundle } from '../lib/replay';
 import { aimMode, commit, evaluation, go, layout, layoutFrom, map, planned, saveLayout, scaffold, scoreOpts, selected, simFps, town } from '../state';
 import { overlays } from './Town';
 
@@ -25,25 +24,31 @@ export function Harvest() {
   const [planEv, setPlanEv] = useState<Evaluation | null>(null);
   useEffect(() => {
     if (!plan?.moves.length) { setPlanEv(null); return; }
-    engine.evaluate(plan.layout, [], scoreOpts()).then(setPlanEv).catch(() => setPlanEv(null));
+    let live = true;
+    evaluateOnce(plan.layout, [], scoreOpts(), t).then((e) => { if (live) setPlanEv(e); }).catch(() => { if (live) setPlanEv(null); });
+    return () => { live = false; };
   }, [plan]);
 
+  const about = useRef({ t, fps: simFps.value });
   // the harvest of the layout in the editor, and of the save when they differ
   const moved = (ev?.relations.moved.length ?? 0) > 0 || planned.value.length > 0;
   const [reps, setReps] = useState<{ now: HarvestBundle | null; save: HarvestBundle | null; error: string | null }>({ now: null, save: null, error: null });
   useEffect(() => {
     let live = true;
     const o = { ...scoreOpts(), aim: aimMode.value };
-    setReps((r) => ({ ...r, error: null }));
+    // another save or frame rate: the harvests on show are not this one's (a layout edit keeps the last until the new one)
+    const same = about.current.t === t && about.current.fps === simFps.value;
+    about.current = { t, fps: simFps.value };
+    setReps((r) => (same ? { ...r, error: null } : { now: null, save: null, error: null }));
     Promise.all([harvestFor(layout.value, planned.value, o, t), moved ? harvestFor(saveLayout(), [], { ...o, launch: undefined, staff: undefined }, t) : Promise.resolve(null)])
       .then(([now, save]) => { if (live) setReps({ now, save, error: null }); })
       .catch((e) => { if (live) setReps({ now: null, save: null, error: (e as Error).message }); });
     return () => { live = false; };
-  }, [layout.value, planned.value, aimMode.value, moved, simFps.value]);
+  }, [layout.value, planned.value, planned.value.length ? aimMode.value : null, moved, simFps.value, t]);
 
   // both aims in what the town makes (the aim view's scores are the search's totals, penalties taken off)
-  const townNow = useAsync(() => (reps.now ? townByAimOf(reps.now.aim, layout.value, planned.value, scoreOpts()) : null), [reps.now]);
-  const townSave = useAsync(() => (reps.save ? townByAimOf(reps.save.aim, saveLayout(), [], { ...scoreOpts(), launch: undefined, staff: undefined }) : null), [reps.save]);
+  const townNow = useAsync(() => (reps.now ? townByAimOf(reps.now.aim, layout.value, planned.value, scoreOpts(), t) : null), [reps.now]);
+  const townSave = useAsync(() => (reps.save ? townByAimOf(reps.save.aim, saveLayout(), [], { ...scoreOpts(), launch: undefined, staff: undefined }, t) : null), [reps.save]);
 
   const stored = localStorage.getItem(WAY_BACK);
   let rec: WayBack | null = null;

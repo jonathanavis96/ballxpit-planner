@@ -189,9 +189,14 @@ export interface LiveInfo { available: boolean; reason: string | null; mode?: st
 export const HELPER_URL = 'http://127.0.0.1:8766';
 /** The game's art is read out of big files, over the network in the two-PC setup; a helper this slow is stuck. */
 const ART_TIMEOUT_MS = 120_000;
+/** The questions asked over and over (a job's progress, the live picture): one that hangs is given up and asked again,
+ *  so a stuck helper never holds the page's connections (a browser allows six to one address). */
+const POLL_TIMEOUT_MS = 30_000;
+/** The status: in the two-PC setup a round trip over the network, which can be slow while the game PC works. */
+const STATUS_TIMEOUT_MS = 60_000;
 
 export class HelperError extends Error {
-  constructor(msg: string, readonly code: 'offline' | 'token' | 'origin' | 'busy' | 'unreachable' | 'refused' | 'other', readonly job?: string) { super(msg); }
+  constructor(msg: string, readonly code: 'offline' | 'token' | 'origin' | 'busy' | 'unreachable' | 'refused' | 'slow' | 'other', readonly job?: string) { super(msg); }
 }
 
 /** The helper's address on this PC: the default port, or the one a pairing link named. */
@@ -225,7 +230,8 @@ export function realHelper(token: string, base = HELPER_URL): Helper {
     let r: Response;
     try {
       r = await fetch(base + path, { ...init, headers: { ...(init.headers ?? {}), 'X-Helper-Token': token } });
-    } catch {
+    } catch (e) {
+      if ((e as Error).name === 'TimeoutError') throw new HelperError('The helper is slow to answer: no answer in time.', 'slow');
       throw new HelperError('The helper is not answering on this PC. Start it (double-click ballxpit-helper.exe), then try again.', 'offline');
     }
     if (r.ok) return r;
@@ -241,20 +247,26 @@ export function realHelper(token: string, base = HELPER_URL): Helper {
     if (r.status === 502) throw new HelperError(`The helper cannot reach the game PC (${why}).`, 'unreachable');
     throw new HelperError(`The helper said: ${why}`, 'other');
   }
-  const json = async <T>(path: string, init?: RequestInit) => (await req(path, init)).json() as Promise<T>;
+  const json = async <T>(path: string, init?: RequestInit): Promise<T> => {
+    const r = await req(path, init);
+    try { return await (r.json() as Promise<T>); } catch (e) {
+      if ((e as Error).name === 'TimeoutError') throw new HelperError('The helper is slow to answer: its answer stopped half way.', 'slow');
+      throw e;
+    }
+  };
   const post = <T>(path: string, body: unknown) =>
     json<T>(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   return {
     mock: false,
-    status: () => json('/api/status'),
+    status: () => json('/api/status', { signal: AbortSignal.timeout(STATUS_TIMEOUT_MS) }),
     save: async () => new Uint8Array(await (await req('/api/save')).arrayBuffer()),
     check: (plan) => post('/api/check', { plan }),
     apply: async (plan, relaunch) => (await post<{ job: string }>('/api/apply', { plan, relaunch })).job,
-    job: (id) => json(`/api/job/${encodeURIComponent(id)}`),
+    job: (id) => json(`/api/job/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(POLL_TIMEOUT_MS) }),
     screenshot: async (id) => URL.createObjectURL(await (await req(`/api/job/${encodeURIComponent(id)}/screenshot`)).blob()),
     harvest: async (plan, options) => (await post<{ job: string }>('/api/harvest', harvestBody(plan, options))).job,
     newLayout: async (options) => (await post<{ job: string }>('/api/newlayout', { options: { dry_run: options.dry_run === true } })).job,
-    autoHarvest: () => json('/api/autoharvest'),
+    autoHarvest: () => json('/api/autoharvest', { signal: AbortSignal.timeout(POLL_TIMEOUT_MS) }),
     setAutoHarvest: (on) => post('/api/autoharvest', { on }),
     setOverlay: (on) => post('/api/overlay', { on }),
     video: async (id) => URL.createObjectURL(await (await req(`/api/job/${encodeURIComponent(id)}/video`)).blob()),
@@ -282,8 +294,8 @@ export function realHelper(token: string, base = HELPER_URL): Helper {
       return (await req(`/api/assets/texture/${name}.png`, { signal: AbortSignal.timeout(ART_TIMEOUT_MS) })).blob();
     },
     scene: async () => (await req('/api/assets/scene.glb', { signal: AbortSignal.timeout(ART_TIMEOUT_MS) })).arrayBuffer(),
-    liveInfo: () => json('/api/live'),
-    liveFrame: async (width) => (await req(`/api/live/frame?w=${Math.round(width)}`)).blob(),
+    liveInfo: () => json('/api/live', { signal: AbortSignal.timeout(POLL_TIMEOUT_MS) }),
+    liveFrame: async (width) => (await req(`/api/live/frame?w=${Math.round(width)}`, { signal: AbortSignal.timeout(POLL_TIMEOUT_MS) })).blob(),
     update: (change) => post('/api/update', change),
   };
 }

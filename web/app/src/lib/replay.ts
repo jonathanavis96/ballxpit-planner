@@ -3,7 +3,8 @@
 // replayFrame works out the picture at any moment: where every worker is, its trail, what each tile still holds,
 // scaffolds filling, coins popping, and the running totals.
 import { engine } from '../engine';
-import type { AimViewResult, BuildingView, HarvestCheck, HarvestViewResult, Layout, PlannedBuilding, ScoreOpts, Town } from '../engine';
+import type { AimViewResult, BuildingView, Evaluation, HarvestCheck, HarvestViewResult, Layout, PlannedBuilding, ScoreOpts, Town } from '../engine';
+import { perSave, stableKey } from './perSave';
 import { centre, WORKER_COLOURS, type AimGuide, type Ball, type Layers, type Pop, type Trail } from './scene';
 
 /** A worker path point: x, y (map units), t (s), what it bounced on (building id, 'wall', 'bottom', or null for the
@@ -55,38 +56,25 @@ export function toReplay(v: HarvestViewResult, town: Town | null): Replay {
   };
 }
 
-/** Harvests cached per loaded save: every load gives a new Town, and a newer save with the same positions still has
- *  other stock, construction, upgrades and launch, so it never reuses another save's harvest. */
-const caches = new WeakMap<Town, Map<string, Promise<HarvestBundle>>>();
-const noSave = new Map<string, Promise<HarvestBundle>>();
-function cacheFor(town: Town | null): Map<string, Promise<HarvestBundle>> {
-  if (!town) return noSave;
-  let c = caches.get(town);
-  if (!c) caches.set(town, (c = new Map()));
-  return c;
-}
+const bundles = perSave<HarvestBundle>(40);
+const scores = perSave<Evaluation>(48);
 
-/** JSON with every object's keys sorted: the key of a layout and its options does not depend on the order they were
- *  written in. Every option is in it, not a chosen few: the aim report depends on the scoring settings too (goal,
- *  harvests per hour, site minimum, values), and an option added later must not be missed. */
-function stableKey(v: unknown): string {
-  return JSON.stringify(v, (_k, x) => (x && typeof x === 'object' && !Array.isArray(x)
-    ? Object.fromEntries(Object.keys(x).sort().filter((n) => x[n] !== undefined).map((n) => [n, x[n]]))
-    : x));
-}
-
-/** One traced harvest of a layout with what the tiles hold in the save, and its aim report (cached per save). */
+/** One traced harvest of a layout with what the tiles hold in the save, and its aim report (cached per save). Both
+ *  already hold both aim modes (the checks and scores of each, the helper's own launch), and nothing else in them
+ *  depends on the mode, so "By hand" and "Helper aims" share one bundle: switching between them simulates nothing.
+ *  Only a planned Gold Mine whose worker the engine still has to pick may differ, so that one keeps its mode. */
 export function harvestFor(layout: Layout, planned: PlannedBuilding[], opts: ScoreOpts, town: Town | null): Promise<HarvestBundle> {
-  const cache = cacheFor(town);
-  const k = stableKey([layout, planned, opts]);
-  let p = cache.get(k);
-  if (!p) {
-    p = Promise.all([engine.harvestView(layout, planned, { ...opts, replayStock: 'save' }), engine.aimView(layout, planned, opts)])
-      .then(([view, aim]) => ({ view, aim, replay: toReplay(view, town) }));
-    p.catch(() => cache.delete(k));
-    cache.set(k, p);
-  }
-  return p;
+  const open = planned.some((p) => p.type === 'kGoldMine' && !opts.staff?.[p.id]);
+  const o: ScoreOpts = open ? opts : { ...opts, aim: 'human' };
+  return bundles(town, stableKey([layout, planned, o]), () =>
+    Promise.all([engine.harvestView(layout, planned, { ...o, replayStock: 'save' }), engine.aimView(layout, planned, o)])
+      .then(([view, aim]) => ({ view, aim, replay: toReplay(view, town) })));
+}
+
+/** A layout's score, worked out once per save and kept: asked again (the aim switched there and back, a sheet opened
+ *  again), the answer is the same promise. Not for drag previews, whose layouts are asked for once. */
+export function evaluateOnce(layout: Layout, planned: PlannedBuilding[], opts: ScoreOpts, town: Town | null): Promise<Evaluation> {
+  return scores(town, stableKey([layout, planned, opts]), () => engine.evaluate(layout, planned, opts));
 }
 
 export interface ReplayFrame {

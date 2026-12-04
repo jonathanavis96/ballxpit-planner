@@ -71,7 +71,7 @@ export function TownScreen() {
 
   const buildings = ev?.buildings ?? m.buildings;
   const bundle = useAsync(() => (showGuide.value ? harvestFor(layout.value, planned.value, { ...scoreOpts(), aim: aimMode.value }, town.value) : null),
-    [showGuide.value, layout.value, planned.value, aimMode.value, simFps.value], true);
+    [showGuide.value, layout.value, planned.value, planned.value.length ? aimMode.value : null, simFps.value], true);
   const guide = showGuide.value && bundle.value && !dragLayout ? aimGuide(bundle.value) : null;
   const sel = selected.value != null ? buildings.find((b) => b.id === selected.value) : undefined;
 

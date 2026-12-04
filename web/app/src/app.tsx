@@ -7,6 +7,7 @@ import { Glyph, UIIcon } from './components/Icon';
 import { AUTHOR_URL, HOST_URL, SOURCE_URL } from './lib/links';
 import { CrtToggle } from './components/CrtToggle';
 import { GameControls } from './components/GameControls';
+import { LiveFloat } from './components/LiveView';
 
 // every sheet but the start page, and the demo's walk-through, in chunks of their own (lib/lazyScreen)
 const DemoTour = lazyScreen(() => import('./components/DemoTour'), (m) => m.DemoTour, { quiet: true });
@@ -94,6 +95,9 @@ export function App() {
         {screen === 'characters' && <Characters />}
         {screen === 'harvest' && <Harvest />}
       </main>
+
+      {/* the live game window floats over every sheet */}
+      <LiveFloat />
 
       <footer class="colophon">
         <p title="Every icon and picture here is drawn for this site; only with your helper connected do character pictures come from your own copy of the game.">Unofficial fan tool. Not affiliated with the developers of BALL x PIT.</p>

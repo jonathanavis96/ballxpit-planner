@@ -6,7 +6,7 @@ import { artHelper, demo, go, helper, helperStatus, reducedMotion, refreshHelper
 import { gameArt, gameModels, gameModelsReason, loadGameModels, prefetchTown, retryGameModels, useGameModels } from '../lib/gameModels';
 import { MapView, type SceneProps } from './MapView';
 import { UIIcon } from './Icon';
-import { LiveButton, LivePanel, liveOpen } from './LiveView';
+import { LiveButton } from './LiveView';
 import type { ArtProgress, SceneHandle } from './three/scene3d';
 
 /** How long the 3D view waits for the game's art before it shows the town with what has arrived (ms). */
@@ -199,7 +199,7 @@ export function Stage({ tools, children, foot, label }: { tools?: ComponentChild
         <LiveButton />
         <div class="stage-tools">{tools}</div>
       </div>
-      <div class="stage-body">{children}{liveOpen.value ? <LivePanel /> : null}</div>
+      <div class="stage-body">{children}</div>
       {foot ? <div class="stage-foot">{foot}</div> : null}
     </section>
   );

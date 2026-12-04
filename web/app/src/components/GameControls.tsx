@@ -93,12 +93,13 @@ export function GameControls() {
   const job = tracked?.job && (tracked.job.kind === 'harvest' || tracked.job.kind === 'now') ? tracked.job : null;
   const running = starting || (!!tracked && (!tracked.job || tracked.job.status === 'running'));
 
-  // a job the helper is running that this page is not following yet (started before a reload, or in another tab)
+  // a job the helper is running that this page is not following yet (started before a reload, or in another tab), or one
+  // this page lost touch with (it may have ended meanwhile): followed (again) whenever the helper answers
   useEffect(() => {
-    if (!h || !st?.job) return;
+    if (!h || !st) return;
     const id = jobToFollow(h, st.job);
     if (id) void follow(id);
-  }, [h, st?.job]);
+  }, [h, st]);
   useEffect(() => {
     if (!h || !lost) return;
     // one cheap question per 10 s; once the helper answers, follow the job again (the panel then moves on its own)

@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
-import { engine } from '../engine';
-import type { AimMode, AimViewResult, BuildingView, Evaluation, Layout, MapInfo, PlannedBuilding, ScoreOpts } from '../engine';
+import type { AimMode, AimViewResult, BuildingView, Evaluation, Layout, MapInfo, PlannedBuilding, ScoreOpts, Town } from '../engine';
 import { num1, score, signedScore, townOf } from '../lib/format';
-import { aimLine, replayFrame, type Replay } from '../lib/replay';
+import { aimLine, evaluateOnce, replayFrame, type Replay } from '../lib/replay';
 import { farPoint, viewBox, WORKER_COLOURS, type AimGuide } from '../lib/scene';
 import { aimMode, reducedMotion, selected } from '../state';
 import { Glyph, ResIcon, UIIcon } from './Icon';
@@ -165,10 +164,10 @@ export function helperChange(aim: AimViewResult): string {
 /** What a layout makes in both aims, in gold equivalents an hour with no layout-rule penalties or move costs (the aim
  *  view's own scores are the search's totals, which take those off and can go below zero): by hand at `o.launch`, the
  *  helper at its own best launch (aim.helper), as the aim view scores them. */
-export function townByAimOf(aim: AimViewResult, lay: Layout, pl: PlannedBuilding[], o: ScoreOpts): Promise<Record<AimMode, number>> {
+export function townByAimOf(aim: AimViewResult, lay: Layout, pl: PlannedBuilding[], o: ScoreOpts, town: Town | null): Promise<Record<AimMode, number>> {
   return Promise.all([
-    engine.evaluate(lay, pl, { ...o, aim: 'human' }),
-    engine.evaluate(lay, pl, { ...o, aim: 'scripted', launch: aim.helper?.launch ?? o.launch }),
+    evaluateOnce(lay, pl, { ...o, aim: 'human' }, town),
+    evaluateOnce(lay, pl, { ...o, aim: 'scripted', launch: aim.helper?.launch ?? o.launch }, town),
   ]).then(([h, x]) => ({ human: townOf(h.score), scripted: townOf(x.score) }));
 }
 

@@ -6,7 +6,7 @@ import { batch, signal } from '@preact/signals';
 import demoSaveUrl from '../data/demo-town.yankai?url';
 import type { SearchResult } from '../engine';
 import {
-  acceptProposal, aimMode, demo, evaluation, go, helperError, helperStatus, layout, loadError, loadSave, map, optimiseTab,
+  acceptProposal, aimMode, demo, evaluation, go, helperError, helperStatus, layout, loadError, loading, loadSave, map, optimiseTab,
   original, planned, playMode, proposal, refreshHelper, selected, simHelper, dropSearch, town, tuned, undo,
 } from '../state';
 
@@ -56,25 +56,66 @@ export function setDemoMode(mode: DemoMode) {
   if (mode === 'auto') void refreshHelper();
 }
 
-/** Load the sample town and start the walk-through at its first step. */
+/** The sample town into the planner: true when it is open (else loadError says why). */
+async function openDemo(): Promise<boolean> {
+  try {
+    await loadSave(await demoBytes(), DEMO_FILE);
+    return !loadError.value;
+  } catch (e) {
+    loadError.value = (e as Error).message;
+    return false;
+  }
+}
+
+/** Set before the one reload below: start the demo, in this mode, once the page is back. */
+const AFTER_RELOAD = 'demoAfterReload';
+/** The site answers, so a reload gets its newest version (offline, a reload would lose the page). */
+const siteAnswers = () => fetch(location.pathname, { cache: 'no-store', signal: AbortSignal.timeout(5000) }).then((r) => r.ok, () => false);
+
+/** Load the sample town and start the walk-through at its first step. A first try that fails is made once more; when
+ *  that fails too, the files this page names may be gone (a new version of the site went live while it was open), so
+ *  the page reloads once, with nothing open to lose, and the demo starts by itself. */
 export async function startDemo(mode: DemoMode = playMode.value) {
+  if (demoBusy.value) return;
   demoBusy.value = true;
   loadError.value = null;
+  // a save the player opens meanwhile is theirs to keep: nothing below replaces it or reloads the page over it
+  const before = original.value;
+  const moved = () => original.value !== before || loading.value;
   try {
-    const bytes = await demoBytes();
-    await loadSave(bytes, DEMO_FILE);
-    if (loadError.value) return;
+    let ok = await openDemo();
+    if (!ok) {
+      await new Promise((r) => setTimeout(r, 400));
+      if (moved()) return;
+      loadError.value = null;
+      ok = await openDemo();
+    }
+    if (!ok) {
+      if (!town.value && sessionStorage.getItem(AFTER_RELOAD) === null && await siteAnswers() && !moved()) {
+        sessionStorage.setItem(AFTER_RELOAD, mode);
+        location.reload();
+      }
+      return;
+    }
+    sessionStorage.removeItem(AFTER_RELOAD);
     batch(() => {
       demo.value = true;
       resetWalk();
     });
     setDemoMode(mode);
     go('town');
-  } catch (e) {
-    loadError.value = (e as Error).message;
   } finally {
     demoBusy.value = false;
   }
+}
+
+/** After that reload: start the demo. The mark says 'tried' until the demo opens, so a site that still fails is
+ *  not reloaded again and again. */
+export function resumeDemo() {
+  const mode = sessionStorage.getItem(AFTER_RELOAD);
+  if ((mode !== 'manual' && mode !== 'auto') || town.value) return;
+  sessionStorage.setItem(AFTER_RELOAD, 'tried');
+  void startDemo(mode);
 }
 
 /** The walk-through back at its first step, with nothing kept from an earlier one. */

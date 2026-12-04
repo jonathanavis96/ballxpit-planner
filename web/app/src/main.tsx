@@ -15,7 +15,11 @@ import './styles/intro.css';
 // the start page uses its .demo-cta row rule, so it loads with the page, not with the lazy DemoTour sheet
 import './styles/demo.css';
 import { App } from './app';
+import { resumeDemo } from './lib/demo';
+import { repeatEarlyClick } from './lib/earlyClick';
 
 // The start page arrives already drawn (index.html, prerendered at build time by src/prerender.tsx): render() takes
 // that markup over in place
 render(<App />, document.getElementById('app')!);
+repeatEarlyClick();
+resumeDemo();

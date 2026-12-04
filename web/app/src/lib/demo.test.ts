@@ -67,7 +67,7 @@ describe('starting the demo', () => {
   it('loads the bundled town with no file, in Manual without a helper', async () => {
     await D.startDemo('manual');
     expect(load).toHaveBeenCalledTimes(1);
-    expect(load.mock.calls[0][0]).toEqual(bytes);
+    expect(Buffer.compare(load.mock.calls[0][0], bytes)).toBe(0); // toEqual on this many bytes takes seconds
     expect(S.demo.value).toBe(true);
     expect(S.fileName.value).toBe(D.DEMO_FILE);
     expect(S.simHelper.value).toBe(false);

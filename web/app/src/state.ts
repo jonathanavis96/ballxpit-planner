@@ -5,6 +5,7 @@ import type { AimMode, EconInfo, Evaluation, LaunchExact, Layout, MapInfo, Plann
 import { HelperError, helperBase, mockHelper, pairHelper, readPairLink, realHelper, updateNews, type Helper, type HelperStatus, type Job } from './helper/client';
 import { localNetworkState, offlineMessage, type LocalNetworkState } from './lib/localNetwork';
 import { measureRefreshRate } from './lib/framerate';
+import { evaluateOnce } from './lib/replay';
 import { foundKeeper, storedFound, type StoredFound } from './lib/foundStore';
 import { KEEP_BEST } from './engine/types';
 
@@ -189,7 +190,7 @@ export function reevaluate(delay = 0) {
   evalTimer = window.setTimeout(async () => {
     const seq = ++evalSeq;
     try {
-      const ev = await engine.evaluate(layout.value, planned.value, scoreOpts());
+      const ev = await evaluateOnce(layout.value, planned.value, scoreOpts(), town.value);
       if (seq === evalSeq) { evaluation.value = ev; evalError.value = null; }
     } catch (e) {
       if (seq === evalSeq) evalError.value = (e as Error).message;
@@ -588,11 +589,22 @@ export async function loadFromHelper(h: Helper, wanted: () => boolean = () => tr
  *  started on one helper never reaches another. When a job on the real helper wrote or put back the save, reads that
  *  save so every sheet shows it (after a write the tuned launch is kept). Resolves to the last answer and whether the
  *  save was read, or null when it stopped early. */
+const JOB_BLIPS = 3;
 export async function followJob(h: Helper, id: string, onJob: (j: Job) => void): Promise<{ job: Job; loaded: boolean } | null> {
   const current = () => helper.value === h;
+  let blips = 0;
   for (;;) {
     if (!current()) return null;
-    const j = await h.job(id);
+    let j: Job;
+    try { j = await h.job(id); } catch (e) {
+      // a blip (an answer too slow, the helper restarting): a few more tries before whoever follows hears of it
+      const code = e instanceof HelperError ? e.code : null;
+      if (code !== 'slow' && code !== 'offline' && code !== 'unreachable') throw e;
+      if (++blips > JOB_BLIPS) throw e;
+      await new Promise((r) => setTimeout(r, 2000));
+      continue;
+    }
+    blips = 0;
     if (!current()) return null;
     onJob(j);
     if (j.status !== 'running') {
