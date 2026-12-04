@@ -10,7 +10,8 @@ import { buyHeading, costsByItem, dismantleText, itemText, netText, requestOf, s
 import { RES, RES_NAME } from '../lib/appdata';
 import { num } from '../lib/format';
 import { HELPER_EXE_URL } from '../lib/links';
-import { demo, helperJob, setPlayMode, trackJob } from '../state';
+import { demo, helperJob, map, setPlayMode, trackJob } from '../state';
+import { placeText } from '../lib/place';
 import { toConnect } from './GameControls';
 import { HarvestJob } from './HarvestJob';
 import { HelperSteps } from './HelperSteps';
@@ -75,9 +76,11 @@ export function BuySheet({ h, control, ask, onClose }: { h: Helper | null; contr
   };
 
   const ok = check?.ok ? check : null;
+  // places in words (lib/place): "the Boulder left of the Farm", never "#12 at (3,4)"; a grid position only without the map
+  const mi = map.value;
   const line = (it: BuyItem | undefined, c: Rm | undefined, kind: string) => (!it ? { text: kind, cost: c ?? null, off: false }
-    : it.kind === 'dismantle' ? { text: cap(dismantleText(it, ask.at(it.id), c)), cost: null, off: true }
-      : { text: itemText(it), cost: c ?? it.cost ?? null, off: false });
+    : it.kind === 'dismantle' ? { text: cap(placeText(mi, dismantleText(it, mi ? undefined : ask.at(it.id), c))), cost: null, off: true }
+      : { text: placeText(mi, itemText(it)), cost: c ?? it.cost ?? null, off: false });
   // the helper's prices per purchase (a tile built to level 3 is three checked steps of one purchase)
   const priced = ok ? costsByItem(ok.steps, req.buys.length) : [];
   const shown = req.buys.map((it, i) => ({ it, x: line(it, priced[i], it.kind) }))

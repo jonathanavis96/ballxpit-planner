@@ -1469,6 +1469,31 @@ pub fn pocket_spans(at: &[(f64, usize, i32, f64, f64)], nw: usize, bx: f64) -> V
 /// layout.pocket_check's count: of `runs` simulated harvests (the aim mode's spread, seed 11, the tiles' mean stock),
 /// how many trap a worker inside a 2 x 2 tile box for more than POCKET_SECS.
 pub fn pocket_trapped(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch0: &Launch, runs: usize) -> i64 {
+    pocket_trapped_info(ctx, l, tiles, launch0, runs).0
+}
+
+/// The longest stuck stretch of the pocket check (pocket_trapped): which worker (character type), from when (seconds
+/// of harvest clock) and for how long, what it bounced on (building ids; walls apart), and in which of the runs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrapInfo {
+    pub ch: String,
+    pub t0: f64,
+    pub secs: f64,
+    pub ids: Vec<i64>,
+    pub walls: bool,
+    pub run: usize,
+    pub runs: usize,
+}
+
+impl TrapInfo {
+    pub fn to_json(&self) -> Value {
+        json!({"ch": self.ch, "t0": self.t0, "secs": self.secs, "ids": self.ids, "walls": self.walls, "run": self.run, "runs": self.runs})
+    }
+}
+
+/// pocket_trapped and its longest stuck stretch (None when no run traps a worker). In helper aim (one exact run) the
+/// count is 0 or 1 and the stretch is the exact harvest's.
+pub fn pocket_trapped_info(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch0: &Launch, runs: usize) -> (i64, Option<TrapInfo>) {
     let stage = vec![true; l.len()];
     let mut bmask = vec![0u32; ((l.len() + 31) >> 5).max(1)];
     for i in 0..l.len() {
@@ -1481,6 +1506,7 @@ pub fn pocket_trapped(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch0: &Launch
     let stock = sample_stock(&stock_model(ctx, l, tiles, false), None);
     let p = pack(&f, &crew, Some(&stock), ce, sm);
     let mut trapped = 0;
+    let mut worst: Option<TrapInfo> = None;
     let mut sc = RunScratch::default();
     // helper aim at a fixed frame time: the one exact harvest at the planned aim (pocket::pocket_runs), as the score
     let runs = crate::pocket::pocket_runs(ctx, runs, None);
@@ -1489,11 +1515,35 @@ pub fn pocket_trapped(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch0: &Launch
         sc.at_log = Some(Vec::new());
         run_full(&p, lx, ax, ay, k as u64, false, None, &mut sc, None, None);
         let at = sc.at_log.take().unwrap_or_default();
-        if pocket_spans(&at, p.nw, POCKET_BOX).iter().any(|v| v.0 > POCKET_SECS) {
+        let sp = pocket_spans(&at, p.nw, POCKET_BOX);
+        if sp.iter().any(|v| v.0 > POCKET_SECS) {
             trapped += 1;
         }
+        for (w, v) in sp.iter().enumerate() {
+            if v.0 > POCKET_SECS && worst.as_ref().is_none_or(|x| v.0 > x.secs) {
+                worst = Some(TrapInfo {
+                    ch: crew.get(w).map(|c| c.ch.clone()).unwrap_or_default(),
+                    t0: v.1,
+                    secs: v.0,
+                    ids: v.3.iter().filter(|&&s| s >= 0 && (s as usize) < l.len()).map(|&s| l[s as usize].id).collect(),
+                    walls: v.3.iter().any(|&s| s < 0),
+                    run: k,
+                    runs,
+                });
+            }
+        }
     }
-    trapped
+    (trapped, worst)
+}
+
+/// The town now's longest stuck stretch (its pocket check again, at the launch it was scored at), for the warning.
+fn trap_info(g: &G, st: &State) -> Option<TrapInfo> {
+    if st.trapped <= 0 || !g.fid.tune {
+        return None;
+    }
+    let vs = Vs::of(st.town.clone());
+    let ctx = ctx_of(g, &vs);
+    pocket_trapped_info(ctx, &layout_of(&vs.town), &tiles_of(&vs.town), &fit_launch(&vs.town, &st.launch), POCKET_RUNS).1
 }
 
 fn pocket(g: &G, vs: &Vs, launch: &Launch) -> i64 {
@@ -3637,6 +3687,8 @@ pub struct Side {
     pub rates: IndexMap<String, f64>,
     pub launch: Launch,
     pub trapped: i64,
+    /// The longest stuck stretch behind `trapped` (the town now's only; None when nothing traps).
+    pub trap: Option<TrapInfo>,
 }
 
 impl Side {
@@ -3646,10 +3698,15 @@ impl Side {
             rates: RES4.iter().map(|r| (r.to_string(), st.check_rates.get(*r).copied().unwrap_or(0.0))).collect(),
             launch: st.launch.clone(),
             trapped: st.trapped,
+            trap: None,
         }
     }
     fn to_json(&self) -> Value {
-        json!({"value": self.value, "rates": resmap_json(&self.rates), "launch": launch_pair(&self.launch), "trapped": self.trapped})
+        let mut j = json!({"value": self.value, "rates": resmap_json(&self.rates), "launch": launch_pair(&self.launch), "trapped": self.trapped});
+        if let Some(t) = &self.trap {
+            j["trap"] = t.to_json();
+        }
+        j
     }
 }
 
@@ -3715,6 +3772,7 @@ impl BuyNextOut {
             "harvesters": self.harvesters.iter().map(|h| h.to_json()).collect::<Vec<_>>(), "seconds": self.seconds,
             "values_basis": self.values_basis, "plan": self.plan.clone().unwrap_or(Value::Null),
             "values_gold": resmap_json(&self.values_gold), "market_advice": self.market_advice.clone().unwrap_or(Value::Null),
+            "pocket_runs": self.pocket_runs,
         });
         // only when scored (BuyNextOpts::levels): tools/buy_next.py's JSON has none
         if !self.levels.is_empty() {
@@ -5318,7 +5376,7 @@ fn assemble(
         income_h: income(g, &st.check_rates),
         run_gold_h: g.run_gold_h,
         base: Side::of(st),
-        now: Side::of(now),
+        now: Side { trap: trap_info(g, now), ..Side::of(now) },
         relayout: rl,
         relayout_found,
         rows: rk.iter().map(|&i| rows[i].clone()).collect(),
@@ -5897,6 +5955,21 @@ fn of_harvests(trapped: i64, runs: usize, simulated: bool) -> String {
     }
 }
 
+/// "; the longest: kRepentant from 41.6 s for 12.2 s against #8, the wall".
+fn trap_words(t: &TrapInfo) -> String {
+    let mut what: Vec<String> = t.ids.iter().map(|i| format!("#{}", i)).collect();
+    if t.walls {
+        what.push("the wall".into());
+    }
+    format!(
+        "; the longest: {} from {} s for {} s{}",
+        t.ch,
+        py_fmt_f(t.t0, 1),
+        py_fmt_f(t.secs, 1),
+        if what.is_empty() { String::new() } else { format!(" against {}", what.join(", ")) }
+    )
+}
+
 pub fn trap_lines(out: &BuyNextOut) -> Vec<String> {
     let now = &out.now;
     let mut lines = Vec::new();
@@ -5931,9 +6004,10 @@ pub fn trap_lines(out: &BuyNextOut) -> Vec<String> {
     let used = out.relayout.as_ref().map(|r| r.used).unwrap_or(false);
     if now.trapped != 0 && !used {
         lines.push(format!(
-            "Note: the town as it stands traps a worker in a pocket in {} ({} aim); a purchase that frees him gains that too.",
+            "Note: the town as it stands traps a worker in a pocket in {} ({} aim){}; a purchase that frees him gains that too.",
             of_harvests(now.trapped, out.pocket_runs, true),
-            out.aim.as_str()
+            out.aim.as_str(),
+            now.trap.as_ref().map(trap_words).unwrap_or_default()
         ));
     }
     lines
@@ -6169,6 +6243,32 @@ mod tests {
     fn gd() -> Arc<GameData> {
         Arc::new(GameData::from_json_str(&repo("web/app/src/data/gamedata.json")).unwrap())
     }
+    #[test]
+    fn the_stuck_worker_is_named_with_its_count() {
+        // the warning's detail (TrapInfo) comes from the same runs as the count: helper aim's one exact harvest (0 or 1,
+        // its stretch the exact run's), hand aim's 12; a stretch only when a run traps, longer than POCKET_SECS
+        let g = gd();
+        let town = fixture();
+        let l0 = full_launch(&town, &town.last_harvest.clone().unwrap_or_else(default_launch));
+        for aim in [AimMode::Scripted, AimMode::Human] {
+            let opts = BuyNextOpts { aim, frame_dt: crate::harvest::fixed_frame_dt(240.0), harvests_per_hour: 1.0, fast: true, ..Default::default() };
+            let f = Fixed::new(g.clone(), &town, &opts);
+            let gg = G::new(&f);
+            let vs = Vs::new(town.clone());
+            let c = ctx_of(&gg, &vs);
+            let (l, t, ln) = (layout_of(&vs.town), tiles_of(&vs.town), fit_launch(&vs.town, &l0));
+            let (n, info) = pocket_trapped_info(c, &l, &t, &ln, POCKET_RUNS);
+            assert_eq!(n, pocket_trapped(c, &l, &t, &ln, POCKET_RUNS));
+            assert!(n <= f.pocket_n as i64);
+            assert_eq!(info.is_some(), n > 0, "{aim:?}");
+            if let Some(i) = info {
+                assert!(i.secs > POCKET_SECS && i.t0 >= 0.0 && i.runs == f.pocket_n && i.run < i.runs);
+                assert!(town.chars.iter().any(|ch| ch.ty == i.ch), "{}", i.ch);
+                assert!(i.ids.iter().all(|id| town.buildings.iter().any(|b| b.id == *id)));
+            }
+        }
+    }
+
     #[test]
     fn helper_aim_scores_one_exact_run() {
         // 4 Dec: helper aim = ONE exact run everywhere. Buy next's contexts (the values', every candidate's)

@@ -2,7 +2,8 @@
 // stopped reaching the engine when the panel replaced the old list), and a change to it changes the request, so the
 // panel runs again.
 import { describe, expect, it } from 'vitest';
-import { buyCostText, buyNextRequest, buyPhaseText, buyTimeText, goldAt, goldPos, goldRange, layoutChange, noIncomeWhy, plainWhy, rankRows, requestKey, runGold, shortWhy, upgradeLines } from './buynext';
+import { buyCostText, buyNextRequest, buyPhaseText, buyTimeText, goldAt, goldPos, goldRange, layoutChange, noIncomeWhy, plainWhy, rankRows, requestKey, runGold, shortWhy, trapText, upgradeLines } from './buynext';
+import type { MapInfo } from '../engine/types';
 
 const t = { num_harvests: 40, stats: { PlayTime: 36000 } };
 
@@ -44,7 +45,7 @@ describe('buy next words', () => {
   });
   it('the reason in plain words', () => {
     expect(plainWhy('-76.6 gold/h; the full plan -1.2 h (114 h); traps a worker in a pocket in 2 of 12 harvests, 0 now (ranked by the check all the same)'))
-      .toBe('-76.6 gold/h; maxing out everything 1.2 h sooner; a worker gets stuck in 2 of 12 harvests (0 now)');
+      .toBe('-76.6 gold/h; maxing out everything 1.2 h sooner; with hand aim, a worker gets stuck in 2 of 12 harvests (0 now)');
     expect(plainWhy('+3.0 stone/h; the full plan -0.0 h (129 h); cost, gain and payback are one upgrade\'s, scored once on #165 (a harvester\'s tile first, then the one the town\'s harvest bounces on most; which one is re-layout noise: the re-layout moves them anyway); click any of #165 (10,14), #140 (12,16)'))
       .toBe('+3.0 stone/h; the cost and gain are for one of them, any of #165 (10,14), #140 (12,16)');
     expect(plainWhy(undefined)).toBe('');
@@ -104,5 +105,26 @@ describe('rank by payback time or by gain per hour', () => {
   it('both keep new characters first and rough rows last', () => {
     expect(rankRows(rows, 'payback').map((x) => x.key)).toEqual(['h', 'a', 'c', 'b', 'x']);
     expect(rankRows(rows, 'gain').map((x) => x.key)).toEqual(['h', 'b', 'c', 'a', 'x']);
+  });
+});
+
+describe('the stuck worker of the town now', () => {
+  const m = { chunks: [], defs: {}, buildings: [
+    { id: 4, type: 'kSpa', name: 'Spa', role: 'aura', planned: false, cells: [[5, 5], [6, 5]] },
+    { id: 8, type: 'kBoulder', name: 'Boulder', role: 'resource', planned: false, cells: [[3, 5]] },
+  ] } as unknown as MapInfo;
+  const chars = [{ type: 'kRepentant', name: 'The Repentant' }] as never;
+  const now = (trapped: number, trap?: object) => ({ value: 0, rates: {}, launch: [0, [0, 1]] as [number, [number, number]], trapped, trap: trap as never });
+  const tr = { ch: 'kRepentant', t0: 41.6, secs: 12.2, ids: [8], walls: false, run: 0, runs: 1 };
+  it('helper aim: the one exact harvest, who, from when, how long, against what', () => {
+    expect(trapText({ aim: 'scripted', pocket_runs: 1, now: now(1, tr) }, { chars }, m))
+      .toBe('The Repentant gets stuck in the exact harvest of your town now: from 42 s into it, for 12 s against the Boulder left of the Spa.');
+    expect(trapText({ aim: 'scripted', pocket_runs: 1, now: now(0) }, { chars }, m)).toBeNull();
+  });
+  it('hand aim: a count of the spread, said to be hand aim', () => {
+    expect(trapText({ aim: 'human', pocket_runs: 12, now: now(3, { ...tr, runs: 12, walls: true }) }, { chars }, m))
+      .toBe('With hand aim, a worker gets stuck in 3 of 12 simulated harvests of your town now (the longest: The Repentant, 12 s against the Boulder left of the Spa and the wall).');
+    // an older engine: no pocket_runs, no trap
+    expect(trapText({ aim: 'human', now: now(1) }, null, null)).toBe('With hand aim, a worker gets stuck in 1 of 12 simulated harvests of your town now.');
   });
 });

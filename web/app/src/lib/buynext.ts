@@ -2,7 +2,9 @@
 // harvests per hour (the Town sheet's, else the save's average), the aim mode, and the Upgrades sheet's "Gold per run"
 // (null: the save's average, total gold ever / battles), which sets the gold income behind affordability and order.
 import type { AimMode, BuyNextProgress, BuyNextRequest, EconInfo } from '../engine/types';
-import type { BuyRow, Cost, Layout, Res, Town, UpgradeRow, WorldLaunch } from '../engine/types';
+import type { BuyRow, Cost, Layout, MapInfo, Res, Town, UpgradeRow, WorldLaunch } from '../engine/types';
+import type { BuyNextOut } from '../engine/engine-types';
+import { buildingWords } from './place';
 import { bdef, RES_NAME } from './appdata';
 import { costText, num1 } from './format';
 
@@ -113,12 +115,34 @@ export function plainWhy(why: string | undefined): string {
   if (!why) return '';
   return why
     .replace(/the full plan ([+-])([\d.]+) h \([\d.]+ h\)/g, (_, sign: string, h: string) => (Number(h) === 0 ? '' : `maxing out everything ${h} h ${sign === '-' ? 'sooner' : 'later'}`))
-    .replace(/traps a worker in a pocket in (\d+) of 12 harvests, (\d+) now \(ranked by the check all the same\)/g, 'a worker gets stuck in $1 of 12 harvests ($2 now)')
+    .replace(/traps a worker in a pocket in its one exact harvest, (\d+) now \(ranked by the check all the same\)/g, 'a worker gets stuck in the exact harvest')
+    .replace(/traps a worker in a pocket in (\d+) of (\d+) harvests, (\d+) now \(ranked by the check all the same\)/g, 'with hand aim, a worker gets stuck in $1 of $2 harvests ($3 now)')
     .replace(/cost, gain and payback are one upgrade's, scored once on #\d+ \(.*?\); click any of/g, 'the cost and gain are for one of them, any of')
     .replace(/scored once on #\d+ \(a harvester's tile first[^)]*\); the others:/g, 'the gain is for one of them; the others:')
     .replace(/\(the game refunds everything spent on it: ([^)]*)\)/g, '(you get back $1)')
     .replace(/(\d+) bounces a harvest on it/g, 'workers hit it $1 times per harvest')
     .replace(/(; )+/g, '; ').replace(/^; |; $/g, '');
+}
+
+/** The town now's stuck worker, in words: helper aim scores the one exact harvest, so the worker is stuck in it or not
+ *  (who, from when, for how long, against what); hand aim counts a spread of harvests and says so. Null: nobody stuck. */
+export function trapText(out: Pick<BuyNextOut, 'now' | 'pocket_runs' | 'aim'>, t: Pick<Town, 'chars'> | null, m: MapInfo | null): string | null {
+  const n = out.now.trapped;
+  if (!(n > 0)) return null;
+  const tr = out.now.trap;
+  const who = tr ? t?.chars.find((c) => c.type === tr.ch)?.name ?? tr.ch.replace(/^k(?=[A-Z])/, '') : null;
+  const what = tr && m ? tr.ids.slice(0, 2).map((id) => buildingWords(m, id)) : [];
+  if (tr?.walls) what.push('the wall');
+  const against = what.length ? ` against ${what.join(' and ')}` : '';
+  const s = (v: number) => `${Math.round(v)} s`;
+  // an older engine sends no pocket_runs: its count is of 12 (hand aim) or of 1 (helper aim)
+  const runs = out.pocket_runs ?? (out.aim === 'human' ? 12 : null);
+  if (runs === 1) {
+    return tr ? `${who} gets stuck in the exact harvest of your town now: from ${s(tr.t0)} into it, for ${s(tr.secs)}${against}.`
+      : 'A worker gets stuck in the exact harvest of your town now.';
+  }
+  if (runs == null) return `A worker gets stuck in a simulated harvest of your town now.`;
+  return `With hand aim, a worker gets stuck in ${n} of ${runs} simulated harvests of your town now${tr ? ` (the longest: ${who}, ${s(tr.secs)}${against})` : ''}.`;
 }
 
 /** What a run is doing, in plain words. */

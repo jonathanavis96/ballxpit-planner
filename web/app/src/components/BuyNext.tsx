@@ -7,13 +7,14 @@ import { RES, RES_NAME } from '../lib/appdata';
 import { buyAll, buyCtx, ownedText, relaidMoves, rowBuy, type Rm, type RowBuy } from '../lib/autobuy';
 import { setDemoStock } from '../lib/autobuyDemo';
 import { nextGives } from '../lib/upgrades';
-import { buyCostText, buyPhaseText, buyTimeText, plainWhy, rankRows, requestKey, shortWhy } from '../lib/buynext';
+import { buyCostText, buyPhaseText, buyTimeText, plainWhy, rankRows, requestKey, shortWhy, trapText } from '../lib/buynext';
 import { buyState, currentBuyRequest, ensureBuyNext, rankBy, stopBuyNext } from '../lib/buyStore';
 import { costText, duration, num, num1 } from '../lib/format';
 import { helperStatus, map, readyHelper, reducedMotion, town } from '../state';
 import { buyControl, BuySheet, type BuyAsk } from './BuyHelper';
 import { BuildingIcon, ResIcon, UIIcon } from './Icon';
 import { buyActions, rowStep, stepDetail, type BuyAction } from '../lib/buyActions';
+import { placeText, rowTargets, PLOT_W, PLOT_H } from '../lib/place';
 
 export { cadence } from '../lib/buynext';
 
@@ -98,7 +99,7 @@ export function BuyNextPanel() {
   const all = out && view && !prog ? buyAll(out, rows, ctx) : null;
   const allWhy = !all ? 'When the ranking is done' : all.items.length ? null : all.stop ? `${all.stop.label}: ${all.stop.why}` : 'Nothing to buy';
   const pressRow = (r: BuyRow, b: RowBuy) => setAsk({
-    title: b.of ? `Upgrade ${b.of.k} of ${b.of.n}` : r.label ?? r.name, items: b.items, moves: b.moves, cost: b.cost, at: ctx.at, relaid: relaidMoves(out),
+    title: b.of ? `Upgrade ${b.of.k} of ${b.of.n}` : placeText(map.value, r.label) || r.name, items: b.items, moves: b.moves, cost: b.cost, at: ctx.at, relaid: relaidMoves(out),
     note: b.of && b.of.k < b.of.n ? `Your resources pay for ${b.of.k} of the ${b.of.n}; the rest wait for more.` : null,
   });
   const pressAll = () => all && setAsk({
@@ -106,6 +107,7 @@ export function BuyNextPanel() {
     note: [all.skipped ? `${all.skipped} replacement${all.skipped === 1 ? '' : 's'} left for you to do in the game.` : '',
       all.stop ? `Stops before “${all.stop.label}”: ${all.stop.why}.` : ''].filter(Boolean).join(' ') || null,
   });
+  const trap = out ? trapText(out, t, map.value) : null;
   const item = (r: BuyRow, i: number) => (
     <BuyItem key={r.key} r={r} i={i} open={open === r.key} onToggle={() => setOpen(open === r.key ? null : r.key)}
       detail={view?.details[r.key]} waiting={!view} mapInfo={map.value} baseCells={view?.baseCells ?? null}
@@ -144,7 +146,7 @@ export function BuyNextPanel() {
       {out && (
         <>
           {out.market_advice && <MarketTip m={out.market_advice} />}
-          {out.now.trapped > 0 && <p class="buy-warn" role="note">A worker gets stuck in {out.now.trapped} of 12 simulated harvests of your town now.</p>}
+          {trap && <p class="buy-warn" role="note">{trap}</p>}
           {first.length ? (
             <>
               <div class="buy-main buy-head" aria-hidden="true">
@@ -166,7 +168,7 @@ export function BuyNextPanel() {
               <ul>
                 {out.unvalued.map((r) => (
                   <li key={r.key}>
-                    <span class="buy-label">{r.type && <BuildingIcon type={r.type} size={18} />}{r.label}</span>
+                    <span class="buy-label">{r.type && <BuildingIcon type={r.type} size={18} />}{placeText(map.value, r.label)}</span>
                     <span class="buy-cost">{costText(r.cost as Cost)}</span>
                     <span class={`tag ${r.afford_now ? 'tag-afford' : 'tag-short'}`}>{affordText(r)}</span>
                     {r.text && r.text.length > 0 && <span class="buy-why">{r.text.join(' · ')}</span>}
@@ -178,7 +180,7 @@ export function BuyNextPanel() {
           {out.dismantle.length > 0 && (
             <details class="buy-more">
               <summary>Only by removing a trophy, idol or stat building ({out.dismantle.length})</summary>
-              <ul>{[...out.dismantle].sort((a, b) => (b.gain_h ?? 0) - (a.gain_h ?? 0)).map((r) => <li key={r.key}>{r.label}: <b class="gain">{signedGain(r.gain_h ?? 0)}/h</b> for {costText(r.cost as Cost)}</li>)}</ul>
+              <ul>{[...out.dismantle].sort((a, b) => (b.gain_h ?? 0) - (a.gain_h ?? 0)).map((r) => <li key={r.key}>{placeText(map.value, r.label)}: <b class="gain">{signedGain(r.gain_h ?? 0)}/h</b> for {costText(r.cost as Cost)}</li>)}</ul>
             </details>
           )}
           {out.harvesters.length > 0 && (
@@ -191,13 +193,13 @@ export function BuyNextPanel() {
           {(out.levels?.length ?? 0) > 0 && (
             <details class="buy-more">
               <summary>When a character levels up ({out.levels!.length})</summary>
-              <ul>{out.levels!.map((r) => <li key={r.key}><span>{r.label ?? r.name}</span>: <b class="gain">{signedGain(r.gain_h ?? 0)}/h</b></li>)}</ul>
+              <ul>{out.levels!.map((r) => <li key={r.key}><span>{placeText(map.value, r.label) || r.name}</span>: <b class="gain">{signedGain(r.gain_h ?? 0)}/h</b></li>)}</ul>
             </details>
           )}
           {out.unranked.length > 0 && view && (
             <details class="buy-more">
               <summary>Not worth it, or no room ({out.unranked.length})</summary>
-              <ul>{out.unranked.map((r) => <li key={r.key}><span>{r.label ?? r.name}</span>: <span class="muted">{r.skip ?? (r.gain_h !== undefined ? `${signedGain(r.gain_h)}/h` : '')}</span></li>)}</ul>
+              <ul>{out.unranked.map((r) => <li key={r.key}><span>{placeText(map.value, r.label) || r.name}</span>: <span class="muted">{r.skip ?? (r.gain_h !== undefined ? `${signedGain(r.gain_h)}/h` : '')}</span></li>)}</ul>
             </details>
           )}
         </>
@@ -231,11 +233,16 @@ function BuyItem({ r, i, open, onToggle, detail, waiting, mapInfo, baseCells, bu
   const icon = r.type ?? r.from_type ?? 'kLand';
   // one line (4 Dec: "too much text"): an upgrade says how many you have and what its next level gives; any other row its label
   // and its gain in a few words. The whole of it is the tooltip; the detail says the rest.
-  const title = owned ?? r.label;
+  const title = owned ?? placeText(mapInfo, r.label);
+  // what the row points at, lit up on a small map of the town while the pointer or the focus is on it (the open row has
+  // its own before / after map)
+  const [hot, setHot] = useState(false);
+  const targets = mapInfo && hot && !open ? rowTargets(mapInfo, r) : null;
   const sub = owned && r.type && r.level != null ? nextGives(r.type, r.level - 2) : open ? shortWhy(r) : '';
   return (
     <li class={`buy-row kind-${r.kind}${open ? ' is-open' : ''}${r.unlock ? ' is-unlock' : ''}`} style={reducedMotion.value ? undefined : { animationDelay: `${Math.min(i, 12) * 40}ms` }}>
-      <button type="button" class="buy-main" aria-expanded={open} aria-controls={id} onClick={onToggle}>
+      <button type="button" class="buy-main" aria-expanded={open} aria-controls={id} onClick={onToggle}
+        onPointerEnter={() => setHot(true)} onPointerLeave={() => setHot(false)} onFocus={() => setHot(true)} onBlur={() => setHot(false)}>
         <span class="rank-no">{i + 1}</span>
         <span class="buy-what" title={[title, sub].filter(Boolean).join(' · ')}>
           <span class="buy-label">{r.type || r.from_type ? <BuildingIcon type={icon} size={22} /> : <span class="land-glyph" aria-hidden="true" />}<span class="buy-title">{title}</span>{r.unlock && <span class="tag tag-kind">Unlock first</span>}</span>
@@ -254,6 +261,7 @@ function BuyItem({ r, i, open, onToggle, detail, waiting, mapInfo, baseCells, bu
           {buy.why ? <span class="buy-act-why">{buy.why.charAt(0).toUpperCase() + buy.why.slice(1)}</span>
             : buy.of && buy.of.k < buy.of.n ? `${buy.label} ${buy.of.k}/${buy.of.n}` : buy.label}</button>
       </div>
+      {targets && (targets.chunk || targets.ids.length > 0 || targets.cells.length > 0) && <Locator m={mapInfo!} t={targets} />}
       {open && !detail && waiting && <p class="hint buy-detail">The before and after view comes when the run ends or you press Stop.</p>}
       {open && detail && <div id={id} class="buy-detail"><Detail r={r} d={detail} mapInfo={mapInfo} baseCells={baseCells} /></div>}
     </li>
@@ -296,11 +304,11 @@ function Detail({ r, d, mapInfo, baseCells }: { r: BuyRow; d: BuyDetail; mapInfo
         <ul class="buy-facts">
           {r.gain_now_h !== undefined && <li>Without moving anything: {signedGain(r.gain_now_h)}/h</li>}
           {r.upgrade_gain_h !== undefined && <li>Upgrading the same tiles instead: {signedGain(r.upgrade_gain_h)}/h</li>}
-          {r.why && <li>{plainWhy(r.why)}</li>}
+          {r.why && <li>{placeText(mapInfo, plainWhy(r.why))}</li>}
           {r.staff && <li>Worked by <b>{r.staff}</b>{r.type === 'kGoldMine' ? `: stays home from the harvest (costs ${num1(r.staff_loss_h ?? 0)}/h, the least of the idle characters)` : ' (still harvests)'}</li>}
           {r.bounces != null && <li title="A worker hit: one bounce of a worker off this building in a harvest. Each one brings in some of its resource, or adds to its building work.">Worker hits per harvest: {num(r.bounces)}</li>}
           {r.kind === 'bundle' && r.parts && <li>Together: {r.parts.join('; ')}</li>}
-          {r.moves && r.moves.length > 0 && !acts.some((a) => a.kind === 'move') && <li>Makes room by moving {r.moves.map((m) => `${m.name} #${m.id} to (${m.to[0]},${m.to[1]})`).join(', ')}</li>}
+          {r.moves && r.moves.length > 0 && !acts.some((a) => a.kind === 'move') && <li>{placeText(mapInfo, `Makes room by moving ${r.moves.map((m) => `${m.name} #${m.id} to (${m.to[0]},${m.to[1]})`).join(', ')}`)}</li>}
           {r.build_points ? <li>Workers must hit it {num(r.build_points)} times before it is finished</li> : null}
           <li>Launch after: x {d.after.launch.x.toFixed(2)}, {(Math.atan2(d.after.launch.aim[1], d.after.launch.aim[0]) * 180 / Math.PI).toFixed(1)}°</li>
         </ul>
@@ -313,6 +321,37 @@ const ROLE_FILL: Record<string, string> = {
   workstation: 'var(--r-work)', house: 'var(--r-house)', aura: 'var(--r-aura)', wall: 'var(--r-other)', scaffold: 'var(--r-other)',
 };
 const RES_FILL: Record<string, string> = { kWheatField: 'var(--r-wheat)', kForest: 'var(--r-forest)', kBoulder: 'var(--r-stone)', kRockyHill: 'var(--r-stone)', kCrystalMonolith: 'var(--r-gem)' };
+
+/** Where a row's purchase is, on a small map of the town: the plot it buys outlined, the buildings it upgrades or
+ *  replaces and the cells it builds on lit up. Shown while the row is pointed at or focused. */
+function Locator({ m, t }: { m: MapInfo; t: ReturnType<typeof rowTargets> }) {
+  const geo = useMemo(() => {
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    const take = (x: number, y: number) => { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); };
+    for (const [x, y] of m.tiles) take(x, y);
+    if (t.chunk) { take(t.chunk[0] * PLOT_W, t.chunk[1] * PLOT_H); take(t.chunk[0] * PLOT_W + PLOT_W - 1, t.chunk[1] * PLOT_H + PLOT_H - 1); }
+    return { x0, x1, y0, y1 };
+  }, [m, t.chunk]);
+  const S = 6;
+  const W = (geo.x1 - geo.x0 + 1) * S, H = (geo.y1 - geo.y0 + 1) * S;
+  const X = (x: number) => (x - geo.x0) * S, Y = (y: number) => (geo.y1 - y) * S;
+  const hit = new Set(t.ids);
+  return (
+    <div class="buy-locator" aria-hidden="true">
+      <svg viewBox={`-2 -2 ${W + 4} ${H + 4}`}>
+        {m.tiles.map(([x, y]) => <rect key={`t${x},${y}`} class="bl-tile" x={X(x)} y={Y(y)} width={S} height={S} />)}
+        {m.buildings.filter((b) => !b.planned).map((b) => (
+          <g key={b.id} class={hit.has(b.id) ? 'bl-hit' : 'bl-b'}>
+            {b.cells.map(([x, y]) => <rect key={`${x},${y}`} x={X(x) + 0.5} y={Y(y) + 0.5} width={S - 1} height={S - 1}
+              fill={hit.has(b.id) ? undefined : RES_FILL[b.type] ?? ROLE_FILL[b.role] ?? 'var(--r-other)'} />)}
+          </g>
+        ))}
+        {t.cells.length > 0 && <g class="bl-new">{t.cells.map(([x, y]) => <rect key={`n${x},${y}`} x={X(x) + 0.5} y={Y(y) + 0.5} width={S - 1} height={S - 1} />)}</g>}
+        {t.chunk && <rect class="bl-plot" x={X(t.chunk[0] * PLOT_W) + 1} y={Y(t.chunk[1] * PLOT_H + PLOT_H - 1) + 1} width={PLOT_W * S - 2} height={PLOT_H * S - 2} />}
+      </svg>
+    </div>
+  );
+}
 
 /** The town from above (y up, as the map), with what the purchase changes: the new building, tiles it moves (ghost at
  *  the old place), the building it removes, the land it adds. */
@@ -401,7 +440,7 @@ function Order({ steps, rows, details, mapInfo, baseCells }: { steps: BuyStep[];
         ) : null}
         <div class="bo-text">
           <div class="bo-when">{s.wait_h < 1e-9 ? 'Now' : `After ${s.harvests} harvest${s.harvests === 1 ? '' : 's'}`}</div>
-          <p class="guide-what">{s.label}</p>
+          <p class="guide-what">{placeText(mapInfo, s.label)}</p>
           <p class="bo-what">{buyCostText(s.cost as Cost)} · <b class="gain">{signedGain(s.gain_h)}/h</b>{s.payback_h != null ? <> · pays back in {s.payback_h <= 0 ? 'no time' : duration(s.payback_h)}</> : null}</p>
           {why ? <p class="guide-why">{why}</p> : null}
           <Actions acts={acts} />

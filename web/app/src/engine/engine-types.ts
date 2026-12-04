@@ -627,13 +627,19 @@ export interface MarketAdvice {
   upgrade_first: boolean; upgrade_adds: number; gold_by: string | null; sales: MarketSale[];
 }
 
+/** The longest stuck stretch of the pocket check (buynext.rs TrapInfo): the worker (character type), from when and for
+ *  how long (seconds of harvest clock), what it bounced on (building ids; walls apart), in which of `runs` harvests. */
+export interface TrapInfo { ch: string; t0: number; secs: number; ids: number[]; walls: boolean; run: number; runs: number }
+
 export interface BuyNextOut {
   aim: string; goal: string; harvests_per_hour: number; harvests_per_hour_source: string;
   values: Record<string, number>; market: boolean; stock: Record<string, number>; income_h: Record<string, number>;
   run_gold_h: number;
   base: { value: number; rates: Record<string, number>; launch: [number, [number, number]]; trapped: number };
   /** The town as it stands (the base is its re-layout when one is used). */
-  now: { value: number; rates: Record<string, number>; launch: [number, [number, number]]; trapped: number };
+  now: { value: number; rates: Record<string, number>; launch: [number, [number, number]]; trapped: number; trap?: TrapInfo };
+  /** The pocket check's harvests behind `trapped`: 1 in helper aim (the one exact harvest), 12 with hand aim. */
+  pocket_runs?: number;
   relayout: RelayoutInfo | null;
   rows: BuyRow[]; dismantle: BuyRow[]; unvalued: BuyRow[]; unranked: BuyRow[]; order: BuyStep[];
   /** Each house's next ability tier (its resident's level; not bought), by gain. */

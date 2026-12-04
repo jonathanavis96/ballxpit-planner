@@ -5,11 +5,11 @@
 import type { BuyDetail, BuyOrder, BuyRow, BuyStep, Cell, MapInfo, Rot } from '../engine/types';
 import { bdef } from './appdata';
 import { cellsAt } from './scene';
+import { buildingWords, placeText, plotWords, spotWords } from './place';
 
 export type BuyActionKind = 'land' | 'remove' | 'move' | 'build' | 'upgrade';
 export interface BuyAction { kind: BuyActionKind; text: string }
 
-const at = (x: number, y: number) => `(${x},${y})`;
 const typeName = (t: string) => bdef(t)?.name ?? t.replace(/^k/, '').replace(/([a-z])([A-Z])/g, '$1 $2');
 const lowest = (cells: Cell[]): Cell => cells.reduce((a, c) => (c[1] < a[1] || (c[1] === a[1] && c[0] < a[0]) ? c : a), cells[0] ?? [0, 0]);
 const turnWords = (n: number) => (n === 1 ? 'a quarter turn' : n === 2 ? 'a half turn' : 'three quarter turns');
@@ -48,6 +48,8 @@ export function stepDetail(m: MapInfo, s: BuyStep, row: BuyRow | undefined, d: B
  *  order is replay-checked there). The page orders nothing itself. */
 export function orderText(m: MapInfo, o: BuyOrder): BuyAction[] {
   const name = new Map(m.buildings.map((b) => [b.id, b.name]));
+  // a spot in words, never by the building that moves (its own old place)
+  const at = (x: number, y: number, id: number) => spotWords(m, x, y, new Set([id]));
   const parked = new Set<number>();
   return o.steps.map((st) => {
     const n = name.get(st.id) ?? `building #${st.id}`;
@@ -55,23 +57,24 @@ export function orderText(m: MapInfo, o: BuyOrder): BuyAction[] {
     const tail = q ? `, ${turnWords(q)}` : '';
     if (st.parking) {
       parked.add(st.id);
-      return { kind: 'move', text: `Move the ${n} from ${at(st.from[0], st.from[1])} to ${at(st.to[0], st.to[1])} for now${tail}` };
+      return { kind: 'move', text: `Move the ${n} from ${at(st.from[0], st.from[1], st.id)} to ${at(st.to[0], st.to[1], st.id)} for now${tail}` };
     }
     const put = parked.delete(st.id);
-    return { kind: 'move', text: put ? `Put the ${n} down at ${at(st.to[0], st.to[1])}${tail}` : `Move the ${n} from ${at(st.from[0], st.from[1])} to ${at(st.to[0], st.to[1])}${tail}` };
+    return { kind: 'move', text: put ? `Put the ${n} down at ${at(st.to[0], st.to[1], st.id)}${tail}` : `Move the ${n} from ${at(st.from[0], st.from[1], st.id)} to ${at(st.to[0], st.to[1], st.id)}${tail}` };
   });
 }
 
 /** The step in the game, in order: land, removals, moves, then the purchase itself. */
 export function buyActions(m: MapInfo, s: BuyStep, row: BuyRow | undefined, d: BuyDetail | undefined): BuyAction[] {
   const out: BuyAction[] = [];
+  // a spot in words ("the spot left of the Farm", "the new plot"), never by the building that moves there
+  const at = (x: number, y: number, id?: number) => spotWords(m, x, y, id != null ? new Set([id]) : undefined);
   const chunk = s.chunk ?? d?.chunk ?? null;
-  if (chunk) out.push({ kind: 'land', text: `Buy the land plot ${at(chunk[0], chunk[1])}, outlined in red` });
+  if (chunk) out.push({ kind: 'land', text: `Buy ${plotWords(m, chunk[0], chunk[1])}, outlined in red` });
   const byId = new Map(m.buildings.map((b) => [b.id, b]));
   for (const r of d?.removed ?? []) {
     const b = byId.get(r.id);
-    const [x, y] = b ? [b.x, b.y] : lowest(r.cells);
-    out.push({ kind: 'remove', text: `Remove the ${b?.name ?? typeName(r.type)} at ${at(x, y)} (Dismantle)` });
+    out.push({ kind: 'remove', text: `Remove ${buildingWords(m, r.id, b?.name ?? typeName(r.type))} (Dismantle)` });
   }
   const order = s.order ?? (s.step === 0 ? d?.order : null) ?? null; // an order step's own, else the ranked row's
   if (order?.steps.length) {
@@ -81,26 +84,26 @@ export function buyActions(m: MapInfo, s: BuyStep, row: BuyRow | undefined, d: B
   else if (s.moves?.length) {
     for (const mv of s.moves) {
       const q = ((mv.to[2] - mv.from[2]) % 4 + 4) % 4;
-      out.push({ kind: 'move', text: `Move the ${mv.name} from ${at(mv.from[0], mv.from[1])} to ${at(mv.to[0], mv.to[1])}${q ? `, ${turnWords(q)}` : ''}` });
+      out.push({ kind: 'move', text: `Move the ${mv.name} from ${at(mv.from[0], mv.from[1], mv.id)} to ${at(mv.to[0], mv.to[1], mv.id)}${q ? `, ${turnWords(q)}` : ''}` });
     }
   } else {
     for (const mv of d?.moves ?? []) {
       const [fx, fy] = lowest(mv.from), [tx, ty] = lowest(mv.to);
-      out.push({ kind: 'move', text: `Move the ${mv.name} from ${at(fx, fy)} to ${at(tx, ty)}` });
+      out.push({ kind: 'move', text: `Move the ${mv.name} from ${at(fx, fy, mv.id)} to ${at(tx, ty, mv.id)}` });
     }
   }
   const kind = row?.kind;
   const type = builtType(row, d);
   const own = spots(s);
   if (kind === 'upgrade' || kind === 'level' || (!type && !own.length)) {
-    if (kind !== 'land') out.push({ kind: 'upgrade', text: s.label });
+    if (kind !== 'land') out.push({ kind: 'upgrade', text: placeText(m, s.label) });
   } else if (type) {
     const name = typeName(type);
     if (own.length > 1) out.push({ kind: 'build', text: `Build ${own.length} ${name}s at ${own.map((p) => at(p[0], p[1])).join(', ')}` });
     else if (own.length === 1) out.push({ kind: 'build', text: `Build the ${name} at ${at(own[0][0], own[0][1])}` });
     else {
       const a = d?.added ?? [];
-      out.push({ kind: 'build', text: a.length ? `Build the ${name} at ${a.map((x) => at(...lowest(x.cells))).join(', ')}` : s.label });
+      out.push({ kind: 'build', text: a.length ? `Build the ${name} at ${a.map((x) => at(...lowest(x.cells))).join(', ')}` : placeText(m, s.label) });
     }
   }
   return out;
