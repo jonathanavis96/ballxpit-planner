@@ -7,15 +7,15 @@ export function nextEffect(type: string, storedLvl: number): string {
   if (!d) return '';
   const next = storedLvl + 1;
   if (next >= d.maxLevel) return '';
-  if (d.statBonus) return `+${d.bonusAmt[next]} ${STAT_NAME[d.statBonus] ?? d.statBonus} for every character (now +${d.bonusAmt[storedLvl]})`;
-  if (d.statScaling) return `${STAT_NAME[d.statScaling] ?? d.statScaling} scaling grade up one step`;
+  if (d.statBonus) return `Every character gets +${d.bonusAmt[next]} ${STAT_NAME[d.statBonus] ?? d.statBonus} instead of +${d.bonusAmt[storedLvl]}`;
+  if (d.statScaling) return `${STAT_NAME[d.statScaling] ?? d.statScaling} scaling goes up one grade`;
   if (d.workstation && d.harvestKind === 'workstation') {
     const t0 = (d.taskSecs[storedLvl] ?? 0) / 60, t1 = (d.taskSecs[next] ?? 0) / 60;
-    return `Up to ${d.strength[next]} per tile every ${t1} min (now ${d.strength[storedLvl]} every ${t0} min)`;
+    return `Takes ${d.strength[next]} from each tile every ${t1} min, instead of ${d.strength[storedLvl]} every ${t0} min`;
   }
   if (d.resource) {
     const t0 = (d.taskSecs[storedLvl] ?? 0) / 60, t1 = (d.taskSecs[next] ?? 0) / 60;
-    return `Holds ${d.capacity[next]} (now ${d.capacity[storedLvl]}), regrows 1 every ${t1} min (now ${t0})`;
+    return `Holds ${d.capacity[next]} instead of ${d.capacity[storedLvl]}; grows back 1 every ${t1} min instead of ${t0}`;
   }
   const card = d.cards[next]?.[d.cards[next].length - 1];
   if (card) return card;

@@ -524,6 +524,10 @@ export interface BuyRow {
   gain_h?: number;
   /** Re-laid with the purchase (buynext.rs relaid): the gain on today's layout; gain_h is then the gain after it. */
   gain_now_h?: number;
+  /** A replacement: what upgrading the same tiles one level would bring instead. */
+  upgrade_gain_h?: number;
+  /** The first pass only: a rough gain (32 simulated harvests), ranked after the rows checked closely. */
+  rough?: boolean;
   /** Buildings the re-layout with the purchase moved (0: none better found). */
   relaid_moves?: number;
   /** The gain on the runs the spot was picked with (biased up by the pick; gain_h is the independent check's). */

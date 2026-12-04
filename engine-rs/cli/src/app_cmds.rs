@@ -46,12 +46,15 @@ pub fn cmd_buy_next(args: &[String]) -> i32 {
         group: !has(args, "--no-group"),
         relaid: !has(args, "--no-relayout-with"),
         levels: !has(args, "--no-levels"),
+        fast: has(args, "--fast"),
         values: opt_or(args, "--values", "plan").to_string(),
         replace: !has(args, "--no-replace"),
         trap_veto: has(args, "--trap-veto"),
         swaps: !has(args, "--no-swap"),
         dead_penalty: opt(args, "--dead-penalty").and_then(|v| v.parse().ok()),
         trap_bounces: opt_or(args, "--trap-bounces", "1500").parse().unwrap_or(bxp_engine::buynext::TRAP_BOUNCES),
+        layout: None,
+        launch: None,
     };
     if opts.values != "plan" && opts.values != "next" {
         eprintln!("--values plan|next");

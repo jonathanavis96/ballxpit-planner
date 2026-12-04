@@ -17,6 +17,8 @@ import './styles/demo.css';
 import { App } from './app';
 import { resumeDemo } from './lib/demo';
 import { repeatEarlyClick } from './lib/earlyClick';
+// Buy next runs by itself a moment after a save loads
+void import('./lib/buyStore');
 
 // The start page arrives already drawn (index.html, prerendered at build time by src/prerender.tsx): render() takes
 // that markup over in place

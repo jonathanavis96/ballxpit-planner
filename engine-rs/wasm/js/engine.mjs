@@ -92,7 +92,9 @@ export function createEngine(wasm, gamedata) {
     // Buy next as a job of task batches on several workers (app.rs buyNextStart): the coordinator's steps, a helper's
     // batch and tasks; results cross as the task wire's JSON strings.
     buyNextStart: (town, opts = {}) => JSON.parse(wrap(() => e.buyNextStart(T(town), J(opts)))),
-    buyNextResume: (id, results) => JSON.parse(wrap(() => e.buyNextResume(id, results))),
+    buyNextDone: (id, i, done) => JSON.parse(wrap(() => e.buyNextDone(id, i, done))),
+    buyNextSkip: (id, i) => JSON.parse(wrap(() => e.buyNextSkip(id, i))),
+    buyNextSoFar: (details) => JSON.parse(wrap(() => e.buyNextSoFar(details))),
     buyNextBatch: (id) => wrap(() => e.buyNextBatch(id)),
     buyNextLoad: (opts, id, batch) => wrap(() => e.buyNextLoad(J(opts), id, batch)),
     buyNextTask: (id, i) => wrap(() => e.buyNextTask(id, i)),

@@ -14,8 +14,10 @@ import type { Engine } from '@ballxpit/engine-wasm';
 import type {
   AimViewResult, AppEngine, BestLaunchResult, EconInfo, Evaluation, HarvestViewResult, Layout, MapInfo, Plan, PlanCheck,
   PlannedBuilding, Rot, ScoreOpts, SearchOpts, SearchProgress, SearchResult, Town, UpgradeRow, WriteResult,
-  BuyNextProgress, BuyNextRequest, BuyNextView,
+  BuyNextOut, BuyNextProgress, BuyNextRequest, BuyNextView,
 } from './types';
+import type { BuyNextStep } from './core';
+import { BUY_PRIO, buyIn, buyLimit, buyOut, buyProgress, newBuyRun, type BuyTask } from './buyRun';
 import type { FoundLayout, MoveOrder } from './types';
 import { KEEP_BEST, PlanRefused } from './types';
 import { upgradeRows } from '../lib/upgrades';
@@ -102,15 +104,6 @@ async function service(): Promise<EngineWorker> {
   return w;
 }
 
-/** A new service worker with the current save, in place of one a Buy next step failed on (a wasm panic leaves its
- *  instance unusable: its Buy next job stays borrowed). */
-async function renewService(): Promise<void> {
-  const old = svc;
-  svc = null;
-  old?.terminate(new Error('The engine was restarted after an error.'));
-  if (bytesNow) await (await service()).call('load', [bytesNow]).done;
-}
-
 /** Buy next runs in progress: a new save stops them (their workers hold the old one). */
 const buyRuns = new Set<() => void>();
 
@@ -126,11 +119,8 @@ export function parallelJobs(cores = typeof navigator !== 'undefined' ? navigato
 }
 const defaultJobs = () => parallelJobs();
 
-/** Workers Buy next runs its tasks on: the cores the browser reports less one (1..12). */
-function buyJobs(): number {
-  const n = (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 2;
-  return Math.max(1, Math.min(12, n - 1));
-}
+/** Workers Buy next runs its tasks on: as many. */
+const buyJobs = () => parallelJobs();
 
 /** Left at the end of a search's budget for scoring the best layout on the service worker and posting it back: at least
  *  this, more on a machine or town where scoring the editor's layout took longer (finishMs). */
@@ -483,85 +473,164 @@ export const engine: AppEngine = {
   async buyNext(req: BuyNextRequest, onProgress: (p: BuyNextProgress) => void, signal: AbortSignal): Promise<BuyNextView> {
     if (!bytesNow) throw new Error('No save loaded yet.');
     if (signal.aborted) throw stopped();
-    // engine-rs's Buy next job (buynext.rs BuyJob): the service worker holds the job (its steps are quick) and the search
-    // workers (kept warm, the save loaded) run its tasks, from every batch it has out at once, one task at a time as a
-    // worker comes free; each batch's results go back in task order as soon as it is done, so the result is the
-    // one-thread result. Stop terminates the task workers (the job on the service worker is dropped at the next start).
+    // engine-rs's Buy next job (buynext.rs BuyJob): a worker of its own holds the job (its steps are quick; the service
+    // worker is busy scoring the town just after a load) and the search workers (kept warm, the save loaded) run its
+    // tasks, from every batch it has out at once, one task at a time as a worker comes free. The result does not depend
+    // on which worker ran what. Stop ends the task workers at once and keeps the ranking the job has so far. A task
+    // that runs far past its time is stopped by the watchdog, its purchase left out, and the run goes on.
     const gen = loadGen;
-    const coord = await service();
+    const t0 = performance.now();
+    const coordS = newSearcher();
+    const coord = coordS.w;
     // Stop, or a new save (engine.load), ends the run: one signal for both
-    type Step = { batches?: { id: number; tasks: number }[]; log: string[]; view?: BuyNextView };
     const ctl = new AbortController();
     const stop = () => ctl.abort();
-    if (signal.aborted) throw stopped();
     signal.addEventListener('abort', stop, { once: true });
     buyRuns.add(stop);
     const used = takeSearchers(buyJobs());
-    const onAbort = () => { for (const s of used) s.w.terminate(); };
-    ctl.signal.addEventListener('abort', onAbort, { once: true });
-    const aborted = new Promise<never>((_, rej) => ctl.signal.addEventListener('abort', () => rej(stopped()), { once: true }));
+    const aborted = new Promise<never>((_, rej) => ctl.signal.addEventListener('abort', () => {
+      for (const s of used) s.w.terminate();
+      rej(stopped());
+    }, { once: true }));
     aborted.catch(() => undefined);
     let ok = false;
-    let coordFailed = false;
-    const step = (id: number | null, outs: string[] | null) =>
-      coord.call<Step>('buyNextStep', [req, id, outs]).done.catch((e: unknown) => { coordFailed = true; throw e; });
+    let watch: ReturnType<typeof setInterval> | undefined;
+    const run = newBuyRun();
+    const skipped: string[] = [], unchecked: string[] = [];
+    const st: { view: BuyNextView | null; failed: unknown } = { view: null, failed: null };
     try {
-      interface Live { left: number; outs: string[]; json: Promise<string> | null; loaded: Set<EngineWorker> }
+      interface Live { left: number; meta: BuyTask[]; phase: string; json: Promise<string> | null; loaded: Set<EngineWorker> }
       const live = new Map<number, Live>();
-      const queue: [number, number][] = [];
-      const st: { view: BuyNextView | null; failed: unknown } = { view: null, failed: null };
+      const queue: { id: number; i: number; m: BuyTask; prio: number }[] = [];
       let wake: () => void = () => undefined;
       let more = new Promise<void>((r) => { wake = r; });
       const notify = () => { const w = wake; more = new Promise<void>((r) => { wake = r; }); w(); };
-      let done = 0;
-      const take = (step: Step) => {
+      // a failure ends the run at once (other workers may be deep in a task, or stuck in one)
+      let failNow: (e: unknown) => void = () => undefined;
+      const failure = new Promise<never>((_, rej) => { failNow = rej; });
+      failure.catch(() => undefined);
+      const fail = (e: unknown) => { failNow(e); st.failed ??= e; notify(); };
+      /** the task each worker is on */
+      const busy = new Map<EngineWorker, { id: number; i: number; m: BuyTask; phase: string; t: number; cut: () => void }>();
+      let soFar: BuyNextOut | undefined, dirty = false, asking = false, lastAsk = 0;
+      const report = () => {
+        onProgress({ ...buyProgress(run, performance.now() - t0, used.length, busy.size), what: run.what, skipped: [...skipped], workers: busy.size, soFar });
+      };
+      // the ranking so far: asked for at most every 600 ms, when there are new rows
+      const ask = () => {
+        if (!dirty || asking || performance.now() - lastAsk < 600 || st.view) return;
+        dirty = false; asking = true; lastAsk = performance.now();
+        coord.call<BuyNextView | null>('buyNextSoFar', [false]).done
+          .then((v) => { if (v && !st.view && !ctl.signal.aborted) { soFar = v.out; report(); } }, () => undefined)
+          .finally(() => { asking = false; });
+      };
+      const take = (step: BuyNextStep) => {
         // the job's own log (its phases and their times, as `bxp buy-next` prints them): the console's debug level
         for (const m of step.log) console.debug(`[buy next] ${m}`);
+        if (step.row) dirty = true;
         if (step.view !== undefined) st.view = step.view;
+        if (step.ahead !== undefined) run.ahead = step.ahead;
+        if (step.purchases) run.purchases = step.purchases;
         for (const b of step.batches ?? []) {
-          live.set(b.id, { left: b.tasks, outs: new Array<string>(b.tasks), json: null, loaded: new Set() });
-          for (let i = 0; i < b.tasks; i++) queue.push([b.id, i]);
+          live.set(b.id, { left: b.tasks.length, meta: b.tasks, phase: b.phase, json: null, loaded: new Set() });
+          const prio = BUY_PRIO[b.phase] ?? 1;
+          b.tasks.forEach((m, i) => { queue.push({ id: b.id, i, m, prio }); buyOut(run, b.phase, m); });
         }
+        // what the ranking waits on first, the longest first (a long one started last leaves the other cores idle)
+        if (step.batches?.length) queue.sort((a, b) => a.prio - b.prio || b.m.w - a.m.w);
+        report();
         notify();
       };
-      const work = async (s: Searcher) => {
+      const finish = async (b: Live, id: number, i: number, done: string | null, ms: number | null) => {
+        buyIn(run, b.phase, b.meta[i], ms);
+        if (b.meta[i].buy && b.meta[i].what) run.what = b.meta[i].what;
+        if (--b.left === 0) {
+          live.delete(id);
+          for (const w of b.loaded) w.call('buyNextDrop', [id]).done.catch(() => undefined);
+        }
+        take(await coord.call<BuyNextStep>('buyNextDone', [id, i, done]).done);
+        ask();
+      };
+      const work = async (s: Searcher): Promise<void> => {
         await s.ready;
         while (st.view === null && st.failed === null) {
           const it = queue.shift();
           if (!it) { await more; continue; }
-          const [id, i] = it;
-          const b = live.get(id)!;
-          if (!b.loaded.has(s.w)) {
-            b.json ??= coord.call<string>('buyNextBatch', [id]).done;
-            await s.w.call('buyNextLoad', [req, id, await b.json]).done;
-            b.loaded.add(s.w);
+          const b = live.get(it.id)!;
+          const cut = new Promise<'cut'>((res) => {
+            busy.set(s.w, { ...it, phase: b.phase, t: performance.now(), cut: () => res('cut') });
+          });
+          const task = (async () => {
+            if (!b.loaded.has(s.w)) {
+              b.json ??= coord.call<string>('buyNextBatch', [it.id]).done;
+              const json = await b.json;
+              await s.w.call('buyNextLoad', [req, it.id, json]).done;
+              b.loaded.add(s.w);
+            }
+            const on = busy.get(s.w);
+            if (on) on.t = performance.now();
+            return s.w.call<{ done: string }>('buyNextTask', [it.id, it.i]).done;
+          })();
+          task.catch(() => undefined); // cut off below, or thrown from the race
+          const r = await Promise.race([task, cut]);
+          const at = busy.get(s.w)!.t;
+          busy.delete(s.w);
+          if (r === 'cut') {
+            // past its time: this worker is ended (it reads no message inside a task) and another takes its place
+            // (what is left out of the ranking, and what is in it but only scored roughly; a search's seed is neither)
+            if (it.m.what && b.phase === 'score') skipped.push(it.m.what);
+            else if (it.m.what && b.phase === 'deep') unchecked.push(it.m.what);
+            console.debug(`[buy next] stopped after ${Math.round((performance.now() - at) / 1000)} s: ${it.m.what || b.phase}`);
+            b.loaded.delete(s.w);
+            s.w.terminate();
+            const n = newSearcher();
+            used[used.indexOf(s)] = n;
+            await finish(b, it.id, it.i, null, null);
+            return work(n);
           }
-          const r = await s.w.call<{ done: string; ticks: string[] }>('buyNextTask', [id, i]).done;
-          b.outs[i] = r.done;
-          for (const what of r.ticks) onProgress({ done: ++done, what });
-          if (--b.left === 0) {
-            live.delete(id);
-            for (const w of b.loaded) w.call('buyNextDrop', [id]).done.catch(() => undefined);
-            take(await step(id, b.outs));
-          }
+          await finish(b, it.id, it.i, r.done, performance.now() - at);
         }
       };
-      take(await Promise.race([step(null, null), aborted]));
-      await Promise.race([Promise.all(used.map((s) => work(s).catch((e: unknown) => { st.failed ??= e; notify(); }))), aborted]);
-      if (ctl.signal.aborted || gen !== loadGen) throw stopped();
+      let lastTick = performance.now();
+      watch = setInterval(() => {
+        const now = performance.now();
+        // the computer slept, or the tab did: no task's time
+        const slept = now - lastTick - 500;
+        lastTick = now;
+        if (slept > 2500) for (const b of busy.values()) b.t += slept;
+        for (const b of busy.values()) {
+          const limit = buyLimit(run, b.phase, b.m);
+          if (now - b.t < limit) continue;
+          if (b.phase === 'base') fail(new Error('Simulating your town took too long on this computer.'));
+          else b.cut();
+        }
+        ask();
+        report();
+      }, 500);
+      await Promise.race([coordS.ready, aborted]);
+      take(await Promise.race([coord.call<BuyNextStep>('buyNextStart', [req]).done, aborted]));
+      await Promise.race([Promise.all(used.map((s) => work(s).catch(fail))), aborted, failure]);
+      if (gen !== loadGen || (ctl.signal.aborted && !st.view)) throw stopped();
       if (st.failed !== null) throw st.failed;
       ok = true;
-      return st.view!;
+      return { ...st.view!, skipped, unchecked };
+    } catch (e) {
+      // Stop: the ranking so far, with its details (the job's own worker is idle between tasks and answers at once)
+      if (gen !== loadGen || !signal.aborted || signal.reason !== KEEP_BEST) throw e;
+      const v = await coord.call<BuyNextView | null>('buyNextSoFar', [true]).done.catch(() => null);
+      if (gen !== loadGen) throw stopped();
+      if (st.view) return { ...(st.view as BuyNextView), skipped, unchecked }; // it ended as Stop came
+      if (!v) throw stopped();
+      return { ...v, stopped: true, skipped, unchecked };
     } finally {
+      clearInterval(watch);
       signal.removeEventListener('abort', stop);
-      ctl.signal.removeEventListener('abort', onAbort);
       buyRuns.delete(stop);
+      coord.terminate();
       // back to the pool, up to buyJobs() warm workers in all (Optimise's warm() may have added some meanwhile)
       const keep = ok && gen === loadGen ? used.slice(0, Math.max(0, buyJobs() - pool.length)) : [];
       pool.push(...keep);
       for (const s of used) if (!keep.includes(s)) s.w.terminate();
-      // a failed step leaves the service worker's job borrowed (a wasm panic does not unwind): a new one in its place
-      if (coordFailed && svc === coord) await renewService().catch(() => undefined);
     }
   },
 

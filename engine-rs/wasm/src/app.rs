@@ -334,9 +334,12 @@ impl WasmEngine {
     }
 
     /// buyNextStart(town, opts): Buy next as a job of task batches (buynext.rs BuyJob), this worker its coordinator.
-    /// Returns the step: {"batches": [{"id", "tasks"}], "log": [...]}, the batches newly out (none while the job still
-    /// waits on batches out already): run each on the helper workers (buyNextBatch(id), buyNextLoad, buyNextTask) and
-    /// hand its results back with buyNextResume as soon as it is done; or {"done": the buyNext result, "log": [...]}.
+    /// Returns the step: {"batches": [{"id", "phase", "tasks": [{"w", "what", "buy"}]}], "ahead", "purchases", "log"},
+    /// the batches newly out (none while the job still waits on batches out already; w: about the task's work, what:
+    /// the purchase it is about, buy: it scores one; ahead: about the work still to be handed out; purchases: how many
+    /// the first pass scores in all). Run each task on the helper workers (buyNextBatch(id), buyNextLoad, buyNextTask)
+    /// and hand its result back with buyNextDone as soon as it is done (or buyNextSkip when it was stopped); or, at the
+    /// end, {"done": the buyNext result, "log"}. opts: buyNext's, and fast (two passes).
     #[wasm_bindgen(js_name = buyNextStart)]
     pub fn buy_next_start(&self, town_json: &str, opts_json: &str) -> Result<String, JsValue> {
         let town = self.town_of(town_json)?;
@@ -347,37 +350,48 @@ impl WasmEngine {
         let job = bxp_engine::buynext::BuyJob::with_ids_from(self.gd.clone(), &town, &opts, true, (b.jobs % (1 << 20)) << 32);
         b.job = Some(job);
         b.base = Some(town);
-        b.out_json.clear();
-        b.out_n.clear();
+        b.out.clear();
         b.step(Vec::new())
     }
 
-    /// buyNextResume(id, results): batch id's results, a JSON array of buyNextTask's strings in task order. The next
-    /// step, as buyNextStart.
-    #[wasm_bindgen(js_name = buyNextResume)]
-    pub fn buy_next_resume(&self, id: f64, results_json: &str) -> Result<String, JsValue> {
+    /// buyNextDone(id, i, done): the result of task i of batch id (a buyNextTask string). {"row": whether the ranking
+    /// so far has it (buyNextSoFar)} and, when it was the batch's last, the next step's fields (buyNextStart).
+    #[wasm_bindgen(js_name = buyNextDone)]
+    pub fn buy_next_done(&self, id: f64, i: u32, done_json: &str) -> Result<String, JsValue> {
         let mut b = self.buy.borrow_mut();
-        let base = b.base.clone().ok_or_else(|| JsValue::from_str("buyNextResume: no job (buyNextStart first)"))?;
-        if !b.out_json.contains_key(&(id as u64)) {
-            return Err(JsValue::from_str("buyNextResume: not a batch this job has out"));
-        }
-        let arr: Vec<Box<serde_json::value::RawValue>> = serde_json::from_str(results_json).map_err(err)?;
-        if Some(&arr.len()) != b.out_n.get(&(id as u64)) {
-            return Err(JsValue::from_str("buyNextResume: not one result per task of the batch"));
-        }
-        let mut done = Vec::with_capacity(arr.len());
-        for r in arr {
-            done.push(bxp_engine::buynext::wire::done_of(r.get(), &base).map_err(err)?);
-        }
-        b.out_json.remove(&(id as u64));
-        b.out_n.remove(&(id as u64));
-        b.step(vec![(id as u64, done)])
+        let base = b.base.clone().ok_or_else(|| JsValue::from_str("buyNextDone: no job (buyNextStart first)"))?;
+        let d = bxp_engine::buynext::wire::done_of(done_json, &base).map_err(err)?;
+        b.task_done(id as u64, i as usize, d)
+    }
+
+    /// buyNextSkip(id, i): task i of batch id was stopped before its end (it took too long): its purchase is left out
+    /// and the run goes on. As buyNextDone.
+    #[wasm_bindgen(js_name = buyNextSkip)]
+    pub fn buy_next_skip(&self, id: f64, i: u32) -> Result<String, JsValue> {
+        let mut b = self.buy.borrow_mut();
+        let d = match b.out.get(&(id as u64)) {
+            Some(o) if (i as usize) < o.batch.tasks.len() => o.batch.tasks[i as usize].skipped(&o.batch, &self.gd),
+            _ => return Err(JsValue::from_str("buyNextSkip: not a task this job has out")),
+        };
+        b.task_done(id as u64, i as usize, d)
+    }
+
+    /// buyNextSoFar(details): the ranking so far of a fast run, as buyNext's result (details: with the towns behind the
+    /// rows; else {out} only), or null before its first base is known. What a stopped run keeps.
+    #[wasm_bindgen(js_name = buyNextSoFar)]
+    pub fn buy_next_so_far(&self, details: bool) -> Result<String, JsValue> {
+        let b = self.buy.borrow();
+        Ok(match b.job.as_ref().and_then(|j| j.so_far()) {
+            None => "null".into(),
+            Some(out) if details => buy_view(&out),
+            Some(out) => json!({"out": out.to_json()}).to_string(),
+        })
     }
 
     /// buyNextBatch(id): a batch the job has out, as the task wire's JSON (for buyNextLoad on the helpers).
     #[wasm_bindgen(js_name = buyNextBatch)]
     pub fn buy_next_batch(&self, id: f64) -> Result<String, JsValue> {
-        self.buy.borrow().out_json.get(&(id as u64)).cloned().ok_or_else(|| JsValue::from_str("buyNextBatch: no such batch"))
+        self.buy.borrow().out.get(&(id as u64)).map(|o| o.json.clone()).ok_or_else(|| JsValue::from_str("buyNextBatch: no such batch"))
     }
 
     /// buyNextLoad(opts, id, batch): a helper takes batch id (on the town setTown cached: the coordinator's save).
@@ -395,7 +409,7 @@ impl WasmEngine {
         Ok(())
     }
 
-    /// buyNextTask(id, i): runs task i of loaded batch id: its result for buyNextResume (a JSON string); its progress
+    /// buyNextTask(id, i): runs task i of loaded batch id: its result for buyNextDone (a JSON string); its progress
     /// lines then in buyNextTicks().
     #[wasm_bindgen(js_name = buyNextTask)]
     pub fn buy_next_task(&self, id: f64, i: u32) -> Result<String, JsValue> {
@@ -446,15 +460,20 @@ impl WasmEngine {
     }
 }
 
+/// A batch the job has out: the wire's JSON, and its results as they come.
+struct OutBatch {
+    batch: bxp_engine::buynext::Batch,
+    json: String,
+    done: Vec<Option<bxp_engine::buynext::Done>>,
+}
+
 /// Buy next's state in one worker: a coordinator's job, or a helper's batches.
 #[derive(Default)]
 pub struct BuyWorker {
     job: Option<bxp_engine::buynext::BuyJob>,
     base: Option<std::sync::Arc<bxp_engine::town::Town>>,
-    /// the coordinator's batches out, as the wire's JSON
-    out_json: std::collections::HashMap<u64, String>,
-    /// tasks per batch out (buyNextResume takes exactly that many results)
-    out_n: std::collections::HashMap<u64, usize>,
+    /// the coordinator's batches out
+    out: std::collections::HashMap<u64, OutBatch>,
     fixed: Option<(String, bxp_engine::buynext::Fixed)>,
     loaded: std::collections::HashMap<u64, (bxp_engine::buynext::Fixed, bxp_engine::buynext::Batch)>,
     ticks: Vec<String>,
@@ -463,6 +482,22 @@ pub struct BuyWorker {
 }
 
 impl BuyWorker {
+    fn task_done(&mut self, id: u64, i: usize, d: bxp_engine::buynext::Done) -> Result<String, JsValue> {
+        let o = self.out.get_mut(&id).ok_or_else(|| JsValue::from_str("buyNextDone: not a batch this job has out"))?;
+        match o.done.get_mut(i) {
+            Some(x) if x.is_none() => {}
+            _ => return Err(JsValue::from_str("buyNextDone: not a task still out")),
+        }
+        let row = self.job.as_ref().map(|j| j.note(&o.batch, &d)).unwrap_or(false);
+        o.done[i] = Some(d);
+        if o.done.iter().any(|x| x.is_none()) {
+            return Ok(json!({"row": row, "log": []}).to_string());
+        }
+        let o = self.out.remove(&id).unwrap();
+        let s = self.step(vec![(id, o.done.into_iter().flatten().collect())])?;
+        Ok(format!("{{\"row\":{},{}", row, &s[1..]))
+    }
+
     fn step(&mut self, done: Vec<(u64, Vec<bxp_engine::buynext::Done>)>) -> Result<String, JsValue> {
         let job = self.job.as_mut().ok_or_else(|| JsValue::from_str("buy next: no job"))?;
         let bs = job.next(done);
@@ -470,22 +505,24 @@ impl BuyWorker {
         if job.ended() {
             let out = job.out().ok_or_else(|| JsValue::from_str("buy next: the job ended without a result"))?;
             self.job = None;
-            self.out_json.clear();
-            self.out_n.clear();
+            self.out.clear();
             return Ok(format!("{{\"log\":{},\"done\":{}}}", json!(log), buy_view(&out)));
         }
-        if bs.is_empty() && self.out_json.is_empty() {
+        let (ahead, purchases) = (job.ahead(), job.purchases());
+        if bs.is_empty() && self.out.is_empty() {
             // nothing out and nothing new: no result would ever come (a flow that waits on nothing)
             self.job = None;
             return Err(JsValue::from_str("buy next: the job waits on nothing"));
         }
+        let gd = job.game_data();
         let mut list = Vec::new();
         for (id, b) in bs {
-            list.push(json!({"id": id, "tasks": b.tasks.len()}));
-            self.out_n.insert(id, b.tasks.len());
-            self.out_json.insert(id, bxp_engine::buynext::wire::batch_json(&b));
+            let tasks: Vec<Value> = b.tasks.iter().map(|t| json!({"w": t.weight(b.fid), "what": t.label(&gd), "buy": t.is_purchase()})).collect();
+            list.push(json!({"id": id, "phase": b.phase, "tasks": tasks}));
+            let json = bxp_engine::buynext::wire::batch_json(&b);
+            self.out.insert(id, OutBatch { done: (0..b.tasks.len()).map(|_| None).collect(), json, batch: b });
         }
-        Ok(json!({"batches": list, "log": log}).to_string())
+        Ok(json!({"batches": list, "log": log, "ahead": ahead, "purchases": purchases}).to_string())
     }
 }
 
@@ -508,6 +545,15 @@ fn buy_opts(opts_json: &str) -> Result<bxp_engine::buynext::BuyNextOpts, JsValue
         frame_triple: g("frameTriple").and_then(|v| v.as_f64()).filter(|v| (0.0..1.0).contains(v)),
         group: g("group").and_then(|v| v.as_bool()).unwrap_or(d.group),
         relaid: g("relaid").and_then(|v| v.as_bool()).unwrap_or(true),
+        layout: match g("layout") {
+            Some(v) => Some(serde_json::from_value(v.clone()).map_err(err)?),
+            None => None,
+        },
+        launch: match g("launch") {
+            Some(v) => Some(serde_json::from_value(v.clone()).map_err(err)?),
+            None => None,
+        },
+        fast: g("fast").and_then(|v| v.as_bool()).unwrap_or(false),
         levels: g("levels").and_then(|v| v.as_bool()).unwrap_or(true),
         values: g("values").and_then(|v| v.as_str()).filter(|v| *v == "plan" || *v == "next").map(String::from).unwrap_or_else(|| d.values.clone()),
         replace: g("replace").and_then(|v| v.as_bool()).unwrap_or(d.replace),

@@ -4,6 +4,14 @@
 declare module '@ballxpit/engine-wasm' {
   type J = any; // eslint-disable-line @typescript-eslint/no-explicit-any
   export class PlanRefused extends Error {}
+  /** A step of a Buy next job (app.rs buyNextStart, buyNextDone, buyNextSkip): the batches newly out, or the result. */
+  export interface BuyNextStepJson {
+    row?: boolean;
+    batches?: { id: number; phase: string; tasks: { w: number; what: string; buy: boolean }[] }[];
+    ahead?: number; purchases?: number;
+    log: string[];
+    done?: J;
+  }
   export interface Engine {
     name: string;
     readSaveWithLaunch(bytes: Uint8Array, source?: string): { town: J; launch: J };
@@ -26,8 +34,10 @@ declare module '@ballxpit/engine-wasm' {
     pocketCheck(town: unknown, L: unknown, opts: unknown, launch?: unknown, runs?: number, mode?: string, buildAll?: boolean): J;
     pocketSpans(paths: [number, number, number][][], shapes?: number[][] | null, box?: number): [number, number, number, number[]][];
     buyNext(town: unknown, opts: unknown, onProgress?: (done: number, total: number, what: string) => void): J;
-    buyNextStart(town: unknown, opts: unknown): { batches?: { id: number; tasks: number }[]; log: string[]; done?: J };
-    buyNextResume(id: number, results: string): { batches?: { id: number; tasks: number }[]; log: string[]; done?: J };
+    buyNextStart(town: unknown, opts: unknown): BuyNextStepJson;
+    buyNextDone(id: number, i: number, done: string): BuyNextStepJson;
+    buyNextSkip(id: number, i: number): BuyNextStepJson;
+    buyNextSoFar(details: boolean): J;
     buyNextBatch(id: number): string;
     buyNextLoad(opts: unknown, id: number, batch: string): void;
     buyNextTask(id: number, i: number): string;

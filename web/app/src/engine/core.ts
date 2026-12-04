@@ -516,28 +516,47 @@ export function buyOpts(req: BuyNextRequest): Record<string, unknown> {
   return {
     aim: req.aim, harvestsPerHour: req.harvestsPerHour, harvestsPerHourSource: req.harvestsPerHourSource,
     goldPerRun: req.goldPerRun ?? null, steps: req.steps ?? 5, fps: req.fps, frameJitter: req.frameJitter,
-    frameDouble: req.frameDouble, frameTriple: req.frameTriple,
+    frameDouble: req.frameDouble, frameTriple: req.frameTriple, fast: true,
+    // a gain is what the town makes more; the tile rule's penalty (400 a dead tile) steers the layout search, it is no income
+    deadPenalty: 0,
+    layout: req.layout, launch: req.launch,
   };
 }
 
 /** tools/buy_next.py in the worker (engine-rs buynext.rs), with the before / after of every ranked row (and the
- *  dismantle options). One worker alone; local.ts runs the same job on several (buyNextStep). */
+ *  dismantle options). One worker alone; local.ts runs the same job on several (buyNextStart, buyNextDone). */
 export function buyNextView(S: Loaded, req: BuyNextRequest, progress: (done: number, what: string) => void): BuyNextView {
   return buyNextViewOf(S.eng.buyNext('', buyOpts(req), (done, _t, what) => progress(done, what)));
 }
 
 /** One step of Buy next as a job (this worker its coordinator): start it (id null) or hand it batch id's results (the
- *  helpers' buyNextTask strings, in task order). {batches: the batches newly out (their JSON: S.eng.buyNextBatch(id)),
+ *  helpers' buyNextTask strings, one by one). {batches: the batches newly out (their JSON: S.eng.buyNextBatch(id)),
  *  log} while it runs, else {view, log}. */
-export function buyNextStep(S: Loaded, req: BuyNextRequest, id: number | null, results: string[] | null):
-  { batches?: { id: number; tasks: number }[]; log: string[]; view?: BuyNextView } {
-  const r = id === null ? S.eng.buyNextStart('', buyOpts(req)) : S.eng.buyNextResume(id, '[' + (results ?? []).join(',') + ']');
-  return r.done !== undefined ? { log: r.log, view: buyNextViewOf(r.done) } : { batches: r.batches, log: r.log };
+export interface BuyNextStep {
+  /** the ranking so far has a new row (buyNextSoFar) */
+  row?: boolean;
+  batches?: { id: number; phase: string; tasks: { w: number; what: string; buy: boolean }[] }[];
+  ahead?: number; purchases?: number;
+  log: string[];
+  view?: BuyNextView;
+}
+const stepOf = ({ done, ...r }: ReturnType<Loaded['eng']['buyNextStart']>): BuyNextStep => (done !== undefined ? { ...r, view: buyNextViewOf(done) } : r);
+export const buyNextStart = (S: Loaded, req: BuyNextRequest): BuyNextStep => stepOf(S.eng.buyNextStart('', buyOpts(req)));
+/** One task's result (a helper's buyNextTask string; null: it was stopped, its purchase is left out). */
+export const buyNextDone = (S: Loaded, id: number, i: number, done: string | null): BuyNextStep =>
+  stepOf(done === null ? S.eng.buyNextSkip(id, i) : S.eng.buyNextDone(id, i, done));
+/** The ranking so far: its rows, or (details) the whole view a stopped run keeps; null before there is one. */
+export function buyNextSoFar(S: Loaded, details: boolean): BuyNextView | null {
+  const r = S.eng.buyNextSoFar(details);
+  if (r === null) return null;
+  return details ? buyNextViewOf(r) : { out: r.out, details: {}, baseCells: null };
 }
 
 function buyNextViewOf(raw: unknown): BuyNextView {
   const { out, results, base: baseResult } = raw as { out: BuyNextOut; results: Record<string, BuyResult>; base: BuyResult };
   const before = buySide(baseResult);
+  // the rough rows (a fast run's first pass) are measured against their own, rougher base
+  const roughBase = results['base:rough'] ? buySide(results['base:rough']) : before;
   const b0 = new Map(baseResult.town.buildings.map((b) => [b.id, b]));
   const details: Record<string, BuyDetail> = {};
   for (const row of [...out.rows, ...out.dismantle]) {
@@ -554,9 +573,10 @@ function buyNextViewOf(raw: unknown): BuyNextView {
       if (a && a.upgrade_lvl !== b.upgrade_lvl) upgraded.push(id);
     }
     for (const [id, a] of b0) if (!b1.has(id)) removed.push({ id, type: String(a.type), cells: a.cells as Cell[] });
-    details[row.key] = { key: row.key, added, moves, removed, upgraded, chunk: row.chunk ?? null, before, after: buySide(r) };
+    details[row.key] = { key: row.key, added, moves, removed, upgraded, chunk: row.chunk ?? null, before: row.rough ? roughBase : before, after: buySide(r) };
   }
-  const baseCells = out.relayout?.used ? Object.fromEntries(baseResult.town.buildings.map((b) => [b.id, b.cells as Cell[]])) : null;
+  // the base's own cells: its layout may be the page's, not the save's the map was made from
+  const baseCells = results && baseResult ? Object.fromEntries(baseResult.town.buildings.map((b) => [b.id, b.cells as Cell[]])) : null;
   return { out, details, baseCells };
 }
 

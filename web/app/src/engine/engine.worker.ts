@@ -6,7 +6,7 @@
 
 import type { Engine } from '@ballxpit/engine-wasm';
 import type { GameData } from './engine-types';
-import { type EngineProgress, type Loaded, type SearchArgs, aimView, assess, bestLaunch, buyNextStep, buyNextView, buyOpts, econ, evaluate, harvestView, loadSave, mapInfo, moveOrder, searchOne } from './core';
+import { type EngineProgress, type Loaded, type SearchArgs, aimView, assess, bestLaunch, buyNextDone, buyNextSoFar, buyNextStart, buyNextView, buyOpts, econ, evaluate, harvestView, loadSave, mapInfo, moveOrder, searchOne } from './core';
 
 let gd: GameData | null = null;
 let eng: Promise<Engine> | null = null;
@@ -81,8 +81,14 @@ self.onmessage = async (e: MessageEvent<Msg>) => {
         break;
       }
       // Buy next as a job on several workers (local.ts): this one's steps as its coordinator, and a helper's tasks
-      case 'buyNextStep':
-        value = buyNextStep(need(), args[0] as never, args[1] as number | null, args[2] as string[] | null);
+      case 'buyNextStart':
+        value = buyNextStart(need(), args[0] as never);
+        break;
+      case 'buyNextDone':
+        value = buyNextDone(need(), args[0] as number, args[1] as number, args[2] as string | null);
+        break;
+      case 'buyNextSoFar':
+        value = buyNextSoFar(need(), args[0] as boolean);
         break;
       case 'buyNextBatch':
         value = need().eng.buyNextBatch(args[0] as number);

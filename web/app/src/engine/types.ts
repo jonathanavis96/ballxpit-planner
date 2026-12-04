@@ -405,6 +405,7 @@ export interface UpgradeRow {
 /** Buy next (tools/buy_next.py, engine-rs buynext.rs): the ranked purchases, their order and, per ranked row,
  *  the town before and after it (what the detail view draws). */
 export type { BuyNextOut, BuyRow, BuyStep } from './engine-types';
+import type { BuyNextOut } from './engine-types';
 export interface BuySide {
   /** gold equivalents per hour (the score) */
   value: number;
@@ -432,12 +433,36 @@ export interface BuyNextView {
   details: Record<string, BuyDetail>;
   /** The base every purchase is weighed on, when it is a re-layout of the town: its buildings' cells by id. */
   baseCells: Record<number, Cell[]> | null;
+  /** Stop came before the end: the ranking until then, no order */
+  stopped?: boolean;
+  /** purchases left out because their simulation took too long, and ones ranked by their rough score because the
+   *  closer look took too long */
+  skipped?: string[]; unchecked?: string[];
 }
 /** goldPerRun: the Upgrades sheet's "Gold per run" setting (null: the save's average, total gold ever / battles). */
 export interface BuyNextRequest { aim: AimMode; harvestsPerHour: number; harvestsPerHourSource: string; goldPerRun?: number | null; steps?: number;
   /** the game's frame rate, frame-time jitter and doubled / tripled frame shares to simulate at (ScoreOpts) */
-  fps?: number; frameJitter?: number; frameDouble?: number; frameTriple?: number }
-export interface BuyNextProgress { done: number; what: string }
+  fps?: number; frameJitter?: number; frameDouble?: number; frameTriple?: number;
+  /** the page's layout ([id, x, y, rotation]) and launch, where they are not the save's */
+  layout?: [number, number, number, number][]; launch?: WorldLaunch }
+/** The parts of a Buy next run, in order. */
+export type BuyPhase = 'base' | 'score' | 'deep' | 'relaid' | 'order';
+export interface BuyNextProgress {
+  phase: BuyPhase;
+  /** this part's steps done, of all (score: purchases) */
+  done: number; total: number;
+  /** the purchase scored last */
+  what: string;
+  elapsedMs: number;
+  /** about how long is left of the whole run (null: not known yet), and the share of it done (0..1) */
+  leftMs: number | null; frac: number;
+  /** the ranking so far, best first (sent when it changed) */
+  soFar?: BuyNextOut;
+  /** purchases left out because their simulation took too long */
+  skipped: string[];
+  /** workers simulating, of those started */
+  workers: number;
+}
 
 export class PlanRefused extends Error {}
 
@@ -460,7 +485,9 @@ export interface AppEngine {
   writeSave(original: Uint8Array, plan: Plan): Promise<WriteResult>;
   checkPlan(original: Uint8Array, plan: Plan): Promise<PlanCheck>;
   upgrades(town: Town): Promise<UpgradeRow[]>;
-  /** Buy next on the loaded save (its own worker; tens of seconds). Needs the in-browser engine (the Python adapter rejects it). */
+  /** Buy next on the loaded save, on every core but one: a first ranking of everything in seconds, then the best of it
+   *  checked closely. `signal` aborts it: with the reason KEEP_BEST it resolves at once with the ranking so far, else it
+   *  rejects with an AbortError. Needs the in-browser engine (the Python adapter rejects it). */
   buyNext(req: BuyNextRequest, onProgress: (p: BuyNextProgress) => void, signal: AbortSignal): Promise<BuyNextView>;
   /** Worker paths of one traced harvest, per-building bounces and gold per harvest (both aim modes). buildAll: with the
    *  planned buildings built. Needs the in-browser engine (the Python adapter rejects it). */

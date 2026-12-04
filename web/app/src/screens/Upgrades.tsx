@@ -5,12 +5,13 @@ import { RES } from '../lib/appdata';
 import { incomePerHour } from '../lib/economy';
 import { BuyNextPanel } from '../components/BuyNext';
 import { costText, num, num1, resName } from '../lib/format';
+import { goldAt, goldPos, goldRange, noIncomeWhy, runGold, upgradeLines } from '../lib/buynext';
 import { evaluation, goldPerRun, selected, town, go } from '../state';
 import { bdef } from '../lib/appdata';
 import { BuildingIcon } from '../components/Icon';
 
 const STATE_TEXT: Record<string, string> = {
-  afford: 'Affordable now', short: 'Short', busy: 'Under construction', max: 'At max level', none: 'Levels with its character',
+  afford: 'Yes, now', short: 'Not yet, short of', busy: 'Being built', max: 'At its highest level', none: 'Levels up with its character',
 };
 
 const STATE_ORDER: Record<string, number> = { afford: 0, short: 1, busy: 2, none: 3, max: 4 };
@@ -21,15 +22,21 @@ export function Upgrades() {
   const [rows, setRows] = useState<UpgradeRow[]>([]);
   useEffect(() => { engine.upgrades(t).then(setRows); }, [t]);
 
-  const avgGold = t.stats.NumBattlesPlayed ? Math.round(t.total_resources_ever.kGold / t.stats.NumBattlesPlayed) : 0;
-  const gpr = goldPerRun.value ?? avgGold;
+  const gold = runGold(t, goldPerRun.value);
   const stonePerHarvest = t.num_harvests ? t.total_resources_ever.kStone / t.num_harvests : 0;
   const income = useMemo(() => incomePerHour(t, ev).total, [t, ev]);
+  const whyNone = (r: 'kWheat' | 'kWood') => noIncomeWhy(t, r);
 
+  // Buy next starts again only when the slider is let go
+  const [drag, setDrag] = useState<number | null>(null);
+  const range = goldRange(t, gold.average);
+  const shown = drag ?? gold.used;
+  const pos = goldPos(shown, range, gold.average);
+  const setGold = (v: number) => { setDrag(null); goldPerRun.value = v === gold.average ? null : v; };
   const findOnMap = (id: number) => { selected.value = id; go('town'); };
-  // what can be done now first (affordable, then short, under construction, levelling with its character), maxed last
-  const paths = [...rows].filter((r) => r.maxLevel > 1 || r.state === 'busy').sort((a, b) => (STATE_ORDER[a.state] ?? 9) - (STATE_ORDER[b.state] ?? 9)
-    || (bdef(a.type)?.cat ?? '').localeCompare(bdef(b.type)?.cat ?? '') || a.name.localeCompare(b.name));
+  // what can be done now first (affordable, then short, under construction); nothing at its highest level
+  const lines = upgradeLines(rows).sort((a, b) => (STATE_ORDER[a.row.state] ?? 9) - (STATE_ORDER[b.row.state] ?? 9)
+    || (bdef(a.row.type)?.cat ?? '').localeCompare(bdef(b.row.type)?.cat ?? '') || a.row.name.localeCompare(b.row.name));
 
   return (
     <div class="upgrades">
@@ -42,38 +49,50 @@ export function Upgrades() {
           {RES.map((r) => (
             <div key={r}><dt>{resName(r).replace(/^./, (c) => c.toUpperCase())} in store</dt><dd>{num(t.resources[r] ?? 0)}</dd></div>
           ))}
-          <div><dt>Wheat per hour</dt><dd>{num1(income.kWheat)}</dd></div>
-          <div><dt>Wood per hour</dt><dd>{num1(income.kWood)}</dd></div>
-          <div><dt>Stone per harvest, so far</dt><dd>{num1(stonePerHarvest)}</dd></div>
+          <div><dt>Wheat per hour, between harvests</dt><dd>{num1(income.kWheat)}</dd><small>{income.kWheat < 0.05 ? whyNone('kWheat') : 'made by your buildings'}</small></div>
+          <div><dt>Wood per hour, between harvests</dt><dd>{num1(income.kWood)}</dd><small>{income.kWood < 0.05 ? whyNone('kWood') : 'made by your buildings'}</small></div>
+          <div><dt>Stone per harvest</dt><dd>{num1(stonePerHarvest)}</dd><small>your average over {num(t.num_harvests ?? 0)} harvests</small></div>
           <div>
-            <dt><label for="gpr">Gold per run</label></dt>
-            <dd><input id="gpr" type="number" min={0} step={10} value={gpr} class="inline-num"
-              onInput={(e) => { goldPerRun.value = Number((e.currentTarget as HTMLInputElement).value) || 0; }} /></dd>
+            <dt>Gold per run</dt><dd>{num(gold.used)}</dd>
+            <small>{gold.own != null ? `your own value; your average is ${num(gold.average)}` : gold.runs ? `your average over ${num(gold.runs)} runs` : 'no runs yet'}</small>
           </div>
         </dl>
-        <p class="hint">Income per hour comes from staffed workstations and houses whose character has the ability on, limited by how fast the tiles in their range regrow (game data). Gold comes from runs: {num(avgGold)} per run is your average so far ({num(t.total_resources_ever.kGold)} gold over {t.stats.NumBattlesPlayed} runs); change it to plan.</p>
+        <p class="hint">“Between harvests” is what buildings with a worker make on their own; what you collect in a harvest comes on top. Gold per run is worked out from your save ({num(gold.total)} gold over {num(gold.runs)} runs).</p>
+        {gold.average > 0 && (
+          <div class="gold-plan">
+            <label for="gpr">Gold per run to plan with: <b>{num(shown)}</b>{shown === gold.average ? ' (your average)' : ''}</label>
+            <input id="gpr" type="range" class="gold-bar" min={0} max={100} step={1} value={pos} style={{ '--fill': `${pos}%` }}
+              aria-valuetext={`${num(shown)} gold`} list="gpr-avg"
+              onInput={(e) => setDrag(goldAt(Number((e.currentTarget as HTMLInputElement).value), range, gold.average))}
+              onChange={(e) => setGold(goldAt(Number((e.currentTarget as HTMLInputElement).value), range, gold.average))} />
+            <datalist id="gpr-avg"><option value="50" /></datalist>
+            <div class="gold-ends" aria-hidden="true"><span>{num(range.min)}</span><span class="gold-avg">average {num(gold.average)}</span><span>{num(range.max)}</span></div>
+            <p class="hint">{range.mines ? `From no gold from your ${range.mines === 1 ? 'Gold Mine' : `${range.mines} Gold Mines`} to the most a harvest can take from ${range.mines === 1 ? 'it' : 'them'}.` : 'You have no Gold Mine with a worker.'}
+              {gold.own != null && <> <button type="button" class="btn btn-s" onClick={() => setGold(gold.average)}>Use my average</button></>}</p>
+          </div>
+        )}
       </section>
 
 
       <section aria-labelledby="path-h">
-        <h2 id="path-h">Every building's upgrade path</h2>
+        <h2 id="path-h">What you can upgrade</h2>
         <div class="table-wrap">
           <table class="paths">
             <thead>
-              <tr><th scope="col">Building</th><th scope="col" class="n">Level</th><th scope="col">Next level costs</th><th scope="col">Next level gives</th><th scope="col" class="n">Bounces</th><th scope="col">State</th></tr>
+              <tr><th scope="col">Building</th><th scope="col">Level</th><th scope="col">Cost of one</th><th scope="col">What it gives</th><th scope="col">Can you buy it?</th></tr>
             </thead>
             <tbody>
-              {paths.map((r) => {
+              {lines.map(({ key, row: r, ids }) => {
                 const d = bdef(r.type);
-                const b = t.buildings.find((x) => x.id === r.id)!;
+                const b = t.buildings.find((x) => x.id === r.id);
+                if (!b) return null; // another save's rows, for one render
                 const nextCost = d && r.level < r.maxLevel ? d.upgradeCost[r.level - 1] : null;
                 return (
-                  <tr key={r.id} class={`state-${r.state}`}>
-                    <th scope="row"><button type="button" class="linkish" onClick={() => findOnMap(r.id)}><BuildingIcon type={r.type} size={18} />{r.name}</button></th>
-                    <td class="n">{r.level} of {r.maxLevel}</td>
+                  <tr key={key} class={`state-${r.state}`}>
+                    <th scope="row"><button type="button" class="linkish" onClick={() => findOnMap(r.id)}><BuildingIcon type={r.type} size={18} />{ids.length > 1 ? `${ids.length} × ` : ''}{r.name}</button></th>
+                    <td>{r.level >= r.maxLevel ? `Level ${r.level}` : `${r.level} → ${r.level + 1}`}<span class="muted"> of {r.maxLevel}</span></td>
                     <td>{nextCost ? costText(nextCost) : '–'}</td>
-                    <td>{r.state === 'busy' ? (b.state === 'kScaffold' ? `Being built: ${b.upgrade_pts} of ${b.scaffold_bounces_needed || d?.scaffoldPts} bounces` : `Upgrading to level ${r.level + 1}: ${b.upgrade_pts} of ${d?.upgradePts[r.level - 1] ?? '?'} bounces`) : r.nextEffect || '–'}</td>
-                    <td class="n">{r.level < r.maxLevel ? d?.upgradePts[r.level - 1] ?? '–' : '–'}</td>
+                    <td>{r.state === 'busy' ? (b.state === 'kScaffold' ? `Being built: workers have hit it ${b.upgrade_pts} of ${b.scaffold_bounces_needed || d?.scaffoldPts} times` : `Upgrading: workers have hit it ${b.upgrade_pts} of ${d?.upgradePts[r.level - 1] ?? '?'} times`) : r.nextEffect || '–'}</td>
                     <td><span class={`tag tag-${r.state}`}>{STATE_TEXT[r.state]}</span>{r.state === 'short' ? <span class="muted"> {costText(r.shortBy)}</span> : null}</td>
                   </tr>
                 );
