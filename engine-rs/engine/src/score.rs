@@ -32,6 +32,9 @@ pub const W_WALL_EXPOSED: f64 = 0.2;
 pub const W_EMPTY_IN_FIELD: f64 = -0.05;
 pub const MOVE_COST: f64 = 0.2;
 pub const STAGE2_WEIGHT: f64 = 0.5;
+/// At most this many staffed towns (ScoreCtx.town_of: one whole town per staffing) are kept per context; past it
+/// they are all dropped.
+const STAFF_TOWNS_MAX: usize = 16;
 
 pub type Metrics = IndexMap<String, Value>;
 
@@ -247,7 +250,10 @@ impl ScoreCtx {
         }
         let t = Arc::new(self.town.with_staff(st));
         let mut c = self.staff_towns.borrow_mut();
-        if c.len() > 512 {
+        // a whole town per staffing: the search's staffing moves try a new one most moves, so 513 of them per seed
+        // grew a 13-seed search past 6 GB in 19 min (4 Dec); a town is a pure function of its key, so a small cache only
+        // costs a rebuild, never a different score
+        if c.len() >= STAFF_TOWNS_MAX {
             c.clear();
         }
         c.insert(key, t.clone());
