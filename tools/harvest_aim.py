@@ -794,9 +794,9 @@ def read_bent(img, calib, predict, x_world, angle_deg, corridor=BENT_CORRIDOR, x
                                                                               l0)))))
     res = {"ok": False, "method": "bent", "n_dots_seen": int(len(P)), "plan_preview": [list(map(float, q)) for q in Q0],
            "plan_red": bool(plan.get("red")), "plan_shapes": list(plan.get("shapes", []))}
-    if plan.get("red"):
+    if plan.get("red"):  # drawn in red: no white line to read. No reason to refuse (4 Dec)
         res["reason"] = ("the plan's first hit is a face looking straight down right at the launcher (below y -0.5): "
-                         "the game draws that preview red and disables the launch (BallPreview.SetAimDirWorker)")
+                         "the game draws that preview red, so there is no white line to read (cosmetic)")
         return res
     if len(P) == 0:
         res["reason"] = "no preview dots on screen"
@@ -930,7 +930,7 @@ def check_few(det, angle_tol=0.5, k=BENT_FEW_K):
     fit: it catches a wrong camera or a preview that is elsewhere, and leaves the angle to the camera model (within
     0.02 degree of the plan in every recorded harvest). Returns (ok, message, details)."""
     few = det.get("few") or []
-    if det.get("ok") or det.get("plan_red") or not few:
+    if det.get("ok") or not few:
         return False, det.get("reason", "no preview dots near the plan's preview"), {}
     rows, ok = [], True
     for f in few:
@@ -941,8 +941,7 @@ def check_few(det, angle_tol=0.5, k=BENT_FEW_K):
            f"{BENT_MIN_DOTS}), off it by " + ", ".join(rows) + " tile: "
            + ("they agree" if ok else "they DISAGREE (a wrong camera, or the preview is elsewhere)"))
     # red dots on screen decide nothing: 4 Dec 04:07 the job refused a launch the engine draws white for 5 "red dots"
-    # that were orange scenery; clicked by hand, it fired (notes/harvest-aim.md). A really red preview is predicted
-    # (plan_red: the job's step 1b)
+    # that were orange scenery; clicked by hand, it fired (notes/harvest-aim.md)
     return ok, msg, {"few_dots": len(few), "few": few}
 
 

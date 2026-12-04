@@ -1,5 +1,5 @@
 //! The game's aim preview (BallPreview.SetAimDirWorker) for any launch in one town, for the helper's harvest: step 1b
-//! refuses a launch the game would draw red, and the aim check compares the preview on screen with the predicted one
+//! logs whether the game would draw it red (nothing is refused for that), and the aim check compares the preview on screen with the predicted one
 //! (tools/harvest_aim.py read_bent). Port of harvest_sim.preview_polyline; the helper runs only this one (`bxp preview`).
 
 use crate::fdlibm;
@@ -22,7 +22,7 @@ pub struct Preview {
     pub pts: Vec<(f64, f64)>,
     pub shapes: Vec<i32>,
     pub normals: Vec<(f64, f64)>,
-    /// The game draws the preview red and disables the launch.
+    /// The game draws the preview red (nothing here refuses a launch for it).
     pub red: bool,
     /// The BounceLine runs below the bottom face into the pit, where the model has no collider: where it ends is not
     /// known, only its direction (3 Dec 07:00: 2 units past the grid edge; 07:22: 0.5 before it). None when red or

@@ -68,7 +68,7 @@ screens:
   - {id: town_selected, title: Town, a building selected, build: town_selected, glance: {purpose: "One building's details and what it reaches.", one_thing: "What this building does where it stands.", click: "Drag it, or Turn."}}
   - {id: optimise_live, title: Search running, build: optimise_live, glance: {purpose: "A search for a better layout, running now.", one_thing: "It is searching; the best score so far is going up.", click: "Nothing; wait (or Stop)."}}
   - {id: proposal, title: Proposal found, build: proposal, glance: {purpose: "The better layout the search found.", one_thing: "This layout makes more per hour than yours.", click: "Use this layout."}}
-  - {id: steps, title: Proposal step by step, build: steps, glance: {purpose: "The moves to make in the game, in order.", one_thing: "Which building to move first, and where.", click: "Play the next step."}}
+  - {id: steps, title: Proposal step by step, build: steps, glance: {purpose: "The moves to make in the game, in order.", one_thing: "Which building to move first, and where.", click: "Next."}}
   - {id: aim, title: Proposal, how to aim, build: aim, glance: {purpose: "Where to stand and aim for the harvest.", one_thing: "Stand here and aim at this building.", click: "Nothing."}}
   - {id: replay, title: Harvest replay, build: replay, glance: {purpose: "A harvest played on both layouts.", one_thing: "The proposal brings in more than the town now.", click: "Nothing (or replay)."}}
   - {id: apply_empty, title: Apply, nothing to write, build: apply_empty, glance: {purpose: "Putting a layout into the game.", one_thing: "Nothing has changed yet, so there is nothing to write; go find a better layout.", click: "Optimise."}}

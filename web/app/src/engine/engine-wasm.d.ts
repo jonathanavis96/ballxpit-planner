@@ -25,7 +25,7 @@ declare module '@ballxpit/engine-wasm' {
     harvestCadence(town: unknown): J;
     ownedTiles(town: unknown, extraChunks?: [number, number][]): [number, number][];
     appEvaluate(town: unknown, L: unknown, base: unknown, opts: unknown): J;
-    moveOrder(town: unknown, L: unknown, base: unknown, budgetMs: number): { ok: boolean; steps: J[]; error: string | null };
+    moveOrder(town: unknown, L: unknown, base: unknown, budgetMs: number): { ok: boolean; steps: J[]; error: string | null; shortest?: boolean };
     appAssess(town: unknown, L: unknown, base: unknown, opts: unknown): { rank: [number, number, number]; text: string };
     validateBlds(town: unknown, L: unknown): string[];
     appEcon(town: unknown, opts: unknown): J;

@@ -221,7 +221,7 @@ impl Default for EconOpts {
             unlock_site_weight: 5.0,
             dead_min_hit: 0.875,
             dead_min_bounces: 0.25,
-            dead_penalty: 400.0,
+            dead_penalty: 0.0,
             site_range_harvests: 2.0,
             fort_site_penalty: 0.0,
             fort_hub_weight: 0.0,

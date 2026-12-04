@@ -1238,7 +1238,7 @@ fn cmd_launch_only(args: &[String]) -> i32 {
     if json_out {
         println!("{}", r);
     } else {
-        // a launch the game disables (red aim preview) is valued -inf, which JSON writes as null
+        // JSON has no infinity: null reads as -inf
         let v = |k: &str| r["valuePerHarvest"][k].as_f64().map(|x| py_fmt_f(x, 1)).unwrap_or_else(|| "-inf".into());
         println!("launch as saved: {}: {} gold equivalents per harvest", r["asSaved"], v("asSaved"));
         println!("best launch:     {}: {}", r["best"], v("best"));
@@ -1413,6 +1413,7 @@ fn main() {
         "intro-search" => intro_cmd::cmd_intro_search(args),
         "reuse" => cmd_reuse(args),
         "anneal" => anneal::cmd_anneal(args),
+        "rescore" => anneal::cmd_rescore(args),
         "caps" => anneal::cmd_caps(),
         "aim" => cmd_aim(args),
         "launch-only" => cmd_launch_only(args),

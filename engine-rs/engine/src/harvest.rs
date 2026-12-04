@@ -437,6 +437,8 @@ pub struct FieldOpts {
     pub wedge: bool,
     /// Deterministic scoring (ScoreCtx.deterministic): gold by its expected value, each tile's stock at its median.
     pub expected: bool,
+    /// With expected: the stock of this draw (ScoreCtx.draw) instead of the median (0).
+    pub draw: u32,
 }
 
 /// harvest_sim.circle_overlay_cells: cells outside b's footprint its circle collider reaches into (the Guild Hall's and
@@ -456,7 +458,7 @@ pub fn circle_overlay_cells(gd: &GameData, b: &Bld, circ: (f64, f64, f64)) -> Ve
             }
             let qx = cx.max((x as f64 - 0.5) * TILE).min((x as f64 + 0.5) * TILE);
             let qy = cy.max((y as f64 - 0.5) * TILE).min((y as f64 + 0.5) * TILE);
-            if (qx - cx) * (qx - cx) + (qy - cy) * (qy - cy) < r * r - 1e-9 {
+            if (qx - cx) * (qx - cx) + (qy - cy) * (qy - cy) < r * r - 1e-6 {
                 out.push((x, y));
             }
         }
@@ -519,6 +521,7 @@ pub struct Field {
     pub bp_state: Vec<i32>,
     /// FieldOpts.expected
     pub expected: bool,
+    pub draw: u32,
 }
 
 impl Field {
@@ -563,6 +566,7 @@ impl Field {
             exact_f32: opts.exact_f32,
             wedge: opts.wedge,
             expected: opts.expected,
+            draw: opts.draw,
             minx,
             maxx,
             miny,
@@ -674,10 +678,7 @@ impl Field {
             }
             if rec.collider == Some(2) {
                 f.kind[i] = Some(Kind::Circ);
-                let mut c = (cx, cy, rec.tile_size.unwrap_or([1, 1])[0] as f64 * HALF);
-                if opts.exact_f32 && b.rot.rem_euclid(4) != 0 {
-                    c.2 = circle_radius32(c.2, b.rot) as f64;
-                }
+                let c = (cx, cy, circle_radius(gd, b, opts.exact_f32));
                 f.circ[i] = Some(c);
                 for (x, y) in circle_overlay_cells(gd, b, c) {
                     f.ov.entry(tkey(x, y)).or_insert(i);
@@ -685,14 +686,7 @@ impl Field {
             } else {
                 f.kind[i] = Some(Kind::Sq);
                 if opts.exact_f32 && b.rot.rem_euclid(4) != 0 {
-                    // a BoxCollider2D (collider 0) is the whole rotated footprint box (tile size x 1.125, centred like
-                    // centre()), whatever cells its grid marks; a polygon follows the cells
-                    let cs: Vec<(i64, i64)> = if rec.collider == Some(0) {
-                        (b.x..b.x + fp.w).flat_map(|x| (b.y..b.y + fp.h).map(move |y| (x, y))).collect()
-                    } else {
-                        cells_of(gd, b)
-                    };
-                    f.redge.extend(rot_edges(&cs, (cx, cy), b.rot));
+                    f.redge.extend(building_edges(gd, b));
                 }
             }
             for (x, y) in cells_of(gd, b) {
@@ -1194,13 +1188,13 @@ pub struct PackBuilder {
     bp_targets: Vec<usize>,
     cell_memo: FxHashMap<PosKey, std::rc::Rc<Vec<usize>>>,
     wreg_memo: FxHashMap<PosKey, std::rc::Rc<Vec<usize>>>,
+    /// exact_f32 only: each rotated building's f32 edges (Pack.redge) by position.
+    edge_memo: FxHashMap<PosKey, std::rc::Rc<Vec<((i64, i64, u8), [f32; 4])>>>,
 }
 
 impl PackBuilder {
     pub fn new(gd: &GameData, field: &Field, layout: &[Bld], crew: &[Worker], clock_extra: f64, speed_mult: f64) -> PackBuilder {
         let p0 = pack(field, crew, None, clock_extra, speed_mult);
-        // build() moves buildings but keeps p0's rotated f32 edges (Field.redge, keyed by the first layout's cells)
-        assert!(p0.redge.is_empty(), "PackBuilder does not support FieldOpts.exact_f32 (Pack.redge is not rebuilt)");
         let mut base_grid = vec![EMPTY; (p0.gw * p0.gh) as usize];
         for (&k, &sh) in &field.cells {
             let gx = tx(k) - p0.gx0;
@@ -1228,7 +1222,13 @@ impl PackBuilder {
             bp_targets,
             cell_memo: FxHashMap::default(),
             wreg_memo: FxHashMap::default(),
+            edge_memo: FxHashMap::default(),
         }
+    }
+
+    /// building_edges of a rotated building (exact_f32).
+    fn edges_of(&mut self, gd: &GameData, b: &Bld) -> std::rc::Rc<Vec<((i64, i64, u8), [f32; 4])>> {
+        self.edge_memo.entry(pos_key(gd, b)).or_insert_with(|| std::rc::Rc::new(building_edges(gd, b))).clone()
     }
 
     fn cells(&mut self, gd: &GameData, b: &Bld) -> std::rc::Rc<Vec<usize>> {
@@ -1257,7 +1257,7 @@ impl PackBuilder {
             .entry(key)
             .or_insert_with(|| {
                 let (cx, cy) = centre(gd, b);
-                let r = gd.def(&b.ty).tile_size.unwrap_or([1, 1])[0] as f64 * HALF;
+                let r = circle_radius(gd, b, p0.exact32);
                 let mut out = Vec::new();
                 for (x, y) in circle_overlay_cells(gd, b, (cx, cy, r)) {
                     let (gx, gy) = (x - p0.gx0, y - p0.gy0);
@@ -1275,37 +1275,6 @@ impl PackBuilder {
         let key = pos_key(gd, b);
         let p0 = &self.p0;
         self.wreg_memo.entry(key).or_insert_with(|| std::rc::Rc::new(wheat_region(wheat_box(gd, b), p0.gx0, p0.gy0, p0.gw, p0.gh))).clone()
-    }
-
-    /// The part of build() raycast_pack reads (grid, ov, the circles' centres), refreshed in place on `p` (a pack
-    /// cloned from p0 once): rules::FirstBounce asks for one ray per layout, and a whole build() per trial (the pack
-    /// clone, wheat lists, Fortress ranges) cost the layout search half its trial moves.
-    pub fn build_ray(&mut self, gd: &GameData, l: &[Bld], p: &mut Pack) {
-        p.grid.clear();
-        p.grid.extend_from_slice(&self.base_grid);
-        for k in 0..self.solid.len() {
-            let i = self.solid[k];
-            for &c in self.cells(gd, &l[i]).iter() {
-                p.grid[c] = i as i32;
-            }
-        }
-        if !self.ovb.is_empty() {
-            p.ov.clear();
-            p.ov.resize((self.p0.gw * self.p0.gh) as usize, -1);
-            for k in 0..self.ovb.len() {
-                let i = self.ovb[k];
-                for &q in self.overlay_of(gd, &l[i]).iter() {
-                    if p.ov[q] < 0 {
-                        p.ov[q] = i as i32;
-                    }
-                }
-            }
-        }
-        for &i in &self.circ {
-            let (cx, cy) = centre(gd, &l[i]);
-            p.cx[i] = cx;
-            p.cy[i] = cy;
-        }
     }
 
     pub fn build(&mut self, gd: &GameData, l: &[Bld]) -> Pack {
@@ -1334,6 +1303,18 @@ impl PackBuilder {
             let (cx, cy) = centre(gd, &l[i]);
             p.cx[i] = cx;
             p.cy[i] = cy;
+            if p.exact32 {
+                p.cr[i] = circle_radius(gd, &l[i], true);
+            }
+        }
+        if p.exact32 {
+            p.redge.clear();
+            for k in 0..self.solid.len() {
+                let i = self.solid[k];
+                if self.p0.kind[i] == 1 && l[i].rot.rem_euclid(4) != 0 {
+                    p.redge.extend(self.edges_of(gd, &l[i]).iter().copied());
+                }
+            }
         }
         if !self.wheat.is_empty() {
             let nc = (self.p0.gw * self.p0.gh) as usize;
@@ -1379,12 +1360,16 @@ impl PackBuilder {
     }
 }
 
+/// The stock draws of one-run scoring (ScoreCtx.draw k > 0) are the runs DRAW0 + k of StockDraws.
+pub const DRAW0: usize = 100_000;
+
 /// harvest_sim.StockDraws: sample_stock(params, PyRandom(seed * 1000 + k + 1)) for run k with the draws kept, and the
 /// stock as ensemble_stock sets it (held(params, k, base): base = the pack's own held).
 #[derive(Default)]
 pub struct StockDraws {
     pub seed: i64,
-    /// FieldOpts.expected: every draw 0.5, as sample_stock without a generator.
+    /// FieldOpts.expected: every draw 0.5, as sample_stock without a generator (but for the runs of DRAW0 on: a search's
+    /// other draws, FieldOpts.draw).
     pub median: bool,
     u: FxHashMap<usize, Vec<f64>>,
 }
@@ -1397,7 +1382,10 @@ impl StockDraws {
     pub fn held(&mut self, params: &[StockParam], k: usize, base: &[i32]) -> Vec<i32> {
         let need = params.len();
         let seed = self.seed;
-        let median = self.median;
+        let median = self.median && k < DRAW0;
+        if self.u.len() > 512 {
+            self.u.clear();
+        }
         let u = self.u.entry(k).or_default();
         if u.len() < need || u.is_empty() {
             let mut rnd = PyRandom::from_i64(seed * 1000 + k as i64 + 1);
@@ -1536,6 +1524,8 @@ pub struct RunScratch {
     /// further before its ray can hit, how far it flies before its wheat is looked up again, and (per pass) whether it
     /// needs the full step.
     bfree: Vec<f64>,
+    /// Move every ball every pass (tests: the lazy flights give the same harvest).
+    pub no_lazy: bool,
     bextra: Vec<f64>,
     bwin: Vec<f64>,
     bslow: Vec<u8>,
@@ -1588,6 +1578,13 @@ fn ifloor(v: f64) -> i64 {
 const FLIGHT_EPS: f64 = 1e-6;
 const FLIGHT_CORNER: f64 = 1e-7;
 const FLIGHT_MAX: f64 = 100.0;
+/// The same margins for f32 movement (Pack.exact32): a flight's f32 sums drift by up to half an ulp a step, in the same
+/// direction every step at worst (1.91e-6 at 32 to 64 world units): under 8.3e-4 in FLIGHT_STEPS32 steps, where a flight
+/// is cut. Below SKIN, so a ball that has just bounced (SKIN off the face) flies at once. FLIGHT_DISC32: how much the drift
+/// can change a circle's discriminant.
+const FLIGHT_EPS32: f64 = 8.7e-4;
+const FLIGHT_STEPS32: f64 = 430.0;
+const FLIGHT_DISC32: f64 = 4.0 * FLIGHT_EPS32;
 
 /// How far a worker at (x, y) flying along (dx, dy) goes before a step of run_full's ray cast could hit something or the
 /// worker could leave the board: a lower bound, so a step that ends before it is exactly `position += direction x
@@ -1596,8 +1593,10 @@ const FLIGHT_MAX: f64 = 100.0;
 /// in a cell whose pickup lookup lists a wheat field that still holds stock (wlive > 0).
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn free_flight(p: &Pack, alive: &[u8], wlive: &[u16], x: f64, y: f64, dx: f64, dy: f64, seen: &mut Option<&mut Seen>) -> (f64, f64) {
+fn free_flight(p: &Pack, alive: &[u8], wlive: &[u16], x: f64, y: f64, dx: f64, dy: f64, step: f64, seen: &mut Option<&mut Seen>) -> (f64, f64) {
     let (gx0, gy0, gw, gh) = (p.gx0, p.gy0, p.gw, p.gh);
+    let f32_ = p.exact32;
+    let (eps, corner) = if f32_ { (FLIGHT_EPS32, FLIGHT_EPS32) } else { (FLIGHT_EPS, FLIGHT_CORNER) };
     // a lower bound: the inverses' rounding is far below the margins
     const INV_TILE: f64 = 1.0 / TILE;
     let mut cx = ifloor(x * INV_TILE + 0.5);
@@ -1609,7 +1608,7 @@ fn free_flight(p: &Pack, alive: &[u8], wlive: &[u16], x: f64, y: f64, dx: f64, d
     }
     let (ix, iy) = (1.0 / dx, 1.0 / dy); // infinite for a ray along an axis: not used then
     let less = |a: f64, b: f64| if a < b { a } else { b };
-    let mut lim = FLIGHT_MAX;
+    let mut lim = if f32_ { FLIGHT_STEPS32 * step } else { FLIGHT_MAX };
     if dy > 0.0 {
         lim = less((p.top - y) * iy, lim);
     } else if dy < 0.0 {
@@ -1644,6 +1643,13 @@ fn free_flight(p: &Pack, alive: &[u8], wlive: &[u16], x: f64, y: f64, dx: f64, d
         let bq = ox * dx + oy * dy;
         let cq = ox * ox + oy * oy - p.cr[c] * p.cr[c];
         let disc = bq * bq - cq;
+        if f32_ {
+            // outside and clearly leaving, or too far off the line whatever the drift: never; else the earliest touch
+            if disc < -FLIGHT_DISC32 || (cq > 0.0 && bq > 0.05) {
+                return f64::INFINITY;
+            }
+            return (-bq - (disc + FLIGHT_DISC32).max(0.0).sqrt()).max(0.0);
+        }
         if disc < -FLIGHT_EPS {
             return f64::INFINITY;
         }
@@ -1723,7 +1729,7 @@ fn free_flight(p: &Pack, alive: &[u8], wlive: &[u16], x: f64, y: f64, dx: f64, d
             }
         }
         first = false;
-        if sx != 0 && sy != 0 && (tmx - tmy).abs() * cross < FLIGHT_CORNER {
+        if sx != 0 && sy != 0 && (tmx - tmy).abs() * cross < corner {
             let t = if tmx < tmy { tmx } else { tmy };
             if t < lim {
                 lim = t;
@@ -1742,7 +1748,7 @@ fn free_flight(p: &Pack, alive: &[u8], wlive: &[u16], x: f64, y: f64, dx: f64, d
     }
     if walls && near_wall {
         for b in p.wl.as_chunks::<4>().0 {
-            let (x0, y0, x1, y1) = (b[0] - FLIGHT_EPS, b[1] - FLIGHT_EPS, b[2] + FLIGHT_EPS, b[3] + FLIGHT_EPS);
+            let (x0, y0, x1, y1) = (b[0] - eps, b[1] - eps, b[2] + eps, b[3] + eps);
             let (mut ta, mut tb) = (f64::NEG_INFINITY, f64::INFINITY);
             if dx != 0.0 {
                 let (u, v) = ((x0 - x) * ix, (x1 - x) * ix);
@@ -1763,7 +1769,7 @@ fn free_flight(p: &Pack, alive: &[u8], wlive: &[u16], x: f64, y: f64, dx: f64, d
             }
         }
     }
-    ((lim - FLIGHT_EPS).max(0.0), (t_wheat - FLIGHT_EPS).max(0.0))
+    ((lim - eps).max(0.0), (t_wheat - eps).max(0.0))
 }
 
 /// The wheat pickup ahead of a worker at (x, y) flying along (dx, dy) with pickup radius pr: (enter, leave). enter: how
@@ -1772,7 +1778,8 @@ fn free_flight(p: &Pack, alive: &[u8], wlive: &[u16], x: f64, y: f64, dx: f64, d
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn wheat_ahead(p: &Pack, wheat: &mut Vec<usize>, held: &[i32], x: f64, y: f64, dx: f64, dy: f64, pr: f64) -> (f64, f64) {
-    let r = pr + FLIGHT_EPS;
+    let eps = if p.exact32 { FLIGHT_EPS32 } else { FLIGHT_EPS };
+    let r = pr + eps;
     let (mut enter, mut leave) = (f64::INFINITY, 0.0f64);
     let (ix, iy) = (1.0 / dx, 1.0 / dy);
     let mut q = 0;
@@ -1890,8 +1897,13 @@ pub fn run_full(
     bwin.clear();
     bslow.clear();
     // the flight cast (free_flight): off where a step does more than move and hit, or a building's collider can come
-    // back (the town tick's regrowth), or every step is wanted (a memory trace's log, the f32 cast)
-    let fly = !p.exact32 && sc.log.is_none() && p.tick.is_none() && !sc.no_fly;
+    // back (the town tick's regrowth), or every step is wanted (a memory trace's log)
+    let fly = sc.log.is_none() && p.tick.is_none() && !sc.no_fly;
+    // fixed frame times and nobody looking at positions in between: a ball in flight is left alone until the pass its
+    // flight ends (bdue), then moved there in one go by the same per-pass additions (blast: the passes it has moved)
+    let lazy = fly && !trace && p.jit == 0.0 && p.fdbl == 0.0 && p.ftri == 0.0 && sc.frames.is_empty() && !sc.no_lazy;
+    let (mut bdue, mut blast): (Vec<u64>, Vec<u64>) = (Vec::new(), Vec::new());
+    let (mut pass_no, mut min_due) = (0u64, 0u64);
     let wheat = &mut sc.wheat;
     wheat.clear();
     wheat.extend((0..n).filter(|&i| kind[i] == 3));
@@ -2049,6 +2061,9 @@ pub fn run_full(
             bextra.push(-1.0);
             bwin.push(0.0);
             bslow.push(1);
+            bdue.push(pass_no);
+            blast.push(pass_no);
+            min_due = pass_no;
             btouch.push(Vec::new());
             bw.push(nxt);
             if let Some(ps) = paths.as_mut() {
@@ -2061,20 +2076,40 @@ pub fn run_full(
             nxt += 1;
         }
         for _pass in 0..npass {
-            if fly {
+            if lazy {
+                pass_no += 1;
+                if min_due >= pass_no {
+                    continue;
+                }
+            } else if fly {
                 let m = bx.len();
                 let (bx, by, bdx, bdy) = (&mut bx[..m], &mut by[..m], &bdx[..m], &bdy[..m]);
                 let (bsp, bfree, bslow) = (&bsp[..m], &mut bfree[..m], &mut bslow[..m]);
                 let mut slow_n = 0u32;
-                for k in 0..m {
-                    let d = bsp[k] * pdt;
-                    let f = d < bfree[k];
-                    let a = if f { d } else { 0.0 };
-                    bx[k] += bdx[k] * a;
-                    by[k] += bdy[k] * a;
-                    bfree[k] -= a;
-                    bslow[k] = !f as u8;
-                    slow_n += !f as u32;
+                if p.exact32 {
+                    // MoveBalls: the step in f32, per component aim x dist + pos (as the slow path's tx_, ty_)
+                    let pdt = pdt as f32;
+                    for k in 0..m {
+                        let d = (bsp[k] as f32) * pdt;
+                        let f = (d as f64) < bfree[k];
+                        let a = if f { d } else { 0.0 };
+                        bx[k] = ((bdx[k] as f32) * a + bx[k] as f32) as f64;
+                        by[k] = ((bdy[k] as f32) * a + by[k] as f32) as f64;
+                        bfree[k] -= a as f64;
+                        bslow[k] = !f as u8;
+                        slow_n += !f as u32;
+                    }
+                } else {
+                    for k in 0..m {
+                        let d = bsp[k] * pdt;
+                        let f = d < bfree[k];
+                        let a = if f { d } else { 0.0 };
+                        bx[k] += bdx[k] * a;
+                        by[k] += bdy[k] * a;
+                        bfree[k] -= a;
+                        bslow[k] = !f as u8;
+                        slow_n += !f as u32;
+                    }
                 }
                 if slow_n == 0 {
                     continue;
@@ -2082,7 +2117,36 @@ pub fn run_full(
             }
             let mut k = 0usize;
             while k < bx.len() {
-                if fly && bslow[k] == 0 {
+                if lazy {
+                    if bdue[k] >= pass_no {
+                        k += 1;
+                        continue;
+                    }
+                    let steps = pass_no - 1 - blast[k];
+                    if steps > 0 {
+                        if p.exact32 {
+                            let d = (bsp[k] as f32) * (pdt as f32);
+                            let (cx, cy) = ((bdx[k] as f32) * d, (bdy[k] as f32) * d);
+                            let (mut x, mut y) = (bx[k] as f32, by[k] as f32);
+                            for _ in 0..steps {
+                                x += cx;
+                                y += cy;
+                            }
+                            (bx[k], by[k]) = (x as f64, y as f64);
+                            bfree[k] -= steps as f64 * d as f64;
+                        } else {
+                            let d = bsp[k] * pdt;
+                            let (cx, cy) = (bdx[k] * d, bdy[k] * d);
+                            let (mut x, mut y) = (bx[k], by[k]);
+                            for _ in 0..steps {
+                                x += cx;
+                                y += cy;
+                            }
+                            (bx[k], by[k]) = (x, y);
+                            bfree[k] -= steps as f64 * d;
+                        }
+                    }
+                } else if fly && bslow[k] == 0 {
                     k += 1;
                     continue;
                 }
@@ -2113,7 +2177,7 @@ pub fn run_full(
                         let mut ray = bfree[k] + bextra[k];
                         if ray < 0.0 {
                             let wheat_at;
-                            (ray, wheat_at) = free_flight(p, alive, wlive, x, y, dx, dy, &mut seen);
+                            (ray, wheat_at) = free_flight(p, alive, wlive, x, y, dx, dy, step, &mut seen);
                             let free = if btouch[k].is_empty() && wheat_at < ray { wheat_at } else if btouch[k].is_empty() { ray } else { 0.0 };
                             bfree[k] = free;
                             bextra[k] = ray - free;
@@ -2722,9 +2786,23 @@ pub fn run_full(
                     bextra.remove(k);
                     bwin.remove(k);
                     bslow.remove(k);
+                    if lazy {
+                        bdue.remove(k);
+                        blast.remove(k);
+                    }
                 } else {
+                    if lazy {
+                        // the passes it can fly: while the step is shorter than what is left of the flight
+                        let d = if p.exact32 { ((bsp[k] as f32) * (pdt as f32)) as f64 } else { bsp[k] * pdt };
+                        let n = if bfree[k] > d { (bfree[k] / d * (1.0 - 1e-9)).floor() as u64 } else { 0 };
+                        blast[k] = pass_no;
+                        bdue[k] = pass_no + n;
+                    }
                     k += 1;
                 }
+            }
+            if lazy {
+                min_due = bdue.iter().copied().min().unwrap_or(u64::MAX);
             }
         }
         t += dt;
@@ -3073,8 +3151,9 @@ pub fn ensemble_stock_trap(
     let mut sc = RunScratch::default();
     let mut results: Vec<RunCore> = Vec::with_capacity(ls.len());
     for (k, &(lx, [ax, ay])) in ls.iter().enumerate() {
-        let mut r = PyRandom::from_i64(seed * 1000 + k as i64 + 1);
-        let stock = sample_stock(stock_params, if field.expected { None } else { Some(&mut r) });
+        let k_ = if field.draw > 0 { (DRAW0 + field.draw as usize) as i64 } else { k as i64 };
+        let mut r = PyRandom::from_i64(seed * 1000 + k_ + 1);
+        let stock = sample_stock(stock_params, if field.expected && field.draw == 0 { None } else { Some(&mut r) });
         for i in 0..n {
             held[i] = match stock.get(&i) {
                 Some(v) => i32_of(v.trunc().max(0.0)),
@@ -3300,6 +3379,29 @@ pub fn rot_edges(cells: &[(i64, i64)], centre: (f64, f64), rot: i64) -> Vec<((i6
         }
     }
     out
+}
+
+/// A circle building's collider radius; with exact_f32 a rotated one's is circle_radius32.
+fn circle_radius(gd: &GameData, b: &Bld, exact_f32: bool) -> f64 {
+    let r = gd.def(&b.ty).tile_size.unwrap_or([1, 1])[0] as f64 * HALF;
+    if exact_f32 && b.rot.rem_euclid(4) != 0 {
+        circle_radius32(r, b.rot) as f64
+    } else {
+        r
+    }
+}
+
+/// rot_edges of a rotated box or polygon building (FieldOpts.exact_f32): a BoxCollider2D (collider 0) is the whole
+/// rotated footprint box (tile size x 1.125, centred like centre()), whatever cells its grid marks; a polygon follows
+/// the cells.
+fn building_edges(gd: &GameData, b: &Bld) -> Vec<((i64, i64, u8), [f32; 4])> {
+    let fp = gd.footprint(&b.ty, b.rot);
+    let cs: Vec<(i64, i64)> = if gd.def(&b.ty).collider == Some(0) {
+        (b.x..b.x + fp.w).flat_map(|x| (b.y..b.y + fp.h).map(move |y| (x, y))).collect()
+    } else {
+        cells_of(gd, b)
+    };
+    rot_edges(&cs, centre(gd, b), b.rot)
 }
 
 /// A speed multiplier in f32 as the game computes it from its whole percentage: bonus x 0.01f + 1f.
@@ -3893,8 +3995,13 @@ mod tests {
                         (l[i].x, l[i].y, l[i].rot) = q;
                     }
                 }
-                let field = Field::new(&gd, &l, &st.tiles, &town, None, &ctx.field_opts());
+                // the search's f64 movement, and the game's f32 (PackBuilder moving the buildings in both)
+                for exact_f32 in [false, true] {
+                let fo = FieldOpts { exact_f32, ..ctx.field_opts() };
+                let field = Field::new(&gd, &l, &st.tiles, &town, None, &fo);
                 let p = pack(&field, &crew, None, ce, sm);
+                let fl = FieldOpts { frame_dt: Some(1.0 / 240.0), fps: Some(240.0), frame_jitter: Some(0.0), frame_double: Some(0.0), frame_triple: Some(0.0), ..fo.clone() };
+                let pl = pack(&Field::new(&gd, &l, &st.tiles, &town, None, &fl), &crew, None, ce, sm);
                 let (mut a, mut b) = (RunScratch::default(), RunScratch { no_fly: true, ..Default::default() });
                 for k in 0..6u64 {
                     let x = rnd.uniform(xr.0, xr.1);
@@ -3911,6 +4018,15 @@ mod tests {
                         }
                     }
                     runs += 1;
+                    // fixed frame times: lazy flights == every ball moved every pass == no flights
+                    let (mut d, mut e) = (RunScratch { no_lazy: true, ..Default::default() }, RunScratch::default());
+                    let (mut sd, mut se) = (Seen::new(&p), Seen::new(&p));
+                    let re = run_full(&pl, x, cos(t), sin(t), k, false, None, &mut e, Some(&mut se), None);
+                    let rd = run_full(&pl, x, cos(t), sin(t), k, false, None, &mut d, Some(&mut sd), None);
+                    let rf = run_full(&pl, x, cos(t), sin(t), k, false, None, &mut b, None, None);
+                    assert_eq!(format!("{re:?}"), format!("{rd:?}"), "{} lazy, launch x {x} at {t}", sp.display());
+                    assert_eq!(format!("{re:?}"), format!("{rf:?}"), "{} lazy against no flights, launch x {x} at {t}", sp.display());
+                }
                 }
             }
         }
@@ -3925,8 +4041,59 @@ mod tests {
         }
     }
 
-    /// Deterministic scoring (ScoreCtx.deterministic): scripted aim is one harvest at the exact aim, on score and check
-    /// alike, the same whatever the run seed; a Gold Mine's hits count their mean (the sampled gold averages to it);
+    /// PackBuilder in f32 (exact_f32): after every movable building swapped places or turned, build() gives the pack a
+    /// new Field gives: the rotated buildings' edges and the rotated circles' radii too.
+    #[test]
+    fn pack_builder_f32() {
+        use crate::layout::{ctx_for, ScoreOpts};
+        use crate::score::build_start;
+        use std::path::PathBuf;
+        use std::sync::Arc;
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let Ok(g) = std::fs::read_to_string(repo.join("web/app/src/data/gamedata.json")) else { return };
+        let gd = Arc::new(GameData::from_json_str(&g).unwrap());
+        for name in ["town-1522", "town-1819", "demo"] {
+            let Ok(sv) = std::fs::read_to_string(repo.join(format!("data/fixtures/bench/{name}.json"))) else { return };
+            let town = Arc::new(Town::from_value(serde_json::from_str(&sv).unwrap()).unwrap());
+            let o = ScoreOpts::default();
+            let ctx = ctx_for(gd.clone(), town.clone(), &o);
+            let st = build_start(&ctx, &o.start_opts()).unwrap();
+            let mut l = st.start.clone();
+            let crew = crew_from_save(&town, &[], None);
+            let (ce, sm) = town_bonuses(&gd, &l, None);
+            let fo = FieldOpts { exact_f32: true, ..ctx.field_opts() };
+            let mut pb = PackBuilder::new(&gd, &Field::new(&gd, &l, &st.tiles, &town, None, &fo), &l, &crew, ce, sm);
+            // (a partial circle too: the Guild Hall's and the Ball House's overlay cells)
+            let turned: Vec<usize> = (0..l.len())
+                .filter(|&i| cells_of(&gd, &l[i]).len() == 1 || l[i].rot == 2 || partial_circle(&gd, &l[i].ty))
+                .collect();
+            for (k, &i) in turned.iter().enumerate() {
+                let mut b = l[i].clone();
+                b.rot = if cells_of(&gd, &l[i]).len() == 1 || partial_circle(&gd, &l[i].ty) { (k % 4) as i64 } else { 0 };
+                // (a partial circle's cells turn with it: only where they are free, as in a search)
+                let cs = cells_of(&gd, &b);
+                if (0..l.len()).all(|j| j == i || cells_of(&gd, &l[j]).iter().all(|c| !cs.contains(c))) {
+                    l[i] = b;
+                }
+            }
+            let p = pb.build(&gd, &l);
+            let q = pack(&Field::new(&gd, &l, &st.tiles, &town, None, &fo), &crew, None, ce, sm);
+            assert!(!q.redge.is_empty());
+            assert_eq!((&p.cr, &p.cx, &p.cy), (&q.cr, &q.cx, &q.cy), "{name}");
+            assert_eq!(p.grid, q.grid, "{name}: grid");
+            let ov: Vec<_> = (0..p.ov.len()).filter(|&c| p.ov[c] != q.ov[c]).map(|c| (c, p.ov[c], q.ov[c], p.grid[c])).collect();
+            assert!(ov.is_empty(), "{name}: overlay cells (cell, built, fresh, grid) {ov:?}");
+            let sorted = |p: &Pack| {
+                let mut v: Vec<_> = p.redge.iter().map(|(k, e)| (*k, e.map(f32::to_bits))).collect();
+                v.sort();
+                v
+            };
+            assert_eq!(sorted(&p), sorted(&q), "{name}");
+        }
+    }
+
+    /// Deterministic scoring (ScoreCtx.deterministic): scripted aim is one harvest at the exact aim on the score (the
+    /// check keeps its 64 runs), the same whatever the run seed; a Gold Mine's hits count their mean (the sampled gold averages to it);
     /// human aim keeps its runs and spread.
     #[test]
     fn deterministic_scoring() {
@@ -3949,7 +4116,12 @@ mod tests {
         let runs8 = score_runs(&ctx);
         ctx.deterministic = true;
         assert!(runs8 > 1 && score_runs(&ctx) == 1);
-        assert_eq!(with_runs(&ctx, Some(64), None, || score_runs(&ctx)), 1);
+        // helper aim (4 Dec): the check too is the one exact run; hand aim keeps its 64
+        with_runs(&ctx, Some(64), None, || {
+            assert!(score_runs(&ctx) == 1 && ctx.det() && aim_spec_of(&ctx, None).deg == 0.0 && ctx.field_opts().expected);
+            with_aim(&ctx, AimMode::Human, None, || assert!(score_runs(&ctx) == 64 && !ctx.det() && !ctx.field_opts().expected));
+        });
+        assert!(ctx.field_opts().exact_f32);
         assert_eq!((aim_spec_of(&ctx, None).deg, aim_spec_of(&ctx, None).x), (0.0, 0.0));
         with_aim(&ctx, AimMode::Human, None, || {
             assert!(score_runs(&ctx) > 1 && aim_spec_of(&ctx, None).deg == HUMAN_AIM_DEG && !ctx.det());

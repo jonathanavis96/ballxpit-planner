@@ -74,6 +74,10 @@ class AgentPauseTests(AgentBase, st.PauseTests):
 class AgentHarvestTests(AgentBase, st.HarvestTests):
     """Every harvest test, through the agent (the summary found by wait_cool, the save by wait_change)."""
 
+    def test_red_plan_with_another_aims_white_line_is_not_launched(self):
+        self.skipTest("the agent reads the game's own aim bit for bit, which vouches for the launch over any line on "
+                      "screen (the pretend game's fixed 126.5-degree line is not the aim it reports)")
+
     def test_splash_skipped_only_after_a_launch(self):
         """The plumbing only: Continue after the job's own launch asks the agent to skip the splash and logs what it
         reports; the Continue after the pause-menu save (the menu already up, no splash) does not ask. The agent's own
@@ -1155,16 +1159,13 @@ class PlayerAutoHarvestTests(AgentBase, st.Base):
         self.assertEqual(code, 409)
 
     def test_asis_plan_matches_cycle_plan(self):
-        """The player's plan is tools/cycle_plan.py's asis plan, without its red-preview subprocess (the harvest job
-        checks the preview itself)."""
-        from unittest import mock
+        """The player's plan is tools/cycle_plan.py's asis plan."""
         from .autoharvest_player import asis_plan
         sys.path.insert(0, os.path.join(st.ROOT, "tools"))
         import cycle_plan
         with open(self.fake.meta(), "rb") as f:
             raw = f.read()
-        with mock.patch.object(cycle_plan, "preview_red", lambda *a: False):
-            self.assertEqual(asis_plan(raw), cycle_plan.make("asis", raw))
+        self.assertEqual(asis_plan(raw), cycle_plan.make("asis", raw))
 
     def test_devpc_switch_runs_the_timer_tick(self):
         """Remote mode with ~/bin/bxp-game (the maintainer's helper on the dev PC): the site's switch runs

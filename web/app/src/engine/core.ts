@@ -343,7 +343,7 @@ export function moveOrder(S: Loaded, layout: Layout, budgetMs: number): MoveOrde
   const { base, L } = buildLayout(S, layout, []);
   const name = new Map(base.map((b) => [b.id, bldView(S, b).name]));
   const r = S.eng.moveOrder('', L, base, budgetMs);
-  return { ok: r.ok, steps: r.steps.map((s) => ({ ...s, name: name.get(s.id) ?? '' })) as MoveStep[], ...(r.error ? { error: r.error } : {}) };
+  return { ok: r.ok, steps: r.steps.map((s) => ({ ...s, name: name.get(s.id) ?? '' })) as MoveStep[], shortest: !!r.shortest, ...(r.error ? { error: r.error } : {}) };
 }
 
 /** What the town makes per hour, in gold equivalents: resources + XP + build points (economy value), without the

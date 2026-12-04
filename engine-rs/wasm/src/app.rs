@@ -240,7 +240,7 @@ impl WasmEngine {
     }
 
     /// moveOrder(town, blds, base, budgetMs): the order of moves the game can follow from base to blds (order.rs), found
-    /// within budgetMs: {ok, steps: [{step, id, from, to, turns, parking}], error}.
+    /// within budgetMs: {ok, steps: [{step, id, from, to, turns, parking}], error, shortest}.
     #[wasm_bindgen(js_name = moveOrder)]
     pub fn move_order_js(&self, town_json: &str, blds_json: &str, base_json: &str, budget_ms: f64) -> Result<String, JsValue> {
         let town = self.town_of(town_json)?;

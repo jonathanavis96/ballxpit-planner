@@ -121,13 +121,13 @@ for (const [width, height] of (process.env.VIEWPORTS ?? '2560x1300,1440x900,1080
   await page.waitForSelector('.step-list li.is-active', { timeout: 15000 });
   // the player's buttons in view, as the player has them before pressing one (else the click itself would scroll)
   await page.evaluate(() => {
-    const b = document.querySelector('.player button[aria-label="Play the next step"]').getBoundingClientRect();
+    const b = document.querySelector('.guide .guide-next').getBoundingClientRect();
     scrollTo(0, Math.max(0, scrollY + b.top - innerHeight / 2));
   });
   await page.waitForTimeout(500);
   const play = { before: await page.evaluate(() => scrollY), pages: [], listTop: 0, activeShown: false };
   for (let k = 0; k < 14; k++) {
-    await press('.player button[aria-label="Play the next step"]');
+    await press('.guide .guide-next');
     await page.waitForTimeout(700);
     play.pages.push(await page.evaluate(() => scrollY));
   }

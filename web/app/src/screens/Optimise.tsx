@@ -6,7 +6,7 @@ import type { Evaluation, MoveOrder, MoveStep, SearchProgress } from '../engine'
 import { MetricTable } from '../components/Score';
 import { SearchLive, type Sample } from '../components/SearchLive';
 import { Legend } from '../components/Legend';
-import { BeforeAfter, gainCallouts, StatStrip, StepList, StepPlayer, Tabs, type TownByAim } from '../components/Plan';
+import { BeforeAfter, gainCallouts, StatStrip, StepGuide, StepList, Tabs, type TownByAim } from '../components/Plan';
 import { AimSwitch, GuideLegend, HarvestReplayView, NOW_LABEL, newLabel, townByAimOf } from '../components/Replay';
 import { Scene, SimWait, Stage } from '../components/Stage';
 import { BuildingIcon, UIIcon } from '../components/Icon';
@@ -15,8 +15,9 @@ import { signedScore, townOf, when } from '../lib/format';
 import { aimGuide, evaluateOnce, harvestFor, type HarvestBundle } from '../lib/replay';
 import { useAsync } from '../lib/useAsync';
 import { forgetFound } from '../lib/foundStore';
-import { groupSteps } from '../lib/steps';
-import { aimMode, econ, evaluation, keptFound, map, noReserve, proposal, proposalLaunch, reducedMotion, runSearch, saveLayout, scaffold, scoreOpts, optimiseTab, scoring, searching, searchScoreOpts, selected, showKeptFound, simFps, stopSearch, town } from '../state';
+import { groupSteps, stepReasons } from '../lib/steps';
+import { savePositions } from '../lib/saveCheck';
+import { aimMode, econ, evaluation, keptFound, map, noReserve, proposal, proposalLaunch, reducedMotion, runSearch, saveLayout, scaffold, scoreOpts, optimiseTab, readyHelper, scoring, searching, searchScoreOpts, selected, showKeptFound, simFps, stopSearch, town } from '../state';
 import { LaunchPanel } from '../components/Launch';
 import { ResultActions } from '../components/ResultActions';
 import { BuildingPicker } from '../components/BuildingPicker';
@@ -251,6 +252,10 @@ export function Optimise() {
   const seq = { value: order && order.for === prop ? order.value : null };
   const steps: MoveStep[] = useMemo(() => seq.value?.steps ?? [], [seq.value]);
   const groups = useMemo(() => groupSteps(m, steps), [m, steps]);
+  const reasons = useMemo(() => stepReasons(m, steps, groups), [m, steps, groups]);
+  // "Check my game": the helper reads the save on the game PC (read-only)
+  const hp = readyHelper.value;
+  const check = useMemo(() => (hp && prop ? () => savePositions(hp, m, prop.layout) : null), [hp, prop, m]);
 
   // one traced harvest each, both aim scores and the aim report. Neither depends on the aim mode (harvestFor): switching
   // "By hand" / "Helper aims" only changes which of the two is marked, so it is not in the keys
@@ -362,7 +367,8 @@ export function Optimise() {
             !seq.value ? <p class="muted pad">Working out an order of moves the game can follow…</p> : (
               <>
                 {!seq.value.ok ? <p class="warn-bar" role="status">{seq.value.error}</p> : null}
-                <StepPlayer map={m} base={m.buildings} steps={steps} groups={groups} overlays={overlays.value} active={active} setActive={setActive} />
+                {groups.length ? <StepGuide map={m} base={m.buildings} steps={steps} groups={groups} reasons={reasons} overlays={overlays.value} active={active} setActive={setActive} check={check} shortest={seq.value?.shortest} />
+                  : <p class="muted pad">Nothing moves.</p>}
               </>
             )
           ) : tab.value === 'aim' ? (

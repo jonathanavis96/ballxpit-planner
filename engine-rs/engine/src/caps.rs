@@ -20,8 +20,7 @@ pub const PROTOCOL: u32 = 2;
 /// | `walls-earn` | walls that earn (inert_bounce_penalty) |
 /// | `compact` | compact (frag_penalty) |
 /// | `market-floor` | the Market value floor (economy.market_floor) |
-/// | `red-preview` | launches the game previews red are never chosen (FirstBounce, preview_red) |
-/// | `red-preview-search` | the search itself never keeps a red-preview launch (search::AnnealOpts launch_rule) |
+/// | `no-red-filter` | no launch is excluded for a red aim preview (4 Dec); an older bxp has the filter |
 /// | `pocket-guard` | a new best that traps a worker is not kept (opts pocket_guard) |
 /// | `cover-traps` | the score's trap check and cover slots (opts trap_bounces, cover_slot_share; rules::cover_slots) |
 /// | `gatherer-hut` | the Gatherer's Hut mini-harvest (tools/gatherer_hut.py's relations layer; gatherer.rs) |
@@ -36,8 +35,7 @@ pub const RULES: &[&str] = &[
     "walls-earn",
     "compact",
     "market-floor",
-    "red-preview",
-    "red-preview-search",
+    "no-red-filter",
     "pocket-guard",
     "cover-traps",
     "gatherer-hut",

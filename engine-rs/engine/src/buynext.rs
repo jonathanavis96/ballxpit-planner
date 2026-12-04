@@ -1815,7 +1815,6 @@ fn relayout_seed(g: &G, town: &Arc<Town>, launch: &Launch, seed: u32, iters: u64
             tune: if movable.is_some() { None } else { Some(Tune { launch: ln.clone(), xr: launch_range(&tiles), mv: launch_move }) },
             movable: movable.map(|m| m.to_vec()),
             screen: screen_of(ctx, None),
-            launch_rule: Some(crate::rules::launch_rule(ctx, &l, &tiles, Some(ln.clone()))), // fixed: the launch when not tuned (movable)
             ..Default::default()
         },
         &mut |_| {},

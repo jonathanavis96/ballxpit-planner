@@ -472,7 +472,9 @@ export class PlanRefused extends Error {}
 /** One move of a layout's order: building `id` from (x, y, turn) to (x, y, turn). parking: out of the way for now. */
 export interface MoveStep { step: number; id: number; name: string; from: [number, number, number]; to: [number, number, number]; turns: number; parking: boolean }
 /** ok false: no order the game can follow was found in the time; the steps are the order that overlaps least. */
-export interface MoveOrder { ok: boolean; steps: MoveStep[]; error?: string }
+export interface MoveOrder { ok: boolean; steps: MoveStep[]; error?: string;
+  /** no order the game can follow has fewer moves (engine-rs order.rs: it meets the lower bound) */
+  shortest?: boolean }
 
 export interface AppEngine {
   /** What runs the numbers, for the footer ("Engine: ..."): after a load or a call, the engine that actually ran. */

@@ -129,3 +129,66 @@ export function frameAt(map: MapInfo, base: BuildingView[], steps: MoveStep[], T
 export function groupOf(groups: StepGroup[], unit: number): number {
   return groups.findIndex((g) => g.units.includes(unit));
 }
+
+// ---------------------------------------------------------------- why each step, and where the save is
+
+/** Each group's reason in a few words: what it makes room for, whose spot it takes, or that its spot is free. */
+export function stepReasons(map: MapInfo, steps: MoveStep[], groups: StepGroup[]): string[] {
+  const byId = new Map(map.buildings.map((b) => [b.id, b]));
+  const cells = (id: number, p: [number, number, number]) => {
+    const b = byId.get(id);
+    return new Set((b ? viewAt(map, b, p[0], p[1], (p[2] % 4) as Rot).cells : []).map(([x, y]) => `${x},${y}`));
+  };
+  const hits = (a: Set<string>, b: Set<string>) => { for (const k of a) if (b.has(k)) return true; return false; };
+  const name = (id: number) => byId.get(id)?.name ?? 'another building';
+  /** the first later move (of another building) that lands where move i stood */
+  const roomFor = (i: number, until = steps.length) => {
+    const from = cells(steps[i].id, steps[i].from);
+    for (let j = i + 1; j < until; j++) if (steps[j].id !== steps[i].id && hits(cells(steps[j].id, steps[j].to), from)) return steps[j].id;
+    return null;
+  };
+  /** the last earlier move (of another building) that left where move i lands */
+  const takes = (i: number) => {
+    const to = cells(steps[i].id, steps[i].to);
+    for (let j = i - 1; j >= 0; j--) if (steps[j].id !== steps[i].id && hits(cells(steps[j].id, steps[j].from), to)) return steps[j].id;
+    return null;
+  };
+  return groups.map((g) => {
+    const i = g.units[0];
+    if (g.kind === 'swap') return 'They trade places: one waits on a free spot';
+    if (g.kind === 'lift') { const r = roomFor(i); return r != null ? `Makes room for the ${name(r)}` : 'Clears the way for now'; }
+    if (g.kind === 'drop') return 'Back from its temporary spot';
+    const t = takes(i), r = roomFor(i);
+    if (t != null && r != null) return `Takes the ${name(t)}'s old spot, makes room for the ${name(r)}`;
+    if (t != null) return `The ${name(t)} has made room for it`;
+    if (r != null) return `Makes room for the ${name(r)}`;
+    return g.kind === 'turn' ? 'Faces its best way' : 'Its new spot is free';
+  });
+}
+
+/** Where the save stands against the order: `done` moves are in (the most that match), or null when the save matches
+ *  no point of it (`off`: the buildings that differ from the end). `at`: each moving building's spot in the save. */
+export interface SaveStep { done: number | null; off: number[] }
+
+/** The furthest point of the order the save's positions match (cells compared, so a turn the game shows the same is
+ *  the same). `at` holds the save's spot of every building of the order that is not where the order ends. */
+export function saveStep(map: MapInfo, base: BuildingView[], steps: MoveStep[], at: Map<number, [number, number, number]>): SaveStep {
+  const byId = new Map(base.map((b) => [b.id, b]));
+  const ids = [...new Set(steps.map((s) => s.id))];
+  const key = (id: number, p: [number, number, number]) => {
+    const b = byId.get(id);
+    return b ? viewAt(map, b, p[0], p[1], (((p[2] % 4) + 4) % 4) as Rot).cells.map(([x, y]) => `${x},${y}`).sort().join(' ') : '';
+  };
+  const end = positionsAfter(base, steps, steps.length);
+  const saved = new Map(ids.map((id) => [id, key(id, at.get(id) ?? end.get(id)!)]));
+  for (let n = steps.length; n >= 0; n--) {
+    const pos = positionsAfter(base, steps, n);
+    if (ids.every((id) => key(id, pos.get(id)!) === saved.get(id))) return { done: n, off: [] };
+  }
+  return { done: null, off: ids.filter((id) => saved.get(id) !== key(id, end.get(id)!)) };
+}
+
+/** The group a number of moves done ends: the groups wholly done. */
+export function groupsDone(groups: StepGroup[], moves: number): number {
+  return groups.filter((g) => g.units[g.units.length - 1] < moves).length;
+}

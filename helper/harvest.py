@@ -5,8 +5,9 @@ Steps (each one is a job step; any failure stops the job before the launch click
   1. read the save: the plan's launch (launch_exact) and worker order; every building the plan places must be in the
      save, as the layout writer resolves it (save_layout.resolve: a stale plan is refused), and the town must match
      the plan's positions (or --apply-layout writes them too; not with --keys, which never writes the save);
-  1b. the aim preview: a launch the game would draw red and disable (bxp preview in the town of the
-     save, after the plan's moves when they are written) is refused here, so nothing is written for it;
+  1b. the aim preview predicted (bxp preview in the town of the save, after the plan's moves when they are written):
+     logged only. A red preview refuses nothing (4 Dec; with --keys the launcher x is not the save's and must
+     be read from the preview line, so an unreadable line, red or not, still stops a --keys job);
   2. write the launch (mode "save", the default): if LastHarvestX / LastHarvestAim do not already hold the plan's
      launch, run the apply job with it (quit the game, Steam cloud check, full backup, write, relaunch, Continue).
      The game places the launcher at LastHarvestX; the saved aim lasts only until the first frame of harvest mode,
@@ -268,7 +269,7 @@ def validate(plan, o):
     marked NOT ACCEPTABLE unless o["force"]."""
     if not isinstance(plan, dict):
         raise save_layout.SaveError("plan must be a JSON object")
-    why = engine.problem()  # the red-launch check, the aim reading and the forecast run on it: no Python stand-in
+    why = engine.problem()  # the aim preview, the aim reading and the forecast run on it: no Python stand-in
     if why:
         raise save_layout.SaveError(f"this helper cannot harvest: {why}")
     why = plan_refusal(plan, o.get("force"))
@@ -448,12 +449,16 @@ def _after_launch_keep(game, job, o):
 
 
 def _no_preview_line(d):
-    """--model-aim may launch only when the frame shows no readable preview line.
+    """--model-aim (and a plan predicted red) may launch only when the frame shows no readable preview line.
     d: the aim check's read (tools/harvest_aim.read_bent or detect). Dots seen off the predicted bent line are evidence
     against the aim, not a short line, so they refuse. Red dots on screen are no evidence (scenery reads as red, 4 Dec
-    04:07); a really red preview is predicted (plan_red)."""
-    if d.get("ok") or d.get("plan_red"):
+    04:07), and a plan predicted red (plan_red) has no white line to read: that is no reason to refuse
+    (4 Dec), but a white line at the launcher (white_line: harvest_aim.detect) is an aim the plan does not
+    have."""
+    if d.get("ok"):
         return False
+    if d.get("plan_red"):
+        return not d.get("white_line")
     if d.get("few"):  # dots near the plan's preview were seen and checked (_few_dots_agree): they decide
         return False
     if d.get("method") == "bent":
@@ -463,10 +468,10 @@ def _no_preview_line(d):
 
 def _few_dots_agree(d, o):
     """The camera model may aim a preview with too few dots to fit (1-2 near the plan's predicted preview) when the
-    plan's predicted preview is white, the launcher x is the save's (mode "save") and every dot seen agrees with the
+    launcher x is the save's (mode "save") and every dot seen agrees with the
     plan's preview (tools/harvest_aim.check_few). The camera and view checks have passed before this is asked. Returns
     check_few's (ok, message, details); message "" when the frame is not such a case."""
-    if d.get("ok") or d.get("method") != "bent" or not d.get("few") or d.get("plan_red"):
+    if d.get("ok") or d.get("method") != "bent" or not d.get("few"):
         return False, "", {}
     ok, msg, info = ha.check_few(d, o["angle_tol"])
     if o["mode"] != "save":
@@ -503,10 +508,8 @@ def _run(game, job, plan, o):
                                           f"{list(differ.items())[:3]}). Apply the layout first, or run with "
                                           "--apply-layout to write it together with the launch")
 
-    # 1b. a launch the game would disable (red preview: BallPreview.SetAimDirWorker) is refused here, before step 2
-    # writes anything: a refusal at the aim (step 6) came after the write and left that launch in the save (3 Dec 09:27)
-    _refuse_red_launch(job, data, target if (differ and o["apply_layout"]) else {}, types, px_x, px_ang,
-                       o["mode"] == "save")
+    # 1b. the predicted aim preview, for the log: a red one refuses nothing (4 Dec)
+    _log_preview(job, data, target if (differ and o["apply_layout"]) else {}, types, px_x, px_ang)
 
     # 2. the launch through the save
     wrote = False
@@ -965,6 +968,8 @@ def _run(game, job, plan, o):
                 # within the x tolerance, so it is free then
                 d = ha.read_bent(png, calib, predict, px_x, aim_of(tg), x_prior=o["mode"] == "save")
                 ok, msg, info = ha.check_bent(d, px_x, aim_of(tg), o["x_tol_tiles"], o["angle_tol"])
+                if d.get("plan_red"):  # drawn red, so no dots to fit: a white line at the launcher is another aim
+                    d["white_line"] = bool(ha.detect(png, calib, expect_x=px_x).get("ok"))
             except Exception as e:  # a reader bug must not decide the launch: the straight check instead, said loudly
                 job.log(f"NOTE: the bent-preview reader failed ({type(e).__name__}: {e}); checking the first straight "
                         "segment only")
@@ -1051,14 +1056,16 @@ def _run(game, job, plan, o):
             job.ok("aim", f"MODEL AIM ({job.result['check']['aimed_by']}): {few_msg}; launching on the camera model, "
                           "launcher x written into the save")
         msg, ok = f"aimed by the {'aim read from the game' if tg.get('read') else 'camera model'}: {few_msg}", True
-    if (not ok and not few_msg and not job.aim_strict and o.get("model_aim") and o["mode"] == "save"  # checked dots (few_msg) decide
-            and _no_preview_line(d)):
+    if (not ok and not few_msg and not job.aim_strict and (o.get("model_aim") or d.get("plan_red")) and o["mode"] == "save"  # checked dots (few_msg) decide
+            # (the game's own aim, read bit for bit, is the check on a plan predicted red: no dots needed)
+            and (_no_preview_line(d) or (d.get("plan_red") and tg.get("read")))):
         job.result["check"]["model_aim"] = True
         src = "read aim" if tg.get("read") else "model"
-        job.result["check"]["aimed_by"] = f"{src}, no preview line (--model-aim)"
+        why = "the preview is drawn red" if d.get("plan_red") else "--model-aim"
+        job.result["check"]["aimed_by"] = f"{src}, no preview line ({why})"
         job.ok("aim", f"{src.upper()}{'' if tg.get('read') else ' AIM'}: no readable preview line ({msg}); launching on the "
                       f"{'aim read from the game' if tg.get('read') else 'camera model alone'}, launcher x written into the "
-                      "save (--model-aim)")
+                      f"save ({why})")
         ok = True
     if not ok:
         job.fail("aim", f"cursor at {tg['px']}: {msg}" + (f"; {few_msg}" if few_msg else "")
@@ -1337,7 +1344,7 @@ def _read_aim(job, reader, scorer, tg, plan_deg, retarget, neighbours, angle_tol
 class _AimScorer:
     """The plan forecast at a read aim against the plan's own: `bxp forecast` of this harvest from the save the game
     loaded, at the plan's exact angle, at the plan over the spread it was scored with, and at the read aim. Without a
-    forecast (the engine not built, a failure) an aim is kept unscored, and said so; a red preview is always bad."""
+    forecast (the engine not built, a failure) an aim is kept unscored, and said so."""
 
     def __init__(self, job, data, x, plan_aim, s0, t_save, reload_at, predict):
         self.job, self.data, self.x, self.plan_aim = job, data, x, tuple(plan_aim)
@@ -1378,13 +1385,6 @@ class _AimScorer:
         return self.memo[key]
 
     def _score(self, tg):
-        if self.predict is not None:
-            try:
-                red = bool(self.predict(self.x, tg["read"]["angle_deg"]).get("red"))
-            except Exception:  # the preview check after this says what the reader could not
-                red = False
-            if red:
-                return {"rate": "bad", "scored": True, "index": {}, "why": "would draw a red preview (the launch is disabled)"}
         bases = self._bases()
         if not bases:
             return {"rate": "bad" if self.needed else "good", "scored": False, "index": {}, "why": f"not scored ({self.why})"}
@@ -1661,35 +1661,20 @@ def _preview(job, data, name):
     return engine.Preview(p)
 
 
-def _refuse_red_launch(job, data, target, types, x_world, angle_deg, writes):
-    """Step 1b: fail before any write when the game would draw the plan's aim preview red and disable the launch
-    (bxp preview, the first hit a face looking straight down right at the launcher), in the town the harvest will launch
-    in: the save as it is, with the plan's moves applied when step 2 writes them (target). In mode
-    "save" (writes) a town the engine cannot build is refused too: the check cannot vouch for the launch, and only
-    the aim step after the write would see it otherwise. In mode "keys" nothing is written: the aim step's own read
-    still guards that case."""
-    town = data
-    if target:
-        try:
-            town, _ = save_layout.build(data, target, types)
-        except save_layout.SaveError as e:
-            job.fail("aim preview", f"the plan's layout cannot be built for the red-preview check ({e}); nothing written")
+def _log_preview(job, data, target, types, x_world, angle_deg):
+    """Step 1b: log what the engine predicts for the plan's aim preview (bxp preview), in the town the harvest will
+    launch in: the save as it is, with the plan's moves applied when step 2 writes them (target). Information only: a
+    red preview refuses nothing (4 Dec), nor does an engine that cannot build the town (the NOTE)."""
     try:
+        town = save_layout.build(data, target, types)[0] if target else data
         t0 = time.monotonic()
         with _preview(job, town, "save-red") as predict:
             red = bool(predict(x_world, angle_deg).get("red"))
     except Exception as e:
-        if writes:
-            job.fail("aim preview", f"the engine could not check the plan's aim preview before writing the launch "
-                                    f"({type(e).__name__}: {e}); nothing written")
-        job.log(f"NOTE: no red-preview check before the aim ({type(e).__name__}: {e}); nothing is written (keys)")
+        job.log(f"NOTE: the plan's aim preview was not predicted ({type(e).__name__}: {e})")
         return
-    if red:
-        job.fail("aim preview", f"the game would draw this launch's aim preview red and disable it (x "
-                                f"{x_world:.4f}, {angle_deg:.3f} degrees: the first hit is a face looking straight down "
-                                "right at the launcher, BallPreview.SetAimDirWorker); refused before writing anything")
-    job.log(f"aim preview: the plan's launch draws white in the town {'after the moves' if target else 'of the save'} "
-            f"({time.monotonic() - t0:.1f} s)")
+    job.log(f"aim preview: the plan's launch draws {'red (cosmetic, launching anyway)' if red else 'white'} in the town "
+            f"{'after the moves' if target else 'of the save'} ({time.monotonic() - t0:.1f} s)")
 
 
 def _preview_predictor(job, data):
@@ -1711,7 +1696,7 @@ def _preview_predictor(job, data):
 def _no_dots_near(d):
     """A bent-preview read that found no dot at all near the plan's predicted preview."""
     why = d.get("reason") or ""
-    return (d.get("method") == "bent" and not d.get("ok") and not d.get("plan_red") and not d.get("few")
+    return (d.get("method") == "bent" and not d.get("ok") and not d.get("few")
             and (why.startswith("no preview dots") or (why.startswith("only ") and "preview dots within" in why)))
 
 
