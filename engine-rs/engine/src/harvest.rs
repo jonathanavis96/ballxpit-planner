@@ -584,7 +584,10 @@ impl Field {
             }
             if rec.collider == Some(2) {
                 f.kind[i] = Some(Kind::Circ);
-                let c = (cx, cy, rec.tile_size.unwrap_or([1, 1])[0] as f64 * HALF);
+                let mut c = (cx, cy, rec.tile_size.unwrap_or([1, 1])[0] as f64 * HALF);
+                if opts.exact_f32 && b.rot.rem_euclid(4) != 0 {
+                    c.2 = circle_radius32(c.2, b.rot) as f64;
+                }
                 f.circ[i] = Some(c);
                 for (x, y) in circle_overlay_cells(gd, b, c) {
                     f.ov.entry(tkey(x, y)).or_insert(i);
@@ -1381,6 +1384,14 @@ pub struct RunScratch {
     pub frame_seed: Option<u64>,
     pub roll_seed: Option<u64>,
     pub log: Option<Vec<TraceEv>>,
+    /// The game's own resource stock (a memory trace's K lines), for checking each worker against the game on its own:
+    /// (frame index, building index, units held), by frame. From that frame on the building holds that stock every
+    /// frame (and is passed through when empty), whatever the replay's other workers took (their paths can already
+    /// differ from the game's). Empty: the replay's own stock.
+    pub alive_force: Vec<(usize, usize, i32)>,
+    /// With alive_force: the replay frame the game's harvest clock reached 0 in (its F lines), in place of the
+    /// replay's own clock (whose Master extensions follow the replay's takes).
+    pub end_frame: Option<usize>,
     bx: Vec<f64>,
     by: Vec<f64>,
     bdx: Vec<f64>,
@@ -1777,6 +1788,14 @@ pub fn run_full(
     let rolls = &sc.rolls;
     let launch_frames = &sc.launch_frames;
     let log = &mut sc.log;
+    let alive_force = &sc.alive_force;
+    let end_frame = sc.end_frame;
+    let mut af_i = 0usize;
+    let mut forced: Vec<i32> = if alive_force.is_empty() { Vec::new() } else { vec![-1; n] };
+    // alive_force: the frame of the replay's own last take from a building (a K line can lag that take by a frame or
+    // two: the game's held is read mid-frame); for FORCE_LAG frames after it the K lines do not overwrite its stock
+    const FORCE_LAG: usize = 10;
+    let mut own_take: Vec<usize> = if alive_force.is_empty() { Vec::new() } else { vec![usize::MAX; n] };
     let mut fi = 0usize;
     let mut roll_i = 0usize;
     let walls = !p.wl.is_empty();
@@ -1804,6 +1823,21 @@ pub fn run_full(
         if fi < frames.len() {
             dt = frames[fi];
             fi += 1;
+            if !forced.is_empty() {
+                while af_i < alive_force.len() && alive_force[af_i].0 < fi {
+                    let (_, j, a) = alive_force[af_i];
+                    if j < n {
+                        forced[j] = a;
+                    }
+                    af_i += 1;
+                }
+                for (j, &u) in forced.iter().enumerate() {
+                    if u >= 0 && !(own_take[j] != usize::MAX && fi <= own_take[j] + FORCE_LAG) {
+                        held[j] = u;
+                        alive[j] = u8::from(u > 0);
+                    }
+                }
+            }
         } else {
             if jit > 0.0 {
                 let z = splitmix(&mut frs);
@@ -2198,6 +2232,9 @@ pub fn run_full(
                                         mast_n[ri] += 1;
                                         clock += MASTER_SECS * ml as f64;
                                     }
+                                    if !own_take.is_empty() {
+                                        own_take[su] = fi;
+                                    }
                                     if held[su] <= 0 {
                                         alive[su] = 0;
                                     }
@@ -2536,7 +2573,7 @@ pub fn run_full(
         }
         t += dt;
         clock -= dt;
-        if clock <= 0.0 {
+        if end_frame.map(|e| fi > e).unwrap_or(clock <= 0.0) {
             for q in 0..bx.len() {
                 ends[bw[q]] = t;
                 if let Some(ps) = paths.as_mut() {
@@ -3022,6 +3059,19 @@ pub fn aggregate_runs<'r>(res_of: &[Option<String>], n: usize, results: impl Ite
 /// with their side faces exact, as in the game. (q and -q give the same matrix.)
 pub const ROT_Q: [(f32, f32); 4] = [(0.0, 1.0), (0.707_106_83, -0.707_106_83), (1.0, -4.371_139e-8), (-0.707_106_83, -0.707_106_83)];
 
+/// The radius Box2D gets for a CircleCollider2D under a rotated ColWrapper (FieldOpts.exact_f32): radius x the larger
+/// of the transform's lossy scale x / y. Unity takes the lossy scale as the diagonal of QuaternionToMatrix(Inverse(q)) x
+/// QuaternionToMatrix(q) (the world rotation-and-scale matrix with the rotation taken off again). With ROT_Q's
+/// quaternion one ulp above unit length that is m00 x m00 + m10 x m10 = 1.0000002 in f32 for rot 1 and 3 (exactly 1 for
+/// rot 2), so a rot 1 / rot 3 circle is 2 ulps larger: the Guild Hall #50 (rot 3, radius 1.125 -> 1.1250002) of the
+/// traced harvests of 3 Dec, whose first hits are bit-exact with this radius and with no other centre, radius or ball
+/// position within a few ulps (n-20261203-0640 workers 1 and 2).
+pub fn circle_radius32(r: f64, rot: i64) -> f32 {
+    let (m00, _, m10, _) = rot_matrix32(rot.rem_euclid(4) as usize);
+    let s = m00 * m00 + m10 * m10;
+    (r as f32) * s
+}
+
 /// ColWrapper's rotation matrix in f32 for rot (Unity's QuaternionToMatrix of ROT_Q): (m00, m01, m10, m11).
 fn rot_matrix32(rot: usize) -> (f32, f32, f32, f32) {
     let (z, w) = ROT_Q[rot];
@@ -3123,6 +3173,15 @@ fn exact_bounce(
             ((if dist > 0.0 { th / dist } else { 0.0 }) as f32, nx, ny)
         }
     };
+    let (npx, npy, ox, oy, left) = reflect32(x3, y3, ax, ay, d3, p2x, p2y, f, nx, ny);
+    (npx as f64, npy as f64, ox as f64, oy as f64, left as f64)
+}
+
+/// The f32 bounce after the hit (exact_bounce): the hit point (1 - f) p1 + f p2 (Box2D's b2World ray cast callback),
+/// the reflection k = (-n . aim) x -2, aim + k (-n), Vector2.normalized, the new position aim x 0.001 + hit, and the
+/// distance left (d minus the Vector3 length of the move). Returns (x, y, aim x, aim y, dist left).
+#[allow(clippy::too_many_arguments)]
+fn reflect32(x3: f32, y3: f32, ax: f32, ay: f32, d3: f32, p2x: f32, p2y: f32, f: f32, nx: f32, ny: f32) -> (f32, f32, f32, f32, f32) {
     let hx = (1.0 - f) * x3 + f * p2x;
     let hy = (1.0 - f) * y3 + f * p2y;
     let (mx, my) = (-nx, -ny);
@@ -3134,7 +3193,30 @@ fn exact_bounce(
     let npy = oy * (SKIN as f32) + hy;
     let (ex, ey) = (npx - x3, npy - y3);
     let left = d3 - (ex * ex + ey * ey + 0.0 * 0.0).sqrt();
-    (npx as f64, npy as f64, ox as f64, oy as f64, left as f64)
+    (npx, npy, ox, oy, left)
+}
+
+/// b2CircleShape::RayCast in f32: the ray from (x3, y3) along (rx, ry) = p2 - p1 against the circle (cx, cy, r): the
+/// fraction and the normal (b2Vec2::Normalize), or None when it misses (0 <= a <= 1).
+fn circle_cast32(x3: f32, y3: f32, rx: f32, ry: f32, cx: f32, cy: f32, r: f32) -> Option<(f32, f32, f32)> {
+    let (sx, sy) = (x3 - cx, y3 - cy);
+    let b = (sx * sx + sy * sy) - r * r;
+    let c = sx * rx + sy * ry;
+    let rr = rx * rx + ry * ry;
+    let sigma = c * c - rr * b;
+    if sigma < 0.0 || rr < f32::EPSILON {
+        return None;
+    }
+    let a = -(c + sigma.sqrt()) / rr;
+    let (mx, my) = (sx + a * rx, sy + a * ry);
+    let ln = (mx * mx + my * my).sqrt();
+    let (nx, ny) = if ln >= f32::EPSILON {
+        let inv = 1.0 / ln;
+        (mx * inv, my * inv)
+    } else {
+        (mx, my)
+    };
+    if (0.0..=1.0).contains(&a) { Some((a, nx, ny)) } else { None }
 }
 
 /// Box2D's f32 ray cast of one hit (Pack.exact32): the fraction along p1 -> p1 + cast_dir32(aim) x dist and the normal, for a box
@@ -3151,26 +3233,10 @@ fn frac32(p: &Pack, x: f64, y: f64, dx: f64, dy: f64, dist: f64, kind: u8, face:
     let (mut f, mut nx, mut ny) = (0.0f32, hnx as f32, hny as f32);
     let mut ok = false;
     if kind == 2 {
-        let (cx, cy, r) = (p.cx[circ] as f32, p.cy[circ] as f32, p.cr[circ] as f32);
-        let (sx, sy) = (x3 - cx, y3 - cy);
-        let b = (sx * sx + sy * sy) - r * r;
-        let c = sx * rx + sy * ry;
-        let rr = rx * rx + ry * ry;
-        let sigma = c * c - rr * b;
-        if sigma >= 0.0 && rr >= f32::EPSILON {
-            let a = -(c + sigma.sqrt()) / rr;
-            let (mx, my) = (sx + a * rx, sy + a * ry);
-            let ln = (mx * mx + my * my).sqrt();
-            if ln >= f32::EPSILON {
-                let inv = 1.0 / ln;
-                nx = mx * inv;
-                ny = my * inv;
-            } else {
-                nx = mx;
-                ny = my;
-            }
-            f = a;
-            ok = (0.0..=1.0).contains(&a);   // b2CircleShape::RayCast: 0 <= a <= maxFraction
+        // b2CircleShape::RayCast: 0 <= a <= maxFraction
+        if let Some(h) = circle_cast32(x3, y3, rx, ry, p.cx[circ] as f32, p.cy[circ] as f32, p.cr[circ] as f32) {
+            (f, nx, ny) = h;
+            ok = true;
         }
     } else if let (1, Some(e)) = (kind, edge) {
         // b2PolygonShape::RayCast: numerator dot(n, v - p1), denominator dot(n, p2 - p1)
@@ -3466,6 +3532,37 @@ mod tests {
                 let (wx, wy) = [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)][face as usize];
                 assert!(e[2] * wx + e[3] * wy > 0.999, "rot {r} face {face}: normal {:?} not outward", &e[2..]);
             }
+        }
+    }
+
+    /// A rotated circle collider's radius (circle_radius32) against the game: the Guild Hall #50 (rot 3, radius 1.125)
+    /// of n-20261203-0640, workers 1 and 2's first hits on it. The ball's f32 state before each hit (as the replay has
+    /// it, bit-exact to that point) gives the game's outgoing aim bits with the radius 2 ulps up (Unity's lossy scale
+    /// 1.0000002 of the rotated ColWrapper) and not with 1.125 itself. Rot 0 and rot 2 keep the radius as it is.
+    #[test]
+    fn rotated_circle_radius_matches_the_game() {
+        let r3 = circle_radius32(1.125, 3);
+        assert_eq!(r3.to_bits(), 1.125f32.to_bits() + 2);
+        assert_eq!(circle_radius32(1.125, 1), r3);
+        assert_eq!(circle_radius32(1.125, 2), 1.125);
+        assert_eq!(circle_radius32(1.125, 0), 1.125);
+        assert_eq!(circle_radius32(0.5625, 4), 0.5625);
+        // (x, y, aim x, aim y, dist, centre x, centre y) bits, then the game's outgoing aim bits
+        let cases: [([u32; 7], [u32; 2]); 2] = [
+            ([1097898096, 1065752260, 3208548298, 1059779063, 1032802444, 1096876032, 1071120384], [0x3f69c8e4, 0xbed09f0a]),
+            ([1098017762, 1068480446, 3208766785, 3207014265, 1021605619, 1096876032, 1071120384], [0x3e8a49f2, 0xbf767c44]),
+        ];
+        let out = |v: &[u32; 7], r: f32| {
+            let [x3, y3, ax, ay, d3, cx, cy] = v.map(f32::from_bits);
+            let (ux, uy) = cast_dir32(ax, ay);
+            let (p2x, p2y) = (x3 + ux * d3, y3 + uy * d3);
+            let (f, nx, ny) = circle_cast32(x3, y3, p2x - x3, p2y - y3, cx, cy, r).expect("hit");
+            let (_, _, ox, oy, _) = reflect32(x3, y3, ax, ay, d3, p2x, p2y, f, nx, ny);
+            [ox.to_bits(), oy.to_bits()]
+        };
+        for (v, game) in cases {
+            assert_eq!(out(&v, r3), game);
+            assert_ne!(out(&v, 1.125), game);
         }
     }
 

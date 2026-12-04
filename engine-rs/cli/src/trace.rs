@@ -116,6 +116,15 @@ pub fn cmd_trace(args: &[String]) -> i32 {
             sc.frames = frames.clone();
             sc.rolls = rolls.clone();
             sc.launch_frames = launch_frames.clone();
+            sc.alive_force = c["alive_force"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .map(|e| (e[0].as_u64().unwrap() as usize, e[1].as_u64().unwrap() as usize, e[2].as_i64().unwrap() as i32))
+                        .collect()
+                })
+                .unwrap_or_default();
+            sc.end_frame = c["end_frame"].as_u64().map(|e| e as usize);
             sc.log = Some(Vec::new());
             let r = hs::run_full(&p, lx, ax, ay, seed, want_paths, None, &mut sc, None, None);
             let log: Vec<Value> = sc.log.as_ref().unwrap().iter().map(ev_json).collect();

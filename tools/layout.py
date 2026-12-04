@@ -486,7 +486,7 @@ def aim_set(launch, runs, mode=None, seed=0, stratified=True):
 
 def score_runs():
     """Simulated harvests per evaluation of the score: harvest_runs (12) launches spread by the human aim (+-6
-    degrees), scripted_runs (8) by the helper's measured error in scripted aim (+-0.3 degrees, +-0.03 tile; it was
+    degrees), scripted_runs (8) by the helper's measured error in scripted aim (engine-rs's +-0.05 degrees, x exact; it was
     ONE exact harvest until 2 Dec evening, which tuned layouts to a knife edge of a chaotic path). Inside checking():
     CHECK_RUNS in both modes."""
     if CONF["opts"].get("check_runs"):
@@ -4223,6 +4223,14 @@ def selftest_trap_pick():
     return g
 
 
+def scripted_aim_label(engine="rust"):
+    """The scripted aim spread behind a plan's scores on the engine that searched it, for report lines: "+-0.05 deg" (x
+    exact) on Rust; "+-0.3 deg, x +-0.03 tile" on Python, whose scores keep harvest_sim's frozen spread."""
+    sp = aim_spec_of("scripted") if engine == "python" else forecast_spec("scripted")
+    tiles = sp["x"] / harvest_sim.TILE
+    return f"+-{sp['deg']:g} deg" + (f", x +-{tiles:g} tile" if tiles else "")
+
+
 def selftest_forecast_spec():
     """forecast_spec: scripted aim at engine-rs's measured spread whatever harvest_sim.AIM_MODES holds (a Python run),
     human aim as aim_spec_of."""
@@ -4231,6 +4239,8 @@ def selftest_forecast_spec():
         harvest_sim.AIM_MODES["scripted"] = {"deg": 0.3, "x": 0.03 * harvest_sim.TILE, "dist": "uniform"}
         sp, rs = forecast_spec("scripted"), rust_scripted_spread()
         g = rs is not None and sp == rs and sp["deg"] < 0.3 and forecast_spec("human") == aim_spec_of("human")
+        g = g and "0.3" not in scripted_aim_label() and scripted_aim_label().startswith(f"+-{rs['deg']:g} deg")
+        g = g and scripted_aim_label("python") == "+-0.3 deg, x +-0.03 tile"  # the spread its scores were made with
     finally:
         harvest_sim.AIM_MODES["scripted"] = saved
     print(("OK   " if g else "FAIL ") + f"forecast_spec: scripted at engine-rs's measured spread ({sp}) on a Python run "

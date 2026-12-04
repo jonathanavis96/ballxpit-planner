@@ -102,7 +102,7 @@ DEFAULT_OPTS = {
     "surplus_floor": 0.1,         # value share of a resource the stock in hand already covers
     "harvest_model": "sim",       # 'sim': simulate the harvest (tools/harvest_sim.py); 'reach': the old reach proxy
     "harvest_runs": 12,           # simulated harvests per evaluation (launches spread by the aim mode, sampled stock)
-    "scripted_runs": 8,           # ... in scripted aim (the helper's +-0.3 degree, +-0.03 tile error)
+    "scripted_runs": 8,           # ... in scripted aim (the helper's measured error, engine-rs's +-0.05 degree, x exact)
     "goal": "balanced",           # what the player is saving for (GOALS): its value is multiplied by goal_weight
     "goal_weight": 4.0,
     "site_min_bp": 0,             # build first: every build site needs min(this, points left) per simulated harvest

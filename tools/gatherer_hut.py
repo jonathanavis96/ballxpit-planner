@@ -13,7 +13,7 @@ bounces on its own hut. Its character stays home from the main harvest, as a Gol
 The model (three layers, each used where it is cheap enough):
 
   hut_runs / hut_proxy   the hut's runs in harvest_sim's mini mode (C core), its direction spread by the hut's aim
-                         mode (human: +-6 degrees, set by hand in the game; scripted: +-0.3, once a tool sets it), the
+                         mode (human: +-6 degrees, set by hand in the game; scripted: the measured +-0.05, once a tool sets it), the
                          tiles' stock sampled from the economy model. Two passes: the first with the stock the town's
                          idle model gives; the second with every tile the hut drains (it takes at least its regrowth)
                          holding only what regrows between the hut's own visits. Gold: a Gold Mine pays its first 100
