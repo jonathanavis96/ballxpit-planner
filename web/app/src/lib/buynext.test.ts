@@ -2,7 +2,7 @@
 // stopped reaching the engine when the panel replaced the old list), and a change to it changes the request, so the
 // panel runs again.
 import { describe, expect, it } from 'vitest';
-import { buyCostText, buyNextRequest, buyPhaseText, buyTimeText, goldAt, goldPos, goldRange, layoutChange, noIncomeWhy, plainWhy, rankRows, requestKey, runGold, shortWhy, trapText, upgradeLines } from './buynext';
+import { buyCostText, buyNextRequest, buyPhaseText, buyTimeText, goldAt, goldPos, goldRange, holdOrder, layoutChange, noIncomeWhy, plainWhy, rankRows, requestKey, runGold, shortWhy, trapText, upgradeLines } from './buynext';
 import type { MapInfo } from '../engine/types';
 
 const t = { num_harvests: 40, stats: { PlayTime: 36000 } };
@@ -126,5 +126,13 @@ describe('the stuck worker of the town now', () => {
       .toBe('With hand aim, a worker gets stuck in 3 of 12 simulated harvests of your town now (the longest: The Repentant, 12 s against the Boulder left of the Spa and the wall).');
     // an older engine: no pocket_runs, no trap
     expect(trapText({ aim: 'human', now: now(1) }, null, null)).toBe('With hand aim, a worker gets stuck in 1 of 12 simulated harvests of your town now.');
+  });
+});
+
+describe('hand aim: the first answer holds its order while the rest are checked', () => {
+  it('keeps each row where it was, a row filled in keeps its place, an unknown row goes last', () => {
+    const rows = [{ key: 'c' }, { key: 'new' }, { key: 'a' }, { key: 'b' }];
+    expect(holdOrder(rows, ['a', 'b', 'c']).map((r) => r.key)).toEqual(['a', 'b', 'c', 'new']);
+    expect(holdOrder(rows, []).map((r) => r.key)).toEqual(['c', 'new', 'a', 'b']);
   });
 });

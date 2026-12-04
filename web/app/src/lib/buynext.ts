@@ -63,6 +63,13 @@ export function rankRows(rows: BuyRow[], by: RankBy): BuyRow[] {
     || (by === 'gain' ? cmp(gain(b), gain(a)) : cmp(pay(a), pay(b)) || cmp(gain(b), gain(a))) || (a.key < b.key ? -1 : 1));
 }
 
+/** The rows in an order held from before (hand aim's first answer while the rest are checked closely: no row jumps while
+ *  it is filled in); a row the order does not know goes last, the others keep theirs. */
+export function holdOrder<T extends { key: string }>(rows: T[], order: string[]): T[] {
+  const at = new Map(order.map((k, i) => [k, i]));
+  return rows.map((r, i) => ({ r, i, k: at.get(r.key) ?? order.length + i })).sort((a, b) => a.k - b.k).map((x) => x.r);
+}
+
 /** The gold a run can bring with the Gold Mines that have a worker, from none of their gold (min) to every paying hit at
  *  its best roll (max): engine-rs's (economy.rs gold_range, sent with the economy info). Until it arrives, 0 to twice
  *  the average. */

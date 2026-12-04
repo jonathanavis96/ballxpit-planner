@@ -1022,6 +1022,9 @@ impl Fixed {
             ..Default::default()
         };
         ctx_opts.rules.value_basis = Some(opts.values.clone());
+        // a unit sells at what selling the town's daily income pays, day after day (economy::market_sustained), not at
+        // the next unit's price: one order of 10,000 stone drops it from 40 to 1 (4 Dec, director)
+        ctx_opts.rules.market_basis = Some("sustained".into());
         ctx_opts.rules.trap_bounces = Some(opts.trap_bounces);
         if opts.dead_penalty.is_some() {
             ctx_opts.rules.dead_penalty = opts.dead_penalty;
@@ -3756,6 +3759,9 @@ pub struct BuyNextOut {
     /// level and the sales that pay (market_advice). Shown, never pressed.
     pub values_gold: IndexMap<String, f64>,
     pub market_advice: Option<Value>,
+    /// Hand aim, the ranking so far once the first answer is in: (rows checked closely since, rows to check) of the
+    /// rest (fast_flow); None otherwise.
+    pub rest: Option<(usize, usize)>,
 }
 
 impl BuyNextOut {
@@ -3777,6 +3783,9 @@ impl BuyNextOut {
         // only when scored (BuyNextOpts::levels): tools/buy_next.py's JSON has none
         if !self.levels.is_empty() {
             j.as_object_mut().unwrap().insert("levels".into(), rows(&self.levels));
+        }
+        if let Some((done, total)) = self.rest {
+            j.as_object_mut().unwrap().insert("rest".into(), json!({"done": done, "total": total}));
         }
         j
     }
@@ -4181,6 +4190,18 @@ struct SoFar {
     base: Option<Arc<State>>,
     rows: IndexMap<String, ScoredD>,
     whole: Option<(Vec<BuyRow>, IndexMap<String, BuyResult>)>,
+    /// Hand aim's first answer while the rest are checked closely (fast_flow).
+    first: Option<First>,
+}
+
+/// The first answer of a hand-aim fast run (the best FAST_MAX checked closely, its order) and the other rows' close
+/// checks as they end, by the rough row's key.
+struct First {
+    rows: Vec<BuyRow>,
+    results: IndexMap<String, BuyResult>,
+    order: Vec<BuyStep>,
+    total: usize,
+    checked: IndexMap<String, ScoredD>,
 }
 
 impl Chan {
@@ -5094,6 +5115,51 @@ async fn rough_state(ch: &Chan, fid: Fid, town: &Arc<Town>, launch: &Launch, pha
     (v > SKIPPED_V).then(|| State { town: town.clone(), launch: ln, value: v, rates: rates.clone(), trapped: 0, check: v, check_rates: rates, sum })
 }
 
+/// The fast run's close check (Task::Deep, a hut plot placed then filled) of `sel`, on state st: one result per row,
+/// in its order. `after`: the work still ahead once it is done (Chan::ahead).
+async fn deep_check(ch: &Chan, g: &G<'_>, st: &Arc<State>, sel: Vec<BuyRow>, types: &[String], after: f64) -> Vec<Out> {
+    warm_ahead(ch, g, st, &sel.iter().map(|r| (r.clone(), types.to_vec())).collect::<Vec<_>>(), false, "deep").await;
+    // a hut plot (warm_on): placed, its fill's screens worked ahead in slices, then filled (score_deep's result)
+    let split = |r: &BuyRow| {
+        warm_on() && g.fid.fill_max > 1 && r.kind == "land" && r.ty.is_some() && r.chunk.flatten().is_some() && hut_heavy(&g.gd, &st.town, r)
+    };
+    let mut b = Batch::default();
+    let si = b.state(st);
+    for r in &sel {
+        b.tasks.push(if split(r) { Task::DeepPlace { st: si, row: r.clone() } } else { Task::Deep { st: si, row: r.clone(), types: types.to_vec() } });
+    }
+    ch.ahead.set(after);
+    let mut outs = run_p(ch, b, g, "deep").await;
+    let fills: Vec<(usize, (i64, i64), BuyRow, BuyResult, Option<f64>)> = sel
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| split(r))
+        .filter_map(|(p, r0)| match &outs[p] {
+            Out::Scored(Some((r, Some(res)))) => Some((p, r0.chunk.flatten().unwrap(), r.clone(), res.clone(), r0.bare_gain_h.flatten())),
+            _ => None,
+        })
+        .collect();
+    if !fills.is_empty() {
+        let mut b = Batch::default();
+        let si = b.state(st);
+        for (_, c, r, res, bare) in &fills {
+            for k in 0..WARM_N {
+                b.tasks.push(Task::WarmFill { st: si, chunk: *c, row: r.clone(), res: Some(res.clone()), types: types.to_vec(), bare: *bare, k, n: WARM_N });
+            }
+        }
+        run_p(ch, b, g, "deep").await;
+        let mut b = Batch::default();
+        let si = b.state(st);
+        for (_, c, r, res, bare) in &fills {
+            b.tasks.push(Task::Fill { st: si, chunk: *c, row: r.clone(), res: Some(res.clone()), types: types.to_vec(), bare: *bare });
+        }
+        for ((p, ..), o) in fills.iter().zip(run_p(ch, b, g, "deep").await) {
+            outs[*p] = o;
+        }
+    }
+    outs
+}
+
 /// About the work of a step of the order (Task::weight's harvests; its few tasks do not fill the cores: counted up).
 const ORDER_W: f64 = 900.0;
 
@@ -5125,78 +5191,45 @@ async fn fast_flow(ch: Rc<Chan>, f0: Arc<Fixed>, town: Arc<Town>, opts: BuyNextO
     // the second pass: the best by rank, then new buildings and land near break-even (they may pay re-laid)
     let margin = RELAID_MARGIN * rough.check.abs();
     // (the page ranks by either: the best by payback and by gain in turn)
-    // helper aim (one exact run each): every purchase is checked closely, so no row stays rough (4 Dec: "score
-    // ALL rows"; +0.6 s on his 16:33 save, 1.46 -> 2.07 s). Hand aim's close check is 64 harvests a row (+11.7 s there,
-    // 8.8 -> 20.5 s): the best FAST_MAX only, as before
+    // helper aim (one exact run each): every purchase is checked closely at once (4 Dec: "score ALL rows"; +0.6 s on
+    // his 16:33 save, 1.46 -> 2.07 s). Hand aim's close check is 64 harvests a row (+11.7 s there, 8.8 -> 20.5 s): the
+    // best FAST_MAX first, for a first answer as fast as before (its order with it, the ranking so far), then the rest,
+    // each row filled in as its check ends (BuyJob::so_far), the order again when its pool changed (4 Dec, director)
     let all = f0.pocket_n == 1;
-    let (top, max) = if all { (usize::MAX, usize::MAX) } else { (FAST_TOP, FAST_MAX) };
-    let mut sel: Vec<usize> = Vec::new();
-    for (x, y) in ranked_idx(&rows_q, false).into_iter().zip(ranked_idx(&rows_q, true)) {
-        for i in [x, y] {
-            if sel.len() < top && !sel.contains(&i) {
-                sel.push(i);
+    let pick = |top: usize, max: usize| -> Vec<usize> {
+        let mut sel: Vec<usize> = Vec::new();
+        for (x, y) in ranked_idx(&rows_q, false).into_iter().zip(ranked_idx(&rows_q, true)) {
+            for i in [x, y] {
+                if sel.len() < top && !sel.contains(&i) {
+                    sel.push(i);
+                }
             }
         }
-    }
-    let mut more: Vec<usize> = (0..rows_q.len())
-        .filter(|i| {
-            let r = &rows_q[*i];
-            matches!(r.kind.as_str(), "build" | "land") && !sel.contains(i) && r.skip.is_none() && r.gain_h.map(|x| x >= -margin).unwrap_or(false)
-                && (r.kind == "build" || r.ty.is_some())
-        })
-        .collect();
-    more.sort_by(|&a, &b| rows_q[b].gain_h.unwrap().partial_cmp(&rows_q[a].gain_h.unwrap()).unwrap_or(std::cmp::Ordering::Equal).then(a.cmp(&b)));
-    sel.extend(more);
-    sel.truncate(max);
+        let mut more: Vec<usize> = (0..rows_q.len())
+            .filter(|i| {
+                let r = &rows_q[*i];
+                matches!(r.kind.as_str(), "build" | "land") && !sel.contains(i) && r.skip.is_none() && r.gain_h.map(|x| x >= -margin).unwrap_or(false)
+                    && (r.kind == "build" || r.ty.is_some())
+            })
+            .collect();
+        more.sort_by(|&a, &b| rows_q[b].gain_h.unwrap().partial_cmp(&rows_q[a].gain_h.unwrap()).unwrap_or(std::cmp::Ordering::Equal).then(a.cmp(&b)));
+        sel.extend(more);
+        sel.truncate(max);
+        sel
+    };
+    let every = pick(usize::MAX, usize::MAX);
+    let sel = if all { every.clone() } else { pick(FAST_TOP, FAST_MAX) };
+    let rest: Vec<usize> = every.iter().copied().filter(|i| !sel.contains(i)).collect();
     let bundle: Vec<String> = {
         let mut v: Vec<&BuyRow> = rows_q.iter().filter(|r| r.kind == "build" && r.gain_h.is_some()).collect();
         v.sort_by(|a, b| b.gain_h.unwrap().partial_cmp(&a.gain_h.unwrap()).unwrap_or(std::cmp::Ordering::Equal).then(a.key.cmp(&b.key)));
         v.iter().take(BUNDLE_TYPES).filter_map(|r| r.ty.clone()).collect()
     };
     let types = fill_types(&g, &st.town, &bundle);
-    warm_ahead(ch, &g, &st, &sel.iter().map(|&i| (rows_q[i].clone(), types.clone())).collect::<Vec<_>>(), false, "deep").await;
-    // a hut plot (warm_on): placed, its fill's screens worked ahead in slices, then filled (score_deep's result)
-    let split = |r: &BuyRow| {
-        warm_on() && g.fid.fill_max > 1 && r.kind == "land" && r.ty.is_some() && r.chunk.flatten().is_some() && hut_heavy(&g.gd, &st.town, r)
-    };
-    let mut b = Batch::default();
-    let si = b.state(&st);
-    for &i in &sel {
-        b.tasks.push(if split(&rows_q[i]) {
-            Task::DeepPlace { st: si, row: rows_q[i].clone() }
-        } else {
-            Task::Deep { st: si, row: rows_q[i].clone(), types: types.clone() }
-        });
-    }
-    ch.ahead.set((deep_w - FAST_MAX as f64 * 900.0).max(0.0) + order_w);
-    let mut outs = run_p(ch, b, &g, "deep").await;
-    let fills: Vec<(usize, (i64, i64), BuyRow, BuyResult, Option<f64>)> = sel
-        .iter()
-        .enumerate()
-        .filter(|(_, &i)| split(&rows_q[i]))
-        .filter_map(|(p, &i)| match &outs[p] {
-            Out::Scored(Some((r, Some(res)))) => Some((p, rows_q[i].chunk.flatten().unwrap(), r.clone(), res.clone(), rows_q[i].bare_gain_h.flatten())),
-            _ => None,
-        })
-        .collect();
-    if !fills.is_empty() {
-        let mut b = Batch::default();
-        let si = b.state(&st);
-        for (_, c, r, res, bare) in &fills {
-            for k in 0..WARM_N {
-                b.tasks.push(Task::WarmFill { st: si, chunk: *c, row: r.clone(), res: Some(res.clone()), types: types.clone(), bare: *bare, k, n: WARM_N });
-            }
-        }
-        run_p(ch, b, &g, "deep").await;
-        let mut b = Batch::default();
-        let si = b.state(&st);
-        for (_, c, r, res, bare) in &fills {
-            b.tasks.push(Task::Fill { st: si, chunk: *c, row: r.clone(), res: Some(res.clone()), types: types.clone(), bare: *bare });
-        }
-        for ((p, ..), o) in fills.iter().zip(run_p(ch, b, &g, "deep").await) {
-            outs[*p] = o;
-        }
-    }
+    let rest_w = rest.len() as f64 * 900.0;
+    ch.ahead.set(ch.ahead.get() + rest_w);
+    let pick_rows = |ix: &[usize]| ix.iter().map(|&i| rows_q[i].clone()).collect::<Vec<BuyRow>>();
+    let outs = deep_check(ch, &g, &st, pick_rows(&sel), &types, (deep_w - FAST_MAX as f64 * 900.0).max(0.0) + order_w + rest_w).await;
     let mut rows: Vec<BuyRow> = Vec::new();
     let mut results: IndexMap<String, BuyResult> = IndexMap::new();
     let mut replaced: FxHashSet<usize> = FxHashSet::default();
@@ -5214,10 +5247,11 @@ async fn fast_flow(ch: Rc<Chan>, f0: Arc<Fixed>, town: Arc<Town>, opts: BuyNextO
     }
     finish_rows(&g, &st, rows.iter_mut());
     ch.log(format!("  the best {} checked closely ({:.1} s)", sel.len(), (now_ms() - t0) / 1000.0));
-    ch.ahead.set(order_w);
+    ch.ahead.set(order_w + rest_w);
     if opts.relaid {
         relaid(ch, &g, &st, &mut rows, &mut results, RELAID_FAST).await;
     }
+    let rest_rows = pick_rows(&rest);
     // a plot's other rough row goes when a close one stands for it
     let plots: FxHashSet<(i64, i64)> = rows.iter().filter_map(|r| r.chunk.flatten()).collect();
     for (i, mut r) in rows_q.drain(..).enumerate() {
@@ -5235,12 +5269,43 @@ async fn fast_flow(ch: Rc<Chan>, f0: Arc<Fixed>, town: Arc<Town>, opts: BuyNextO
     }
     ch.so.borrow_mut().whole = Some((rows.clone(), results.clone()));
     let t1 = now_ms();
-    ch.ahead.set(opts.steps.saturating_sub(2) as f64 * ORDER_W);
+    ch.ahead.set(opts.steps.saturating_sub(2) as f64 * ORDER_W + rest_w);
     let fqo = f0.with_fid(STEP).with_pocket0(0);
     let go = G::new(&fqo);
-    let ords = order(ch, &go, &st, &rows, &results, opts.steps).await;
-    ch.ahead.set(0.0);
+    let mut ords = order(ch, &go, &st, &rows, &results, opts.steps).await;
     ch.log(format!("  order ({:.1} s); {:.1} s in all", (now_ms() - t1) / 1000.0, (now_ms() - t0) / 1000.0));
+    // hand aim: the first answer stands (the ranking so far, with its order) while the rest are checked closely
+    let rest_rows: Vec<BuyRow> = rest_rows.into_iter().filter(|r| rows.iter().any(|x| x.key == r.key && x.rough == Some(true))).collect();
+    if !rest_rows.is_empty() {
+        let t2 = now_ms();
+        ch.so.borrow_mut().first = Some(First { rows: rows.clone(), results: results.clone(), order: ords.clone(), total: rest_rows.len(), checked: IndexMap::new() });
+        let pool0: Vec<String> = ranked_idx(&rows, false).into_iter().take(POOL).map(|i| rows[i].key.clone()).collect();
+        let outs = deep_check(ch, &g, &st, rest_rows.clone(), &types, 0.0).await;
+        for (r0, o) in rest_rows.iter().zip(outs) {
+            if let Some((mut row, res)) = scored_of(o) {
+                rows.retain(|x| !(x.key == r0.key && x.rough == Some(true)));
+                if rows.iter().any(|x| x.key == row.key) {
+                    continue;
+                }
+                if let Some(res) = res {
+                    results.insert(row.key.clone(), res);
+                }
+                finish_rows(&g, &st, std::iter::once(&mut row));
+                rows.push(row);
+            }
+        }
+        ch.log(format!("  the other {} checked closely ({:.1} s)", rest_rows.len(), (now_ms() - t2) / 1000.0));
+        let pool1: Vec<String> = ranked_idx(&rows, false).into_iter().take(POOL).map(|i| rows[i].key.clone()).collect();
+        if pool1 != pool0 {
+            let t3 = now_ms();
+            ords = order(ch, &go, &st, &rows, &results, opts.steps).await;
+            ch.log(format!("  order again, its pool changed ({:.1} s)", (now_ms() - t3) / 1000.0));
+        }
+        let mut so = ch.so.borrow_mut();
+        so.first = None;
+        so.whole = Some((rows.clone(), results.clone()));
+    }
+    ch.ahead.set(0.0);
     let mut out = assemble(&g, &opts, &town, &st, &now, None, None, rows, results, ords, (now_ms() - t0) / 1000.0);
     out.rough_base = Some(rough.result());
     out
@@ -5409,6 +5474,7 @@ fn assemble(
         pocket_runs: g.pocket_n,
         values_gold: values_gold(&vw.0),
         market_advice: market_advice(g, now, town),
+        rest: None,
         plan: plan_of(g).map(|p| {
             // hours: each resource's at the town's own income now, as plan_h_now (the values were weighed on the
             // derivation's income, p.income_h)
@@ -5496,7 +5562,9 @@ fn market_advice(g: &G, now: &State, town: &Town) -> Option<Value> {
                 "upgrade_bp": up_bp, "hits_per_harvest": hits,
                 "upgrade_harvests": if up_bp == 0.0 { json!(0) } else if hits > 0.0 { json!((up_bp / hits).ceil()) } else { Value::Null },
                 "upgrade_first": upgrade_first, "upgrade_adds": extra,
-                "gold_by": why.gold_by, "sales": sales}))
+                "gold_by": why.gold_by, "sales": sales,
+                // what a unit is counted as (economy::market_sustained): the town's income a day and the day's orders
+                "daily": why.market_daily.iter().map(|(r, (u, o))| (r.clone(), json!({"units": u, "orders": o, "price": why.market_sell.get(r)}))).collect::<Map<String, Value>>()}))
 }
 
 /// Buy next as a job: next() hands out the batches of tasks one by one (run them with run_batch on threads, or on Web
@@ -5594,6 +5662,11 @@ impl BuyJob {
         }
         let mut row = x.0;
         let mut so = self.ch.so.borrow_mut();
+        if let (Some(fa), "deep") = (so.first.as_mut(), b.phase.as_str()) {
+            // hand aim's rest: the row is filled in where the first answer has it (so_far)
+            fa.checked.insert(row.key.clone(), (row, x.1));
+            return true;
+        }
         if row.skip.is_some() && row.gain_h.is_none() {
             // looked at closely it does not fit after all: its rough row goes
             return b.phase == "deep" && so.rows.shift_remove(&row.key).is_some();
@@ -5633,6 +5706,30 @@ impl BuyJob {
         let st = so.base.clone().unwrap_or_else(|| rough.clone());
         let f = self.fixed.with_pocket0(st.trapped);
         let g = G::new(&f);
+        if let Some(fa) = &so.first {
+            // the first answer, each row checked since in its place (a close row that does not fit after all: gone)
+            let mut rows = Vec::new();
+            let mut results = fa.results.clone();
+            for r in &fa.rows {
+                match fa.checked.get(&r.key) {
+                    Some((c, res)) if r.rough == Some(true) => {
+                        if c.gain_h.is_some() {
+                            let mut c = c.clone();
+                            finish_rows(&g, &st, std::iter::once(&mut c));
+                            if let Some(res) = res {
+                                results.insert(c.key.clone(), res.clone());
+                            }
+                            rows.push(c);
+                        }
+                    }
+                    _ => rows.push(r.clone()),
+                }
+            }
+            let mut out = assemble(&g, &self.opts, &self.town, &st, &st, None, None, rows, results, fa.order.clone(), (now_ms() - self.t0) / 1000.0);
+            out.rough_base = Some(rough.result());
+            out.rest = Some((fa.checked.len().min(fa.total), fa.total));
+            return Some(out);
+        }
         let (rows, results) = match &so.whole {
             Some(w) => w.clone(),
             None => {

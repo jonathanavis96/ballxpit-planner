@@ -625,6 +625,9 @@ export interface MarketAdvice {
   upgrades: { to: number; cost: Record<string, number>; bp: number; harvests: number | null }[];
   upgrade_gold: number; upgrade_bp: number; hits_per_harvest: number; upgrade_harvests: number | null;
   upgrade_first: boolean; upgrade_adds: number; gold_by: string | null; sales: MarketSale[];
+  /** What a unit is counted as (economy.rs market_sustained): per resource, the town's income a day, the day's orders
+   *  that pay the most for it, and the gold a unit of it then earns. */
+  daily?: Record<string, { units: number; orders: number[]; price: number | null }>;
 }
 
 /** The longest stuck stretch of the pocket check (buynext.rs TrapInfo): the worker (character type), from when and for
@@ -640,6 +643,8 @@ export interface BuyNextOut {
   now: { value: number; rates: Record<string, number>; launch: [number, [number, number]]; trapped: number; trap?: TrapInfo };
   /** The pocket check's harvests behind `trapped`: 1 in helper aim (the one exact harvest), 12 with hand aim. */
   pocket_runs?: number;
+  /** Hand aim, while the rows past the first answer are checked closely: how many are done of how many. */
+  rest?: { done: number; total: number };
   relayout: RelayoutInfo | null;
   rows: BuyRow[]; dismantle: BuyRow[]; unvalued: BuyRow[]; unranked: BuyRow[]; order: BuyStep[];
   /** Each house's next ability tier (its resident's level; not bought), by gain. */
