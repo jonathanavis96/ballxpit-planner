@@ -375,7 +375,43 @@ def check_live(game, st):
         raise Skip("not due", max(BACKOFF["not due"], (left or 0) - 20),
                    f"the harvest is back in {left} s by the save ({c}, {age:.0f} s old)")
     st["save"] = dict(st.get("save") or {}, clocks=c)
-    return data, c, {"idle_s": round(idle_s), "base_state": pr.get("base_state"), "save_age_s": round(age)}
+    return data, c, {"idle_s": round(idle_s), "base_state": pr.get("base_state"), "save_age_s": round(age),
+                     "physics_time": physics_time(pr)}
+
+
+SESSION_MARGIN = 600   # game seconds kept clear of a rate's exact window: the harvest itself and the steps before it
+
+
+def physics_time(pr):
+    """TimeMgr._physicsTime (game seconds since the game started, f32) from a memory probe, or None (an older agent)."""
+    b = pr.get("physics_time_bits")
+    if not isinstance(b, int) or isinstance(b, bool):
+        return None
+    import struct
+    v = struct.unpack("<f", struct.pack("<i", b))[0]
+    return round(v, 3) if v == v and v >= 0 else None
+
+
+def restart_reason(game, plan, pt):
+    """Why the game must be started again before this harvest, or None: its session (pt, _physicsTime) is within
+    SESSION_MARGIN of the exact window of the frame rate the harvest will use (fixeddt.safe_secs: past it the f32 sum
+    rounds a worker's 0.3 s launch gap to another frame than the forecast's)."""
+    if pt is None:
+        return None
+    from . import fixeddt, framerate
+    try:
+        fast = bool((getattr(game, "cfg", None) or {}).get("fast_harvest", False))
+        c = fixeddt.choose(None, "auto", (plan or {}).get("frame_dt"), measure_now=False, fast=fast,
+                           settings=None if fast else framerate.read_settings(game.host))
+    except Exception:
+        return None
+    if not c:
+        return None
+    safe = fixeddt.safe_secs(c["hz"])
+    if pt + SESSION_MARGIN < safe:
+        return None
+    return (f"the game's session is {pt:.0f} game s, past the {safe:.0f} s that {c['hz']:g} fps stays exact "
+            f"(less {SESSION_MARGIN} s)")
 
 
 def plan_dirs():
@@ -540,7 +576,12 @@ def job_main(dry_run=False, host=None, game=None):
             note(st, "dry run", detail=f"would harvest now: {plan_desc}")
             print(f"autoharvest: dry run, nothing pressed ({time.monotonic() - t0:.1f} s)")
             return 0
+        why_restart = restart_reason(game, plan, info.get("physics_time"))
+        if why_restart:
+            plan_desc += f"; restart first: {why_restart}"
+            print(f"autoharvest: restarting the game first: {why_restart}", flush=True)
         o = harvest.options({"mode": "save", "apply_layout": bool(g), "launch_if_closed": False,
+                             "restart": why_restart or False,
                              "record": os.environ.get("BXP_AUTOHARVEST_RECORD", "1") != "0",
                              "trim": True, "downloads": False, "mem_trace": None,
                              **({"angle_tol": float(os.environ["BXP_AUTOHARVEST_ANGLE_TOL"])}

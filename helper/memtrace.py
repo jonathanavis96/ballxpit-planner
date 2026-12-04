@@ -39,7 +39,7 @@ def layout():
 
 def probe(h):
     hd, _ = h.call("mem_probe", layout=layout(), timeout=30)
-    out = {k: hd.get(k) for k in ("base_state", "remaining_secs", "game_time", "game_dt", "game_fixed_dt", "balls",
+    out = {k: hd.get(k) for k in ("base_state", "remaining_secs", "game_time", "game_dt", "game_fixed_dt", "physics_time_bits", "balls",
                                   "buildings", "building_ids", "building_info", "read_ms", "classes", "positions_ms", "position_checks",
                                   "ball_positions", "manager_transforms", "town")}
     out.update(probe_positions(hd.get("building_positions")))

@@ -88,7 +88,11 @@ export interface HelperUpdate {
   error: string | null;
 }
 /** `fast`: the Fast harvest setting (config fast_harvest; absent: an older helper, which has none). */
-export interface FixedFrameStatus { available: boolean; on: boolean; fps: number | null; fast?: boolean; fast_hz?: number }
+export interface FixedFrameStatus { available: boolean; on: boolean; fps: number | null; fast?: boolean; fast_hz?: number;
+  /** the rate the helper picks (helper/jobs.py frame_choice): the highest exact rate at or below the monitor's refresh rate */
+  rate?: { fps: number; dt?: number; source?: string; why?: string; refresh_hz?: number | null; safe_secs?: number | null } | null;
+  /** the rate the game held through recent harvests (framerate.held): information only */
+  held_fps?: number | null }
 export interface HelperFrameRate { fps: number | null; jitter: number | null; double?: number | null; triple?: number | null; source: 'memory' | 'settings' | 'unknown' | string }
 /** `at`: seconds from the job's start to the step's end; `secs`: how long the step took (helper/jobs.py Job._stamp). */
 export interface JobStep { name: string; ok: boolean | null; detail: string; at?: number; secs?: number }

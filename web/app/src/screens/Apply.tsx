@@ -7,7 +7,7 @@ import { acceptProposal, backToResult, canGoBackToResult, currentPlan, demo, eva
 import { mapX, pastWalk } from '../lib/aimReach';
 import { LaunchPanel, launchInfoOf } from '../components/Launch';
 import { AutoHarvest } from '../components/AutoHarvest';
-import { FixedFrameSwitch } from '../components/FixedFrameSwitch';
+import { FastHarvestSwitch, FrameRateSetting } from '../components/FixedFrameSwitch';
 import { RecordSwitch } from '../components/RecordSwitch';
 import { OverlaySwitch } from '../components/OverlaySwitch';
 import { ErrorLine } from '../components/ErrorLine';
@@ -374,7 +374,7 @@ function HarvestNow({ h, check, ev, changes, workers }: { h: Helper | null; chec
         <HarvestJob h={h} job={mine} loaded={!!tracked?.loaded} title="Harvest" />
       ) : null}
       <ErrorLine h={h} message={error} />
-      {auto && h ? <><OverlaySwitch h={h} /><FixedFrameSwitch h={h} /><RecordSwitch /><AutoHarvest h={h} /></> : null}
+      {auto && h ? <><OverlaySwitch h={h} /><FrameRateSetting /><FastHarvestSwitch h={h} /><RecordSwitch /><AutoHarvest h={h} /></> : null}
     </section>
   );
 }

@@ -23,6 +23,7 @@
  "BallPreview_isEnabled": 72,
  "TimeMgr_gameTime": 100,
  "TimeMgr_gameDeltaTime": 104,
+ "TimeMgr_physicsTime": 108,
  "TimeMgr_gameFixedDeltaTime": 116,
  "BuildingMgr_BuildingsByType": 144,
  "BallObj_CurState": 40,

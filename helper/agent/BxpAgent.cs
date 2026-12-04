@@ -1380,6 +1380,7 @@ public static class BxpAgent {
     r["base_state"] = I(bb, L("BaseMgr_CurState")); r["remaining_secs"] = F(bb, L("BaseMgr_RemainingHarvestSecs"));
     r["game_time"] = F(tb, L("TimeMgr_gameTime")); r["game_dt"] = F(tb, L("TimeMgr_gameDeltaTime"));
     r["game_fixed_dt"] = F(tb, L("TimeMgr_gameFixedDeltaTime"));
+    if (MemL.ContainsKey("TimeMgr_physicsTime")) r["physics_time_bits"] = I(tb, L("TimeMgr_physicsTime"));
     long balls = P(bb, L("BaseMgr_ActiveBalls"));
     var bls = balls == 0 ? new long[0] : ListItems(balls, "BallObj");
     r["balls"] = bls.Length;
@@ -2167,6 +2168,8 @@ public static class BxpAgent {
           KeyVk(vk, true, false); AwDown = 0; up = true; r["up_unix_ms"] = Now();
           var sw = Stopwatch.StartNew(); int st = 4;
           while (sw.ElapsedMilliseconds < 2000 && (st = AwState(o)) == 4) Thread.Sleep(1);
+          // TimeMgr._physicsTime at the launch (read-only): the engine sums the launch gaps in f32 from it, as the game does
+          if (MemL.ContainsKey("TimeMgr_physicsTime")) r["physics_time_bits"] = AwI(o.Tm + L("TimeMgr_physicsTime"));
           r["state_after"] = st; r["aim_after"] = AwAim(o); r["control_type_after"] = AwI(o.Im + AwTypeOff);
           AwNote("Shoot key up: CurState " + st + " after " + sw.ElapsedMilliseconds + " ms, _lastAimDir " + string.Join(" ", AwAim(o)) + ", LastControlType " + r["control_type_after"]);
           r["launched"] = st == 5;

@@ -3,7 +3,7 @@
 // sheet's Harvest now card and the top bar's game controls (components/GameControls.tsx).
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { Helper, Job } from '../helper/client';
-import { fmtPct, fmtSecs, forecastVsActual, jobSeconds, recordingOf, replayOf } from '../lib/harvestJob';
+import { fmtPct, fmtSecs, forecastVsActual, jobSeconds, oneRun, recordingOf, replayOf } from '../lib/harvestJob';
 import { helperStatus } from '../state';
 import { currentWords, stepWords } from '../lib/jobWords';
 import { HandsOff } from './HandsOff';
@@ -75,6 +75,7 @@ function Replay({ job }: { job: Job }) {
 /** One harvest job (kind 'harvest' or 'now'): the live steps while it runs, then the result. */
 export function HarvestJob({ h, job, loaded, title }: { h: Helper | null; job: Job; loaded: boolean; title: string }) {
   const rows = forecastVsActual(job);
+  const one = oneRun(job);
   const failed = job.status === 'failed' ? job.steps.find((s) => s.ok === false) : null;
   const rl = job.result?.recorded_launch;
   const total = jobSeconds(job);
@@ -89,23 +90,24 @@ export function HarvestJob({ h, job, loaded, title }: { h: Helper | null; job: J
           <h3>Forecast against what came in</h3>
           <div class="hn-table">
             <table class="moves fva">
-              <thead><tr><th scope="col">Resource</th><th scope="col">Forecast</th><th scope="col">10–90 %</th><th scope="col">Actual</th><th scope="col">Difference</th></tr></thead>
+              <thead><tr><th scope="col">Resource</th><th scope="col">Forecast</th>{one ? null : <th scope="col">10–90 %</th>}<th scope="col">Actual</th><th scope="col">Difference</th></tr></thead>
               <tbody>
                 {rows.map((r) => (
                   <tr key={r.key}>
                     <th scope="row">{r.label}</th>
                     <td class="num">{r.forecast ? Math.round(r.forecast.median) : '–'}</td>
-                    <td class="num muted">{r.forecast ? `${Math.round(r.forecast.p10)}–${Math.round(r.forecast.p90)}` : '–'}</td>
+                    {one ? null : <td class="num muted">{r.forecast ? `${Math.round(r.forecast.p10)}–${Math.round(r.forecast.p90)}` : '–'}</td>}
                     <td class="num"><b>{r.actual ?? '–'}</b></td>
-                    <td class={`num ${r.inRange ? 'ok' : 'muted'}`}>{r.diff == null ? '–' : `${r.diff > 0 ? '+' : r.diff < 0 ? '−' : '±'}${Math.abs(Math.round(r.diff))}`}
-                      {r.inRange == null ? null : <span class="fva-tag">{r.inRange ? 'in range' : r.diff! > 0 ? 'above range' : 'below range'}</span>}</td>
+                    <td class={`num ${one ? (r.diff === 0 ? 'ok' : 'muted') : r.inRange ? 'ok' : 'muted'}`}>{r.diff == null ? '–' : `${r.diff > 0 ? '+' : r.diff < 0 ? '−' : '±'}${Math.abs(Math.round(r.diff))}`}
+                      {one || r.inRange == null ? null : <span class="fva-tag">{r.inRange ? 'in range' : r.diff! > 0 ? 'above range' : 'below range'}</span>}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
-          <p class="hint">Forecast: the simulator's median over 64 runs from the save before the launch, at the launch
-            the game recorded. Actual: the save after the harvest minus the save before.{h?.mock ? ' The demo\'s numbers are made up.' : ''}</p>
+          <p class="hint">{one
+            ? 'Forecast: the simulator\'s one exact run from the save before the launch, at the aim the helper wrote and the frame time it held.'
+            : 'Forecast: the simulator\'s median over 64 runs from the save before the launch, at the launch the game recorded.'} Actual: the save after the harvest minus the save before.{h?.mock ? ' The demo\'s numbers are made up.' : ''}</p>
         </>
       ) : job.status === 'done' && job.kind !== 'buy' ? <p class="muted">The helper did not report a forecast for this harvest.</p> : null}
       {rl ? <p class="muted">The game recorded the launch {rl.dx_tiles >= 0 ? '+' : '−'}{Math.abs(rl.dx_tiles).toFixed(3)} tile and {rl.dangle >= 0 ? '+' : '−'}{Math.abs(rl.dangle).toFixed(2)}° from the plan.</p> : null}

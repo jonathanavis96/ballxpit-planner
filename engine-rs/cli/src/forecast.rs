@@ -122,6 +122,7 @@ pub fn cmd_forecast(args: &[String]) -> i32 {
         staff: Some(staff.clone()),
         fps: req["fps"].as_f64(),
         frame_dt: req["frame_dt"].as_f64(),
+        physics_t0: req["physics_t0"].as_f64(),
         frame_jitter: req["frame_jitter"].as_f64(),
         frame_double: req["frame_double"].as_f64(),
         frame_triple: req["frame_triple"].as_f64(),

@@ -42,23 +42,61 @@ class ValueTests(unittest.TestCase):
         self.assertEqual(fixeddt.snap_rate(m["fps"])[0], 240)
         dts = [1 / 165 * (1 + rnd.uniform(-0.01, 0.01)) for _ in range(180)] + [2 / 165] * 15 + [0.05] * 2
         c = fixeddt.from_rate(framerate.from_frames(dts)["fps"], "measured")
-        self.assertEqual((c["hz"], c["count"]), (round(fixeddt.RATE / 855273, 3), 855273))
+        # 165 fps measured: the highest exact rate at or below it (165's launch gap holds only ~1 h of session): 129
+        self.assertEqual((c["hz"], c["count"]), (129.0, fixeddt.count_for_rate(129)))
 
     def test_choose_order(self):
-        """--fixed-dt SECS > the plan's frame_dt > a measurement > the stored one (30 days) > the monitor's refresh."""
+        """--fixed-dt SECS > the plan's frame_dt > the monitor's refresh rate (the default, as its exact rate) > a
+        measurement > the stored one (30 days), each as the highest exact rate at or below it."""
         import time
         stored = {"fps": 143.8, "measured_at": time.time() - 60, "what": "harvest job x"}
-        settings = {"vsync": None, "native_num": 165, "native_den": 1, "monitor_hz": [165]}
+        settings = {"vsync": None, "native_num": 240, "native_den": 1, "monitor_hz": [240]}
         c = fixeddt.choose(None, 0.0041625, 1 / 144, stored=stored, settings=settings)
         self.assertEqual((c["source"], c["count"]), ("override", 587412))
         c = fixeddt.choose(None, "auto", 1 / 144, stored=stored, settings=settings)
         self.assertEqual((c["source"], c["count"]), ("plan", 980000))
-        c = fixeddt.choose(None, "auto", None, stored=stored, settings=settings)
-        self.assertEqual((c["source"], c["count"]), ("stored", 980000))
+        c = fixeddt.choose(None, "auto", None, stored=stored, settings=settings, held={"fps": 233.0, "n": 3})
+        self.assertEqual((c["source"], c["hz"], c["refresh_hz"]), ("refresh", 172.0, 240))   # the held rate: info only
+        self.assertEqual(c["why"], "picked for an exact harvest (your monitor: 240 Hz)")
+        c = fixeddt.choose(None, "auto", None, stored=stored, settings={})
+        self.assertEqual((c["source"], c["hz"]), ("stored", 129.0))                           # 144 -> 129
         old = dict(stored, measured_at=time.time() - 40 * 86400)
-        c = fixeddt.choose(None, "auto", None, stored=old, settings=settings)
-        self.assertEqual((c["source"], c["count"]), ("settings", 855273))
+        self.assertIsNone(fixeddt.choose(None, "auto", None, stored=old, settings={}))
         self.assertIsNone(fixeddt.choose(None, "auto", None, stored={}, settings={}))
+
+    def test_exact_rates(self):
+        """The launch gap (0.3f) in f32 _physicsTime: 240, 120 and 60 sit on a frame boundary (never exact); the default
+        is the highest rate at or below the monitor's that holds 8 hours of session."""
+        for hz in (60, 120, 200, 240):   # exact for under a second of session (60: until 1/32 s)
+            self.assertLess(fixeddt.safe_secs(hz), 1.0, hz)
+            self.assertIn("not exact", fixeddt.knife_edge(hz))
+        self.assertLess(fixeddt.safe_secs(144), fixeddt.SAFE_SECS)
+        self.assertGreaterEqual(fixeddt.safe_secs(fixeddt.FAST_HZ), fixeddt.SAFE_SECS)
+        self.assertIsNone(fixeddt.knife_edge(172))
+        self.assertEqual({m: fixeddt.exact_rate(m) for m in (240, 165, 144, 120, 75, 60)},
+                         {240: 172, 165: 129, 144: 129, 120: 103, 75: 73, 60: 58})
+        # the binade model against a brute-force f32 sum of the game's launch rule, from several session times
+        try:
+            import numpy as np
+        except ImportError:
+            self.skipTest("the brute-force f32 sum needs NumPy")
+
+        def game_gaps(hz, t0, n=6):
+            dt = np.float32(fixeddt.dt_of_count(fixeddt.count_for_rate(hz)))
+            pt = last = np.float32(t0)
+            out, k = [], 0
+            while len(out) < n:
+                pt = np.float32(pt + dt)
+                k += 1
+                if np.float32(pt - last) >= np.float32(0.3):
+                    out.append(k)
+                    last, k = pt, 0
+            return out
+        for hz in (172, 129, 103, 58):
+            gap = fixeddt._engine_gap(fixeddt.dt_of_count(fixeddt.count_for_rate(hz)))
+            for t0 in (0.5, 11.48, 900.3, 7000.7, 28000.1):
+                self.assertEqual(set(game_gaps(hz, t0)), {gap}, f"{hz} fps from {t0} s")
+        self.assertIn(73, game_gaps(240, 11.48))   # his 15:10 trace: 73 frames where the engine counted 72
 
     def test_fast_harvest_choice(self):
         """The Fast harvest (the website's setting): 1/25 s, count 5644800 exactly, after --fixed-dt only (the site's
@@ -373,11 +411,12 @@ class FixedDtHarvestTests(FixedDtBase):
         j = self.run_job(self.game.start_harvest(self.hplan(), {"record": False, "fixed_frame": False}))
         self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
         self.assertNotIn("capture_dt", self.agent.ops)
-        self.game.cfg["fixed_frame"] = False   # the website's switch
+        # the website's old switch (config fixed_frame) no longer turns it off: without it the harvest is not exact
+        self.game.cfg["fixed_frame"] = False
         self.fake.screen = "town"
         j = self.run_job(self.game.start_harvest(self.hplan(), {"record": False, "fps": 144}))
-        self.assertNotIn("capture_dt", self.agent.ops)
-        self.assertNotIn("fixed_dt", j["result"])
+        self.assertIn("capture_dt", self.agent.ops)
+        self.assertEqual(j["result"]["fixed_dt"]["source"], "site")
 
     def test_default_on_at_the_sites_rate(self):
         j = self.run_job(self.game.start_harvest(self.hplan(), {"record": False, "fps": 144}))
@@ -385,7 +424,11 @@ class FixedDtHarvestTests(FixedDtBase):
         self.assertEqual(self.agent.cap_events, [("set", 980000), ("restore", "asked")])
         self.assertEqual(self.agent.cap["count"], 0)
         self.assertEqual(j["result"]["fixed_dt"]["source"], "site")
-        self.assertIsNone(j["result"]["fixed_dt_choice"]["mismatch"])
+        # 144 fps asked by hand: run as asked, with a note that its launch gap is exact only for ~4.6 h of session
+        self.assertIn("144 fps is exact only for the first 4.6 hours", j["result"]["fixed_dt_choice"]["mismatch"])
+        self.fake.screen = "town"
+        j = self.run_job(self.game.start_harvest(self.hplan(), {"record": False, "fps": 172}))
+        self.assertIsNone(j["result"]["fixed_dt_choice"]["mismatch"])   # an exact rate: nothing to say
 
     def test_fast_harvest_from_the_setting_and_the_request(self):
         self.game.cfg["fast_harvest"] = True
@@ -472,8 +515,7 @@ class FixedDtHarvestTests(FixedDtBase):
         self.assertEqual(self.agent.cap["count"], 0)
 
     def test_not_fast_or_an_override_or_a_dry_run_is_not_early(self):
-        self.game.cfg["site_fps"] = 144.0
-        j = self.run_job(self.game.start_harvest(self.hplan(), {"record": False}))
+        j = self.run_job(self.game.start_harvest(self.hplan(), {"record": False, "fps": 144}))
         self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
         self.assertEqual(self.agent.cap_screens, ["harvest"], "the default path: just before the launch")
         self.game.cfg["fast_harvest"] = True
@@ -487,14 +529,16 @@ class FixedDtHarvestTests(FixedDtBase):
         j = self.run_job(self.game.start_harvest(self.hplan(), {"record": False, "dry_run": True}))
         self.assertEqual(self.agent.cap_events, [], "a dry run never launches: nothing set")
 
-    def test_the_kept_site_rate_and_a_mismatch_is_said(self):
+    def test_the_kept_site_rate_is_not_used(self):
+        """The website no longer sends a rate (4 Dec: the helper picks it): one an older site kept in the config is not
+        used; the helper's own pick (the monitor's refresh rate, as its exact rate) is."""
         self.game.cfg["site_fps"] = 144.0
-        with mock.patch.object(fixeddt, "own_rate", return_value=60):
+        with mock.patch("helper.framerate.read_settings", return_value={"vsync": 1, "native_num": 240, "native_den": 1}):
             j = self.run_job(self.game.start_harvest(self.hplan(), {"record": False}))
         self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
-        self.assertEqual(self.agent.cap_events[0], ("set", 980000), "the site's, never the helper's")
-        self.assertIn("60", j["result"]["fixed_dt_choice"]["mismatch"])
-        self.assertTrue(any("NOTE" in ln and "144" in ln for ln in j["log"]))
+        c = j["result"]["fixed_dt_choice"]
+        self.assertEqual((c["source"], c["hz"]), ("refresh", 172.0))
+        self.assertEqual(self.agent.cap_events[0], ("set", fixeddt.count_for_rate(172)))
 
     def test_a_rate_far_above_the_pcs_is_not_used_and_the_wait_grows(self):
         with mock.patch.object(fixeddt, "own_rate", return_value=60):
@@ -574,10 +618,18 @@ class FixedDtHarvestTests(FixedDtBase):
     def test_the_sites_setting(self):
         st_ = self.game.fixed_frame()
         self.assertEqual((st_["available"], st_["on"], st_["fps"]), (True, True, None))
-        self.assertEqual(self.game.set_fixed_frame({"fps": 144})["fps"], 144.0)
-        self.assertEqual(self.game.set_fixed_frame({"on": False}),
-                         {"available": True, "on": False, "fps": 144.0, "fast": False, "fast_hz": 25})
-        self.assertIsNone(self.game.set_fixed_frame({"fps": None})["fps"])
+        # not a switch any more, and the rate is the helper's own pick: an older site's values are kept, not used
+        self.assertIsNone(self.game.set_fixed_frame({"fps": 144})["fps"])
+        st2 = self.game.set_fixed_frame({"on": False})
+        self.assertEqual({k: st2[k] for k in ("available", "on", "fps", "fast", "fast_hz")},
+                         {"available": True, "on": True, "fps": None, "fast": False, "fast_hz": 25})
+        self.assertIn("rate", st2)
+        self.assertIn("held_fps", st2)
+        with mock.patch("helper.framerate.read_settings", return_value={"vsync": 1, "native_num": 240, "native_den": 1}):
+            self.game._frame_settings = None
+            r = self.game.fixed_frame()["rate"]
+        self.assertEqual((r["fps"], r["refresh_hz"], r["source"]), (172.0, 240, "refresh"))
+        self.assertEqual(r["safe_secs"], 32768.0)
         self.assertFalse(st_["fast"], "the Fast harvest is off by default")
         self.assertTrue(self.game.set_fixed_frame({"fast": True})["fast"])
         self.assertTrue(self.game.cfg["fast_harvest"])
@@ -588,8 +640,8 @@ class FixedDtHarvestTests(FixedDtBase):
                 self.game.set_fixed_frame(bad)
 
     def test_auto_measures_the_pc_and_snaps(self):
-        """--fixed-dt (auto): the PC's own rate measured before the trace and the set, snapped to 165 Hz, count
-        855273; the forecast's frame options are that dt."""
+        """--fixed-dt (auto), the monitor's rate unknown: the PC's own rate measured before the trace and the set,
+        snapped to 165 Hz, and its exact rate (129 fps) used; the forecast's frame options are that dt."""
         from . import harvest
         self.agent.measure_trace = self.trace_at(164.9)
         j = self.run_job(self.game.start_harvest(self.hplan(), {"record": False, "mem_trace": True}, fixed_dt="auto"))
@@ -597,15 +649,16 @@ class FixedDtHarvestTests(FixedDtBase):
         ev = self.fake.events
         self.assertLess(ev.index("measured"), ev.index("capture_dt set"))
         c = j["result"]["fixed_dt_choice"]
-        self.assertEqual((c["source"], c["count"], c["hz"]), ("measured", 855273, round(fixeddt.RATE / 855273, 3)))
-        self.assertEqual(self.agent.cap_events[0], ("set", 855273))
+        n129 = fixeddt.count_for_rate(129)
+        self.assertEqual((c["source"], c["count"], c["hz"]), ("measured", n129, 129.0))
+        self.assertEqual(self.agent.cap_events[0], ("set", n129))
         self.assertEqual(self.agent.cap["count"], 0)
-        self.assertEqual(j["result"]["fixed_dt"]["dt"], fixeddt.dt_of_count(855273))
+        self.assertEqual(j["result"]["fixed_dt"]["dt"], fixeddt.dt_of_count(n129))
 
         class J:
             result = {"fixed_dt": j["result"]["fixed_dt"]}
-        self.assertEqual(harvest.forecast_frames(J()), {"frame_dt": fixeddt.dt_of_count(855273),
-                                                        "fps": 1 / fixeddt.dt_of_count(855273), "frame_jitter": 0.0,
+        self.assertEqual(harvest.forecast_frames(J()), {"frame_dt": fixeddt.dt_of_count(n129),
+                                                        "fps": 1 / fixeddt.dt_of_count(n129), "frame_jitter": 0.0,
                                                         "frame_double": 0.0, "frame_triple": 0.0})
 
     def test_fixed_trace_is_not_stored_as_the_frame_rate(self):
@@ -688,12 +741,13 @@ class FixedDtNowTests(FixedDtBase):
             import shutil
             shutil.rmtree(os.path.dirname(os.path.join(st.ROOT, sc)), ignore_errors=True)
         self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
-        dt = fixeddt.dt_of_count(980000)
-        self.assertEqual(float(seen["cmd"][seen["cmd"].index("--frame-dt") + 1]), dt, "the search scores at 144 Hz")
+        n129 = fixeddt.count_for_rate(129)   # 143.8 measured: 144 Hz, whose exact rate is 129
+        dt = fixeddt.dt_of_count(n129)
+        self.assertEqual(float(seen["cmd"][seen["cmd"].index("--frame-dt") + 1]), dt, "the search scores at 129 fps")
         names = [s["name"] for s in j["steps"]]
         self.assertLess(names.index("frame time chosen"), names.index("quit the game"), "measured while it ran")
         self.assertEqual(j["result"]["fixed_dt_choice"]["source"], "measured")
-        self.assertEqual(self.agent.cap_events[0], ("set", 980000))
+        self.assertEqual(self.agent.cap_events[0], ("set", n129))
         self.assertEqual(j["result"]["fixed_dt"]["dt"], dt)
         self.assertEqual(self.agent.cap["count"], 0)
 
@@ -736,29 +790,27 @@ class HeldRateTests(unittest.TestCase):
             self.assertEqual((h["fps"], h["n"]), (183.0, 3))   # the median of the last three
             self.assertIsNone(framerate.held(p, now=1010 + framerate.HELD_MAX_AGE_SECS))
 
-    def test_choose_order(self):
+    def test_held_rate_is_information_only(self):
+        """Since 4 Dec 17:1x the held rate never chooses the frame time (it drifted 187-240 between harvests)."""
         h = {"fps": 181.2, "n": 3}
         c = fixeddt.choose(None, held=h, stored={"fps": 239.9, "measured_at": 9e12}, measure_now=False)
-        self.assertEqual((c["source"], c["count"]), ("held", fixeddt.count_for_rate(181.2)))   # unsnapped
-        self.assertAlmostEqual(c["hz"], 181.2, delta=0.01)
+        self.assertEqual((c["source"], c["hz"]), ("stored", 172.0))   # 240 stored -> its exact rate
         self.assertEqual(fixeddt.choose(None, plan_dt=1 / 240, held=h)["source"], "plan")   # a plan's dt decides
         self.assertEqual(fixeddt.choose(None, site_fps=240, held=h)["source"], "site")
-        self.assertEqual(fixeddt.choose(None, saved_fps=240, held=h)["source"], "site")
-        low = fixeddt.choose(None, held={"fps": 20.0, "n": 1}, stored={"fps": 239.9, "measured_at": 9e12},
-                             measure_now=False)
-        self.assertEqual(low["source"], "stored", "a flight behind other windows (20 fps) is no rate to use")
 
 
 class HeldRateHarvestTests(FixedDtBase):
-    def test_harvest_at_the_held_rate(self):
-        """The held rate chooses the frame time; the flight's own held rate goes into the result and the store."""
+    def test_harvest_keeps_the_held_rate_as_information(self):
+        """The monitor's refresh rate (as its exact rate) chooses the frame time, not the held rate; the flight's own held
+        rate still goes into the result and the store."""
         from . import framerate, harvest
-        with mock.patch("helper.framerate.held", return_value={"fps": 181.2, "n": 3, "flights": []}):
+        with mock.patch("helper.framerate.held", return_value={"fps": 181.2, "n": 3, "flights": []}), \
+                mock.patch("helper.framerate.read_settings", return_value={"vsync": 1, "native_num": 240, "native_den": 1}):
             j = self.run_job(self.game.start_harvest(self.hplan(), {"record": False}, fixed_dt="auto"))
         self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
         c = j["result"]["fixed_dt_choice"]
-        self.assertEqual((c["source"], c["count"]), ("held", fixeddt.count_for_rate(181.2)))
-        self.assertEqual(self.agent.cap_events[0], ("set", fixeddt.count_for_rate(181.2)))
+        self.assertEqual((c["source"], c["count"]), ("refresh", fixeddt.count_for_rate(172)))
+        self.assertEqual(self.agent.cap_events[0], ("set", fixeddt.count_for_rate(172)))
 
         class J:
             id = "t1"

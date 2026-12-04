@@ -446,6 +446,12 @@ pub struct FieldOpts {
     /// Time.captureDeltaTime, helper/fixeddt.py), where each frame is the game's one f32 dt. Jitter and missed vsyncs
     /// still apply when asked; a fixed-dt forecast asks for neither.
     pub frame_dt: Option<f64>,
+    /// The game's TimeMgr._physicsTime (game seconds since it started, f32) at the first launch, read from its memory:
+    /// with it a worker launches when the f32 sum of the passes since then minus the last launch's reaches 0.3f, as
+    /// <_LaunchWorkers>d__52 does, so the launch gaps are the game's at any frame rate (at 1/240 s 72 frames make
+    /// 0.30000001 s, and the game takes 72 or 73 by the sum's rounding: 73 in his traces of 4 Dec). None: counted from 0
+    /// in f64 (LAUNCH_GAP), exact only at rates whose gap sits mid-frame (helper/fixeddt.py exact_rate).
+    pub physics_t0: Option<f64>,
     pub frame_jitter: Option<f64>,
     /// The share of frames that last 2x and 3x the frame time (missed vsyncs).
     pub frame_double: Option<f64>,
@@ -505,6 +511,8 @@ pub struct Field {
     pub fps: f64,
     /// FieldOpts.frame_dt: the frame time when fixed (None: 1 / fps)
     pub frame_dt: Option<f64>,
+    /// FieldOpts.physics_t0
+    pub physics_t0: Option<f64>,
     pub frame_jitter: f64,
     pub frame_double: f64,
     pub frame_triple: f64,
@@ -587,6 +595,7 @@ impl Field {
             stage,
             fps,
             frame_dt: opts.frame_dt.filter(|d| d.is_finite() && *d > 0.0),
+            physics_t0: opts.physics_t0.filter(|t| t.is_finite() && *t >= 0.0),
             frame_jitter,
             frame_double,
             frame_triple,
@@ -900,6 +909,8 @@ pub struct Pack {
     pub wcell: Vec<u8>,
     pub clock0: f64,
     pub dt: f64,
+    /// Field.physics_t0 (with a fixed frame time only): the launches by the game's f32 _physicsTime from this value
+    pub pt0: Option<f64>,
     pub jit: f64,
     /// The share of frames of 2x and 3x the frame time (Field.frame_double / frame_triple).
     pub fdbl: f64,
@@ -1053,6 +1064,7 @@ pub fn pack(field: &Field, crew: &[Worker], stock: Option<&Stock>, clock_extra: 
             .collect(),
         clock0: 0.0,
         dt: field.frame_dt.unwrap_or(1.0 / field.fps),
+        pt0: if field.frame_dt.is_some() { field.physics_t0 } else { None },
         // a fixed frame time (frame_dt) has no jitter and no missed vsyncs, whatever the shares asked
         jit: if field.frame_dt.is_none() && field.frame_jitter != 0.0 && !field.frame_jitter.is_nan() { field.frame_jitter } else { 0.0 },
         fdbl: if field.frame_dt.is_some() { 0.0 } else { field.frame_double },
@@ -2127,6 +2139,9 @@ pub fn run_full(
     let mut t = 0.0f64;
     let mut nxt = 0usize;
     let mut last = -999.0f64;
+    // the game's own launch clock (Params.pt0): TimeMgr._physicsTime in f32, each pass added as the game adds it
+    let mut pt32: f32 = p.pt0.unwrap_or(0.0) as f32;
+    let mut last32: f32 = -999.0;
     let bt = p.bottom_top;
     let frames = &sc.frames;
     let rolls = &sc.rolls;
@@ -2264,6 +2279,8 @@ pub fn run_full(
         let pdt = dt / npass as f64;
         let launch = if nxt < launch_frames.len() && launch_frames[nxt] < frames.len() {
             fi > launch_frames[nxt]
+        } else if p.pt0.is_some() {
+            pt32 - last32 >= LAUNCH_GAP as f32
         } else {
             t - last >= LAUNCH_GAP
         };
@@ -2299,6 +2316,7 @@ pub fn run_full(
                 lg.push(TraceEv { kind: 0, t, w: nxt as i32, s: -1, a: *bsp.last().unwrap(), b: 0.0 });
             }
             last = t;
+            last32 = pt32;
             nxt += 1;
         }
         for _pass in 0..npass {
@@ -3059,6 +3077,13 @@ pub fn run_full(
             }
         }
         t += dt;
+        if p.pt0.is_some() {
+            // TimeMgr.MyUpdate: npass passes of dt / npass (f32), each added to _physicsTime (f32)
+            let pp = (dt as f32) / (npass as f32);
+            for _ in 0..npass {
+                pt32 += pp;
+            }
+        }
         // the game's clock starts in the frame before the first launch (four fixed-dt traces: its last frame is then the
         // trace's to the frame); on recorded launch frames it waits for that one
         if launch_frames.first().map(|&f| fi >= f).unwrap_or(true) {
@@ -4221,6 +4246,52 @@ pub fn simulate(
 #[cfg(test)]
 mod frame_dt_tests {
     use super::*;
+
+    /// The frames between a run's launches (its trace log's kind-0 events) at a fixed frame time, with the game's
+    /// _physicsTime from pt0 (FieldOpts.physics_t0) or counted from 0.
+    fn launch_gaps(hz: f64, pt0: Option<f64>) -> Option<Vec<i64>> {
+        use crate::layout::{ctx_for, ScoreOpts};
+        use crate::score::build_start;
+        use std::sync::Arc;
+        let repo = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let g = std::fs::read_to_string(repo.join("web/app/src/data/gamedata.json")).ok()?;
+        let sv = std::fs::read_to_string(repo.join("data/fixtures/bench/town-0230.json")).ok()?;
+        let gd = Arc::new(GameData::from_json_str(&g).unwrap());
+        let town = Arc::new(Town::from_value(serde_json::from_str(&sv).unwrap()).unwrap());
+        let o = ScoreOpts::default();
+        let ctx = ctx_for(gd.clone(), town.clone(), &o);
+        let st = build_start(&ctx, &o.start_opts()).unwrap();
+        let l = st.start.clone();
+        let crew = crew_from_save(&town, &[], None);
+        let (ce, sm) = town_bonuses(&gd, &l, None);
+        let dt = fixed_frame_dt(hz).unwrap();
+        let fo = FieldOpts { frame_dt: Some(dt), fps: Some(1.0 / dt), frame_jitter: Some(0.0), frame_double: Some(0.0),
+                             frame_triple: Some(0.0), exact_f32: true, physics_t0: pt0, ..ctx.field_opts() };
+        let p = pack(&Field::new(&gd, &l, &st.tiles, &town, None, &fo), &crew, None, ce, sm);
+        let mut sc = RunScratch { log: Some(Vec::new()), ..Default::default() };
+        let xr = crate::sim::launch_range(&st.tiles);
+        let t = radians(70.0);
+        run_full(&p, (xr.0 + xr.1) / 2.0, cos(t), sin(t), 1, false, None, &mut sc, None, None);
+        let ts: Vec<f64> = sc.log.unwrap().iter().filter(|e| e.kind == 0).map(|e| e.t).collect();
+        Some(ts.windows(2).map(|w| ((w[1] - w[0]) / dt).round() as i64).collect())
+    }
+
+    #[test]
+    fn launch_gaps_follow_the_games_f32_physics_time() {
+        // 1/240 s: 72 frames make 0.30000001 s. Counted from 0 the gap is 72 frames; from the game's _physicsTime of his
+        // 15:10 harvest (11.4795 s at the first launch) the f32 sum makes it 73, as the game's memory trace shows
+        // (data/fixtures/harvests/n-20261204-1510: 0.30416203 s between launches)
+        let Some(zero) = launch_gaps(240.0, None) else { return };
+        assert!(zero.len() >= 3 && zero.iter().all(|&g| g == 72), "{zero:?}");
+        let game = launch_gaps(240.0, Some(11.4795074)).unwrap();
+        assert!(game.iter().all(|&g| g == 73), "{game:?}");
+        // an exact rate (helper/fixeddt.py exact_rate: 172 fps for a 240 Hz monitor) has the same gap at any session time
+        let a = launch_gaps(172.0, None).unwrap();
+        for t0 in [11.4795074, 3600.25, 28000.5] {
+            assert_eq!(launch_gaps(172.0, Some(t0)).unwrap(), a, "172 fps from {t0} s");
+        }
+        assert!(a.iter().all(|&g| g == 52), "{a:?}");
+    }
 
     #[test]
     fn fast_frame_is_two_exact_passes_with_no_debt_and_a_safe_launch_gap() {

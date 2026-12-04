@@ -84,6 +84,7 @@ pub fn cmd_trace(args: &[String]) -> i32 {
             staff: Some(staff),
             fps: c["fps"].as_f64(),
             frame_dt: c["frame_dt"].as_f64(),
+            physics_t0: c["physics_t0"].as_f64(),
             frame_jitter: c["frame_jitter"].as_f64(),
             frame_double: c["frame_double"].as_f64(),
             frame_triple: c["frame_triple"].as_f64(),

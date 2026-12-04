@@ -308,6 +308,22 @@ describe('the fixed frame time', () => {
     expect(S.fastHarvest.value).toBe(false);
   });
 
+  it('the rate the helper picks (exact at the monitor\'s 240 Hz: 172 fps) is the one simulated and harvested at; no picker', () => {
+    S.fpsOverride.value = 165; // a rate typed in Manual mode never overrides the helper's pick
+    S.helperStatus.value = status({ rate: { fps: 172, refresh_hz: 240, safe_secs: 32768 }, held_fps: 233.4 });
+    expect(S.helperFixed.value).toMatchObject({ rate: { fps: 172, refresh: 240 }, held: 233.4 });
+    expect(S.simFps.value).toEqual({ fps: 172, from: 'picked', jitter: 0, double: 0, triple: 0, dt: dt(172) });
+    expect(S.searchScoreOpts()).toMatchObject({ aim: 'scripted', fps: 172, frameDt: dt(172), frameJitter: 0 });
+    expect(S.harvestOptions()).toEqual({ apply_layout: true, launch_if_closed: true, fixed_frame: true, fps: 172 });
+    // the Fast harvest still wins
+    S.helperStatus.value = status({ rate: { fps: 172, refresh_hz: 240 }, fast: true, fast_hz: 25 });
+    expect(S.simFps.value).toMatchObject({ fps: 25, from: 'fast' });
+    // a malformed rate is no rate: as before
+    S.helperStatus.value = status({ rate: { fps: 'x' } });
+    expect(S.helperFixed.value?.rate).toBeNull();
+    expect(S.simFps.value).toMatchObject({ fps: 165, from: 'yours' });
+  });
+
   it('the helper\'s own rate only when the site has none, or the game runs on another PC', () => {
     S.screenFps.value = null;
     S.helperStatus.value = status({}, 'local', 239.6);

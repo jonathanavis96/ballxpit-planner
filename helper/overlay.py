@@ -34,6 +34,13 @@ def countdown(left):
     return f"{s}" if s < 60 else f"{s // 60}:{s % 60:02d}"
 
 
+def stays_up(j, step):
+    """The panel stays on the screen through `step` although it is one it hides for: the workers' run ("harvest") at a
+    fixed frame time (helper/fixeddt.py; the job's fixed_choice), where the frames the PC draws no longer change the
+    workers' path, so a window over the game changes nothing (4 Dec: it went off for the Fast harvest's flight)."""
+    return step == "harvest" and j is not None and bool(getattr(j, "fixed_choice", None))
+
+
 class Panel:
     """What the panel shows at a moment, from the helper's current job."""
 
@@ -60,14 +67,14 @@ class Panel:
             return None
         if j.status == "running":
             now = j.now_json()
-            if not now or now["id"] in HIDDEN:
+            if not now or (now["id"] in HIDDEN and not stays_up(j, now["id"])):
                 return None
             n, of = now["n"], now["of"]
             # fraction by time, so the bar moves evenly
             total = sum(s["secs"] for s in j.plan) or 1
             frac = 0.0 if now["left"] is None else min(1.0, max(0.02, 1 - now["left"] / total))
-            # a run that harvests goes off the screen at the launch: say so before it does
-            soon = now["id"] == "launch"
+            # a run that harvests goes off the screen at the launch: say so before it does (not at a fixed frame time)
+            soon = now["id"] == "launch" and not stays_up(j, "harvest")
             left = self.left(j, now["left"])
             return {"kind": "running", "step": now["id"], "title": now["text"],
                     "line": "This panel hides while your workers run" if soon else f"Step {n} of {of}" if n else "",
@@ -335,7 +342,7 @@ class Overlay:
 
     def begins(self, step):
         """Job.listener: a job begins `step`. Before one the panel stays off for, the job waits until it is off."""
-        if step in HIDDEN:
+        if step in HIDDEN and not stays_up(self.game.current, step):
             self.gone.wait(1.0)
 
     def run(self):

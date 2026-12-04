@@ -58,6 +58,7 @@ Steps (each one is a job step; any failure stops the job before the launch click
 import datetime
 import math
 import os
+import struct
 import subprocess
 import sys
 import threading
@@ -97,6 +98,8 @@ CLOSED_STATES = ("town", "harvest", "harvest-moved")
 DEFAULTS = {
     "mode": "save",          # "save": write LastHarvestX / LastHarvestAim first; "keys": move the launcher with keys
     "apply_layout": False,   # also write the plan's building positions when the town differs
+    "restart": False,        # the game running and nothing to write: save, quit and start it again first (the auto-harvest,
+                             # a session past the frame rate's exact window: fixeddt.safe_secs); a string says why
     "any_order": False,      # launch even when the game's worker order (or who works where) differs from the plan's
     "model_aim": False,      # no readable preview line: launch on the camera model alone (save mode only)
     "read_aim": True,        # read the aim the game will launch with before the click (helper/aimread.py); the camera
@@ -605,8 +608,16 @@ def _run(game, job, plan, o):
         if have == want and not differ and order_ok and not staff_diff:
             job.ok("write the launch", "the save already holds the plan's launch and worker order"
                    + (" and workers" if want_staff is not None else "") + ": nothing to write")
-            if not h.game_running():
-                if not o["launch_if_closed"]:
+            running = h.game_running()
+            if running and o.get("restart"):
+                # a game session past the frame rate's exact window (fixeddt.safe_secs: its f32 _physicsTime would round a
+                # worker's 0.3 s launch gap to another frame): saved through the pause menu, quit, started again
+                job.log(f"restarting the game: {o['restart'] if isinstance(o['restart'], str) else 'asked'}")
+                game.step_quit(job, save_first=True)
+                game.step_closed(job)
+                running = False
+            if not running:
+                if not o["launch_if_closed"] and not o.get("restart"):
                     job.fail("game running", "the game is not running: start it and open the town, then run this "
                                              "again")
                 game.step_relaunch(job)  # the save on disk is the one the game loads: fresh, no pause-menu save
@@ -1240,7 +1251,9 @@ def _run(game, job, plan, o):
             job.result["fixed_dt"]["early"] = False
             job.result["fixed_dt"]["early_note"] = ("on before harvest mode, back to the game's own for the screen's aim, "
                                                     "set again before the click")
-    job.doing("harvest")  # the overlay is off the screen before the click, and while the workers run (helper/overlay.py)
+    job.doing("harvest")  # the overlay is off the screen before the click and while the workers run, unless the frame time
+    # is fixed (helper/overlay.py stays_up)
+    _harvest_eta(None, job)
     # marked launched BEFORE the click goes out: a call that fails after sending it (a timeout in the wait or the shot)
     # must keep the trace and the recording; only a click the agent did not send (mouse moved) clears it
     job.launched = {"rec_name": rec, "save_before": data}  # from here on a stop keeps the trace and the recording
@@ -1283,6 +1296,7 @@ def _run(game, job, plan, o):
         job.rec["launch_unix_ms"] = (r.get("times") or {}).get("click_here")
     keep(job, "launched", (r.get("shots") or {}).get("launched"))
     t_launch = time.monotonic()
+    _harvest_eta(game, job)   # the harvest clock read from the game: the countdown from what is left of it
     if tg.get("aim_read"):
         job.result["aim_read"]["launched"] = True
     job.ok("launch", f"the aim written into the game and launched with the Shoot key: {tg['read']['angle_deg']:.6f}"
@@ -1846,6 +1860,9 @@ def _write_aim_launch(job, h, tg, plan_aim, plan_deg):
     res.update({k: r.get(k) for k in ("shoot_keys", "key", "control_type", "control_type_key_down", "aim_before_up",
                                       "state_after", "aim_after", "control_type_after", "control_type_end", "restored",
                                       "down_unix_ms", "up_unix_ms", "launched")})
+    pb = r.get("physics_time_bits")   # TimeMgr._physicsTime at the launch (the engine's f32 launch clock)
+    if isinstance(pb, int) and not isinstance(pb, bool):
+        res["physics_time"] = struct.unpack("<f", struct.pack("<i", pb))[0]
     if not r.get("restored") or r.get("control_type_end") != 0:
         job.log(f"AIM WRITE NOT PUT BACK: LastControlType reads {r.get('control_type_end')}; moving the mouse makes the "
                 "game write it, and the agent tries again when it exits")
@@ -2245,18 +2262,26 @@ def _forecast(job, data, launch, order, secs, offline=0.0, timing="", off_range=
                 after = os.path.join(da, "save.json")
             except Exception as e:  # optional: the forecast goes on with the estimated split
                 job.log(f"forecast: the save after was not decoded ({type(e).__name__}: {e}); offline split estimated")
+        frames = forecast_frames(job)
+        # the helper's aim written into the game at a fixed frame time: ONE exact run (memory ballxpit-one-search), not a
+        # spread of 64; a hand-aimed or unfixed harvest keeps the 64 runs and their 10-90 % range
+        one = bool(frames) and bool(job.result.get("aim_write"))
         req = {"save": os.path.join(d, "save.json"), "launch": [launch[0], list(launch[1])],
                "order": list(order) or None, "secs": float(max(0.0, secs)), "offline": float(offline),
-               "offline_range": off_range, "save_after": after, "offline_known": off_known, "runs": 64,
+               "offline_range": off_range, "save_after": after, "offline_known": off_known, "runs": 1 if one else 64,
                "seed": 1, **_frame_opts(job)}
-        req.update(forecast_frames(job))
+        req.update(frames)
+        t0 = physics_time_at_launch(job)
+        if t0 is not None and frames:   # the game's own _physicsTime: its f32 launch gaps, exact at any rate
+            req["physics_t0"] = t0
         res = engine.forecast(req, d)
         keys = res["keys"]
         fc = {k: {q: v["total"][q] for q in ("median", "p10", "p90", "mean")} for k, v in keys.items()}
         job.result["forecast"] = {"from_save_secs_before_launch": round(secs, 1), "offline_secs": round(offline, 1),
                                   "offline_range": res.get("offline_range"), "offline_from": res.get("offline_from"),
                                   "offline_used": res.get("offline"),
-                                  "timing": timing, "engine": "rust", **fc,
+                                  "timing": timing, "engine": "rust", "runs": req["runs"], "one_run": one,
+                                  "physics_t0": req.get("physics_t0"), **fc,
                                   "split": {k: {p: v[p] for p in ("harvesters", "workers", "regrown", "exact", "why")
                                                 if p in v} for k, v in keys.items()},
                                   "harvesters": res.get("harvesters")}
@@ -2266,6 +2291,61 @@ def _forecast(job, data, launch, order, secs, offline=0.0, timing="", off_range=
         err = (err.decode(errors="replace") if isinstance(err, bytes) else err or "").strip()[-300:]
         job.log(f"forecast not made: {type(e).__name__}: {e}" + (f" ({err})" if err else ""))
         return None
+
+
+HARVEST_GAME_SECS = 25   # game seconds of a usual harvest's flight (helper/steps.py "harvest": 25 s at real time)
+FLIGHT_TAIL_SECS = 1.0   # game seconds after the clock ends before the summary shows
+
+
+def harvest_ratio(job):
+    """Game seconds per real second while the workers run at the job's fixed frame time: dt x the frames the PC draws a
+    second (the rate it held through recent harvests, else its measured rate, else the monitor's or the frame rate's own).
+    None without a fixed frame time (the harvest runs at real time)."""
+    c = getattr(job, "fixed_choice", None)
+    if not c or not c.get("dt"):
+        return None
+    from . import framerate
+    fps = None
+    try:
+        fps = (framerate.held() or {}).get("fps") or (framerate.load() or {}).get("fps")
+    except Exception:
+        fps = None
+    if not fps:
+        fps = c.get("refresh_hz") or c.get("hz")
+    return max(0.05, float(c["dt"]) * float(fps))
+
+
+def _harvest_eta(game, job):
+    """The harvest step's countdown in real seconds at the fixed frame time: before the launch from a usual flight
+    (HARVEST_GAME_SECS), after it from the harvest clock the game holds (BaseMgr.RemainingHarvestSecs, a read-only memory
+    probe), each divided by harvest_ratio. Never stops the job."""
+    try:
+        ratio = harvest_ratio(job)
+        if ratio is None:
+            return
+        game_left = HARVEST_GAME_SECS
+        if game is not None:
+            from . import memtrace
+            pr = memtrace.probe(game.host)
+            rem = pr.get("remaining_secs")
+            if not isinstance(rem, (int, float)) or isinstance(rem, bool) or rem < 0:
+                return
+            game_left = float(rem)
+        left = (game_left + FLIGHT_TAIL_SECS) / ratio
+        job.expect("harvest", left)
+        job.result.setdefault("harvest_eta", []).append({"game_s": round(game_left, 2), "ratio": round(ratio, 3),
+                                                         "real_s": round(left, 1), "from": "clock" if game else "usual"})
+    except Exception as e:   # the countdown is for the player; the harvest goes on
+        job.log(f"harvest countdown: not updated ({type(e).__name__}: {e})")
+
+
+def physics_time_at_launch(job):
+    """The game's TimeMgr._physicsTime (f32, game seconds since it started) read at the launch (the agent's aim write, as
+    the game turns to kBounceWorkers), or None (a mouse-click launch, an older agent). The engine sums the launch gaps from it in f32 as the game does."""
+    v = (job.result.get("aim_write") or {}).get("physics_time")
+    if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 and math.isfinite(v):
+        return float(v)
+    return None
 
 
 def forecast_frames(job):
@@ -2322,21 +2402,21 @@ def fixed_dt_choose(game, job, o, plan, measure_now=True):
             job.fail("fixed frame time", why)
         _fixed_dt_skip(job, why)
 
-    if soft and o.get("fixed_frame") is None and not cfg.get("fixed_frame", True):
-        job.log("fixed frame time: switched off")
-        return None
+    # not optional (4 Dec): without it the harvest is not exact. Config "fixed_frame" (the website's old switch) no longer
+    # turns it off; a request's fixed_frame False (the CLI, the selftests) still does
     why = fixeddt.allowed(game.host)
     if why:  # refused here, before any look or step, not after the aim
         return refuse(why)
     plan_dt = (plan or {}).get("frame_dt")
     stored = framerate.load()
-    # the registry settings decide only without a stored measurement (fixeddt.choose, own_rate): else not waited for
-    settings = frame_settings(game, job, wait=stored is None)
+    fast = o.get("fast") if o.get("fast") is not None else bool(cfg.get("fast_harvest", False))
+    # the default is the monitor's refresh rate (the registry settings): waited for unless something else decides
+    settings = frame_settings(game, job, wait=not (fast or plan_dt or o.get("fps") is not None
+                                                   or o["fixed_dt"] not in (None, "auto", fixeddt.DEFAULT)))
     try:
-        fast = o.get("fast") if o.get("fast") is not None else bool(cfg.get("fast_harvest", False))
+        # the website no longer sends a rate (4 Dec 17:1x: the helper picks it): config "site_fps" is not used
         c = fixeddt.choose(game.host, o["fixed_dt"], plan_dt, measure_now=measure_now, site_fps=o.get("fps"),
-                           saved_fps=cfg.get("site_fps"), stored=stored, settings=settings, held=framerate.held(),
-                           fast=fast)
+                           stored=stored, settings=settings, fast=fast)
     except fixeddt.FixedDtError as e:
         return refuse(str(e))
     if c is None:
@@ -2345,9 +2425,10 @@ def fixed_dt_choose(game, job, o, plan, measure_now=True):
     notes = []
     if plan_dt and c["source"] in ("override", "site", "fast") and c["count"] != fixeddt.count_for(plan_dt):
         notes.append(f"{c['dt']!r} s differs from the {plan_dt!r} s the plan was scored at")
-    if c["source"] in ("site", "plan") and cfg.get("site_fps") and \
-            abs(c["hz"] / float(cfg["site_fps"]) - 1.0) > 0.001:
-        notes.append(f"the website last sent {cfg['site_fps']:g} fps")
+    if c["source"] in ("site", "plan", "override"):
+        k = fixeddt.knife_edge(c["hz"])
+        if k:
+            notes.append(k)
     try:
         own = fixeddt.own_rate(stored, settings)
     except Exception:  # only a comparison

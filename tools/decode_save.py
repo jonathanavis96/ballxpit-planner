@@ -204,14 +204,19 @@ def main():
         "NumBossBlueprintsDropped", "PlayTime", "WorldTime", "EggDropRate"})
 
     json.dump(out, open(args.out, "w"), indent=1)
-    write_map(out, tiles, B, os.path.join(os.path.dirname(args.out), "town-map"))
+    try:   # the map is for people: a failure there never costs the save.json (the forecast's input)
+        write_map(out, tiles, B, os.path.join(os.path.dirname(args.out), "town-map"))
+    except Exception as e:
+        print(f"town map not written: {type(e).__name__}: {e}", file=sys.stderr)
     print(f"wrote {args.out}: {len(blds)} buildings, {len(chars)} chars, {len(bps)} blueprints, "
           f"{len(overlaps)} overlapping cells")
 
 
 def symbol_table(blds):
-    """One letter code per building type present, stable by type name."""
-    syms = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+    """One character per building type present, stable by type name: letters and digits, then punctuation (a town with more
+    than 55 other types ran out of letters on 4 Dec: 61 types, StopIteration, no forecast); past those, "?" for the rest.
+    Never ".", "=", "#" or "*" (the map's own legend)."""
+    syms = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789" + "!$%&+<>@^~{}[]()|/:;,-_'`\""
     fixed = {"kWheatField": "w", "kForest": "f", "kBoulder": "o", "kStonePile": "o", "kHome": "H",
              "kDenseWheat": "W", "kGrandTree": "F", "kRockyHill": "O", "kGraniteSlab": "O"}
     types = sorted({b["type"] for b in blds})
@@ -219,7 +224,7 @@ def symbol_table(blds):
     out = {}
     it = iter(s for s in syms if s not in used)
     for t in types:
-        out[t] = fixed.get(t) or next(it)
+        out[t] = fixed.get(t) or next(it, "?")
     return out
 
 

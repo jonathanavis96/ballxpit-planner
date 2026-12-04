@@ -2293,6 +2293,7 @@ except ImportError as e:
 from .aimread_test import ReadTests as AimReadTests, ScoreTests as AimScoreTests, SearchTests as AimSearchTests  # noqa: E402,F401
 from .aimread_test import TraceAimTests  # noqa: E402,F401  (the aim read from the game before the click)
 from .harvest_check_test import FrozenPathsTests, HarvestCheckTests, ToolScriptTests  # noqa: E402,F401  (what a helper .exe build carries for the harvest)
+from .overlay_fixed_test import FixedFramePanelTests  # noqa: E402,F401  (the panel and its countdown at a fixed frame time)
 
 
 class IdleCreditTests(unittest.TestCase):

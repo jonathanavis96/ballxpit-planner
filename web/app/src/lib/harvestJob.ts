@@ -59,6 +59,15 @@ export function forecastVsActual(job: Job | null): ForecastRow[] {
   }).filter((x) => x.forecast || x.actual != null);
 }
 
+/** The forecast is ONE exact run (the helper's aim written at a fixed frame time: helper/harvest.py _forecast one_run), so
+ *  it is one number per resource, never a 10-90 % range. Older helpers: a forecast whose every range is a single value. */
+export function oneRun(job: Job | null): boolean {
+  const f = job?.result?.forecast as Record<string, unknown> | undefined;
+  if (!f) return false;
+  if (typeof f.one_run === 'boolean') return f.one_run;
+  return f.runs === 1;
+}
+
 /** How long the job has run, or ran: seconds. */
 export function jobSeconds(job: Job, now = Date.now() / 1000): number | null {
   if (job.created == null) {

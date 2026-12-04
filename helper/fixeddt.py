@@ -2,8 +2,9 @@
 
 The one write into the game that is approved (3 Dec 22:1x; for every helper, the .exe included, 4 Dec 05:4x): set just
 before the launch click, written back to 0 after the harvest summary, and on every failure path (the harvest job's
-finally, the agent's hold timer, and the agent's Cleanup on every way it exits). On by default for every harvest the
-helper aims; config "fixed_frame" (the website's switch) or the request's fixed_frame turns it off. Only through the
+finally, the agent's hold timer, and the agent's Cleanup on every way it exits). On for every harvest the helper aims
+(not optional since 4 Dec: without it the harvest is not exact); only a request's fixed_frame False (the CLI, the
+selftests) turns it off. Only through the
 job agent (the player's own PC or ssh).
 
 What is written (UnityPlayer.dll 6000.0.62f1, `UnityEngine.Time::set_captureDeltaTime(System.Single)`, RVA 0xb7e00,
@@ -13,14 +14,15 @@ numerator and denominator are all non-zero (TimeManager::IsCapturing, 0x504190),
 frame advances by count x timeScale at that rate, whatever the real frame took. The agent writes the count it is
 given, with that rate: the 16 bytes set_captureDeltaTimeRational stores.
 
-Which frame length (choose()): the website's "Game frame rate (fps)", the rate it simulates at (the harvest request's
-fps, else config "site_fps", the last one the site sent): dt = 1 / that fps, unsnapped. Without one it adapts to the PC.
-Before the launch the helper measures the frame rate the game
-actually holds (the median of the game's own frame times over ~1 s, read-only memory trace), snaps it to the refresh
-rate it reliably reaches (snap_rate: 60 / 75 / 120 / 144 / 165 / 240 ...), and uses dt = 1 / that rate, count =
-round(dt x 141120000). Without a measurement (the game closed): the helper's last measured frame rate
-(helper/framerate.py, 30 days), else the monitor's refresh from the registry. `--fixed-dt SECS` overrides it. The
-choice goes into the plan (the search scores at that dt: layout.py --frame-dt) and the job (the forecast's frame_dt).
+Which frame length (choose()): the helper picks it (4 Dec 17:1x; the website only shows it): the highest
+whole rate at or below the game PC's monitor refresh rate (the refresh Unity saved in the registry, else the display's;
+240 Hz on the game PC) whose 0.3 s launch gap stays exact for 8 hours of game session (exact_rate, safe_secs: 172 fps at
+240 Hz), a stable value. The rate the game held through recent harvests (framerate.held) is information only: it
+drifted 187-240 fps between harvests and moved every plan's numbers with it. A PC that draws fewer frames than the rate
+plays the harvest a little slower, just as exact. Refresh rate unknown: from the rate the game holds now (memory trace,
+snapped), else the helper's last measured one. A request's fps (the CLI) still decides, with a note when it is a knife
+edge (knife_edge). `--fixed-dt SECS` overrides it. The choice goes into
+the plan (the search scores at that dt: layout.py --frame-dt) and the job (the forecast's frame_dt).
 
 The agent finds the setter by the signature below in the live module (exactly one match, rip displacements as
 wildcards), the TimeManager global from the setter's own `mov rcx, [rip+X]`, checks the rate constant the setter
@@ -35,6 +37,7 @@ time on a PC that renders 190-240 fps, and stays exact: the game splits each fra
 
     python3 -m helper fixed-dt [--restore]     read (or put back) the value in the running game, nothing else
 """
+import math
 import os
 import struct
 
@@ -138,10 +141,12 @@ def choice(count, source, why, **kw):
 
 
 def from_rate(fps, source, **kw):
-    hz, why = snap_rate(fps)
+    """One frame of the highest exact rate (exact_rate) at or below the refresh rate a measured rate snaps to."""
+    snapped, why = snap_rate(fps)
+    hz = exact_rate(snapped) if snapped else None
     if hz is None:
         return None
-    return choice(count_for_rate(hz), source, why, measured_fps=fps, **kw)
+    return choice(count_for_rate(hz), source, f"{why}; {hz} fps picked for an exact harvest", measured_fps=fps, **kw)
 
 
 def fast_choice():
@@ -186,9 +191,9 @@ def choose(host=None, override=None, plan_dt=None, measure_now=True, stored=None
            saved_fps=None, held=None, fast=False):
     """The fixed frame time for a harvest: {count, dt, hz, source, why, ...}, or None when nothing tells it.
     override (--fixed-dt SECS) > fast (the website's Fast harvest setting: FAST_HZ) > site_fps (the website's, with this request) > plan_dt (the plan was scored at it) >
-    saved_fps (the website's, kept in the config) > held (framerate.held: the rate the game held through the last
-    harvests' flights, unsnapped, so the flight's game time runs as fast as real time) > a measurement now (game
-    running) > the helper's stored measurement (framerate.load, 30 days) > the monitor's refresh (registry settings)."""
+    saved_fps (the website's, kept in the config) > the monitor's refresh rate (registry settings / the display: the
+    default) > a measurement now (game running) > the helper's stored measurement (framerate.load, 30 days). held
+    (framerate.held, the rate the game held through the last harvests) is information only, never the choice."""
     if override not in (None, "auto", DEFAULT):
         v = check_value(override)
         return choice(count_for(v), "override", f"--fixed-dt {v!r}")
@@ -208,13 +213,15 @@ def choose(host=None, override=None, plan_dt=None, measure_now=True, stored=None
     if saved_fps is not None:
         v = check_fps(saved_fps)
         return choice(count_for_rate(v), "site", f"the website's frame rate, {v:g} fps")
-    if held and held.get("fps") and HELD_MIN_FPS <= float(held["fps"]) <= MAX_SITE_FPS:
-        fps = float(held["fps"])
-        n = held.get("n") or 1
-        return choice(count_for_rate(fps), "held", f"the game held {fps:g} fps through the last "
-                      f"{'harvest' if n == 1 else f'{n} harvests'} (median), so the harvest's game time runs at real time",
-                      held_fps=fps, held_n=n)
-    notes = []
+    # the default (4 Dec 16:5x): the monitor's refresh rate, a stable value the player recognises; the rate the
+    # game held through recent harvests (held) drifted 187-240 between harvests and moved every plan's numbers with it
+    from . import framerate
+    if settings is None and host is not None:
+        settings = framerate.read_settings(host)
+    c = from_refresh(settings)
+    if c:
+        return c
+    notes = []   # the refresh rate unknown: the rate the PC holds, measured now (game running), else the stored one
     if measure_now and host is not None:
         try:
             m = measure(host)
@@ -230,21 +237,130 @@ def choose(host=None, override=None, plan_dt=None, measure_now=True, stored=None
             raise FixedDtError(f"this PC holds {m['fps']} fps now, under {REFRESH_RATES[0]}: no fixed frame time")
         elif not notes:
             notes.append("too few frames measured")
-    from . import framerate
     import time
     st = stored if stored is not None else framerate.load()
     if st and st.get("fps") and time.time() - st.get("measured_at", 0) <= framerate.MAX_AGE_SECS:
         c = from_rate(st["fps"], "stored", what=st.get("what"), notes=notes)
         if c:
             return c
-    if settings is None and host is not None:
-        settings = framerate.read_settings(host)
-    fps, _, refresh = framerate.fps_from_settings(settings)
-    if fps:
-        c = from_rate(fps, "settings", refresh_hz=refresh, notes=notes)
-        if c:
-            return c
     return None
+
+
+def refresh_of(settings):
+    """The game PC's monitor refresh rate (Hz, snapped to the refresh rate it sits on: 239.96 -> 240) from its settings
+    (framerate.read_settings: the refresh Unity saved, else the display's), or None."""
+    from . import framerate
+    _, _, refresh = framerate.fps_from_settings(settings)
+    if not refresh:
+        return None
+    hz, _ = snap_rate(refresh)
+    return hz if hz and abs(refresh / hz - 1.0) <= SNAP_TOL else round(float(refresh), 3)
+
+
+# ---- the launch gap at a fixed frame time (notes/fixed-dt.md "Which rates are exact") ----
+# A worker launches when TimeMgr._physicsTime - lastShoot >= 0.3f (<_LaunchWorkers>d__52). _physicsTime is an f32 sum of
+# every physics pass since the game started, so once it is large each pass adds the pass time rounded to its grid (one
+# ulp of the sum). At 1/240 s, 72 frames make 0.30000001 s: the game takes 72 or 73 frames by that rounding (73 in his
+# traces of 4 Dec 13:57 and 15:10), where a model counting from 0 takes 72. A rate whose gap is the same number of frames
+# on every grid up to SAFE_SECS of session is exact for that long whatever the sum's value.
+LAUNCH_GAP_F32 = f32(0.3)
+SAFE_SECS = 8 * 3600     # a rate is "exact" when its launch gap holds for this much game session (the director, 4 Dec)
+PHYS_STEP = f32(1.0 / 60.0)   # TimeMgr._defaultFixedDeltaTime: a frame this long or longer is split into passes
+
+
+def passes(dt):
+    """(n, pass time) of one frame of dt (TimeMgr.MyUpdate): one pass under 1/60 s, else n = min(3, floor(dt / step))
+    passes of dt / n (f32)."""
+    if dt < PHYS_STEP:
+        return 1, dt
+    n = min(3, int(math.floor(f32(f32(dt) / PHYS_STEP))))
+    return n, f32(f32(dt) / f32(n))
+
+
+def _engine_gap(dt):
+    """Frames between launches counted from 0 in f64 (the engine's LAUNCH_GAP rule): the least k with k x dt >= 0.3."""
+    t, k = 0.0, 0
+    while True:
+        k += 1
+        t += dt
+        if t >= 0.3:
+            return k
+
+
+def _gaps_on_grid(dt, e):
+    """The launch gaps (frames) when _physicsTime lies in [2^e, 2^(e+1)): each pass adds its time rounded to the grid
+    2^(e-23) (both roundings on a tie)."""
+    n, p = passes(dt)
+    u = 2.0 ** (e - 23)
+    q = p / u
+    incs = {round(q) * u} if abs(q - math.floor(q) - 0.5) > 1e-12 else {math.floor(q) * u, math.ceil(q) * u}
+    return {math.ceil(LAUNCH_GAP_F32 / (n * i) - 1e-12) if i > 0 else None for i in incs}
+
+
+_safe_cache = {}
+
+
+def safe_secs(hz):
+    """How long a game session (its _physicsTime, game seconds) stays exact at one frame of hz: the start of the first
+    grid on which the launch gap is not the engine's count. inf when none up to 2^24 s."""
+    hz = float(hz)
+    if hz not in _safe_cache:
+        dt = dt_of_count(count_for_rate(hz))
+        eg = _engine_gap(dt)
+        out = math.inf
+        for e in range(-6, 24):
+            if _gaps_on_grid(dt, e) != {eg}:
+                out = 0.0 if e == -6 else 2.0 ** e
+                break
+        _safe_cache[hz] = out
+    return _safe_cache[hz]
+
+
+def exact(hz):
+    return safe_secs(hz) >= SAFE_SECS
+
+
+def exact_rate(limit):
+    """The highest whole rate at or below limit (Hz) that is exact (safe_secs >= SAFE_SECS): 172 for a 240 Hz monitor, 129
+    for 144. None below MIN_SITE_FPS. Rates under 60 come only when none from 60 up to limit is exact (a 60 Hz monitor: 58)."""
+    if not limit:
+        return None
+    for hz in range(int(math.floor(float(limit) + 1e-9)), MIN_SITE_FPS - 1, -1):
+        if exact(hz):
+            return hz
+    return None
+
+
+def knife_edge(hz):
+    """A sentence when a frame rate is not exact for SAFE_SECS of session (its launch gap sits on a frame), else None."""
+    s = safe_secs(hz)
+    if s >= SAFE_SECS:
+        return None
+    alt = exact_rate(hz) or FAST_HZ
+    if s < 1:
+        return (f"{hz:g} fps is not exact: a worker's 0.3 s launch gap sits on a frame boundary; {alt} fps is exact for 8 "
+                "hours of game session or more")
+    return (f"{hz:g} fps is exact only for the first {_dur(s)} of a game session (a worker's 0.3 s launch gap sits near "
+            f"a frame boundary); {alt} fps is exact for 8 hours or more")
+
+
+def _dur(s):
+    if s < 120:
+        return f"{s:.0f} s"
+    if s < 7200:
+        return f"{s / 60:.0f} minutes"
+    return f"{s / 3600:.1f} hours"
+
+
+def from_refresh(settings):
+    """The default frame time: the highest exact rate at or below the monitor's refresh rate (exact_rate; 240 Hz -> 172 fps),
+    source "refresh"; None when the refresh rate is not known."""
+    ref = refresh_of(settings)
+    hz = exact_rate(ref) if ref and ref >= MIN_SITE_FPS else None
+    if not hz:
+        return None
+    return choice(count_for_rate(hz), "refresh", f"picked for an exact harvest (your monitor: {ref:g} Hz)",
+                  refresh_hz=ref, safe_secs=safe_secs(hz))
 
 
 def engine_frames(dt):

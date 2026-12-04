@@ -179,6 +179,16 @@ class Job:
             except Exception as e:  # the panel must never disturb a job
                 self.log(f"overlay: {type(e).__name__}: {e}")
 
+    def expect(self, step, secs_left):
+        """The activity `step` (now under way) is expected to take secs_left seconds more: its plan entry's seconds become
+        the time it has run so far plus that, so the countdown (overlay, website) follows the job's own estimate (the
+        harvest at a fixed frame time: helper/harvest.py _harvest_eta)."""
+        with self.lock:
+            now = self.now
+            ran = time.time() - now["since"] if now and now["id"] == step else 0.0
+            self.plan = [dict(e, secs=round(ran + max(0.0, secs_left), 1)) if e["id"] == step else e for e in self.plan]
+        self.save()
+
     def now_json(self):
         """The current activity with its place in the plan and the seconds left, or None (also once it ended)."""
         now = self.now
@@ -390,8 +400,36 @@ class Game:
         """The fixed frame time (helper/fixeddt.py) for the website: whether a harvest from here can have it, the switch,
         and the frame rate the site last sent (None: none). The game's code is checked by the harvest itself."""
         can = bool(getattr(self.host, "agent", False) or self.local_agent or self.remote_agent)
-        return {"available": can, "on": bool(self.cfg.get("fixed_frame", True)), "fps": self.cfg.get("site_fps"),
-                "fast": bool(self.cfg.get("fast_harvest", False)), "fast_hz": fixeddt_fast_hz()}
+        fast = bool(self.cfg.get("fast_harvest", False))
+        return {"available": can, "on": True, "fps": None, "fast": fast, "fast_hz": fixeddt_fast_hz(),
+                "rate": self.frame_choice(), "held_fps": self.held_fps()}
+
+    def frame_choice(self):
+        """The frame rate the helper picks for its harvests when the Fast harvest is off (fixeddt.choose without the game:
+        the highest exact rate at or below the monitor's refresh rate), for the website to show and simulate at:
+        {fps, dt, source, why, refresh_hz, safe_secs}, or None when the refresh rate is not known."""
+        from . import fixeddt, framerate
+        try:
+            self.frame_rate()   # reads the registry settings at most every FRAME_SETTINGS_TTL s
+            settings = (getattr(self, "_frame_settings", None) or (0, None))[1]
+            c = fixeddt.choose(None, "auto", None, measure_now=False, stored=framerate.load(), settings=settings)
+        except Exception:      # never fail /api/status over it
+            return None
+        if not c:
+            return None
+        safe = fixeddt.safe_secs(c["hz"])
+        return {"fps": c["hz"], "dt": c["dt"], "source": c["source"], "why": c["why"], "refresh_hz": c.get("refresh_hz"),
+                "safe_secs": safe if safe != float("inf") else None}
+
+    @staticmethod
+    def held_fps():
+        """The frame rate the game held through recent harvests (framerate.held), information only; None when none."""
+        from . import framerate
+        try:
+            h = framerate.held()
+        except Exception:
+            return None
+        return h and h.get("fps")
 
     def set_fixed_frame(self, body):
         """POST /api/fixedframe {"on": bool, "fps": number | null, "fast": bool} (any): kept in the config, what is
