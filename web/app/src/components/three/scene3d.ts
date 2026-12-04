@@ -406,7 +406,8 @@ function buildingMesh(b: BuildingView, lib?: GameModels | null): Group {
     g.userData.game = true;
     // a resource tile follows its stock with the game's growth stages (applyLayers), full until told otherwise
     if (b.role === 'resource') g.userData.stage = { type: b.type, at: FULL_STAGE, rot: b.rot ?? 0, op };
-    if (b.state === 'kScaffold') {
+    if (b.state === 'kScaffold' || b.state === 'kUpgrading') {
+      // scaffold poles round a building under construction or being upgraded (both take build points)
       const pts: number[] = [];
       const [x0, y0, x1, y1] = bbox(b.cells);
       const h = 1.2;
@@ -485,7 +486,8 @@ function buildingMesh(b: BuildingView, lib?: GameModels | null): Group {
     icon.userData.own = true;     // its texture is the shared icon (iconTexture): only the plane and material
     icon.position.set(lr.x + lr.w / 2 - cx, h + 0.07, -(lr.y + lr.h / 2 - cy));
     g.add(icon);
-    if (b.state === 'kScaffold') {
+    if (b.state === 'kScaffold' || b.state === 'kUpgrading') {
+      // scaffold poles round a building under construction or being upgraded (both take build points)
       const pts: number[] = [];
       const [x0, y0, x1, y1] = bbox(b.cells);
       for (let x = x0; x <= x1; x++) pts.push(x - cx, 0, -(y0 - cy), x - cx, h + 0.4, -(y0 - cy), x - cx, 0, -(y1 - cy), x - cx, h + 0.4, -(y1 - cy));

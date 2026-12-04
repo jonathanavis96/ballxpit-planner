@@ -60,3 +60,12 @@ describe('harvestFor', () => {
     expect(harvestView).not.toHaveBeenCalled();
   });
 });
+
+describe('sitesNeed', () => {
+  it('adds what every build site still needs at the launch (his 4 Dec save: 56+40+56+24+40+15 = 231)', async () => {
+    const { sitesNeed } = await import('./replay');
+    const rep = { need: { 33: 56, 38: 40, 47: 56, 189: 24, 197: 40, 305: 15 } } as unknown as Parameters<typeof sitesNeed>[0];
+    expect(sitesNeed(rep)).toBe(231);
+    expect(sitesNeed({ need: {} } as unknown as Parameters<typeof sitesNeed>[0])).toBe(0);
+  });
+});

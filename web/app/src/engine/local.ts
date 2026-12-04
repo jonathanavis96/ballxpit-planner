@@ -427,20 +427,32 @@ export const engine: AppEngine = {
             { ...opts, launch: f.launch ?? opts.launch, staff: f.staff ?? opts.staff, staffing: f.staffing ?? opts.staffing }]).done;
         };
         const t = performance.now();
+        // each search reports how its start ranks before it finds anything; without that there is nothing to compare with
+        const r0 = s0 ? startRank : null;
+        if (!r0) return { f: list[0], ...(await scored(list[0])) };
+        // The best-ranked of the layouts checked in the time (build first, unlock first, the check score), not the first
+        // that ranks above the start: on 4 Dec 17:39 his start left 4 build sites unreached, the best-scoring layout found
+        // so far left the same 4, ranked above the start on its score, and was offered while other searches had layouts
+        // reaching every site. A layout with no build or unlock problem that ranks above the start ends the checks.
+        let best: { f: FoundLayout & { phase: number }; r: [number, number, number]; ev: ReturnType<typeof scored> } | null = null;
         for (const f of list) {
           const ev = scored(f);
           ev.catch(() => undefined);
-          // each search reports how its start ranks before it finds anything; without that there is nothing to compare with
-          const r0 = s0 ? startRank : null;
-          if (!r0) return { f, ...(await ev) };
-          // a check that fails, or takes far too long, loses nothing: the layout is offered as it is
+          // a check that fails, or takes far too long, loses nothing: with nothing checked, the layout is offered as it is
           let timer: ReturnType<typeof setTimeout> | undefined;
           const r = await Promise.race([rank(f), new Promise<null>((res) => { timer = setTimeout(() => res(null), CHECK_MAX_MS); })])
             .catch((e: unknown) => { console.warn('The check of the layout found failed:', (e as Error).message); return null; })
             .finally(() => clearTimeout(timer));
-          if (!r || above(r, r0)) return { f, ...(await ev) };
+          if (!r) {
+            if (!best) return { f, ...(await ev) };
+          } else if (!best || above(r, best.r)) {
+            best = { f, r, ev };
+          }
+          // (only once it also ranks above the start: the list is by the search's score, the rank by the check's)
+          if (best && best.r[0] === 0 && best.r[1] === 0 && above(best.r, r0)) break;
           if (performance.now() - t > ASSESS_MS) break;
         }
+        if (best && above(best.r, r0)) return { f: best.f, ...(await best.ev) };
         const f = s0 ?? list[0];
         return { f, ...(await scored(f)) };
       } finally { checker.w.terminate(); }
@@ -449,7 +461,7 @@ export const engine: AppEngine = {
     /** The result of a search that did not run to its end: the best layout found so far, scored. */
     const early = async (wasStopped: boolean): Promise<SearchResult> => {
       const at = performance.now() - t0;
-      const { f, plannedOut, evaluation } = await offered(foundList().slice(0, 3));
+      const { f, plannedOut, evaluation } = await offered(foundList());
       if (gen !== loadGen || (signal.aborted && !keep())) throw stopped();
       const elapsedMs = performance.now() - t0;
       const iters = itersNow();

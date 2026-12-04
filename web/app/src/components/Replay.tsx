@@ -3,7 +3,7 @@ import { useSignal, type Signal } from '@preact/signals';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { AimMode, AimViewResult, BuildingView, Evaluation, Layout, MapInfo, PlannedBuilding, ScoreOpts, Town } from '../engine';
 import { num1, score, signedScore, townOf } from '../lib/format';
-import { aimLine, evaluateOnce, ReplayCursor, type Replay, type ReplayFrame } from '../lib/replay';
+import { aimLine, evaluateOnce, ReplayCursor, sitesNeed, type Replay, type ReplayFrame } from '../lib/replay';
 import { TALLY_RATES, tallyShare } from '../lib/tally';
 import { bbox, farPoint, viewBox, WORKER_COLOURS, type AimGuide, type Layers } from '../lib/scene';
 import { drawMoving, fitOf, type MapFrame } from '../lib/introDraw';
@@ -88,7 +88,7 @@ export function HarvestTally({ ev, before, after, settled, action }: {
 /** What the figures under each replay count: so far / what the tiles hold at launch (wheat, wood, stone: every tile,
  *  reached or not, so stock no worker reaches shows as missed); gold and build points: so far / by the end. */
 function CounterKey() {
-  return <p class="counter-key"><b>so far</b> / what the tiles hold (gold, build points: by the end)</p>;
+  return <p class="counter-key"><b>so far</b> / what the tiles hold (gold, build points: by the end; under build points, what the sites still need)</p>;
 }
 
 const RES_ORDER: [string, string][] = [['kWheat', 'wheat'], ['kWood', 'wood'], ['kStone', 'stone'], ['kGold', 'gold'], ['bp', 'build points']];
@@ -236,13 +236,15 @@ function SideCounters({ live, index, rep }: { live: Live; index: number; rep: Re
         const avail = k === 'kGold' || k === 'bp' ? undefined : rep.available?.[k];
         const total = avail ?? end;
         if (!total && !f.got[k]) return null;
+        const need = k === 'bp' ? sitesNeed(rep) : 0;
         const why = avail == null
-          ? `${num1(end)} by the end of this harvest`
+          ? `${num1(end)} by the end of this harvest${need ? `; the build sites need ${num1(need)} in all` : ''}`
           : `${num1(avail)} on the tiles at launch, reached or not; ${num1(end)} by the end of this harvest, ${num1(Math.max(0, avail - end))} left on them`;
         return (
           <div key={k} class={f.got[k] ? 'is-live' : ''} title={`${label}: ${num1(f.got[k] ?? 0)} gathered so far, ${why}`}>
             <dt><ResIcon res={k} size={16} /> <span class="counter-name">{label}</span></dt>
-            <dd><b>{num1(f.got[k] ?? 0)}</b><span class="of"> / {num1(total)}</span></dd>
+            <dd><b>{num1(f.got[k] ?? 0)}</b><span class="of"> / {num1(total)}</span>
+              {need ? <span class="of need"> of {num1(need)} needed</span> : null}</dd>
           </div>
         );
       })}

@@ -16,6 +16,8 @@ class FakeWorker {
    * machine's speed */
   static hold: Promise<void> | null = null;
   static rank = (l: Record<string, { x: number }>): number[] => [0, 0, -Math.max(0, ...Object.values(l).map((p) => p.x))];
+  /** how the current layout (the start every search reports first) ranks */
+  static startRank: number[] = [0, 0, -0.5];
   /** a busy search's one progress report (with its best layout so far), by seed */
   static found: ((seed: number) => unknown) | null = null;
   onmessage: ((e: { data: unknown }) => void) | null = null;
@@ -35,7 +37,7 @@ class FakeWorker {
       this.busy = true;
       const found = FakeWorker.found?.((m.args[0] as { opts: { seed: number } }).opts.seed);
       const send = (progress: unknown) => { if (!this.terminated) this.onmessage?.({ data: { id: m.id, progress } }); };
-      if (found) setTimeout(() => { send({ start: { layout: { 9: { x: 0, y: 0, rot: 0 } }, planned: [] }, currentRank: [0, 0, -0.5] }); send(found); }, 1);
+      if (found) setTimeout(() => { send({ start: { layout: { 9: { x: 0, y: 0, rot: 0 } }, planned: [] }, currentRank: FakeWorker.startRank }); send(found); }, 1);
       return;
     }
     const slow = m.op === 'search' && FakeWorker.searchMode === 'slow';
@@ -208,6 +210,40 @@ describe('local engine search: the best layout found so far is kept', () => {
     FakeWorker.found = report;
     const was = FakeWorker.rank;
     FakeWorker.rank = (l) => [l[3] ? 1 : 0, 0, -Math.max(...Object.values(l).map((p) => p.x))]; // seed 3's leaves a site unbuilt
+    try {
+      const ac = new AbortController();
+      let last: SearchProgress | null = null;
+      const run = engine.search({}, [], { seed: 1, seconds: 300, jobs: 3 }, (p) => { last = p; }, ac.signal);
+      await until(() => (last as SearchProgress | null)?.found?.total === 30);
+      ac.abort(KEEP_BEST);
+      expect((await run).layout).toEqual({ 2: { x: 2, y: 0, rot: 0 } });
+    } finally { FakeWorker.rank = was; }
+  });
+
+  it('Stop offers the best-ranked layout found, not the first that beats a start already leaving sites unbuilt', async () => {
+    // 4 Dec 17:39: the start left 4 build sites unreached; the two best-scoring layouts found left the same 4 (above the
+    // start on their score) while a lower-scoring one reached every site: that one is offered
+    FakeWorker.found = report;
+    const was = FakeWorker.rank;
+    FakeWorker.rank = (l) => (l[1] ? [0, 0, -1] : [4, 0, -Math.max(...Object.values(l).map((p) => p.x))]);
+    FakeWorker.startRank = [4, 0, 0];
+    try {
+      const ac = new AbortController();
+      let last: SearchProgress | null = null;
+      const run = engine.search({}, [], { seed: 1, seconds: 300, jobs: 3 }, (p) => { last = p; }, ac.signal);
+      await until(() => (last as SearchProgress | null)?.found?.total === 30);
+      ac.abort(KEEP_BEST);
+      expect((await run).layout).toEqual({ 1: { x: 1, y: 0, rot: 0 } });
+    } finally { FakeWorker.rank = was; FakeWorker.startRank = [0, 0, -0.5]; }
+  });
+
+  it('Stop goes on checking past a problem-free layout the check ranks below the start', async () => {
+    // the list is ordered by the search's score, the rank by the check's: seed 3 is problem-free but below the start,
+    // seed 2 is problem-free and above it (Codex on #266)
+    FakeWorker.found = report;
+    const was = FakeWorker.rank;
+    // (the fake start ranks [0, 0, -0.5]: its currentRank)
+    FakeWorker.rank = (l) => (l[3] ? [0, 0, -0.4] : l[2] ? [0, 0, -0.6] : [0, 0, -0.45]);
     try {
       const ac = new AbortController();
       let last: SearchProgress | null = null;

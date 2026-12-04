@@ -368,7 +368,7 @@ export function MapView(p: SceneProps) {
             const v = (
               <Keep key={b.id}>
               <g data-id={b.id} class={cls} tabIndex={p.onSelect ? 0 : -1} role={p.onSelect ? 'button' : 'img'}
-                aria-label={`${b.name}, level ${b.lvl + 1}${b.state === 'kScaffold' ? ', under construction' : ''}, at ${b.x},${b.y}`}
+                aria-label={`${b.name}, level ${b.lvl + 1}${b.state === 'kScaffold' ? ', under construction' : b.state === 'kUpgrading' ? `, being upgraded to level ${b.lvl + 2}` : ''}, at ${b.x},${b.y}`}
                 transform={poseTransform(pose, cs)} style={pose?.opacity != null ? { opacity: pose.opacity } : undefined}
                 filter={pose && pose.lift > 0.01 ? `url(#${uid}lift-hi)` : `url(#${uid}lift)`}
                 onPointerDown={h.down as never} onKeyDown={h.key as never}
@@ -376,7 +376,7 @@ export function MapView(p: SceneProps) {
                 onFocus={h.focus}>
                 <path d={fillPath(b.cells, X, Y)} style={{ fill, opacity: stock != null ? 0.35 + 0.65 * Math.max(0, Math.min(1, stock)) : undefined }} class="cell" />
                 {pat ? <path d={fillPath(b.cells, X, Y)} fill={pat} class="tex" style={stock != null ? { opacity: 0.3 + 0.7 * Math.max(0, Math.min(1, stock)) } : undefined} /> : null}
-                {(b.state === 'kScaffold' || b.role === 'scaffold') ? <path d={fillPath(b.cells, X, Y)} fill={`url(#${uid}pt-scaffold)`} /> : null}
+                {(b.state === 'kScaffold' || b.state === 'kUpgrading' || b.role === 'scaffold') ? <path d={fillPath(b.cells, X, Y)} fill={`url(#${uid}pt-scaffold)`} /> : null}
                 <path d={outline(b.cells, X, Y)} class="edge" />
                 {built != null ? (() => {
                   const [x0, y0, x1] = bbox(b.cells);

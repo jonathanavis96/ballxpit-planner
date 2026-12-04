@@ -236,7 +236,8 @@ details.panel[open] > summary.panel-head::after { transform: rotate(225deg); }
 .bld.is-focus .edge { stroke: var(--ember); stroke-width: 0.14; }
 .bld.is-planned .cell { opacity: 0.45; }
 .bld.is-planned .edge { stroke-dasharray: 0.2 0.14; stroke: var(--bone-2); }
-.bld.is-upgrading .edge { stroke-dasharray: 0.3 0.15; }
+/* a building being upgraded is a build site like a scaffold: the scaffold hatch and the planned building's dashed edge */
+.bld.is-upgrading .edge { stroke-dasharray: 0.2 0.14; stroke: var(--bone-2); }
 .bld.is-uncovered .edge { stroke: var(--gold); stroke-dasharray: 0.06 0.12; stroke-width: 0.1; stroke-linecap: round; }
 .bld.is-bad .cell { fill: var(--bad) !important; opacity: 0.55; }
 .bld.is-bad .edge { stroke: var(--bad); stroke-width: 0.14; }
@@ -644,6 +645,7 @@ span.guide-tag { font: 600 var(--t-xs) / 1 var(--f-label); color: var(--gold-2);
 .counters dd { margin: 0; }
 .counters b { font: 700 var(--t-m) / 1 var(--f-label); }
 .counters .of { color: var(--bone-3); font-size: var(--t-xs); }
+.counters .of.need { display: block; }
 .counters .is-live b { color: var(--gold-2); }
 .worker-chip { display: inline-flex; gap: 5px; align-items: center; margin: 0 8px 0 0; color: var(--bone-2); font-size: var(--t-s); white-space: nowrap; }
 .worker-chip i { width: 9px; height: 9px; border-radius: 50%; border: 1px solid #0a0705; }

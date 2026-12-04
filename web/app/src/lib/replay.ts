@@ -25,6 +25,10 @@ export interface Replay {
   available?: Record<string, number>;
 }
 
+/** Build points every site under construction or being upgraded still needs at the launch (the engine's per-site
+ *  `need`), so a harvest's "15 / 71" reads against the whole job: "of 231 the sites need". */
+export const sitesNeed = (rep: Replay) => Object.values(rep.need ?? {}).reduce((a, v) => a + v, 0);
+
 export interface HarvestBundle { view: HarvestViewResult; aim: AimViewResult; replay: Replay }
 
 const KIND = ['take', 'take', 'bp', 'gold'] as const;
