@@ -453,7 +453,11 @@ export interface BuyDetail {
   chunk: [number, number] | null;
   before: BuySide;
   after: BuySide;
+  /** its moves in the game's order (engine-rs order.rs step_order), null without moves */
+  order?: BuyOrder | null;
 }
+/** A purchase's moves in the game's order (engine-rs order.rs step_order): parking steps lift a blocker aside. */
+export type BuyOrder = NonNullable<import('./engine-types').BuyStep['order']>;
 export interface BuyNextView {
   out: import('./engine-types').BuyNextOut;
   details: Record<string, BuyDetail>;

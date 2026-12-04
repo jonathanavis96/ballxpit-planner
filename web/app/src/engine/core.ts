@@ -11,7 +11,7 @@ import type {
   HarvestView, Launch, SearchRun, Town as EngineTown,
 } from './engine-types';
 import type {
-  AimViewResult, BestLaunchResult, BuildingView, EconInfo, Evaluation, FoundLayout, HarvestCheck, HarvestSummary, HarvestViewResult,
+  AimViewResult, BestLaunchResult, BuildingView, BuyOrder, EconInfo, Evaluation, FoundLayout, HarvestCheck, HarvestSummary, HarvestViewResult,
   Layout, MapInfo, Metric, MoveOrder, MoveStep, PlannedBuilding, Ray, RangeBox, Rot, RuleProblem, ScoreOpts, ScoreResult, SimInfo, Town, TypeDef, WorldLaunch,
   BuyDetail, BuyNextRequest, BuyNextView, BuySide, Cell, RerollOut,
 } from './types';
@@ -525,7 +525,7 @@ export function buyOpts(req: BuyNextRequest): Record<string, unknown> {
 /** tools/buy_next.py in the worker (engine-rs buynext.rs), with the before / after of every ranked row (and the
  *  dismantle options). One worker alone; local.ts runs the same job on several (buyNextStart, buyNextDone). */
 export function buyNextView(S: Loaded, req: BuyNextRequest, progress: (done: number, what: string) => void): BuyNextView {
-  return buyNextViewOf(S.eng.buyNext('', buyOpts(req), (done, _t, what) => progress(done, what)));
+  return buyNextViewOf(S, S.eng.buyNext('', buyOpts(req), (done, _t, what) => progress(done, what)));
 }
 
 /** The Guild Hall re-rolls worth making per character (engine-rs buynext/reroll.rs), scored as Buy next scores. */
@@ -544,25 +544,32 @@ export interface BuyNextStep {
   log: string[];
   view?: BuyNextView;
 }
-const stepOf = ({ done, ...r }: ReturnType<Loaded['eng']['buyNextStart']>): BuyNextStep => (done !== undefined ? { ...r, view: buyNextViewOf(done) } : r);
-export const buyNextStart = (S: Loaded, req: BuyNextRequest): BuyNextStep => stepOf(S.eng.buyNextStart('', buyOpts(req)));
+const stepOf = (S: Loaded, { done, ...r }: ReturnType<Loaded['eng']['buyNextStart']>): BuyNextStep => (done !== undefined ? { ...r, view: buyNextViewOf(S, done) } : r);
+export const buyNextStart = (S: Loaded, req: BuyNextRequest): BuyNextStep => stepOf(S, S.eng.buyNextStart('', buyOpts(req)));
 /** One task's result (a helper's buyNextTask string; null: it was stopped, its purchase is left out). */
 export const buyNextDone = (S: Loaded, id: number, i: number, done: string | null): BuyNextStep =>
-  stepOf(done === null ? S.eng.buyNextSkip(id, i) : S.eng.buyNextDone(id, i, done));
+  stepOf(S, done === null ? S.eng.buyNextSkip(id, i) : S.eng.buyNextDone(id, i, done));
 /** The ranking so far: its rows, or (details) the whole view a stopped run keeps; null before there is one. */
 export function buyNextSoFar(S: Loaded, details: boolean): BuyNextView | null {
   const r = S.eng.buyNextSoFar(details);
   if (r === null) return null;
-  return details ? buyNextViewOf(r) : { out: r.out, details: {}, baseCells: null };
+  return details ? buyNextViewOf(S, r) : { out: r.out, details: {}, baseCells: null };
 }
 
-function buyNextViewOf(raw: unknown): BuyNextView {
+/** The time one ranked row's moves may take to order (engine-rs order.rs step_order; a few moves order at once), and
+ *  all rows of one view together; an order found is kept by the row's moves, so a view shown again orders nothing. */
+const ROW_ORDER_MS = 150;
+const VIEW_ORDER_MS = 1500;
+const rowOrders = new Map<string, BuyOrder>();
+
+function buyNextViewOf(S: Loaded, raw: unknown): BuyNextView {
   const { out, results, base: baseResult } = raw as { out: BuyNextOut; results: Record<string, BuyResult>; base: BuyResult };
   const before = buySide(baseResult);
   // the rough rows (a fast run's first pass) are measured against their own, rougher base
   const roughBase = results['base:rough'] ? buySide(results['base:rough']) : before;
   const b0 = new Map(baseResult.town.buildings.map((b) => [b.id, b]));
   const details: Record<string, BuyDetail> = {};
+  const orderEnd = performance.now() + VIEW_ORDER_MS;
   for (const row of [...out.rows, ...out.dismantle]) {
     const r = results[row.key];
     if (!r) continue;
@@ -577,7 +584,21 @@ function buyNextViewOf(raw: unknown): BuyNextView {
       if (a && a.upgrade_lvl !== b.upgrade_lvl) upgraded.push(id);
     }
     for (const [id, a] of b0) if (!b1.has(id)) removed.push({ id, type: String(a.type), cells: a.cells as Cell[] });
-    details[row.key] = { key: row.key, added, moves, removed, upgraded, chunk: row.chunk ?? null, before: row.rough ? roughBase : before, after: buySide(r) };
+    // its moves in the game's order, removals and bought land first: engine-rs's, replay-checked (order.rs step_order)
+    let order: BuyOrder | null = null;
+    if (moves.length) {
+      const k = JSON.stringify([row.key, moves.map((m) => [m.id, m.to]), removed.map((x) => x.id), row.chunk ?? null]);
+      order = rowOrders.get(k) ?? null;
+      const left = orderEnd - performance.now();
+      if (!order && left > 0) {
+        const o = S.eng.stepOrder(baseResult.town, r.town, Math.min(ROW_ORDER_MS, left));
+        order = { ok: o.ok, steps: o.steps as BuyOrder['steps'], error: o.error };
+        if (rowOrders.size > 2000) rowOrders.clear();
+        rowOrders.set(k, order);
+      }
+    }
+    details[row.key] = { key: row.key, added, moves, removed, upgraded, chunk: row.chunk ?? null, before: row.rough ? roughBase : before, after: buySide(r),
+      order };
   }
   // the base's own cells: its layout may be the page's, not the save's the map was made from
   const baseCells = results && baseResult ? Object.fromEntries(baseResult.town.buildings.map((b) => [b.id, b.cells as Cell[]])) : null;

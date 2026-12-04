@@ -506,6 +506,24 @@ pub fn move_order(gd: &GameData, base: &[Bld], tiles: &Tiles, target: &Layout, b
     }
 }
 
+/// One purchase's moves in the game's order (Buy next's "In the game, in this order"; until 4 Dec the website's
+/// lib/buyActions.ts orderMoves): from the town before the purchase to the town after it. What the purchase removes is
+/// dismantled first, so its cells are free; land it buys is bought first, so its tiles count; the buildings standing
+/// elsewhere after it are the moves, ordered and replay-checked by `move_order` (parking a blocker when they block each
+/// other). A building the purchase adds is built after the moves, on cells the town after it has free.
+pub fn step_order(gd: &GameData, before: &crate::town::Town, after: &crate::town::Town, budget_ms: f64) -> MoveOrder {
+    let kept: std::collections::HashSet<i64> = after.buildings.iter().map(|b| b.id).collect();
+    let base: Vec<Bld> = crate::geometry::town_from_save(before, &[]).into_iter().filter(|b| kept.contains(&b.id)).collect();
+    let tiles = crate::geometry::owned_tiles(after, &[]);
+    let at: std::collections::HashMap<i64, (i64, i64, i64)> = base.iter().map(|b| (b.id, (b.x, b.y, b.rot))).collect();
+    let target: Layout = crate::geometry::town_from_save(after, &[])
+        .into_iter()
+        .filter(|b| at.get(&b.id).map(|p| *p != (b.x, b.y, b.rot)).unwrap_or(false))
+        .map(|b| (b.id, (b.x, b.y, b.rot)))
+        .collect();
+    move_order(gd, &base, &tiles, &target, budget_ms)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

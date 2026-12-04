@@ -2,7 +2,7 @@
 // picture uses the step's own spot, not the ranked row's.
 import { describe, expect, it } from 'vitest';
 import type { BuyDetail, BuyRow, BuyStep, MapInfo } from '../engine/types';
-import { buyActions, orderMoves, stepDetail } from './buyActions';
+import { buyActions, orderText, stepDetail } from './buyActions';
 
 const fp1 = { w: 1, h: 1, cells: [[0, 0]] };
 const fp2 = { w: 2, h: 2, cells: [[0, 0], [1, 0], [0, 1], [1, 1]] };
@@ -47,19 +47,16 @@ describe('buy order steps in the game', () => {
     expect(p.added[0].cells).toEqual([[12, 12], [13, 12], [12, 13], [13, 13]]);
     expect(stepDetail(m, step({}), row({ type: 'kForest' }), undefined)).toBeNull();
   });
-  it('orders moves so each lands on free cells, lifting one aside for a swap', () => {
-    const a = (id: number, x: number, y: number) => ({ id, type: 'kWheatField', name: id === 7 ? 'Villa' : 'Home', from: [x, y, 0] as [number, number, number] });
-    // 9 moves onto 7's spot, 7 moves away: 7 first
-    expect(orderMoves(m, [{ ...a(9, 3, 4), to: [12, 17, 0] }, { ...a(7, 12, 17), to: [1, 1, 0] }], new Set()).map((x) => x.text))
-      .toEqual(['Move the Villa from (12,17) to (1,1)', 'Move the Home from (3,4) to (12,17)']);
-    // a removed building frees its spot first
-    expect(orderMoves(m, [{ ...a(9, 3, 4), to: [12, 17, 0] }], new Set([7])).map((x) => x.text)).toEqual(['Move the Home from (3,4) to (12,17)']);
-    // a swap: lift one, move the other, put the first down
-    expect(orderMoves(m, [{ ...a(7, 12, 17), to: [3, 4, 0] }, { ...a(9, 3, 4), to: [12, 17, 0] }], new Set()).map((x) => x.text))
-      .toEqual(['Move the Villa at (12,17) to any free spot for now', 'Move the Home from (3,4) to (12,17)', 'Put the Villa down at (3,4)']);
-    // blocked by a building that stays (not removed, not moving): ends, listing the move as given
-    expect(orderMoves(m, [{ ...a(9, 3, 4), to: [12, 17, 0] }], new Set()).map((x) => x.text)).toEqual(['Move the Home from (3,4) to (12,17)']);
-    // two moves onto the same cells: ends too
-    expect(orderMoves(m, [{ ...a(9, 3, 4), to: [12, 17, 0] }, { ...a(7, 12, 17), to: [12, 17, 0] }], new Set()).length).toBeGreaterThan(0);
+  it("says engine-rs's order of the moves as it is, a parked building put down later", () => {
+    const o = { ok: true, error: null, steps: [
+      { step: 1, id: 7, from: [12, 17, 0], to: [20, 20, 0], turns: 0, parking: true },
+      { step: 2, id: 9, from: [3, 4, 0], to: [12, 17, 1], turns: 1, parking: false },
+      { step: 3, id: 7, from: [20, 20, 0], to: [3, 4, 0], turns: 0, parking: false },
+    ] } as const;
+    expect(orderText(m, o as never).map((x) => x.text)).toEqual(['Move the Wheat Field from (12,17) to (20,20) for now',
+      'Move the Wheat Field from (3,4) to (12,17), a quarter turn', 'Put the Wheat Field down at (3,4)']);
+    // an order step's own order comes before its moves as listed
+    const s = step({ moves: [{ id: 9, type: 'kWheatField', name: 'Wheat Field', from: [3, 4, 0], to: [12, 17, 1] }], order: o as never });
+    expect(buyActions(m, s, row({ kind: 'upgrade' }), detail({})).filter((x) => x.kind === 'move').length).toBe(3);
   });
 });

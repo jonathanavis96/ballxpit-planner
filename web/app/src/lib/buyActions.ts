@@ -2,7 +2,7 @@
 // can be built on it before), then remove what the purchase replaces (its tiles free the spot), then move the buildings
 // it makes room with, then build or upgrade. And the step's own picture: the order's steps are scored on the town after
 // the steps before them, so a step may place its building elsewhere than the ranked row of the same purchase.
-import type { BuyDetail, BuyRow, BuyStep, Cell, MapInfo, Rot } from '../engine/types';
+import type { BuyDetail, BuyOrder, BuyRow, BuyStep, Cell, MapInfo, Rot } from '../engine/types';
 import { bdef } from './appdata';
 import { cellsAt } from './scene';
 
@@ -43,47 +43,23 @@ export function stepDetail(m: MapInfo, s: BuyStep, row: BuyRow | undefined, d: B
   return { ...d, chunk: s.chunk ?? d.chunk, added, moves };
 }
 
-type StepMove = NonNullable<BuyStep['moves']>[number];
-
-/** The moves in an order the game can follow: each goes when its new cells are free (the removed buildings are gone by
- *  then); when none can (two buildings want each other's spot), one is lifted to a free spot for now and put down at
- *  its place once that is free. */
-export function orderMoves(m: MapInfo, moves: StepMove[], removed: Set<number>): BuyAction[] {
-  const key = (c: Cell) => `${c[0]},${c[1]}`;
-  const occ = new Map<string, number>();
-  const moving = new Map(moves.map((mv) => [mv.id, mv]));
-  for (const b of m.buildings) if (!removed.has(b.id) && !moving.has(b.id)) for (const c of b.cells) occ.set(key(c), b.id);
-  for (const mv of moves) for (const c of cellsOf(m, mv.type, mv.from)) occ.set(key(c), mv.id);
-  const out: BuyAction[] = [];
-  const lifted = new Set<number>();
-  const pending = [...moves];
-  const free = (mv: StepMove) => cellsOf(m, mv.type, mv.to).every((c) => { const o = occ.get(key(c)); return o === undefined || o === mv.id; });
-  const clear = (id: number) => { for (const [k, v] of occ) if (v === id) occ.delete(k); };
-  while (pending.length) {
-    const i = pending.findIndex(free);
-    if (i < 0) {
-      // a cycle: lift one whose cells another move wants, once (each lift frees cells, so this ends)
-      const wanted = new Set(pending.flatMap((q) => cellsOf(m, q.type, q.to).map(key)));
-      const mv = pending.find((q) => !lifted.has(q.id) && [...occ].some(([k, v]) => v === q.id && wanted.has(k)));
-      if (!mv) {
-        // blocked by something that does not move (the picture's town may differ from the save): the engine's order as it is
-        for (const q of pending) out.push({ kind: 'move', text: `Move the ${q.name} from ${at(q.from[0], q.from[1])} to ${at(q.to[0], q.to[1])}` });
-        break;
-      }
-      clear(mv.id); lifted.add(mv.id);
-      out.push({ kind: 'move', text: `Move the ${mv.name} at ${at(mv.from[0], mv.from[1])} to any free spot for now` });
-      continue;
+/** A purchase's moves in words, in engine-rs's order (order.rs step_order: the purchase's removals gone and its land
+ *  bought first, each move onto cells free at that moment, a blocker parked on a free spot and put down later; the
+ *  order is replay-checked there). The page orders nothing itself. */
+export function orderText(m: MapInfo, o: BuyOrder): BuyAction[] {
+  const name = new Map(m.buildings.map((b) => [b.id, b.name]));
+  const parked = new Set<number>();
+  return o.steps.map((st) => {
+    const n = name.get(st.id) ?? `building #${st.id}`;
+    const q = ((st.turns % 4) + 4) % 4;
+    const tail = q ? `, ${turnWords(q)}` : '';
+    if (st.parking) {
+      parked.add(st.id);
+      return { kind: 'move', text: `Move the ${n} from ${at(st.from[0], st.from[1])} to ${at(st.to[0], st.to[1])} for now${tail}` };
     }
-    const [mv] = pending.splice(i, 1);
-    clear(mv.id);
-    for (const c of cellsOf(m, mv.type, mv.to)) occ.set(key(c), mv.id);
-    const turns = ((mv.to[2] - mv.from[2]) % 4 + 4) % 4;
-    const tail = turns ? `, ${turnWords(turns)}` : '';
-    out.push({ kind: 'move', text: lifted.has(mv.id)
-      ? `Put the ${mv.name} down at ${at(mv.to[0], mv.to[1])}${tail}`
-      : `Move the ${mv.name} from ${at(mv.from[0], mv.from[1])} to ${at(mv.to[0], mv.to[1])}${tail}` });
-  }
-  return out;
+    const put = parked.delete(st.id);
+    return { kind: 'move', text: put ? `Put the ${n} down at ${at(st.to[0], st.to[1])}${tail}` : `Move the ${n} from ${at(st.from[0], st.from[1])} to ${at(st.to[0], st.to[1])}${tail}` };
+  });
 }
 
 /** The step in the game, in order: land, removals, moves, then the purchase itself. */
@@ -97,9 +73,17 @@ export function buyActions(m: MapInfo, s: BuyStep, row: BuyRow | undefined, d: B
     const [x, y] = b ? [b.x, b.y] : lowest(r.cells);
     out.push({ kind: 'remove', text: `Remove the ${b?.name ?? typeName(r.type)} at ${at(x, y)} (Dismantle)` });
   }
-  const moves = s.moves ?? null;
-  if (moves) out.push(...orderMoves(m, moves, new Set((d?.removed ?? []).map((r) => r.id))));
-  else {
+  const order = s.order ?? (s.step === 0 ? d?.order : null) ?? null; // an order step's own, else the ranked row's
+  if (order?.steps.length) {
+    if (!order.ok) out.push({ kind: 'move', text: 'No order was found where every move lands on free cells: before each move, check its spot is free' });
+    out.push(...orderText(m, order));
+  }
+  else if (s.moves?.length) {
+    for (const mv of s.moves) {
+      const q = ((mv.to[2] - mv.from[2]) % 4 + 4) % 4;
+      out.push({ kind: 'move', text: `Move the ${mv.name} from ${at(mv.from[0], mv.from[1])} to ${at(mv.to[0], mv.to[1])}${q ? `, ${turnWords(q)}` : ''}` });
+    }
+  } else {
     for (const mv of d?.moves ?? []) {
       const [fx, fy] = lowest(mv.from), [tx, ty] = lowest(mv.to);
       out.push({ kind: 'move', text: `Move the ${mv.name} from ${at(fx, fy)} to ${at(tx, ty)}` });

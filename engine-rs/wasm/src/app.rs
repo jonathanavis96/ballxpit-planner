@@ -251,6 +251,15 @@ impl WasmEngine {
         serde_json::to_string(&o).map_err(err)
     }
 
+    /// stepOrder(before, after, budgetMs): one purchase's moves in the game's order (order.rs step_order): from the town
+    /// before it to the town after it, what it removes gone first and the land it buys owned first; {ok, steps: [{step, id,
+    /// from, to, turns, parking}], error, shortest}.
+    #[wasm_bindgen(js_name = stepOrder)]
+    pub fn step_order_js(&self, before_json: &str, after_json: &str, budget_ms: f64) -> Result<String, JsValue> {
+        let (b, a) = (self.town_of(before_json)?, self.town_of(after_json)?);
+        serde_json::to_string(&bxp_engine::order::step_order(&self.gd, &b, &a, budget_ms)).map_err(err)
+    }
+
     /// appEcon(town, opts): the values (economy.derive_values) and the table that explains them.
     #[wasm_bindgen(js_name = appEcon)]
     pub fn app_econ(&self, town_json: &str, opts_json: &str) -> Result<String, JsValue> {

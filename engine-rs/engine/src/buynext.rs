@@ -589,6 +589,9 @@ pub struct BuyStep {
     pub staff: Option<String>,
     pub chunk: Option<(i64, i64)>,
     pub also: Vec<Also>,
+    /// the step in the game, in order: its moves ordered and replay-checked on the town before it (order::step_order:
+    /// what it removes gone, the land it buys owned), parking a blocker when two want each other's cells
+    pub order: Option<Value>,
 }
 
 impl BuyStep {
@@ -598,6 +601,7 @@ impl BuyStep {
             "payback_h": opt_f(self.payback_h), "wait_h": self.wait_h, "harvests": self.harvests, "at_h": self.at_h, "why": self.why,
             "stock_after": resmap_json(&self.stock_after), "value_after": self.value_after, "place": self.place, "places": self.places,
             "moves": self.moves.as_ref().map(|m| moves_json(m)), "staff": self.staff, "chunk": self.chunk.map(|c| json!([c.0, c.1])),
+            "order": self.order,
             "also": self.also.iter().map(|a| json!({"key": a.key, "label": a.label, "gain_h": a.gain_h, "payback_h": opt_f(a.payback_h),
                                                    "wait_h": opt_f(a.wait_h)})).collect::<Vec<_>>(),
         })
@@ -4730,6 +4734,9 @@ async fn relaid(ch: &Chan, g: &G<'_>, st: &Arc<State>, rows: &mut [BuyRow], resu
 /// buy_next.order: the next purchases: at each step the candidate that has paid for itself soonest from now (wait +
 /// payback), unlock-first rows before all others; the town, stock and income then move on and the pool is scored
 /// again (one batch per step).
+/// The time one step's moves may take to order (order::step_order; a few moves order at once).
+const STEP_ORDER_MS: f64 = 300.0;
+
 async fn order(ch: &Chan, g: &G<'_>, st0: &Arc<State>, rows: &[BuyRow], results: &IndexMap<String, BuyResult>, steps: usize) -> Vec<BuyStep> {
     let pool: Vec<BuyRow> = ranked_idx(rows, false).into_iter().take(POOL).map(|i| rows[i].clone()).collect();
     let mut st = st0.clone();
@@ -4803,6 +4810,7 @@ async fn order(ch: &Chan, g: &G<'_>, st0: &Arc<State>, rows: &[BuyRow], results:
             staff: r.staff.clone().flatten(),
             chunk: r.chunk.flatten(),
             also: seen.into_iter().filter(|x| x.key != r.key).collect(),
+            order: serde_json::to_value(crate::order::step_order(&g.gd, &st.town, &res.town, STEP_ORDER_MS)).ok(),
         });
         ch.ahead.set((steps.saturating_sub(k + 2)) as f64 * ORDER_W);
         ch.log(format!("  step {}: {} (+{}/h)", k + 1, r.label.clone().unwrap_or_default(), fmt1(r.gain_h.unwrap())));

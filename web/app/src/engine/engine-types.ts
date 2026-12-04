@@ -584,6 +584,9 @@ export interface BuyStep {
   harvests: number | null; at_h: number; why: string; stock_after: Record<string, number>; value_after: number;
   place: [number, number, number] | null; places: [number, number, number, number][] | null; moves: Move[] | null; staff: string | null;
   chunk: [number, number] | null;
+  /** Its moves in the game's order on the town before it (engine-rs order.rs step_order: removals gone, bought land owned,
+   *  a blocker parked and put down later), replay-checked. */
+  order?: { ok: boolean; steps: { step: number; id: number; from: [number, number, number]; to: [number, number, number]; turns: number; parking: boolean }[]; error: string | null; shortest?: boolean } | null;
   /** The other candidates scored at this step (the town after the steps before it). */
   also: { key: string; label: string; gain_h: number; payback_h: number | null; wait_h: number | null }[];
 }

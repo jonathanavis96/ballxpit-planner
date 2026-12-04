@@ -80,6 +80,7 @@ export function createEngine(wasm, gamedata) {
     appEvaluate: (town, L, base, opts) => JSON.parse(wrap(() => e.appEvaluate(T(town), J(L), J(base), J(opts)))),
     appAssess: (town, L, base, opts) => JSON.parse(wrap(() => e.appAssess(T(town), J(L), J(base), J(opts)))),
     moveOrder: (town, L, base, budgetMs) => JSON.parse(wrap(() => e.moveOrder(T(town), J(L), J(base), budgetMs))),
+    stepOrder: (before, after, budgetMs) => JSON.parse(wrap(() => e.stepOrder(J(before), J(after), budgetMs))),
     validateBlds: (town, L) => JSON.parse(wrap(() => e.validateBlds(T(town), J(L)))),
     appEcon: (town, opts) => JSON.parse(wrap(() => e.appEcon(T(town), J(opts)))),
     appHarvestView: (town, L, base, opts, buildAll = false, replay = null) =>

@@ -24,6 +24,8 @@ said):
   ts-anneal   Math.exp(...) and a random() on one line: simulated annealing's acceptance rule
   ts-income   units per hour worked out from the game data's task times (taskSecs[...] and `* 3600) / secs`): an income
               model of regrowth against harvesters' draws
+  ts-sequencer  an order of moves worked out on the page: an occupancy map of cells and a loop over the moves left
+              (orderMoves until 4 Dec; engine-rs order.rs step_order / move_order does it, replay-checked)
   ts-made-up  a forecast or harvest written as numbers (`median: 412`, `p10: 380`, `kGold: 425`) outside tests and test
               fixtures: forecasts are bxp's (tools/demo_forecast.py)
 """
@@ -41,7 +43,8 @@ SCORERS = {"evaluate", "derive_values", "rates_per_hour", "raw_score", "rule_ter
            "site_job_penalty", "structure_value", "harvest_fn", "hut_runs", "hut_proxy", "score_upgrade", "score_build",
            "score_replace", "score_bundle"}
 WEB_NAMES = {"incomePerHour", "simulateHarvest", "harvestSim", "runHarvest", "FastScore", "StageHarvest", "ensembleStock",
-             "annealSearch", "simulate", "rollGold", "stockModel", "ratesPerHour", "deriveValues"}
+             "annealSearch", "simulate", "rollGold", "stockModel", "ratesPerHour", "deriveValues",
+             "orderMoves", "sequenceMoves", "moveSequence", "overlapOrder"}
 WEB_EXT = (".ts", ".tsx", ".js", ".mjs", ".cjs")
 _WEB_DEF = re.compile(r"\b(?:function\s*\*?\s*|class\s+|(?:const|let|var)\s+)(" + "|".join(sorted(WEB_NAMES)) + r")\b")
 _WEB_BOUNCE = re.compile(r"[\w.\]]+\s*(?:-=|-)\s*2(?:\.0)?\s*\*\s*[\w.]+\s*\*\s*[\w.\[\]]+")
@@ -129,6 +132,10 @@ def web_findings(path, src):
             out.append((i, "ts-anneal", code.strip()[:80]))
         if not test and _WEB_MADE_UP.search(code):
             out.append((i, "ts-made-up", code.strip()[:80]))
+    # a move sequencer: an occupancy map of cells filled while moves left are taken off in a loop (engine-rs order.rs)
+    if re.search(r"while\s*\(\s*\w+\.length\b", src) and re.search(r"\b(?:occ|occupied|taken)\.(?:set|add)\(", src):
+        i = next(k for k, line in enumerate(lines, 1) if re.search(r"while\s*\(\s*\w+\.length\b", line))
+        out.append((i, "ts-sequencer", "orders moves on the page (occupancy map + a loop over the moves left)"))
     if re.search(r"taskSecs\[", src):  # the game data's task times turned into units per hour
         for i, line in enumerate(lines, 1):
             if re.search(r"3600\s*\)?\s*/|/\s*\(?\s*\w*[sS]ecs\b.*3600", line.split("//")[0]):
@@ -178,6 +185,7 @@ WEB_BAD = {
     "ts-bounce-aug": "while (t < end) { vy -= 2 * d * ny; }\n",
     "ts-anneal": "if (s > cur || rng.random() < Math.exp((s - cur) / T)) cur = s;\n",
     "ts-income": "const secs = d.taskSecs[lvl];\ndraws.push([b.id, (str * 3600) / secs]);\n",
+    "ts-sequencer": "const occ = new Map();\nwhile (pending.length) {\n  occ.set(key(c), mv.id);\n}\n",
     "ts-made-up": "const DEMO = { gold: { median: 412, p10: 380, p90: 446 } };\n",
     "ts-made-up-gathered": "const DEMO_GATHERED = { kGold: 425, kStone: 91 };\n",
 }
