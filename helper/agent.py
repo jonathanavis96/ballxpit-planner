@@ -542,6 +542,11 @@ class AgentHost(RemoteHost):
     def list_dir(self, d):
         return self.call("list", dir=d)[0]["files"]
 
+    def stamp(self, p):
+        """Size and write time from the agent's folder listing (one call, no ssh, no read of the file)."""
+        e = {f["name"]: f for f in self.list_dir(self.path.dirname(p))}.get(self.path.basename(p))
+        return f"{e.get('size')}:{e.get('mtime')}" if e else None
+
     def exists(self, p):
         return bool(self.call("exists", path=p)[0]["exists"])
 

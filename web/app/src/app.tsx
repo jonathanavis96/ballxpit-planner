@@ -1,11 +1,12 @@
 import { useEffect } from 'preact/hooks';
 import { engineName } from './engine';
-import { canRedo, canUndo, closeHelperNews, demo, go, helperNews, helperStatus, loading, map, playMode, redo, route, ROUTES, simHelper, town, undo } from './state';
+import { autoNote, reloadError, canRedo, canUndo, closeHelperNews, demo, go, helperNews, helperStatus, loading, map, playMode, redo, route, ROUTES, simHelper, town, undo } from './state';
 import { Start } from './screens/Start';
 import { lazyScreen } from './lib/lazyScreen';
 import { Glyph, UIIcon } from './components/Icon';
 import { AUTHOR_URL, HOST_URL, SOURCE_URL } from './lib/links';
 import { CrtToggle } from './components/CrtToggle';
+import { ReloadSave } from './components/ReloadSave';
 import { GameControls } from './components/GameControls';
 import { LiveFloat } from './components/LiveView';
 
@@ -74,6 +75,7 @@ export function App() {
               <span class={helperStatus.value ? 'is-on' : ''}>{helperStatus.value ? (simHelper.value ? 'Simulated helper' : 'Helper on') : playMode.value === 'auto' ? 'Helper off' : 'Manual'}</span>
             </button>
           ) : null}
+          <ReloadSave />
           <CrtToggle />
         </div>
         <GameControls />
@@ -82,6 +84,13 @@ export function App() {
         <p class="helper-news" role="status">
           <span>Helper updated to v{helperNews.value}</span>
           <button type="button" class="btn btn-quiet btn-s" onClick={closeHelperNews}>OK</button>
+        </p>
+      ) : null}
+      {autoNote.value && !demo.value ? <p class="helper-news" role="status"><span>{autoNote.value}</span></p> : null}
+      {reloadError.value && route.value !== 'start' ? (
+        <p class="helper-news is-error" role="alert">
+          <span>{reloadError.value}</span>
+          <button type="button" class="btn btn-quiet btn-s" onClick={() => { reloadError.value = null; }}>OK</button>
         </p>
       ) : null}
       {loaded ? <DemoTour /> : null}

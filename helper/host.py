@@ -15,6 +15,7 @@ import json
 import ntpath
 import os
 import posixpath
+import re
 import shutil
 import subprocess
 import sys
@@ -309,6 +310,11 @@ class Host:
         """[{name, size, mtime}] for the files in d, sorted by name."""
         raise NotImplementedError
 
+    def stamp(self, p):
+        """A short text that changes whenever file p is written (its size and write time), or None when p is not
+        there: what the site polls to see a new save without reading it. Hosts without a cheaper way hash it."""
+        return self.sha1(p)
+
     def exists(self, p):
         raise NotImplementedError
 
@@ -455,6 +461,13 @@ class NativeFiles:
                 st = os.stat(p)
                 out.append({"name": name, "size": st.st_size, "mtime": int(st.st_mtime)})
         return out
+
+    def stamp(self, p):
+        try:
+            st = os.stat(p)
+        except OSError:
+            return None
+        return f"{st.st_size}:{st.st_mtime_ns}"
 
     def exists(self, p):
         return os.path.exists(p)
@@ -778,6 +791,20 @@ Remove-Item (Join-Path $w 'bxp-task.ps1'), $out, $done -ErrorAction SilentlyCont
                           "Sort-Object Name | ForEach-Object { [ordered]@{ name = $_.Name; size = $_.Length; "
                           "mtime = BxpEpoch $_.LastWriteTime } })")
         return json.loads(out.strip() or "[]")
+
+    STAMP_RE = re.compile(r"^(\d+:\d+|none)$")
+
+    def stamp(self, p):
+        """The size and write time, no read of the file. Polled every few seconds while a page is open, so it is one
+        PowerShell on the game PC (its ssh default shell, about 0.5 s) rather than run_ps's two and its prelude
+        (about 1.5 s); a game PC whose ssh shell is not PowerShell answers something else and gets run_ps."""
+        cmd = (f"$i = Get-Item -LiteralPath {psq(p)} -ErrorAction SilentlyContinue; "
+               "if ($i) { '' + $i.Length + ':' + $i.LastWriteTimeUtc.Ticks } else { 'none' }")
+        r = self._ssh([cmd], 30)
+        out = r.stdout.decode("utf-8", "replace").strip()
+        if r.returncode != 0 or not self.STAMP_RE.match(out):
+            out = self.run_ps(cmd, timeout=30).strip()
+        return None if out in ("", "none") else out
 
     def exists(self, p):
         return self.run_ps(f"Test-Path -LiteralPath {psq(p)}").strip() == "True"

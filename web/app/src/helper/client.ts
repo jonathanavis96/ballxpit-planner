@@ -21,6 +21,9 @@ export interface HelperStatus {
   job: string | null;
   /** GET /api/cpu answers (the PC's CPU use). Absent: an older helper, never asked. */
   cpu?: boolean;
+  /** GET /api/save/stamp answers (the save's size and write time, cheap): the page watches the save with it. Absent: an
+   *  older helper, whose status save_sha1 is watched instead. */
+  save_stamp?: boolean;
   /** the player's frame rate for the simulator (helper/framerate.py resolve): fps and frame-time jitter measured from
    *  the game's memory, else from its settings and the monitor; fps null: unknown. Absent: an older helper. */
   frame_rate?: HelperFrameRate | null;
@@ -100,6 +103,9 @@ export interface Helper {
   readonly mock: boolean;
   status(): Promise<HelperStatus>;
   save(): Promise<Uint8Array>;
+  /** GET /api/save/stamp: a text that changes whenever the game writes the save (null: no save); only when the status
+   *  says save_stamp */
+  saveStamp?(): Promise<string | null>;
   check(plan: Plan): Promise<CheckResult>;
   /** starts a job; resolves to its id. A job already running answers 409 with its id: HelperBusy. */
   apply(plan: Plan, relaunch: boolean): Promise<string>;
@@ -283,6 +289,7 @@ export function realHelper(token: string, base = HELPER_URL): Helper {
     mock: false,
     status: () => json('/api/status', { signal: AbortSignal.timeout(STATUS_TIMEOUT_MS) }),
     save: async () => new Uint8Array(await (await req('/api/save')).arrayBuffer()),
+    saveStamp: async () => (await json<{ stamp?: string | null }>('/api/save/stamp', { signal: AbortSignal.timeout(POLL_TIMEOUT_MS) })).stamp ?? null,
     check: (plan) => post('/api/check', { plan }),
     apply: async (plan, relaunch) => (await post<{ job: string }>('/api/apply', { plan, relaunch })).job,
     job: (id) => json(`/api/job/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(POLL_TIMEOUT_MS) }),

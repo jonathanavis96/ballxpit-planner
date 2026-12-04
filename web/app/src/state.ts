@@ -9,6 +9,8 @@ import { evaluateOnce } from './lib/replay';
 import { staffingChanges, staffPlanKeys } from './lib/staffing';
 import { foundKeeper, storedFound, type StoredFound } from './lib/foundStore';
 import { KEEP_BEST, staffPlanOf } from './engine/types';
+import { createSaveWatch, sameBuildings, startSaveWatch, type WatchSource } from './lib/saveWatch';
+import { savePicker, type SaveHandle } from './lib/savePicker';
 
 export type Route = 'start' | 'town' | 'optimise' | 'apply' | 'upgrades' | 'characters' | 'harvest';
 /** The tabs: the three steps in order (numbered), then the rest after a gap. The harvest sheet has no tab of its own: the
@@ -327,6 +329,8 @@ export function backToResult() {
   if (!p || !canGoBackToResult.value) return;
   undo();
   batch(() => { proposal.value = p; taken.value = null; sendAsked.value = null; });
+  // scored again: the game may have saved newer levels or upgrades since it was accepted (lib/saveWatch.ts keeps it)
+  void rescoreProposal();
   go('optimise');
 }
 
@@ -340,15 +344,30 @@ export function acceptProposal(p: SearchResult) {
 }
 
 // ---- loading a save ----
-export async function loadSave(bytes: Uint8Array, name = 'meta1.yankai', opts: { applied?: boolean } = {}) {
-  dropSearch();
+/** Where the open save came from, so the page can follow it when the game writes it again (lib/saveWatch.ts): the
+ *  helper it was read from, or the file the player granted (a file from the plain file input cannot be read again). */
+export type SaveSource = { kind: 'helper'; h: Helper } | { kind: 'file'; handle: SaveHandle };
+export const saveSource = signal<SaveSource | null>(null);
+/** The open save was read again by itself, newer from the game: when (ms) and whether the editor's changes stayed. */
+export const autoLoaded = signal<{ at: number; kept: boolean } | null>(null);
+
+/** Open a save. `source`: where it came from (followed from then on), none: not followed. `auto`: the game wrote a newer
+ *  save of the town that is open (lib/saveWatch.ts): no sheet changes, a save that cannot be read leaves the open one
+ *  as it is and shows no error, and when the buildings stand where they stood the editor's changes, the launch, a
+ *  search result and the undo history stay. Resolves to whether the save opened. */
+export async function loadSave(bytes: Uint8Array, name = 'meta1.yankai',
+  opts: { applied?: boolean; auto?: boolean; manual?: boolean; source?: SaveSource | null } = {}): Promise<boolean> {
+  const quiet = !!opts.auto && !opts.manual; // the watch's own read: no error shown
+  if (!opts.auto) dropSearch();
   // after the helper wrote the edited layout: the save has its positions but not its launch or planned buildings
   const kept = opts.applied ? { tuned: tuned.value, planned: planned.value } : { tuned: null, planned: [] };
+  const wasMap = map.value;
   loading.value = true;
-  loadError.value = null;
+  if (!quiet) loadError.value = null;
   try {
     const r = await engine.load(bytes);
-    dropSearch(); // one started while the save was being read ran on the last save
+    const keep = !!opts.auto && sameBuildings(wasMap?.buildings, r.map.buildings) && map.value === wasMap;
+    if (!opts.auto || !keep) dropSearch(); // one started while the save was being read ran on the last save
     batch(() => {
       original.value = bytes;
       originalSha1.value = null;
@@ -356,13 +375,17 @@ export async function loadSave(bytes: Uint8Array, name = 'meta1.yankai', opts: {
       town.value = r.town;
       econ.value = r.econ;
       map.value = r.map;
+      saveSource.value = opts.source ?? null;
+      autoLoaded.value = opts.auto && !opts.manual ? { at: Date.now(), kept: keep } : null;
+      loadError.value = null;
+      // the save says what is under construction; marks made on the last save no longer apply
+      scaffold.value = [];
+      if (keep) return;
       past.value = [];
       future.value = [];
       layout.value = {};
       planned.value = kept.planned;
       tuned.value = kept.tuned;
-      // the loaded save says what is under construction; marks made on the last save no longer apply
-      scaffold.value = [];
       proposal.value = null;
       taken.value = null;
       sendAsked.value = null;
@@ -370,21 +393,40 @@ export async function loadSave(bytes: Uint8Array, name = 'meta1.yankai', opts: {
       evaluation.value = null;
       layout.value = saveLayout();
     });
-    crypto.subtle?.digest('SHA-1', bytes as BufferSource).then((d) => {
-      if (original.value === bytes) originalSha1.value = [...new Uint8Array(d)].map((x) => x.toString(16).padStart(2, '0')).join('');
-    }).catch(() => undefined);
-    if (route.value === 'start') go('town');
+    if (keep) { reevaluate(0); void rescoreProposal(); } // the same layouts scored on the newer save (levels, stock, upgrades)
+    sha1Hex(bytes).then((h) => { if (original.value === bytes) originalSha1.value = h; }).catch(() => undefined);
+    if (route.value === 'start' && !opts.auto) go('town');
+    return true;
   } catch (e) {
-    loadError.value = (e as Error).message;
+    if (!quiet) loadError.value = (e as Error).message;
+    return false;
   } finally {
     loading.value = false;
   }
+}
+/** A search result kept over a newer save of the same town (loadSave's auto): scored again on it, at the launch and staff
+ *  it was found with, as a new object so every preview that hangs on it (Optimise's comparison, its harvest) runs again. */
+async function rescoreProposal() {
+  const p = proposal.value;
+  if (!p) return;
+  const t = proposalLaunch(p), gen = original.value;
+  try {
+    const evaluation = await engine.evaluate({ ...layout.value, ...p.layout }, p.planned, { ...searchScoreOpts(),
+      ...(t ? { launch: t.launch, ...(t.staff ? { staff: t.staff } : {}), ...(t.staffing ? { staffing: t.staffing } : {}) } : {}) });
+    if (proposal.value === p && original.value === gen) proposal.value = { ...p, evaluation };
+  } catch {
+    if (proposal.value === p && original.value === gen) proposal.value = null; // it cannot be scored on this save: not shown with old figures
+  }
+}
+export async function sha1Hex(bytes: Uint8Array): Promise<string> {
+  const d = await crypto.subtle.digest('SHA-1', bytes as BufferSource);
+  return [...new Uint8Array(d)].map((x) => x.toString(16).padStart(2, '0')).join('');
 }
 
 /** Read the save the helper just wrote from the edited layout. The save still holds none of
  *  the planned buildings and may hold its old launch: the tuned launch (worker order, staffing) and the planned
  *  buildings are kept. */
-export const loadAppliedSave = (bytes: Uint8Array) => loadSave(bytes, 'meta1.yankai', { applied: true });
+export const loadAppliedSave = (bytes: Uint8Array, source: SaveSource | null = null) => loadSave(bytes, 'meta1.yankai', { applied: true, source });
 
 export const movedIds = computed(() => evaluation.value?.relations.moved ?? []);
 
@@ -645,7 +687,7 @@ else if (helperToken.value || simHelper.value) void refreshHelper();
 export async function loadFromHelper(h: Helper, wanted: () => boolean = () => true): Promise<boolean> {
   const bytes = await h.save();
   if (helper.value !== h || !wanted()) return false;
-  await loadSave(bytes, 'meta1.yankai');
+  await loadSave(bytes, 'meta1.yankai', { source: h.mock ? null : { kind: 'helper', h } });
   return true;
 }
 
@@ -679,7 +721,8 @@ export async function followJob(h: Helper, id: string, onJob: (j: Job) => void):
         const bytes = await h.save();
         if (!current()) return null;
         // New layout + harvest ('now') wrote a layout this page never saw: read it as a fresh save, as after a restore
-        await (j.kind === 'restore' || j.kind === 'now' ? loadSave(bytes, 'meta1.yankai') : loadAppliedSave(bytes)).catch(() => undefined);
+        const source: SaveSource = { kind: 'helper', h };
+        await (j.kind === 'restore' || j.kind === 'now' ? loadSave(bytes, 'meta1.yankai', { source }) : loadAppliedSave(bytes, source)).catch(() => undefined);
         loaded = true;
       }
       void refreshHelper();
@@ -756,6 +799,86 @@ effect(() => {
   const h = helper.value;
   if (helperJob.peek() && helperJob.peek()!.h !== h) helperJob.value = null;
 });
+
+// ---- the save follows the game (lib/saveWatch.ts) ----
+/** ms between looks at the save: the helper's stamp (a stat; one small ssh call in remote mode), an older helper's whole
+ *  status, a file the player granted (read here, no helper) */
+export const WATCH_MS = { stamp: 3000, status: 15_000, file: 2000 };
+function watchSource(): WatchSource | null {
+  const s = saveSource.value;
+  if (!s || demo.value) return null;
+  if (s.kind === 'file') {
+    const f = () => s.handle.getFile();
+    return { key: s.handle, every: WATCH_MS.file, read: async () => new Uint8Array(await (await f()).arrayBuffer()),
+      stamp: async () => { const x = await f(); return `${x.size}:${x.lastModified}`; } };
+  }
+  const h = s.h;
+  if (h.mock || helper.value !== h) return null;
+  const quick = !!helperStatus.value?.save_stamp && !!h.saveStamp;
+  return {
+    key: h, every: quick ? WATCH_MS.stamp : WATCH_MS.status, read: () => h.save(),
+    stamp: quick ? () => h.saveStamp!() : async () => {
+      const st = await h.status();
+      if (helper.value === h && helperStatus.value) helperStatus.value = st;
+      return st.save_sha1 ? `${st.save_mtime}:${st.save_sha1}` : null;
+    },
+  };
+}
+/** Why Reload save could not read the save (shown under the top bar on every sheet until closed). */
+export const reloadError = signal<string | null>(null);
+/** A short line under the top bar after the save was read again by itself. */
+export const autoNote = signal<string | null>(null);
+let noteTimer: ReturnType<typeof setTimeout> | undefined;
+/** The top bar's Reload save: read the open save again from where it came from (the helper, the granted file), else from
+ *  the connected helper, else the last file the browser still lets the page read. As the watch does, the editor's
+ *  changes stay when the buildings stand where they stood. 'pick' when there is nowhere to read it from: the caller
+ *  opens the picker (a click's own gesture). Errors land in loadError. */
+export async function reloadSave(): Promise<'read' | 'failed' | 'pick'> {
+  const s = saveSource.value, h = readyHelper.value;
+  let read: (() => Promise<Uint8Array>) | null = null, source: SaveSource | null = null, name = 'meta1.yankai';
+  if (s?.kind === 'helper' && !s.h.mock && helper.value === s.h) { read = () => s.h.save(); source = s; }
+  else if (s?.kind === 'file') { read = async () => new Uint8Array(await (await s.handle.getFile()).arrayBuffer()); source = s; name = s.handle.name; }
+  else if (h && !h.mock && !demo.value) { read = () => h.save(); source = { kind: 'helper', h }; }
+  else {
+    const last = await savePicker.last();
+    if (!last) return 'pick';
+    read = async () => new Uint8Array(await (await last.getFile()).arrayBuffer()); source = { kind: 'file', handle: last }; name = last.name;
+  }
+  let bytes: Uint8Array;
+  try { bytes = await read(); } catch (e) { loadError.value = `The save could not be read again: ${(e as Error).message}`; return 'failed'; }
+  const same = !!original.value && !!originalSha1.value && (await sha1Hex(bytes).catch(() => null)) === originalSha1.value;
+  const ok = same || await loadSave(bytes, name, { auto: !!original.value, manual: true, source });
+  if (ok) {
+    if (same) saveSource.value = source;
+    autoNote.value = same ? 'The save is the same as the one open' : 'Save reloaded';
+    clearTimeout(noteTimer);
+    noteTimer = setTimeout(() => { autoNote.value = null; }, 4000);
+    if (source?.kind === 'helper') void refreshHelper();
+  }
+  return ok ? 'read' : 'failed';
+}
+export const saveWatch = createSaveWatch({
+  source: watchSource,
+  // a search runs on the open save, and a job the page follows reads the save itself when it ends
+  busy: () => searching.value || loading.value || !!(helperJob.value && !helperJob.value.over) || !!helperStatus.value?.job,
+  loadedSha1: () => originalSha1.value,
+  sha1: sha1Hex,
+  reload: async (bytes) => {
+    const source = saveSource.value;
+    const edited = past.value.length > 0 || !!proposal.value || !!tuned.value || planned.value.length > 0;
+    const ok = await loadSave(bytes, fileName.value, { auto: true, source });
+    if (ok) {
+      const lost = edited && !autoLoaded.value?.kept;
+      autoNote.value = lost ? 'Save updated from the game. The town changed there, so your unsent changes were cleared.' : 'Save updated from the game';
+      clearTimeout(noteTimer);
+      noteTimer = setTimeout(() => { autoNote.value = null; }, lost ? 15_000 : 6000);
+    }
+    // the helper's status (its save_sha1: Apply's "changed since you loaded it") describes the newer save too
+    if (ok && source?.kind === 'helper') void refreshHelper();
+    return ok;
+  },
+});
+if (!import.meta.env.SSR && typeof document !== 'undefined') startSaveWatch(saveWatch, () => watchSource()?.every ?? WATCH_MS.stamp);
 
 export const goldPerRun = signal<number | null>(null);
 export const fightWeight = signal(0.3);

@@ -379,6 +379,20 @@ class Game:
     def read_save(self):
         return self.host.read_file(self.save_path())
 
+    STAMP_TTL = 2.0  # s: every tab polls; one look at the file serves them all for this long
+    _stamp_lock = threading.Lock()
+
+    def save_stamp(self):
+        """GET /api/save/stamp: {"stamp": size and write time of the save, or None, "at": epoch s}. Cheap (a stat;
+        one small ssh call in remote mode) and shared by every tab for STAMP_TTL seconds, so the site can look every
+        few seconds and read the save only when it changed."""
+        with self._stamp_lock:
+            now = time.time()
+            c = getattr(self, "_stamp", None)
+            if c is None or now - c["at"] > self.STAMP_TTL:
+                c = self._stamp = {"stamp": self.host.stamp(self.save_path()), "at": now}
+            return dict(c)
+
     def check(self, plan):
         try:
             target, types = validate_plan(plan)

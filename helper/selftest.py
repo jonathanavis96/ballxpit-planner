@@ -469,6 +469,21 @@ class UnitTests(unittest.TestCase):
         with self.assertRaises(hostmod.HostError):
             h._rel_home(r"C:\Users\pp\x")
 
+    def test_remote_stamp(self):
+        """One PowerShell (the ssh default shell); anything else answering falls back to run_ps; no file is None."""
+        import types
+        h = hostmod.RemoteHost("nowhere")
+        sent, ps = [], []
+        answers = iter([(0, b"441728:639319840418560419\r\n"), (0, b"none\r\n"), (1, b"'$i' is not recognized")])
+        h._ssh = lambda args, timeout, input_bytes=None: (sent.append(args), types.SimpleNamespace(
+            returncode=(a := next(answers))[0], stdout=a[1], stderr=b""))[1]
+        h.run_ps = lambda script, timeout=120: (ps.append(script), "12:34")[1]
+        p = r"C:\Users\p\AppData\LocalLow\Kenny Sun\it's\meta1.yankai"
+        self.assertEqual(h.stamp(p), "441728:639319840418560419")
+        self.assertIn("'C:\\Users\\p\\AppData\\LocalLow\\Kenny Sun\\it''s\\meta1.yankai'", sent[0][0])
+        self.assertIsNone(h.stamp(p))
+        self.assertEqual((h.stamp(p), len(ps)), ("12:34", 1))  # a shell that is not PowerShell: run_ps
+
 
 EXTRAS = ("numpy", "scipy", "PIL")  # the image work (harvest job, pause menu); helper/README.md: plain Python otherwise
 
@@ -1751,6 +1766,26 @@ class HttpTests(Base):
             self.assertEqual(code, 403)
             self.assertNotIn("Access-Control-Allow-Origin", h)
             self.assertEqual(self.req("GET", "/api/status", origin=origin)[0], 403)
+
+    def test_save_stamp(self):
+        """GET /api/save/stamp: offered in the status, changes when the game writes the save, shared for STAMP_TTL."""
+        st = self.req("GET", "/api/status")[2]
+        self.assertTrue(st["save_stamp"])
+        code, _, a = self.req("GET", "/api/save/stamp")
+        self.assertEqual(code, 200)
+        self.assertTrue(a["stamp"])
+        self.assertEqual(self.req("GET", "/api/save/stamp", token=None)[0], 401)
+        meta = self.fake.meta()
+        with open(meta, "ab") as f:  # the game writes the save (a run ended): size and time change
+            f.write(b"\0")
+        self.assertEqual(self.req("GET", "/api/save/stamp")[2]["stamp"], a["stamp"])  # within STAMP_TTL: the same answer
+        self.game._stamp["at"] -= self.game.STAMP_TTL + 1
+        b = self.req("GET", "/api/save/stamp")[2]
+        self.assertNotEqual(b["stamp"], a["stamp"])
+        os.remove(meta)
+        self.game._stamp["at"] -= self.game.STAMP_TTL + 1
+        self.assertIsNone(self.req("GET", "/api/save/stamp")[2]["stamp"])
+        self.assertEqual(self.fake.events, [])
 
     def test_endpoints(self):
         code, _, st = self.req("GET", "/api/status")

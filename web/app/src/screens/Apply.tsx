@@ -186,7 +186,7 @@ function HelperApply({ h, ok }: { h: Helper; ok: boolean }) {
   const stale = !h.mock && originalSha1.value && st.save_sha1 && originalSha1.value !== st.save_sha1;
   const refresh = async () => {
     setRefreshing(true); setError(null);
-    try { await loadSave(await h.save(), 'meta1.yankai'); await refreshHelper(); } catch (e) { setError((e as Error).message); } finally { setRefreshing(false); }
+    try { await loadSave(await h.save(), 'meta1.yankai', { source: h.mock ? null : { kind: 'helper', h } }); await refreshHelper(); } catch (e) { setError((e as Error).message); } finally { setRefreshing(false); }
   };
 
   return (

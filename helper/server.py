@@ -286,6 +286,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/status":
                 st = dict(g.status(), controls=control.capabilities(g))
                 st["cpu"] = True  # GET /api/cpu answers: the site asks it only when this says so (no 404s from older helpers)
+                st["save_stamp"] = True  # GET /api/save/stamp answers: the site watches the save with it (else with this status)
                 overlay = getattr(g, "overlay", None)
                 if overlay is not None and overlay.available:  # the panel on top of the game: a switch on the site
                     st["overlay"] = overlay.on
@@ -298,6 +299,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not self.updater:
                     return self.error(404, "this helper does not update itself")
                 return self.send(200, self.updater.status())
+            if path == "/api/save/stamp":  # size and write time of the save: the site re-reads it when this changes
+                return self.send(200, g.save_stamp())
             if path == "/api/save":
                 data = g.read_save()
                 import hashlib

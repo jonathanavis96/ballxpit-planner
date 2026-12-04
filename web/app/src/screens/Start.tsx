@@ -23,11 +23,12 @@ export function Start() {
   /** Install helper was pressed: what to do with the download shows under the buttons */
   const [installing, setInstalling] = useState(false);
 
-  const readFile = async (f: File | undefined | null) => {
+  /** `handle`: the file the browser lets the page read again, so the town follows the game's writes (lib/saveWatch.ts) */
+  const readFile = async (f: File | undefined | null, handle: SaveHandle | null = null) => {
     if (!f) return;
     // A save opened from any picker is Manual: hand aim, never the helper's scripted aim.
     setPlayMode('manual', false); // (not a choice of who aims: a helper that connects later still aims)
-    await loadSave(new Uint8Array(await f.arrayBuffer()), f.name);
+    await loadSave(new Uint8Array(await f.arrayBuffer()), f.name, { source: handle ? { kind: 'file', handle } : null });
     if (!loadError.value) endDemo();
   };
   // the save picker that remembers its folder (lib/savePicker), else the hidden <input type="file">
@@ -39,12 +40,12 @@ export function Start() {
     e?.preventDefault();
     try {
       const f = await savePicker.pick();
-      if (f) { await readFile(f); setLast(await savePicker.last()); }
+      if (f) { const h = await savePicker.last(); await readFile(f, h); setLast(h); }
     } catch (err) { loadError.value = (err as Error).message; }
   };
   const reloadLast = async () => {
     if (!last) return;
-    try { await readFile(await last.getFile()); } catch (err) { setLast(null); loadError.value = `Could not read ${last.name} again: ${(err as Error).message}. Open it with the picker.`; }
+    try { await readFile(await last.getFile(), last); } catch (err) { setLast(null); loadError.value = `Could not read ${last.name} again: ${(err as Error).message}. Open it with the picker.`; }
   };
   const fromGame = async () => {
     const h = helper.value;

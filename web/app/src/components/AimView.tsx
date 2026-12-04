@@ -12,7 +12,7 @@ export function AimView() {
   const m = map.value!;
   const ev = evaluation.value;
   const bundle = useAsync(() => harvestFor(layout.value, planned.value, { ...scoreOpts(), aim: aimMode.value }, town.value),
-    [layout.value, planned.value, tuned.value, scaffold.value, scoring.value, simFps.value], true);
+    [layout.value, planned.value, tuned.value, scaffold.value, scoring.value, simFps.value, town.value], true);
   const guide = bundle.value ? aimGuide(bundle.value) : null;
   const picture = guide ? (
     <div class="aim-view">
