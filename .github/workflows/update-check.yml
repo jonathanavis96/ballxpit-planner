@@ -1,0 +1,50 @@
+name: update check
+# An older released helper, started as a player has it, must update itself from the live website to the version the site
+# offers: run by hand after a release is live (input: the release to start from).
+on:
+  workflow_dispatch:
+    inputs:
+      from:
+        description: "Release to start from (for example v0.2.9)"
+        required: true
+permissions:
+  contents: read
+jobs:
+  update:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: the older helper takes the live update
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FROM: ${{ inputs.from }}
+        run: |
+          $d = (New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\u").FullName
+          gh release download $env:FROM -R $env:GITHUB_REPOSITORY -p ballxpit-helper.exe -D $d
+          if ($LASTEXITCODE -ne 0) { throw "no release $env:FROM" }
+          $exe = "$d\ballxpit-helper.exe"
+          $want = Invoke-RestMethod https://ballxpit.alldonesites.com/download/helper.json
+          Write-Host "from $env:FROM to v$($want.version)"
+          "local" | Set-Content "$d\in.txt"
+          $p = Start-Process $exe -ArgumentList "--setup" -PassThru -WindowStyle Hidden -RedirectStandardInput "$d\in.txt" -RedirectStandardOutput "$d\out.txt" -RedirectStandardError "$d\err.txt"
+          if (-not $p.WaitForExit(60000)) { throw "--setup did not end" }
+          $null = Start-Process $exe -ArgumentList "--window","--port","8767" -PassThru
+          $t0 = Get-Date; $state = $null; $up = $false
+          while (((Get-Date) - $t0).TotalSeconds -lt 300 -and -not $up) {
+            Start-Sleep 3
+            try { $state = Get-Content -Raw "$d\update-state.json" | ConvertFrom-Json } catch {}
+            $up = $state -and $state.last -and $state.last.to -eq $want.version
+          }
+          Write-Host ($state | Select-Object started, last, failed, swap_tries | ConvertTo-Json -Depth 4)
+          if (-not $up) { throw "no update to v$($want.version) within 300 s" }
+          Write-Host "updated after $([int]((Get-Date) - $t0).TotalSeconds) s"
+          Start-Sleep 20  # the old one has ended, and the new one stays
+          if ((Get-FileHash $exe -Algorithm SHA256).Hash.ToLower() -ne $want.sha256) { throw "the program on disk is not the signed one" }
+          if (-not (Get-Process ballxpit-helper -ErrorAction SilentlyContinue)) { throw "the new helper does not run" }
+          $r = Invoke-WebRequest -Method Options -SkipHttpErrorCheck http://127.0.0.1:8767/api/status
+          if ($r.Headers.Server -notmatch [regex]::Escape($want.version)) { throw "the helper that answers is $($r.Headers.Server)" }
+          if (Test-Path "$d\ballxpit-helper.log") { Get-Content "$d\ballxpit-helper.log" }
+          Get-Process | Where-Object { $_.MainWindowTitle -match "ballxpit|BALL x PIT" } | ForEach-Object { throw "a window is left open: $($_.MainWindowTitle)" }
+          if (-not (Select-String -Quiet "tray: icon shown" "$d\ballxpit-helper.log")) { throw "no icon by the clock after the update" }
+          Stop-Process -Name ballxpit-helper -Force

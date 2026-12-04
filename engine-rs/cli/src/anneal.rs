@@ -53,7 +53,7 @@ use std::time::Instant;
 /// before choosing Rust). frame_rate: the request's opts fps / frame_jitter are scored with (ScoreCtx.fps).
 pub(crate) fn cmd_caps() -> i32 {
     println!("{}", json!({"protocol": PROTOCOL, "rules": RULES, "multi_seed": true, "strategy_seeds": seed_hook::AVAILABLE, "named_seeds": seed_hook::AVAILABLE,
-        "frame_rate": true, "zone_seeds": seed_hook::AVAILABLE, "ruin": true}));
+        "frame_rate": true, "zone_seeds": seed_hook::AVAILABLE, "ruin": true, "preview": 1}));
     0
 }
 

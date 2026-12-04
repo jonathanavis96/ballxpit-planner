@@ -13,7 +13,7 @@ export function CrtToggle() {
   const on = crt.value;
   return (
     <button type="button" class={`crt-toggle${on ? ' is-on' : ''}`} aria-pressed={on}
-      title={on ? 'Turn the CRT screen off' : 'Turn the CRT screen on (the game\'s pixel grid and scanlines)'}
+      title={on ? 'Turn the CRT screen off' : 'Turn the CRT screen on (the game\'s own CRT option)'}
       onClick={() => { crt.value = !on; }}>
       <TvIcon /><span class="crt-label">CRT</span><span class="crt-state" aria-hidden="true">{on ? 'on' : 'off'}</span>
     </button>

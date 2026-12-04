@@ -1,95 +1,78 @@
 import { useEffect } from 'preact/hooks';
 import { AD } from '../lib/appdata';
-import { blueprints, characterRows, rankCharacters, type Ranked } from '../lib/characters';
-import { charArt, loadCharArt } from '../lib/charArt';
+import { blueprints, characterRows, lockedCharacters } from '../lib/characters';
+import { loadCharArt } from '../lib/charArt';
 import { num } from '../lib/format';
+import { houseDoes } from '../lib/houses';
 import { Portrait } from '../components/Portrait';
-import { evaluation, helperStatus, town } from '../state';
-
-const TIER_TAG: Record<Ranked['tier'], [string, string]> = {
-  aura: ['Speeds up other houses', 'tag-afford'],
-  house: ['Switches on a house', 'tag-afford'],
-  unlock: ['Next unlock', 'tag-busy'],
-  unbuilt: ['House not built', 'tag-short'],
-  done: ['All unlocked', ''],
-};
+import { helperStatus, town } from '../state';
 
 export function Characters() {
   const t = town.value!;
-  const rows = characterRows(t).filter((r) => AD.characters[r.c.type]?.inGame !== false);
-  const ranked = rankCharacters(rows, evaluation.value, t);
-  const top = ranked[0] && ranked[0].tier !== 'done' ? ranked[0] : null;
+  const rows = characterRows(t);
+  const locked = lockedCharacters(t);
   const bp = blueprints(t);
   const on = !!helperStatus.value;
   useEffect(() => { loadCharArt(); }, [on]);
-  const gameArt = Object.keys(charArt.value).length > 0;
 
   return (
     <div class="characters">
       <h1 class="visually-hidden">Characters and blueprints</h1>
-      {top ? (
-        <section class="callout next-char" aria-labelledby="next-h">
-          <Portrait type={top.row.c.type} size={72} />
-          <div>
-            <h2 id="next-h">Play next: {top.row.c.name}</h2>
-            <p>{top.reason}</p>
-          </div>
-        </section>
-      ) : null}
-
       <section aria-labelledby="ch-h">
-        <div class="sec-head">
-          <h2 id="ch-h">Who to play, in order <span class="count">{rows.length}</span></h2>
-          <p class="hint">Best next unlock first: a house that speeds up other houses, then a house ability about to switch on, then the nearest harvest upgrade. Closer unlocks come first within each group.</p>
-        </div>
-        <ol class="char-list">
-          {ranked.map((x) => {
-            const r = x.row;
-            const [tag, tagCls] = TIER_TAG[x.tier];
+        <h2 id="ch-h">Characters <span class="count">{rows.length}</span></h2>
+        <ul class="char-list">
+          {rows.map((r) => {
+            const does = houseDoes(r.house, r.c.lvl);
+            const upgrades = Object.keys(r.c.harvest_upgrades).map((k) => AD.harvestUpgrades[k]?.name ?? k);
+            const pct = r.xpNeeded ? Math.min(100, (r.c.cur_xp / r.xpNeeded) * 100) : 100;
             return (
-              <li key={r.c.type} class={`char-row${x === top ? ' is-top' : ''}`}>
-                <span class="rank-no" aria-label={`Number ${x.rank}`}>{x.rank}</span>
-                <Portrait type={r.c.type} size={48} />
+              <li key={r.c.type} class="char-row">
+                <Portrait type={r.c.type} size={56} />
                 <div class="char-main">
                   <h3>{r.c.name} <span class="lvl">Level {r.shown}</span></h3>
-                  <p class="char-why">{x.reason}</p>
+                  <div class="char-xp">
+                    <span class="xp-bar" aria-hidden="true"><span style={{ width: `${pct}%` }} /></span>
+                    <span class="xp-num">{r.xpNeeded ? `${num(r.c.cur_xp)} / ${num(r.xpNeeded)} XP` : 'Top level'}</span>
+                  </div>
+                  {r.houseName ? <p><b>{r.houseName}:</b> {does}</p> : null}
+                  {upgrades.length ? <p><b>Harvest:</b> {upgrades.join(', ')}</p> : null}
+                  {r.next ? <p class="char-next">Level {r.next.shown}: {r.next.what}</p> : null}
                 </div>
-                <div class="char-xp">
-                  <span class={`tag ${tagCls}`}>{tag}</span>
-                  {r.xpNeeded ? (
-                    <span class="xp">
-                      <span class="xp-bar" aria-hidden="true"><span style={{ width: `${Math.min(100, (r.c.cur_xp / r.xpNeeded) * 100)}%` }} /></span>
-                      <span class="muted">{num(r.c.cur_xp)} of {num(r.xpNeeded)} XP to level {r.shown + 1}</span>
-                    </span>
-                  ) : null}
-                </div>
-                <dl class="char-facts">
-                  <div><dt>House</dt><dd>{r.houseName ? <>{r.houseName} <span class={r.abilityOn ? 'ok' : 'muted'}>{r.abilityOn ? '(ability on)' : '(ability from level 4)'}</span></> : <span class="muted">none</span>}</dd></div>
-                  <div><dt>Harvest upgrades</dt><dd>{Object.keys(r.c.harvest_upgrades).map((k) => AD.harvestUpgrades[k]?.name ?? k).join(', ') || <span class="muted">none yet</span>}</dd></div>
-                  <div><dt>Job</dt><dd>{r.job ?? <span class="muted">idle</span>}</dd></div>
-                </dl>
               </li>
             );
           })}
-        </ol>
-        <p class="hint">Levels come from kills in runs. Harvest upgrades arrive at levels 3, 6 and 10. A house's ability switches on at level 4 and gets stronger at 7 and 9 (the game code; some guides say 10).
-          {' '}{gameArt ? 'Pictures: the game\'s own art, read by your helper from the game on this PC.' : 'Pictures: drawn for this site. With the helper connected on the PC with the game, the game\'s own art shows instead.'}</p>
+        </ul>
       </section>
 
+      {locked.length ? (
+        <section aria-labelledby="lk-h">
+          <h2 id="lk-h">Locked <span class="count">{locked.length}</span></h2>
+          <ul class="char-list is-locked">
+            {locked.map((c) => (
+              <li key={c.type} class={`char-row${c.ready ? ' is-ready' : ''}`}>
+                <Portrait type={c.type} size={56} />
+                <div class="char-main">
+                  <h3>{c.name}</h3>
+                  <p class="char-how">{c.how}</p>
+                  {c.house ? <p><b>{c.house}:</b> {c.does}</p> : null}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
       <section aria-labelledby="bp-h">
-        <h2 id="bp-h">Blueprints: {bp.owned.length} owned, {bp.missingTotal} still to find</h2>
+        <h2 id="bp-h">Blueprints <span class="count">{bp.found} of {bp.total}</span></h2>
         <div class="bp-grid">
           {bp.groups.map((g) => (
-            <div key={g.key} class="bp-group">
-              <h3>{g.biome} <span class="muted">{g.completed ? 'completed' : 'not completed'}</span></h3>
-              {g.missing.length ? (
-                <p><b>Missing:</b> {g.missing.join(', ')}</p>
-              ) : <p class="muted">All found.</p>}
-              {g.owned.length ? <p class="muted">Owned: {g.owned.join(', ')}</p> : null}
+            <div key={g.key} class={`bp-group ${g.missing.length ? 'is-short' : 'is-done'}`}>
+              <h3>{g.biome} <span class="bp-tally">{g.missing.length ? `${g.owned.length} of ${g.owned.length + g.missing.length}` : '✓ complete'}</span></h3>
+              {g.missing.length ? <p class="bp-missing"><span class="visually-hidden">Missing: </span>{g.missing.join(', ')}</p> : null}
+              {g.owned.length ? <p class="bp-owned"><span class="visually-hidden">Owned: </span>{g.owned.join(', ')}</p> : null}
             </div>
           ))}
         </div>
-        <p class="hint">Each level drops the blueprints listed under it (game data). Starter buildings need no blueprint.</p>
       </section>
     </div>
   );

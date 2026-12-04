@@ -13,9 +13,19 @@ import sys
 
 sys.path.insert(0, os.path.dirname(__file__))
 import unity_assets as U  # noqa: E402
-from enums import BUILDING_TYPE, CHAR_TYPE, LEVEL_TYPE, RESOURCES, HARVEST_UPGRADE, BUILDING_CAT, STAT  # noqa: E402
+from enums import BUILDING_TYPE, CHAR_TYPE, RESOURCES, HARVEST_UPGRADE, BUILDING_CAT, STAT  # noqa: E402
 
 DATA = os.path.join(U.ROOT, "data")
+
+
+# InfoDB.BlueprintsByLevel is indexed by BuildingUtl.GetBlueprintLvlIdx(level), not by LevelType: LevelMgr.kLevelIdx (the
+# level's place in the game's own order, static data 0,1,4,5,6,7,3,2,0,1,2,3) plus 8 for the DLC levels. This is the
+# inverse: index -> LevelType.
+BLUEPRINT_LVL_ORDER = ["kGraveyard", "kSnowy", "kDesert", "kShroom", "kSavanna", "kHell", "kClouds", "kMoon",
+                       "kSewers", "kAlleys", "kCastle", "kSpire"]
+# InfoDB.Awake (AddPostLaunchBlueprints) inserts these into that list when the game starts: {blueprint index: buildings}.
+POST_LAUNCH_BLUEPRINTS = {1: ["kAdventurersGuild"], 2: ["kGuildHall"], 5: ["kStoneDomain", "kHiddenTemple"],
+                          6: ["kFalconryHut", "kUnstableTower"], 7: ["kPartyHouse", "kLogCabin"]}
 
 
 def cost(c):
@@ -74,7 +84,10 @@ def main():
     blueprint_level = {}
     for li, lst in enumerate(od["BlueprintsByLevel"]["$array"]):
         for x in (lst or {}).get("$array", []):
-            blueprint_level.setdefault(bt_of_pid(deref(x)), []).append(LEVEL_TYPE[li])
+            blueprint_level.setdefault(bt_of_pid(deref(x)), []).append(BLUEPRINT_LVL_ORDER[li])
+    for li, types in POST_LAUNCH_BLUEPRINTS.items():
+        for bt in types:
+            blueprint_level.setdefault(bt, []).append(BLUEPRINT_LVL_ORDER[li])
     subcat = {}
     for ci, cat in enumerate(od["BuildingsBySubCat"]["$array"]):
         for si, lst in enumerate(cat.get("$array", [])):

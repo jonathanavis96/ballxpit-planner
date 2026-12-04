@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Raycaster, Vector3 } from 'three';
-import { coverVisible, GameModels, moverAngle, stageOf } from './scene3d';
+import { coverVisible, gameCamera, gameMaterial, GameModels, moverAngle, stageOf } from './scene3d';
+import { DoubleSide } from 'three';
 import { Emitter, type EffectDef } from './effects';
 
 describe('the game scene in the 3D view', () => {
@@ -103,5 +104,23 @@ describe('game models the helper could not give at first', () => {
       expect(src.model).toHaveBeenCalledTimes(3);       // whole: not asked again
       lib.dispose();
     } finally { vi.useRealTimers(); }
+  });
+
+  it('the game\'s art is drawn unlit, cut out where the texture is empty, from both sides', () => {
+    const m = gameMaterial(null);
+    expect([m.type, m.alphaTest, m.side, m.fog]).toEqual(['MeshBasicMaterial', 0.5, DoubleSide, false]);
+  });
+
+  it('the game\'s camera is steep over a small town, leans back over a big one, and has all of it in view', () => {
+    const small = gameCamera(9, 9, 1.3), big = gameCamera(21, 30, 1.3);
+    expect(small.tilt).toBe(20);
+    expect(big.tilt).toBe(45);
+    expect(gameCamera(9, 9, 0.5).d).toBeGreaterThan(small.d);          // a narrow phone: further off
+    for (const [w, h, c] of [[9, 9, small], [21, 30, big]] as const) {
+      const t = (c.tilt * Math.PI) / 180, half = Math.tan((12.25 * Math.PI) / 180);
+      const depth = c.d - h * Math.sin(t);                             // the near edge, the biggest on screen
+      expect((h * Math.cos(t)) / depth).toBeLessThanOrEqual(half + 1e-9);
+      expect(w / depth).toBeLessThanOrEqual(half * 1.3 + 1e-9);
+    }
   });
 });

@@ -46,6 +46,7 @@ import os
 import sys
 
 import numpy as np
+import game_view as gv  # tools/game_view.py
 from PIL import Image
 from scipy import ndimage, optimize
 from scipy.spatial.transform import Rotation
@@ -62,6 +63,18 @@ HINT_MAX = 3.0              # tiles: a fit started from a hint camera must end t
 COARSE_SC = 4               # the zoom sweep's start point at a quarter (then refined at half, then full)
 # Screen areas with no ground to see: the black band above the game window and the UI panels.
 MASK_BOXES = [(0, 0, 2560, 69), (30, 50, 570, 310), (1470, 50, 2560, 190), (1880, 1220, 2560, 1509)]
+
+
+def mask_boxes():
+    """MASK_BOXES for the window of the last frame read (game_view.current): its panels where they are in its canonical
+    picture, and the sides a window narrower than 16:9 does not show."""
+    v = gv.current()
+    if v.reference:
+        return MASK_BOXES
+    x0, _, x1, _ = v.visible_box()
+    out = [MASK_BOXES[0]] + [v.ui_box(b) for b in MASK_BOXES[1:]]
+    out += [(0, 0, x0, 1509), (x1, 0, 2560, 1509)] if x0 > 0 else []
+    return [(max(0, a), max(0, b), min(2560, c), min(1509, d)) for a, b, c, d in out if c > 0 and a < 2560]
 MIN_NCC = 0.35              # the fits of 2 December score 0.49-0.62 (a wrong camera: below 0.15)
 MIN_FIELDS = 3              # wheat fields at least VIS_MIN in view
 VIS_MIN = 0.9
@@ -168,9 +181,8 @@ def load_frame(img):
     if isinstance(img, np.ndarray):
         a = img.astype(float)
     else:
-        import io
-        im = Image.open(io.BytesIO(img)) if isinstance(img, (bytes, bytearray)) else Image.open(img)
-        a = np.asarray(im.convert("RGB")).astype(float)
+        import harvest_aim as ha  # imported here: harvest_aim imports this module where it needs it
+        a = np.asarray(ha.frame(img).world).astype(float)  # any window: its picture as a canonical capture
     return a
 
 
@@ -179,7 +191,7 @@ def gold_map(img, sc=SC):
     a = img if isinstance(img, np.ndarray) and img.ndim == 3 else load_frame(img)
     r, g, b = a[..., 0], a[..., 1], a[..., 2]
     m = ((r > 130) & (g > 0.55 * r) & (g < 0.8 * r) & (b < 0.45 * r)).astype(float)
-    for x0, y0, x1, y1 in MASK_BOXES:
+    for x0, y0, x1, y1 in mask_boxes():
         m[y0:y1, x0:x1] = 0
     h, w = m.shape
     if sc > 1:
@@ -192,11 +204,11 @@ _USABLE: dict = {}
 
 def _usable(shape, sc):
     """Where the ground can be seen (not under the black band or a UI panel), at a map's resolution."""
-    key = (shape, sc)
+    key = (shape, sc, gv.current())
     if key in _USABLE:
         return _USABLE[key]
     u = np.ones(shape, bool)
-    for x0, y0, x1, y1 in MASK_BOXES:
+    for x0, y0, x1, y1 in mask_boxes():
         u[y0 // sc:-(-y1 // sc), x0 // sc:-(-x1 // sc)] = False
     _USABLE[key] = u
     return u
@@ -671,7 +683,7 @@ def town_rectify(g, cam, C, bounds, px=TOWN_PX):
     v = plane_h(cam, C) @ G
     u, w = v[0] / v[2], v[1] / v[2]
     bad = (v[2] <= 0) | (u < 0.5) | (w < 0.5) | (u > g.shape[1] - 0.5) | (w > g.shape[0] - 0.5)
-    for x0, y0, x1, y1 in MASK_BOXES:
+    for x0, y0, x1, y1 in mask_boxes():
         bad |= (u >= x0) & (u < x1) & (w >= y0) & (w < y1)
     out = ndimage.map_coordinates(g, [np.nan_to_num(w) - 0.5, np.nan_to_num(u) - 0.5], order=1, mode="nearest")
     out[bad] = np.nan
@@ -706,7 +718,7 @@ def _town_seen(cam, C, cell, shape=(1509, 2560)):
     u, v = P[0] / P[2], P[1] / P[2]
     if not (np.all(P[2] > 0) and u.min() >= 0 and v.min() >= 0 and u.max() <= shape[1] and v.max() <= shape[0]):
         return False
-    return not any(u.max() > x0 and u.min() < x1 and v.max() > y0 and v.min() < y1 for x0, y0, x1, y1 in MASK_BOXES)
+    return not any(u.max() > x0 and u.min() < x1 and v.max() > y0 and v.min() < y1 for x0, y0, x1, y1 in mask_boxes())
 
 
 def town_learn(img, root, C, cam=None, d=None, write=True, tpl=None, only_new=False):
@@ -939,7 +951,7 @@ class _EdgeFrame:
         g = gray(img)
         self.shape = g.shape
         u = np.ones(g.shape, bool) if valid is None else np.asarray(valid, bool).copy()
-        for x0, y0, x1, y1 in MASK_BOXES:
+        for x0, y0, x1, y1 in mask_boxes():
             u[y0:y1, x0:x1] = False
         self.usable = ndimage.binary_erosion(u, iterations=4)
         b = ndimage.gaussian_filter(g, sigma)

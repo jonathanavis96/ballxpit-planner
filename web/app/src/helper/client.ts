@@ -421,3 +421,11 @@ export function updateLine(u: HelperUpdate | null | undefined): string | null {
   if (u.updated) return `Helper v${u.version}: updated to v${u.updated.to} (from v${u.updated.from}).${off}`;
   return `Helper v${u.version}${u.checked_at ? ', up to date' : ''}.${off}`;
 }
+
+/** "Helper updated to vX" once per version and browser: the version to announce, or null. `seen`: the version this
+ *  browser was told about last. Only an update of the last day is news. */
+export function updateNews(u: HelperUpdate | null | undefined, seen: string | null, now = Date.now()): string | null {
+  const up = u?.active ? u.updated : null;
+  if (!up || up.to !== u!.version || up.to === seen) return null;
+  return now / 1000 - up.at < 86400 ? up.to : null;
+}

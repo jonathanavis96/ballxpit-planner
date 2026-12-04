@@ -1,7 +1,16 @@
-/* The CRT switch and the CRT look. Off by default (lib/crt.ts puts .crt on <html>). The look copies the game's own CRT
-   setting: a fine pixel grid over a flat picture, nothing more. Dim horizontal scanlines and fainter vertical lines
-   between pixel columns, on a 3 px pitch, and a touch of phosphor softness. No curved glass, no vignette, no flicker.
-   It is one fixed layer over the page that never takes a click, never a filter on the page itself. */
+/* The CRT switch and the CRT look: the game's own CRT option, recreated. Off by default (lib/crt.ts puts .crt on
+   <html>). Decoded from the game: shader "CRT" (resources.assets, path 185) and the CRTPPSSettings of the town's
+   post-processing profile ("Village"): bleeding range 0.1, color bleeding 0.95, lines velocity 30, lines distance 4,
+   line pixel size 2, virtual width 1000, scanline alpha 0.95, grid opacity 0.1. The game draws in gamma space, so its
+   numbers are used as they are:
+     colour   red and blue x (0.25 + 0.95) = 1.2, green x (0.5 + 0.5) = 1. (The bleed copies the picture from 0.0001 of the
+              screen's width away, under half a pixel, so the copy itself is not visible; its gain is.)
+     columns  every 4 screen pixels: x 0.925, 0.975, 1.025, 1.075
+     lines    the screen is 1000 / 2 = 500 rows; every 4th is x 0.95, and they climb 30 rows a second
+   No curved glass, no blur, no vignette: the game's has none. Two fixed layers that never take a click, never a filter
+   on the page (that would make the page the containing block of every `position: fixed` element; scripts/
+   crt-fixed-check.mjs checks this). --crt-px is one screen pixel and --crt-row one of the 500 rows in whole screen
+   pixels, both in CSS px (lib/crt.ts): uneven lines are what drew squares. */
 
 .crt-toggle {
   display: inline-flex; align-items: center; gap: 6px; min-height: 44px; min-width: 44px; padding: 0 12px;
@@ -14,19 +23,25 @@
 .crt-state { font-weight: 500; opacity: 0.75; text-transform: uppercase; font-size: var(--t-xs); }
 @media (max-width: 560px) { .crt-state { display: none; } .crt-toggle { padding: 0 10px; } }
 
+/* gains above 1: colour-dodge with s draws c / (1 - s), so s = 1 - 1 / gain */
+html.crt body::before, html.crt body::after { content: ''; position: fixed; left: 0; right: 0; pointer-events: none; }
 html.crt body::before {
-  content: ''; position: fixed; inset: 0; pointer-events: none; z-index: 2147483000;
-  /* the grid: every third row and column is the dark gap between the game's big pixels; the rows darker than the
-     columns, as on the game's screen */
-  background:
-    repeating-linear-gradient(180deg, rgba(0, 0, 0, 0) 0 2px, rgba(0, 0, 0, 0.32) 2px 3px),
-    repeating-linear-gradient(90deg, rgba(0, 0, 0, 0) 0 2px, rgba(0, 0, 0, 0.14) 2px 3px);
-  /* the phosphor: a slight softening and lift of what lies under the layer. Applied by the layer to the picture
-     behind it, never as a `filter` on the page: that would make the page the containing block of every
-     `position: fixed` element (the map's hover card), and those would then slide with the scroll
-     (scripts/crt-fixed-check.mjs checks this). */
-  -webkit-backdrop-filter: blur(0.35px) brightness(1.06) saturate(1.05);
-  backdrop-filter: blur(0.35px) brightness(1.06) saturate(1.05);
+  top: 0; bottom: 0; z-index: 2147483000; mix-blend-mode: color-dodge;
+  background: repeating-linear-gradient(90deg,
+    rgb(43, 0, 43) 0 calc(2 * var(--crt-px)),
+    rgb(48, 6, 48) calc(2 * var(--crt-px)) calc(3 * var(--crt-px)),
+    rgb(57, 18, 57) calc(3 * var(--crt-px)) calc(4 * var(--crt-px)));
 }
-/* a faint phosphor bloom on lettering */
-html.crt h1, html.crt h2, html.crt .wm-main { text-shadow: 0 0 5px rgba(255, 211, 107, 0.22); }
+/* what darkens: the two columns below 1, and the climbing lines */
+html.crt body::after {
+  top: 0; bottom: calc(-4 * var(--crt-row)); z-index: 2147483001;
+  background:
+    repeating-linear-gradient(90deg,
+      rgba(0, 0, 0, 0.075) 0 var(--crt-px),
+      rgba(0, 0, 0, 0.025) var(--crt-px) calc(2 * var(--crt-px)),
+      transparent calc(2 * var(--crt-px)) calc(4 * var(--crt-px))),
+    repeating-linear-gradient(180deg, rgba(0, 0, 0, 0.05) 0 var(--crt-row), transparent var(--crt-row) calc(4 * var(--crt-row)));
+  animation: crt-lines 133.333ms steps(4) infinite;
+}
+@keyframes crt-lines { to { transform: translateY(calc(-4 * var(--crt-row))); } }
+@media (prefers-reduced-motion: reduce) { html.crt body::after { animation: none; } }

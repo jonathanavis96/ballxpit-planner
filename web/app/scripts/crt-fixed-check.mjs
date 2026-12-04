@@ -72,6 +72,7 @@ for (const width of [390, 1440]) {
         const b = g.getBoundingClientRect();
         const x = b.left + b.width / 2, y = b.top + b.height / 2;
         if (b.width < 4 || b.height < 4 || x < 4 || y < 70 || x > innerWidth - 4 || y > innerHeight - 4) continue;
+        if (!g.contains(document.elementFromPoint(x, y))) continue; // behind the sticky header
         const d = x + y;
         if (!best || d < best.d) best = { d, x: Math.round(x), y: Math.round(y), label: g.getAttribute('aria-label') };
       }

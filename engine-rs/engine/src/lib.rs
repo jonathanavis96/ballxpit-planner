@@ -24,6 +24,7 @@ pub mod layout;
 pub mod buynext;
 pub mod odin;
 pub mod pocket;
+pub mod preview;
 pub mod py;
 pub mod reuse;
 pub mod rng;

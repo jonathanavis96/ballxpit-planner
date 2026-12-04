@@ -6,6 +6,7 @@
 //!   report [--json] | score [--layout PLAN] [--json] | score --fixture FILE [--out FILE]
 //!   fastcheck [--moves 3000] [--seed 7] | reuse --fixture FILE [--out FILE]
 //!   anneal --request FILE [--out FILE]   every seed's search for tools/layout.py --engine rust (anneal.rs)
+//!   preview --save FILE                 the aim preview of launches read from stdin (the helper; preview_cmd.rs)
 //!   caps                                 what `bxp anneal` scores (protocol, ported rules; layout.py asks first)
 //!   search [--iters N | --seconds S] [--seed 1] [--jobs N] [--json] [--out FILE] [--strategy-seeds]
 //!   trace --request FILE [--out FILE]   simulated harvests with their event log (tools/trace_check.py; trace.rs)
@@ -42,6 +43,7 @@ use std::time::Instant;
 
 mod anneal;
 mod forecast;
+mod preview_cmd;
 mod trace;
 mod wedge_cmd;
 
@@ -1377,6 +1379,7 @@ fn main() {
         "harvest" => cmd_harvest(args),
         "trace" => trace::cmd_trace(args),
         "forecast" => forecast::cmd_forecast(args),
+        "preview" => preview_cmd::cmd_preview(args),
         "wedge" => wedge_cmd::cmd_wedge(args),
         "intro-search" => intro_cmd::cmd_intro_search(args),
         "reuse" => cmd_reuse(args),

@@ -26,6 +26,10 @@ class FakeAgent(threading.Thread):
         self.guarded_ops = 0
         self.pads_connected = 0
         self.pads_moving = False  # pads_watch: a controller in use
+        # the pretend game's window (tools/game_view.View): None the old 2560 x 1509 monitor; a view: the agent's client
+        # mode, frames drawn as that window shows them (tools/game_view_check.synth), points in its own pixels
+        self.view, self.windowed = None, False
+        self.at = (137, 91)  # where that window is on the pretend desktop
         self.hook = None  # tests: called with each op before it is served (someone at the PC, a switch flipped)
         self.start()
 
@@ -59,6 +63,41 @@ class FakeAgent(threading.Thread):
         finally:
             self.wout.close()
 
+    def canonical(self, op, x, y):
+        """A window pixel as the pretend game's own point: on a panel (a click on a screen with panels) where that panel
+        is in the 2560 x 1440 window, else the picture's point under the cursor."""
+        gv = _tools("game_view")
+        scr = self.fake.screen
+        zones = (["centre"] if scr in ("away", "unknown", "unlock", "dialog", "dialog-short", "pause", "pause-confirm",
+                                       "pause-unknown") else ["sidebar"] if scr.startswith("town") else [])
+        if op == "click":
+            for z in gv.ZONES:
+                if z[0] in zones:
+                    _, (x0, y0, x1, y1), ax, ay = z
+                    X = ax * 2560 + (x + 0.5 - ax * self.view.w) / self.view.unit * 4
+                    Y = 69 + ay * 1440 + (y + 0.5 - ay * self.view.h) / self.view.unit * 4
+                    if x0 <= X <= x1 and y0 <= Y <= y1:
+                        return round(X), round(Y)
+        return self.view.from_native(x, y)
+
+    def native(self, png):
+        """The pretend 2560 x 1509 frame as the window shows it (PNG)."""
+        gvc, ha = _tools("game_view_check"), _tools("harvest_aim")
+        import io
+        from PIL import Image
+        gv = _tools("game_view")
+        scr = self.fake.screen
+        panels = ([gvc.SIDEBAR_PANEL] if scr.startswith("town") else [gvc.MENU_PANEL] if scr == "menu" else
+                  [gvc.CENTRE_PANEL] if scr in ("away", "unknown", "unlock", "dialog", "dialog-short", "pause",
+                                                "pause-confirm", "pause-unknown") else gvc.PANELS)
+        was = gv.current()
+        gv.set_current(None)
+        im = Image.fromarray(gvc.synth(ha.load_rgb(png), self.view, panels=panels))
+        gv.set_current(was)
+        b = io.BytesIO()
+        im.save(b, "PNG", compress_level=1)
+        return b.getvalue()
+
     INPUT_OPS = ("steps", "click", "menu_continue", "wait_cool")  # ops whose real version sends input (PreInput)
 
     def dispatch(self, op, q, payload, r):
@@ -91,12 +130,16 @@ class FakeAgent(threading.Thread):
                 raise PermissionError("not authorised")
             r.update(version="fake", profile=f.profile, sep="/", steam=os.path.dirname(f.userdata),
                      monitor=q.get("monitor"), game_backup_root=f.game_backup_root())
+            self.windowed = bool(q.get("client")) and self.view is not None
+            r["client"] = self.windowed
         elif op in ("bye", "now"):
             pass
         elif op == "running":
             r["running"] = f.game_running()
         elif op == "window":
             r.update(f.window_state())
+            if self.windowed and f.running:
+                r.update(window=[*self.at, self.view.w, self.view.h], on_game_monitor=True)
         elif op == "read":
             data = f.read_file(q["path"])
             off = int(q.get("offset") or 0)
@@ -145,6 +188,27 @@ class FakeAgent(threading.Thread):
             return png
         elif op == "shot":
             return f.screenshot()
+        elif op == "steps" and self.windowed:
+            if q.get("client") and q["client"] != [self.view.w, self.view.h]:
+                raise RuntimeError("the game window is not the one the steps were made for: refused, nothing run")
+            names, pngs, stopped, log = [], [], None, []
+            for st in q["steps"]:  # one at a time: a click's panel depends on the screen it is made on
+                st = [int(v) if isinstance(v, str) and v.lstrip("-").isdigit() else v for v in st]
+                if st[0] in ("move", "click", "click_here", "wheel"):
+                    if not self.view.inside(st[1], st[2]):
+                        raise RuntimeError(f"point {st[1]},{st[2]} is outside the game window: refused")
+                    st[1:3] = self.canonical(st[0], st[1], st[2])
+                res = f.desktop_steps([st])
+                log += res["log"]
+                for n, png in res["shots"].items():
+                    names.append(n)
+                    pngs.append(self.native(png))
+                stopped = res["stopped"]
+                if stopped:
+                    break
+            x, y = self.view.to_native(*f.cursor)
+            r.update(log=log, stopped=stopped, cursor=[x, y], shots=names, sizes=[len(p) for p in pngs], times={})
+            return b"".join(pngs)
         elif op == "steps":  # numbers arrive as text (as host.py sends them); the real agent parses them, so here too
             steps = [[int(v) if isinstance(v, str) and v.lstrip("-").isdigit() else v for v in st] for st in q["steps"]]
             res = f.desktop_steps(steps)
@@ -160,6 +224,9 @@ class FakeAgent(threading.Thread):
             sys.path.insert(0, os.path.join(ROOT, "tools"))
             import harvest_aim as ha
             park = q.get("park")
+            if park and self.windowed:
+                park = self.view.from_native(*park)
+                park = [round(v) for v in park]
             png, looks = b"", 0
             for looks in range(1, 11):
                 res = f.desktop_steps(([["move", park[0], park[1], 0]] if park else []) + [["shot", "w"]])
@@ -169,7 +236,7 @@ class FakeAgent(threading.Thread):
                     break
             r.update(found=score >= q.get("min", 0.8), score=score, at=list(at), looks=looks, waited_ms=looks * 200,
                      seen_unix_ms=0)
-            return png
+            return self.native(png) if self.windowed else png
         elif op == "wait_change":
             now = f.sha1(q["path"])
             r.update(changed=now != q.get("sha1"), sha1=now, waited_ms=0)
@@ -200,15 +267,24 @@ class FakeAgent(threading.Thread):
         return None
 
 
+def _tools(name):
+    d = os.path.join(ROOT, "tools")
+    if d not in sys.path:
+        sys.path.insert(0, d)
+    import importlib
+    return importlib.import_module(name)
+
+
 class FakeAgentHost(AgentHost):
     """AgentHost over FakeAgent: the pretend game PC's paths, its mode ("fake": the harvest job writes its evidence
     only where a test asks, log_pairs) and its knobs."""
 
     mode = "fake"
 
-    def __init__(self, fake, work_dir_name="ballxpit-helper"):
+    def __init__(self, fake, work_dir_name="ballxpit-helper", view=None):
         self.fake = fake
         self.server = FakeAgent(fake)
+        self.server.view = view
         super().__init__("fake", work_dir_name, conn=self.server.conn(), token="t")
 
     @property

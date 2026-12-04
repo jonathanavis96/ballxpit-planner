@@ -60,6 +60,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import paths  # noqa: E402  (tools/paths.py)
 import harvest_aim as ha  # noqa: E402
 import harvest_camera as hc  # noqa: E402
+import game_view as gv  # noqa: E402
 
 ROOT = ha.ROOT
 MODEL_PATH = os.path.join(ROOT, "data", "harvest-model.json")
@@ -124,6 +125,18 @@ ROW_WORLD = 0.5 * TILE_WORLD
 SCREEN_ASPECT = 1440 / 2560   # the game window on the game PC (2560 x 1440)
 
 
+def screen_aspect():
+    """sAspectRatio of the window of the last frame read (game_view.current)."""
+    v = gv.current()
+    return SCREEN_ASPECT if v.reference else v.aspect
+
+
+def view_box():
+    """VIEW_BOX of the window of the last frame read: narrower than 16:9, less of the picture is there."""
+    v = gv.current()
+    return VIEW_BOX if v.reference else v.visible_box()
+
+
 # ------------------------------------------------------------------------------------------------ geometry
 
 def ladder_zoom(n_in, start=ZOOM_MAX):
@@ -131,9 +144,10 @@ def ladder_zoom(n_in, start=ZOOM_MAX):
     return max(ZOOM_MIN, start * NOTCH ** n_in)
 
 
-def default_zoom(rows, cols=0, aspect=SCREEN_ASPECT):
+def default_zoom(rows, cols=0, aspect=None):
     """GetDefaultZoomDistForBase(cols, rows): max(0.8 rows, sAspectRatio cols)^1.35 + 20, sAspectRatio the window's
-    height / width (SCREEN_ASPECT). The rows decide for every pit of up to 42 columns."""
+    height / width (screen_aspect()). At 16:9 the rows decide for every pit of up to 42 columns."""
+    aspect = screen_aspect() if aspect is None else aspect
     return max(DEFAULT_ROWS_K * rows, aspect * cols) ** DEFAULT_POW + DEFAULT_ADD
 
 
@@ -512,14 +526,14 @@ def visible(model, Z, bounds):
     gx0, gy0, gx1, gy1 = bounds
     corners = np.array([[gx0, ha.LAUNCH_GY - 0.5], [gx1, ha.LAUNCH_GY - 0.5], [gx1, gy1], [gx0, gy1]])
     P = project(c["f"], c["cx"], c["cy"], c["R"], C, np.c_[corners, np.zeros(4)])
-    x0, y0, x1, y1 = VIEW_BOX
+    x0, y0, x1, y1 = view_box()
     inside = bool(np.all((P[:, 0] >= x0) & (P[:, 0] <= x1) & (P[:, 1] >= y0) & (P[:, 1] <= y1)))
     xs = np.linspace(gx0, gx1, 41)
     ys = np.linspace(ha.LAUNCH_GY - 0.5, gy1, 41)
     G = np.array([[x, y, 0.0] for x in xs for y in ys])
     Q = project(c["f"], c["cx"], c["cy"], c["R"], C, G)
     under = np.zeros(len(Q), bool)
-    for b in ha.UI_BOXES:
+    for b in ha.ui_boxes():
         under |= (Q[:, 0] >= b[0]) & (Q[:, 0] <= b[2]) & (Q[:, 1] >= b[1]) & (Q[:, 1] <= b[3])
     hidden = float(under.mean())
     # the pit's far rim (harvest_camera.pit_fit checks the camera's pan along y on it) below the black band
@@ -559,7 +573,7 @@ def standard_view(model, bounds):
         # the zoom-out limit is as far as the game goes: when the whole pit is on screen there, a little of it under a
         # UI panel is taken (all 25 plots, 40 x 30: 2.4% under the buttons at the bottom right; the aim and the pit fit
         # leave the panels out anyway)
-        x0, y0, x1, y1 = VIEW_BOX
+        x0, y0, x1, y1 = view_box()
         on = all(x0 <= px <= x1 and y0 <= py <= y1 for px, py in corners)
         ok = on and hidden <= HIDDEN_MAX_LIMIT
     also = []
@@ -622,6 +636,8 @@ SCENERY_BOXES = {"desertR": (1750, 250, 2150, 650), "desertL": (60, 300, 400, 70
                  "rocksR": (1750, 1100, 2000, 1300), "rocksL": (60, 1180, 460, 1440)}
 SCENERY_MIN_NCC = 0.85
 SCENERY_MAX_SHIFT = 2      # px
+SCENERY_EDGE = 4           # px: another window's scenery is read this far from its edges ...
+SCENERY_MIN_WIDTH = 120    # ... and a box of which less than this is in it is left out
 SCENERY_DIR = os.path.join(ROOT, "data", "ref", "standard-view")
 
 
@@ -640,6 +656,20 @@ def scenery_write(img, Z, rows=None):
                                                                                  optimize=True)
 
 
+def clear_box(box):
+    """The part of a scenery box a window of another size can be compared on: what it shows of it, without the panels
+    of either window (the reference's are in the stored crops, its own elsewhere in the frame). Each panel over it is cut
+    off at the side that keeps the most. None when less than SCENERY_MIN_WIDTH a side is left."""
+    for p in [*ha.UI_BOXES, *ha.ui_boxes()]:
+        x0, y0, x1, y1 = box
+        a, b, c, d = p[0] - SCENERY_EDGE, p[1] - SCENERY_EDGE, p[2] + SCENERY_EDGE, p[3] + SCENERY_EDGE
+        if a < x1 and c > x0 and b < y1 and d > y0:
+            cuts = [(x0, y0, min(x1, a), y1), (max(x0, c), y0, x1, y1), (x0, y0, x1, min(y1, b)), (x0, max(y0, d), x1, y1)]
+            box = max(cuts, key=lambda q: (min(q[2] - q[0], q[3] - q[1]) >= SCENERY_MIN_WIDTH,
+                                           max(0, q[2] - q[0]) * max(0, q[3] - q[1])))
+    return box if box[2] - box[0] >= SCENERY_MIN_WIDTH and box[3] - box[1] >= SCENERY_MIN_WIDTH else None
+
+
 def scenery_check(img, Z, rows=None):
     """Is this frame the standard view at ZoomDist Z (pit of `rows` rows), by its scenery? (ok, message, info); ok None
     when there is no reference for that view (the town grew: a new standard view)."""
@@ -649,11 +679,19 @@ def scenery_check(img, Z, rows=None):
         return None, f"no scenery reference for {zkey(Z, rows)}", {}
     g = ha.gray(ha.load_rgb(img))
     info = {}
+    vx0, _, vx1, _ = view_box()
     for name, (x0, y0, x1, y1) in SCENERY_BOXES.items():
         ref = np.asarray(Image.open(scenery_path(Z, name, rows)), dtype=float)
-        cur = g[y0:y1, x0:x1].astype(float)
+        box = (x0, y0, x1, y1) if gv.current().reference else clear_box(
+            (max(x0, vx0 + SCENERY_EDGE), y0, min(x1, vx1 - SCENERY_EDGE), y1))
+        if box is None:
+            continue
+        ref = ref[box[1] - y0:box[3] - y0, box[0] - x0:box[2] - x0]
+        cur = g[box[1]:box[3], box[0]:box[2]].astype(float)
         dx, dy, _ = ha.phase_shift(ref, cur)
         info[name] = {"ncc": round(float(ha.ncc(ref, cur)), 3), "shift": [dx, dy]}
+    if len(info) < 2:
+        return None, f"{zkey(Z, rows)}'s scenery is outside this window's picture", {}
     ok = all(v["ncc"] >= SCENERY_MIN_NCC and max(abs(c) for c in v["shift"]) <= SCENERY_MAX_SHIFT
              for v in info.values())
     worst = min(info, key=lambda n: info[n]["ncc"])

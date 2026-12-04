@@ -320,7 +320,7 @@
   "upgrade_desc": "",
   "extra_loc": null,
   "blueprint_levels": [
-   "kSavanna"
+   "kDesert"
   ],
   "boss_drop_blueprint": true,
   "fuser_drop_blueprint": false,
@@ -1135,7 +1135,7 @@
   "upgrade_desc": "",
   "extra_loc": null,
   "blueprint_levels": [
-   "kHell"
+   "kShroom"
   ],
   "boss_drop_blueprint": true,
   "fuser_drop_blueprint": false,
@@ -1677,7 +1677,7 @@
   "upgrade_desc": "",
   "extra_loc": null,
   "blueprint_levels": [
-   "kSavanna"
+   "kDesert"
   ],
   "boss_drop_blueprint": true,
   "fuser_drop_blueprint": false,
@@ -3808,7 +3808,7 @@
   "upgrade_desc": "",
   "extra_loc": null,
   "blueprint_levels": [
-   "kSavanna"
+   "kDesert"
   ],
   "boss_drop_blueprint": true,
   "fuser_drop_blueprint": false,
@@ -5411,7 +5411,7 @@
   "upgrade_desc": "",
   "extra_loc": null,
   "blueprint_levels": [
-   "kSavanna"
+   "kDesert"
   ],
   "boss_drop_blueprint": false,
   "fuser_drop_blueprint": true,
@@ -5662,7 +5662,7 @@
   "upgrade_desc": "",
   "extra_loc": null,
   "blueprint_levels": [
-   "kHell"
+   "kShroom"
   ],
   "boss_drop_blueprint": true,
   "fuser_drop_blueprint": false,
@@ -5930,7 +5930,7 @@
   "upgrade_desc": "",
   "extra_loc": null,
   "blueprint_levels": [
-   "kHell"
+   "kShroom"
   ],
   "boss_drop_blueprint": true,
   "fuser_drop_blueprint": false,
@@ -6207,7 +6207,7 @@
   "upgrade_desc": "",
   "extra_loc": null,
   "blueprint_levels": [
-   "kSavanna"
+   "kDesert"
   ],
   "boss_drop_blueprint": false,
   "fuser_drop_blueprint": true,
@@ -6479,7 +6479,7 @@
   "upgrade_desc": "",
   "extra_loc": null,
   "blueprint_levels": [
-   "kShroom"
+   "kClouds"
   ],
   "boss_drop_blueprint": true,
   "fuser_drop_blueprint": false,
@@ -6739,7 +6739,7 @@
   "upgrade_desc": "",
   "extra_loc": null,
   "blueprint_levels": [
-   "kShroom"
+   "kClouds"
   ],
   "boss_drop_blueprint": true,
   "fuser_drop_blueprint": false,
@@ -6978,7 +6978,7 @@
   "upgrade_desc": "",
   "extra_loc": null,
   "blueprint_levels": [
-   "kSavanna"
+   "kDesert"
   ],
   "boss_drop_blueprint": false,
   "fuser_drop_blueprint": true,
@@ -7242,7 +7242,7 @@
   "upgrade_desc": "",
   "extra_loc": null,
   "blueprint_levels": [
-   "kSavanna"
+   "kDesert"
   ],
   "boss_drop_blueprint": true,
   "fuser_drop_blueprint": false,
@@ -8330,7 +8330,7 @@
   "upgrade_desc": "",
   "extra_loc": null,
   "blueprint_levels": [
-   "kShroom"
+   "kClouds"
   ],
   "boss_drop_blueprint": true,
   "fuser_drop_blueprint": false,
@@ -9112,7 +9112,7 @@
   "upgrade_desc": "",
   "extra_loc": null,
   "blueprint_levels": [
-   "kDesert"
+   "kMoon"
   ],
   "boss_drop_blueprint": false,
   "fuser_drop_blueprint": false,
@@ -9386,7 +9386,7 @@
   "upgrade_desc": "",
   "extra_loc": null,
   "blueprint_levels": [
-   "kDesert"
+   "kMoon"
   ],
   "boss_drop_blueprint": false,
   "fuser_drop_blueprint": false,
@@ -9658,7 +9658,7 @@
   "upgrade_desc": "",
   "extra_loc": null,
   "blueprint_levels": [
-   "kDesert"
+   "kMoon"
   ],
   "boss_drop_blueprint": false,
   "fuser_drop_blueprint": false,
@@ -9932,7 +9932,7 @@
   "upgrade_desc": "",
   "extra_loc": null,
   "blueprint_levels": [
-   "kDesert"
+   "kMoon"
   ],
   "boss_drop_blueprint": false,
   "fuser_drop_blueprint": false,
@@ -10204,7 +10204,7 @@
   "upgrade_desc": "",
   "extra_loc": null,
   "blueprint_levels": [
-   "kDesert"
+   "kMoon"
   ],
   "boss_drop_blueprint": false,
   "fuser_drop_blueprint": false,
@@ -10483,7 +10483,7 @@
   "upgrade_desc": "",
   "extra_loc": null,
   "blueprint_levels": [
-   "kDesert"
+   "kMoon"
   ],
   "boss_drop_blueprint": false,
   "fuser_drop_blueprint": false,
@@ -12117,7 +12117,7 @@
   "upgrade_desc": "",
   "extra_loc": null,
   "blueprint_levels": [
-   "kClouds"
+   "kSavanna"
   ],
   "boss_drop_blueprint": false,
   "fuser_drop_blueprint": true,
@@ -12428,7 +12428,7 @@
   "upgrade_desc": "",
   "extra_loc": null,
   "blueprint_levels": [
-   "kClouds"
+   "kSavanna"
   ],
   "boss_drop_blueprint": true,
   "fuser_drop_blueprint": false,
@@ -12678,7 +12678,7 @@
   "upgrade_desc": "",
   "extra_loc": null,
   "blueprint_levels": [
-   "kClouds"
+   "kSavanna"
   ],
   "boss_drop_blueprint": true,
   "fuser_drop_blueprint": false,
@@ -15295,7 +15295,7 @@
   "upgrade_desc": "",
   "extra_loc": null,
   "blueprint_levels": [
-   "kHell"
+   "kShroom"
   ],
   "boss_drop_blueprint": false,
   "fuser_drop_blueprint": true,
@@ -16223,7 +16223,7 @@
   "upgrade_desc": "",
   "extra_loc": null,
   "blueprint_levels": [
-   "kHell"
+   "kShroom"
   ],
   "boss_drop_blueprint": true,
   "fuser_drop_blueprint": false,
@@ -16486,7 +16486,7 @@
   "upgrade_desc": "",
   "extra_loc": null,
   "blueprint_levels": [
-   "kSavanna"
+   "kDesert"
   ],
   "boss_drop_blueprint": false,
   "fuser_drop_blueprint": true,
@@ -16751,7 +16751,7 @@
   "upgrade_desc": "",
   "extra_loc": null,
   "blueprint_levels": [
-   "kMoon"
+   "kHell"
   ],
   "boss_drop_blueprint": true,
   "fuser_drop_blueprint": false,
@@ -17024,7 +17024,7 @@
   "upgrade_desc": "",
   "extra_loc": null,
   "blueprint_levels": [
-   "kClouds"
+   "kSavanna"
   ],
   "boss_drop_blueprint": false,
   "fuser_drop_blueprint": true,
@@ -17289,7 +17289,7 @@
   "upgrade_desc": "",
   "extra_loc": null,
   "blueprint_levels": [
-   "kHell"
+   "kShroom"
   ],
   "boss_drop_blueprint": false,
   "fuser_drop_blueprint": true,
@@ -17533,7 +17533,7 @@
   "upgrade_desc": "",
   "extra_loc": null,
   "blueprint_levels": [
-   "kMoon"
+   "kHell"
   ],
   "boss_drop_blueprint": true,
   "fuser_drop_blueprint": false,
@@ -17808,7 +17808,7 @@
   "upgrade_desc": "",
   "extra_loc": null,
   "blueprint_levels": [
-   "kShroom"
+   "kClouds"
   ],
   "boss_drop_blueprint": true,
   "fuser_drop_blueprint": false,
@@ -18034,7 +18034,7 @@
   "upgrade_desc": "",
   "extra_loc": null,
   "blueprint_levels": [
-   "kShroom"
+   "kClouds"
   ],
   "boss_drop_blueprint": true,
   "fuser_drop_blueprint": false,
@@ -18488,7 +18488,7 @@
   "upgrade_desc": "",
   "extra_loc": null,
   "blueprint_levels": [
-   "kMoon"
+   "kHell"
   ],
   "boss_drop_blueprint": true,
   "fuser_drop_blueprint": false,
@@ -19645,7 +19645,7 @@
   "upgrade_desc": "",
   "extra_loc": null,
   "blueprint_levels": [
-   "kMoon"
+   "kHell"
   ],
   "boss_drop_blueprint": true,
   "fuser_drop_blueprint": false,
@@ -20816,7 +20816,7 @@
    "roles": "for each nearby building"
   },
   "blueprint_levels": [
-   "kHell"
+   "kShroom"
   ],
   "boss_drop_blueprint": false,
   "fuser_drop_blueprint": true,
@@ -23781,7 +23781,7 @@
   "upgrade_desc": "",
   "extra_loc": null,
   "blueprint_levels": [
-   "kClouds"
+   "kSavanna"
   ],
   "boss_drop_blueprint": false,
   "fuser_drop_blueprint": true,
@@ -24046,7 +24046,7 @@
   "upgrade_desc": "",
   "extra_loc": null,
   "blueprint_levels": [
-   "kClouds"
+   "kSavanna"
   ],
   "boss_drop_blueprint": false,
   "fuser_drop_blueprint": true,
@@ -24311,7 +24311,7 @@
   "upgrade_desc": "",
   "extra_loc": null,
   "blueprint_levels": [
-   "kMoon"
+   "kHell"
   ],
   "boss_drop_blueprint": false,
   "fuser_drop_blueprint": true,
@@ -24815,7 +24815,9 @@
   "desc": "",
   "upgrade_desc": "",
   "extra_loc": null,
-  "blueprint_levels": [],
+  "blueprint_levels": [
+   "kHell"
+  ],
   "boss_drop_blueprint": false,
   "fuser_drop_blueprint": false,
   "resource_building_for": [],
@@ -25064,7 +25066,9 @@
   "desc": "",
   "upgrade_desc": "",
   "extra_loc": null,
-  "blueprint_levels": [],
+  "blueprint_levels": [
+   "kHell"
+  ],
   "boss_drop_blueprint": false,
   "fuser_drop_blueprint": false,
   "resource_building_for": [],
@@ -25313,7 +25317,9 @@
   "desc": "",
   "upgrade_desc": "",
   "extra_loc": null,
-  "blueprint_levels": [],
+  "blueprint_levels": [
+   "kClouds"
+  ],
   "boss_drop_blueprint": false,
   "fuser_drop_blueprint": false,
   "resource_building_for": [],
@@ -25563,7 +25569,9 @@
   "desc": "",
   "upgrade_desc": "",
   "extra_loc": null,
-  "blueprint_levels": [],
+  "blueprint_levels": [
+   "kClouds"
+  ],
   "boss_drop_blueprint": false,
   "fuser_drop_blueprint": false,
   "resource_building_for": [],
@@ -25807,7 +25815,9 @@
   "desc": "",
   "upgrade_desc": "",
   "extra_loc": null,
-  "blueprint_levels": [],
+  "blueprint_levels": [
+   "kMoon"
+  ],
   "boss_drop_blueprint": false,
   "fuser_drop_blueprint": false,
   "resource_building_for": [],
@@ -26055,7 +26065,9 @@
   "desc": "",
   "upgrade_desc": "",
   "extra_loc": null,
-  "blueprint_levels": [],
+  "blueprint_levels": [
+   "kMoon"
+  ],
   "boss_drop_blueprint": false,
   "fuser_drop_blueprint": false,
   "resource_building_for": [],
@@ -26570,7 +26582,9 @@
   "desc": "",
   "upgrade_desc": "",
   "extra_loc": null,
-  "blueprint_levels": [],
+  "blueprint_levels": [
+   "kDesert"
+  ],
   "boss_drop_blueprint": true,
   "fuser_drop_blueprint": false,
   "resource_building_for": [],
@@ -26810,7 +26824,9 @@
   "desc": "",
   "upgrade_desc": "",
   "extra_loc": null,
-  "blueprint_levels": [],
+  "blueprint_levels": [
+   "kSnowy"
+  ],
   "boss_drop_blueprint": true,
   "fuser_drop_blueprint": false,
   "resource_building_for": [],

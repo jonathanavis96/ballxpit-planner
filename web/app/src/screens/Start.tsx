@@ -197,14 +197,14 @@ export function Start() {
                     </label>
                     <button type="submit" class="btn" disabled={!token.trim()}>Connect</button>
                   </form>
-                  <p class="hint">Press T in the helper window to show its token. If you plan on one PC and play on another,
+                  <p class="hint">Click the helper's icon by the Windows clock and choose Copy the token. If you plan on one PC and play on another,
                     the helper reaches the game PC over ssh: see <a href={HELPER_DOCS_URL} rel="noopener">the two-PC setup</a>.</p>
                 </details>
               ) : null}
               <details class="fold-inline helper-manual more-info" onClick={(e) => e.stopPropagation()}>
                 <summary>More info</summary>
                 <p class="hint">Double-click the helper when it has downloaded. It finds your save by itself, opens this page
-                  connected, and shows a small window while it runs. Windows may warn about an unknown publisher: choose
+                  connected, and stays as an icon by the Windows clock (perhaps behind the ^ arrow) while it runs. Windows may warn about an unknown publisher: choose
                   More info, then Run anyway.</p>
                 <p class="hint">
                   The helper listens only on this PC (127.0.0.1), refuses any page without its token, backs up before every write,
@@ -255,7 +255,7 @@ export function Start() {
           <div><dt><UIIcon name="harvest" /> Harvest</dt><dd>Where to stand and aim, a worker order, and a harvest that finishes buildings under construction.</dd></div>
           <div><dt><UIIcon name="download" /> Apply</dt><dd>Download the new save with your original as a backup, or send it with the helper.</dd></div>
           <div><dt><UIIcon name="steps" /> Buy next</dt><dd>What to buy next, and every building's upgrade path.</dd></div>
-          <div><dt><UIIcon name="info" /> Characters</dt><dd>Levels, the next unlock for each, whom to play next, and blueprints still to find.</dd></div>
+          <div><dt><UIIcon name="info" /> Characters</dt><dd>Levels, what each house does, how to unlock the rest, and blueprints still to find.</dd></div>
         </dl>
       </section>
     </div>

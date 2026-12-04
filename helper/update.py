@@ -2,7 +2,7 @@
 should also update").
 
 How it works
-  1. Check. At start (after START_DELAY s) and every CHECK_EVERY s, GET the manifest the site publishes
+  1. Check. At start (after START_DELAY s), every CHECK_EVERY s and when the website connects (site_connected), GET the manifest the site publishes
      (https://ballxpit.alldonesites.com/download/helper.json, written and signed by the release workflow,
      packaging/sign_manifest.py) with If-None-Match, so an unchanged manifest costs one 304.
   2. Trust. The manifest is used only when its Ed25519 signature verifies against a key built into this program
@@ -50,7 +50,8 @@ PUBLIC_KEYS = ["d353610647f5b02fc57d89366bfd4825194709a9f782a489e5291685aea25c54
 MANIFEST_URL = "https://ballxpit.alldonesites.com/download/helper.json"
 DOMAIN = b"ballxpit-helper update v1\n"
 START_DELAY = 5            # s after start before the first check
-CHECK_EVERY = 6 * 3600     # s between checks (a few a day)
+CHECK_EVERY = 30 * 60      # s between checks (an unchanged manifest is one 304)
+CONNECT_EVERY = 5 * 60     # s since the last check before a page that connects asks for another
 RETRY_EVERY = 30 * 60      # s before trying again after a failed check, download or swap
 MAX_SWAP_TRIES = 3         # swaps of one version that fail before it starts (files held) before it counts as failed
 IDLE_EVERY = 30            # s between looks for a moment with no job, once an update is staged
@@ -164,8 +165,8 @@ def kill_tree(proc):
     the program holds the port and the file."""
     if os.name == "nt" and getattr(proc, "pid", None):
         try:
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(int(proc.pid))], stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL, timeout=20, check=False)
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(int(proc.pid))], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20, check=False)
         except (OSError, subprocess.SubprocessError):
             pass
     try:
@@ -215,6 +216,7 @@ class Updater:
         self.stop_event = threading.Event()
         self.phase = "idle"         # idle | checking | downloading | ready | restarting
         self.error = None
+        self.checks = 0             # checks that have ended, well or not (check_now)
         self.request_restart = None  # callable: stop serving so the main thread runs restart()
         self.restart_args = []
         self.new_console = True      # spawn_exe gives the new helper a console of its own
@@ -255,7 +257,7 @@ class Updater:
         from . import config
         self.cfg["auto_update"] = bool(on)
         if self.cfg_path:
-            config.save(self.cfg, self.cfg_path)
+            config.set_value("auto_update", bool(on), self.cfg_path)
         if on:
             self.wake.set()
 
@@ -323,6 +325,7 @@ class Updater:
             raise
         finally:
             self.phase = "idle"
+            self.checks += 1
 
     def _staged_ok(self, m, quick=False):
         p = self.path(STAGED)
@@ -552,6 +555,18 @@ class Updater:
                     self.phase = "idle"
                     wait = min(wait, RETRY_EVERY)
             self.wake.wait(max(1, wait))
+
+    def site_connected(self):
+        """A page of the website just connected (or came back): look for an update now, unless one was just looked for."""
+        if self.active and self.phase == "idle" and self.clock() - (self.state.get("checked_at") or 0) >= CONNECT_EVERY:
+            self.wake.set()
+
+    def check_now(self):
+        """Look for an update now; returns the count `checks` is past once that check has ended."""
+        n = self.checks
+        self.error = None
+        self.wake.set()
+        return n
 
     def install_now(self):
         """The site's "Install now": download and restart between jobs even with auto off."""

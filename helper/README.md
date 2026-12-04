@@ -27,12 +27,19 @@ You need this if the game and the web app are on the same Windows PC. Nothing to
    next to it.
 2. **Double-click it.** Windows SmartScreen may warn about an unknown publisher (the program is not code-signed):
    click "More info", then "Run anyway". It finds your save folder and Steam by itself, opens the web app in your
-   browser **already connected**, and shows a small status window: where the save is, whether the game is running,
-   whether the page is connected, and the job in progress.
+   browser **already connected**, and stays as an icon by the Windows clock (behind the **^** arrow at first; drag it
+   out to keep it in view). No window stays open.
 
-Leave the small window open while you use the web app; close it (or press **Q**) when you are done. Next time just
-double-click the program again. In the window, **O** opens the web app again (connected) and **T** shows the token,
-in case you want to paste it by hand. Double-clicking while it already runs also just opens the web app again.
+Click the icon for its menu: what the helper is doing (waiting for the planner, connected, harvesting, updating), **Open
+the planner**, **Check for updates**, **Start with Windows** (off until you tick it; it adds one entry for your own
+Windows user, no administrator rights), **Copy the token** (to connect by hand) and **Quit**. Double-clicking the program
+while it already runs just opens the web app again. What it notes while running is in `ballxpit-helper.log` next to it.
+
+While it works on the game (writing a layout, a harvest, a restore) a small panel at the top of the game's screen says
+what it is doing, how long is left and not to touch the mouse or keyboard, and turns green when it is done. It takes no
+clicks, counts the seconds down, is never in a screen capture, and is off the screen while the workers run. **Show what it does on screen** in the
+icon's menu (or the switch on the website) turns it off. When a run from the website is finished and the game is in the
+town, the helper presses Esc, so the game's pause menu shows that it is done (not while you are using the PC, or while the auto-harvest is on).
 
 How the page gets connected without a token to copy: the helper opens
 `https://ballxpit.alldonesites.com/#pair=<one-time code>`. The code is in the link's fragment, which the browser never
@@ -53,9 +60,9 @@ turned off for BALL x PIT, open `config.json` in Notepad and change `"cloud_chec
 
 ## Updates
 
-The .exe keeps itself up to date. A few times a day it asks the site whether there is a newer version
+The .exe keeps itself up to date. At start, every 30 minutes and when the web app connects, it asks the site whether there is a newer version
 (`download/helper.json`, a few hundred bytes; usually the answer is "unchanged"). When there is, it downloads it next to
-itself, and the next time no job is running it restarts as the new version: the window closes and opens again, and the
+itself, and the next time no job is running it restarts as the new version: the icon goes and comes back, and the
 web app keeps working with the same token after a few seconds. A job (writing a layout, a harvest, a restore) is never
 interrupted. The web app shows the version and "updated to vX" or "update available"; its "Turn automatic updates off"
 switch (or `"auto_update": false` in `config.json`) stops it, and "Install now" installs an available one anyway.
@@ -85,7 +92,8 @@ reach the game PC over ssh:
     python3 -m helper             start the service on 127.0.0.1:8766 (prints the token)
     python3 -m helper --open --window
                                   what a double-click on the .exe does: start the service, open the web app
-                                  connected (one-time pairing code) and show the small status window
+                                  connected (one-time pairing code) and show the icon by the
+                                  clock (from source: a small status window)
     python3 -m helper selftest    the fake-game-PC tests (never touches a real game; -j N worker processes)
     python3 -m helper status      print the status once (read-only)
     python3 -m helper backups     list the backups
@@ -172,11 +180,18 @@ wait for the summary, close it, and read the launch the game recorded and the re
 game-monitor pixels, with screenshots of that monitor only. Any surprise stops the job before the click; nothing is
 retried in a loop. Details and accuracy: `notes/harvest-aim.md`.
 
+Any window: the harvest, apply and restore jobs read and click the game window's own client area, whatever its size
+(from 800 x 600), shape (4:3 to 32:9), monitor, place and Windows scaling, fullscreen or windowed. On a player's own PC
+(local mode) the job starts the job agent below for itself. How a window of any size becomes the one 2560 x 1440 frame
+the templates and calibrations were made for: `tools/game_view.py`, `notes/harvest-aim.md` ("Any window size").
+Checked offline by `python3 tools/game_view_check.py selftest` and, against a real window on the release's Windows
+runner, by `python -m helper.agent_window_test`.
+
 From the command line in remote mode the job runs through the **job agent** (`helper/agent.py`, `--no-agent` for the
 old path): one scp of the agent's files and one ssh session for the whole job. The ssh session starts a small C#
 program (`helper/agent/BxpAgent.cs`, compiled by PowerShell's Add-Type, nothing installed) in the player's desktop
 session as a one-off scheduled task, which listens on 127.0.0.1 only and is reached through that session's port
-forward. It does the screen and file work on the game PC: captures of the game monitor only, input, the main menu,
+forward. It does the screen and file work on the game PC: captures of the game window only, input, the main menu,
 the summary's Cool button and the save watched there, the recorder (ffmpeg). Only results, the PNGs the analysis needs
 and files cross the wire. It exits with the job, after 120 s without a message, or after 2 hours, and deletes its
 task. Each step's time is in the job's `timings`; `notes/harvest-speed.md` has the before and after.

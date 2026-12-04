@@ -145,6 +145,14 @@ changed). Shapes as returned, with real examples in `helper/README.md`:
     `POST /api/autoharvest` `{ on }` switches it (kept in `config.json` as `auto_harvest`; on the dev PC it also removes
     or writes the kill-switch file `~/.config/bxp/autoharvest-off`) and answers the status; 409 where it cannot run
     here, 404 where the helper has none. The top bar's switch and the Apply sheet's panel both use it.
+  - `GET /api/job/<id>` has `plan` (`[{id, text, secs}]`: what this kind of job does, in order, with the usual seconds)
+    and `now` (`{id, text, since, n, of, left}` while it runs, else null): the activity in the words the player reads
+    (helper/steps.py). A step that was not needed is passed over.
+  - `GET /api/status` has `overlay` (bool; absent: this helper shows no panel on the game); `POST /api/overlay
+    {"on": bool}` switches it, answers `{"overlay": bool}`. `controls.done_escape`: a job from the site (harvest,
+    newlayout, apply) ends with Esc, the game's pause menu, when the town is at rest, the game in front and nobody at
+    the PC (through the screen agent's guard only; never with the auto-harvest on); `result.done_signal` is
+    `paused` or says why not (body / options `done_escape: false` switches it off).
   - `GET /api/job/<id>/video`: the job's trimmed recording (`video/mp4`, Range requests), only a file in `recordings/`.
   - On the maintainer's PC (`~/.cache/ballxpit/` exists) every job the web service starts also takes `~/bin/bxp-game`'s lock
     without waiting: while the accuracy loop, the auto-harvest or a worker has the game, a job is refused with 409

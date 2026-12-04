@@ -164,16 +164,16 @@ def cut(src=SOURCE, ref_dir=None):
 
 
 def find_buttons(png, cfg, screen):
-    """{button: {ncc, p95, centre}} of the screen's buttons, and whether all are found (NCC >= MATCH_MIN)."""
+    """{button: {ncc, centre}} of the screen's buttons (centre: a point of the canonical picture), and whether all are found (NCC >= MATCH_MIN)."""
     ha = _ha()
     import numpy as np
     from PIL import Image
-    g = ha.gray(ha.load_rgb(png))
+    g = ha.ui_grey(png)
     out, ok = {}, True
     for name, b in (cfg["screens"][screen].get("buttons") or {}).items():
         t = ha.gray(np.asarray(Image.open(os.path.join(cfg["dir"], b["template"])).convert("RGB")))
         sc, (x, y) = ha.match_template(g, t, tuple(b["search"]))
-        out[name] = {"ncc": round(sc, 3), "centre": [x + t.shape[1] // 2, y + t.shape[0] // 2]}
+        out[name] = {"ncc": round(sc, 3), "centre": list(ha.ui_point(png, (x + t.shape[1] // 2, y + t.shape[0] // 2)))}
         ok &= sc >= MATCH_MIN
     return out, ok
 
@@ -188,10 +188,10 @@ def classify(png, cfg):
     ha = _ha()
     import numpy as np
     from PIL import Image
-    a = ha.load_rgb(png)
-    if ha.menu_check(a)[0]:
+    f = png if isinstance(png, np.ndarray) else ha.frame(png)
+    if ha.menu_check(f)[0]:
         return "menu", {}
-    g = ha.gray(a)
+    g = ha.ui_grey(f)
     scores = {}
     for name, s in cfg["screens"].items():
         t = ha.gray(np.asarray(Image.open(os.path.join(cfg["dir"], s["template"])).convert("RGB")))
@@ -208,6 +208,110 @@ def _keep(job, name, png):
     if png and d:
         with open(os.path.join(d, f"{name}.jpg" if png[:2] == b"\xff\xd8" else f"{name}.png"), "wb") as f:
             f.write(png)
+
+
+def _screen(game):
+    """(the screen now: 'pause', 'confirm', 'menu', 'town', 'harvest', ... or 'unknown', its picture)."""
+    import harvest_aim as ha
+    png = game.host.desktop_steps([["shot", "pause-look", "jpg"]])["shots"].get("pause-look")
+    if not png:
+        return "unknown", None
+    cfg = load_config()
+    st = classify(png, cfg)[0] if cfg else None
+    return st or ha.screen_state(png)[0], png
+
+
+def _wait_screen(game, want, secs, gap=0.3):
+    """Look until the screen is `want` (a name), for up to secs: the last screen seen. No key, no click."""
+    end = time.monotonic() + secs
+    while True:
+        st = _screen(game)[0]
+        if st == want or time.monotonic() >= end:
+            return st
+        game.sleep(gap)
+
+
+def resume(game, job, step):
+    """The game is paused (the sign that a run was finished, done_signal): Esc closes the menu. True when it did; a
+    screen other than the pause menu gets no key."""
+    if not ready() or missing_extras() or _screen(game)[0] != "pause":
+        return False
+    game.host.desktop_steps([["key", "ESCAPE", 600]])
+    st = _wait_screen(game, "town", SETTLE_S)
+    job.log(f"{step}: the game was paused (the sign of a finished run); Esc closed the menu, the screen reads {st!r}")
+    return True
+
+
+TOWN_BRIGHT = 90   # the town sidebar's 95th-percentile grey: 125 lit, 18-48 dimmed under a menu or a screen opening
+STEADY = (3, 1.0)  # looks in a row that must read the lit town, and the seconds between them
+STEADY_WAIT = 20.0  # seconds to wait for that (a town just loaded fades in, and its notices come up)
+
+
+def can_signal(game):
+    """Whether done_signal can be given here: through the job agent only, whose input guard (helper/agent/BxpAgent.cs)
+    refuses the key unless the game is in front and nobody has touched the mouse, keyboard or controller since."""
+    return bool((getattr(getattr(game, "host", None), "agent", False) or getattr(game, "local_agent", None)) and ready()
+                and not missing_extras())
+
+
+def _lit_town(game):
+    """(the screen now, whether it is the town and lit). The town behind a menu or a screen that opens reads as the town
+    too (its sidebar matches whatever its brightness), so it must be lit and no pause screen may match."""
+    st, png = _screen(game)
+    if st != "town":
+        return st, False
+    import numpy as np
+    ha = _ha()
+    g = ha.ui_grey(png) if hasattr(ha, "ui_grey") else ha.gray(ha.load_rgb(png))  # any window size, where it is read
+    x0, y0, x1, y1 = ha.SIDEBAR_BOX
+    return st, float(np.percentile(g[y0:y1, x0:x1], 95)) >= TOWN_BRIGHT
+
+
+def _auto_on(game):
+    """The auto-harvest is on here (or the dev PC's own timer is): a paused game's clock stands still, so the next
+    harvest would never come."""
+    auto = getattr(game, "auto", None)
+    st = auto.status() if auto is not None else {}
+    return bool((getattr(game, "cfg", None) or {}).get("auto_harvest") or st.get("on") or st.get("timer_active"))
+
+
+def done_signal(game, job):
+    """The sign that an automated run is finished (4 Dec): Esc opens the game's pause menu. Only at the very
+    end of a run, only when the game shows its lit town several looks in a row, only through the agent's guard, once, and
+    never with the auto-harvest on: an Esc anywhere else goes back, or starts a level. Never fails the job."""
+    h = game.host
+    guarded = False
+    try:
+        if not getattr(h, "agent", False) or not can_signal(game):
+            why = "no Esc: it needs the screen agent"
+        elif _auto_on(game):
+            why = "no Esc: the auto-harvest is on, and a paused game would stop its clock"
+        else:
+            h.call("guard", on=True)  # from here on any input but the agent's own, or another window in front, stops it
+            guarded = True
+            row, st, end = 0, None, time.monotonic() + STEADY_WAIT
+            while row < STEADY[0] and time.monotonic() < end:
+                st, lit = _lit_town(game)
+                row = row + 1 if lit else 0
+                if row < STEADY[0]:
+                    game.sleep(STEADY[1])
+            if row < STEADY[0]:
+                why = f"no Esc: the screen reads {st!r}, not the town at rest"
+            else:
+                h.desktop_steps([["key", "ESCAPE", 60]])
+                st = _wait_screen(game, "pause", SETTLE_S)
+                why = "paused" if st == "pause" else f"Esc pressed; the screen reads {st!r}"
+        job.result["done_signal"] = why
+        job.log(f"done signal: {why}")
+    except Exception as e:  # UserActive / GameNotFront: the player is at the PC, or another window is in front
+        job.result["done_signal"] = f"no Esc: {e}"
+        job.log(f"done signal not given: {type(e).__name__}: {e}")
+    finally:
+        if guarded:
+            try:
+                h.call("guard", on=False)
+            except Exception as e:
+                job.log(f"input guard not disarmed: {e}")
 
 
 def to_main_menu(game, job, step, keep=_keep):
@@ -319,7 +423,7 @@ def to_main_menu(game, job, step, keep=_keep):
         if i == MAX_SCREENS:
             job.fail(step, f"still not at the main menu after {seen}; stopped")
         sc = cfg["screens"][str(st)]
-        x, y = sc["click"]
+        x, y = ha.ui_point(png, sc["click"])
         if sc.get("buttons"):
             found, all_ok = find_buttons(png, cfg, str(st))
             if not all_ok:

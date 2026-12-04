@@ -30,7 +30,7 @@ import threading
 import time
 import traceback
 
-from . import APP_ID
+from . import APP_ID, steps
 from .config import HOME_DIR, ROOT, backup_dir, menu_opts
 from .host import HostError, sha1_bytes, wait_until
 
@@ -120,6 +120,8 @@ def cloud_sha(cache_text, name="meta1.yankai"):
 # ------------------------------------------------------------------------------------------------ jobs
 
 class Job:
+    listener = None  # called with each activity a job begins (helper/overlay.py)
+
     def __init__(self, kind, params=None, jobs_dir=JOBS_DIR):
         self.id = datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + f"-{kind}-{secrets.token_hex(3)}"
         self.kind = kind
@@ -128,6 +130,8 @@ class Job:
         self.steps = []
         self.log_lines = []
         self.result = {}
+        self.plan = steps.plan(kind)   # what the player is told it will do (helper/steps.py)
+        self.now = None                # the activity it is in: {"id", "text", "since"}
         self.created = time.time()
         self.finished = None
         self.dir = os.path.join(jobs_dir, self.id)
@@ -141,7 +145,7 @@ class Job:
         with self.lock:
             return {"id": self.id, "kind": self.kind, "status": self.status, "steps": list(self.steps),
                     "log": list(self.log_lines), "result": dict(self.result), "created": self.created,
-                    "finished": self.finished,
+                    "finished": self.finished, "now": self.now_json(), "plan": list(self.plan),
                     "screenshot": os.path.exists(os.path.join(self.dir, "screenshot.png"))}
 
     def save(self):
@@ -159,6 +163,28 @@ class Job:
         with self.lock:
             self.log_lines.append(f"{datetime.datetime.now().strftime('%H:%M:%S')} {msg}")
         self.save()
+
+    def doing(self, step):
+        """The job begins the activity `step` (helper/steps.py): what the overlay and the website show. Work done beside
+        the job (the backup while a search runs, helper/now.py) does not change it."""
+        if (self.now and self.now["id"] == step) or (self.thread and threading.current_thread() is not self.thread):
+            return
+        with self.lock:
+            self.now = {"id": step, "text": steps.STEPS[step][0], "since": time.time()}
+        self.save()
+        if Job.listener:
+            try:
+                Job.listener(step)
+            except Exception as e:  # the panel must never disturb a job
+                self.log(f"overlay: {type(e).__name__}: {e}")
+
+    def now_json(self):
+        """The current activity with its place in the plan and the seconds left, or None (also once it ended)."""
+        now = self.now
+        if not now or self.status != "running":
+            return None
+        n, of, left = steps.progress(self.plan, now["id"], time.time() - now["since"])
+        return dict(now, n=n, of=of, left=None if left is None else round(left))
 
     def _stamp(self):
         """(seconds since the job started, seconds since the previous step ended): every step carries both, so each
@@ -227,6 +253,11 @@ def validate_plan(plan):
     return save_layout.load_plan(plan)
 
 
+def _local_agent():
+    from .agent import local_agent_host
+    return local_agent_host()
+
+
 class Game:
     def __init__(self, cfg, host, sleep=time.sleep, jobs_dir=JOBS_DIR):
         self.cfg = cfg
@@ -237,6 +268,7 @@ class Game:
         self._save_dir = cfg.get("save_dir")
         self._userdata = cfg.get("steam_userdata")
         self.game_lock = threading.Lock()
+        self.local_agent = _local_agent if os.name == "nt" else None  # on_screen's agent (tests set their own)
         self.jobs = {}
         self.current = None
 
@@ -411,10 +443,10 @@ class Game:
         j = self.jobs.get(job_id)
         return j.to_json() if j else load_job(job_id, self.jobs_dir)
 
-    def start_apply(self, plan, relaunch=True):
+    def start_apply(self, plan, relaunch=True, done_escape=False):
         target, types = validate_plan(plan)  # bad plans are rejected before anything is touched
-        return self.start("apply", lambda job: self.run_apply(job, plan, target, types, relaunch),
-                          {"relaunch": relaunch})
+        return self.start("apply", lambda job: self.on_screen(
+            job, lambda g: g.run_apply(job, plan, target, types, relaunch, done_escape=done_escape)), {"relaunch": relaunch})
 
     def start_harvest(self, plan, opts=None):
         """The harvest job (helper/harvest.py). opts: see harvest.DEFAULTS."""
@@ -430,13 +462,34 @@ class Game:
                 f"with; {how}") from e
         o = harvest.options(opts)
         harvest.validate(plan, o)  # a plan without a usable launch is rejected before anything is touched
-        return self.start("harvest", lambda job: harvest.run(self, job, plan, o), dict(o))
+        return self.start("harvest", lambda job: self.on_screen(
+            job, lambda g: harvest.run(g, job, plan, harvest.player_options(o) if g is not self else o)), dict(o))
+
+    def on_screen(self, job, fn):
+        """fn(game) with the game's screen read and clicked through the job agent (helper/agent.py): any window size,
+        any monitor, any scaling. In local mode on Windows (a player's own PC) the host is plain PowerShell, whose
+        captures are the maintainer's 2560 x 1509 game monitor, so a job that looks at the screen starts the agent for itself;
+        when it cannot start, the job goes on as before and says so. Any other host already is what it should be."""
+        if self.host.mode != "local" or getattr(self.host, "agent", False) or not self.local_agent:
+            return fn(self)
+        try:
+            host = self.local_agent()
+        except Exception as e:
+            job.log(f"the screen agent did not start ({type(e).__name__}: {e}); going on without it (it reads a "
+                    "2560 x 1440 game window only)")
+            return fn(self)
+        g2 = Game(self.cfg, host, sleep=self.sleep, jobs_dir=self.jobs_dir)
+        g2.backup_dir = self.backup_dir
+        try:
+            return fn(g2)
+        finally:
+            host.close()
 
     def start_restore(self, backup_id, relaunch=True):
         if not ID_RE.match(backup_id or "") or not os.path.isfile(os.path.join(self.backup_dir, backup_id,
                                                                                  "meta1.yankai")):
             raise save_layout.SaveError(f"no backup {backup_id!r}")
-        return self.start("restore", lambda job: self.run_restore(job, backup_id, relaunch),
+        return self.start("restore", lambda job: self.on_screen(job, lambda g: g.run_restore(job, backup_id, relaunch)),
                           {"id": backup_id, "relaunch": relaunch})
 
     # steps shared by apply and restore
@@ -447,8 +500,10 @@ class Game:
             job.ok("quit the game", "not running")
             return False
         if save_first:  # required: some changes (a queued upgrade) never mark the save, and closing does not save
+            job.doing("save")
             from . import pause  # imported here: it reads the screen (NumPy etc.), which a closed game never needs
             pause.to_main_menu(self, job, "save through the pause menu")
+        job.doing("close")
         ok, detail = h.quit_game(self.cfg["quit_timeout"])
         if not ok:
             job.fail("quit the game", f"the game did not close ({detail}); close it yourself and try again")
@@ -462,6 +517,7 @@ class Game:
 
     def step_cloud(self, job):
         """Wait until Steam's cache holds the current save. Returns the save's sha1."""
+        job.doing("backup")
         h = self.host
         meta = self.save_path()
         if not self.cfg.get("cloud_check", True):
@@ -509,6 +565,7 @@ class Game:
     def step_backup(self, job, bid, name="back up the save folder"):
         """Whole save folder -> game-PC copy (remote) and data/backups/<bid>/, every hash compared.
         Returns {file: sha1}."""
+        job.doing("backup")
         h = self.host
         src = self.save_dir()
         local = os.path.join(self.backup_dir, bid)
@@ -541,6 +598,7 @@ class Game:
     def step_relaunch(self, job, expect=None):
         """Launch through Steam, click Continue, confirm the town loaded. expect: {id: (x, y, rot)} or None."""
         h = self.host
+        job.doing("start")
         ok, detail = h.launch_game(self.cfg["launch_timeout"])
         if not ok:
             job.fail("launch the game", f"{detail}: Steam did not start BALL x PIT")
@@ -586,6 +644,7 @@ class Game:
         if res.get("gone_after") is None:
             job.fail("click Continue", f"clicked once at {res.get('click')}, but the menu is still showing: "
                                        + MENU_NO_RESPONSE)
+        job.doing("load")
         job.ok("click Continue", f"clicked at {res.get('click')}; menu gone after {res['gone_after']} s")
         # Player.log is new each launch: it shows the save loading, and any error while reading meta1.yankai
         if fast:  # react the moment the game logs the load (it used to be a fixed 20 s wait)
@@ -633,7 +692,7 @@ class Game:
                     f" the save on disk; Steam uploads at launch and exit)")
 
     # apply
-    def run_apply(self, job, plan, target, types, relaunch, launch=None, order=None):
+    def run_apply(self, job, plan, target, types, relaunch, launch=None, order=None, done_escape=False):
         """launch: (x_world, (ax, ay)) to write into LastHarvestX / LastHarvestAim too (the harvest job), or None.
         order: CharType names to launch first, written into CharWorkerOrder (the harvest job), or None."""
         h = self.host
@@ -659,6 +718,7 @@ class Game:
             new, rep = save_layout.build(data, target, types, launch, order)
         except save_layout.SaveError as e:
             job.fail("build the new save", f"tools/save_layout.py refused the plan: {e}")
+        job.doing("layout" if rep["moved"] or not launch else "position")
         with open(os.path.join(local, "meta1.new.yankai"), "wb") as f:
             f.write(new)
         with open(os.path.join(local, "plan.json"), "w") as f:
@@ -683,6 +743,8 @@ class Game:
             job.fail("re-check before replacing", f"the game was started meanwhile; nothing replaced (backup {bid})")
         if h.sha1(meta) != local_sha:
             job.fail("re-check before replacing", "meta1.yankai changed since the backup; nothing replaced")
+        if launch:
+            job.doing("position")
         job.ok("re-check before replacing", "game closed, meta1.yankai unchanged since the backup")
         try:                                                                    # 6
             h.write_file_atomic(meta, new, log=job.log)
@@ -698,6 +760,9 @@ class Game:
                                  f"the game wrote it; backup {bid}")
         if relaunch:                                                            # 7
             self.step_relaunch(job, expect=save_layout.current_layout(save_layout.parse(new)))
+            if done_escape:
+                from . import pause
+                pause.done_signal(self, job)
 
     # restore
     def run_restore(self, job, bid, relaunch):
@@ -732,6 +797,7 @@ class Game:
             f.write(f"the save before restoring {bid}, job {job.id}\n")
         if h.game_running():
             job.fail("restore", "the game was started meanwhile; nothing restored")
+        job.doing("restore")
         save_dir = self.save_dir()
         # which save files this job has replaced so far: a restore that fails part way has changed the save
         job.result["restored_files"] = done = []

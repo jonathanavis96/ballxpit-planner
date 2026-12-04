@@ -5,7 +5,7 @@ import {
   DodecahedronGeometry, Float32BufferAttribute, Group, HemisphereLight, InstancedMesh, Line, LineBasicMaterial, LineSegments,
   LineDashedMaterial, Mesh, MeshBasicMaterial, MeshStandardMaterial, NearestFilter, Object3D, PerspectiveCamera,
   PlaneGeometry, QuadraticBezierCurve3, Scene, SphereGeometry, SRGBColorSpace, TubeGeometry, Vector2, Vector3, WebGLRenderer,
-  Raycaster, PCFShadowMap, Fog, RingGeometry, DoubleSide, LinearMipmapLinearFilter, Texture, Quaternion, type Material,
+  Raycaster, type Intersection, PCFShadowMap, Fog, RingGeometry, DoubleSide, LinearMipmapLinearFilter, Texture, Quaternion, type Material,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -128,6 +128,33 @@ function freeTemplate(g: Group | null | undefined) {
   });
 }
 
+/** The game's lens (its camera measured from screenshots: data/harvest-camera.json, 3312 px at 1440 px high), degrees. */
+const GAME_FOV = 24.5;
+
+/** How the game's own shader ("Buildings") draws the town: the texture's colour as it is (its shading is painted in; the
+ *  base pass reads no light, shadow or fog), cut out where the texture is empty, both sides. The tint is the game's
+ *  finished picture against the bare texture (its screen effects): red x1.12, green x0.95, blue x1.05 as shown,
+ *  measured on the ground, pit walls and rocks of a screenshot (4 Dec 2026). */
+export function gameMaterial(map: Texture | null): MeshBasicMaterial {
+  const m = new MeshBasicMaterial({ map, alphaTest: 0.5, side: DoubleSide, fog: false });
+  m.color.setRGB(1.12 ** 2.2, 0.95 ** 2.2, 1.05 ** 2.2);   // linear
+  return m;
+}
+
+/** The game's camera over a piece of land w x h tiles (half sizes) at an aspect: how far, and its tilt from straight
+ *  down. It looks down steeply when close (20 degrees, as measured in harvest mode) and leans to 45 when far out
+ *  (BaseCamMgr), which keeps the tall things south of the town off it. */
+export function gameCamera(w: number, h: number, aspect: number): { d: number; tilt: number } {
+  const half = Math.tan((GAME_FOV * Math.PI) / 360);
+  let tilt = 20, d = 0;
+  for (let i = 0; i < 8; i++) {
+    const t = (tilt * Math.PI) / 180, near = h * Math.sin(t);       // the near edge is closer, so it looks bigger
+    d = Math.max(w / (half * Math.max(0.2, aspect)), (h * Math.cos(t)) / half) + near;
+    tilt = 20 + 25 * Math.min(1, Math.max(0, (d - 55) / 45));
+  }
+  return { d, tilt };
+}
+
 /** A model or the scene the helper could not give (or gave without a texture): asked again after 30 s, then 1, 2,
  *  4 and 8 min (a job can keep the game PC busy a while), MAX_TRIES in all. What is drawn stays until a better one
  *  has arrived. */
@@ -209,7 +236,6 @@ export class GameModels {
     if (!get) return;
     this.sceneLoading = true;
     void get().then((buf) => this.parse(buf)).then((g) => {
-      g.traverse((o) => { if (o instanceof Mesh) { o.castShadow = false; o.receiveShadow = true; } });
       g.userData.scene = true;
       this.addEffects(g, g.userData.effects as EffectDef[]);
       return g;
@@ -237,18 +263,24 @@ export class GameModels {
     const meshes: Mesh[] = [];
     let missing = false;
     gltf.scene.traverse((o) => { if (o instanceof Mesh) meshes.push(o); });
+    const drawn = new Map<Material, MeshBasicMaterial>();
     for (const m of meshes) {
-      const mat = m.material as MeshStandardMaterial;
-      const name = (mat.userData?.texture as string | undefined) ?? null;
+      const given = m.material as MeshStandardMaterial;
+      const name = (given.userData?.texture as string | undefined) ?? null;
       const tex = name ? await this.texture(name) : null;
       if (name && !tex) missing = true;
-      if (tex && mat.map !== tex) { mat.map = tex; mat.needsUpdate = true; }
-      mat.vertexColors = false;   // the game's vertex colours are shader masks, not tints
-      mat.roughness = 0.9;
-      mat.metalness = 0;
-      m.castShadow = true;
-      m.receiveShadow = true;
+      let mat = drawn.get(given);
+      if (!mat) {
+        mat = gameMaterial(tex);
+        mat.name = given.name;
+        mat.userData = given.userData;
+        drawn.set(given, mat);
+      }
+      m.material = mat;           // (vertex colours stay off: in the game they are shader masks, not tints)
+      m.castShadow = false;
+      m.receiveShadow = false;
     }
+    for (const given of drawn.keys()) given.dispose();
     const g = new Group();
     g.add(...gltf.scene.children);
     g.userData.missingTex = missing;
@@ -344,10 +376,10 @@ export class GameModels {
     if (opacity < 1) {
       g.traverse((o) => {
         if (!(o instanceof Mesh)) return;
-        const base = o.material as MeshStandardMaterial;
+        const base = o.material as MeshBasicMaterial;
         const k = `${base.uuid}:${opacity}`;
         let m = this.faded.get(k);
-        if (!m) { m = base.clone(); m.transparent = true; m.opacity = opacity; m.depthWrite = false; this.faded.set(k, m); }
+        if (!m) { m = base.clone(); m.transparent = true; m.opacity = opacity; m.alphaTest = 0.5 * opacity; m.depthWrite = false; this.faded.set(k, m); }
         o.material = m;
         o.castShadow = false;
       });
@@ -552,6 +584,36 @@ export function createScene(el: HTMLElement, onSelect?: (id: number | null) => v
   /** Which ground is drawn ('game': the game's town scene from the helper, 'own': the page's dirt and rock) */
   let ground: { map: MapInfo | null; kind: 'game' | 'own' | ''; tpl: Group | null } = { map: null, kind: '', tpl: null };
 
+  /** How the scene is seen: through the game's camera and colours, or the planner's. The camera is framed anew only
+   *  when the look changes before the player has moved it. */
+  let lookKind: 'game' | 'own' = 'own';
+  let moved = false;
+  const from = new Vector3();
+  controls.addEventListener('start', () => { from.copy(camera.position); });
+  controls.addEventListener('end', () => { if (from.distanceTo(camera.position) > 0.01) moved = true; });   // not a plain click
+  function look(k: 'game' | 'own') {
+    if (k === lookKind) return;
+    lookKind = k;
+    const game = k === 'game';
+    camera.fov = game ? GAME_FOV : 38;
+    camera.near = game ? 1 : 0.1;
+    camera.far = game ? 600 : 200;
+    // the game's trees, rocks and roofs are flat pieces made for a camera above them: not seen from the side
+    controls.maxPolarAngle = Math.PI * (game ? 0.34 : 0.46);
+    controls.minDistance = game ? 12 : 6;
+    controls.maxDistance = game ? 170 : 60;
+    renderer.setClearColor(game ? 0x050505 : 0x0e0a07);
+    el.classList.toggle('game-look', game);
+    resize();
+    if (mapRef && !moved) frameCamera(mapRef);
+    else {
+      // the player's own view through the other lens: as much of the town as before
+      const r = Math.tan((19 * Math.PI) / 180) / Math.tan((GAME_FOV * Math.PI) / 360);
+      camera.position.sub(controls.target).multiplyScalar(game ? r : 1 / r).add(controls.target);
+      controls.update();
+    }
+  }
+
   /** The ground and the pit: the game's own town scene when the helper serves it, else the page's dirt and rock. */
   function drawGround(map: MapInfo) {
     const sceneTpl = lib?.scene() ?? null;
@@ -569,10 +631,14 @@ export function createScene(el: HTMLElement, onSelect?: (id: number | null) => v
         if (c) o.visible = coverVisible(c, bought);
       });
       world.add(sceneTpl);
-      scene.fog = new Fog(0x0e0a07, 45, 110);
+      scene.fog = null;                    // the game's ground takes no fog
+      sun.castShadow = false;              // nor shadows
+      look('game');
       return;
     }
     scene.fog = new Fog(0x0e0a07, 30, 70);
+    sun.castShadow = true;
+    look('own');
     const owned = new Set(map.tiles.map(([x, y]) => key(x, y)));
     const v = viewBox(map, false);
     const pad = 6;
@@ -623,8 +689,16 @@ export function createScene(el: HTMLElement, onSelect?: (id: number | null) => v
   function frameCamera(map: MapInfo) {
     const v = viewBox(map, false);
     const cx = (v.x0 + v.x1) / 2, cy = (v.y0 + v.y1) / 2;
-    controls.target.set(cx, 0, -cy + 0.5);
-    camera.position.set(cx - 2, 15, -cy + 16);
+    if (lookKind === 'game') {
+      const { d, tilt } = gameCamera((v.x1 - v.x0) / 2 + 1.5, (v.y1 - v.y0) / 2 + 1, camera.aspect);
+      const t = (tilt * Math.PI) / 180;
+      controls.maxDistance = Math.max(170, d * 1.3);
+      controls.target.set(cx, 0, -cy);
+      camera.position.set(cx, d * Math.cos(t), -cy + d * Math.sin(t));
+    } else {
+      controls.target.set(cx, 0, -cy + 0.5);
+      camera.position.set(cx - 2, 15, -cy + 16);
+    }
     sun.position.set(cx - 8, 22, -cy + 10);
     sun.target.position.set(cx, 0, -cy);
     controls.update();
@@ -696,15 +770,16 @@ export function createScene(el: HTMLElement, onSelect?: (id: number | null) => v
         }
       }
       g.traverse((o) => {
-        if (o instanceof Mesh && o.material instanceof MeshStandardMaterial) {
+        if (o instanceof Mesh && (o.material instanceof MeshStandardMaterial || (o.material instanceof MeshBasicMaterial && g.userData.game))) {
           if (o.userData.res && st != null) o.visible = st > 0.001 ? true : false;
           if (hi !== !!o.userData.hi) {
             o.userData.hi = hi;
             // one lit copy per mesh, made once: cloning on every change leaked a material per update
-            const base = (o.userData.baseMat ??= o.material) as MeshStandardMaterial;
+            const base = (o.userData.baseMat ??= o.material) as MeshStandardMaterial | MeshBasicMaterial;
             if (hi && !o.userData.hiMat) {
               const m = base.clone();
-              m.emissive = new Color(0x6a4a10);
+              if (m instanceof MeshBasicMaterial) m.color.setRGB(1.9, 1.6, 0.9);   // brighter than the texture, golden
+              else m.emissive = new Color(0x6a4a10);
               o.userData.hiMat = m;
             }
             o.material = hi ? o.userData.hiMat : base;
@@ -818,6 +893,24 @@ export function createScene(el: HTMLElement, onSelect?: (id: number | null) => v
   }
 
   const ray = new Raycaster();
+  const alphas = new Map<unknown, CanvasRenderingContext2D | null>();
+  /** A hit on something drawn: the empty part of a cut-out texture (a tree's card) lets the click through. */
+  function solid(h: Intersection): boolean {
+    const mat = (h.object as Mesh).material as MeshBasicMaterial;
+    const img = mat?.alphaTest ? mat.map?.image as ImageBitmap | undefined : undefined;
+    if (!img || !h.uv) return true;
+    let ctx = alphas.get(img);
+    if (ctx === undefined) {
+      const c = document.createElement('canvas');
+      c.width = img.width; c.height = img.height;
+      ctx = c.getContext('2d', { willReadFrequently: true });
+      ctx?.drawImage(img, 0, 0);
+      alphas.set(img, ctx);
+    }
+    if (!ctx) return true;
+    const px = (t: number, n: number) => Math.min(n - 1, Math.floor((t - Math.floor(t)) * n));
+    return ctx.getImageData(px(h.uv.x, img.width), px(h.uv.y, img.height), 1, 1).data[3] >= 128;
+  }
   renderer.domElement.addEventListener('pointerdown', (e) => {
     const r = renderer.domElement.getBoundingClientRect();
     const sx = e.clientX, sy = e.clientY;
@@ -826,7 +919,7 @@ export function createScene(el: HTMLElement, onSelect?: (id: number | null) => v
       if (Math.hypot(u.clientX - sx, u.clientY - sy) > 5) return;
       ray.setFromCamera(new Vector2(((u.clientX - r.left) / r.width) * 2 - 1, -((u.clientY - r.top) / r.height) * 2 + 1), camera);
       const grp = props?.compare && (u.clientX - r.left) / r.width > props.compare.split ? groupB : groupA;
-      const hit = ray.intersectObjects(grp.children, true)[0];
+      const hit = ray.intersectObjects(grp.children, true).find(solid);
       let o: Object3D | null = hit?.object ?? null;
       while (o && o.userData.id == null) o = o.parent;
       onSelect?.(o ? (o.userData.id as number) : null);
@@ -972,7 +1065,7 @@ export function createScene(el: HTMLElement, onSelect?: (id: number | null) => v
       }
       if (!compiled) compileTown();
     },
-    resetView() { if (mapRef) frameCamera(mapRef); dirty = true; },
+    resetView() { moved = false; if (mapRef) frameCamera(mapRef); dirty = true; },
     dispose() {
       disposed = true;
       disposeOwn(groupA); disposeOwn(groupB); for (const c of world.children) disposeOwn(c);
@@ -983,6 +1076,8 @@ export function createScene(el: HTMLElement, onSelect?: (id: number | null) => v
       cancelAnimationFrame(raf);
       ro.disconnect();
       controls.dispose();
+      alphas.clear();
+      el.classList.remove('game-look');
       renderer.dispose();
       renderer.domElement.remove();
     },

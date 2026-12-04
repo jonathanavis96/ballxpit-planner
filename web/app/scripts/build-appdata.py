@@ -25,6 +25,13 @@ C = json.load(open(os.path.join(ROOT, "data", "characters.json")))
 H = json.load(open(os.path.join(ROOT, "data", "harvest_upgrades.json")))
 _LOC_PATH = os.path.join(ROOT, "data", "loc_en.json")  # written by tools/extract_gamedata.py; optional
 LOC = json.load(open(_LOC_PATH)) if os.path.exists(_LOC_PATH) else {}
+N = json.load(open(os.path.join(ROOT, "data", "native_values.json")))["globals"]
+# the game's own level order (LevelMgr.kLevelOrder, then kLevelOrderDLC)
+LEVELS = ("kGraveyard", "kSnowy", "kDesert", "kShroom", "kSavanna", "kHell", "kClouds", "kMoon",
+          "kSewers", "kAlleys", "kCastle", "kSpire")
+# What the game's level screen counts for a level (LevelSelectItem.Init): its blueprint list, its trophy, the house its
+# boss drops and the house that follows once the next level opens.
+LEVEL_EXTRA = ("completion_bld_by_level", "next_level_unlocked_bld", "completion_idol_by_level")
 RES = ("kGold", "kWheat", "kWood", "kStone")
 
 
@@ -69,6 +76,12 @@ def biome_name(key):
     return " ".join(w.capitalize() for w in s.replace("{[x]}", " ").split())
 
 
+def blueprint_levels(t, rec):
+    out = list(rec.get("blueprint_levels") or [])
+    out += [lv for lv in LEVELS if any(N[k].get(lv) == t for k in LEVEL_EXTRA) and lv not in out]
+    return out
+
+
 def building(t):
     rec = B[t]
     n = rec.get("native") or {}
@@ -93,7 +106,7 @@ def building(t):
         "bonusAmt": lst(n.get("InstStatBonusAmt"))[:10],
         "regrowRes": ro.get("regrow"), "aura": ro.get("aura"),
         "harvestKind": (ro.get("harvest") or [None, None])[1],
-        "housesChar": rec.get("houses_char"), "blueprintLevels": rec.get("blueprint_levels") or [],
+        "housesChar": rec.get("houses_char"), "blueprintLevels": blueprint_levels(t, rec),
         "starter": "IsStarterBlueprint" in (n.get("flags") or []),
         "cards": cards,
     }
@@ -118,8 +131,7 @@ def main():
         "characters": {k: character(k) for k in C},
         "harvestUpgrades": {k: {"name": v["name"], "desc": v.get("desc"), "inGame": v.get("in_game")}
                             for k, v in H.items()},
-        "biomes": {k: biome_name(k) for k in ("kGraveyard", "kSnowy", "kSavanna", "kHell", "kClouds", "kMoon",
-                                               "kShroom", "kDesert", "kSewers", "kAlleys", "kCastle", "kSpire")},
+        "biomes": {k: biome_name(k) for k in LEVELS},
         # Top market sell prices (notes/research.md 3.6, wiki and NikoD45 agree): used only as relative value.
         "marketValue": {"kGold": 1, "kWheat": 4, "kWood": 10, "kStone": 40},
         # House ability: on at stored level 3 (shown 4), better at stored 6 and 8 (shown 7 and 9) - notes/game-data.md

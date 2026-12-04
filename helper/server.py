@@ -99,6 +99,9 @@ class Pairing:
             return False
 
 
+GONE_AFTER = 180       # seconds without a request before the next one counts as the page connecting again
+
+
 class Activity:
     """What the status window shows about the page: when it last asked something, and from where."""
 
@@ -107,9 +110,13 @@ class Activity:
         self.origin = None
         self.paired = 0          # pairing codes redeemed since start
         self.last_error = None
+        self.on_connect = None   # called when a page asks for the first time, or again after GONE_AFTER
 
     def seen(self, origin):
-        self.last_seen = time.time()
+        now, last = time.time(), self.last_seen
+        self.last_seen = now
+        if self.on_connect and (last is None or now - last > GONE_AFTER):
+            self.on_connect()
         if origin:
             self.origin = origin
 
@@ -275,6 +282,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path == "/api/status":
                 st = dict(g.status(), controls=control.capabilities(g))
+                overlay = getattr(g, "overlay", None)
+                if overlay is not None and overlay.available:  # the panel on top of the game: a switch on the site
+                    st["overlay"] = overlay.on
                 if self.updater:
                     st["update"] = self.updater.status()
                 return self.send(200, st)
@@ -402,12 +412,15 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/apply":
                 if "plan" not in body:
                     return self.error(400, "body needs a plan")
-                job = g.start_apply(body["plan"], relaunch=bool(body.get("relaunch", True)))
+                job = g.start_apply(body["plan"], relaunch=bool(body.get("relaunch", True)),
+                                    done_escape=body.get("done_escape") is not False)
                 return self.send(202, {"job": job.id})
             if path == "/api/harvest":
                 if "plan" not in body:
                     return self.error(400, "body needs a plan")
-                job = g.start_harvest(body["plan"], body.get("options") or {})
+                opts = body.get("options")  # anything but an object: refused by harvest.options as it was
+                job = g.start_harvest(body["plan"], dict({"done_escape": True}, **opts) if isinstance(opts, dict)
+                                      else opts or {"done_escape": True})
                 return self.send(202, {"job": job.id})
             if path == "/api/autoharvest":  # {"on": true|false}: OFF unless the player switches it on
                 auto = getattr(g, "auto", None)
@@ -418,6 +431,14 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(200, auto.set(body["on"]))
                 except ValueError as e:  # cannot run here (not the game PC, or the screen-reading packages missing)
                     return self.error(409, str(e))
+            if path == "/api/overlay":  # {"on": true|false}: the panel on top of the game (helper/overlay.py)
+                overlay = getattr(g, "overlay", None)
+                if overlay is None or not overlay.available:
+                    return self.error(404, "this helper shows no panel on the game")
+                if not isinstance(body.get("on"), bool):
+                    return self.error(400, "body needs \"on\": true or false")
+                overlay.set(body["on"])
+                return self.send(200, {"overlay": overlay.on})
             if path == "/api/newlayout":
                 job = control.start_new_layout(g, body.get("options") or {})
                 return self.send(202, {"job": job.id})
@@ -482,6 +503,8 @@ class Server(ThreadingHTTPServer):
 def make_server(game, token, port=8766, quiet=False, updater=None):
     """The service; `srv.pairing` makes one-time codes for the site link, `srv.activity` says what the page did."""
     pairing, activity = Pairing(), Activity()
+    if updater:
+        activity.on_connect = updater.site_connected
     handler = type("BoundHandler", (Handler,), {"game": game, "token": token, "quiet": quiet,
                                                 "pairing": pairing, "activity": activity,
                                                 "art": CharacterArt(game), "models": Models(game),
