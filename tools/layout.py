@@ -785,15 +785,20 @@ def full_launch(launch):
 
 AIM_MIN_DEG, AIM_MAX_DEG = 20.0, 160.0  # the game clamps the harvest aim to 20-160 degrees (0 = right, 90 = up)
 # The launch x a player can walk the launcher to by hand (engine-rs sim.rs WALK_X; notes/harvest-aim.md "What a player can
-# reach"). The helper writes any x on the bottom row.
+# reach"). A launch written into the save (the helper, the site's new save) stands at any x on the bottom row and stays
+# there while the player aims, so only --walk-to-launch (nothing writes the launch) keeps a hand-aim plan within it.
 WALK_X = (18.5625, 25.3125)
 
 
 def start_launch(launch, tiles):
     """The launch a search in this aim mode starts from (engine-rs anneal.rs run_seed: reachable_launch(full_launch(launch),
-    aim_launch_range)): in hand aim the x clamped into WALK_X (a launch the helper wrote outside it cannot be made by
-    hand), the aim into 20-160 degrees. Its start and the current layout's row are scored there (redfilter, 4 Dec: hand-aim
-    seeds "ended below their start" because the start was scored at the helper's x 15.8, which no hand can make)."""
+    sim::start_launch_range)): the x on the bottom row, in hand aim clamped into WALK_X, the aim into 20-160 degrees. Its
+    start and the current layout's row are scored there (redfilter, 4 Dec: hand-aim seeds "ended below their start"
+    because the start was scored at the helper's x 15.8). A hand-aim search starts inside WALK_X even when the launch is
+    written (the helper, the site's new save) and may then move anywhere on the row (sim::aim_launch_range; only
+    --walk-to-launch keeps it within WALK_X): the game starts the harvest at a written x and only a walked step clamps
+    it (BasePlayer.MyUpdate; notes/harvest-aim.md "What a player can reach"). Starting at the save's own launch outside
+    WALK_X lost 6-12 % on town-1613 (both seeds, 4 Dec)."""
     x, aim, order = full_launch(launch)
     lo, hi = launch_range(tiles)
     if aim_mode() == "human" and max(lo, WALK_X[0]) <= min(hi, WALK_X[1]):
@@ -4949,6 +4954,10 @@ def main():
     ap.add_argument("--site-job-penalty", type=float, default=None,
                     help="opt-in (default 0): gold equivalents per hour off per Farm/Lumberyard scaffold the harvest "
                          "finishes within 2 harvests that has nothing to harvest once built (economy.rs site_jobless)")
+    ap.add_argument("--walk-to-launch", action="store_true",
+                    help="nothing writes the launch into the save (buildings moved by hand): the player walks to it, so "
+                         "hand aim keeps the launch x where the launcher can walk (WALK_X). Default: the launch is written "
+                         "(the helper, the site's new save) and may stand anywhere on the bottom row")
     ap.add_argument("--aim", choices=["human", "scripted"], default="human",
                     help="which aim the search optimises: human (a player aiming by eye, +-6 degrees, +-half a tile; "
                          "the web app's default) or scripted (the helper aims exactly). Both are reported.")
@@ -5122,6 +5131,8 @@ def main():
             v = getattr(a, k)
             ho[k] = RULE_DEFAULTS[k] if v is None else v
     ho["aim"] = a.aim
+    if getattr(a, "walk_to_launch", False):
+        ho["walk_to_launch"] = True
     if a.px_per_tile:
         ho["px_per_tile"] = a.px_per_tile
     if a.no_screen:

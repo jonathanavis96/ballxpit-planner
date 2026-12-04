@@ -9,6 +9,9 @@ import { groupSteps, stepReasons } from '../lib/steps';
 import { overlays } from '../screens/Town';
 import { StepGuide } from './Plan';
 import { Stage } from './Stage';
+import { launchInfoOf } from './Launch';
+import { walkWarning } from '../lib/aimReach';
+import { evaluation, tuned } from '../state';
 
 export function HandSteps({ map, layout, helper }: { map: MapInfo; layout: Layout; helper: Helper | null }) {
   const [order, setOrder] = useState<{ for: Layout; value: MoveOrder } | null>(null);
@@ -27,9 +30,13 @@ export function HandSteps({ map, layout, helper }: { map: MapInfo; layout: Layou
   const groups = useMemo(() => groupSteps(map, steps), [map, steps]);
   const reasons = useMemo(() => stepReasons(map, steps, groups), [map, steps, groups]);
   const check = useMemo(() => (helper ? () => savePositions(helper, map, layout) : null), [helper, map, layout]);
+  // moved by hand, the save keeps its old launch: a tuned spot past the walkable x cannot be reached
+  const t = tuned.value;
+  const walk = t ? walkWarning(launchInfoOf(t, evaluation.value).x_world) : null;
   return (
     <section class="apply-hand" aria-labelledby="hand-h">
       <h2 id="hand-h">Or move them by hand</h2>
+      {walk ? <p class="warn" role="note">{walk}</p> : null}
       <Stage label="Moves in the game, step by step">
         {error ? <p class="error pad" role="alert">{error}</p>
           : !seq ? <p class="muted pad">Working out the shortest order of moves…</p>

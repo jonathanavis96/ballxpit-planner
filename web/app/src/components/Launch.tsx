@@ -3,13 +3,13 @@
 import type { ComponentChildren } from 'preact';
 import type { Evaluation, LaunchInfo } from '../engine';
 import { charName, goldMineStaff, mineLine } from '../lib/staff';
-import { mapX, outOfReach } from '../lib/aimReach';
+import { mapX, outOfReach, writtenSpot } from '../lib/aimReach';
 import { AimDial } from './AimDial';
 import { BuildingIcon } from './Icon';
 import { Portrait } from './Portrait';
 import { WorkersPanel } from './Workers';
 import { hasStaffing } from '../lib/staffing';
-import { planned, playMode, town, tuned, clearTunedLaunch, type TunedLaunch } from '../state';
+import { launchWritten, planned, playMode, town, tuned, clearTunedLaunch, type TunedLaunch } from '../state';
 
 const TILE = 1.125;
 
@@ -33,7 +33,9 @@ export function LaunchPanel({ ev, launch, canReset = false, children }: { ev: Ev
   if (!t) return null;
   const li = launchInfoOf(t, ev);
   const tw = town.value;
-  const cannot = playMode.value === 'auto' ? null : outOfReach(li.x_world, li.angle_deg);
+  const written = launchWritten();
+  const cannot = playMode.value === 'auto' ? null : outOfReach(li.x_world, li.angle_deg, written);
+  const spot = playMode.value === 'auto' ? null : writtenSpot(li.x_world, written);
   const staffed = hasStaffing(t);
   // a built mine's worker and the order are the Workers panel's when the search chose them
   const mines = goldMineStaff(tw, planned.value, t.staff ?? ev?.sim?.staff).filter((x) => !staffed || x.planned);
@@ -47,7 +49,7 @@ export function LaunchPanel({ ev, launch, canReset = false, children }: { ev: Ev
         <span class="launch-x">x <b>{mapX(li.x_tile).toFixed(2)}</b></span>
       </div>
       )}
-      {cannot ? <p class="warn" role="note">{cannot}</p> : null}
+      {cannot ? <p class="warn" role="note">{cannot}</p> : spot ? <p class="hint" role="note">{spot}</p> : null}
       {li.order.length && !staffed ? (
         <ol class="launch-crew" aria-label="Workers, in launch order">
           {li.order.map((c, i) => <li key={c} title={`${i + 1}. ${charName(tw, c)}`}><span class="crew-no">{i + 1}</span><Portrait type={c} size={30} /><span class="crew-name">{charName(tw, c)}</span></li>)}

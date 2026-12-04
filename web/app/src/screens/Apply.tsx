@@ -3,11 +3,12 @@ import { engine, PlanRefused } from '../engine';
 import type { Evaluation, PlanCheck } from '../engine';
 import { HelperError, type Backup, type CheckResult, type Helper } from '../helper/client';
 import { setDemoMode } from '../lib/demo';
-import { acceptProposal, backToResult, canGoBackToResult, currentPlan, demo, evaluation, fileName, go, harvestOptions, helperJob, helperStatus, jobToFollow, keptFound, layout, loadSave, map, original, originalSha1, planned, playMode, proposal, readyHelper, searching, refreshHelper, sendAsked, setPlayMode, trackJob, tuned, workerChanges } from '../state';
-import { mapX } from '../lib/aimReach';
+import { acceptProposal, backToResult, canGoBackToResult, currentPlan, demo, evaluation, fileName, go, harvestOptions, helperJob, helperStatus, jobToFollow, keptFound, layout, loadSave, map, original, originalSha1, planned, playMode, proposal, readyHelper, searching, refreshHelper, sendAsked, setPlayMode, trackJob, tuned, workerChanges, launchChanged } from '../state';
+import { mapX, pastWalk } from '../lib/aimReach';
 import { LaunchPanel, launchInfoOf } from '../components/Launch';
 import { AutoHarvest } from '../components/AutoHarvest';
 import { FixedFrameSwitch } from '../components/FixedFrameSwitch';
+import { RecordSwitch } from '../components/RecordSwitch';
 import { OverlaySwitch } from '../components/OverlaySwitch';
 import { ErrorLine } from '../components/ErrorLine';
 import { fmtSecs, harvestBlocker, harvestPlan, jobSeconds } from '../lib/harvestJob';
@@ -55,17 +56,22 @@ export function Apply() {
   const moves = check?.changes ?? [];
   // the helper and the downloaded save both write who works where (engine-rs writer.rs, as save_layout.py --staff)
   const workers = workerChanges.value.length;
-  const nothing = check?.ok && moves.length === 0 && !workers;
+  // a new launch alone is a change too: the downloaded save writes it (launch_exact), and it may stand where no one can walk
+  const nothing = check?.ok && moves.length === 0 && !workers && !launchChanged.value;
 
   const downloadNew = async () => {
     setBusy(true); setError(null); setDone(null);
     try {
-      const r = await engine.writeSave(original.value!, currentPlan());
+      const plan = currentPlan();
+      const r = await engine.writeSave(original.value!, plan);
       download(r.bytes, 'meta1.yankai');
       const t = tuned.value;
       const li = t ? launchInfoOf(t, evaluation.value) : null;
-      setDone(`New save downloaded: ${r.changes.length} buildings move${workers ? `, ${workers} ${workers === 1 ? 'building changes worker' : 'buildings change worker'}` : ''}, nothing else changes.`
-        + (li ? ` Then harvest from x ${mapX(li.x_tile).toFixed(2)} on the map, aim ${li.angle_deg.toFixed(1)}° (see Launch for this layout): the save keeps its old launch.` : ''));
+      // the writer puts the plan's launch_exact into LastHarvestX / LastHarvestAim: the game starts the harvest there
+      setDone(`New save downloaded: ${r.changes.length} buildings move${workers ? `, ${workers} ${workers === 1 ? 'building changes worker' : 'buildings change worker'}` : ''}${plan.launch_exact ? ', your launch spot is set' : ''}, nothing else changes.`
+        + (li ? plan.launch_exact
+          ? ` Your save already puts you at the right spot (x ${mapX(li.x_tile).toFixed(2)} on the map): ${pastWalk(li.x_world) ? 'do not walk, just aim' : 'aim'} ${li.angle_deg.toFixed(1)}° (see Launch for this layout).`
+          : ` Then harvest from x ${mapX(li.x_tile).toFixed(2)} on the map, aim ${li.angle_deg.toFixed(1)}° (see Launch for this layout): the save keeps its old launch.` : ''));
     } catch (e) {
       setError(e instanceof PlanRefused ? `The save writer refused this layout: ${e.message}` : (e as Error).message);
     } finally { setBusy(false); }
@@ -105,11 +111,11 @@ export function Apply() {
       </section>
       {hp ? <HarvestNow key={keyOf(hp)} h={hp} check={check} ev={ev} changes={moves.length} workers={workers} /> : null}
 
-      {hp ? <HelperApply key={keyOf(hp)} h={hp} ok={!!check?.ok && !nothing} /> : nothing ? null : (
+      {hp ? <HelperApply key={keyOf(hp)} h={hp} ok={!!check?.ok && (moves.length > 0 || workers > 0)} /> : nothing ? null : (
         <section class="apply-download" aria-labelledby="dl-h">
           <h2 id="dl-h">Without the helper: download and swap the file</h2>
           <div class="row">
-            <button type="button" class="btn btn-primary" disabled={!check?.ok || (!moves.length && !workers) || busy} onClick={downloadNew}>{busy ? 'Writing…' : 'Download new save'}</button>
+            <button type="button" class="btn btn-primary" disabled={!check?.ok || nothing || busy} onClick={downloadNew}>{busy ? 'Writing…' : 'Download new save'}</button>
             <button type="button" class="btn" disabled={!original.value} onClick={() => download(original.value!, `meta1-backup-${stamp()}.yankai`)}>Download my original (backup)</button>
           </div>
           {done ? <p class="ok" role="status">{done}</p> : null}
@@ -184,6 +190,11 @@ function HelperApply({ h, ok }: { h: Helper; ok: boolean }) {
   }, [h, layout.value, st.save_sha1]);
 
   const stale = !h.mock && originalSha1.value && st.save_sha1 && originalSha1.value !== st.save_sha1;
+  // Send writes positions only: the save keeps its old launch, and a tuned spot past the walkable x cannot be reached
+  const t = tuned.value;
+  const sendWalk = t && pastWalk(launchInfoOf(t, evaluation.value).x_world)
+    ? 'Send writes only the positions: your save keeps its old launch spot, and this layout\'s spot is too far from the lift to walk to. Use Send to game and harvest, or Download new save: they put you there.'
+    : null;
   const refresh = async () => {
     setRefreshing(true); setError(null);
     try { await loadSave(await h.save(), 'meta1.yankai', { source: h.mock ? null : { kind: 'helper', h } }); await refreshHelper(); } catch (e) { setError((e as Error).message); } finally { setRefreshing(false); }
@@ -217,6 +228,7 @@ function HelperApply({ h, ok }: { h: Helper; ok: boolean }) {
         <div class="row"><button type="button" class="btn" disabled={blocked} onClick={() => setConfirm('send')}>Send to game</button>
           <span class="hint">Writes the layout and starts the game, without harvesting.</span></div>
       )}
+      {sendWalk ? <p class="warn" role="note">{sendWalk}</p> : null}
       {starting ? <HandsOff job={null} sending={starting} mock={h.mock} /> : null}
       {starting ? null : job && job.kind === 'now' ? (
         <HarvestJob h={h} job={job} loaded={!!tracked?.loaded} title="New layout + harvest" />
@@ -362,7 +374,7 @@ function HarvestNow({ h, check, ev, changes, workers }: { h: Helper | null; chec
         <HarvestJob h={h} job={mine} loaded={!!tracked?.loaded} title="Harvest" />
       ) : null}
       <ErrorLine h={h} message={error} />
-      {auto && h ? <><OverlaySwitch h={h} /><FixedFrameSwitch h={h} /><AutoHarvest h={h} /></> : null}
+      {auto && h ? <><OverlaySwitch h={h} /><FixedFrameSwitch h={h} /><RecordSwitch /><AutoHarvest h={h} /></> : null}
     </section>
   );
 }

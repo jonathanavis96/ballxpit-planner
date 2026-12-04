@@ -1104,13 +1104,20 @@ public static class BxpAgent {
   }
   static byte[] RecStart(Dictionary<string, object> q, Dictionary<string, object> r) {
     if (Rec != null && !Rec.HasExited) throw new Exception("already recording");
-    string ff = FindExe("ffmpeg.exe"); if (ff == null) throw new Exception("ffmpeg.exe not on PATH");
+    // the helper's own ffmpeg.exe when the request names one (the .exe carries it: packaging/ffmpeg), else one on PATH
+    string ff = Str(q, "ffmpeg", ""); if (ff == "" || !File.Exists(ff)) ff = FindExe("ffmpeg.exe");
+    if (ff == null) throw new Exception("no ffmpeg.exe (none with the helper, none on PATH)");
     RecOut = Writable(Str(q, "out", "")); RecErr.Clear();
     // the whole game monitor when hello named one (the maintainer's: tools/trace_check.py reads its 2560 x 1508 videos), else
-    // only the game window
-    var mr = Area != Virt ? Area : Mon; int h = mr.Height / 2 * 2, w = mr.Width / 2 * 2;
-    var psi = new ProcessStartInfo(ff, string.Format("-y -f gdigrab -framerate {0} -offset_x {1} -offset_y {2} -video_size {3}x{4} -draw_mouse 1 -i desktop -t {5} -c:v libx264 -preset ultrafast -crf 23 -g 15 -pix_fmt yuv420p \"{6}\"",
-      Int(q, "framerate", 30), mr.Left, mr.Top, w, h, Int(q, "secs", 180), RecOut));
+    // only the game window, cut to the monitor it is on: never a pixel of another monitor
+    var mr = Area != Virt ? Area : Mon;
+    if (Area == Virt) mr = Rectangle.Intersect(mr, Screen.FromRectangle(mr).Bounds);
+    int h = mr.Height / 2 * 2, w = mr.Width / 2 * 2;
+    if (w < 16 || h < 16) throw new Exception("nothing of the game window to record (" + mr + ")");
+    // the encoder: libx264 (the game PC's own full ffmpeg) unless the request names one (the helper's: h264_mf)
+    string venc = Str(q, "venc", "-c:v libx264 -preset ultrafast -crf 23 -g 15 -pix_fmt yuv420p");
+    var psi = new ProcessStartInfo(ff, string.Format("-y -f gdigrab -framerate {0} -offset_x {1} -offset_y {2} -video_size {3}x{4} -draw_mouse 1 -i desktop -t {5} {7} \"{6}\"",
+      Int(q, "framerate", 30), mr.Left, mr.Top, w, h, Int(q, "secs", 180), RecOut, venc));
     psi.UseShellExecute = false; psi.CreateNoWindow = true; psi.RedirectStandardInput = true; psi.RedirectStandardError = true; psi.RedirectStandardOutput = true;
     Rec = new Process(); Rec.StartInfo = psi;
     Rec.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e) { if (e.Data != null) lock (RecErr) { if (RecErr.Length < 200000) RecErr.AppendLine(e.Data); } };
@@ -1119,6 +1126,7 @@ public static class BxpAgent {
     var sw = Stopwatch.StartNew();
     while (RecStartUnix() == null && sw.ElapsedMilliseconds < Int(q, "wait_start_ms", 0) && !Rec.HasExited) Thread.Sleep(20);
     r["spawn_unix_ms"] = RecSpawn; r["start_unix_ms"] = RecStartUnix(); r["out"] = RecOut;
+    r["rect"] = new int[] { mr.Left - Virt.Left, mr.Top - Virt.Top, w, h };
     if (Rec.HasExited) throw new Exception("ffmpeg exited at once: " + Tail(RecErr.ToString(), 600));
     return null;
   }

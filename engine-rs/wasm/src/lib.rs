@@ -7,7 +7,7 @@ use bxp_engine::geometry::{layout_of, validate};
 use bxp_engine::layout::{self as lay, ScoreOpts};
 use bxp_engine::websearch;
 use bxp_engine::town::{Layout, Town};
-use bxp_engine::writer::{build_save_with, load_plan, load_staffing, WriteError};
+use bxp_engine::writer::{write_save, WriteError};
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -149,16 +149,15 @@ impl WasmEngine {
     }
 
     /// writeSave(original, plan): the new bytes; the change list via `lastChanges`. Throws "PlanRefused: ..." on refusal.
-    /// A plan with a staffing ({building id: CharType | null}) also writes who works where (writer::build_save_with, as
+    /// A plan with a launch_exact also writes LastHarvestX / LastHarvestAim, and one with a staffing ({building id:
+    /// CharType | null}) who works where (writer::write_save -> build_save_with, as
     /// save_layout.py --staff), so the download holds the workers the search scored; `staff` is then the list of
     /// buildings whose worker changed (save_layout.py report["staff"]), else null.
     #[wasm_bindgen(js_name = writeSave)]
     pub fn write_save(&self, original: &[u8], plan_json: &str) -> Result<WriteOut, JsValue> {
         let plan = parse(plan_json)?;
-        let r = load_plan(&plan).and_then(|p| {
-            let (staff, planned) = load_staffing(&plan)?;
-            build_save_with(&self.gd, original, &p.target, &p.types, None, staff.as_ref(), &planned)
-        });
+        // writer::write_save: positions, the plan's launch_exact (LastHarvestX / LastHarvestAim) and its staffing
+        let r = write_save(&self.gd, original, &plan);
         match r {
             Ok(r) => Ok(WriteOut {
                 bytes: r.bytes,

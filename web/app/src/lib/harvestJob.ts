@@ -86,5 +86,23 @@ export function recordingOf(job: Job | null): { href: string | null; path: strin
   return { href: /^https?:\/\//i.test(p) ? p : null, path: p };
 }
 
+/** A recorded harvest's replay check (helper/replaycheck.py): the share of the game's bounces the simulator replays bit
+ *  for bit, or why it was not made; null when the helper made none (not recorded, an older helper, still running). */
+export type ReplayCheck = { ok: true; exact: number; game: number; pct: number } | { ok: false; error: string };
+export function replayOf(job: Job | null): ReplayCheck | null {
+  const r = job?.result?.replay;
+  if (!r || typeof r !== 'object') return null;
+  if (typeof r.error === 'string' && r.error) return { ok: false, error: r.error };
+  if (typeof r.exact !== 'number' || typeof r.game !== 'number' || r.game <= 0) return null;
+  return { ok: true, exact: r.exact, game: r.game, pct: (100 * r.exact) / r.game };
+}
+
+/** A share as the result shows it: whole numbers, one decimal near 100 (99.7, never a rounded-up 100 that is not). */
+export function fmtPct(p: number): string {
+  if (p >= 100) return '100';
+  if (p >= 99) return (Math.floor(p * 10) / 10).toFixed(1);
+  return String(Math.floor(p));
+}
+
 /** The step the harvest launched at (helper/harvest.py step 7): once it is done, the harvest happened in the game. */
 export const launched = (job: Job) => job.steps.some((s) => s.name === 'launch' && s.ok === true);

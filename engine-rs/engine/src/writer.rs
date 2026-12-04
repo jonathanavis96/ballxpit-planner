@@ -1234,12 +1234,18 @@ pub fn build_save_with(
     Ok(BuildResult { bytes: out, moved, n_buildings: fin.len(), launch: launch_rep, staff: rep_staff, staff_skipped })
 }
 
-/// writeSave(original, plan): the plan's positions and, when it has one, its staffing (the site's download then holds
-/// the same workers the search scored). A plan without staffing, or with an empty one, writes no worker byte.
+/// writeSave(original, plan): the plan's positions, its launch when it has one (launch_exact: LastHarvestX /
+/// LastHarvestAim, so the game puts the launcher where the plan was scored and the player only aims, even outside the
+/// walkable sim::WALK_X), and its staffing when it has one (the site's download then holds the same workers the search
+/// scored). A plan without staffing, or with an empty one, writes no worker byte; one without launch_exact no launch.
 pub fn write_save(gd: &GameData, original: &[u8], plan: &Value) -> R<BuildResult> {
     let p = load_plan(plan)?;
+    let launch = match plan.get("launch_exact") {
+        Some(v) if !v.is_null() => Some(load_launch(plan)?),
+        _ => None,
+    };
     let (staff, planned) = load_staffing(plan)?;
-    build_save_with(gd, original, &p.target, &p.types, None, staff.as_ref(), &planned)
+    build_save_with(gd, original, &p.target, &p.types, launch.as_ref(), staff.as_ref(), &planned)
 }
 
 #[cfg(test)]
@@ -1255,6 +1261,25 @@ mod tests {
 
     fn gd() -> GameData {
         GameData::from_json_str(&std::fs::read_to_string(format!("{}/web/app/src/data/gamedata.json", repo())).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn write_save_writes_the_plans_launch() {
+        // the site's "Download new save": a plan with launch_exact puts it into LastHarvestX / LastHarvestAim, so the
+        // game starts the harvest there (any x on the bottom row, outside the walkable sim::WALK_X too)
+        let gd = gd();
+        let Ok(data) = std::fs::read(format!("{}/web/app/src/data/demo-town.yankai", repo())) else { return };
+        let root = parse_odin(&data, true).unwrap();
+        let (lo, _) = launch_range(&root);
+        let (x, a) = (lo + 0.25, 41.0f64.to_radians());
+        let plan = json!({"final": [], "launch_exact": {"x_world": x, "aim": [a.cos(), a.sin()]}});
+        let r = write_save(&gd, &data, &plan).unwrap();
+        assert!(r.launch.is_some());
+        let nr = parse_odin(&r.bytes, false).unwrap();
+        let got = nr.get("LastHarvestX").and_then(|v| v.as_f64()).unwrap();
+        assert!((got - x).abs() < 1e-5, "LastHarvestX {got} != {x}");
+        // without launch_exact nothing but positions: the save's own bytes back
+        assert_eq!(write_save(&gd, &data, &json!({"final": []})).unwrap().bytes, data);
     }
 
     fn saves() -> Vec<String> {

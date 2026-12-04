@@ -5,10 +5,10 @@ import { num1, score, signedScore, townOf } from '../lib/format';
 import { aimLine, evaluateOnce, replayFrame, type Replay } from '../lib/replay';
 import { TALLY_RATES, tallyShare } from '../lib/tally';
 import { farPoint, viewBox, WORKER_COLOURS, type AimGuide } from '../lib/scene';
-import { aimMode, chooseAim, reducedMotion, selected } from '../state';
+import { aimMode, launchWritten, chooseAim, reducedMotion, selected } from '../state';
 import { Glyph, ResIcon, UIIcon } from './Icon';
 import type { Overlays } from './MapView';
-import { aimLean, outOfReach } from '../lib/aimReach';
+import { aimLean, outOfReach, pastWalk } from '../lib/aimReach';
 import { AimDial } from './AimDial';
 import { useClock } from './Plan';
 import { Scene } from './Stage';
@@ -319,14 +319,18 @@ export function AimGuideSteps({ g, map, onShow }: { g: AimGuide; map: MapInfo; o
   const v = viewBox(map, false);
   const cur = farPoint(g.stand, g.angleDeg, { ...v, y0: Math.max(v.y0, g.stand[1]) });
   const far = Math.hypot(cur[0] - g.stand[0], cur[1] - g.stand[1]);
-  const cannot = outOfReach(g.xWorld, g.angleDeg);
+  const written = launchWritten();
+  const cannot = outOfReach(g.xWorld, g.angleDeg, written);
+  const noWalk = written && pastWalk(g.xWorld);
   const slip = (d: number) => (Math.atan(1 / d) * 180) / Math.PI;
   return (
     <div class="guide-card">
       <AimDial deg={g.angleDeg} />
       {cannot ? <p class="warn" role="note">{cannot}</p> : null}
       <ol class="guide-steps">
-        <li><span class="gs-mark is-stand" aria-hidden="true" /><div><b>Stand at x {g.stand[0].toFixed(2)}</b> on the bottom edge: {g.standText}. In the game, the left and right arrow keys move you.</div></li>
+        <li><span class="gs-mark is-stand" aria-hidden="true" /><div>{noWalk
+          ? <><b>The new save puts you at the right spot</b> (x {g.stand[0].toFixed(2)} on the bottom edge: {g.standText}; Download new save, or the helper's harvest). Do not walk: one step and the game moves you back toward the lift.</>
+          : <><b>Stand at x {g.stand[0].toFixed(2)}</b> on the bottom edge: {g.standText}. In the game, the left and right arrow keys move you.</>}</div></li>
         <li><span class="gs-mark is-cursor" aria-hidden="true" /><div><b>Aim {g.angleDeg.toFixed(1)}°, {aimLean(g.angleDeg)}:</b> put the cursor on the white cross, as far up the aim as the screen goes.
           {' '}The game shows no number: 0° is straight right, 90° straight up, 180° straight left. It aims from you toward the cursor: there, a slip of one tile turns the aim {slip(far).toFixed(1)}°; one tile away it would be 45°.</div></li>
         <li><span class="gs-mark is-hit" aria-hidden="true" /><div><b>Check the preview line first touches {g.target}</b> (lit on the map).</div></li>

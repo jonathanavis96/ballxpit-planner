@@ -64,7 +64,7 @@ import threading
 import time
 
 from . import aimread, aimwrite, engine, fixeddt, memcheck, pause
-from .config import FROZEN, HOME_DIR, ROOT
+from .config import FROZEN, ROOT
 from .host import HostError, sha1_bytes
 
 sys.path.insert(0, os.path.join(ROOT, "tools"))
@@ -104,7 +104,9 @@ DEFAULTS = {
     "dry_run": False,        # aim and check, never click to launch
     "force": False,          # run a plan its own search marked not acceptable (plan_refusal; refused without it): True
                              # passes the tile rule only; "build-first" / "unlock-first" (comma-separated) must be named
-    "record": True,          # record the harvest (scripts/br-rec.sh, remote mode only)
+    "record": True,          # record the harvest (the agent's recorder; scripts/br-rec.sh without it). On a player's own
+                             # PC only when the request asks for it (record true: the website's Record this harvest),
+                             # with the memory trace and the replay check (player_options)
     "x_tol_tiles": 0.1,
     "angle_tol": 0.5,
     "summary_timeout": 150,  # seconds from the launch to the summary dialog
@@ -139,6 +141,7 @@ HARVEST_WAIT_MAX = 900  # seconds: the harvest clock is 600 world seconds, so a 
 def options(opts):
     o = dict(DEFAULTS)
     o.update({k: v for k, v in (opts or {}).items() if k in DEFAULTS})
+    o["record_asked"] = (opts or {}).get("record") is True   # the request asked for it (player_options)
     if o["write_aim"] is not None and not isinstance(o["write_aim"], bool):
         raise save_layout.SaveError(f"write_aim must be true or false, not {o['write_aim']!r}")
     if o["fixed_frame"] is not None and not isinstance(o["fixed_frame"], bool):
@@ -192,8 +195,13 @@ def with_write_aim(o, on):
 
 
 def player_options(o):
-    """The options of a harvest on a player's own PC (jobs.Game.on_screen): never a recording of their screen, a memory
-    trace or evidence files, as before the agent was used there (it can do all three) and as the auto-harvest runs."""
+    """The options of a harvest on a player's own PC (jobs.Game.on_screen): no recording of their screen, memory trace or
+    evidence files, as before the agent was used there (it can do all three) and as the auto-harvest runs. Unless the
+    request asked for the recording (record true: the website's Record this harvest switch, off by default): then the
+    game window's monitor is recorded (never another monitor), the read-only memory trace is kept, and the replay check
+    runs on them (helper/replaycheck.py); still no evidence files and no copy to Downloads."""
+    if o.get("record_asked"):
+        return dict(o, record=True, trim=True, downloads=False, mem_trace=True, evidence=False, player_record=True)
     return dict(o, record=False, trim=False, downloads=False, mem_trace=False, evidence=False)
 
 
@@ -458,9 +466,9 @@ def _run_and_finish(game, job, plan, o):
                     job.log("recording stopped and deleted (the job ended before the launch)")
             except Exception as e:
                 job.log(f"recording not stopped or not deleted: {e}")
-        t = getattr(job, "rec_thread", None)
-        if t:
-            t.join(600)
+        for t in (getattr(job, "rec_thread", None), getattr(job, "check_thread", None)):
+            if t:
+                t.join(600)
         job.result["timings"] = [{"step": n, "secs": s, "at": a} for n, s, a in job.timings()]
         if getattr(game.host, "agent", False):
             job.result["agent_calls"] = game.host.stats()
@@ -541,6 +549,8 @@ def _check_staffing(job, root, want_staff, planned, o):
 def _run(game, job, plan, o):
     h = game.host
     fast = getattr(h, "agent", False)  # the job agent (helper/agent.py): waits on the game PC, records there
+    if o.get("player_record") and getattr(h, "player", False):
+        h.record_ok = True   # this job's agent may record the game's monitor and trace (helper/agent.py PLAYER_REFUSED)
     if o.get("fixed_dt") and getattr(job, "fixed_choice", None) is None:
         prefetch_frame_settings(game, job)   # read beside the steps, for the frame time chosen before the launch
     px_x, px_aim, px_ang = plan_launch(plan)
@@ -1347,6 +1357,8 @@ def _run(game, job, plan, o):
                                                       if fc else "") + (f"; {match}" if match else ""))
     if fast:   # the result is read: now the recording (stopped at the summary) is copied here, trimmed and sent on
         _agent_rec_finish(game, job, o)
+    if o.get("record_asked") and job.result.get("mem_trace"):
+        _replay_check(job)
     # 10. the exact pair (cursor pixel -> recorded launch) goes into the log, and the calibration is refitted on it
     if written:   # the recorded angle is the one written, not this pixel's: a pair of the camera model it is not
         job.log(f"exact pair not logged: the aim was written into the game (cursor {tg['px']} aimed "
@@ -2525,12 +2537,28 @@ def _held_rate(job, parsed):
 def _agent_rec_start(game, job, o):
     """Start the agent's recorder (ffmpeg on the game PC, game monitor only); it runs until the summary shows."""
     name = "harvest-" + job.id
-    try:
-        info = game.host.rec_start(name, o["summary_timeout"] + 90)
-        job.rec = dict(info, name=name)
-        job.log(f"recording {name} on the game PC")
-    except Exception as e:  # a recording is nice to have; never a reason not to harvest
-        job.log(f"recording not started: {e}")
+    from . import recording
+    here = game.host.mode == "local" or getattr(game.host, "player", False)   # the agent runs on this PC
+    own = recording.own_ffmpeg() if here else None
+    # on this PC straight into the helper's recordings folder (no copy), when it is under the profile the agent writes in
+    out = None
+    if here:
+        d = recording.rec_dir()
+        if os.path.abspath(d).lower().startswith(os.path.expanduser("~").lower() + os.sep):
+            os.makedirs(d, exist_ok=True)
+            out = os.path.join(d, name + ".mp4")
+    # the helper's own ffmpeg: the GPU's H.264 encoder first, Windows' software one when that will not start
+    tries = [(own, recording.MF_HARDWARE), (own, recording.MF_SOFTWARE)] if own else [(None, None)]
+    for i, (ff, venc) in enumerate(tries):
+        try:
+            info = game.host.rec_start(name, o["summary_timeout"] + 90, ffmpeg=ff, venc=venc,
+                                       wait_start_ms=1500 if own else 0, out=out)
+            job.rec = dict(info, name=name)
+            job.log(f"recording {name} on the game PC" + (f" (area {info.get('rect')}, {venc.split()[1]}"
+                                                          f"{' hardware' if 'hw_encoding' in venc else ''})" if venc else ""))
+            return
+        except Exception as e:  # a recording is nice to have; never a reason not to harvest
+            job.log(f"recording not started{' with the GPU encoder' if i + 1 < len(tries) else ''}: {e}")
 
 
 def _agent_rec_finish(game, job, o, fetch=True):
@@ -2550,15 +2578,19 @@ def _agent_rec_finish(game, job, o, fetch=True):
         if not fetch:
             return
         rec["fetched"] = True
-        rec_dir = os.path.join(HOME_DIR, "recordings") if FROZEN else os.path.join(ROOT, "recordings")  # the .exe:
-        os.makedirs(rec_dir, exist_ok=True)                                         # beside it, not in its bundle
+        from . import recording
+        rec_dir = recording.rec_dir()   # the .exe: beside it, not in its bundle
+        os.makedirs(rec_dir, exist_ok=True)
         local = os.path.join(rec_dir, rec["name"] + ".mp4")
-        n = h.fetch(rec["path"], local)
-        try:
-            h.remove(rec["path"])
-        except Exception:
-            pass
-        job.result["recording"] = paths.rel(local, ROOT)
+        if os.path.abspath(rec["path"]) == os.path.abspath(local) and os.path.isfile(local):
+            n = os.path.getsize(local)   # recorded on this PC straight into the folder
+        else:
+            n = h.fetch(rec["path"], local)
+            try:
+                h.remove(rec["path"])
+            except Exception:
+                pass
+        job.result["recording"] = paths.rel(local, recording.rec_base())
         job.log(f"recording copied: {job.result['recording']} ({n / 1e6:.1f} MB)")
     except Exception as e:
         job.log(f"recording not copied: {e}")
@@ -2578,18 +2610,45 @@ def _agent_rec_finish(game, job, o, fetch=True):
                 return
             dst = local[:-4] + "-trimmed.mp4"
             recording.trim(local, dst, *w)
-            job.result["recording_trimmed"] = paths.rel(dst, ROOT)
+            job.result["recording_trimmed"] = paths.rel(dst, recording.rec_base())
             job.result["recording_window"] = {"from_s": round(w[0], 2), "to_s": round(w[1], 2), "how": how}
             job.log(f"recording trimmed to {w[0]:.1f}-{w[1]:.1f} s ({how}): {job.result['recording_trimmed']}")
             if o["downloads"]:
                 out = recording.to_downloads(dst)
                 job.result["downloads"] = out
                 job.log("to-downloads: " + (out or "script not found"))
+            if o.get("player_record"):   # a player's PC keeps the cut only, and the last KEEP harvests' videos
+                try:
+                    os.remove(local)
+                    job.result.pop("recording", None)
+                except OSError:
+                    pass
         except Exception as e:
             job.log(f"recording not trimmed: {e}")
+        if o.get("player_record"):
+            gone = recording.prune(rec_dir)
+            if gone:
+                job.log(f"older recordings removed (the last {recording.KEEP} harvests kept): {len(gone)} files")
     import threading
     job.rec_thread = threading.Thread(target=cut, daemon=True)
     job.rec_thread.start()
+
+
+def _replay_check(job):
+    """The harvest asked to be recorded (the website's Record this harvest) has its memory trace and both saves: how
+    much of it the simulator replays bounce for bounce (helper/replaycheck.py), in the background like the cut; the
+    job waits for it before it ends. job.result["replay"]: {"exact", "game", "pct", "workers"} or {"error"}."""
+    def go():
+        from . import replaycheck
+        r = replaycheck.check(job.dir, job.id, job.result)
+        job.result["replay"] = r
+        if r.get("error"):
+            job.log(f"replay check not made: {r['error']}")
+        else:
+            job.log(f"replay check: the simulator replays {r['exact']} of the game's {r['game']} bounces bit for bit "
+                    f"({r['pct']} %, {r['secs']} s)")
+    job.check_thread = threading.Thread(target=go, daemon=True)
+    job.check_thread.start()
 
 
 def _rec_env(game):

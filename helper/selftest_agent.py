@@ -371,28 +371,61 @@ class AnyWindowTests(AgentBase, st.HarvestTests):
             self.assertIn("outside the game window 1920 x 1080", str(e.exception))
         self.assertFalse([ev for ev in self.fake.events if isinstance(ev, tuple) and ev[:2] == ("step", "click")])
 
-    def test_local_harvest_never_records(self):
-        """A player's own PC (local mode): the job runs through its own agent, without recording, trace or evidence,
-        whatever the options asked; the agent host refuses both."""
+    def player_host(self):
+        """The game on a player's own PC (local mode) with its own agent; restored by cleanups."""
         gv = __import__("game_view")
         self.game.host.close()
         self.fake.preview_follows_cursor = True
         h = FakeAgentHost(self.fake, view=gv.View(1920, 1080))
         h.player = True
-        for op in ("rec_start", "mem_trace_start"):
-            with self.assertRaises(HostError):
-                h.call(op)
         self.game.host = self.fake
         self.fake.mode, was = "local", self.fake.mode
         self.addCleanup(setattr, self.fake, "mode", was)
         self.game.local_agent = lambda: h
-        j = self.harvest(record=True, mem_trace=True, evidence=True)
+        return h
+
+    def test_local_harvest_never_records(self):
+        """A player's own PC (local mode): the job runs through its own agent, without recording, trace or evidence,
+        unless the request asks for the recording (record true); the agent host refuses both until then."""
+        h = self.player_host()
+        for op in ("rec_start", "mem_trace_start"):
+            with self.assertRaises(HostError):
+                h.call(op)
+        j = self.harvest(record=None, mem_trace=True, evidence=True)
         self.game.host = h  # closed by the job; tearDown closes it again (nothing to do)
         self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
         self.assertNotIn("rec_start", self.fake.events)
         self.assertNotIn("mem_trace_start", self.fake.events)
         self.assertNotIn("recording", j["result"])
+        self.assertNotIn("replay", j["result"])
         self.assertTrue(h.conn.closed, "the job's agent ends with it")
+
+    def test_local_harvest_recorded_when_asked(self):
+        """The website's Record this harvest (record true) on a player's own PC: the game's monitor recorded and the
+        memory trace kept by its own agent, the cut kept in the helper's recordings folder, the replay check made
+        (here on a pretend trace: it says why it could not replay), no evidence files."""
+        h = self.player_host()
+        made = []
+        real = __import__("helper.replaycheck", fromlist=["check"]).check
+
+        def check(d, i, res, bxp=None):
+            made.append(sorted(os.listdir(d)))
+            return real(d, i, res, bxp)
+        from unittest import mock
+        with mock.patch("helper.replaycheck.check", check):
+            j = self.harvest(record=True)
+        self.game.host = h
+        rec = j["result"].get("recording")
+        if rec:
+            self.addCleanup(lambda: os.path.exists(os.path.join(st.ROOT, rec)) and os.remove(os.path.join(st.ROOT, rec)))
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertIn("rec_start", self.fake.events)
+        self.assertIn("mem_trace_start", self.fake.events)
+        self.assertTrue(rec and rec.startswith("recordings/harvest-"), rec)
+        self.assertIn("memtrace.csv", made[0])
+        self.assertIn("save-before.yankai", made[0])
+        self.assertIn("no bounce", j["result"]["replay"].get("error", ""), "a two-frame pretend trace has none to compare")
+        self.assertTrue(h.conn.closed)
 
     def test_window_too_small_refused(self):
         gv = __import__("game_view")

@@ -5,7 +5,9 @@ import { describe, expect, it } from 'vitest';
 const YEAR = 'public, max-age=31536000, immutable';
 // helper-file.mjs is written at deploy time, so the test puts its own FILE in place of the import.
 const src = readFileSync(new URL('../../scripts/helper-worker.mjs', import.meta.url), 'utf8')
-  .replace(/^import \{ FILE \}.*$/m, "const FILE = { sha256: 'abc', size: 3, parts: [{ path: '/download/parts/a-0.bin', size: 3 }] };");
+  .replace(/^import \{ FILE \}.*$/m, "const FILE = { sha256: 'abc', size: 3, parts: [{ path: '/download/parts/a-0.bin', size: 3 }] };")
+  // a data: module resolves only absolute specifiers: the reports module by its file URL
+  .replace("from './reports-worker.mjs'", `from '${new URL('../../scripts/reports-worker.mjs', import.meta.url).href}'`);
 const { default: worker } = await import(/* @vite-ignore */ `data:text/javascript,${encodeURIComponent(src)}`);
 
 /** The Worker's answer when the assets answer `status` with the year-long header public/_headers puts on the path. */

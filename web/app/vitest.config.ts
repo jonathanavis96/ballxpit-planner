@@ -12,5 +12,5 @@ export default defineConfig({
       { find: /^@ballxpit\/engine-wasm$/, replacement: wasmNode },
     ],
   },
-  test: { include: ['src/**/*.test.ts'], setupFiles: ['src/test-setup.ts'], environment: 'node' },
+  test: { include: ['src/**/*.test.ts', 'scripts/**/*.test.mjs'], setupFiles: ['src/test-setup.ts'], environment: 'node' },
 });

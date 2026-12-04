@@ -78,6 +78,11 @@ pub struct ScoreCtx {
     /// inside wedges, which the inert-bounce rule then leaves out; best_launch also tries the slots' entry launches.
     /// Default false.
     pub wedge: bool,
+    /// The player walks the launcher to the plan's launch because nothing writes it into the save (the site's "move them
+    /// by hand" path, layout.py --walk-to-launch): hand aim keeps the launch x within sim::WALK_X. Default false: the
+    /// helper and the site's new save write LastHarvestX, the game puts the launcher there at the harvest's start and
+    /// only a walked step clamps it (notes/harvest-aim.md "What a player can reach"), so hand aim uses the whole row.
+    pub walk_to_launch: bool,
     /// layout.checking(): every score is the independent check's (this many simulated harvests, seed CHECK_SEED,
     /// launches not stratified); None: the score's own runs (score.ts checkRuns).
     pub check_runs: Cell<Option<usize>>,
@@ -215,6 +220,7 @@ pub fn make_ctx(gd: Arc<GameData>, town: Arc<Town>, o: &CtxOpts) -> ScoreCtx {
         px_per_tile: None,
         pocket_guard: false,
         wedge: false,
+        walk_to_launch: false,
         check_runs: Cell::new(None),
         runs_override: Cell::new(None),
         hut_aim: BTreeMap::new(),

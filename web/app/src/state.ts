@@ -196,7 +196,18 @@ effect(() => { localStorage.setItem('goal', goal.value); });
  *  chosen aim mode. */
 export const searchScoreOpts = () => ({ scaffold: scaffold.value, ...scoring.value, harvestsPerHour: scoring.value.harvestsPerHour ?? undefined,
   aim: aimMode.value, goal: goal.value, fps: simFps.value?.fps, frameJitter: simFps.value?.jitter,
-  frameDouble: simFps.value?.double, frameTriple: simFps.value?.triple, frameDt: simFps.value?.dt });
+  frameDouble: simFps.value?.double, frameTriple: simFps.value?.triple, frameDt: simFps.value?.dt,
+  // the player walks to the launch only when nothing can write it (no save file here, no helper): then hand aim keeps
+  // to the walkable x (engine-rs ScoreCtx.walk_to_launch)
+  ...(launchWritten() ? {} : { walkToLaunch: true }) });
+/** The plan's launch (a search's launch_exact) differs from the save's own: writing it is a change by itself. */
+export const launchChanged = computed(() => {
+  const le = tuned.value?.launchExact, own = town.value?.last_harvest;
+  if (!le) return false;
+  return !own || Math.abs(own.x - le.x_world) > 1e-4 || Math.abs(own.aim[0] - le.aim[0]) > 1e-6 || Math.abs(own.aim[1] - le.aim[1]) > 1e-6;
+});
+/** The launch goes into the save: the new save written here (a save file is open) or the helper's harvest. */
+export const launchWritten = () => !!original.value || !!readyHelper.value;
 /** Score options for the layout being edited: at the tuned launch and Gold Mine staff when an accepted proposal
  *  brought them (state.tuned), so the editor scores it as the search did. */
 export const scoreOpts = () => {
@@ -540,14 +551,21 @@ effect(() => {
   const h = readyHelper.value;
   setNativeSearch(h && helperStatus.value?.search && h.search ? h.search : null);
 });
-/** The options of a harvest the page starts: the one-button ones, at the rate the page simulates at (fixed frame time). */
+/** "Record this harvest" (components/RecordSwitch): off until the player turns it on; this browser remembers it. */
+export const recordHarvest = signal(localStorage.getItem('recordHarvest') === '1');
+effect(() => { if (recordHarvest.value) localStorage.setItem('recordHarvest', '1'); else localStorage.removeItem('recordHarvest'); });
+/** The connected helper can record a harvest it is asked to (HelperControls.record). */
+export const canRecord = computed(() => !!helperStatus.value?.controls?.record);
+/** The options of a harvest the page starts: the one-button ones, at the rate the page simulates at (fixed frame time),
+ *  recorded when the player switched Record this harvest on and the helper can. */
 export function harvestOptions(): HarvestOptions {
   const f = simFps.value, hf = helperFixed.value;
-  if (!hf?.available || !hf.on) return HARVEST_NOW;
-  if (f?.from === 'fast') return { ...HARVEST_NOW, fixed_frame: true, fast: true };
+  const rec: HarvestOptions = recordHarvest.value && canRecord.value ? { record: true } : {};
+  if (!hf?.available || !hf.on) return { ...HARVEST_NOW, ...rec };
+  if (f?.from === 'fast') return { ...HARVEST_NOW, fixed_frame: true, fast: true, ...rec };
   // scored for a hand aim, the helper still aims this harvest: at the page's rate too, unless it is another PC's screen's
   const fps = f && (f.dt || f.from === 'yours' || (hf.here && f.from === 'screen')) ? f.fps : null;
-  return { ...HARVEST_NOW, fixed_frame: true, ...(fps ? { fps } : {}) };
+  return { ...HARVEST_NOW, fixed_frame: true, ...(fps ? { fps } : {}), ...rec };
 }
 // the rate goes to the helper too, for the harvests it starts by itself (auto-harvest, New layout): the player's own or
 // this screen's, once per change. The helper's own rate is never sent back to it as the site's.

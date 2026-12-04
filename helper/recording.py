@@ -7,12 +7,63 @@ second). So the cut is exact arithmetic, and a stream copy (no re-encode) cuts a
 Without those times (a recording made another way), ffmpeg freezedetect finds them as done by hand for harvest 12: the
 first freeze_end is the launch, the next freeze_start the end.
 """
+import glob
 import os
 import re
 import shutil
 import subprocess
+import sys
 
 PAD = 1.0  # seconds kept before the launch and after the end
+KEEP = 20  # harvests whose videos the helper keeps in its recordings folder (the oldest go first)
+# the helper's own ffmpeg (packaging/ffmpeg/build.sh: gdigrab, h264_mf, mp4) encodes with Windows' Media Foundation
+# H.264 encoder: the GPU's when it has one (hw_encoding), else Windows' own software one (MF_SOFTWARE)
+MF_HARDWARE = "-c:v h264_mf -hw_encoding 1 -rate_control quality -quality 60 -g 15 -pix_fmt nv12"
+MF_SOFTWARE = "-c:v h264_mf -rate_control quality -quality 60 -g 15 -pix_fmt nv12"
+
+
+def own_ffmpeg():
+    """The ffmpeg.exe the helper .exe carries (bin/ffmpeg.exe beside bxp.exe), or None (a run from source)."""
+    from .config import FROZEN, ROOT
+    p = os.path.join(ROOT, "bin", "ffmpeg.exe")
+    return p if FROZEN and os.path.isfile(p) else None
+
+
+def ffmpeg_here():
+    """The ffmpeg this PC trims with: the helper's own, else one on PATH."""
+    return own_ffmpeg() or shutil.which("ffmpeg") or "ffmpeg"
+
+
+def rec_base():
+    """Where recordings/ is (and what a job's result path counts from): beside the .exe, else the checkout."""
+    from .config import FROZEN, HOME_DIR, ROOT
+    return HOME_DIR if FROZEN else ROOT
+
+
+def rec_dir():
+    return os.path.join(rec_base(), "recordings")
+
+
+def prune(folder=None, keep=KEEP):
+    """Keep the videos of the newest `keep` harvests in the folder (NAME.mp4 and NAME-trimmed.mp4 count as one). Only
+    the helper's own (harvest-*.mp4): any other video someone put there stays."""
+    folder = folder or rec_dir()
+    groups = {}
+    for p in glob.glob(os.path.join(folder, "harvest-*.mp4")):
+        name = os.path.basename(p)[:-4]
+        if name.endswith("-trimmed"):
+            name = name[:-len("-trimmed")]
+        groups.setdefault(name, []).append(p)
+    newest = sorted(groups, key=lambda n: max(os.path.getmtime(p) for p in groups[n]), reverse=True)
+    gone = []
+    for n in newest[keep:]:
+        for p in groups[n]:
+            try:
+                os.remove(p)
+                gone.append(p)
+            except OSError:
+                pass
+    return gone
 
 
 def window_from_times(start_unix_ms, launch_unix_ms, end_unix_ms, pad=PAD):
@@ -26,9 +77,9 @@ def window_from_times(start_unix_ms, launch_unix_ms, end_unix_ms, pad=PAD):
     return max(0.0, a), b
 
 
-def window_from_freeze(src, ffmpeg="ffmpeg", pad=PAD):
+def window_from_freeze(src, ffmpeg=None, pad=PAD):
     """(cut start, cut end) from ffmpeg freezedetect (n=0.003, d=1.5 on a 640-wide copy), or None."""
-    r = subprocess.run([ffmpeg, "-hide_banner", "-i", src, "-vf", "scale=640:-2,freezedetect=n=0.003:d=1.5", "-map",
+    r = subprocess.run([ffmpeg or ffmpeg_here(), "-hide_banner", "-i", src, "-vf", "scale=640:-2,freezedetect=n=0.003:d=1.5", "-map",
                         "0:v", "-f", "null", "-"], capture_output=True, text=True, timeout=600)
     ends = [float(v) for v in re.findall(r"freeze_end: ([0-9.]+)", r.stderr)]
     starts = [float(v) for v in re.findall(r"freeze_start: ([0-9.]+)", r.stderr)]
@@ -41,11 +92,12 @@ def window_from_freeze(src, ffmpeg="ffmpeg", pad=PAD):
     return max(0.0, launch - pad), end + pad
 
 
-def trim(src, dst, a, b, ffmpeg="ffmpeg"):
+def trim(src, dst, a, b, ffmpeg=None):
     """Cut [a, b] seconds of src into dst without re-encoding (it starts at the keyframe at or before a)."""
-    subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-ss", f"{a:.3f}", "-i", src, "-t", f"{b - a:.3f}", "-c",
+    flags = {"creationflags": 0x08000000} if sys.platform == "win32" else {}   # CREATE_NO_WINDOW: no console flashes up
+    subprocess.run([ffmpeg or ffmpeg_here(), "-y", "-loglevel", "error", "-ss", f"{a:.3f}", "-i", src, "-t", f"{b - a:.3f}", "-c",
                     "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", dst], check=True,
-                   capture_output=True, timeout=300)
+                   capture_output=True, timeout=300, **flags)
     return dst
 
 

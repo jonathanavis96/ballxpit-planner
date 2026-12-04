@@ -38,7 +38,7 @@ function ReportBug({ h, job, e }: { h: Helper | null; job: Job | null; e: PlainE
     setState({ busy: true });
     try {
       const id = await sendReport({ h, job, technical: e.technical, line: e.line, includeSave: save,
-        helperVersion: helperStatus.value?.version ?? null });
+        helperVersion: helperStatus.value?.version ?? null, test: /[?&]report=test(&|$)/.test(location.search) });
       setState({ id });
     } catch (x) {
       setState({ error: (x as Error).message });

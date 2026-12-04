@@ -215,7 +215,7 @@ class ControlServerTests(Base):
         self.assertEqual(code, 200)
         c = json.loads(body)["controls"]
         self.assertEqual(c, {"new_layout": False, "auto_harvest": True, "video": True, "report": True, "done_escape": False,
-                             "buy": False})  # can_search patched off; this pretend game has no start_buy
+                             "buy": False, "record": True})  # can_search patched off; this pretend game has no start_buy
 
     def test_autoharvest_endpoints_need_the_token(self):
         self.assertEqual(self.req("/api/autoharvest", token=None)[0], 401)

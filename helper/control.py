@@ -42,7 +42,10 @@ def capabilities(game):
     from . import pause
     auto = getattr(game, "auto", None)
     return {"new_layout": can_search(game), "auto_harvest": auto is not None and auto.unsupported() is None,
-            "video": True, "report": True, "done_escape": pause.can_signal(game), "buy": hasattr(game, "start_buy")}
+            "video": True, "report": True, "done_escape": pause.can_signal(game), "buy": hasattr(game, "start_buy"),
+            # a harvest's options may ask for its recording (record: true; the site's Record this harvest): the game's
+            # monitor recorded, the memory trace kept and the replay check made (helper/harvest.py player_options)
+            "record": True}
 
 
 # ------------------------------------------------------------------------------------------------ new layout
@@ -64,14 +67,17 @@ def start_new_layout(game, opts=None):
 
 # ------------------------------------------------------------------------------------------------ the recording
 def recording(job):
-    """The absolute path of a job's recording (trimmed first) when it is a file in ROOT/recordings, else None."""
+    """The absolute path of a job's recording (trimmed first) when it is a file in the helper's recordings folder (the
+    checkout's recordings/, the .exe's beside it: helper/recording.py rec_dir), else None."""
+    from . import recording as rec
     res = (job or {}).get("result") or {}
-    top = os.path.realpath(os.path.join(ROOT, "recordings"))
+    base = rec.rec_base()
+    top = os.path.realpath(rec.rec_dir())
     for k in ("recording_trimmed", "recording"):
         rel = res.get(k)
         if not isinstance(rel, str) or not rel.endswith(".mp4"):
             continue
-        p = os.path.realpath(os.path.join(ROOT, rel))
+        p = os.path.realpath(os.path.join(base, rel))
         if p.startswith(top + os.sep) and os.path.isfile(p):
             return p
     return None

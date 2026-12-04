@@ -17,6 +17,7 @@ import { HarvestJob } from './HarvestJob';
 import { ErrorLine } from './ErrorLine';
 import { HelperSteps } from './HelperSteps';
 import { UIIcon } from './Icon';
+import { RecordSwitch } from './RecordSwitch';
 
 type Ask = 'harvest' | 'newlayout' | 'auto' | null;
 /** A control's state: 'ready' (a press asks, then acts), 'no-helper' (a press shows how to get the helper), 'not-offered'
@@ -264,6 +265,7 @@ export function GameControls() {
               <p><b>Harvest with this layout now?</b> {h.mock
                 ? 'This is the demo: the simulated helper plays the job through; nothing is written and no game is touched.'
                 : 'The helper writes this layout, its launch and worker order when the save needs them (after a full backup), starts the game if it is closed, presses Continue, aims, launches once its check of the aim passes, then reads the save back. Leave the mouse alone until it is done. Nothing is bought, upgraded or dismantled.'}</p>
+              {!h.mock ? <RecordSwitch compact /> : null}
               {blocker ? <p class="hn-why">{blocker}{!reading && playMode.value !== 'auto' ? <> <button type="button" class="btn btn-s" onClick={() => (demo.value ? setDemoMode('auto') : setPlayMode('auto'))}>Switch to Fully automated</button></> : null}</p> : null}
               <div class="row">
                 <button type="button" class="btn btn-primary" disabled={!!blocker}

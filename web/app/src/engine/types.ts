@@ -297,6 +297,8 @@ export interface Town {
   chars: SaveChar[];
   blueprints: { type: string; name: string | null; has: boolean; seen_in_build_menu: boolean }[];
   level_data: { level: string; DidComplete?: boolean }[];
+  /** the save's own last launch (LastHarvestX / LastHarvestAim; engine core.ts sets it when the save is read) */
+  last_harvest?: { x: number; aim: [number, number] };
 }
 export interface SaveBuilding {
   id: number; type: string; name: string; x: number; y: number; rotation: number;

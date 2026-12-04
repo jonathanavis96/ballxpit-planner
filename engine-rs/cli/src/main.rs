@@ -205,6 +205,7 @@ fn score_opts(args: &[String], town: &Town) -> ScoreOpts {
     }
     o.pocket_guard = has(args, "--pocket-guard"); // the search's pocket guard (layout.py's CONF opts pocket_guard)
     o.wedge = has(args, "--wedge"); // the wedge prototype (ScoreCtx.wedge, engine/src/wedge.rs)
+    o.walk_to_launch = has(args, "--walk-to-launch"); // nothing writes the launch: hand aim within sim::WALK_X
     if let Some(v) = opt(args, "--frame-double").filter(|s| !s.is_empty()) {
         o.frame_double = Some(pf(v));
     }

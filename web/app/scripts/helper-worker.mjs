@@ -1,8 +1,10 @@
 // The only Worker code on the site: /download/ballxpit-helper.exe, joined from its parts (scripts/cf-output.mjs says
-// why), and POST /api/bug-report (below). The parts are piped through untouched, so it costs next to no CPU time.
+// why), POST /api/bug-report (below), and the private /reports page with its /api/reports (scripts/reports-worker.mjs,
+// for the owner only, behind Cloudflare Access and its own token check). The parts are piped through untouched, so it costs next to no CPU time.
 // It also answers every request no asset matches (Cloudflare runs the Worker for those; a real asset runs no code).
 // public/_headers matches on the path alone, so without this a missing /assets/ file was a 404 browsers kept for a year.
 import { FILE } from './helper-file.mjs';
+import { isReportsPath, reports } from './reports-worker.mjs';
 
 const HEADERS = {
   'Content-Type': 'application/vnd.microsoft.portable-executable',
@@ -31,7 +33,7 @@ async function part(env, url, p) {
 
 // Report a bug (the site's error lines, src/lib/bugReport.ts): the helper's zip of one job (its record, log and frames, user
 // folder names taken out) or a small JSON, kept in the KV namespace BUGS for us to read (scripts/bug-reports.sh).
-// No login; nothing is ever served back. Only a zip or JSON, at most MAX_REPORT bytes.
+// No login; nothing is served back to the reporter (only to the owner, on /reports). Only a zip or JSON, at most MAX_REPORT bytes.
 const MAX_REPORT = 24 * 1024 * 1024;   // a KV value holds 25 MiB at most
 const PER_HOUR = 10;    // reports from one address an hour (the address is hashed for the count, never kept)
 const PER_DAY = 200;    // reports from everyone a day: KV's free plan writes 1000 values a day
@@ -56,6 +58,20 @@ async function addressKey(req) {
   return `limit/ip/${[...new Uint8Array(d)].slice(0, 12).map((b) => b.toString(16).padStart(2, '0')).join('')}`;
 }
 const NO_STORE = { 'Cache-Control': 'no-store', 'Content-Type': 'application/json' };
+
+// the plain error line the player saw (the page sends it URI-encoded: a header holds Latin-1 only), one line, at most
+// LINE_MAX characters, so the metadata stays well under KV's 1024 bytes
+const LINE_MAX = 200;
+export function plainLine(v) {
+  if (!v) return '';
+  let s;
+  try { s = decodeURIComponent(v); } catch { s = v; }
+  // control, line-separator, zero-width and bidi characters out: the line must read as it is, in one line
+  s = s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, '')
+    .replace(/\s+/g, ' ').trim();
+  const cps = Array.from(s);   // by code point: never half an emoji
+  return cps.length > LINE_MAX ? cps.slice(0, LINE_MAX - 1).join('') + '…' : s;
+}
 
 async function bugReport(req, env) {
   if (req.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'POST', 'Cache-Control': 'no-store' } });
@@ -85,7 +101,11 @@ async function bugReport(req, env) {
   const id = `${now}-${crypto.randomUUID().slice(0, 8)}`;
   const job = clean(req.headers.get('X-Report-Job'), 64);
   const key = `reports/${id}${job ? '-' + job : ''}.${type === 'application/zip' ? 'zip' : 'json'}`;
-  await env.BUGS.put(key, body, { metadata: { type, job, helper: clean(req.headers.get('X-Report-Helper'), 32), bytes: body.byteLength } });
+  await env.BUGS.put(key, body, { metadata: {
+    type, job, helper: clean(req.headers.get('X-Report-Helper'), 32), bytes: body.byteLength,
+    kind: clean(req.headers.get('X-Report-Kind'), 32), line: plainLine(req.headers.get('X-Report-Line')),
+    ...(req.headers.get('X-Report-Test') === '1' ? { test: true } : {}),
+  } });
   return new Response(JSON.stringify({ id }), { status: 201, headers: NO_STORE });
 }
 
@@ -93,6 +113,7 @@ export default {
   async fetch(req, env, ctx) {
     const url = new URL(req.url);
     if (url.pathname === '/api/bug-report') return bugReport(req, env);
+    if (isReportsPath(url.pathname)) return reports(req, env);
     if (url.pathname !== '/download/ballxpit-helper.exe') return asset(req, env);
     if (req.method !== 'GET' && req.method !== 'HEAD') return new Response(null, { status: 405, headers: { Allow: 'GET, HEAD', 'Cache-Control': 'no-store' } });
     const tags = (req.headers.get('If-None-Match') || '').split(',').map((t) => t.trim().replace(/^W\//, ''));

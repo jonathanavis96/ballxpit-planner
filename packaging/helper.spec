@@ -41,6 +41,16 @@ if harvest:
     if os.path.basename(engine) != bxp:
         raise SystemExit(f"helper.spec: BXP_ENGINE must name a file called {bxp}")
     engine_bin.append((engine, "bin"))
+    # the recorder's ffmpeg (packaging/ffmpeg/build.sh: gdigrab + Windows' H.264 encoder + mp4, ~3 MB, LGPL), for a
+    # harvest a player asks to record (helper/recording.py own_ffmpeg); BXP_FFMPEG names it, else build/ffmpeg/ffmpeg.exe.
+    # Without it the helper still harvests, unrecorded (the job says why)
+    ffmpeg = os.environ.get("BXP_FFMPEG") or os.path.join(root, "build", "ffmpeg", "ffmpeg.exe")
+    if os.path.isfile(ffmpeg):
+        if os.path.basename(ffmpeg) != "ffmpeg.exe":
+            raise SystemExit("helper.spec: BXP_FFMPEG must name a file called ffmpeg.exe")
+        engine_bin.append((ffmpeg, "bin"))
+    elif os.environ.get("BXP_FFMPEG"):
+        raise SystemExit(f"helper.spec: BXP_FFMPEG {ffmpeg} does not exist")
     harvest_datas.append((gamedata, os.path.join("web", "app", "src", "data")))
     for f in HARVEST_DATA:
         harvest_datas.append((os.path.join(root, "data", f), "data"))
@@ -51,8 +61,11 @@ if harvest:
         # ref/rearrange_view.png (7.4 MB; tools/apply_layout.py's screen-driven rearrange, never run by the helper)
         if os.path.isfile(p) and not r.startswith(("ref/user/", "ref/run/")) and r != "ref/rearrange_view.png":
             harvest_datas.append((p, os.path.join("data", os.path.dirname(rel))))
-# the layout tools around bxp: imported only by the tools' own tests and reports
-PYTHON_ENGINE = ["harvest_sim", "layout", "economy", "gatherer_hut", "planner"]
+# the layout tools around bxp: imported only by the tools' own tests and reports, and by the replay check of a recorded
+# harvest (helper/replaycheck.py: tools/trace_check.py builds bxp's request with harvest_sim, layout and economy; every
+# bounce is bxp's), which bundles those three
+PYTHON_ENGINE = ["gatherer_hut", "planner"]
+REPLAY_TOOLS = ["trace_check", "harvest_sim", "layout", "economy", "fdlibm", "paths"]
 # SciPy subpackages the harvest path never imports (and every test package): left out to keep the .exe small
 SCIPY_UNUSED = ["scipy.cluster", "scipy.datasets", "scipy.differentiate", "scipy.fftpack", "scipy.io", "scipy.misc",
                 "scipy.odr", "scipy.conftest"]
@@ -83,7 +96,7 @@ a = Analysis(
       + harvest_datas,
     hiddenimports=["helper", "helper.harvest_check", "helper.config", "helper.host", "helper.jobs", "helper.server", "helper.fakehost", "helper.window", "helper.tray", "helper.autostart", "helper.engine", "helper.overlay", "helper.steps", "helper.agent", "helper.autoharvest", "helper.autoharvest_player", "helper.gameart", "helper.gamemodels", "helper.gamescene", "helper.gameeffects", "helper.live", "helper.update", "helper.ed25519",
                    "save_layout", "decode_save", "odin", "enums", "save_buy", "upgrades_available"]
-                  + (["helper.harvest", "helper.aimread", "helper.aimwrite", "helper.memcheck", "helper.memtrace", "helper.agent", "helper.now", "helper.pause", "helper.recording"] + HARVEST_TOOLS
+                  + (["helper.harvest", "helper.aimread", "helper.aimwrite", "helper.memcheck", "helper.memtrace", "helper.agent", "helper.now", "helper.pause", "helper.recording", "helper.replaycheck"] + HARVEST_TOOLS + REPLAY_TOOLS
                      if harvest else []),
     excludes=["tkinter", "matplotlib", "pytest", "IPython"] + PYTHON_ENGINE
              + ((SCIPY_UNUSED + TEST_PACKAGES if not os.environ.get("BXP_HELPER_NOTRIM") else [])  # NOTRIM: to measure

@@ -3,7 +3,7 @@
 // sheet's Harvest now card and the top bar's game controls (components/GameControls.tsx).
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { Helper, Job } from '../helper/client';
-import { fmtSecs, forecastVsActual, jobSeconds, recordingOf } from '../lib/harvestJob';
+import { fmtPct, fmtSecs, forecastVsActual, jobSeconds, recordingOf, replayOf } from '../lib/harvestJob';
 import { helperStatus } from '../state';
 import { currentWords, stepWords } from '../lib/jobWords';
 import { HandsOff } from './HandsOff';
@@ -62,6 +62,16 @@ function Recording({ h, job }: { h: Helper | null; job: Job }) {
   );
 }
 
+/** A recorded harvest: how much of it the simulator replays bounce for bounce (its memory trace against the engine). */
+function Replay({ job }: { job: Job }) {
+  const r = replayOf(job);
+  if (!r) return null;
+  if (!r.ok) return <p class="muted hn-replay">Replay check not made: {r.error}</p>;
+  return (
+    <p class="hn-replay">Replays <b>{fmtPct(r.pct)} %</b> bounce for bounce <span class="muted">({r.exact.toLocaleString('en')} of {r.game.toLocaleString('en')} bounces)</span></p>
+  );
+}
+
 /** One harvest job (kind 'harvest' or 'now'): the live steps while it runs, then the result. */
 export function HarvestJob({ h, job, loaded, title }: { h: Helper | null; job: Job; loaded: boolean; title: string }) {
   const rows = forecastVsActual(job);
@@ -99,6 +109,7 @@ export function HarvestJob({ h, job, loaded, title }: { h: Helper | null; job: J
         </>
       ) : job.status === 'done' && job.kind !== 'buy' ? <p class="muted">The helper did not report a forecast for this harvest.</p> : null}
       {rl ? <p class="muted">The game recorded the launch {rl.dx_tiles >= 0 ? '+' : '−'}{Math.abs(rl.dx_tiles).toFixed(3)} tile and {rl.dangle >= 0 ? '+' : '−'}{Math.abs(rl.dangle).toFixed(2)}° from the plan.</p> : null}
+      <Replay job={job} />
       <Recording key={job.id} h={h} job={job} />
       {job.status === 'done' && loaded ? <p class="ok" role="status">Loaded the save the game wrote after the {job.kind === 'buy' ? 'purchases' : 'harvest'}, so every sheet shows it.</p> : null}
       {job.status !== 'running' ? (

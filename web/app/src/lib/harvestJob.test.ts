@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import type { Evaluation, PlanCheck } from '../engine';
 import type { Plan } from '../engine/types';
 import type { Helper, Job } from '../helper/client';
-import { fmtSecs, forecastVsActual, harvestBlocker, harvestPlan, jobSeconds, launched, recordingOf } from './harvestJob';
+import { fmtPct, fmtSecs, forecastVsActual, harvestBlocker, harvestPlan, jobSeconds, launched, recordingOf, replayOf } from './harvestJob';
 import { failureNote } from './jobOutcome';
 
 const LAUNCH = { x_world: 10.125, aim: [0.2, 0.98] as [number, number], angle_deg: 78.5, player_y_world: -1, order: [] };
@@ -72,6 +72,15 @@ describe('the clock and the recording', () => {
     expect(recordingOf(job({ result: { recording: 'recordings/a.mp4', recording_trimmed: 'recordings/a-trimmed.mp4' } }))).toEqual({ href: null, path: 'recordings/a-trimmed.mp4' });
     expect(recordingOf(job({ result: { recording: 'https://example.test/a.mp4' } }))?.href).toBe('https://example.test/a.mp4');
     expect(recordingOf(job({ result: {} }))).toBeNull();
+  });
+  it('reads the replay check of a recorded harvest', () => {
+    expect(replayOf(job({ result: { replay: { exact: 3782, game: 3782, pct: 100 } } }))).toEqual({ ok: true, exact: 3782, game: 3782, pct: 100 });
+    expect(replayOf(job({ result: { replay: { error: 'not kept with the job: memtrace.csv' } } }))).toEqual({ ok: false, error: 'not kept with the job: memtrace.csv' });
+    expect(replayOf(job({ result: { replay: { exact: 0, game: 0 } } }))).toBeNull();
+    expect(replayOf(job({ result: {} }))).toBeNull();
+    expect(fmtPct(100)).toBe('100');
+    expect(fmtPct((100 * 3781) / 3782)).toBe('99.9');   // never rounded up to a 100 that is not
+    expect(fmtPct(97.6)).toBe('97');
   });
 });
 

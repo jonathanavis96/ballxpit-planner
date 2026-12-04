@@ -16,6 +16,8 @@ export interface ReportInput {
   line: string;
   includeSave: boolean;
   helperVersion?: string | null;
+  /** marks the report a test (the owner's list shows it as one); set by ?report=test on the page */
+  test?: boolean;
 }
 
 // the user folder's name taken out, as the helper does (helper/bugreport.py scrub): C:\\Users\\name -> %USERPROFILE%,
@@ -47,7 +49,12 @@ export async function sendReport(r: ReportInput, fetcher: typeof fetch = fetch):
   const { body, type } = await reportBody(r);
   const res = await fetcher(REPORT_URL, {
     method: 'POST', body,
-    headers: { 'Content-Type': type, 'X-Report-Job': r.job?.id ?? '', 'X-Report-Helper': r.helperVersion ?? '' },
+    headers: {
+      'Content-Type': type, 'X-Report-Job': r.job?.id ?? '', 'X-Report-Helper': r.helperVersion ?? '',
+      // for the owner's list and alert: the job's kind and the plain line the player saw (URI-encoded: a header is Latin-1)
+      'X-Report-Kind': r.job?.kind ?? '', 'X-Report-Line': encodeURIComponent(Array.from(scrub(r.line)).slice(0, 200).join('')),
+      ...(r.test ? { 'X-Report-Test': '1' } : {}),
+    },
   });
   if (res.status === 429) throw new Error('the report was not sent: too many reports for now (429); try again in an hour');
   if (!res.ok) throw new Error(`the report was not sent (the site answered ${res.status}); try again in a minute`);

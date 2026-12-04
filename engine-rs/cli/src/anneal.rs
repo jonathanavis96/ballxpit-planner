@@ -150,6 +150,8 @@ pub(crate) fn ctx_of(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, o: &Value
     ctx.screen = o.get("screen").and_then(|x| x.as_bool()).unwrap_or(true);
     // the search's pocket guard (layout.py's CONF opts pocket_guard): search.rs Scorer::traps -> pocket::guard_traps
     ctx.pocket_guard = o.get("pocket_guard").and_then(|x| x.as_bool()).unwrap_or(false);
+    // the player walks to the launch (nothing writes it): hand aim keeps x within sim::WALK_X (layout.py --walk-to-launch)
+    ctx.walk_to_launch = o.get("walk_to_launch").and_then(|x| x.as_bool()).unwrap_or(false);
     // Gatherer's Huts (gatherer.rs): layout.py's CONF opts hut_aim {building id: degrees} and hut_aim_mode
     bxp_engine::gatherer::set_opts(&mut ctx, o);
     if let Some(n) = o.get("check_runs").and_then(|x| x.as_u64()) {
@@ -214,7 +216,10 @@ fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog
     let tune = if sim && rq["tune_launch"].as_bool().unwrap_or(true) {
         let xr = bxp_engine::sim::aim_launch_range(&ctx, &tiles);
         Some(Tune {
-            launch: bxp_engine::sim::reachable_launch(&bxp_engine::sim::full_launch(town, &launch), xr),
+            launch: bxp_engine::sim::reachable_launch(
+                &bxp_engine::sim::full_launch(town, &launch),
+                bxp_engine::sim::start_launch_range(&ctx, &tiles),
+            ),
             xr,
             mv: bxp_engine::sim::launch_move,
             // the staffing moves (opts staffing, on unless the request says false)

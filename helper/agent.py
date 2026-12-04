@@ -427,9 +427,11 @@ class AgentHost(RemoteHost):
 
     PLAYER_REFUSED = ("rec_start", "mem_trace_start")
 
+    record_ok = False  # a player asked for this job's recording (harvest.player_options, the site's Record this harvest)
+
     def call(self, op, payload=b"", timeout=60, **args):
-        if self.player and op in self.PLAYER_REFUSED:
-            raise HostError(f"{op} is never run on a player's own PC")
+        if self.player and op in self.PLAYER_REFUSED and not self.record_ok:
+            raise HostError(f"{op} is run on a player's own PC only when they ask for the recording")
         return self.conn.call(op, payload, timeout=timeout, **args)
 
     def stats(self):
@@ -721,10 +723,15 @@ class AgentHost(RemoteHost):
         return h["found"], data.decode("utf-8", "replace"), h.get("waited_ms")
 
     # --- the recorder (ffmpeg on the game PC, game monitor only)
-    def rec_start(self, name, secs):
-        out = self.join(self.work_dir(), name + ".mp4")
-        h, _ = self.call("rec_start", out=out, secs=int(secs), timeout=30)
-        return {"path": out, "spawn_unix_ms": h.get("spawn_unix_ms"), "start_unix_ms": h.get("start_unix_ms")}
+    def rec_start(self, name, secs, ffmpeg=None, venc=None, wait_start_ms=0, out=None):
+        """Record the game monitor (or, with no monitor named, the game window cut to its monitor) into the work folder,
+        or to `out` (the agent writes only under the user's profile). ffmpeg: the helper's own ffmpeg.exe (else the
+        game PC's on PATH); venc: its encoder arguments (else libx264)."""
+        out = out or self.join(self.work_dir(), name + ".mp4")
+        extra = {k: v for k, v in (("ffmpeg", ffmpeg), ("venc", venc)) if v}
+        h, _ = self.call("rec_start", out=out, secs=int(secs), wait_start_ms=int(wait_start_ms), timeout=30, **extra)
+        return {"path": out, "spawn_unix_ms": h.get("spawn_unix_ms"), "start_unix_ms": h.get("start_unix_ms"),
+                "rect": h.get("rect")}
 
     def rec_stop(self):
         h, _ = self.call("rec_stop", wait_ms=20000, timeout=60)

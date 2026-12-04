@@ -63,6 +63,8 @@ pub struct ScoreOpts {
     pub pocket_guard: bool,
     /// --wedge (JSON wedge): the wedge prototype (ScoreCtx.wedge).
     pub wedge: bool,
+    /// --walk-to-launch (JSON walkToLaunch): nothing writes the launch, the player walks to it (ScoreCtx.walk_to_launch).
+    pub walk_to_launch: bool,
     /// (JSON oneRun) one-run scoring (ScoreCtx.deterministic), in scripted aim and with a fixed frame time (frame_dt) only.
     /// None: on whenever it can be (score::one_run_default: helper aim = one exact run); Some(false) spreads the runs.
     pub one_run: Option<bool>,
@@ -121,6 +123,7 @@ impl ScoreOpts {
         o.frame_dt = g("frameDt").and_then(|x| x.as_f64()).filter(|v| v.is_finite() && *v > 0.0);
         o.pocket_guard = g("pocketGuard").and_then(|x| x.as_bool()).unwrap_or(false);
         o.wedge = g("wedge").and_then(|x| x.as_bool()).unwrap_or(false);
+        o.walk_to_launch = g("walkToLaunch").and_then(|x| x.as_bool()).unwrap_or(false);
         o.one_run = g("oneRun").and_then(|x| x.as_bool());
         o.frame_double = g("frameDouble").and_then(|x| x.as_f64()).filter(|v| (0.0..1.0).contains(v));
         o.frame_triple = g("frameTriple").and_then(|x| x.as_f64()).filter(|v| (0.0..1.0).contains(v));
@@ -208,6 +211,7 @@ pub fn ctx_for(gd: Arc<GameData>, town: Arc<Town>, o: &ScoreOpts) -> ScoreCtx {
     }
     ctx.pocket_guard = o.pocket_guard;
     ctx.wedge = o.wedge;
+    ctx.walk_to_launch = o.walk_to_launch;
     if let Some(on) = o.one_run {
         if !on {
             // the spread asked for: as before one-run scoring, the frame time only when given (else 1 / fps and its jitter)
@@ -785,7 +789,8 @@ pub fn search(
     let tune_of = |l: &Launch, staff: bool| {
         if sim && opts.tune_launch {
             let xr = aim_launch_range(&ctx, &tiles); // by hand: only where the player can walk the launcher
-            Some(Tune { launch: reachable_launch(&full_launch(&town, l), xr), xr, mv: launch_move, staff: if so.staff_moves && staff { crate::staffing::StaffMoves::new(&ctx, &l0) } else { None } })
+            let sr = crate::sim::start_launch_range(&ctx, &tiles); // hand aim starts where a walked search starts
+            Some(Tune { launch: reachable_launch(&full_launch(&town, l), sr), xr, mv: launch_move, staff: if so.staff_moves && staff { crate::staffing::StaffMoves::new(&ctx, &l0) } else { None } })
         } else {
             None
         }

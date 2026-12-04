@@ -332,14 +332,16 @@ pub fn launch_range(tiles: &Tiles) -> (f64, f64) {
 /// World x a player can walk the launcher to in harvest mode: BasePlayer.ClampPlayerPos (0x4F7900) keeps it one tile
 /// inside chunk 2 whatever land is owned: GetChunkBotLeft x (8 * 2 - 0.5) * 1.125 + 1.125 to GetChunkTopRight x
 /// (8 * 3 - 0.5) * 1.125 - 1.125 (tiles 16.5-22.5; notes/harvest-aim.md "What a player can reach"). Only moves are
-/// clamped: a launch the helper writes into the save (LastHarvestX) may stand anywhere on the bottom row.
+/// clamped: a launch written into the save (LastHarvestX: the helper, the site's new save) stands anywhere on the bottom
+/// row, and the player keeps it while aiming (MyUpdate sets the position only in its walk-axis branch).
 pub const WALK_X: (f64, f64) = (18.5625, 25.3125);
 
-/// The launch x a plan may use in the aim mode scored: by hand only where the player can walk the launcher
-/// (WALK_X), with the helper aiming the whole bottom row (launch_range). layout.aim_launch_range.
+/// The launch x a plan may use: the whole bottom row (launch_range) wherever the launch is written into the save (the
+/// helper, the site's new save), in either aim mode; only a hand-aim plan the player must walk to (ctx.walk_to_launch:
+/// nothing writes the launch) keeps within WALK_X. layout.start_launch.
 pub fn aim_launch_range(ctx: &ScoreCtx, tiles: &Tiles) -> (f64, f64) {
     let (lo, hi) = launch_range(tiles);
-    if ctx.aim.get() != AimMode::Human {
+    if ctx.aim.get() != AimMode::Human || !ctx.walk_to_launch {
         return (lo, hi);
     }
     let (a, b) = (lo.max(WALK_X.0), hi.min(WALK_X.1));
@@ -347,6 +349,23 @@ pub fn aim_launch_range(ctx: &ScoreCtx, tiles: &Tiles) -> (f64, f64) {
         (a, b)
     } else {
         (lo, hi) // a town without the lift's chunk (synthetic tests): nothing to narrow
+    }
+}
+
+/// Where a search's launch starts: in hand aim within the walkable x (WALK_X, as the walked search starts) even when the
+/// launch is written and may then move over the whole row (aim_launch_range), so the written search starts where the
+/// walked one does and only adds spots to it (the save's own launch outside WALK_X as the start lost 6-12 % on
+/// town-1613, both seeds); in helper aim the range itself.
+pub fn start_launch_range(ctx: &ScoreCtx, tiles: &Tiles) -> (f64, f64) {
+    let (lo, hi) = aim_launch_range(ctx, tiles);
+    if ctx.aim.get() != AimMode::Human {
+        return (lo, hi);
+    }
+    let (a, b) = (lo.max(WALK_X.0), hi.min(WALK_X.1));
+    if a <= b {
+        (a, b)
+    } else {
+        (lo, hi)
     }
 }
 
@@ -1233,6 +1252,38 @@ pub fn aim_report(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, bui
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hand_aim_keeps_to_the_walkable_x_only_when_the_player_walks_to_the_launch() {
+        use crate::gamedata::GameData;
+        use crate::layout::{ctx_for, ScoreOpts};
+        use crate::town::Town;
+        use std::path::PathBuf;
+        use std::sync::Arc;
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let (Ok(g), Ok(sv)) = (
+            std::fs::read_to_string(repo.join("web/app/src/data/gamedata.json")),
+            std::fs::read_to_string(repo.join("data/fixtures/bench/town-1819.json")),
+        ) else {
+            return;
+        };
+        let gd = Arc::new(GameData::from_json_str(&g).unwrap());
+        let town = Arc::new(Town::from_value(serde_json::from_str(&sv).unwrap()).unwrap());
+        let tiles = crate::geometry::owned_tiles(&town, &[]);
+        let row = launch_range(&tiles);
+        assert!(row.0 < WALK_X.0 && row.1 > WALK_X.1, "town-1819's bottom row is wider than the walkable x: {row:?}");
+        let range = |aim, walk| {
+            let o = ScoreOpts { aim: Some(aim), walk_to_launch: walk, ..Default::default() };
+            aim_launch_range(&ctx_for(gd.clone(), town.clone(), &o), &tiles)
+        };
+        // a written launch (the helper, the site's new save): the whole row, by hand too (the game starts the harvest
+        // there and only a walked step clamps it; the 4 Dec 05:46 cursor-aimed launch fired from x 9.93)
+        assert_eq!(range(AimMode::Human, false), row);
+        assert_eq!(range(AimMode::Scripted, false), row);
+        assert_eq!(range(AimMode::Scripted, true), row);
+        // nothing writes the launch: the player walks there, so only the walkable x
+        assert_eq!(range(AimMode::Human, true), WALK_X);
+    }
 
     #[test]
     fn reachable_launch_keeps_what_is_reachable_and_clamps_the_rest() {

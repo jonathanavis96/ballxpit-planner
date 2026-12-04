@@ -53,6 +53,10 @@ export interface HelperControls {
   video?: boolean;
   /** GET /api/job/<id>/report serves a job's bug report (a zip: its record, log and frames) */
   report?: boolean;
+  /** a harvest's options may ask for its recording (record: true): the game's monitor recorded, the read-only memory
+   *  trace kept and the replay check made, also on a player's own PC. Absent: an older helper, which records only in
+   *  the two-PC setup */
+  record?: boolean;
   /** the helper presses Escape (the game's pause menu) when a run is finished */
   done_escape?: boolean;
   /** Buy next's purchases with the player's own resources (POST /api/buy/check, /api/buy) */
@@ -105,6 +109,9 @@ export interface Job {
     recorded_launch?: { x_world: number; angle_deg: number; dx_tiles: number; dangle: number };
     /** harvest: the recording, as a path on the helper's PC (relative to its folder) or a URL */
     recording?: string; recording_trimmed?: string; downloads?: string;
+    /** harvest asked to be recorded (options.record): how much of it the simulator replays bounce for bounce, from its
+     *  memory trace (helper/replaycheck.py: trace_check exact), or why that was not made */
+    replay?: { exact?: number; game?: number; pct?: number | null; error?: string };
     /** harvest: every step's time, also when it failed */
     timings?: { step: string; secs: number | null; at: number | null }[];
     [k: string]: unknown;
@@ -224,13 +231,16 @@ export interface HarvestOptions {
   /** the fast harvest (1/25 s of game time a frame, FAST_HZ): the page simulates at it; left out: the helper's own setting */
   fast?: boolean;
   fps?: number;
+  /** record this harvest (the Record this harvest switch): the video of the game's monitor, the memory trace and the
+   *  replay check; left out: the helper's own default (a player's PC: not recorded) */
+  record?: boolean;
 }
 /** One button: the layout, launch and order are written when needed, and a closed game is started. */
 export const HARVEST_NOW: HarvestOptions = { apply_layout: true, launch_if_closed: true };
 /** The only options the page ever sends. Never model_aim (launch without a readable preview: the page launches only
- *  after the helper's aim check passed), any_order or mem_trace (the read-only memory trace stays the helper's own
- *  choice: off unless its PC sets BXP_MEM_TRACE=1, approved for the maintainer's own game only). */
-const HARVEST_KEYS = ['apply_layout', 'launch_if_closed', 'dry_run', 'force', 'fixed_frame', 'fast'] as const;
+ *  after the helper's aim check passed), any_order or mem_trace (the read-only memory trace comes with record, the
+ *  player's own Record this harvest switch, or the helper's own choice: BXP_MEM_TRACE=1). */
+const HARVEST_KEYS = ['apply_layout', 'launch_if_closed', 'dry_run', 'force', 'fixed_frame', 'fast', 'record'] as const;
 export function harvestBody(plan: Plan, options: HarvestOptions): { plan: Plan; options: HarvestOptions } {
   const o: HarvestOptions = {};
   for (const k of HARVEST_KEYS) if (typeof options[k] === 'boolean') o[k] = options[k];

@@ -16,10 +16,36 @@ on:
 permissions:
   contents: write
 jobs:
-  exe:
-    runs-on: windows-latest
+  # the recorder's ffmpeg.exe (packaging/ffmpeg/build.sh: gdigrab, Windows' H.264 encoder, mp4; LGPL, ~3 MB), cross-built
+  # once per change of its script
+  ffmpeg:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: cache
+        with:
+          path: build/ffmpeg
+          key: ffmpeg-${{ hashFiles('packaging/ffmpeg/build.sh') }}
+      - name: build
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq gcc mingw-w64 make nasm >/dev/null
+          packaging/ffmpeg/build.sh build/ffmpeg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg
+          path: build/ffmpeg/ffmpeg.exe
+          retention-days: 1
+  exe:
+    runs-on: windows-latest
+    needs: ffmpeg
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ffmpeg
+          path: build/ffmpeg
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -42,6 +68,25 @@ jobs:
       - name: the agent reads and clicks a window
         shell: pwsh
         run: python -m helper.agent_window_test
+      # a harvest a player asks to record (helper/recording.py): this runner's desktop recorded for 3 s with the GPU's
+      # H.264 encoder or Windows' software one (the job falls back the same way), then cut without re-encoding
+      - name: the recorder records
+        shell: pwsh
+        run: |
+          $ff = "$PWD\build\ffmpeg\ffmpeg.exe"
+          Write-Host "ffmpeg.exe: $((Get-Item $ff).Length) bytes"
+          $hw = python -c "from helper import recording; print(recording.MF_HARDWARE)"
+          $sw = python -c "from helper import recording; print(recording.MF_SOFTWARE)"
+          $ok = $false
+          foreach ($venc in @($hw, $sw)) {
+            $a = "-y -f gdigrab -framerate 30 -offset_x 0 -offset_y 0 -video_size 640x480 -draw_mouse 1 -i desktop -t 3 $venc `"$env:RUNNER_TEMP\rec.mp4`""
+            $p = Start-Process $ff -ArgumentList $a -NoNewWindow -Wait -PassThru -RedirectStandardError "$env:RUNNER_TEMP\ff.txt"
+            Write-Host "$venc -> exit $($p.ExitCode)"; Get-Content -Tail 5 "$env:RUNNER_TEMP\ff.txt"
+            if ($p.ExitCode -eq 0 -and (Get-Item "$env:RUNNER_TEMP\rec.mp4").Length -gt 1000) { $ok = $true; break }
+          }
+          if (-not $ok) { throw "the bundled ffmpeg recorded nothing" }
+          python -c "import sys; from helper import recording; recording.trim(sys.argv[1], sys.argv[2], 0.5, 2.5, ffmpeg=sys.argv[3])" "$env:RUNNER_TEMP\rec.mp4" "$env:RUNNER_TEMP\cut.mp4" $ff
+          if ((Get-Item "$env:RUNNER_TEMP\cut.mp4").Length -lt 500) { throw "the cut is empty" }
       - name: build
         env:
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
@@ -49,6 +94,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install "pyinstaller>=6.9,<7" "cryptography>=42"
           python packaging/stamp_version.py "$env:TAG"
+          $env:BXP_FFMPEG = "$PWD\build\ffmpeg\ffmpeg.exe"
           pyinstaller --noconfirm --clean --distpath dist --workpath build packaging/helper.spec
       # the site's Harvest buttons need a helper that can read the game's screen and run the engine: v0.2.6 and v0.2.7
       # were published without the first. harvest-check opens every file and package the harvest uses inside the .exe,

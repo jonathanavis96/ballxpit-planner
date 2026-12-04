@@ -1238,6 +1238,10 @@ a.hero-install { text-decoration: none; }
 .ah-switch.is-on .ah-knob { background: rgba(233, 184, 75, 0.35); }
 .ah-switch.is-on .ah-knob::after { transform: translateX(14px); background: var(--gold); }
 .ah-switch:disabled { opacity: 0.55; cursor: not-allowed; }
+/* Record this harvest, compact (the harvest's confirm in the top bar's panel) */
+.rec-row { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); margin: var(--s3) 0; color: var(--bone-2); font: 600 var(--t-s) / 1.2 var(--f-label); }
+.hn-replay { margin: var(--s3) 0; }
+.hn-replay b { color: var(--gold-2); font-variant-numeric: tabular-nums; }
 .ah-switch:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) { .ah-switch .ah-knob, .ah-switch .ah-knob::after { transition: none; } }
 @media (max-width: 640px) { .ah-head { grid-template-columns: 1fr; } }
