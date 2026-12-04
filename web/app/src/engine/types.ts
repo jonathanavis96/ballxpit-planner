@@ -20,6 +20,26 @@ export interface Plan {
   launch_exact?: LaunchExact;
   /** who staffs each planned Gold Mine (building id -> char type) */
   staff?: Record<number, string>;
+  /** who works each building of the save (building id -> char type, null: nobody); the helper writes it */
+  staffing?: Staffing;
+  staffing_changes?: StaffingChange[];
+  /** the characters launched, in launch order, after the staffing */
+  crew?: string[];
+}
+
+/** Building id -> the character working it (CharType name), null for nobody. A building not named keeps its worker. */
+export type Staffing = Record<string, string | null>;
+export interface StaffingChange { id: number; type: string; name: string; from: string | null; to: string | null }
+/** The search's choice of who works where and who launches, in launch order (absent: the engine does not choose). */
+export interface StaffPlan { staffing?: Staffing; staffingChanges?: StaffingChange[]; crew?: string[] }
+
+/** The staffing fields `o` has, and only those (an engine or an older plan may give none). */
+export function staffPlanOf(o: StaffPlan | null | undefined): StaffPlan {
+  return {
+    ...(o?.staffing && Object.keys(o.staffing).length ? { staffing: o.staffing } : {}),
+    ...(o?.staffingChanges ? { staffingChanges: o.staffingChanges } : {}),
+    ...(o?.crew?.length ? { crew: o.crew } : {}),
+  };
 }
 
 export interface ScoreOpts {
@@ -61,6 +81,8 @@ export interface ScoreOpts {
   harvestRuns?: number;
   /** Who works each planned Gold Mine, by building id (a search result's evaluation.sim.staff); wins over staffTypes. */
   staff?: Record<number, string>;
+  /** Who works each building of the save, as a search chose it (SearchResult.staffing): scored instead of the save's. */
+  staffing?: Staffing;
   /** What the player picked before the search (layout.py --goal): 'build' (construction first, the default: build
    *  points x4, every build site must get 8 points per harvest), 'mixed' (the derived values; every site reached),
    *  'resources' (resources first: gold and stone x4; every site reached). */
@@ -127,7 +149,7 @@ export interface HarvestSummary {
 }
 
 /** The simulated-harvest side of an evaluation (only with the in-browser engine). */
-export interface SimInfo {
+export interface SimInfo extends StaffPlan {
   /** the aim mode score.total is in */
   aimMode: AimMode;
   /** this layout's total in both aim modes (scores[aimMode] === score.total) */
@@ -377,7 +399,7 @@ export interface HandRate {
 }
 
 /** A layout a search has found so far, with the launch and Gold Mine staff it was scored at. */
-export interface FoundLayout {
+export interface FoundLayout extends StaffPlan {
   layout: Layout; planned: PlannedBuilding[]; launch?: WorldLaunch; staff?: Record<number, string>;
   /** the search's own score of it */
   total: number;
@@ -400,7 +422,7 @@ export interface SearchTiming {
   /** scoring the best layout for the result, after the searches */
   finishMs: number;
 }
-export interface SearchResult {
+export interface SearchResult extends StaffPlan {
   layout: Layout; planned: PlannedBuilding[];
   /** scored at the launch the search found (evaluation.sim.launch) */
   evaluation: Evaluation; iters: number; movesPerSec: number;

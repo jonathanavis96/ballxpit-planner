@@ -3,7 +3,7 @@ import { engine, PlanRefused } from '../engine';
 import type { Evaluation, PlanCheck } from '../engine';
 import { HelperError, type Backup, type CheckResult, type Helper } from '../helper/client';
 import { setDemoMode } from '../lib/demo';
-import { acceptProposal, backToResult, canGoBackToResult, currentPlan, demo, evaluation, fileName, go, harvestOptions, helperJob, helperStatus, jobToFollow, keptFound, layout, loadSave, map, original, originalSha1, planned, playMode, proposal, readyHelper, searching, refreshHelper, sendAsked, setPlayMode, trackJob, tuned } from '../state';
+import { acceptProposal, backToResult, canGoBackToResult, currentPlan, demo, evaluation, fileName, go, harvestOptions, helperJob, helperStatus, jobToFollow, keptFound, layout, loadSave, map, original, originalSha1, planned, playMode, proposal, readyHelper, searching, refreshHelper, sendAsked, setPlayMode, trackJob, tuned, workerChanges } from '../state';
 import { mapX } from '../lib/aimReach';
 import { LaunchPanel, launchInfoOf } from '../components/Launch';
 import { AutoHarvest } from '../components/AutoHarvest';
@@ -14,6 +14,7 @@ import { fmtSecs, harvestBlocker, harvestPlan, jobSeconds } from '../lib/harvest
 import { HandsOff } from '../components/HandsOff';
 import { AimView } from '../components/AimView';
 import { HarvestJob, JobSteps } from '../components/HarvestJob';
+import { changeWords } from '../lib/staffing';
 import { score as fmtScore, townOf, when } from '../lib/format';
 import { HandSteps } from '../components/HandSteps';
 
@@ -52,7 +53,9 @@ export function Apply() {
   // Send to game and Restore only for the helper in use, once it has answered (never the player's own in the demo)
   const hp = readyHelper.value;
   const moves = check?.changes ?? [];
-  const nothing = check?.ok && moves.length === 0;
+  // the helper and the downloaded save both write who works where (engine-rs writer.rs, as save_layout.py --staff)
+  const workers = workerChanges.value.length;
+  const nothing = check?.ok && moves.length === 0 && !workers;
 
   const downloadNew = async () => {
     setBusy(true); setError(null); setDone(null);
@@ -61,7 +64,7 @@ export function Apply() {
       download(r.bytes, 'meta1.yankai');
       const t = tuned.value;
       const li = t ? launchInfoOf(t, evaluation.value) : null;
-      setDone(`New save downloaded: ${r.changes.length} buildings move, nothing else changes.`
+      setDone(`New save downloaded: ${r.changes.length} buildings move${workers ? `, ${workers} ${workers === 1 ? 'building changes worker' : 'buildings change worker'}` : ''}, nothing else changes.`
         + (li ? ` Then harvest from x ${mapX(li.x_tile).toFixed(2)} on the map, aim ${li.angle_deg.toFixed(1)}° (see Launch for this layout): the save keeps its old launch.` : ''));
     } catch (e) {
       setError(e instanceof PlanRefused ? `The save writer refused this layout: ${e.message}` : (e as Error).message);
@@ -91,7 +94,7 @@ export function Apply() {
             </>
           ) : (
             <>
-              <p><b>{moves.length} of {m.buildings.length} buildings move.</b>{planned.value.length ? ` Planned buildings (${planned.value.length}) are built in the game.` : ''}
+              <p><b>{moves.length || !workers ? `${moves.length} of ${m.buildings.length} buildings move.` : 'No building moves.'}</b>{workers ? ` ${workers} ${workers === 1 ? 'building changes' : 'buildings change'} worker.` : ''}{planned.value.length ? ` Planned buildings (${planned.value.length}) are built in the game.` : ''}
                 {ev ? <> {fmtScore(townOf(ev.save))} → <b class="up">{fmtScore(townOf(ev.score))}</b> {ev.econ ? 'gold equivalents an hour' : 'points'}.</> : null}</p>
             </>
           )
@@ -100,13 +103,13 @@ export function Apply() {
         )}
         {error ? <p class="error" role="alert">{error}</p> : null}
       </section>
-      {hp ? <HarvestNow key={keyOf(hp)} h={hp} check={check} ev={ev} changes={moves.length} /> : null}
+      {hp ? <HarvestNow key={keyOf(hp)} h={hp} check={check} ev={ev} changes={moves.length} workers={workers} /> : null}
 
       {hp ? <HelperApply key={keyOf(hp)} h={hp} ok={!!check?.ok && !nothing} /> : nothing ? null : (
         <section class="apply-download" aria-labelledby="dl-h">
           <h2 id="dl-h">Without the helper: download and swap the file</h2>
           <div class="row">
-            <button type="button" class="btn btn-primary" disabled={!check?.ok || nothing || busy} onClick={downloadNew}>{busy ? 'Writing…' : 'Download new save'}</button>
+            <button type="button" class="btn btn-primary" disabled={!check?.ok || (!moves.length && !workers) || busy} onClick={downloadNew}>{busy ? 'Writing…' : 'Download new save'}</button>
             <button type="button" class="btn" disabled={!original.value} onClick={() => download(original.value!, `meta1-backup-${stamp()}.yankai`)}>Download my original (backup)</button>
           </div>
           {done ? <p class="ok" role="status">{done}</p> : null}
@@ -253,10 +256,12 @@ function HelperApply({ h, ok }: { h: Helper; ok: boolean }) {
 /** The one-button harvest (Fully automated): the helper's harvest job (helper/harvest.py) writes the layout, launch and
  *  worker order when the save needs them, starts the game, presses Continue, aims, launches and reads the save back.
  *  Disabled with the reason when it cannot run. A failed job shows the helper's message and is never retried here. */
-function HarvestNow({ h, check, ev, changes }: { h: Helper | null; check: PlanCheck | null; ev: Evaluation | null;
+function HarvestNow({ h, check, ev, changes, workers }: { h: Helper | null; check: PlanCheck | null; ev: Evaluation | null;
   /** buildings the plan moves: some, and the button sends the layout too */
-  changes: number }) {
-  const send = changes > 0;
+  changes: number;
+  /** buildings whose worker the plan changes */
+  workers: number }) {
+  const send = changes > 0 || workers > 0;
   const tracked = h && helperJob.value?.h === h ? helperJob.value : null;
   const job = tracked?.job ?? null;
   const mine = job?.kind === 'harvest' ? job : null;
@@ -336,7 +341,7 @@ function HarvestNow({ h, check, ev, changes }: { h: Helper | null; check: PlanCh
       ) : null}
       {confirm && h ? (
         <div class="confirm" role="alertdialog" aria-labelledby="hn-cf" tabIndex={-1} ref={asked ? focusOnce : undefined}>
-          <p id="hn-cf"><b>{send ? `Send this layout (${changes} buildings move) and harvest now?` : 'Harvest with this layout now?'}</b> {h.mock
+          <p id="hn-cf"><b>{send ? `Send this layout (${changeWords(changes, workers)}) and harvest now?` : 'Harvest with this layout now?'}</b> {h.mock
             ? 'This is the demo: the simulated helper plays the job through; nothing is written and no game is touched.'
             : 'The game is closed normally if it runs and the save folder is backed up before anything is written. The helper then clicks in the game window on its own: leave the mouse alone until it is done.'}</p>
           <div class="row">

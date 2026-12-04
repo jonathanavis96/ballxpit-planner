@@ -6,7 +6,7 @@ use bxp_engine::gamedata::GameData;
 use bxp_engine::geometry::{layout_of, validate};
 use bxp_engine::layout::{self as lay, ScoreOpts, SearchOpts};
 use bxp_engine::town::{Layout, Town};
-use bxp_engine::writer::{build_save, load_plan, WriteError};
+use bxp_engine::writer::{build_save_with, load_plan, load_staffing, WriteError};
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -148,15 +148,26 @@ impl WasmEngine {
     }
 
     /// writeSave(original, plan): the new bytes; the change list via `lastChanges`. Throws "PlanRefused: ..." on refusal.
+    /// A plan with a staffing ({building id: CharType | null}) also writes who works where (writer::build_save_with, as
+    /// save_layout.py --staff), so the download holds the workers the search scored; `staff` is then the list of
+    /// buildings whose worker changed (save_layout.py report["staff"]), else null.
     #[wasm_bindgen(js_name = writeSave)]
     pub fn write_save(&self, original: &[u8], plan_json: &str) -> Result<WriteOut, JsValue> {
         let plan = parse(plan_json)?;
-        let r = load_plan(&plan).and_then(|p| build_save(&self.gd, original, &p.target, &p.types, None));
+        let r = load_plan(&plan).and_then(|p| {
+            let (staff, planned) = load_staffing(&plan)?;
+            build_save_with(&self.gd, original, &p.target, &p.types, None, staff.as_ref(), &planned)
+        });
         match r {
             Ok(r) => Ok(WriteOut {
                 bytes: r.bytes,
                 changes: json!(r.moved.iter().map(|m| json!({"id": m.id, "type": m.ty, "from": m.from, "to": m.to})).collect::<Vec<_>>()).to_string(),
                 n_buildings: r.n_buildings,
+                staff: json!({
+                    "changes": r.staff.as_ref().map(|s| s.iter().map(|c| c.to_json()).collect::<Vec<_>>()),
+                    "skipped": r.staff_skipped,
+                })
+                .to_string(),
             }),
             Err(WriteError::Refused(m)) => Err(JsValue::from_str(&format!("PlanRefused: {}", m))),
             Err(WriteError::Other(m)) => Err(JsValue::from_str(&m)),
@@ -282,6 +293,11 @@ impl WasmEngine {
                         "launch": f.launch,
                         "staff": Value::Object(f.staff.iter().map(|(k, v)| (k.to_string(), json!(v))).collect()),
                     });
+                    if let Some((jobs, changes, crew)) = &f.staffing {
+                        msg[key]["staffing"] = jobs.clone();
+                        msg[key]["staffingChanges"] = changes.clone();
+                        msg[key]["crew"] = crew.clone();
+                    }
                 }
                 if let Ok(v) = on_progress.call1(&this, &JsValue::from_str(&msg.to_string())) {
                     if v.as_bool() == Some(true) {
@@ -332,6 +348,7 @@ pub struct WriteOut {
     bytes: Vec<u8>,
     changes: String,
     n_buildings: usize,
+    staff: String,
 }
 
 #[wasm_bindgen]
@@ -347,5 +364,10 @@ impl WriteOut {
     #[wasm_bindgen(getter, js_name = nBuildings)]
     pub fn n_buildings(&self) -> usize {
         self.n_buildings
+    }
+    /// {"changes": [{id, type, name, from, to}] | null (no staffing in the plan), "skipped": [planned ids]} as JSON.
+    #[wasm_bindgen(getter)]
+    pub fn staff(&self) -> String {
+        self.staff.clone()
     }
 }

@@ -24,6 +24,7 @@ pub const PROTOCOL: u32 = 2;
 /// | `pocket-guard` | a new best that traps a worker is not kept (opts pocket_guard) |
 /// | `cover-traps` | the score's trap check and cover slots (opts trap_bounces, cover_slot_share; rules::cover_slots) |
 /// | `gatherer-hut` | the Gatherer's Hut mini-harvest (tools/gatherer_hut.py's relations layer; gatherer.rs) |
+/// | `staffing` | the launch may carry who works the Gold Mines, and the search changes it (opts staffing; staffing.rs) |
 /// Every rule since rust-search-2 (3 Dec): the rules of 3 Dec in #59 (parity_check --engines rust 0 FAIL), the
 /// Gatherer's Hut after them.
 pub const RULES: &[&str] = &[
@@ -39,4 +40,5 @@ pub const RULES: &[&str] = &[
     "pocket-guard",
     "cover-traps",
     "gatherer-hut",
+    "staffing",
 ];

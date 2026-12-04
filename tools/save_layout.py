@@ -2,7 +2,7 @@
 """Write a town layout straight into a BALL x PIT save (meta1.yankai), by patching values in place.
 
 Usage:
-    python3 tools/save_layout.py write --save IN.yankai --plan PLAN.json --out OUT.yankai [--launch] [--order] [--hut-aim]
+    python3 tools/save_layout.py write --save IN.yankai --plan PLAN.json --out OUT.yankai [--launch] [--order] [--hut-aim] [--staff]
     python3 tools/save_layout.py check --save IN.yankai --plan PLAN.json [--launch]  # validate + list, write nothing
     python3 tools/save_layout.py selftest [--save PATH ...]                 # proof of safety (see selftest())
 
@@ -19,6 +19,9 @@ direction from the plan's "hut_aim" ({id: degrees}, tools/gatherer_hut.py via to
 Buildings[].LauncherAimDir (a UnityEngine.Vector2, the unit vector (cos, sin)), kIdleLauncher buildings only
 (approved 2026-12-03 10:10), plus ShouldRecalculateLaunchers = true when a direction changes, so the game recomputes
 the hut's LauncherHitBuildings at load (notes/gatherer-hut.md). Planned huts (not built yet) are skipped.
+With --staff the plan's "staffing" ({building id: CharType name or null}) is written as the game stores a job, on both
+sides: Buildings[].WorkerChar and the character's CurState, WorkerBuildingId and WorkerBuildingType (approved 2026-12-04
+05:5x). Buildings it does not name keep their worker; a plan without it (or an empty one) writes nothing.
 
 What changes in the file (read from the game's code, see notes/save-writing.md):
   Buildings[i].X, .Y (float32 world centre) and .Rotation (int32) for every building whose position changes,
@@ -76,8 +79,12 @@ AUTHORIZED_FIELDS = {
     "LastHarvestAim": "the harvest launch (--launch), 2026-12-02 16:10",
     "CharWorkerOrder": "the worker order (--order), 2026-12-02 18:40",
     "Buildings[].LauncherAimDir": "a Gatherer's Hut's direction (--hut-aim, kIdleLauncher buildings only), 2026-12-03 10:10",
+    **{f: "which character works each building (--staff), 2026-12-04 05:5x" for f in (
+        "Buildings[].WorkerChar", "Chars[].CurState", "Chars[].WorkerBuildingId", "Chars[].WorkerBuildingType")},
 }
 HUT_TYPE = "kIdleLauncher"  # Gatherer's Hut: the only building whose LauncherAimDir the writer may change
+CHAR_IDLE, CHAR_WORKING, CHAR_MOON = 0, 1, 2  # CharMetaInst.CurState
+NEVER_WORKS = "kInfluencer"  # the game never lets this character work a building
 
 
 # ----------------------------------------------------------------------------------------------- parsing
@@ -217,7 +224,7 @@ def load_plan(path_or_obj):
         for b in d["buildings"]:
             target[b["id"]] = (b["x"], b["y"], b.get("rotation", 0))
             types[b["id"]] = b["type"]
-    elif "launch_exact" in d or "hut_aim" in d:  # a launch-only or hut-direction-only plan: no building moves
+    elif "launch_exact" in d or "hut_aim" in d or "staffing" in d:  # no building moves
         pass
     else:
         raise SaveError("plan has neither 'final' nor 'moves'")
@@ -328,11 +335,15 @@ def load_hut_aim(path_or_obj):
         if bid in aims:
             raise SaveError(f"hut_aim names building {bid} twice")
         aims[bid] = deg
+    return aims, planned_ids(d)
+
+
+def planned_ids(d):
+    """Ids of a plan's buildings that are not built yet."""
     try:
-        planned = {int(e["id"]) for e in d.get("final") or [] if e.get("planned")}
+        return {int(e["id"]) for e in d.get("final") or [] if e.get("planned")}
     except (KeyError, TypeError, ValueError):
         raise SaveError("a planned entry of the plan's 'final' has no numeric id")
-    return aims, planned
 
 
 def check_hut_aim(root, aims, planned=()):
@@ -370,6 +381,137 @@ def check_hut_aim(root, aims, planned=()):
             a = radians(deg)
             out[bid] = (f32(cos(a)), f32(sin(a)))
     return out
+
+
+def load_staffing(path_or_obj):
+    """({id: CharType name or None}, {planned ids}) from a plan's "staffing" (tools/layout.py), or (None, {planned ids})
+    when the plan has none or an empty one (older plans): nothing is written then."""
+    d = json.load(open(path_or_obj)) if isinstance(path_or_obj, str) else path_or_obj
+    st = d.get("staffing") if isinstance(d, dict) else None
+    if st is None or st == {}:
+        return None, planned_ids(d) if isinstance(d, dict) else set()
+    if not isinstance(st, dict):
+        raise SaveError("the plan's staffing must be {building id: character type name or null}")
+    out = {}
+    for k, v in st.items():
+        try:
+            bid = int(k)
+        except (TypeError, ValueError):
+            raise SaveError(f"bad staffing entry {k!r}: {v!r} (it needs a building id)")
+        if v is not None and not isinstance(v, str):
+            raise SaveError(f"bad staffing entry {k!r}: {v!r} (it needs a character type name or null)")
+        if bid in out:
+            raise SaveError(f"staffing names building {bid} twice")
+        out[bid] = v
+    return out, planned_ids(d)
+
+
+def char_name(v):
+    from enums import CHAR_TYPE
+    return CHAR_TYPE[v] if 0 <= v < len(CHAR_TYPE) else f"character {v}"
+
+
+def save_chars(root):
+    """Chars[], each at the index of its own CharType, or SaveError."""
+    chars = arr(root.get("Chars"))
+    if not isinstance(chars, list) or not all(isinstance(c, dict) and c.get("Type") == i for i, c in enumerate(chars)):
+        raise SaveError("Chars is not a list with one entry per character type, in order")
+    return chars
+
+
+def check_jobs(root):
+    """Every job in the save must agree on both sides, as the game's load checks it (SaveMgr.LoadMetaInSlot resets a
+    building's WorkerChar unless that character is kWorking at that building) and the other way round; else SaveError."""
+    chars = save_chars(root)
+    by_id = {b["Id"]: b for b in buildings(root)}
+    for bid, b in by_id.items():
+        v = b["WorkerChar"]
+        if v == -1:
+            continue
+        if not 0 <= v < len(chars):
+            raise SaveError(f"building {bid} has worker {v}, which is no character of the save")
+        if chars[v]["CurState"] != CHAR_WORKING or chars[v]["WorkerBuildingId"] != bid:
+            raise SaveError(f"building {bid} has worker {char_name(v)}, but that character's own record is state "
+                            f"{chars[v]['CurState']} at building {chars[v]['WorkerBuildingId']}")
+    for v, c in enumerate(chars):
+        bid = c["WorkerBuildingId"]
+        if c["CurState"] == CHAR_WORKING or (c["CurState"] == CHAR_IDLE and bid != -1):
+            if bid not in by_id or by_id[bid]["WorkerChar"] != v:
+                raise SaveError(f"{char_name(v)}'s own record is state {c['CurState']} at building {bid}, but that "
+                                "building does not have it as its worker")
+
+
+def check_staffing(root, staffing, planned=()):
+    """{id: CharType int, -1 = nobody} the writer will store for the buildings the plan names, or SaveError. Buildings
+    not in the save are left out when planned (not built yet) or when the plan has nobody there."""
+    from enums import BUILDING_STATE, CHAR_TYPE
+    check_jobs(root)
+    chars = save_chars(root)
+    order = list(arr(root["CharWorkerOrder"]))
+    by_id = {b["Id"]: b for b in buildings(root)}
+    out, named = {}, {}
+    for bid, c in sorted(staffing.items()):
+        v = -1
+        if c is not None:
+            if c not in CHAR_TYPE or CHAR_TYPE.index(c) >= len(chars):
+                raise SaveError(f"unknown character type {c!r} in the staffing")
+            v = CHAR_TYPE.index(c)
+            if v in named:
+                raise SaveError(f"{c} is named at two buildings in the staffing ({named[v]} and {bid})")
+            named[v] = bid
+        if bid not in by_id:
+            if bid in planned or v == -1:
+                continue
+            raise SaveError(f"staffing names building {bid}, which is not in the save")
+        out[bid] = v
+        if v == -1:
+            continue
+        b = by_id[bid]
+        t = BUILDING_TYPE[b["Type"]]
+        if "IsWorkstation" not in ((B.get(t, {}).get("native") or {}).get("flags") or []):
+            raise SaveError(f"staffing puts {c} at building {bid} ({t}), where nobody can work")
+        if b["CurState"] == BUILDING_STATE.index("kScaffold"):
+            raise SaveError(f"staffing puts {c} at building {bid} ({t}), which is not built yet (a scaffold)")
+        if c == NEVER_WORKS:
+            raise SaveError(f"{c} can never work a building")
+        if chars[v].get("IsUnlocked") is not True:
+            raise SaveError(f"{c} is not unlocked in the save")
+        if chars[v]["CurState"] == CHAR_MOON:
+            raise SaveError(f"{c} is on the moon and cannot work a building")
+        if v not in order:
+            raise SaveError(f"{c} is not in the save's worker list {[char_name(x) for x in order]}")
+    for bid, b in by_id.items():
+        if bid not in out and b["WorkerChar"] != -1 and b["WorkerChar"] in out.values():
+            raise SaveError(f"{char_name(b['WorkerChar'])} works at building {bid}, which the staffing does not name, "
+                            f"and the staffing puts it at building {named[b['WorkerChar']]}")
+    return out
+
+
+def staffing_jobs(root, want):
+    """{CharType int: new building id, -1 = none} of the characters whose job a checked staffing changes."""
+    new = {v: bid for bid, v in want.items() if v != -1}
+    old = {b["WorkerChar"]: b["Id"] for b in buildings(root) if b["WorkerChar"] != -1}
+    out = {v: new.get(v, -1) for v, bid in old.items() if bid in want and new.get(v) != bid}
+    out.update({v: bid for v, bid in new.items() if old.get(v) != bid})
+    return out
+
+
+def staffing_changes(root, staffing, planned=()):
+    """[{"id", "type", "name", "from", "to"}] of the buildings whose worker differs from the plan's, or SaveError."""
+    want = check_staffing(root, staffing, planned)
+    nm = lambda v: None if v == -1 else char_name(v)  # noqa: E731
+    out = []
+    for b in buildings(root):
+        if b["Id"] in want and want[b["Id"]] != b["WorkerChar"]:
+            t = BUILDING_TYPE[b["Type"]]
+            out.append({"id": b["Id"], "type": t, "name": B.get(t, {}).get("name"), "from": nm(b["WorkerChar"]),
+                        "to": nm(want[b["Id"]])})
+    return out
+
+
+def staffing_text(changes):
+    """One line for a list of staffing changes."""
+    return ", ".join(f"{c['name']} #{c['id']} {c['from'] or 'nobody'} -> {c['to'] or 'nobody'}" for c in changes)
 
 
 def resolve(root, target, types=None, strict_ids=True):
@@ -416,18 +558,20 @@ def check_layout(root, final):
 
 # ----------------------------------------------------------------------------------------------- writing
 
-def build(data, target, types=None, launch=None, order=None, hut_aim=None, planned=()):
+def build(data, target, types=None, launch=None, order=None, hut_aim=None, planned=(), staff=None):
     """Return (new_bytes, report). Raises SaveError when the plan is unsafe or the result fails verification.
     launch: (x_world, (ax, ay)) to store in LastHarvestX / LastHarvestAim, or None to leave them.
     order: CharType names to launch first (CharWorkerOrder, approved 2026-12-02 18:40), or None to leave it.
     hut_aim: {id: degrees} for Gatherer's Huts (Buildings[].LauncherAimDir, approved 2026-12-03 10:10), or None;
-    planned: plan ids not built yet (a hut_aim for one is skipped)."""
+    planned: plan ids not built yet (a hut_aim or a worker for one is skipped).
+    staff: {id: CharType name or None} (which character works each building, approved 2026-12-04 05:5x), or None."""
     from enums import CHAR_TYPE
     root = parse(data)
     final = resolve(root, target, types)
     want_launch = check_launch(root, launch) if launch is not None else None
     want_order = check_order(root, order) if order is not None else None
     want_huts = check_hut_aim(root, hut_aim, planned) if hut_aim is not None else None
+    want_staff = check_staffing(root, staff, planned) if staff is not None else None
     cur = current_layout(root)
     out = bytearray(data)
     patched = []  # (offset, size) of every value written
@@ -501,10 +645,31 @@ def build(data, target, types=None, launch=None, order=None, hut_aim=None, plann
             rep_huts.append({"id": bid, "from": list(old),
                              "from_deg": degrees(atan2(old[1], old[0])) if (old[0] or old[1]) else None,
                              "to": [ax, ay], "to_deg": degrees(atan2(ay, ax)), "changed": bid in aimed})
+    rep_staff = None
+    if want_staff is not None:
+        rep_staff = staffing_changes(root, staff, planned)
+
+        def put(node, what, key, val):
+            p, entry = node.get("$off", {}).get(key, (None, None))
+            fmt = {"WorkerChar": "<i", "WorkerBuildingId": "<i"}.get(key, "<Q")
+            if entry != (23 if fmt == "<i" else 29):
+                raise SaveError(f"{what}: {key} is entry type {entry}, not the one the game writes")
+            struct.pack_into(fmt, out, p, val)
+            patched.append((p, SCALAR_SIZE[entry]))
+        for bid, v in want_staff.items():
+            if by_id[bid]["WorkerChar"] != v:
+                put(by_id[bid], f"building {bid}", "WorkerChar", v)
+        for v, bid in staffing_jobs(root, want_staff).items():  # as CharMetaInst.SetWorking / RemoveFromWorkstation
+            c = save_chars(root)[v]
+            put(c, char_name(v), "CurState", CHAR_WORKING if bid != -1 else CHAR_IDLE)
+            put(c, char_name(v), "WorkerBuildingId", bid)
+            if bid != -1:
+                put(c, char_name(v), "WorkerBuildingType", by_id[bid]["Type"])
     out = bytes(out)
-    verify(data, out, final, patched, bool(moved), want_launch, want_order, want_huts, bool(aimed))
+    verify(data, out, final, patched, bool(moved), want_launch, want_order, want_huts, bool(aimed), want_staff)
     return out, {"moved": moved, "n_buildings": len(final), "launch": rep_launch, "order": rep_order,
-                 "hut_aim": rep_huts}
+                 "hut_aim": rep_huts, "staff": rep_staff,
+                 "staff_skipped": sorted(set(staff or ()) - set(want_staff or ()))}
 
 
 def strip(node):
@@ -536,11 +701,12 @@ def tree_diff(a, b, path="", out=None):
     return out
 
 
-def authorized_bytes(root, moved, launch, order, huts=()):
+def authorized_bytes(root, moved, launch, order, huts=(), staff=None):
     """{field: set of byte offsets} of the value bytes of the AUTHORIZED_FIELDS a write may change, read from the
     original save's own offsets (not from what build() says it patched): the positions always (an unmoved building is
     rewritten with its own bytes), ShouldRecalculateLaunchers when something moved, the launch and the worker order
-    only when asked for, and LauncherAimDir only of the huts asked for that the save itself says are Gatherer's Huts."""
+    only when asked for, and LauncherAimDir only of the huts asked for that the save itself says are Gatherer's Huts. staff ({id: CharType int}):
+    WorkerChar only of the buildings named, the character fields only of the characters whose job changes."""
     out = {f: set() for f in AUTHORIZED_FIELDS}
     for b in buildings(root):
         for k in ("X", "Y", "Rotation"):
@@ -561,13 +727,24 @@ def authorized_bytes(root, moved, launch, order, huts=()):
         if b["Id"] in huts and BUILDING_TYPE[b["Type"]] == HUT_TYPE:
             for q, _ in b["LauncherAimDir"]["$ioff"].values():
                 out["Buildings[].LauncherAimDir"].update(range(q, q + 4))
+    if staff:
+        for b in buildings(root):
+            if b["Id"] in staff:
+                p, e = b["$off"]["WorkerChar"]
+                out["Buildings[].WorkerChar"].update(range(p, p + SCALAR_SIZE[e]))
+        chars = save_chars(root)
+        for v, bid in staffing_jobs(root, staff).items():
+            for k in ("CurState", "WorkerBuildingId") + (("WorkerBuildingType",) if bid != -1 else ()):
+                p, e = chars[v]["$off"][k]
+                out[f"Chars[].{k}"].update(range(p, p + SCALAR_SIZE[e]))
     return out
 
 
-def verify(old, new, final, patched, moved, launch=None, order=None, huts=None, aimed=False):
+def verify(old, new, final, patched, moved, launch=None, order=None, huts=None, aimed=False, staff=None):
     """Independent re-read of the output with the plain odin reader. launch: float32 (x, ax, ay) written, or None.
     order: the CharWorkerOrder ints written, or None. huts: {id: float32 (ax, ay)} written into Gatherer's Huts'
-    LauncherAimDir, or None; aimed: a hut's direction changed (ShouldRecalculateLaunchers may be set)."""
+    LauncherAimDir, or None; aimed: a hut's direction changed (ShouldRecalculateLaunchers may be set). staff: {id: CharType int, -1 = nobody} of
+    the buildings whose worker the plan names, or None."""
     if len(old) != len(new):
         raise SaveError("size changed")
     changed = [i for i in range(len(old)) if old[i] != new[i]]
@@ -578,7 +755,7 @@ def verify(old, new, final, patched, moved, launch=None, order=None, huts=None, 
     if stray:
         raise SaveError(f"{len(stray)} bytes changed outside the patched values, first at {stray[0]}")
     root_old = parse(old)
-    auth = authorized_bytes(root_old, moved or aimed, launch is not None, order is not None, set(huts or ()))
+    auth = authorized_bytes(root_old, moved or aimed, launch is not None, order is not None, set(huts or ()), staff)
     every = set().union(*auth.values())
     outside = [i for i in changed if i not in every]
     if outside:
@@ -604,6 +781,10 @@ def verify(old, new, final, patched, moved, launch=None, order=None, huts=None, 
         ok_paths |= {f".CharWorkerOrder.$array[{i}]" for i in range(len(order))}
     for bid in huts or ():
         ok_paths |= {f".Buildings.$array[{blds_a[bid]}].LauncherAimDir.$items[{j}]" for j in (0, 1)}
+    if staff:
+        ok_paths |= {f".Buildings.$array[{blds_a[bid]}].WorkerChar" for bid in staff}
+        ok_paths |= {f".Chars.$array[{v}].{k}" for v in staffing_jobs(a, staff)
+                     for k in ("CurState", "WorkerBuildingId", "WorkerBuildingType")}
     bad = [d for d in tree_diff(a, b) if d[0] not in ok_paths]
     if bad:
         raise SaveError(f"unexpected changes in the parsed tree: {bad[:5]}")
@@ -626,6 +807,19 @@ def verify(old, new, final, patched, moved, launch=None, order=None, huts=None, 
                     raise SaveError(f"building {x['Id']} is not a Gatherer's Hut: its LauncherAimDir may not change")
                 if tuple(y["LauncherAimDir"]["$items"]) != tuple(huts[x["Id"]]):
                     raise SaveError(f"Gatherer's Hut {x['Id']}: direction read back differs from the plan's")
+    if staff is not None:
+        check_jobs(b)  # both sides of every job in the whole save, by the game's own load rule
+        jobs = staffing_jobs(a, staff)
+        by_b = {x["Id"]: x for x in arr(b["Buildings"])}
+        for bid, v in staff.items():
+            if by_b[bid]["WorkerChar"] != v:
+                raise SaveError(f"building {bid}: worker read back differs from the plan's")
+        for v, (x, y) in enumerate(zip(save_chars(a), save_chars(b))):
+            bid = jobs.get(v)
+            want = (x["CurState"], x["WorkerBuildingId"], x["WorkerBuildingType"]) if bid is None else (
+                (CHAR_IDLE, -1, x["WorkerBuildingType"]) if bid == -1 else (CHAR_WORKING, bid, by_b[bid]["Type"]))
+            if (y["CurState"], y["WorkerBuildingId"], y["WorkerBuildingType"]) != want:
+                raise SaveError(f"{char_name(v)}: job read back differs from the plan's")
     got = {x["Id"]: grid_pos(x) for x in arr(b["Buildings"])}
     if got != final:
         diff = {k: (got.get(k), final.get(k)) for k in set(got) | set(final) if got.get(k) != final.get(k)}
@@ -718,6 +912,11 @@ def selftest(saves):
         bases = [("current", data, root, before)]
         if pre:
             pre_target = park_new(root, load_plan(pre)[0])
+            if set(pre_target) != set(cur):  # a grown town: no free tile to park every newer building in
+                print(f"note: pre-layout positions skipped ({len(set(cur) - set(pre_target))} newer buildings have no "
+                      "free tiles to park in)")
+                pre_target = None
+        if pre and pre_target is not None:
             try:
                 pre_data, rep = build(data, pre_target)
                 prep = os.path.join(tmp, "pre.yankai")
@@ -798,6 +997,8 @@ def selftest(saves):
         selftest_order(data, root, cur, before, tmp, report)
         # 8. a Gatherer's Hut's direction (Buildings[].LauncherAimDir)
         selftest_hut(data, root, cur, before, tmp, report)
+        # 9. which character works each building (Buildings[].WorkerChar and the character's own side)
+        selftest_staff(data, root, cur, before, tmp, report)
     print(f"{'ALL PASS' if not fails else f'{fails} FAILED'}")
     return fails == 0
 
@@ -1059,6 +1260,134 @@ def selftest_hut(data, root, cur, before, tmp, report):
     return 0
 
 
+def selftest_staff(data, root, cur, before, tmp, report):
+    """The staffing writer: identity, a swap, an idle character in for a worker, a building emptied, each read back by
+    decode_save.py and written back; with the order and a launch in one write; refusals. Returns 0 (report() counts)."""
+    from enums import BUILDING_STATE, CHAR_TYPE
+    chars, order = save_chars(root), list(arr(root["CharWorkerOrder"]))
+    own = {b["Id"]: char_name(b["WorkerChar"]) if b["WorkerChar"] != -1 else None for b in buildings(root)
+           if "IsWorkstation" in ((B[BUILDING_TYPE[b["Type"]]].get("native") or {}).get("flags") or [])
+           and b["CurState"] != BUILDING_STATE.index("kScaffold")}
+    busy = [bid for bid, c in own.items() if c]
+    idle = [char_name(v) for v in order if chars[v]["CurState"] == CHAR_IDLE and chars[v]["IsUnlocked"]
+            and char_name(v) != NEVER_WORKS]
+    if len(busy) < 2 or not idle:
+        print("   (staffing test skipped: the save has fewer than two worked buildings, or no idle character)")
+        return 0
+    b1, b2 = busy[:2]
+    c1, c2 = own[b1], own[b2]
+    out, rep = build(data, {}, staff=own)
+    report(out == data and rep["staff"] == [], f"own staffing ({len(busy)} worked buildings) -> byte-identical file")
+    out, rep = build(data, {}, staff={})
+    report(out == data and rep["staff"] == [], "empty staffing -> byte-identical file")
+    report(load_staffing({"final": []})[0] is None and load_staffing({"staffing": {}})[0] is None,
+           "a plan without staffing, or with an empty one, asks for nothing")
+    cases = (("two workers swapped", {b1: c2, b2: c1}),
+             ("an idle character in for a worker (who goes idle)", {b1: idle[0]}),
+             ("a building emptied", {b1: None}),
+             ("a worker moved, an idle one in its place", {b1: c2, b2: idle[0]}))
+    for label, want in cases:
+        plan = {"staffing": {str(k): v for k, v in want.items()}}
+        out, rep = build(data, load_plan(plan)[0], staff=load_staffing(plan)[0])
+        diff = {i for i in range(len(data)) if data[i] != out[i]}
+        auth = authorized_bytes(root, False, False, False, (), check_staffing(root, want))
+        mine = set().union(*(v for f, v in auth.items() if "Worker" in f or f == "Chars[].CurState"))
+        outp = os.path.join(tmp, "staff.yankai")
+        open(outp, "wb").write(out)
+        after = decode_json(outp, tmp)
+        probs = [p for p in decoder_diff({**before, "chars": None}, {**after, "chars": None}, cur)
+                 if p not in {f"building {bid}.worker_char changed" for bid in want}]
+        dec = {b["id"]: b.get("worker_char") for b in after["buildings"]}
+        wchars = {c["worker_building_id"]: c for c in after["chars"] if c["state"] == "kWorking"}
+        agree = {bid: c for bid, c in dec.items() if c} == {bid: c["type"] for bid, c in wchars.items()} and all(
+            c["worker_building_type"] == next(b["type"] for b in after["buildings"] if b["id"] == bid)
+            for bid, c in wchars.items())
+        changed = {c for pair in ((x["from"], x["to"]) for x in rep["staff"]) for c in pair if c}
+        rest = all(x == y for x, y in zip(before["chars"], after["chars"]) if x["type"] not in changed)
+        report(not probs and agree and rest and diff and diff <= mine and len(out) == len(data)
+               and all(dec[bid] == c for bid, c in want.items()) and current_launch(parse(out)) == current_launch(root)
+               and [x["id"] for x in rep["staff"]] == [b["Id"] for b in buildings(root) if b["Id"] in want],
+               f"staffing, {label}: {len(diff)} bytes changed, all in the named jobs; decode_save.py's buildings and "
+               "characters agree; the rest unchanged" + ("" if not probs else f": {probs[:5]}"))
+        back, _ = build(out, {}, staff={bid: own[bid] for bid in want})
+        left = {i for i in range(len(data)) if data[i] != back[i]}
+        was = {p + k for v, c in enumerate(chars) if c["CurState"] != CHAR_WORKING
+               for p in [c["$off"]["WorkerBuildingType"][0]] for k in range(8)}
+        report(left <= was, f"staffing, {label}: writing the save's own staffing back restores every byte"
+               + (f" except the WorkerBuildingType ({len(left)} byte) of a character that is idle again, left as the "
+                  "game leaves it" if left else ""))
+    # with the order and a launch in one write
+    names = [char_name(v) for v in order]
+    lo, hi = launch_range(root)
+    out, rep = build(data, {}, None, ((lo + hi) / 2, (0.0, 1.0)), names[::-1], staff={b1: c2, b2: c1})
+    r = parse(out)
+    rb = {b["Id"]: b["WorkerChar"] for b in buildings(r)}
+    report([char_name(v) for v in arr(r["CharWorkerOrder"])] == names[::-1] and current_launch(r)[0] == f32((lo + hi) / 2)
+           and (rb[b1], rb[b2]) == (CHAR_TYPE.index(c2), CHAR_TYPE.index(c1)),
+           "staffing, worker order and launch in one write: all three read back")
+    out, rep = build(data, {}, planned={99999}, staff={99999: idle[0], 99998: None})
+    report(out == data and rep["staff_skipped"] == [99998, 99999], "a planned building (not in the save yet) is skipped")
+    # refusals
+    plain = next(b["Id"] for b in buildings(root)
+                 if "IsWorkstation" not in ((B[BUILDING_TYPE[b["Type"]]].get("native") or {}).get("flags") or []))
+
+    def patched(*changes):
+        d = bytearray(data)
+        for node, key, val in changes:
+            p, e = node["$off"][key]
+            struct.pack_into({4: "<i", 8: "<Q", 1: "<?"}[SCALAR_SIZE[e]], d, p, val)
+        return bytes(d)
+    bnode = {b["Id"]: b for b in buildings(root)}
+    cnode = {char_name(v): c for v, c in enumerate(chars)}
+    refuse = [("an unknown character", data, {b1: "kNotACharacter"}, "unknown"),
+              ("the character that never works", data, {b1: NEVER_WORKS}, "never work"),
+              ("a locked character", patched((cnode[idle[0]], "IsUnlocked", False)), {b1: idle[0]}, "not unlocked"),
+              ("a character on the moon", patched((cnode[idle[0]], "CurState", CHAR_MOON)), {b1: idle[0]}, "moon"),
+              ("a character in two buildings", data, {b1: idle[0], b2: idle[0]}, "two buildings"),
+              ("a building nobody can work", data, {plain: idle[0]}, "nobody can work"),
+              ("a scaffold", patched((bnode[b1], "WorkerChar", -1), (bnode[b1], "CurState", 1),
+                                     (cnode[c1], "CurState", CHAR_IDLE), (cnode[c1], "WorkerBuildingId", -1)),
+               {b1: idle[0]}, "scaffold"),
+              ("a building not in the save", data, {99999: idle[0]}, "not in the save"),
+              ("an unnamed building's worker moved", data, {b1: c2}, "does not name"),
+              ("a building whose worker's record says idle", patched((cnode[c1], "CurState", CHAR_IDLE)), {b2: None},
+               "own record"),
+              ("a worker whose building has nobody", patched((bnode[b1], "WorkerChar", -1)), {b2: None}, "own record")]
+    q, _ = root["CharWorkerOrder"]["$eoff"][order.index(CHAR_TYPE.index(idle[0]))]
+    nolist = bytearray(data)
+    struct.pack_into("<Q", nolist, q, CHAR_TYPE.index(NEVER_WORKS))
+    refuse.append(("a character not in the worker list", bytes(nolist), {b1: idle[0]}, "worker list"))
+    for label, d, want, word in refuse:
+        try:
+            build(d, {}, staff=want)
+            report(False, f"unsafe staffing ({label}) was accepted")
+        except SaveError as e:
+            report(word in str(e), f"unsafe staffing ({label}) refused: {e}")
+    for label, st in (("not a map", [1]), ("a building id that is no number", {"x": None}),
+                      ("a building named twice", {"3": None, "03": None}), ("a worker that is no name", {"3": 4})):
+        try:
+            load_staffing({"staffing": st})
+            report(False, f"plan staffing ({label}) was accepted")
+        except SaveError as e:
+            report(True, f"plan staffing ({label}) refused: {e}")
+    # the byte check: the same bytes are refused when the write was not asked to staff, or for other buildings
+    out, _ = build(data, {}, staff={b1: idle[0]})
+    slots = [(i, 1) for i in range(len(data)) if data[i] != out[i]]
+    for label, st in (("not asked for", None), ("asked for another building", {b2: CHAR_TYPE.index(c2)})):
+        try:
+            verify(data, out, cur, slots, False, staff=st)
+            report(False, f"staffing bytes, {label}: accepted")
+        except SaveError as e:
+            report("authorized fields" in str(e), f"staffing bytes, {label}: refused by the byte check: {e}")
+    half = patched((bnode[b1], "WorkerChar", CHAR_TYPE.index(idle[0])))  # one side only
+    try:
+        verify(data, half, cur, slots, False, staff={b1: CHAR_TYPE.index(idle[0])})
+        report(False, "a job written on one side only: accepted")
+    except SaveError as e:
+        report("own record" in str(e), f"a job written on one side only: refused: {e}")
+    return 0
+
+
 def park_new(root, target):
     """target + a free spot (same rotation) for every building the save has and target lacks."""
     owned = purchased_tiles(root)
@@ -1106,12 +1435,15 @@ def main():
     w.add_argument("--order", action="store_true", help="also write the plan's launch_exact.order (CharWorkerOrder)")
     w.add_argument("--hut-aim", action="store_true",
                    help="also write the plan's hut_aim into each Gatherer's Hut's LauncherAimDir")
+    w.add_argument("--staff", action="store_true",
+                   help="also write the plan's staffing (which character works each building), if it has one")
     c = sub.add_parser("check")
     c.add_argument("--save", required=True)
     c.add_argument("--plan", required=True)
     c.add_argument("--launch", action="store_true", help="also check the plan's launch_exact")
     c.add_argument("--order", action="store_true", help="also check the plan's worker order")
     c.add_argument("--hut-aim", action="store_true", help="also check the plan's Gatherer's Hut directions")
+    c.add_argument("--staff", action="store_true", help="also check the plan's staffing, if it has one")
     s = sub.add_parser("selftest")
     s.add_argument("--save", action="append", default=[])
     args = ap.parse_args()
@@ -1130,7 +1462,8 @@ def main():
         if args.order and order is None:
             raise SaveError("plan has no launch_exact.order to write")
         hut_aim, planned = load_hut_aim(args.plan) if args.hut_aim else (None, ())
-        out, rep = build(data, target, types, launch, order, hut_aim, planned)
+        staff, splanned = load_staffing(args.plan) if args.staff else (None, ())
+        out, rep = build(data, target, types, launch, order, hut_aim, set(planned) | set(splanned), staff)
     except SaveError as e:
         print(f"REFUSED: {e}", file=sys.stderr)
         sys.exit(2)
@@ -1150,9 +1483,16 @@ def main():
               + ("" if h["changed"] else " (unchanged)"))
     if args.hut_aim and not rep["hut_aim"]:
         print("  no Gatherer's Hut in the save to aim (planned huts are skipped)")
+    for c in rep["staff"] or []:
+        print(f"  worker: {staffing_text([c])}")
+    if rep["staff_skipped"]:
+        print(f"  staffing of buildings not in the save yet, skipped: {rep['staff_skipped']}")
+    if args.staff and not rep["staff"]:
+        print("  no worker changes" + (" (the plan names no staffing)" if staff is None else ""))
     changed = "X/Y/Rotation" + (" + ShouldRecalculateLaunchers" if rep["moved"] else "") + \
               (" + LastHarvestX/LastHarvestAim" if rep["launch"] else "") + (" + CharWorkerOrder" if rep["order"] else "") + \
-              (" + Gatherer's Hut LauncherAimDir" if any(h["changed"] for h in rep["hut_aim"] or []) else "")
+              (" + Gatherer's Hut LauncherAimDir" if any(h["changed"] for h in rep["hut_aim"] or []) else "") + \
+              (" + WorkerChar and those characters' jobs" if rep["staff"] else "")
     flag = " + ShouldRecalculateLaunchers" if not rep["moved"] and any(h["changed"] for h in rep["hut_aim"] or []) else ""
     print(f"{len(rep['moved'])} of {rep['n_buildings']} buildings move; verified (only {changed}{flag} change)")
     if args.cmd == "write":

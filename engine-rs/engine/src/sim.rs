@@ -140,13 +140,13 @@ pub fn stage_of(l: &[Bld], bmask: &[u32]) -> Vec<bool> {
 /// layout.stage_crew: the worker order minus the characters staffing a Gold Mine of the stage.
 pub fn stage_crew(ctx: &ScoreCtx, l: &[Bld], bmask: &[u32], launch: &Launch) -> Vec<Worker> {
     let mut excl: Vec<String> = Vec::new();
-    for (bid, c) in ctx.staff.borrow().iter() {
+    for (bid, c) in ctx.staff_of(launch).iter() {
         if l.iter().enumerate().any(|(i, b)| b.id == *bid && bit(bmask, i)) && !excl.contains(c) {
             excl.push(c.clone());
         }
     }
     let order = launch.order.as_deref().filter(|o| !o.is_empty());
-    crew_from_save(&ctx.town, &excl, order)
+    crew_from_save(&ctx.town_of(launch), &excl, order)
 }
 
 fn push_f(k: &mut Vec<u8>, v: f64) {
@@ -199,6 +199,7 @@ pub fn harvest_fn<'a>(
         for o in launch.order.iter().flatten() {
             push_s(&mut key, o);
         }
+        push_s(&mut key, &crate::staffing::sig(launch));
         key.push(0xfe);
         for p in sp {
             push_i(&mut key, p.0 as i64);
@@ -230,7 +231,7 @@ pub fn harvest_fn<'a>(
             return r.clone();
         }
         let stage = stage_of(l, bmask);
-        let field = Field::new(&ctx.gd, l, tiles, &ctx.town, Some(stage.clone()), &ctx.field_opts());
+        let field = Field::new(&ctx.gd, l, tiles, &ctx.town_of(launch), Some(stage.clone()), &ctx.field_opts_of(launch));
         let rule = if rule_on { trap_rule(ctx, &field.res) } else { None };
         let crew = stage_crew(ctx, l, bmask, launch);
         let (ce, sm) = town_bonuses(&ctx.gd, l, Some(&stage));
@@ -357,6 +358,7 @@ pub fn reachable_launch(launch: &Launch, xr: (f64, f64)) -> Launch {
         x: launch.x.max(xr.0).min(xr.1),
         aim: if c == a { launch.aim } else { [cos(c), sin(c)] },
         order: launch.order.clone(),
+        staff: launch.staff.clone(),
     }
 }
 
@@ -366,7 +368,7 @@ pub fn full_launch(town: &Town, launch: &Launch) -> Launch {
         Some(o) if !o.is_empty() => o.clone(),
         _ => town.char_worker_order.clone(),
     };
-    Launch { x: launch.x, aim: launch.aim, order: Some(order) }
+    Launch { x: launch.x, aim: launch.aim, order: Some(order), staff: launch.staff.clone() }
 }
 
 #[inline]
@@ -397,7 +399,7 @@ pub fn launch_move(rnd: &mut Rng, launch: &Launch, xr: (f64, f64)) -> Option<Lau
         let (i, j) = rnd.sample2(order.len()); // Python: i, j = rnd.sample(range(len(order)), 2)
         order.swap(i, j);
     }
-    Some(Launch { x, aim: [cos(a), sin(a)], order: Some(order) })
+    Some(Launch { x, aim: [cos(a), sin(a)], order: Some(order), staff: launch.staff.clone() })
 }
 
 // ---------------------------------------------------------------- stock model and harvest value
@@ -442,8 +444,8 @@ pub fn stage_mask(l: &[Bld], build_all: bool) -> Mask {
     m
 }
 
-pub fn field_for(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, stage: &[bool]) -> Field {
-    Field::new(&ctx.gd, l, tiles, &ctx.town, Some(stage.to_vec()), &ctx.field_opts())
+pub fn field_for(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, stage: &[bool], launch: &Launch) -> Field {
+    Field::new(&ctx.gd, l, tiles, &ctx.town_of(launch), Some(stage.to_vec()), &ctx.field_opts_of(launch))
 }
 
 pub fn value_of(v: &Values, collected: &IndexMap<String, f64>, bp: f64, gold: f64, with_gold: bool) -> f64 {
@@ -461,7 +463,7 @@ pub fn harvest_value(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, 
     let vv = values(ctx);
     let bmask = stage_mask(l, build_all);
     let stage = stage_of(l, &bmask);
-    let field = field_for(ctx, l, tiles, &stage);
+    let field = field_for(ctx, l, tiles, &stage, launch);
     let (ce, sm) = town_bonuses(&ctx.gd, l, Some(&stage));
     let model = stock_model(ctx, l, tiles, build_all);
     let n = launches.len();
@@ -493,19 +495,19 @@ pub fn pick_staff(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, tak
     let vv = values(ctx);
     let bmask = stage_mask(l, false);
     let stage = stage_of(l, &bmask);
-    let field = field_for(ctx, l, tiles, &stage);
+    let field = field_for(ctx, l, tiles, &stage, launch);
     let model = stock_model(ctx, l, tiles, false);
     let (ce, mult) = town_bonuses(&ctx.gd, l, Some(&stage));
     let runs = score_runs(ctx);
     let order = launch.order.as_deref().filter(|o| !o.is_empty());
     let val = |excl: &[String]| {
-        let crew = crew_from_save(&ctx.town, excl, order);
+        let crew = crew_from_save(&ctx.town_of(launch), excl, order);
         let r = ensemble_stock(&field, &crew, (launch.x, launch.aim), &model, runs, 0, ce, mult, Some(score_launches(ctx, launch, Some(runs))), None);
         value_of(&vv.0, &r.collected, r.bp, r.gold, false)
     };
     let v0 = val(&[]);
     let mut rows: Vec<(f64, f64, String)> = Vec::new();
-    for c in &ctx.town.chars {
+    for c in &ctx.town_of(launch).chars {
         let t = c.ty.clone();
         if !available_char(&ctx.town, c) || !c.state_is("kIdle") || taken.contains(&t) {
             continue;
@@ -526,10 +528,10 @@ pub fn pick_staff(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, tak
 /// pick_staff); that character stays home from the harvest. Returns the decisions (also logged).
 pub fn assign_staff(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, want: &IndexMap<String, String>, log: &mut dyn FnMut(String)) -> Vec<String> {
     let mut staff = ctx.staff.borrow().clone();
-    let mut taken: Vec<String> = staff.values().cloned().collect();
+    let mut taken: Vec<String> = staff.values().cloned().chain(launch.staff.iter().flatten().filter_map(|(_, c)| c.clone())).collect();
     let mut lines: Vec<String> = Vec::new();
     for b in unstaffed_mines(&ctx.town, l) {
-        if staff.contains_key(&b.id) {
+        if staff.contains_key(&b.id) || launch.staff.as_ref().is_some_and(|s| s.contains_key(&b.id)) {
             continue;
         }
         let name = format!("{} #{}", ctx.gd.def(&b.ty).name.clone().unwrap_or_default(), b.id);
@@ -592,7 +594,7 @@ pub fn best_launch(
     let n = runs.unwrap_or_else(|| score_runs(ctx));
     let bmask = stage_mask(l, false);
     let stage = stage_of(l, &bmask);
-    let field = field_for(ctx, l, tiles, &stage);
+    let field = field_for(ctx, l, tiles, &stage, launch);
     let (ce, sm) = town_bonuses(&ctx.gd, l, Some(&stage));
     let model = stock_model(ctx, l, tiles, false);
     let mut packs: std::collections::HashMap<Vec<String>, crate::harvest::Pack> = Default::default();
@@ -613,7 +615,7 @@ pub fn best_launch(
     while x <= xr.1 {
         for k in 0..(((AIM_MAX_DEG - AIM_MIN_DEG) / step_deg).trunc() as i64 + 1) {
             let a = radians(AIM_MIN_DEG + k as f64 * step_deg);
-            let ln = Launch { x, aim: [cos(a), sin(a)], order: cur.order.clone() };
+            let ln = Launch { x, aim: [cos(a), sin(a)], order: cur.order.clone(), staff: cur.staff.clone() };
             let v = val(&ln);
             if v > bv {
                 best = ln;
@@ -625,7 +627,7 @@ pub fn best_launch(
     if ctx.wedge {
         // --wedge: the launches into a slot beside the launch line (wedge::entry_launches)
         for (x, aim) in crate::wedge::entry_launches(&field, tiles, xr) {
-            let ln = Launch { x, aim, order: cur.order.clone() };
+            let ln = Launch { x, aim, order: cur.order.clone(), staff: cur.staff.clone() };
             let v = val(&ln);
             if v > bv {
                 best = ln;
@@ -646,7 +648,7 @@ pub fn best_launch(
                 for dda in [-dd, 0.0, dd] {
                     let a = (a0 + radians(dda)).max(radians(AIM_MIN_DEG)).min(radians(AIM_MAX_DEG));
                     let xx = (best.x + ddx).max(xr.0).min(xr.1);
-                    let ln = Launch { x: xx, aim: [cos(a), sin(a)], order: best.order.clone() };
+                    let ln = Launch { x: xx, aim: [cos(a), sin(a)], order: best.order.clone(), staff: best.staff.clone() };
                     let v = val(&ln);
                     if v > bv {
                         best = ln;
@@ -664,7 +666,7 @@ pub fn best_launch(
             for j in i + 1..order.len() {
                 let mut o = order.clone();
                 o.swap(i, j);
-                let ln = Launch { x: best.x, aim: best.aim, order: Some(o.clone()) };
+                let ln = Launch { x: best.x, aim: best.aim, order: Some(o.clone()), staff: best.staff.clone() };
                 let v = val(&ln);
                 if v > bv {
                     best = ln;
@@ -725,7 +727,7 @@ pub fn harvest_check(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, 
     // helper aim with one-run scoring: the check is the one exact run at the planned aim (4 Dec)
     let one = ctx.deterministic && mode.unwrap_or(ctx.aim.get()) == AimMode::Scripted;
     let runs = if one { 1 } else { runs };
-    let field = with_runs(ctx, Some(runs), None, || with_aim(ctx, mode.unwrap_or(ctx.aim.get()), None, || field_for(ctx, l, tiles, &stage)));
+    let field = with_runs(ctx, Some(runs), None, || with_aim(ctx, mode.unwrap_or(ctx.aim.get()), None, || field_for(ctx, l, tiles, &stage, launch)));
     let crew = stage_crew(ctx, l, &bmask, launch);
     let (ce, sm) = town_bonuses(&ctx.gd, l, Some(&stage));
     // the stock of the mode checked (a hand-aim check from a helper ctx draws its stock; review of #167)
@@ -805,7 +807,7 @@ pub fn harvest_check(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, 
 /// layout.turned: the launch with the aim turned by deg degrees.
 pub fn turned(launch: &Launch, deg: f64) -> Launch {
     let a = atan2(launch.aim[1], launch.aim[0]) + radians(deg);
-    Launch { x: launch.x, aim: [cos(a), sin(a)], order: launch.order.clone() }
+    Launch { x: launch.x, aim: [cos(a), sin(a)], order: launch.order.clone(), staff: launch.staff.clone() }
 }
 
 /// layout.aim_sensitivity.
@@ -1005,7 +1007,7 @@ pub fn aim_landmark(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, b
     let gd = &*ctx.gd;
     let bmask = stage_mask(l, build_all);
     let stage = stage_of(l, &bmask);
-    let field = field_for(ctx, l, tiles, &stage);
+    let field = field_for(ctx, l, tiles, &stage, launch);
     let crew = stage_crew(ctx, l, &bmask, launch);
     let p = pack(&field, &crew[..crew.len().min(1)], None, 0.0, 1.0);
     let alive0 = alive_of(&p);
@@ -1229,14 +1231,14 @@ mod tests {
 
     #[test]
     fn reachable_launch_keeps_what_is_reachable_and_clamps_the_rest() {
-        let ok = Launch { x: 18.98130226135254, aim: [0.9053872227668762, 0.42458686232566833], order: None };
+        let ok = Launch { x: 18.98130226135254, aim: [0.9053872227668762, 0.42458686232566833], order: None, staff: None };
         assert_eq!(reachable_launch(&ok, WALK_X), ok);
         let deg = |l: &Launch| degrees(atan2(l.aim[1], l.aim[0]));
         // the far left of the bottom row, written through the save on 2 December: not walkable
-        let l = reachable_launch(&Launch { x: 13.317, aim: [cos(radians(113.0)), sin(radians(113.0))], order: None }, WALK_X);
+        let l = reachable_launch(&Launch { x: 13.317, aim: [cos(radians(113.0)), sin(radians(113.0))], order: None, staff: None }, WALK_X);
         assert!(l.x == WALK_X.0 && (deg(&l) - 113.0).abs() < 1e-9);
         for (a, want) in [(12.0, 20.0), (168.0, 160.0), (20.0, 20.0)] {
-            let l = reachable_launch(&Launch { x: 30.0, aim: [cos(radians(a)), sin(radians(a))], order: None }, WALK_X);
+            let l = reachable_launch(&Launch { x: 30.0, aim: [cos(radians(a)), sin(radians(a))], order: None, staff: None }, WALK_X);
             assert!(l.x == WALK_X.1 && (deg(&l) - want).abs() < 1e-9, "{a}: {}", deg(&l));
         }
     }
@@ -1271,7 +1273,7 @@ pub fn path_info(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch) -> O
     }
     let bmask = stage_mask(l, false);
     let stage = stage_of(l, &bmask);
-    let field = field_for(ctx, l, tiles, &stage);
+    let field = field_for(ctx, l, tiles, &stage, launch);
     let crew = stage_crew(ctx, l, &bmask, launch);
     let (ce, sm) = town_bonuses(&ctx.gd, l, Some(&stage));
     let model = stock_model(ctx, l, tiles, false);

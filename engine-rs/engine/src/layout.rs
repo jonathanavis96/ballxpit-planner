@@ -48,6 +48,10 @@ pub struct ScoreOpts {
     pub aim_dist: Option<Dist>,
     pub staff: Option<BTreeMap<i64, String>>,
     pub staff_types: IndexMap<String, String>,
+    /// The search may change who works the Gold Mines (staffing.rs). Default false.
+    pub staff_moves: bool,
+    /// Who works each building (a search result's `staffing`), scored instead of the save's workers.
+    pub staffing: Option<crate::town::Staff>,
     pub wheat_touch: Option<f64>,
     /// --fps / --frame-jitter / --frame-double / --frame-triple (JSON fps, frameJitter, frameDouble, frameTriple): the
     /// player's frame rate, frame time spread and share of 2x / 3x frames.
@@ -136,6 +140,8 @@ impl ScoreOpts {
         if let Some(m) = g("staff").and_then(|x| x.as_object()) {
             o.staff = Some(m.iter().filter_map(|(k, x)| Some((k.parse::<i64>().ok()?, x.as_str()?.to_string()))).collect());
         }
+        o.staff_moves = g("staffMoves").and_then(|x| x.as_bool()).unwrap_or(false);
+        o.staffing = g("staffing").and_then(crate::staffing::from_json);
         if let Some(m) = g("staffTypes").and_then(|x| x.as_object()) {
             o.staff_types = m.iter().filter_map(|(k, x)| Some((k.clone(), x.as_str()?.to_string()))).collect();
         }
@@ -187,6 +193,12 @@ pub fn ctx_for(gd: Arc<GameData>, town: Arc<Town>, o: &ScoreOpts) -> ScoreCtx {
             frame_triple: o.frame_triple,
         },
     );
+    if let (Some(st), None) = (&o.staffing, &ctx.launch.staff) {
+        // what differs from the save, as the search carries it
+        let d: crate::town::Staff =
+            st.iter().filter(|(id, c)| crate::staffing::worker_of(&ctx.town, **id) != **c).map(|(id, c)| (*id, c.clone())).collect();
+        ctx.launch.staff = (!d.is_empty()).then_some(d);
+    }
     if o.no_reuse {
         ctx.reuse = false;
     }
@@ -374,7 +386,7 @@ pub fn harvest_view_blds(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, base: &[Bld],
     let full = full_launch(&ctx.town, launch);
     let stage: Vec<bool> = l.iter().map(|b| build_all || !b.planned).collect();
     let bmask = crate::sim::stage_mask(l, build_all);
-    let field = Field::new(gd, l, tiles, &ctx.town, Some(stage.clone()), &ctx.field_opts());
+    let field = Field::new(gd, l, tiles, &ctx.town_of(launch), Some(stage.clone()), &ctx.field_opts_of(launch));
     let crew = stage_crew(ctx, l, &bmask, &full);
     let (ce, sm) = town_bonuses(gd, l, Some(&stage));
     let from_save = replay == Some(true);
@@ -648,6 +660,8 @@ pub struct Found {
     pub layout: Vec<Bld>,
     pub launch: Launch,
     pub staff: BTreeMap<i64, String>,
+    /// (staffing, changes, crew) as staffing::plan_json, when the search may change who works where.
+    pub staffing: Option<(Value, Value, Value)>,
 }
 
 pub struct SearchRun {
@@ -675,10 +689,10 @@ pub fn search(
     let elapsed_s = || (crate::search::now_ms() - call_t0) / 1000.0;
     let ctx = ctx_for(gd.clone(), town.clone(), so);
     let found_of = |f: &Option<(Vec<Bld>, Option<Launch>)>, dflt: &Launch| {
-        f.as_ref().map(|(l, ln)| Found {
-            layout: l.clone(),
-            launch: full_launch(&ctx.town, ln.as_ref().unwrap_or(dflt)),
-            staff: ctx.staff.borrow().iter().map(|(k, v)| (*k, v.clone())).collect(),
+        f.as_ref().map(|(l, ln)| {
+            let launch = full_launch(&ctx.town, ln.as_ref().unwrap_or(dflt));
+            let staffing = so.staff_moves.then(|| crate::staffing::plan_json(&ctx, l, &crate::sim::stage_mask(l, false), &launch));
+            Found { layout: l.clone(), launch, staff: ctx.staff.borrow().iter().map(|(k, v)| (*k, v.clone())).collect(), staffing }
         })
     };
     let st = build_start(&ctx, &so.start_opts())?;
@@ -760,10 +774,11 @@ pub fn search(
     let t0 = if mix == Mix::Polish { POLISH_T0 } else { AnnealOpts::default().t0 };
     let plan = !late.is_empty() || l0.iter().any(|b| b.planned && b.id >= 2000);
     let sim = sim_mode(&ctx);
-    let tune_of = |l: &Launch| {
+    // staff: staffing moves too (the main search; stage 2 places planned buildings only, after the staffing guard)
+    let tune_of = |l: &Launch, staff: bool| {
         if sim && opts.tune_launch {
             let xr = aim_launch_range(&ctx, &tiles); // by hand: only where the player can walk the launcher
-            Some(Tune { launch: reachable_launch(&full_launch(&town, l), xr), xr, mv: launch_move })
+            Some(Tune { launch: reachable_launch(&full_launch(&town, l), xr), xr, mv: launch_move, staff: if so.staff_moves && staff { crate::staffing::StaffMoves::new(&ctx, &l0) } else { None } })
         } else {
             None
         }
@@ -810,7 +825,7 @@ pub fn search(
                 iters: opts.iters.filter(|x| *x > 0),
                 seconds: if opts.iters.unwrap_or(0) > 0 { None } else { seconds },
                 abort: opts.abort.clone(),
-                tune: tune_of(&launch),
+                tune: tune_of(&launch, true),
                 screen: screen_of(&ctx, so.screen_z),
                 repair: Some(repair_info(&ctx, &l0)),
                 t0,
@@ -857,7 +872,19 @@ pub fn search(
             Some(a) => a,
             None => crate::keep::assess(&ctx, &current, &tiles, &base, &ctx.launch),
         };
-        let ba = crate::keep::assess(&ctx, &best, &tiles, &base, &launch_best);
+        let mut ba = crate::keep::assess(&ctx, &best, &tiles, &base, &launch_best);
+        if launch_best.staff.is_some() {
+            // the staffing guard (layout.py staffing_guard): the search's workers stay only if they beat the save's own on the
+            // same layout on the 64-run check; 8 noisy runs a trial can keep a staffing that only looks better
+            let bare = Launch { staff: None, ..launch_best.clone() };
+            let b0 = crate::keep::assess(&ctx, &best, &tiles, &base, &bare);
+            if b0.rank().partial_cmp(&ba.rank()) != Some(std::cmp::Ordering::Greater) {
+                log(format!("staffing guard: the save's workers stay ({} vs {})", b0.text(), ba.text()));
+                launch_best = bare;
+                ba = b0;
+                main_score = total_score(&ctx, &best, &tiles, &base, &launch_best).0;
+            }
+        }
         if crate::keep::keep_current(&ca, &ba) {
             log(format!(
                 "kept the current layout: nothing the search found beats it (current: {}; the search's best: {})",
@@ -902,7 +929,7 @@ pub fn search(
                         Some(opts.plan_seconds.unwrap_or(30.0))
                     },
                     abort: opts.abort.clone(),
-                    tune: tune_of(&launch_best),
+                    tune: tune_of(&launch_best, false),
                     screen: screen_of(&ctx, so.screen_z),
                     repair: Some(repair_info(&ctx, &best)),
                     draw_every: crate::search::draw_every(&ctx),
@@ -961,6 +988,13 @@ pub fn search(
         );
         out.insert("staff".into(), json!(ctx.staff.borrow().iter().map(|(k, v)| (k.to_string(), Value::from(v.clone()))).collect::<Map<String, Value>>()));
         out.insert("launch".into(), serde_json::to_value(&full).unwrap());
+        if so.staff_moves || full.staff.is_some() {
+            let bm = crate::sim::stage_mask(&best, false);
+            let (jobs, changes, crew) = crate::staffing::plan_json(&ctx, &best, &bm, &full);
+            out.insert("staffing".into(), jobs);
+            out.insert("staffingChanges".into(), changes);
+            out.insert("crew".into(), crew);
+        }
     }
     out.insert("score".into(), sc);
     if let Some(o) = seed_origin {

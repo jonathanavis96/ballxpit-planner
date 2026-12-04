@@ -5,6 +5,7 @@
 // labels what the engine returns. Added on top (only here): the simulated harvest (Evaluation.sim, harvestView,
 // aimView, bestLaunch).
 
+import { staffPlanOf, type StaffPlan } from './types';
 import type { Engine } from '@ballxpit/engine-wasm';
 import type {
   Bld, BuyNextOut, BuyResult, GameData, HarvestCadence, HarvestCheck as EngineCheck, HarvestSummary as EngineHarvestSummary,
@@ -179,6 +180,7 @@ function engineOpts(S: Loaded, o: ScoreOpts) {
     lookaheadLevels: o.lookaheadLevels ?? 0, harvestsPerHour: o.harvestsPerHour ?? S.cadence.rate, values: o.values ?? {},
     launch: o.launch ? { x: o.launch.x, aim: o.launch.aim, order: o.launch.order } : S.launch, saveLaunch: S.launch,
     aim: o.aim ?? 'human', oneRun: o.oneRun, wheatTouch: o.wheatTouch, staffTypes: o.staffTypes, harvestRuns: o.harvestRuns, staff: o.staff,
+    ...(o.staffing ? { staffing: o.staffing } : {}),
     goal: o.goal ?? 'build', siteMinBp: S.K.GOAL_SITE_MIN_BP[o.goal ?? 'build'],
     // the player's frame rate (state.simFps: the helper's report, or this screen's rate): every simulated harvest runs
     // at it. TODO(fps audit): if the code audit finds the score too sensitive to the frame rate (bounce paths that change
@@ -264,6 +266,7 @@ interface AppEval {
   rays: { from: [number, number]; to: [number, number]; hit: number | 'edge' | null; path: [number, number][]; alt?: boolean }[];
   so?: number; so0?: number; harvest?: { stage1?: EngineHarvestSummary | null; stage2?: EngineHarvestSummary | null } | null;
   launch?: Launch; launchExact?: SimInfo['launchExact']; launchInfo?: SimInfo['launchInfo']; staff?: Record<number, string>;
+  staffing?: SimInfo['staffing']; staffingChanges?: SimInfo['staffingChanges']; crew?: string[];
 }
 
 const plain = (v: unknown) => (typeof v === 'number' && !Number.isInteger(v) ? pyRoundTo(v, 2) : v);
@@ -325,6 +328,7 @@ export function evaluate(S: Loaded, layout: Layout, planned: PlannedBuilding[], 
       aimMode: e.aim, scores: both(s, e.so!), saveScores: both(s0, e.so0!), launch: worldLaunch(e.launch!),
       launchExact: e.launchExact!, launchInfo: e.launchInfo!,
       harvest: { stage1: summary(e.harvest?.stage1), stage2: summary(e.harvest?.stage2) }, staff: { ...e.staff },
+      ...staffPlanOf(e),
     } satisfies SimInfo;
   }
   return ev;
@@ -461,7 +465,7 @@ export function searchOptions(S: Loaded, a: SearchArgs) {
   const budget = o.iters && o.iters > 0
     ? { iters: Math.round(o.iters), planIters: Math.max(1, Math.round(o.iters / 3)) }
     : { seconds: secs, planSeconds: Math.max(5, Math.round(secs / 3)) };
-  return { ...engineOpts(S, o), seed: o.seed, ...budget, planned: plan, noReserve: !!o.noReserve, startFrom, mix: a.mix };
+  return { ...engineOpts(S, o), staffMoves: true, seed: o.seed, ...budget, planned: plan, noReserve: !!o.noReserve, startFrom, mix: a.mix };
 }
 
 /** What engine-rs's search reports: `found` (the best layout so far) only when it changed since the last report with it. */
@@ -479,7 +483,7 @@ export interface EngineProgress {
  *  the best seed's result is used and the app works out the aim itself, aimView), and a progress report past the last
  *  end stops it. A fixed trial-move budget (opts.iters) runs in full. */
 export function searchOne(S: Loaded, a: SearchArgs, onProgress: (p: EngineProgress) => void):
-  SearchRun & { staff?: Record<number, string> } {
+  SearchRun & { staff?: Record<number, string> } & StaffPlan {
   let so: Record<string, unknown> = searchOptions(S, a);
   const fixedIters = !!(a.opts.iters && a.opts.iters > 0);
   const hardEnd = fixedIters ? undefined : a.planEndAt ?? a.endAt;

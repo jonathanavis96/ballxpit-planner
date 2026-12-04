@@ -209,9 +209,9 @@ pub struct Setup {
 pub fn setup(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, build_all: bool, exact_f32: bool) -> Setup {
     let bmask = stage_mask(l, build_all);
     let stage = stage_of(l, &bmask);
-    let mut fo = ctx.field_opts();
+    let mut fo = ctx.field_opts_of(launch);
     fo.exact_f32 = exact_f32;
-    let field = Field::new(&ctx.gd, l, tiles, &ctx.town, Some(stage.clone()), &fo);
+    let field = Field::new(&ctx.gd, l, tiles, &ctx.town_of(launch), Some(stage.clone()), &fo);
     let crew = stage_crew(ctx, l, &bmask, &full_launch(&ctx.town, launch));
     let (ce, sm) = town_bonuses(&ctx.gd, l, Some(&stage));
     let pack = pack(&field, &crew, None, ce, sm);
@@ -330,7 +330,7 @@ mod tests {
         let gd = Arc::new(GameData::from_json_str(&std::fs::read_to_string(gp).unwrap()).unwrap());
         let town = Arc::new(Town::from_value(serde_json::from_str(&std::fs::read_to_string(sp).unwrap()).unwrap()).unwrap());
         let a = WEDGE_DEG.to_radians();
-        let launch = Launch { x: WEDGE_X, aim: [a.cos(), a.sin()], order: None };
+        let launch = Launch { x: WEDGE_X, aim: [a.cos(), a.sin()], order: None, staff: None };
         let mut o = ScoreOpts { aim: Some(AimMode::Scripted), launch: Some(launch), wedge, ..Default::default() };
         if rules {
             o.rules.set("inert_bounce_penalty", "1");

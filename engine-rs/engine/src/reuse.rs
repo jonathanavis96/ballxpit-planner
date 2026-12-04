@@ -94,8 +94,10 @@ pub struct StageHarvest {
     tick_harv: Option<Vec<usize>>,
 }
 
-fn staff_key(ctx: &ScoreCtx) -> String {
-    ctx.staff.borrow().iter().map(|(k, v)| format!("{}={};", k, v)).collect()
+fn staff_key(ctx: &ScoreCtx, launch: &Launch) -> String {
+    let mut k: String = ctx.staff.borrow().iter().map(|(k, v)| format!("{}={};", k, v)).collect();
+    k.push_str(&crate::staffing::sig(launch));
+    k
 }
 
 impl StageHarvest {
@@ -127,7 +129,7 @@ impl StageHarvest {
             bp_any,
             launch_cache: FxHashMap::default(),
             field,
-            staff_key: staff_key(ctx),
+            staff_key: staff_key(ctx, &ctx.save_launch),
             res: vec![],
             res_idx: vec![],
             forts: vec![],
@@ -157,19 +159,19 @@ impl StageHarvest {
         self.has_bp = f.bp_state.iter().map(|&v| v != 0).collect();
     }
 
-    fn setup(&mut self, ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, key: String) {
+    fn setup(&mut self, ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, key: String, launch: &Launch) {
         let stage: Vec<bool> = self.in_stage.iter().map(|&v| v != 0).collect();
-        self.field = Field::new(&ctx.gd, l, tiles, &ctx.town, Some(stage), &ctx.field_opts());
+        self.field = Field::new(&ctx.gd, l, tiles, &ctx.town_of(launch), Some(stage), &ctx.field_opts_of(launch));
         self.derive();
         self.staff_key = key;
     }
 
     fn builder_key(&mut self, ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch) -> String {
-        let staff = staff_key(ctx);
+        let staff = staff_key(ctx, launch);
         let key = format!("{}|{}", staff, launch.order.as_deref().unwrap_or(&[]).join(","));
         if !self.builders.contains_key(&key) {
             if staff != self.staff_key {
-                self.setup(ctx, l, tiles, staff);
+                self.setup(ctx, l, tiles, staff, launch);
             }
             let crew = stage_crew(ctx, l, &self.bmask, launch);
             let b = PackBuilder::new(&ctx.gd, &self.field, l, &crew, self.ce, self.sm);
@@ -212,7 +214,7 @@ impl StageHarvest {
                 push_f(&mut key, sp.x);
                 push_s(&mut key, sp.dist.as_str());
             }
-            push_s(&mut key, &staff_key(ctx));
+            push_s(&mut key, &staff_key(ctx, launch));
             key.extend_from_slice(&(runs as u64).to_le_bytes());
             push_s(&mut key, ctx.aim.get().as_str());
             push_s(&mut key, &p0.chars.join(","));

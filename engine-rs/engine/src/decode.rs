@@ -351,7 +351,7 @@ pub fn read_save(bytes: &[u8], gd: &GameData, source: &str) -> Result<Value, Odi
 
 /// The 2026-12-02 launch tools/layout.py falls back to when a save has none.
 pub fn default_launch() -> Launch {
-    Launch { x: 18.98130226135254, aim: [0.9053872227668762, 0.42458686232566833], order: None }
+    Launch { x: 18.98130226135254, aim: [0.9053872227668762, 0.42458686232566833], order: None, staff: None }
 }
 
 /// The save's last launch (LastHarvestX, LastHarvestAim), or None (x = 0 counts as none).
@@ -359,7 +359,7 @@ pub fn launch_of(raw: &OV) -> Option<Launch> {
     let x = raw.get("LastHarvestX")?.as_f64()?;
     let aim = raw.get("LastHarvestAim")?.get("$items")?.as_list()?;
     if x != 0.0 && !x.is_nan() && aim.len() == 2 {
-        return Some(Launch { x, aim: [aim[0].as_f64()?, aim[1].as_f64()?], order: None });
+        return Some(Launch { x, aim: [aim[0].as_f64()?, aim[1].as_f64()?], order: None, staff: None });
     }
     None
 }

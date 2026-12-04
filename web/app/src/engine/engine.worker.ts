@@ -4,6 +4,7 @@
 // Messages: {id, op, args}; replies {id, ok, value | error} and, for a search or Buy next, {id, progress}. A search runs synchronously and reads no message until
 // it ends, so the page stops it by terminating this worker (local.ts).
 
+import { staffPlanOf } from './types';
 import type { Engine } from '@ballxpit/engine-wasm';
 import type { GameData } from './engine-types';
 import { type EngineProgress, type Loaded, type SearchArgs, aimView, assess, bestLaunch, buyNextDone, buyNextSoFar, buyNextStart, buyNextView, buyOpts, econ, evaluate, harvestView, loadSave, mapInfo, moveOrder, reroll, searchOne } from './core';
@@ -136,7 +137,7 @@ self.onmessage = async (e: MessageEvent<Msg>) => {
         };
         const r = searchOne(need(), args[0] as SearchArgs, onProgress);
         value = { layout: r.layout, planned: r.planned, total: r.score.total, iters: r.iters, movesPerSec: r.movesPerSec,
-          launch: r.launch, launchExact: r.launchExact, aim: r.aim, staff: r.staff, rank: r.rank, origin: r.seedOrigin, aborted: false };
+          launch: r.launch, launchExact: r.launchExact, aim: r.aim, staff: r.staff, ...staffPlanOf(r), rank: r.rank, origin: r.seedOrigin, aborted: false };
         break;
       }
       default:

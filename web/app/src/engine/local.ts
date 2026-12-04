@@ -10,6 +10,7 @@
 //   - writeSave / checkPlan / upgrades run on the page (fast, no scoring; the writer loads the engine on first use)
 // Numbers are layout.py's: it asks the same engine.
 
+import { staffPlanOf, type StaffPlan } from './types';
 import type { Engine } from '@ballxpit/engine-wasm';
 import type {
   AimViewResult, AppEngine, BestLaunchResult, EconInfo, Evaluation, HarvestViewResult, Layout, MapInfo, Plan, PlanCheck,
@@ -181,7 +182,7 @@ export function oneRunSeed(o: { aim?: string; frameDt?: number | null }, _k: num
   return o.aim === 'scripted' && !!o.frameDt;
 }
 
-interface SearchReply {
+interface SearchReply extends StaffPlan {
   layout: Layout; planned: PlannedBuilding[]; total: number; iters: number; movesPerSec: number;
   launch?: SearchResult['launch']; launchExact?: SearchResult['launchExact']; aim?: SearchResult['aim'];
   staff?: Record<number, string>; rank?: [number, number, number]; origin?: string; aborted: boolean;
@@ -252,7 +253,7 @@ export const engine: AppEngine = {
     /** The layouts found so far, best first: each finished search's result, else the last layout it reported. */
     const foundList = (): (FoundLayout & { phase: number })[] => {
       const c: (FoundLayout & { phase: number })[] = [...found.entries()].filter(([sd]) => !results.has(sd)).map(([, f]) => f);
-      for (const r of results.values()) c.push({ layout: r.layout, planned: r.planned, launch: r.launch, staff: r.staff, total: r.total, phase: plan ? 2 : 1 });
+      for (const r of results.values()) c.push({ layout: r.layout, planned: r.planned, launch: r.launch, staff: r.staff, ...staffPlanOf(r), total: r.total, phase: plan ? 2 : 1 });
       const last = Math.max(0, ...c.map((f) => f.phase));
       return c.filter((f) => f.phase === last).sort((a, b) => b.total - a.total);
     };
@@ -332,7 +333,7 @@ export const engine: AppEngine = {
     let reusable = false;
     const scored = async (f: FoundLayout, cut?: Promise<never>) => {
       const plannedOut: PlannedBuilding[] = f.planned.map((p) => ({ ...p, rot: (((p.rot % 4) + 4) % 4) as Rot }));
-      const ev = engine.evaluate({ ...start, ...f.layout }, plannedOut, { ...opts, launch: f.launch ?? opts.launch, staff: f.staff ?? opts.staff });
+      const ev = engine.evaluate({ ...start, ...f.layout }, plannedOut, { ...opts, launch: f.launch ?? opts.launch, staff: f.staff ?? opts.staff, staffing: f.staffing ?? opts.staffing });
       ev.catch(() => undefined);
       return { plannedOut, evaluation: await (cut ? Promise.race([ev, cut]) : ev) };
     };
@@ -350,7 +351,7 @@ export const engine: AppEngine = {
         const rank = async (f: FoundLayout) => {
           await checker.ready;
           return checker.w.call<[number, number, number]>('assess', [{ ...start, ...f.layout }, f.planned,
-            { ...opts, launch: f.launch ?? opts.launch, staff: f.staff ?? opts.staff }]).done;
+            { ...opts, launch: f.launch ?? opts.launch, staff: f.staff ?? opts.staff, staffing: f.staffing ?? opts.staffing }]).done;
         };
         const t = performance.now();
         for (const f of list) {
@@ -381,7 +382,7 @@ export const engine: AppEngine = {
       const iters = itersNow();
       return {
         layout: f.layout, planned: plannedOut, evaluation, iters, movesPerSec: iters ? Math.round(iters / (elapsedMs / 1000)) : 0,
-        launch: f.launch, searches: [...prog.entries()].map(([seed, p]) => ({ seed, best: p.best, iters: p.off.iters + p.iters, engine: 'rust' as const })),
+        launch: f.launch, ...staffPlanOf(f), searches: [...prog.entries()].map(([seed, p]) => ({ seed, best: p.best, iters: p.off.iters + p.iters, engine: 'rust' as const })),
         timing: { budgetMs, elapsedMs, startupMs, searchMs: at, finishMs: elapsedMs - at }, stopped: wasStopped, hand,
       };
     };
@@ -428,13 +429,13 @@ export const engine: AppEngine = {
       const iters = runs.reduce((n, x) => n + x.r.iters, 0);
       const r = best.r;
       // Stop while the best layout is scored settles at once too (the abort has terminated the search workers)
-      const { plannedOut, evaluation } = await scored({ layout: r.layout, planned: r.planned, launch: r.launch, staff: r.staff, total: r.total }, aborted);
+      const { plannedOut, evaluation } = await scored({ layout: r.layout, planned: r.planned, launch: r.launch, staff: r.staff, ...staffPlanOf(r), total: r.total }, aborted);
       if (stale()) throw stopped();
       const elapsedMs = performance.now() - t0;
       const secs = elapsedMs / 1000;
       return {
         layout: r.layout, planned: plannedOut, evaluation, iters, movesPerSec: iters ? Math.round(iters / secs) : 0,
-        launch: r.launch, launchExact: r.launchExact, aim: r.aim,
+        launch: r.launch, launchExact: r.launchExact, aim: r.aim, ...staffPlanOf(r),
         searches: runs.map((x) => ({ seed: x.seed, best: x.r.total, iters: x.r.iters, engine: 'rust' as const, origin: x.r.origin })),
         timing: { budgetMs, elapsedMs, startupMs, searchMs, finishMs: elapsedMs - searchMs }, hand,
       } satisfies SearchResult;

@@ -35,7 +35,7 @@ pub fn helper_launch(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, base: &[Bld], lau
     // the game clamps the aim to 20-160 degrees and the save writer refuses anything outside (writer::check_launch)
     let at = |x: f64, a: f64| {
         let a = a.max(radians(AIM_MIN_DEG)).min(radians(AIM_MAX_DEG));
-        Launch { x: x.max(xr.0).min(xr.1), aim: [cos(a), sin(a)], order: cur.order.clone() }
+        Launch { x: x.max(xr.0).min(xr.1), aim: [cos(a), sin(a)], order: cur.order.clone(), staff: cur.staff.clone() }
     };
     for dx in HELPER_DX_TILES {
         for dd in HELPER_DEG {

@@ -1,13 +1,14 @@
 // App state: the loaded town, the layout being edited (with undo), the live score, and settings.
 import { batch, computed, effect, signal } from '@preact/signals';
 import { engine } from './engine';
-import type { AimMode, EconInfo, Evaluation, LaunchExact, Layout, MapInfo, PlannedBuilding, Plan, PlayerGoal, SearchOpts, SearchProgress, SearchResult, Town, WorldLaunch } from './engine';
+import type { AimMode, EconInfo, Evaluation, LaunchExact, Layout, MapInfo, PlannedBuilding, Plan, PlayerGoal, SearchOpts, SearchProgress, SearchResult, StaffPlan, Town, WorldLaunch } from './engine';
 import { HARVEST_NOW, HelperError, helperBase, mockHelper, pairHelper, readPairLink, realHelper, updateNews, type HarvestOptions, type Helper, type HelperStatus, type Job } from './helper/client';
 import { localNetworkState, offlineMessage, type LocalNetworkState } from './lib/localNetwork';
 import { fixedFrameDt, measureRefreshRate, snapRate } from './lib/framerate';
 import { evaluateOnce } from './lib/replay';
+import { staffingChanges, staffPlanKeys } from './lib/staffing';
 import { foundKeeper, storedFound, type StoredFound } from './lib/foundStore';
-import { KEEP_BEST } from './engine/types';
+import { KEEP_BEST, staffPlanOf } from './engine/types';
 
 export type Route = 'start' | 'town' | 'optimise' | 'apply' | 'upgrades' | 'characters' | 'harvest';
 /** The tabs: the three steps in order (numbered), then the rest after a gap. The harvest sheet has no tab of its own: the
@@ -112,8 +113,8 @@ export const loading = signal(false);
 
 // ---- the layout being edited ----
 /** The launch the layout is meant to be harvested from, when it is not the save's own: the launch x, aim and worker
- *  order an accepted search proposal was found (and scored) with, and who staffs its planned Gold Mines. */
-export interface TunedLaunch { launch: WorldLaunch; launchExact?: LaunchExact; staff?: Record<number, string>;
+ *  order an accepted search proposal was found (and scored) with, and who works where. */
+export interface TunedLaunch extends StaffPlan { launch: WorldLaunch; launchExact?: LaunchExact; staff?: Record<number, string>;
   /** the layout as the search found it: what the page calls the search's and what the player moved since */
   found?: Layout }
 interface Snap { layout: Layout; planned: PlannedBuilding[]; tuned: TunedLaunch | null }
@@ -193,7 +194,7 @@ export const searchScoreOpts = () => ({ scaffold: scaffold.value, ...scoring.val
  *  brought them (state.tuned), so the editor scores it as the search did. */
 export const scoreOpts = () => {
   const t = tuned.value;
-  return { ...searchScoreOpts(), ...(t ? { launch: t.launch, ...(t.staff ? { staff: t.staff } : {}) } : {}) };
+  return { ...searchScoreOpts(), ...(t ? { launch: t.launch, ...(t.staff ? { staff: t.staff } : {}), ...(t.staffing ? { staffing: t.staffing } : {}) } : {}) };
 };
 async function refreshEcon() {
   if (!map.value) return;
@@ -243,7 +244,8 @@ export function proposalLaunch(p: SearchResult): TunedLaunch | null {
   if (!launch) return null;
   const launchExact = p.evaluation.sim?.launchExact ?? p.launchExact;
   const staff = p.evaluation.sim?.staff;
-  return { launch, ...(launchExact ? { launchExact } : {}), ...(staff && Object.keys(staff).length ? { staff } : {}) };
+  return { launch, ...(launchExact ? { launchExact } : {}), ...(staff && Object.keys(staff).length ? { staff } : {}),
+    ...staffPlanOf(p.staffing ? p : p.evaluation.sim) };
 }
 
 let searchRun: AbortController | null = null;
@@ -297,17 +299,18 @@ export const keptFound = computed<StoredFound | null>(() => {
     const q = layout.value[Number(id)];
     return q && q.x === p.x && q.y === p.y && (q.rot - p.rot) % 4 === 0;
   });
-  return same && f.planned.length === planned.value.length ? null : f;
+  // a kept layout that moves nothing may still change who works where
+  return same && (!f.staffingChanges?.length || tuned.value?.staffing) && f.planned.length === planned.value.length ? null : f;
 });
 let showSeq = 0;
 /** Make the kept layout the proposal again: scored now, at the launch and settings it was found with. */
 export async function showKeptFound(f: StoredFound): Promise<void> {
   const gen = original.value, seq = ++showSeq;
   const l = { ...layout.value, ...f.layout };
-  const evaluation = await engine.evaluate(l, f.planned, { ...searchScoreOpts(), aim: f.aim ?? aimMode.value, launch: f.launch, staff: f.staff });
+  const evaluation = await engine.evaluate(l, f.planned, { ...searchScoreOpts(), aim: f.aim ?? aimMode.value, launch: f.launch, staff: f.staff, ...(f.staffing ? { staffing: f.staffing } : {}) });
   // another save, a search, Forget it or another proposal came first: it is not shown over them
   if (original.value !== gen || seq !== showSeq || searching.value || proposal.value || demo.value || storedFound.value?.at !== f.at) return;
-  proposal.value = { layout: f.layout, planned: f.planned, evaluation, iters: f.iters, movesPerSec: 0, launch: f.launch };
+  proposal.value = { layout: f.layout, planned: f.planned, evaluation, iters: f.iters, movesPerSec: 0, launch: f.launch, ...staffPlanOf(f) };
 }
 
 /** What a result's button asked the Apply sheet to open at once: its send-and-harvest or its send question. */
@@ -378,9 +381,9 @@ export async function loadSave(bytes: Uint8Array, name = 'meta1.yankai', opts: {
   }
 }
 
-/** Read the save the helper just wrote from the edited layout. The writer writes positions only, so the save still
- *  holds its old launch and none of the planned buildings: the tuned launch (worker order, Gold Mine staff) and the
- *  planned buildings are kept. */
+/** Read the save the helper just wrote from the edited layout. The save still holds none of
+ *  the planned buildings and may hold its old launch: the tuned launch (worker order, staffing) and the planned
+ *  buildings are kept. */
 export const loadAppliedSave = (bytes: Uint8Array) => loadSave(bytes, 'meta1.yankai', { applied: true });
 
 export const movedIds = computed(() => evaluation.value?.relations.moved ?? []);
@@ -393,17 +396,22 @@ export const layoutFrom = computed<'search' | 'search-edited' | 'edits'>(() => {
   return [...ids].every((i) => f[i]?.x === l[i]?.x && f[i]?.y === l[i]?.y && f[i]?.rot === l[i]?.rot) ? 'search' : 'search-edited';
 });
 
+/** The buildings of the save whose worker the layout in the editor changes. */
+export const workerChanges = computed(() => staffingChanges(town.value, tuned.value));
+
 /** The plan for the save writer: every building's final position (contract `Plan`). */
 export function currentPlan(): Plan {
   const t = new Map((map.value?.buildings ?? []).map((b) => [b.id, b.type]));
   const tl = tuned.value;
   return {
-    // the launch to harvest from, as layout.py writes it into a plan (launch, launch_exact, staff); the save writer
-    // reads only `final`, so these travel with the plan as instructions
+    // the launch to harvest from, as layout.py writes it into a plan (launch, launch_exact, staff, staffing,
+    // staffing_changes, crew): the helper writes the worker order and who works where; the browser's own save writer
+    // reads only `final`
     ...(tl ? {
       launch: { x_world: tl.launch.x, aim: tl.launch.aim, ...(tl.launch.order ? { order: tl.launch.order } : {}) },
       ...(tl.launchExact ? { launch_exact: tl.launchExact } : {}),
       ...(tl.staff ? { staff: tl.staff } : {}),
+      ...staffPlanKeys(town.value, tl),
     } : {}),
     final: [
       ...Object.entries(layout.value).map(([id, p]) => ({ id: Number(id), type: t.get(Number(id)), pos: [p.x, p.y, p.rot] as [number, number, number] })),

@@ -27,7 +27,8 @@ Steps (each one is a job step; any failure stops the job before the launch click
      (buildings, boulders, free cells) only cross-checks and can refuse, never accept. Stop when the view is not the
      standard one (a pan, a missed notch). The aim frame is checked again the same way: it must not have moved;
   5. worker order: the game's order must be the plan's (it is not written through the save); otherwise stop and say
-     which order to set by hand (--any-order goes on);
+     which order to set by hand (--any-order goes on). The plan's staffing (who works where), when it has one, is
+     written with the launch and checked here in the same way;
   6. aim: in mode "keys" (the launch was not written) first move the launcher with the arrow keys in a closed loop
      until the preview's launcher x is within 0.1 tile; then put the cursor on the integer pixel near the far end of
      the plan's aim ray that the model's camera of the standard view says aims nearest the plan (off the cells of
@@ -96,7 +97,7 @@ CLOSED_STATES = ("town", "harvest", "harvest-moved")
 DEFAULTS = {
     "mode": "save",          # "save": write LastHarvestX / LastHarvestAim first; "keys": move the launcher with keys
     "apply_layout": False,   # also write the plan's building positions when the town differs
-    "any_order": False,      # launch even when the game's worker order differs from the plan's
+    "any_order": False,      # launch even when the game's worker order (or who works where) differs from the plan's
     "model_aim": False,      # no readable preview line: launch on the camera model alone (save mode only)
     "read_aim": True,        # read the aim the game will launch with before the click (helper/aimread.py); the camera
                              # model aims when it is off or the read fails
@@ -303,6 +304,7 @@ def validate(plan, o):
     if not (ha.AIM_MIN - 1e-3 <= ang <= ha.AIM_MAX + 1e-3):
         raise save_layout.SaveError(f"the plan's launch angle {ang:.3f} is outside the game's 20-160 degree range")
     save_layout.load_plan(plan)
+    save_layout.load_staffing(plan)
 
 
 def save_facts(data):
@@ -503,12 +505,33 @@ def _few_dots_agree(d, o):
     return ok, msg, info
 
 
+def _check_staffing(job, root, want_staff, planned, o):
+    """The job step "workers": the save the game loaded has every building worked as planned, else the job fails (or
+    goes on and says so with --any-order, as for a different worker order)."""
+    try:
+        diff = save_layout.staffing_changes(root, want_staff, planned)
+        msg = f"the game's workers differ from the plan's: {save_layout.staffing_text(diff)}"
+    except save_layout.SaveError as e:
+        diff, msg = True, f"the plan's workers do not fit this town ({e})"
+    if not diff:
+        job.ok("workers", "every building is worked as planned"
+               + (f" (written into the save: {save_layout.staffing_text(job.result['staff_written'])})"
+                  if job.result.get("staff_written") else ""))
+    elif o["any_order"]:
+        job.ok("workers", msg + " (launching anyway: --any-order)")
+    else:
+        job.fail("workers", msg + (". Run without --keys: the job writes the workers into the save with the launch"
+                                   if o["mode"] == "keys" else ", after writing them into the save")
+                 + ". Or run with --any-order to launch with the current workers")
+
+
 def _run(game, job, plan, o):
     h = game.host
     fast = getattr(h, "agent", False)  # the job agent (helper/agent.py): waits on the game PC, records there
     px_x, px_aim, px_ang = plan_launch(plan)
     le = plan.get("launch_exact") or {}
     want_order = list(le.get("order") or [])
+    want_staff, planned = save_layout.load_staffing(plan)  # {building id: character or None}; None: the plan has none
     job.result["plan_launch"] = {"x_world": px_x, "aim": list(px_aim), "angle_deg": px_ang, "order": want_order}
 
     # 1. the save
@@ -546,8 +569,15 @@ def _run(game, job, plan, o):
                 save_layout.check_order(s0["root"], want_order)
             except save_layout.SaveError as e:
                 job.fail("write the launch", f"the plan's worker order cannot be written: {e}")
-        if have == want and not differ and order_ok:
-            job.ok("write the launch", "the save already holds the plan's launch and worker order: nothing to write")
+        staff_diff = []
+        if want_staff is not None:
+            try:
+                staff_diff = save_layout.staffing_changes(s0["root"], want_staff, planned)
+            except save_layout.SaveError as e:
+                job.fail("write the launch", f"the plan's workers cannot be written: {e}")
+        if have == want and not differ and order_ok and not staff_diff:
+            job.ok("write the launch", "the save already holds the plan's launch and worker order"
+                   + (" and workers" if want_staff is not None else "") + ": nothing to write")
             if not h.game_running():
                 if not o["launch_if_closed"]:
                     job.fail("game running", "the game is not running: start it and open the town, then run this "
@@ -560,7 +590,8 @@ def _run(game, job, plan, o):
                 wrote = True
         else:
             game.run_apply(job, plan, target if (differ and o["apply_layout"]) else {}, types, True,
-                           launch=(px_x, px_aim), order=want_order if (want_order and not order_ok) else None)
+                           launch=(px_x, px_aim), order=want_order if (want_order and not order_ok) else None,
+                           staff=want_staff, planned=planned)
             data = game.read_save()
             t_save = t_loaded = time.monotonic()
             reload_at = datetime.datetime.now()  # the game reloaded the written save: the gap since its own save is offline
@@ -873,6 +904,9 @@ def _run(game, job, plan, o):
     else:
         job.ok("worker order", f"as planned: {s0['order']}"
                + (" (written into the save with the launch)" if job.result.get("order_written") else ""))
+    # 5b. who works where (approved 2026-12-04 05:5x): as the order, on the save the game loaded
+    if want_staff is not None:
+        _check_staffing(job, s0["root"], want_staff, planned, o)
 
     bounds = ha.town_bounds(s0["root"])
     predict, cards = _preview_predictor(job, data)

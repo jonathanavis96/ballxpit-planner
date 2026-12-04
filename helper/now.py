@@ -165,7 +165,7 @@ def run(game, job, plan, o, search=None):
         names = sorted(force_names(o.get("force")) - {"*"})
         job.ok("plan", "--force" + (" " + ",".join(names) if names else "") + ": writing it although "
                + plan_refusal(plan))
-    # 3. the harvest job: write layout + launch + order, relaunch, Continue, aim, check, launch, report
+    # 3. the harvest job: write layout + launch + order + workers, relaunch, Continue, aim, check, launch, report
     harvest.validate(plan, o)
     harvest.run(game, job, plan, o)
     note_forecast_vs_actual(job)

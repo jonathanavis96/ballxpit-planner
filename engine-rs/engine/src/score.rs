@@ -93,6 +93,8 @@ pub struct ScoreCtx {
     /// 1 / fps long, each tile's stock at its median, gold by its expected value. Only in scripted aim (det()); human aim and
     /// every check (check_runs) are spread over their launches as ever. For a harvest launched with a fixed frame time.
     pub deterministic: bool,
+    /// town_of's towns by staffing.
+    pub staff_towns: RefCell<FxHashMap<String, Arc<Town>>>,
     /// One-run scoring's draw: each tile's median stock (0), or the stock of draw k (a later harvest's: the tiles hold
     /// something else then, which is another path). The aim is the plan's own in all of them: the helper launches exactly it.
     pub draw: Cell<u32>,
@@ -198,6 +200,7 @@ pub fn make_ctx(gd: Arc<GameData>, town: Arc<Town>, o: &CtxOpts) -> ScoreCtx {
         hut_aim_cache: RefCell::new(FxHashMap::default()),
         check_trap: Cell::new(false),
         deterministic: false,
+        staff_towns: Default::default(),
         draw: Cell::new(0),
         launch_stock: None,
         tick_timers: None,
@@ -211,6 +214,35 @@ impl ScoreCtx {
         // helper aim (4 Dec): nothing uses several runs, the check included: every score, check and staffing
         // choice is the one exact run at the planned aim. Hand aim keeps its runs and its 64-run check.
         self.deterministic && self.aim.get() == AimMode::Scripted
+    }
+
+    /// The town as `launch`'s staffing has it (Launch.staff; the save's own without one).
+    pub fn town_of(&self, launch: &Launch) -> Arc<Town> {
+        let Some(st) = launch.staff.as_ref().filter(|s| !s.is_empty()) else { return self.town.clone() };
+        let key = crate::staffing::sig(launch);
+        if let Some(t) = self.staff_towns.borrow().get(&key) {
+            return t.clone();
+        }
+        let t = Arc::new(self.town.with_staff(st));
+        let mut c = self.staff_towns.borrow_mut();
+        if c.len() > 512 {
+            c.clear();
+        }
+        c.insert(key, t.clone());
+        t
+    }
+
+    /// The context's own staff (planned and unstaffed mines), less the buildings `launch`'s staffing names.
+    pub fn staff_of(&self, launch: &Launch) -> BTreeMap<i64, String> {
+        let mut s = self.staff.borrow().clone();
+        if let Some(st) = &launch.staff {
+            s.retain(|id, _| !st.contains_key(id));
+        }
+        s
+    }
+
+    pub fn field_opts_of(&self, launch: &Launch) -> FieldOpts {
+        FieldOpts { staff: Some(self.staff_of(launch)), ..self.field_opts() }
     }
 
     /// The harvest field options every score and search harvest uses: the staff, the frame rate and its spread.
@@ -290,7 +322,13 @@ pub fn sources(gd: &GameData, l: &[Bld]) -> Vec<Src> {
 
 /// economy.build_model for layout L, cached on the buildings' identity, type, level, state and planned flag.
 pub fn model(ctx: &ScoreCtx, l: &[Bld], src: Option<&[Src]>) -> Rc<Model> {
-    let mut key = String::from("m:");
+    model_of(ctx, l, src, &ctx.save_launch)
+}
+
+/// `model` with the town as `launch`'s staffing has it: a mine nobody works is a wall. The model only asks whether a
+/// building has a worker, so the key holds the buildings the staffing leaves empty or newly staffs.
+pub fn model_of(ctx: &ScoreCtx, l: &[Bld], src: Option<&[Src]>, launch: &Launch) -> Rc<Model> {
+    let mut key = format!("m{}:", crate::staffing::presence(ctx, launch));
     for (q, b) in l.iter().enumerate() {
         if q > 0 {
             key.push(';');
@@ -308,7 +346,7 @@ pub fn model(ctx: &ScoreCtx, l: &[Bld], src: Option<&[Src]>) -> Rc<Model> {
             &owned
         }
     };
-    let m = Rc::new(build_model(&ctx.gd, l, &ctx.town, &ctx.opts, &ctx.staff.borrow(), s.iter().map(|x| (x.i, x.kind)).collect()));
+    let m = Rc::new(build_model(&ctx.gd, l, &ctx.town_of(launch), &ctx.opts, &ctx.staff_of(launch), s.iter().map(|x| (x.i, x.kind)).collect()));
     let mut c = ctx.model_cache.borrow_mut();
     if c.len() > 64 {
         c.clear();
@@ -402,7 +440,7 @@ pub fn relations(ctx: &ScoreCtx, layout: &[Bld], tiles: &Tiles, build_all: bool,
     let mut m: Metrics = IndexMap::new();
     let mut aura: [i64; 4] = [0; 4];
     let src = sources(gd, layout);
-    let mm = model(ctx, layout, Some(&src));
+    let mm = model_of(ctx, layout, Some(&src), launch);
     let mut active: Vec<(usize, Mask)> = Vec::new();
     for (k, s) in src.iter().enumerate() {
         if !bit(&bmask, s.i) {

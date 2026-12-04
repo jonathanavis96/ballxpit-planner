@@ -1,5 +1,5 @@
 // Who works each Gold Mine in the score: a planned mine's worker comes from the search (tuned.staff), a built mine's
-// from the save. The save writer moves buildings only, so the player assigns these workers in the game.
+// from the save, or from the plan's staffing, which the helper and the downloaded save write.
 import type { PlannedBuilding, Town } from '../engine/types';
 import { AD } from './appdata';
 

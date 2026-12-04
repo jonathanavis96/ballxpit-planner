@@ -167,7 +167,7 @@ pub fn pocket_check(
     let gd = &ctx.gd;
     let bmask = mask_of(l.len(), |i| build_all || !l[i].planned);
     let stage: Vec<bool> = (0..l.len()).map(|i| bit(&bmask, i)).collect();
-    let field = Field::new(gd, l, tiles, &ctx.town, Some(stage.clone()), &ctx.field_opts());
+    let field = Field::new(gd, l, tiles, &ctx.town_of(launch), Some(stage.clone()), &ctx.field_opts_of(launch));
     let (ce, sm) = town_bonuses(gd, l, Some(&stage));
     let full = full_launch(&ctx.town, launch);
     let crew = stage_crew(ctx, l, &bmask, &full);
@@ -297,7 +297,7 @@ pub fn trap_scan(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, runs
     let gd = &ctx.gd;
     let bmask = mask_of(l.len(), |i| !l[i].planned);
     let stage: Vec<bool> = (0..l.len()).map(|i| bit(&bmask, i)).collect();
-    let field = Field::new(gd, l, tiles, &ctx.town, Some(stage.clone()), &ctx.field_opts());
+    let field = Field::new(gd, l, tiles, &ctx.town_of(launch), Some(stage.clone()), &ctx.field_opts_of(launch));
     let (ce, sm) = town_bonuses(gd, l, Some(&stage));
     let full = full_launch(&ctx.town, launch);
     let crew = stage_crew(ctx, l, &bmask, &full);

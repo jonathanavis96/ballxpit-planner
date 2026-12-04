@@ -1,9 +1,9 @@
 // The best layout of the last search, in the browser's storage under the save it was found for. A search's result lived
 // only in the page: a tab that froze or was closed before "Use this layout" lost it (4 Dec, a player's 120 s search).
 import { signal, type Signal } from '@preact/signals';
-import type { AimMode, Layout, PlannedBuilding, SearchOpts, SearchProgress, SearchResult, WorldLaunch } from '../engine/types';
+import { staffPlanOf, type AimMode, type Layout, type PlannedBuilding, type SearchOpts, type SearchProgress, type SearchResult, type StaffPlan, type WorldLaunch } from '../engine/types';
 
-export interface StoredFound {
+export interface StoredFound extends StaffPlan {
   /** SHA-1 of the save's bytes */
   sha1: string;
   at: number;
@@ -40,7 +40,7 @@ export function foundKeeper(sha1: Signal<string | null>, opts: Pick<SearchOpts, 
   let last = -Infinity, best = -Infinity, phase = 1, mine = false;
   // what an earlier search found for this save: put back if this one ends with nothing
   const before = storedFound.value && storedFound.value.sha1 === sha ? storedFound.value : null;
-  const put = (f: Pick<StoredFound, 'layout' | 'planned' | 'launch' | 'staff' | 'iters' | 'ended'>) => {
+  const put = (f: Omit<StoredFound, 'sha1' | 'at' | 'aim'>) => {
     if (sha) { mine = true; write({ sha1: sha, at: Date.now(), aim: opts.aim, ...f }); }
   };
   return {
@@ -52,15 +52,15 @@ export function foundKeeper(sha1: Signal<string | null>, opts: Pick<SearchOpts, 
       if (!f || !(f.total > best) || !p.changed?.length || p.elapsedMs - last < 2000) return;
       last = p.elapsedMs;
       best = f.total;
-      put({ layout: f.layout, planned: f.planned, launch: f.launch, staff: f.staff, iters: p.iters, ended: false });
+      put({ layout: f.layout, planned: f.planned, launch: f.launch, staff: f.staff, ...staffPlanOf(f), iters: p.iters, ended: false });
     },
     result(r: SearchResult) {
-      // nothing moved and nothing placed: nothing to keep
-      if (!r.evaluation.relations?.moved?.length && !r.planned.length) {
+      // nothing moved, nothing placed and nobody changes work: nothing to keep
+      if (!r.evaluation.relations?.moved?.length && !r.planned.length && !r.staffingChanges?.length) {
         if (mine) write(before);
         return;
       }
-      put({ layout: r.layout, planned: r.planned, launch: r.evaluation.sim?.launch ?? r.launch, staff: r.evaluation.sim?.staff, iters: r.iters, ended: true });
+      put({ layout: r.layout, planned: r.planned, launch: r.evaluation.sim?.launch ?? r.launch, staff: r.evaluation.sim?.staff, ...staffPlanOf(r.staffing ? r : r.evaluation.sim), iters: r.iters, ended: true });
     },
   };
 }

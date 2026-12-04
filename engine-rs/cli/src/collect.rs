@@ -241,7 +241,7 @@ pub(crate) fn cmd_collect(args: &[String]) -> i32 {
             let ctx = ctx_of(&gd, &town, &rq, &o, &launch);
             let bmask = stage_mask(&l, false);
             let stage = stage_of(&l, &bmask);
-            let field = field_for(&ctx, &l, &tiles, &stage);
+            let field = field_for(&ctx, &l, &tiles, &stage, &launch);
             let crew = stage_crew(&ctx, &l, &bmask, &launch);
             let (ce, sm) = hs::town_bonuses(&gd, &l, Some(&stage));
             let model = stock_model(&ctx, &l, &tiles, false);

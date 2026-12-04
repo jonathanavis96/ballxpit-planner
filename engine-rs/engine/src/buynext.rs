@@ -668,6 +668,7 @@ impl RelayoutFound {
                 x: l.get("x").and_then(|x| x.as_f64()).unwrap_or(0.0),
                 aim: [aim[0].as_f64().unwrap_or(0.0), aim[1].as_f64().unwrap_or(0.0)],
                 order: Some(l.get("order").and_then(|o| o.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()),
+                staff: None,
             };
             seeds.push((seed, layout, launch));
         }
@@ -1216,7 +1217,7 @@ fn fit_launch(vs: &Town, launch: &Launch) -> Launch {
     let cur: Vec<String> = launch.order.iter().flatten().filter(|c| order.contains(c)).cloned().collect();
     let mut o = cur.clone();
     o.extend(order.iter().filter(|c| !cur.contains(c)).cloned());
-    Launch { x: launch.x, aim: launch.aim, order: Some(o) }
+    Launch { x: launch.x, aim: launch.aim, order: Some(o), staff: launch.staff.clone() }
 }
 
 struct Ev {
@@ -1296,7 +1297,7 @@ fn grid(vs: &Town, launch0: &Launch) -> Vec<Launch> {
             }
             let a = (a0 + radians(da)).max(lo).min(hi);
             let x = (launch.x + dx * TILE).max(xr.0).min(xr.1);
-            out.push(Launch { x, aim: [cos(a), sin(a)], order: launch.order.clone() });
+            out.push(Launch { x, aim: [cos(a), sin(a)], order: launch.order.clone(), staff: launch.staff.clone() });
         }
     }
     out
@@ -1400,7 +1401,7 @@ pub fn pocket_trapped(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch0: &Launch
     for i in 0..l.len() {
         bmask[i >> 5] |= 1 << (i & 31);
     }
-    let f = Field::new(&ctx.gd, l, tiles, &ctx.town, Some(stage.clone()), &ctx.field_opts());
+    let f = Field::new(&ctx.gd, l, tiles, &ctx.town_of(launch0), Some(stage.clone()), &ctx.field_opts_of(launch0));
     let (ce, sm) = town_bonuses(&ctx.gd, l, Some(&stage));
     let launch = full_launch(&ctx.town, launch0);
     let crew = stage_crew(ctx, l, &bmask, &launch);
@@ -1816,7 +1817,7 @@ fn relayout_seed(g: &G, town: &Arc<Town>, launch: &Launch, seed: u32, iters: u64
         AnnealOpts {
             seed,
             iters: Some(iters),
-            tune: if movable.is_some() { None } else { Some(Tune { launch: ln.clone(), xr: launch_range(&tiles), mv: launch_move }) },
+            tune: if movable.is_some() { None } else { Some(Tune { launch: ln.clone(), xr: launch_range(&tiles), mv: launch_move, staff: None }) },
             movable: movable.map(|m| m.to_vec()),
             screen: screen_of(ctx, None),
             ..Default::default()
@@ -6147,7 +6148,7 @@ mod tests {
         assert_eq!(strip(&a), strip(&same));
         let m = town.buildings.iter().find(|b| b.state == "kNormal").unwrap();
         let mv = vec![[m.id, m.x + 1, m.y, m.rotation]];
-        let launch = Launch { x: 9.0, aim: [0.0, 1.0], order: None };
+        let launch = Launch { x: 9.0, aim: [0.0, 1.0], order: None, staff: None };
         let job = BuyJob::new(g.clone(), &town, &BuyNextOpts { layout: Some(mv), launch: Some(launch.clone()), ..opts.clone() }, true);
         assert_eq!(job.town.buildings.iter().find(|b| b.id == m.id).unwrap().x, m.x + 1);
         assert_eq!(job.town.last_harvest.as_ref().unwrap().x, 9.0);

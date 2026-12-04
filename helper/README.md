@@ -168,7 +168,8 @@ One job at a time: a second apply or restore while one runs gets `409`.
 
 `POST /api/harvest` `{plan, options}` and `python3 -m helper harvest PLAN.json` (`scripts/br-harvest.sh`) run
 `helper/harvest.py`: write the plan's `launch_exact` and its worker order into the save when they are not there yet
-(the apply steps above, with the launch and `CharWorkerOrder`), open harvest mode with the Harvest button, fit the
+(the apply steps above, with the launch, `CharWorkerOrder` and the plan's `staffing`: who works where, when it has
+one), open harvest mode with the Harvest button, fit the
 camera from the frame's wheat fields, check the worker order the game loaded against the plan, put the cursor on the far point of the aim ray, read the dotted preview back from one
 screenshot (launcher x within 0.1 tile, angle within max(0.5, 2.5 sigma) degrees; once more from the next pixel on the
 ray when it has too few dots; a preview with only 1-2 dots near the plan's predicted one, as a tight first leg gives,

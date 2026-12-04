@@ -59,7 +59,7 @@ pub fn shown(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, ln: &Launch) -> Shown {
     let full = full_launch(&ctx.town, ln);
     let bmask = stage_mask(l, false);
     let stage = stage_of(l, &bmask);
-    let field = Field::new(gd, l, tiles, &ctx.town, Some(stage.clone()), &ctx.field_opts());
+    let field = Field::new(gd, l, tiles, &ctx.town_of(&full), Some(stage.clone()), &ctx.field_opts_of(&full));
     let crew = stage_crew(ctx, l, &bmask, &full);
     let (ce, sm) = town_bonuses(gd, l, Some(&stage));
     let stock = sample_stock(&stock_model(ctx, l, tiles, false), None);
@@ -119,7 +119,7 @@ fn launch_of_plan(p: &Value) -> Option<Launch> {
     let x = le.get("x_world")?.as_f64()?;
     let a = le.get("aim")?.as_array()?;
     let order = le.get("order").and_then(|o| o.as_array()).map(|o| o.iter().filter_map(|s| s.as_str().map(String::from)).collect());
-    Some(Launch { x, aim: [a.first()?.as_f64()?, a.get(1)?.as_f64()?], order })
+    Some(Launch { x, aim: [a.first()?.as_f64()?, a.get(1)?.as_f64()?], order, staff: None })
 }
 
 pub fn cmd_intro_search(args: &[String]) -> i32 {

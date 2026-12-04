@@ -425,6 +425,145 @@ def sim_mode():
     return economy.opts_with(CONF["opts"]).get("harvest_model", "sim") == "sim"
 
 
+# ---------------------------------------------------------------- staffing (who works which building)
+#
+# A launch may carry a staffing as its 4th item: ((building id, CharType or None), ...), only what differs from the
+# save (engine-rs staffing.rs: the search's staffing moves). engine-rs scores a launch with it (score.rs town_of: the
+# 4th item of _launch_json); town_as / staffed only serve the plan's who-works-where report (plan_staffing).
+
+_STAFF_TOWNS = {}
+
+
+def staffed_save(save, staff):
+    """The save with those buildings worked by those characters, as the game's assign dialog leaves it (Rust
+    Town::with_staff)."""
+    key = (id(save), staff)
+    hit = _STAFF_TOWNS.get(key)
+    if hit is not None and hit[0] is save:
+        return hit[1]
+    want = dict(staff)
+    named = {c for c in want.values() if c}
+    blds = [{**b, "worker_char": want[b["id"]]} if b["id"] in want
+            else {**b, "worker_char": None} if b.get("worker_char") in named else b for b in save["buildings"]]
+    job = {c: bid for bid, c in want.items() if c}
+    types = {b["id"]: b["type"] for b in save["buildings"]}
+    chars = []
+    for c in save["chars"]:
+        if c["type"] in job:
+            c = {**c, "state": "kWorking", "worker_building_id": job[c["type"]],
+                 "worker_building_type": types.get(job[c["type"]])}
+        elif c.get("worker_building_id") in want:
+            c = {**c, "state": "kIdle", "worker_building_id": None, "worker_building_type": None}
+        chars.append(c)
+    out = {**save, "buildings": blds, "chars": chars}
+    if len(_STAFF_TOWNS) > 256:
+        _STAFF_TOWNS.clear()
+    _STAFF_TOWNS[key] = (save, out)  # both kept, so neither id is reused
+    return out
+
+
+def launch_staff(launch):
+    """The launch's staffing, () without one."""
+    return tuple(launch[3]) if launch is not None and len(launch) > 3 and launch[3] else ()
+
+
+class town_as:
+    """`with town_as(launch):` SAVE and CONF opts 'staff' as the launch's staffing has them. The values stay the save's
+    own (one value scale for every staffing)."""
+
+    def __init__(self, launch):
+        self.staff = launch_staff(launch)
+
+    def __enter__(self):
+        global SAVE
+        self.saved = None
+        if self.staff and SAVE is not None:
+            self.saved = (SAVE, CONF["opts"])
+            ids = {bid for bid, _ in self.staff}
+            SAVE = staffed_save(SAVE, self.staff)
+            CONF["opts"] = {**CONF["opts"], "staff": {k: c for k, c in (CONF["opts"].get("staff") or {}).items()
+                                                      if k not in ids}}
+
+    def __exit__(self, *exc):
+        global SAVE
+        if self.saved is not None:
+            SAVE, CONF["opts"] = self.saved
+
+
+def staffed(fn):
+    """Decorator: run fn(.., launch, ..) in the town as its launch's staffing has it."""
+    import functools
+    import inspect
+    pos = list(inspect.signature(fn).parameters).index("launch")
+
+    @functools.wraps(fn)
+    def run(*a, **kw):
+        ln = kw["launch"] if "launch" in kw else a[pos]
+        if not launch_staff(ln):
+            return fn(*a, **kw)
+        with town_as(ln):
+            bare = (ln[0], ln[1], ln[2])
+            if "launch" in kw:
+                kw = {**kw, "launch": bare}
+            else:
+                a = (*a[:pos], bare, *a[pos + 1:])
+            return fn(*a, **kw)
+    return run
+
+
+def worker_map(save):
+    return {b["id"]: b.get("worker_char") or None for b in save["buildings"]}
+
+
+@staffed
+def _staffing_after(L, launch):
+    workers = worker_map(SAVE)
+    for bid, c in (CONF["opts"].get("staff") or {}).items():
+        if not workers.get(bid):
+            workers[bid] = c
+    bmask = sum(1 << i for i, b in enumerate(L) if not b.planned)
+    return workers, [w["char"] for w in stage_crew(L, bmask, launch)]
+
+
+def plan_staffing(L, launch):
+    """(staffing {building id: CharType or None}, changes [{id, type, name, from, to}], crew [CharType in launch order])
+    of a plan: the save writer's and the page's (engine-rs staffing::plan_json)."""
+    before = worker_map(SAVE)
+    after, crew = _staffing_after(L, launch)
+    jobs, changes = {}, []
+    for b in L:
+        if b.planned or b.id not in before:
+            continue
+        c0, c1 = before[b.id], after.get(b.id)
+        if not (c0 or c1):
+            continue
+        jobs[str(b.id)] = c1
+        if c0 != c1:
+            changes.append({"id": b.id, "type": b.type, "name": b.name, "from": c0, "to": c1})
+    return jobs, changes, crew
+
+
+def plan_staff(plan):
+    """A plan's staffing as a launch's 4th item (what differs from this save), or () when it has none, or when it does
+    not fit this save any more (a building or character gone, a character in two places)."""
+    st = plan.get("staffing") or {}
+    before = worker_map(SAVE)
+    chars = {c["type"]: c for c in SAVE["chars"]}
+    out = {}
+    for k, c in st.items():
+        bid = int(k)
+        if bid not in before:
+            return ()
+        if c and (c not in chars or c == "kInfluencer" or not available_char(SAVE, chars[c])
+                  or chars[c].get("state") not in ("kIdle", "kWorking")):
+            return ()
+        if before[bid] != c:
+            out[bid] = c
+    after = {**before, **out}
+    who = [c for c in after.values() if c]
+    return tuple(sorted(out.items())) if len(who) == len(set(who)) else ()
+
+
 def crew_order(launch):
     """Worker launch order carried in a launch tuple (x, aim[, order]); None: the save's CharWorkerOrder."""
     return tuple(launch[2]) if len(launch) > 2 and launch[2] else None
@@ -641,7 +780,7 @@ def launch_range(tiles):
 def full_launch(launch):
     """(x, aim, order) with the save's worker order filled in."""
     order = crew_order(launch) or tuple((SAVE or {}).get("char_worker_order") or ())
-    return (launch[0], tuple(launch[1]), order)
+    return (launch[0], tuple(launch[1]), order, *launch[3:])
 
 
 AIM_MIN_DEG, AIM_MAX_DEG = 20.0, 160.0  # the game clamps the harvest aim to 20-160 degrees (0 = right, 90 = up)
@@ -1421,11 +1560,21 @@ def sync_frame():
 
 
 def _launch_json(ln):
-    return None if ln is None else [ln[0], list(ln[1])] + ([list(ln[2])] if len(ln) > 2 and ln[2] else [])
+    if ln is None:
+        return None
+    out = [ln[0], list(ln[1])] + ([list(ln[2])] if len(ln) > 2 and ln[2] else [])
+    if launch_staff(ln):  # bxp anneal's 4th item (engine-rs staffing::from_json); its 3rd is the worker order
+        out += [None] * (3 - len(out)) + [{str(k): c for k, c in launch_staff(ln)}]
+    return out
 
 
 def _launch_of(v):
-    return None if v is None else (v[0], tuple(v[1])) + ((tuple(v[2]),) if len(v) > 2 and v[2] else ())
+    if v is None:
+        return None
+    order = (tuple(v[2]),) if len(v) > 2 and v[2] else ()
+    if len(v) > 3 and v[3]:
+        return (v[0], tuple(v[1]), *(order or (None,)), tuple(sorted((int(k), c) for k, c in v[3].items())))
+    return (v[0], tuple(v[1])) + order
 
 
 def _blds_json(L):
@@ -1448,6 +1597,8 @@ def _rust_request(tiles, base, launch, seconds, iters, movable=None, tune_launch
         opts["compact_p"] = PATH_P["compact"]
     if screen is False:
         opts["screen"] = False
+    # the staffing moves (engine-rs staffing.rs), on every seed, from a random stream of their own (search.rs)
+    opts["staffing"] = bool(CONF["opts"].get("staffing")) and "staffing" in (rust_caps().get("rules") or [])
     return {"save": SAVE_PATH, "opts": opts, "values": CONF["values"], "launch": _launch_json(launch),
             "save_launch": _launch_json(launch_params()), "base": _blds_json(base),
             "tiles": sorted([list(t) for t in tiles]), "seconds": seconds, "iters": iters or 0,
@@ -2301,6 +2452,10 @@ def selftest_one_run():
         # a near tie: the one that stays best on the next harvests (next_harvest_scores) wins
         lasting = dict(row0, label="lasting", one_run=1595.0, next_mean=1500.0, tie_top=1600.0)
         g &= pick_final([dict(lucky, next_mean=1000.0, tie_top=1600.0), lasting], log=lambda m: None)[0] is lasting
+        # the staffing guard compares the one exact run itself, never the near-tie break (a pick with next_mean set)
+        searched = dict(lucky, next_mean=1000.0, tie_top=1600.0)
+        g &= staffing_better(searched, dict(row0, one_run=1500.0)) and not staffing_better(dict(row0, one_run=1500.0), searched)
+        g &= _staff_value(searched) == (1, 1600.0) and not staffing_better(dict(steady, ok=False), dict(row0, one_run=10.0))
         CONF["opts"], FRAME["dt"], RUST_CAPS_OVERRIDE = {**saved[2], "aim": "scripted"}, 1 / 240, {"one_run": True}
         g &= set_one_run("on") and not ONE_RUN["check"]
         # the aim clicked (--aim-not-written): confirmations, the pick by the mean over other stocks, the 64-run net
@@ -3192,7 +3347,8 @@ def plan_launch(plan, launch):
     if not fdlibm.radians(AIM_MIN_DEG) <= a <= fdlibm.radians(AIM_MAX_DEG):  # older plans could aim at 8-172 degrees
         a = min(max(a, fdlibm.radians(AIM_MIN_DEG)), fdlibm.radians(AIM_MAX_DEG))
         aim = (fdlibm.cos(a), fdlibm.sin(a))
-    return (float(x), (float(aim[0]), float(aim[1])), tuple(order))
+    st = plan_staff(plan)
+    return (float(x), (float(aim[0]), float(aim[1])), tuple(order)) + ((st,) if st else ())
 
 
 def known_paths(specs, exclude=()):
@@ -3776,6 +3932,80 @@ def _pick_rank(r):
         return (0, _pick_check(r))
     # a near tie at the top (TIE_SHARE) is broken by the next harvests (next_harvest_scores): the pick that stays best
     return (1, r["tie_top"], r["next_mean"]) if r.get("next_mean") is not None else (1, v, -math.inf)
+
+
+def staffing_better(a, b):
+    """Row a beats row b on the final pick's own terms: acceptable first, then its score (_staff_value: with one-run scoring
+    the one exact run at the planned aim, else the 64-run check)."""
+    return (bool(a["ok"]), *_staff_value(a)) > (bool(b["ok"]), *_staff_value(b))
+
+
+def _staff_value(r):
+    """(measured on one-run scoring, the value) the staffing guard compares: the pick's own measure (_pick_rank) without the
+    near-tie break of #182 (a guard compares two staffings of one layout, never a tie between layouts)."""
+    if ONE_RUN["on"]:
+        v = r.get("one_run" if ONE_RUN["written"] else "launched")
+        if v is not None:
+            return (1, v)
+    return (0, _pick_check(r))
+
+
+# one_run_scores' fields and the near-tie break's (next_harvest_scores): a copied row is scored again
+ONE_RUN_KEYS = ("one_run", "launched", "one_detail", "next_mean", "tie_top")
+
+
+def staffing_guard(pick, tiles, base, log=print):
+    """(pick, the save's-workers row or None). The pick's layout with the save's own workers is assessed too, and the
+    pick keeps its own staffing only if that beats it as the pick ranks (staffing_better: the one exact run in helper aim,
+    the 64-run check by hand; director, 4 Dec: on 8 noisy runs a search can
+    keep staffings that only look better; his 05:22 save, 06:40: 17,477 with the search's workers vs 17,813 with the
+    save's on the same layout). So a plan is never worse than the save's workers on the same layout."""
+    if not launch_staff(pick["launch"]):
+        return pick, None
+    bare = tuple(pick["launch"][:3])
+    a0 = assess(pick["layout"], tiles, base, bare)
+    r0 = {**{k: v for k, v in pick.items() if k not in ONE_RUN_KEYS}, **a0, "launch": bare,
+          "score": total_score(pick["layout"], tiles, base, bare)[0], "label": pick["label"] + " (the save's workers)"}
+    one_run_scores([pick, r0], tiles, base, log=log)
+    keep = staffing_better(pick, r0)
+    log(f"staffing guard: the search's workers {_staff_value(pick)[1]:.1f} vs the save's workers {_staff_value(r0)[1]:.1f} "
+        f"({'one exact run' if _staff_value(r0)[0] else '64-run check'}): " + ("kept" if keep else "the save's workers stay"))
+    return (pick if keep else r0), r0
+
+
+RESTAFF_SECONDS = 15.0  # the final pick's staffing and order climb (restaff), at most
+RESTAFF_MIN = 10.0  # ... and at least, past the pick's deadline (a round is ~60 candidates on 64 harvests)
+
+
+def restaff(L, tiles, base, launch, seconds, jobs=1, log=print):
+    """Who works the Gold Mines and the worker order of a finished layout at its launch, climbed on the search's own
+    score (bxp anneal's `restaff`; director 4 Dec: never the 64-run check as a judge of its own): the launch with the better staffing and order, or None (nothing better, or no engine)."""
+    import subprocess
+    import tempfile
+    if not rust_caps().get("rules") or "staffing" not in rust_caps()["rules"] or not CONF["opts"].get("staffing"):
+        return None
+    req = _rust_request(tiles, base, launch, seconds, 0, jobs=jobs)
+    req.update(restaff=True, start=_blds_json(L))
+    req["opts"]["staffing"] = True
+    with tempfile.TemporaryDirectory(prefix="layout_restaff_") as tmp:
+        p = os.path.join(tmp, "req.json")
+        json.dump(req, open(p, "w"))
+        try:
+            r = subprocess.run([RUST_BIN, "anneal", "--request", p], capture_output=True, text=True,
+                               timeout=seconds * 2 + 60)
+        except subprocess.TimeoutExpired:
+            log("staffing: timed out; the search's own staffing stays")
+            return None
+    if r.returncode != 0:
+        log(f"staffing: bxp anneal restaff failed ({r.returncode}): {r.stderr[-300:]}; the search's own staffing stays")
+        return None
+    res = json.loads(r.stdout.strip().splitlines()[-1])["result"]
+    if not res:
+        return None
+    log(f"staffing and order: score {res['from']:.1f} -> {res['check']:.1f} ({res['rounds']} rounds, {res['evals']} "
+        f"candidates, {res['seconds']:.1f} s)")
+    ln = _launch_of(res["launch"])
+    return ln if res["check"] > res["from"] + 1e-9 and ln != full_launch(launch) else None
 
 
 def one_run_scores(rows, tiles, base, log=print):
@@ -4786,6 +5016,9 @@ def main():
                          "(tiles regrow, harvesters stand still), e.g. the save writer's restart")
     ap.add_argument("--staff", default="", help="TYPE=CHAR: who works a planned workstation, e.g. kGoldMine=kRecaller "
                                                 "(default: the idle character whose absence costs the harvest least)")
+    ap.add_argument("--no-staffing", action="store_true",
+                    help="keep the save's workers where they are (default: the search may change who works the Gold "
+                         "Mines, and so who launches)")
     a = ap.parse_args()
     # every bxp child sizes rayon's global pool from this (bxp also reads --jobs itself): --jobs means --jobs threads
     os.environ.setdefault("RAYON_NUM_THREADS", str(max(1, a.jobs)))
@@ -4877,6 +5110,7 @@ def main():
     if a.launch_secs is not None:
         LAUNCH_AT.update(secs=int(a.launch_secs), offline=int(a.offline_secs))
         CONF["opts"]["launch_stock"] = harvest_sim.project_stock(base, SAVE, int(a.launch_secs), int(a.offline_secs))
+    CONF["opts"]["staffing"] = not a.no_staffing and sim_mode()  # engine-rs's staffing moves (staffing.rs)
     plan = bool(late) or any(b.planned for b in start if b.id >= 2000)
     if sim_mode():  # staff every Gold Mine without a worker (built or planned) first: it changes the crew
         assign_staff(start, tiles, launch, a.staff)
@@ -5172,6 +5406,25 @@ def main():
                     next_harvest_scores(rows, tiles, base)
                     pick, acceptable = pick_final(rows, tiles)
                 stage_time("site swap")
+            if pick is not None:  # who works which mine, and the order, on the pick
+                # --iters: no deadline that counts (reproducible on any machine), as finish_retune
+                t_left = RETUNE_WAIT_MAX if a.iters else RESTAFF_SECONDS if pick_end is None else \
+                    min(RESTAFF_SECONDS, max(pick_end - time.time(), RESTAFF_MIN))
+                ln2 = restaff(pick["layout"], tiles, base, pick["launch"], t_left, jobs=a.jobs,
+                              log=lambda m: print(m, flush=True))
+                if ln2 is not None:
+                    a2 = assess(pick["layout"], tiles, base, ln2)
+                    s2 = total_score(pick["layout"], tiles, base, ln2)[0]
+                    r2 = {**{k: v for k, v in pick.items() if k not in ONE_RUN_KEYS}, **a2, "launch": ln2, "score": s2,
+                          "label": pick["label"] + " + staffing"}
+                    rows = rows + [r2]
+                    one_run_scores([pick, r2], tiles, base)
+                    if staffing_better(r2, pick):  # judged as the pick ranks (staffing_better), as the guard below
+                        pick = r2
+                pick, guard = staffing_guard(pick, tiles, base)
+                if guard is not None:
+                    rows = rows + [guard]
+                stage_time("staffing")
             write_candidates(rows, pick, a.out)
             one_run_net(pick, rows, tiles=tiles)
             start_kind_report(rows, pick, town=os.environ.get("BXP_TOWN"))
@@ -5181,7 +5434,7 @@ def main():
                 raise SystemExit(f"NO PLAN: every candidate, the save's own layout included, traps a worker in a pocket "
                                  f"at the {aim_mode()} aim's error ({len(rows)} candidates); nothing is written")
             best, launch_best = [b.copy() for b in pick["layout"]], pick["launch"]
-            kept_current = pick["label"] in ("earlier: current (save)", "earlier: current (save), re-tuned launch")
+            kept_current = pick["label"].removesuffix(" (the save's workers)").removesuffix(" + staffing") in ("earlier: current (save)", "earlier: current (save), re-tuned launch")
             if kept_current:
                 print(f"kept the current layout: nothing the searches found beats it on the final pick "
                       f"({pick['label'][len('earlier: '):]}, check {pick['check']:.1f})", flush=True)
@@ -5201,8 +5454,13 @@ def main():
         print(f"stage-2 placement of {len(ids)} planned buildings", flush=True)
         if ids:  # nothing planned fitted (a full town): no stage-2 search (src/layout.ts skips it the same way)
             st2 = {}
-            best, best_s = search(best, tiles, base, launch_best, a.plan_seconds, a.seed + 99,
-                                  log=lambda m: print(m, flush=True), movable=ids, stats=st2)
+            st_on = CONF["opts"].get("staffing")
+            CONF["opts"]["staffing"] = False  # the planned buildings only: the pick's workers passed the staffing guard
+            try:
+                best, best_s = search(best, tiles, base, launch_best, a.plan_seconds, a.seed + 99,
+                                      log=lambda m: print(m, flush=True), movable=ids, stats=st2)
+            finally:
+                CONF["opts"]["staffing"] = st_on
             launch_best = st2.get("launch") or launch_best
         else:
             print("note: no planned building found room, so the layout is the main search's (tools/buy_next.py weighs "
@@ -5286,9 +5544,13 @@ def main():
             if fc_:
                 print(f"fortress, {k_}: {fc_['text']}", flush=True)
     stage_time("pocket checks, tile rule, fortress, stone, free space")
+    st_jobs, st_changes, st_crew = plan_staffing(best, launch_best) if sim_mode() else ({}, [], [])
+    print("who works where: " + ("; ".join(f"{c['name']} #{c['id']}: {c['from'] or 'nobody'} -> {c['to'] or 'nobody'}"
+                                          for c in st_changes) or "as in the save"), flush=True)
     out = {"save": paths.rel(a.save, ROOT), "score": best_s, "aim_mode": aim_mode(), "scores": scores, "helper": helper,
            "pocket": pockets, "sequence_error": seq_error,
-           "launch_exact": launch_exact(launch_best), "aim": aim_d, "staff": CONF["opts"].get("staff") or {},
+           "launch_exact": launch_exact(launch_best), "aim": aim_d, "staffing": st_jobs, "staffing_changes": st_changes,
+           "crew": st_crew, "staff": CONF["opts"].get("staff") or {},
            "one_run": ONE_RUN["report"] if ONE_RUN["on"] else None, "income": dict(INCOME) or None,   # one-run scoring's pick and its 64-harvest check
            "frame": {"fps": FRAME["fps"], "jitter": FRAME["jitter"]},  # the frame rate it was scored at (None: engine-rs's default)
            "frame_dt": FRAME["dt"],   # the fixed frame time the plan was scored at (None: the measured frame rate)
@@ -5326,6 +5588,7 @@ def main():
                              "trapped": kb["trapped"], "sites_short": kb["sites_short"], "n_dead": kb["n_dead"],
                              "sites_unreached": kb["sites_unreached"], "sites": kb["sites"],
                              "launch_exact": launch_exact(kb["launch"]),
+                             "staffing": {str(k): c for k, c in launch_staff(kb["launch"])},
                              "final": [{"id": b.id, "type": b.type, "pos": [b.x, b.y, b.rot], "planned": b.planned}
                                        for b in kb["layout"]]}
         out["known"] = [{"path": r["path"], "score": r["score"], "check_score": r["check"], "ok": r["ok"],

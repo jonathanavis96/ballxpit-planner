@@ -1397,3 +1397,12 @@ a.hero-install { text-decoration: none; }
   .search-view .stage-foot { padding: 6px var(--s3); }
 }
 .apply-hand .stage { margin: 0; }
+
+/* ---- who works where (Workers.tsx) ---- */
+.workers h3 { margin-top: var(--s4); }
+.staff-rows { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; font-size: var(--t-s); }
+.staff-rows li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px var(--s3); min-width: 0; padding-left: 8px; border-left: 2px solid var(--seam); }
+.staff-rows li.is-changed { border-left-color: var(--ember); }
+.staff-where, .staff-who, .who { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.staff-to { color: var(--ember-2); }
+.workers > .hint { margin: var(--s3) 0 0; }

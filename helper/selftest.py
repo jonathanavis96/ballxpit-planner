@@ -824,6 +824,71 @@ class HarvestTests(Base):
             self.assert_untouched()
             self.assertIsNone(self.fake.launched_aim)
 
+    def save_staff(self):
+        from enums import CHAR_TYPE
+        root = save_layout.parse(open(self.fake.meta(), "rb").read())
+        return {b["Id"]: CHAR_TYPE[b["WorkerChar"]] for b in save_layout.buildings(root) if b["WorkerChar"] >= 0}
+
+    def swapped(self):
+        own = self.save_staff()
+        if len(own) < 2:
+            self.skipTest("the save has fewer than two worked buildings")
+        a, b = sorted(own)[:2]
+        return {str(a): own[b], str(b): own[a]}
+
+    def test_staffing_written_with_the_launch(self):
+        """The plan's staffing goes into the save with the launch, and is checked on the save the game loaded."""
+        want = self.swapped()
+        j = self.harvest(dict(self.hplan(), staffing=want))
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertEqual({str(c["id"]): c["to"] for c in j["result"]["staff_written"]}, want)
+        got = self.save_staff()
+        self.assertEqual({k: got[int(k)] for k in want}, want)
+        wk = [s for s in j["steps"] if s["name"] == "workers"][0]
+        self.assertIn("written into the save", wk["detail"])
+        self.assertIsNotNone(self.fake.launched_aim)
+
+    def test_staffing_already_in_save_or_absent_writes_nothing(self):
+        self.harvest(dry_run=True)  # the launch is in the save now
+        own = {str(k): v for k, v in self.save_staff().items()}
+        for plan in (dict(self.hplan(), staffing=own), dict(self.hplan(), staffing={}), self.hplan()):
+            self.fake.events.clear()
+            self.fake.screen = "harvest"
+            j = self.harvest(plan, dry_run=True)
+            self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+            self.assertNotIn("quit", self.fake.events)
+            self.assertIn("nothing to write", j["steps"][1]["detail"])
+            self.assertEqual({str(k): v for k, v in self.save_staff().items()}, own)
+            self.assertEqual(any(s["name"] == "workers" for s in j["steps"]), bool(plan.get("staffing")))
+
+    def test_staffing_that_cannot_be_written(self):
+        """Refused before the game is closed, nothing written, nothing launched."""
+        bid = next(iter(self.swapped()))
+        for bad in ({bid: "kNotACharacter"}, {bid: "kInfluencer"}, {"99999": "kRecaller"}):
+            self.fake.events.clear()
+            j = self.harvest(dict(self.hplan(), staffing=bad))
+            self.assertEqual((j["status"], self.failed_at(j)), ("failed", "write the launch"), bad)
+            self.assertIn("workers cannot be written", j["steps"][-1]["detail"])
+            self.assertNotIn("quit", self.fake.events)
+            self.assert_untouched()
+            self.assertIsNone(self.fake.launched_aim)
+        with self.assertRaises(save_layout.SaveError):  # malformed: refused before a job starts
+            self.game.start_harvest(dict(self.hplan(), staffing=[1]), {"record": False})
+
+    def test_staffing_checked_on_the_loaded_save(self):
+        """Without a save write (--keys) a different staffing stops the job before the launch, like a different worker
+        order; --any-order goes on and says so."""
+        from . import harvest
+        root = save_layout.parse(open(self.fake.meta(), "rb").read())
+        want, planned = save_layout.load_staffing({"staffing": self.swapped()})
+        for mode, any_order in (("keys", False), ("save", False), ("keys", True)):
+            job = self.game.start("harvest", lambda j: harvest._check_staffing(
+                j, root, want, planned, {"mode": mode, "any_order": any_order}), {})
+            j = self.run_job(job)
+            self.assertEqual(j["status"], "done" if any_order else "failed")
+            self.assertIn("workers differ", j["steps"][-1]["detail"])
+            self.assertEqual("Run without --keys" in j["steps"][-1]["detail"], mode == "keys" and not any_order)
+
     def test_main_menu_did_not_respond(self):
         self.harvest(dry_run=True)  # the launch is in the save now
         self.fake.events.clear()

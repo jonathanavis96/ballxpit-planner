@@ -109,6 +109,8 @@ pub struct Tune {
     pub launch: Launch,
     pub xr: (f64, f64),
     pub mv: LaunchMoveFn,
+    /// Staffing moves (staffing.rs): who works the Gold Mines, as part of the launch; None: the save's workers stay.
+    pub staff: Option<crate::staffing::StaffMoves>,
 }
 
 /// FORTRESS TO THE SITES (4 Dec: on his 02:3x save the search kept the Fortress by the launch, away from the
@@ -230,6 +232,8 @@ pub struct AnnealResult {
     pub clean: usize,
     /// Ruin-and-recreate trials made and accepted, block moves made and accepted (0 without AnnealOpts.ruin).
     pub ruin: [u64; 4],
+    /// Staffing moves tried and accepted (staffing.rs).
+    pub staff_moves: [u64; 2],
     /// Checks made with check_every, and the check-best's check score (None: off or never checked).
     pub checks: (u64, Option<f64>),
     /// FortMove: [the start moved the Fortress (0/1), occasional moves tried, accepted, draws that found no spot].
@@ -293,6 +297,8 @@ pub fn anneal<'s>(
     let mut cur: Vec<Bld> = start.to_vec();
     let mut scorer = make_scorer(&cur);
     let mut rnd = Rng::new(opts.seed);
+    // staffing moves draw from a stream of their own: the layout and launch moves draw exactly as without them
+    let mut srnd = Rng::new(opts.seed ^ 0x5741_4646);
     let mut tl: Vec<i64> = tiles.iter().copied().collect();
     tl.sort_by(|a, b| tx(*a).cmp(&tx(*b)).then(ty(*a).cmp(&ty(*b))));
     let mov: Vec<usize> = (0..cur.len()).filter(|&i| opts.movable.as_ref().map(|m| m.contains(&cur[i].id)).unwrap_or(true)).collect();
@@ -406,6 +412,7 @@ pub fn anneal<'s>(
     let tune = opts.tune;
     let ruin = opts.ruin;
     let mut n_ruin = [0u64; 4];
+    let mut n_staff = [0u64; 2]; // staffing moves tried, accepted
     let mut launch: Option<Launch> = tune.as_ref().map(|t| t.launch.clone());
     if let Some(l) = &launch {
         scorer.set_launch(l);
@@ -751,6 +758,32 @@ pub fn anneal<'s>(
         }
         temp = t0 * (t1 / t0).powf(frac);
         i += 1;
+        // a staffing move (staffing.rs), from its own stream, before the trial of this iteration and in addition to it; it
+        // changes who works the Gold Mines, never the launch x or aim
+        if let Some((Some(sm), Some(cl))) = tune.as_ref().map(|t| (t.staff.as_ref(), launch.clone())) {
+            if let Some(nl) = sm.mv(&mut srnd, &cl) {
+                n_staff[0] += 1;
+                launch = Some(nl.clone());
+                scorer.set_launch(&nl);
+                let (ok, s, s3) = judge(&mut scorer, &cur, &mut srnd, temp, cur_s, cur_scr);
+                if ok {
+                    n_staff[1] += 1;
+                    cur_s = s;
+                    cur_scr = s3;
+                    scorer.accept();
+                    keep_clean(scorer.as_ref(), &cur, s, &launch);
+                    if s > best_s && !scorer.traps(&cur, launch.as_ref()) {
+                        best_s = s;
+                        best = cur.clone();
+                        best_l = launch.clone();
+                        keep_best(&mut bests, &best, best_s, &best_l);
+                    }
+                } else {
+                    launch = Some(cl.clone());
+                    scorer.set_launch(&cl);
+                }
+            }
+        }
         let nl = match (&tune, &launch) {
             (Some(t), Some(l)) => (t.mv)(&mut rnd, l, t.xr),
             _ => None,
@@ -1202,6 +1235,7 @@ pub fn anneal<'s>(
         full_evals: n_full + n_fort_full,
         clean: clean.len(),
         ruin: n_ruin,
+        staff_moves: n_staff,
         checks: (n_checks, cb_score),
         fort: n_fort,
         path: n_path,
@@ -1243,7 +1277,7 @@ mod tests {
         let tiles = owned_tiles(&town, &[]);
         let l = town_from_save(&town, &[]);
         let a = radians(135.0);
-        let red = full_launch(&town, &Launch { x: 24.24375, aim: [cos(a), sin(a)], order: None });
+        let red = full_launch(&town, &Launch { x: 24.24375, aim: [cos(a), sin(a)], order: None, staff: None });
         let pt = PreviewTown::new(&gd, &town);
         assert!(pt.preview(red.x, 135.0).red, "the old rule called x 24.24, 135 deg red");
         let ctx = make_ctx(

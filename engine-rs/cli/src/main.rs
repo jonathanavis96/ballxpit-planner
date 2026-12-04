@@ -435,7 +435,7 @@ fn bld_of(b: &Value, pos: Option<&Value>) -> Bld {
 }
 
 fn launch_json(v: &Value) -> Launch {
-    Launch { x: v["x"].as_f64().unwrap(), aim: [v["aim"][0].as_f64().unwrap(), v["aim"][1].as_f64().unwrap()], order: None }
+    Launch { x: v["x"].as_f64().unwrap(), aim: [v["aim"][0].as_f64().unwrap(), v["aim"][1].as_f64().unwrap()], order: None, staff: None }
 }
 
 fn cmd_geom(args: &[String]) -> i32 {
@@ -1088,7 +1088,7 @@ fn cmd_reuse(args: &[String]) -> i32 {
     let mut res = Vec::new();
     for cfg in fx["configs"].as_array().unwrap() {
         let c = &cfg["opts"];
-        let launch0 = Launch { x: cfg["launch"][0].as_f64().unwrap(), aim: [cfg["launch"][1][0].as_f64().unwrap(), cfg["launch"][1][1].as_f64().unwrap()], order: None };
+        let launch0 = Launch { x: cfg["launch"][0].as_f64().unwrap(), aim: [cfg["launch"][1][0].as_f64().unwrap(), cfg["launch"][1][1].as_f64().unwrap()], order: None, staff: None };
         let staff = c.get("staff").and_then(|s| s.as_object()).map(|m| {
             m.iter().map(|(k, v)| (k.parse::<i64>().unwrap(), v.as_str().unwrap().to_string())).collect::<std::collections::BTreeMap<_, _>>()
         });
@@ -1154,6 +1154,7 @@ fn cmd_reuse(args: &[String]) -> i32 {
                 x: ln[0].as_f64().unwrap(),
                 aim: [ln[1][0].as_f64().unwrap(), ln[1][1].as_f64().unwrap()],
                 order: Some(ln[2].as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect()),
+                staff: None,
             });
             let subset: Option<Vec<usize>> = st["subset"].as_array().map(|a| a.iter().map(|x| x.as_u64().unwrap() as usize).collect());
             let before = fs.stats();

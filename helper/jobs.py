@@ -736,9 +736,11 @@ class Game:
                     f" the save on disk; Steam uploads at launch and exit)")
 
     # apply
-    def run_apply(self, job, plan, target, types, relaunch, launch=None, order=None, done_escape=False):
+    def run_apply(self, job, plan, target, types, relaunch, launch=None, order=None, done_escape=False,
+                  staff=None, planned=()):
         """launch: (x_world, (ax, ay)) to write into LastHarvestX / LastHarvestAim too (the harvest job), or None.
-        order: CharType names to launch first, written into CharWorkerOrder (the harvest job), or None."""
+        order: CharType names to launch first, written into CharWorkerOrder (the harvest job), or None.
+        staff: {building id: CharType name or None} to write too (the harvest job), or None; planned: ids not built yet."""
         h = self.host
         meta = self.save_path()
         job.result["moves_planned"] = len(target)
@@ -759,7 +761,7 @@ class Game:
         with open(os.path.join(local, "meta1.yankai"), "rb") as f:             # 4
             data = f.read()
         try:
-            new, rep = save_layout.build(data, target, types, launch, order)
+            new, rep = save_layout.build(data, target, types, launch, order, planned=planned, staff=staff)
         except save_layout.SaveError as e:
             job.fail("build the new save", f"tools/save_layout.py refused the plan: {e}")
         job.doing("layout" if rep["moved"] or not launch else "position")
@@ -769,7 +771,8 @@ class Game:
             json.dump(plan, f)
         with open(os.path.join(local, "note.txt"), "w") as f:
             f.write(f"before writing a layout ({len(rep['moved'])} buildings moved"
-                    f"{', and the harvest launch' if launch else ''}{', and the worker order' if order else ''}), "
+                    f"{', and the harvest launch' if launch else ''}{', and the worker order' if order else ''}"
+                    f"{', and who works where' if staff else ''}), "
                     f"job {job.id}\n")
         new_sha = sha1_bytes(new)
         job.result.update({"moved": [{"id": b, "type": t, "from": list(a), "to": list(z)}
@@ -778,10 +781,13 @@ class Game:
             job.result["launch_written"] = rep["launch"]
         if rep.get("order"):
             job.result["order_written"] = rep["order"]
+        if rep.get("staff"):
+            job.result["staff_written"] = rep["staff"]
         job.ok("build the new save", f"{len(rep['moved'])} of {rep['n_buildings']} buildings move"
                                      + (f"; launch x {rep['launch']['to']['x_world']:.4f}, "
                                         f"{rep['launch']['to']['angle_deg']:.3f} degrees" if rep.get("launch") else "")
                                      + (f"; worker order {rep['order']['to']}" if rep.get("order") else "")
+                                     + (f"; workers {save_layout.staffing_text(rep['staff'])}" if rep.get("staff") else "")
                                      + f"; verified by tools/save_layout.py; new sha1 {new_sha}")
         if h.game_running():                                                    # 5
             job.fail("re-check before replacing", f"the game was started meanwhile; nothing replaced (backup {bid})")

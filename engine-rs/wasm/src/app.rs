@@ -223,6 +223,12 @@ impl WasmEngine {
             out["launchExact"] = launch_exact(ctx, tiles, &full);
             out["launchInfo"] = launch_info(ctx, &full);
             out["staff"] = staff_json(&c);
+            if full.staff.is_some() {
+                let (jobs, changes, crew) = bxp_engine::staffing::plan_json(ctx, &l, &bxp_engine::sim::stage_mask(&l, false), &full);
+                out["staffing"] = jobs;
+                out["staffingChanges"] = changes;
+                out["crew"] = crew;
+            }
         }
         Ok(out.to_string())
     }

@@ -40,7 +40,7 @@ export function Harvest() {
     const same = about.current.t === t && about.current.fps === simFps.value;
     about.current = { t, fps: simFps.value };
     setReps((r) => (same ? { ...r, error: null } : { now: null, save: null, error: null }));
-    Promise.all([harvestFor(layout.value, planned.value, o, t), moved ? harvestFor(saveLayout(), [], { ...o, launch: undefined, staff: undefined }, t) : Promise.resolve(null)])
+    Promise.all([harvestFor(layout.value, planned.value, o, t), moved ? harvestFor(saveLayout(), [], { ...o, launch: undefined, staff: undefined, staffing: undefined }, t) : Promise.resolve(null)])
       .then(([now, save]) => { if (live) setReps({ now, save, error: null }); })
       .catch((e) => { if (live) setReps({ now: null, save: null, error: (e as Error).message }); });
     return () => { live = false; };
@@ -48,7 +48,7 @@ export function Harvest() {
 
   // both aims in what the town makes (the aim view's scores are the search's totals, penalties taken off)
   const townNow = useAsync(() => (reps.now ? townByAimOf(reps.now.aim, layout.value, planned.value, scoreOpts(), t) : null), [reps.now]);
-  const townSave = useAsync(() => (reps.save ? townByAimOf(reps.save.aim, saveLayout(), [], { ...scoreOpts(), launch: undefined, staff: undefined }, t) : null), [reps.save]);
+  const townSave = useAsync(() => (reps.save ? townByAimOf(reps.save.aim, saveLayout(), [], { ...scoreOpts(), launch: undefined, staff: undefined, staffing: undefined }, t) : null), [reps.save]);
 
   const stored = localStorage.getItem(WAY_BACK);
   let rec: WayBack | null = null;

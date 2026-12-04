@@ -150,7 +150,7 @@ fn score_call(ctx: &bxp_engine::score::ScoreCtx, q: &Value, l: &[Bld], tiles: &T
             let gd = &*ctx.gd;
             let hi = q["hut"].as_u64().expect("hut") as usize;
             let stage: Vec<bool> = l.iter().enumerate().map(|(j, b)| !b.planned || j == hi).collect();
-            let field = sim::field_for(ctx, l, tiles, &stage);
+            let field = sim::field_for(ctx, l, tiles, &stage, launch);
             let sm = hs::town_bonuses(gd, l, Some(&stage)).1;
             // the stock the hut's runs start from: a planned hut's with every planned building built, kept to its stage (the
             // deleted gatherer_hut.py's stock_model(L, tiles, stage)); a built hut's with the planned ones left out

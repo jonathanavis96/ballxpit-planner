@@ -3,6 +3,7 @@
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// A launch: world x, aim vector (y up) and optionally the worker order.
@@ -12,7 +13,14 @@ pub struct Launch {
     pub aim: [f64; 2],
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub order: Option<Vec<String>>,
+    /// Staffing: who works these buildings instead of the save's worker ({building id: character, None: nobody}); None:
+    /// the save's workers (ScoreCtx::town_of, staffing.rs).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub staff: Option<Staff>,
 }
+
+/// {building id: the character who works there, None: nobody}.
+pub type Staff = BTreeMap<i64, Option<String>>;
 
 /// JavaScript `String(v)` of a JSON scalar.
 pub fn js_str(v: &Value) -> String {
@@ -240,6 +248,32 @@ impl Town {
 
     pub fn from_json_str(s: &str) -> Result<Town, String> {
         Self::from_value(serde_json::from_str(s).map_err(|e| e.to_string())?)
+    }
+
+    /// The town with these buildings worked by these characters, as the game's own assign dialog leaves it
+    /// (AssignWorkerUI.SelectItem: BuildingInst.RemoveWorker, CharMetaInst.SetWorking): a character with a new job works
+    /// there and nowhere else; one who lost theirs is idle.
+    pub fn with_staff(&self, staff: &Staff) -> Town {
+        let mut t = self.clone();
+        let named: Vec<&String> = staff.values().flatten().collect();
+        for b in t.buildings.iter_mut() {
+            match staff.get(&b.id) {
+                Some(Some(c)) => b.worker_char = Value::from(c.clone()),
+                Some(None) => b.worker_char = Value::Null,
+                None if truthy(&b.worker_char) && named.iter().any(|c| **c == js_str(&b.worker_char)) => b.worker_char = Value::Null,
+                None => {}
+            }
+        }
+        for c in t.chars.iter_mut() {
+            if let Some((id, _)) = staff.iter().find(|(_, w)| w.as_deref() == Some(c.ty.as_str())) {
+                c.state = Value::from("kWorking");
+                c.worker_building_id = Some(*id);
+            } else if c.worker_building_id.map(|id| staff.contains_key(&id)).unwrap_or(false) {
+                c.state = Value::from("kIdle");
+                c.worker_building_id = None;
+            }
+        }
+        t
     }
 
     pub fn stat(&self, k: &str) -> f64 {

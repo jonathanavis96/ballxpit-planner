@@ -7,7 +7,7 @@ use crate::economy::{dead_penalty, dead_tiles, evaluate, on, prepare_values, sit
 use crate::harvest::Ensemble;
 use crate::geometry::{bounces, first_hit, in_range, range_world, tkey, tx, ty, Bld, Occ, Tiles};
 use crate::py::py_round_to;
-use crate::score::{lane_weight, model, sources, structure_value, values, ScoreCtx, Src, MOVE_COST, STAGE2_WEIGHT};
+use crate::score::{lane_weight, model_of, sources, structure_value, values, ScoreCtx, Src, MOVE_COST, STAGE2_WEIGHT};
 use crate::reuse::{Cells as CellSet, HarvestStats, StageHarvest};
 use crate::search::Scorer;
 use crate::sim::{harvest_fn, sim_mode, wheat_penalty};
@@ -75,6 +75,9 @@ pub struct FastScore<'a> {
     reached: Mask,
     sim: bool,
     pub launch: Launch,
+    /// The buildings (model_of reads their identity, level and state only) and the staffed buildings `m` was built for.
+    mb: Vec<Bld>,
+    presence: String,
     /// Per stage: the simulated harvest reused run by run (reuse.rs); None: harvest_fn as before.
     pub sh: Option<Vec<StageHarvest>>,
 }
@@ -157,6 +160,8 @@ impl<'a> FastScore<'a> {
             reached: vec![],
             sim: sim_mode(ctx),
             launch,
+            mb: vec![],
+            presence: String::new(),
             sh: None,
         };
         if !ok {
@@ -202,7 +207,9 @@ impl<'a> FastScore<'a> {
             set_bit(&mut b1, i);
         }
         fs.src = sources(gd, l);
-        fs.m = model(ctx, l, Some(&fs.src));
+        fs.m = model_of(ctx, l, Some(&fs.src), &fs.launch);
+        fs.presence = crate::staffing::presence(ctx, &fs.launch);
+        fs.mb = l.to_vec();
         fs.v = prepare_values(&values(ctx).0);
         fs.v_bp = values(ctx).0.get("bp").copied().unwrap_or(f64::NAN);
         fs.lane_w = [lane_weight(ctx, l, &b0), lane_weight(ctx, l, &b1)];
@@ -657,5 +664,10 @@ impl<'a> Scorer for FastScore<'a> {
     }
     fn set_launch(&mut self, l: &Launch) {
         self.launch = l.clone();
+        let p = crate::staffing::presence(self.ctx, l);
+        if p != self.presence {
+            self.m = model_of(self.ctx, &self.mb, Some(&self.src), l);
+            self.presence = p;
+        }
     }
 }
