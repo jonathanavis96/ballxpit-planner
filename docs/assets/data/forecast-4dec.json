@@ -1,0 +1,1003 @@
+{
+ "what": "Every helper harvest of 4 Dec 2026 run at a fixed frame time: the engine's forecast (bxp forecast, 64 runs, from the save before the harvest, at the launch the game recorded) against what the game gave (the save after minus the save before). Times are when each helper job started (SAST).",
+ "resources": [
+  "wheat",
+  "wood",
+  "stone",
+  "gold"
+ ],
+ "harvests": [
+  {
+   "time": "05:00",
+   "exact": true,
+   "forecast": {
+    "wheat": {
+     "p10": 77.0,
+     "median": 77.0,
+     "p90": 77.0
+    },
+    "wood": {
+     "p10": 45.0,
+     "median": 45.0,
+     "p90": 45.0
+    },
+    "stone": {
+     "p10": 116.0,
+     "median": 116.0,
+     "p90": 116.0
+    },
+    "gold": {
+     "p10": 464.3,
+     "median": 537.0,
+     "p90": 607.6
+    }
+   },
+   "game": {
+    "wheat": 77,
+    "wood": 45,
+    "stone": 116,
+    "gold": 461
+   }
+  },
+  {
+   "time": "05:11",
+   "exact": true,
+   "forecast": {
+    "wheat": {
+     "p10": 75.0,
+     "median": 75.0,
+     "p90": 75.0
+    },
+    "wood": {
+     "p10": 70.0,
+     "median": 70.0,
+     "p90": 70.0
+    },
+    "stone": {
+     "p10": 141.0,
+     "median": 141.0,
+     "p90": 141.0
+    },
+    "gold": {
+     "p10": 625.7,
+     "median": 717.0,
+     "p90": 810.0
+    }
+   },
+   "game": {
+    "wheat": 75,
+    "wood": 70,
+    "stone": 141,
+    "gold": 593
+   }
+  },
+  {
+   "time": "05:22",
+   "exact": false,
+   "forecast": {
+    "wheat": {
+     "p10": 73.0,
+     "median": 73.0,
+     "p90": 73.0
+    },
+    "wood": {
+     "p10": 39.0,
+     "median": 39.0,
+     "p90": 39.0
+    },
+    "stone": {
+     "p10": 155.0,
+     "median": 155.0,
+     "p90": 155.0
+    },
+    "gold": {
+     "p10": 272.1,
+     "median": 314.5,
+     "p90": 366.1
+    }
+   },
+   "game": {
+    "wheat": 73,
+    "wood": 39,
+    "stone": 172,
+    "gold": 262
+   }
+  },
+  {
+   "time": "05:33",
+   "exact": false,
+   "forecast": {
+    "wheat": {
+     "p10": 72.0,
+     "median": 73.0,
+     "p90": 74.0
+    },
+    "wood": {
+     "p10": 59.0,
+     "median": 59.0,
+     "p90": 59.0
+    },
+    "stone": {
+     "p10": 138.0,
+     "median": 138.0,
+     "p90": 138.0
+    },
+    "gold": {
+     "p10": 276.3,
+     "median": 325.0,
+     "p90": 457.6
+    }
+   },
+   "game": {
+    "wheat": 74,
+    "wood": 59,
+    "stone": 138,
+    "gold": 336
+   }
+  },
+  {
+   "time": "05:44",
+   "exact": false,
+   "forecast": {
+    "wheat": {
+     "p10": 64.0,
+     "median": 64.0,
+     "p90": 64.0
+    },
+    "wood": {
+     "p10": 52.0,
+     "median": 52.0,
+     "p90": 52.0
+    },
+    "stone": {
+     "p10": 137.0,
+     "median": 137.0,
+     "p90": 137.0
+    },
+    "gold": {
+     "p10": 720.9,
+     "median": 819.0,
+     "p90": 928.4
+    }
+   },
+   "game": {
+    "wheat": 75,
+    "wood": 51,
+    "stone": 137,
+    "gold": 740
+   }
+  },
+  {
+   "time": "05:56",
+   "exact": false,
+   "forecast": {
+    "wheat": {
+     "p10": 79.0,
+     "median": 83.0,
+     "p90": 83.0
+    },
+    "wood": {
+     "p10": 55.0,
+     "median": 56.0,
+     "p90": 56.0
+    },
+    "stone": {
+     "p10": 139.0,
+     "median": 140.0,
+     "p90": 141.0
+    },
+    "gold": {
+     "p10": 745.5,
+     "median": 849.0,
+     "p90": 961.4
+    }
+   },
+   "game": {
+    "wheat": 79,
+    "wood": 54,
+    "stone": 139,
+    "gold": 815
+   }
+  },
+  {
+   "time": "06:02",
+   "exact": false,
+   "forecast": {
+    "wheat": {
+     "p10": 37.0,
+     "median": 37.0,
+     "p90": 37.0
+    },
+    "wood": {
+     "p10": 23.0,
+     "median": 23.0,
+     "p90": 23.0
+    },
+    "stone": {
+     "p10": 108.0,
+     "median": 108.0,
+     "p90": 108.0
+    },
+    "gold": {
+     "p10": 564.6,
+     "median": 715.5,
+     "p90": 848.5
+    }
+   },
+   "game": {
+    "wheat": 38,
+    "wood": 28,
+    "stone": 105,
+    "gold": 597
+   }
+  },
+  {
+   "time": "06:14",
+   "exact": false,
+   "forecast": {
+    "wheat": {
+     "p10": 72.0,
+     "median": 74.0,
+     "p90": 74.0
+    },
+    "wood": {
+     "p10": 60.0,
+     "median": 60.0,
+     "p90": 60.0
+    },
+    "stone": {
+     "p10": 141.0,
+     "median": 141.0,
+     "p90": 141.0
+    },
+    "gold": {
+     "p10": 616.4,
+     "median": 870.0,
+     "p90": 1267.0
+    }
+   },
+   "game": {
+    "wheat": 69,
+    "wood": 60,
+    "stone": 139,
+    "gold": 624
+   }
+  },
+  {
+   "time": "06:25",
+   "exact": false,
+   "forecast": {
+    "wheat": {
+     "p10": 75.0,
+     "median": 75.0,
+     "p90": 75.0
+    },
+    "wood": {
+     "p10": 41.0,
+     "median": 41.0,
+     "p90": 41.0
+    },
+    "stone": {
+     "p10": 147.0,
+     "median": 147.0,
+     "p90": 147.0
+    },
+    "gold": {
+     "p10": 703.2,
+     "median": 829.0,
+     "p90": 1073.7
+    }
+   },
+   "game": {
+    "wheat": 85,
+    "wood": 41,
+    "stone": 145,
+    "gold": 860
+   }
+  },
+  {
+   "time": "06:37",
+   "exact": false,
+   "forecast": {
+    "wheat": {
+     "p10": 68.0,
+     "median": 68.0,
+     "p90": 68.0
+    },
+    "wood": {
+     "p10": 60.0,
+     "median": 60.0,
+     "p90": 60.0
+    },
+    "stone": {
+     "p10": 154.0,
+     "median": 155.0,
+     "p90": 156.0
+    },
+    "gold": {
+     "p10": 883.7,
+     "median": 1068.0,
+     "p90": 1308.5
+    }
+   },
+   "game": {
+    "wheat": 68,
+    "wood": 60,
+    "stone": 154,
+    "gold": 1034
+   }
+  },
+  {
+   "time": "06:48",
+   "exact": false,
+   "forecast": {
+    "wheat": {
+     "p10": 73.0,
+     "median": 73.0,
+     "p90": 73.0
+    },
+    "wood": {
+     "p10": 43.0,
+     "median": 44.0,
+     "p90": 45.0
+    },
+    "stone": {
+     "p10": 123.0,
+     "median": 124.0,
+     "p90": 128.0
+    },
+    "gold": {
+     "p10": 856.7,
+     "median": 1010.5,
+     "p90": 1224.5
+    }
+   },
+   "game": {
+    "wheat": 73,
+    "wood": 42,
+    "stone": 123,
+    "gold": 916
+   }
+  },
+  {
+   "time": "06:59",
+   "exact": false,
+   "forecast": {
+    "wheat": {
+     "p10": 73.0,
+     "median": 73.0,
+     "p90": 73.0
+    },
+    "wood": {
+     "p10": 60.0,
+     "median": 60.0,
+     "p90": 60.0
+    },
+    "stone": {
+     "p10": 132.0,
+     "median": 133.0,
+     "p90": 134.0
+    },
+    "gold": {
+     "p10": 990.0,
+     "median": 1176.5,
+     "p90": 1344.6
+    }
+   },
+   "game": {
+    "wheat": 73,
+    "wood": 70,
+    "stone": 132,
+    "gold": 1190
+   }
+  },
+  {
+   "time": "07:11",
+   "exact": false,
+   "forecast": {
+    "wheat": {
+     "p10": 71.0,
+     "median": 72.0,
+     "p90": 72.0
+    },
+    "wood": {
+     "p10": 53.0,
+     "median": 53.0,
+     "p90": 53.0
+    },
+    "stone": {
+     "p10": 132.0,
+     "median": 132.0,
+     "p90": 134.7
+    },
+    "gold": {
+     "p10": 987.3,
+     "median": 1154.0,
+     "p90": 1321.3
+    }
+   },
+   "game": {
+    "wheat": 80,
+    "wood": 53,
+    "stone": 134,
+    "gold": 1216
+   }
+  },
+  {
+   "time": "07:48",
+   "exact": true,
+   "forecast": {
+    "wheat": {
+     "p10": 105.0,
+     "median": 105.0,
+     "p90": 105.0
+    },
+    "wood": {
+     "p10": 102.0,
+     "median": 102.0,
+     "p90": 102.0
+    },
+    "stone": {
+     "p10": 298.0,
+     "median": 298.0,
+     "p90": 298.0
+    },
+    "gold": {
+     "p10": 1058.0,
+     "median": 1200.0,
+     "p90": 1350.9
+    }
+   },
+   "game": {
+    "wheat": 105,
+    "wood": 102,
+    "stone": 298,
+    "gold": 1216
+   }
+  },
+  {
+   "time": "07:59",
+   "exact": true,
+   "forecast": {
+    "wheat": {
+     "p10": 63.0,
+     "median": 63.0,
+     "p90": 63.0
+    },
+    "wood": {
+     "p10": 39.0,
+     "median": 39.0,
+     "p90": 39.0
+    },
+    "stone": {
+     "p10": 89.0,
+     "median": 89.0,
+     "p90": 89.0
+    },
+    "gold": {
+     "p10": 662.3,
+     "median": 757.0,
+     "p90": 858.4
+    }
+   },
+   "game": {
+    "wheat": 63,
+    "wood": 39,
+    "stone": 89,
+    "gold": 719
+   }
+  },
+  {
+   "time": "08:10",
+   "exact": false,
+   "forecast": {
+    "wheat": {
+     "p10": 77.0,
+     "median": 77.0,
+     "p90": 77.0
+    },
+    "wood": {
+     "p10": 54.0,
+     "median": 55.0,
+     "p90": 55.0
+    },
+    "stone": {
+     "p10": 139.0,
+     "median": 139.0,
+     "p90": 139.0
+    },
+    "gold": {
+     "p10": 935.0,
+     "median": 1087.5,
+     "p90": 1283.4
+    }
+   },
+   "game": {
+    "wheat": 77,
+    "wood": 55,
+    "stone": 139,
+    "gold": 969
+   }
+  },
+  {
+   "time": "08:25",
+   "exact": true,
+   "forecast": {
+    "wheat": {
+     "p10": 96.0,
+     "median": 96.0,
+     "p90": 96.0
+    },
+    "wood": {
+     "p10": 74.0,
+     "median": 74.0,
+     "p90": 74.0
+    },
+    "stone": {
+     "p10": 195.0,
+     "median": 195.0,
+     "p90": 195.0
+    },
+    "gold": {
+     "p10": 1058.0,
+     "median": 1200.0,
+     "p90": 1350.9
+    }
+   },
+   "game": {
+    "wheat": 96,
+    "wood": 74,
+    "stone": 195,
+    "gold": 1204
+   }
+  },
+  {
+   "time": "08:36",
+   "exact": true,
+   "forecast": {
+    "wheat": {
+     "p10": 64.0,
+     "median": 64.0,
+     "p90": 64.0
+    },
+    "wood": {
+     "p10": 41.0,
+     "median": 41.0,
+     "p90": 41.0
+    },
+    "stone": {
+     "p10": 102.0,
+     "median": 102.0,
+     "p90": 102.0
+    },
+    "gold": {
+     "p10": 762.3,
+     "median": 870.5,
+     "p90": 1010.4
+    }
+   },
+   "game": {
+    "wheat": 64,
+    "wood": 41,
+    "stone": 102,
+    "gold": 844
+   }
+  },
+  {
+   "time": "08:46",
+   "exact": false,
+   "forecast": {
+    "wheat": {
+     "p10": 75.0,
+     "median": 75.0,
+     "p90": 75.0
+    },
+    "wood": {
+     "p10": 61.0,
+     "median": 61.0,
+     "p90": 61.0
+    },
+    "stone": {
+     "p10": 147.0,
+     "median": 147.0,
+     "p90": 147.0
+    },
+    "gold": {
+     "p10": 914.0,
+     "median": 1060.0,
+     "p90": 1228.0
+    }
+   },
+   "game": {
+    "wheat": 74,
+    "wood": 61,
+    "stone": 147,
+    "gold": 1086
+   }
+  },
+  {
+   "time": "08:57",
+   "exact": true,
+   "forecast": {
+    "wheat": {
+     "p10": 70.0,
+     "median": 70.0,
+     "p90": 70.0
+    },
+    "wood": {
+     "p10": 47.0,
+     "median": 47.0,
+     "p90": 47.0
+    },
+    "stone": {
+     "p10": 138.0,
+     "median": 138.0,
+     "p90": 138.0
+    },
+    "gold": {
+     "p10": 995.3,
+     "median": 1167.0,
+     "p90": 1330.8
+    }
+   },
+   "game": {
+    "wheat": 70,
+    "wood": 47,
+    "stone": 138,
+    "gold": 1185
+   }
+  },
+  {
+   "time": "09:13",
+   "exact": true,
+   "forecast": {
+    "wheat": {
+     "p10": 96.0,
+     "median": 96.0,
+     "p90": 96.0
+    },
+    "wood": {
+     "p10": 63.0,
+     "median": 63.0,
+     "p90": 63.0
+    },
+    "stone": {
+     "p10": 220.0,
+     "median": 220.0,
+     "p90": 220.0
+    },
+    "gold": {
+     "p10": 949.6,
+     "median": 1132.5,
+     "p90": 1329.4
+    }
+   },
+   "game": {
+    "wheat": 96,
+    "wood": 63,
+    "stone": 220,
+    "gold": 931
+   }
+  },
+  {
+   "time": "09:19",
+   "exact": true,
+   "forecast": {
+    "wheat": {
+     "p10": 66.0,
+     "median": 66.0,
+     "p90": 66.0
+    },
+    "wood": {
+     "p10": 62.0,
+     "median": 62.0,
+     "p90": 62.0
+    },
+    "stone": {
+     "p10": 104.0,
+     "median": 104.0,
+     "p90": 104.0
+    },
+    "gold": {
+     "p10": 837.9,
+     "median": 952.0,
+     "p90": 1078.4
+    }
+   },
+   "game": {
+    "wheat": 66,
+    "wood": 62,
+    "stone": 104,
+    "gold": 966
+   }
+  },
+  {
+   "time": "09:35",
+   "exact": true,
+   "forecast": {
+    "wheat": {
+     "p10": 38.0,
+     "median": 38.0,
+     "p90": 38.0
+    },
+    "wood": {
+     "p10": 46.0,
+     "median": 46.0,
+     "p90": 46.0
+    },
+    "stone": {
+     "p10": 141.0,
+     "median": 141.0,
+     "p90": 141.0
+    },
+    "gold": {
+     "p10": 528.3,
+     "median": 611.5,
+     "p90": 697.1
+    }
+   },
+   "game": {
+    "wheat": 38,
+    "wood": 46,
+    "stone": 141,
+    "gold": 623
+   }
+  },
+  {
+   "time": "09:46",
+   "exact": false,
+   "forecast": {
+    "wheat": {
+     "p10": 32.0,
+     "median": 32.0,
+     "p90": 37.0
+    },
+    "wood": {
+     "p10": 67.0,
+     "median": 68.0,
+     "p90": 68.0
+    },
+    "stone": {
+     "p10": 144.0,
+     "median": 145.0,
+     "p90": 145.0
+    },
+    "gold": {
+     "p10": 494.3,
+     "median": 690.5,
+     "p90": 796.1
+    }
+   },
+   "game": {
+    "wheat": 32,
+    "wood": 68,
+    "stone": 145,
+    "gold": 674
+   }
+  },
+  {
+   "time": "09:57",
+   "exact": true,
+   "forecast": {
+    "wheat": {
+     "p10": 35.0,
+     "median": 35.0,
+     "p90": 35.0
+    },
+    "wood": {
+     "p10": 38.0,
+     "median": 38.0,
+     "p90": 38.0
+    },
+    "stone": {
+     "p10": 141.0,
+     "median": 141.0,
+     "p90": 141.0
+    },
+    "gold": {
+     "p10": 493.1,
+     "median": 569.0,
+     "p90": 648.7
+    }
+   },
+   "game": {
+    "wheat": 35,
+    "wood": 38,
+    "stone": 141,
+    "gold": 543
+   }
+  },
+  {
+   "time": "10:08",
+   "exact": false,
+   "forecast": {
+    "wheat": {
+     "p10": 48.0,
+     "median": 48.0,
+     "p90": 49.0
+    },
+    "wood": {
+     "p10": 43.0,
+     "median": 43.0,
+     "p90": 43.0
+    },
+    "stone": {
+     "p10": 152.0,
+     "median": 153.0,
+     "p90": 153.0
+    },
+    "gold": {
+     "p10": 621.5,
+     "median": 766.0,
+     "p90": 930.3
+    }
+   },
+   "game": {
+    "wheat": 38,
+    "wood": 46,
+    "stone": 142,
+    "gold": 386
+   }
+  },
+  {
+   "time": "13:56",
+   "exact": true,
+   "forecast": {
+    "wheat": {
+     "p10": 153.0,
+     "median": 153.0,
+     "p90": 153.0
+    },
+    "wood": {
+     "p10": 130.0,
+     "median": 130.0,
+     "p90": 130.0
+    },
+    "stone": {
+     "p10": 315.0,
+     "median": 315.0,
+     "p90": 315.0
+    },
+    "gold": {
+     "p10": 754.2,
+     "median": 858.5,
+     "p90": 969.1
+    }
+   },
+   "game": {
+    "wheat": 153,
+    "wood": 130,
+    "stone": 315,
+    "gold": 847
+   }
+  },
+  {
+   "time": "14:53",
+   "exact": false,
+   "forecast": {
+    "wheat": {
+     "p10": 153.0,
+     "median": 153.0,
+     "p90": 153.0
+    },
+    "wood": {
+     "p10": 135.0,
+     "median": 135.0,
+     "p90": 135.0
+    },
+    "stone": {
+     "p10": 544.0,
+     "median": 544.0,
+     "p90": 550.0
+    },
+    "gold": {
+     "p10": 1204.5,
+     "median": 1376.5,
+     "p90": 1551.6
+    }
+   },
+   "game": {
+    "wheat": 153,
+    "wood": 135,
+    "stone": 547,
+    "gold": 1321
+   }
+  },
+  {
+   "time": "15:08",
+   "exact": false,
+   "forecast": {
+    "wheat": {
+     "p10": 34.0,
+     "median": 34.0,
+     "p90": 34.0
+    },
+    "wood": {
+     "p10": 62.0,
+     "median": 62.0,
+     "p90": 62.0
+    },
+    "stone": {
+     "p10": 376.0,
+     "median": 376.0,
+     "p90": 379.0
+    },
+    "gold": {
+     "p10": 1030.5,
+     "median": 1175.5,
+     "p90": 1325.5
+    }
+   },
+   "game": {
+    "wheat": 34,
+    "wood": 62,
+    "stone": 372,
+    "gold": 1203
+   }
+  },
+  {
+   "time": "15:26",
+   "exact": false,
+   "forecast": {
+    "wheat": {
+     "p10": 130.0,
+     "median": 130.0,
+     "p90": 130.0
+    },
+    "wood": {
+     "p10": 135.0,
+     "median": 135.0,
+     "p90": 135.0
+    },
+    "stone": {
+     "p10": 570.0,
+     "median": 570.0,
+     "p90": 570.0
+    },
+    "gold": {
+     "p10": 1238.0,
+     "median": 1400.0,
+     "p90": 1570.9
+    }
+   },
+   "game": {
+    "wheat": 130,
+    "wood": 135,
+    "stone": 594,
+    "gold": 1407
+   }
+  },
+  {
+   "time": "15:55",
+   "exact": false,
+   "forecast": {
+    "wheat": {
+     "p10": 111.0,
+     "median": 111.0,
+     "p90": 111.0
+    },
+    "wood": {
+     "p10": 113.0,
+     "median": 113.0,
+     "p90": 113.0
+    },
+    "stone": {
+     "p10": 403.3,
+     "median": 404.0,
+     "p90": 404.0
+    },
+    "gold": {
+     "p10": 1238.0,
+     "median": 1400.0,
+     "p90": 1570.9
+    }
+   },
+   "game": {
+    "wheat": 111,
+    "wood": 113,
+    "stone": 402,
+    "gold": 1426
+   }
+  }
+ ]
+}

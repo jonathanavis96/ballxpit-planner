@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="316" viewBox="0 0 920 316" font-family="'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-label="Layouts tried a second on one core: hand aim against helper aim, in the browser and on the helper">
+<title>Layouts tried a second on one core: hand aim against helper aim, in the browser and on the helper</title>
+<rect width="920" height="316" rx="12" fill="#17110c"/>
+<text x="24.0" y="34.0" font-size="20" fill="#f1e6cc" text-anchor="start" font-weight="bold">Search speed, one core</text>
+<text x="24.0" y="58.0" font-size="13" fill="#a3927a" text-anchor="start" font-weight="normal">The sample town, one core of a Ryzen 7 9850X3D, mean of two 20 s runs. The same seed gives the same layout on both engines.</text>
+<rect x="24" y="70" width="14" height="10" rx="2" fill="#a3927a"/>
+<text x="44.0" y="80.0" font-size="12" fill="#cdbd9c" text-anchor="start" font-weight="normal">hand aim: a spread of runs per layout</text>
+<rect x="290" y="70" width="14" height="10" rx="2" fill="#e9b84b"/>
+<text x="310.0" y="80.0" font-size="12" fill="#cdbd9c" text-anchor="start" font-weight="normal">helper aim: one exact run per layout</text>
+<line x1="120.0" y1="96" x2="120.0" y2="282" stroke="#2a2017"/>
+<text x="120.0" y="298.0" font-size="11" fill="#a3927a" text-anchor="middle" font-weight="normal">0</text>
+<line x1="356.7" y1="96" x2="356.7" y2="282" stroke="#2a2017"/>
+<text x="356.7" y="298.0" font-size="11" fill="#a3927a" text-anchor="middle" font-weight="normal">1,000</text>
+<line x1="593.3" y1="96" x2="593.3" y2="282" stroke="#2a2017"/>
+<text x="593.3" y="298.0" font-size="11" fill="#a3927a" text-anchor="middle" font-weight="normal">2,000</text>
+<line x1="830.0" y1="96" x2="830.0" y2="282" stroke="#2a2017"/>
+<text x="830.0" y="298.0" font-size="11" fill="#a3927a" text-anchor="middle" font-weight="normal">3,000</text>
+<text x="24.0" y="113.0" font-size="14" fill="#f1e6cc" text-anchor="start" font-weight="bold">In the browser (WebAssembly)</text>
+<g><title>In the browser (WebAssembly), hand aim: 732 layouts a second (runs: 770, 694)</title><path d="M120.0,122.0 H290.2 Q293.2,122.0 293.2,125.0 V143.0 Q293.2,146.0 290.2,146.0 H120.0 Z" fill="#a3927a" /></g>
+<text x="301.2" y="138.5" font-size="13" fill="#f1e6cc" text-anchor="start" font-weight="bold">732</text>
+<text x="108.0" y="138.5" font-size="12" fill="#cdbd9c" text-anchor="end" font-weight="normal">hand aim</text>
+<g><title>In the browser (WebAssembly), helper aim: 2,018 layouts a second (runs: 1775, 2261)</title><path d="M120.0,152.0 H594.6 Q597.6,152.0 597.6,155.0 V173.0 Q597.6,176.0 594.6,176.0 H120.0 Z" fill="#e9b84b" /></g>
+<text x="605.6" y="168.5" font-size="13" fill="#f1e6cc" text-anchor="start" font-weight="bold">2,018</text>
+<text x="108.0" y="168.5" font-size="12" fill="#cdbd9c" text-anchor="end" font-weight="normal">helper aim</text>
+<text x="24.0" y="213.0" font-size="14" fill="#f1e6cc" text-anchor="start" font-weight="bold">On the helper (native)</text>
+<g><title>On the helper (native), hand aim: 1,024 layouts a second (runs: 924, 1125)</title><path d="M120.0,222.0 H359.3 Q362.3,222.0 362.3,225.0 V243.0 Q362.3,246.0 359.3,246.0 H120.0 Z" fill="#a3927a" /></g>
+<text x="370.3" y="238.5" font-size="13" fill="#f1e6cc" text-anchor="start" font-weight="bold">1,024</text>
+<text x="108.0" y="238.5" font-size="12" fill="#cdbd9c" text-anchor="end" font-weight="normal">hand aim</text>
+<g><title>On the helper (native), helper aim: 2,343 layouts a second (runs: 2205, 2481)</title><path d="M120.0,252.0 H671.5 Q674.5,252.0 674.5,255.0 V273.0 Q674.5,276.0 671.5,276.0 H120.0 Z" fill="#e9b84b" /></g>
+<text x="682.5" y="268.5" font-size="13" fill="#f1e6cc" text-anchor="start" font-weight="bold">2,343</text>
+<text x="108.0" y="268.5" font-size="12" fill="#cdbd9c" text-anchor="end" font-weight="normal">helper aim</text>
+</svg>

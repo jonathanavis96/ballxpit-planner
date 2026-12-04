@@ -1,0 +1,55 @@
+{
+ "what": "Harvest jobs of the helper .exe on 4 Dec 2026 (times SAST), from its own step log, in seconds from the job start: the launch, the harvest summary on screen, and the save after the harvest read. restart: the job wrote a new layout, so the game was quit and started again first. frame: the fixed frame time the helper set for the harvest.",
+ "jobs": [
+  {
+   "time": "14:53",
+   "frame": "1/240 s",
+   "fast": false,
+   "restart": true,
+   "launch": 13.35,
+   "summary": 61.16,
+   "end": 62.11,
+   "job_seconds": 65.5
+  },
+  {
+   "time": "15:26",
+   "frame": "1/240 s",
+   "fast": false,
+   "restart": false,
+   "launch": 13.43,
+   "summary": 60.28,
+   "end": 61.39,
+   "job_seconds": 65.1
+  },
+  {
+   "time": "15:55",
+   "frame": "1/233 s",
+   "fast": false,
+   "restart": false,
+   "launch": 14.36,
+   "summary": 60.4,
+   "end": 61.63,
+   "job_seconds": 65.4
+  },
+  {
+   "time": "16:31",
+   "frame": "1/25 s (fast)",
+   "fast": true,
+   "restart": true,
+   "launch": 20.87,
+   "summary": 26.2,
+   "end": 26.31,
+   "job_seconds": 29.9
+  },
+  {
+   "time": "16:45",
+   "frame": "1/25 s (fast)",
+   "fast": true,
+   "restart": true,
+   "launch": 26.57,
+   "summary": 33.33,
+   "end": 33.5,
+   "job_seconds": 37.6
+  }
+ ]
+}

@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="372" viewBox="0 0 920 372" font-family="'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-label="Harvest job time, from the helper's own step log: normal frame time against the fast harvest">
+<title>Harvest job time, from the helper's own step log: normal frame time against the fast harvest</title>
+<rect width="920" height="372" rx="12" fill="#17110c"/>
+<text x="24.0" y="34.0" font-size="20" fill="#f1e6cc" text-anchor="start" font-weight="bold">A harvest, start to finish</text>
+<text x="24.0" y="58.0" font-size="13" fill="#a3927a" text-anchor="start" font-weight="normal">Live jobs of the helper .exe on 4 Dec 2026, seconds from its start. The fast harvest runs the flight at 1/25 s of game time a frame.</text>
+<rect x="24" y="70" width="14" height="10" rx="2" fill="#6f5442"/>
+<text x="44.0" y="80.0" font-size="12" fill="#cdbd9c" text-anchor="start" font-weight="normal">save, start the game, aim</text>
+<rect x="223.0" y="70" width="14" height="10" rx="2" fill="#ff7c48"/>
+<text x="243.0" y="80.0" font-size="12" fill="#cdbd9c" text-anchor="start" font-weight="normal">the harvest flight</text>
+<rect x="375.8" y="70" width="14" height="10" rx="2" fill="#8ec5ff"/>
+<text x="395.8" y="80.0" font-size="12" fill="#cdbd9c" text-anchor="start" font-weight="normal">read the result</text>
+<line x1="210.0" y1="90" x2="210.0" y2="316" stroke="#2a2017"/>
+<text x="210.0" y="340.0" font-size="11" fill="#a3927a" text-anchor="middle" font-weight="normal">0 s</text>
+<line x1="301.4" y1="90" x2="301.4" y2="316" stroke="#2a2017"/>
+<text x="301.4" y="340.0" font-size="11" fill="#a3927a" text-anchor="middle" font-weight="normal">10 s</text>
+<line x1="392.9" y1="90" x2="392.9" y2="316" stroke="#2a2017"/>
+<text x="392.9" y="340.0" font-size="11" fill="#a3927a" text-anchor="middle" font-weight="normal">20 s</text>
+<line x1="484.3" y1="90" x2="484.3" y2="316" stroke="#2a2017"/>
+<text x="484.3" y="340.0" font-size="11" fill="#a3927a" text-anchor="middle" font-weight="normal">30 s</text>
+<line x1="575.7" y1="90" x2="575.7" y2="316" stroke="#2a2017"/>
+<text x="575.7" y="340.0" font-size="11" fill="#a3927a" text-anchor="middle" font-weight="normal">40 s</text>
+<line x1="667.1" y1="90" x2="667.1" y2="316" stroke="#2a2017"/>
+<text x="667.1" y="340.0" font-size="11" fill="#a3927a" text-anchor="middle" font-weight="normal">50 s</text>
+<line x1="758.6" y1="90" x2="758.6" y2="316" stroke="#2a2017"/>
+<text x="758.6" y="340.0" font-size="11" fill="#a3927a" text-anchor="middle" font-weight="normal">60 s</text>
+<line x1="850.0" y1="90" x2="850.0" y2="316" stroke="#2a2017"/>
+<text x="850.0" y="340.0" font-size="11" fill="#a3927a" text-anchor="middle" font-weight="normal">70 s</text>
+<text x="198.0" y="109.0" font-size="13" fill="#cdbd9c" text-anchor="end" font-weight="normal">14:53 · normal</text>
+<text x="198.0" y="123.0" font-size="10.5" fill="#a3927a" text-anchor="end" font-weight="normal">new layout, game restarted · 1/240 s</text>
+<g><title>14:53 until the launch: 13.3 s</title><rect x="210.0" y="96" width="120.1" height="30" fill="#6f5442"/></g>
+<g><title>14:53 flight: 47.8 s</title><rect x="332.1" y="96" width="435.1" height="30" fill="#ff7c48"/></g>
+<text x="550.6" y="115.5" font-size="12" fill="#17110c" text-anchor="middle" font-weight="bold">47.8 s</text>
+<g><title>14:53 result read: 1.0 s</title><path d="M769.2,96.0 H774.9 Q777.9,96.0 777.9,99.0 V123.0 Q777.9,126.0 774.9,126.0 H769.2 Z" fill="#8ec5ff" /></g>
+<text x="785.9" y="116.0" font-size="13" fill="#f1e6cc" text-anchor="start" font-weight="bold">62 s</text>
+<text x="198.0" y="155.0" font-size="13" fill="#cdbd9c" text-anchor="end" font-weight="normal">15:26 · normal</text>
+<text x="198.0" y="169.0" font-size="10.5" fill="#a3927a" text-anchor="end" font-weight="normal">same layout · 1/240 s</text>
+<g><title>15:26 until the launch: 13.4 s</title><rect x="210.0" y="142" width="120.8" height="30" fill="#6f5442"/></g>
+<g><title>15:26 flight: 46.9 s</title><rect x="332.8" y="142" width="426.3" height="30" fill="#ff7c48"/></g>
+<text x="547.0" y="161.5" font-size="12" fill="#17110c" text-anchor="middle" font-weight="bold">46.9 s</text>
+<g><title>15:26 result read: 1.1 s</title><path d="M761.1,142.0 H768.3 Q771.3,142.0 771.3,145.0 V169.0 Q771.3,172.0 768.3,172.0 H761.1 Z" fill="#8ec5ff" /></g>
+<text x="779.3" y="162.0" font-size="13" fill="#f1e6cc" text-anchor="start" font-weight="bold">61 s</text>
+<text x="198.0" y="201.0" font-size="13" fill="#cdbd9c" text-anchor="end" font-weight="normal">15:55 · normal</text>
+<text x="198.0" y="215.0" font-size="10.5" fill="#a3927a" text-anchor="end" font-weight="normal">same layout · 1/233 s</text>
+<g><title>15:55 until the launch: 14.4 s</title><rect x="210.0" y="188" width="129.3" height="30" fill="#6f5442"/></g>
+<g><title>15:55 flight: 46.0 s</title><rect x="341.3" y="188" width="418.9" height="30" fill="#ff7c48"/></g>
+<text x="551.8" y="207.5" font-size="12" fill="#17110c" text-anchor="middle" font-weight="bold">46.0 s</text>
+<g><title>15:55 result read: 1.2 s</title><path d="M762.2,188.0 H770.5 Q773.5,188.0 773.5,191.0 V215.0 Q773.5,218.0 770.5,218.0 H762.2 Z" fill="#8ec5ff" /></g>
+<text x="781.5" y="208.0" font-size="13" fill="#f1e6cc" text-anchor="start" font-weight="bold">62 s</text>
+<text x="198.0" y="247.0" font-size="13" fill="#f1e6cc" text-anchor="end" font-weight="bold">16:31 · fast harvest</text>
+<text x="198.0" y="261.0" font-size="10.5" fill="#a3927a" text-anchor="end" font-weight="normal">new layout, game restarted · 1/25 s (fast)</text>
+<g><title>16:31 until the launch: 20.9 s</title><rect x="210.0" y="234" width="188.8" height="30" fill="#6f5442"/></g>
+<g><title>16:31 flight: 5.3 s</title><rect x="400.8" y="234" width="46.7" height="30" fill="#ff7c48"/></g>
+<text x="425.2" y="253.5" font-size="12" fill="#17110c" text-anchor="middle" font-weight="bold">5.3 s</text>
+<g><title>16:31 result read: 0.1 s</title><path d="M449.5,234.0 H449.5 Q450.5,234.0 450.5,235.0 V263.0 Q450.5,264.0 449.5,264.0 H449.5 Z" fill="#8ec5ff" /></g>
+<text x="458.5" y="254.0" font-size="13" fill="#f1e6cc" text-anchor="start" font-weight="bold">26 s</text>
+<text x="198.0" y="293.0" font-size="13" fill="#f1e6cc" text-anchor="end" font-weight="bold">16:45 · fast harvest</text>
+<text x="198.0" y="307.0" font-size="10.5" fill="#a3927a" text-anchor="end" font-weight="normal">new layout, game restarted · 1/25 s (fast)</text>
+<g><title>16:45 until the launch: 26.6 s</title><rect x="210.0" y="280" width="240.9" height="30" fill="#6f5442"/></g>
+<g><title>16:45 flight: 6.8 s</title><rect x="452.9" y="280" width="59.8" height="30" fill="#ff7c48"/></g>
+<text x="483.8" y="299.5" font-size="12" fill="#17110c" text-anchor="middle" font-weight="bold">6.8 s</text>
+<g><title>16:45 result read: 0.2 s</title><path d="M514.7,280.0 H514.7 Q516.3,280.0 516.3,281.6 V308.4 Q516.3,310.0 514.7,310.0 H514.7 Z" fill="#8ec5ff" /></g>
+<text x="524.3" y="300.0" font-size="13" fill="#f1e6cc" text-anchor="start" font-weight="bold">34 s</text>
+</svg>

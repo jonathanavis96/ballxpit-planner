@@ -1,0 +1,132 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="378" viewBox="0 0 920 378" font-family="'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-label="Game minus forecast for all 31 helper harvests of 4 Dec 2026: 12 exact on wheat, wood and stone">
+<title>Game minus forecast for all 31 helper harvests of 4 Dec 2026: 12 exact on wheat, wood and stone</title>
+<rect width="920" height="378" rx="12" fill="#17110c"/>
+<text x="24.0" y="34.0" font-size="20" fill="#f1e6cc" text-anchor="start" font-weight="bold">Every helper harvest that day: 12 of 31 exact</text>
+<text x="24.0" y="58.0" font-size="13" fill="#a3927a" text-anchor="start" font-weight="normal">Game minus forecast, per harvest. A dot on the line is a resource forecast to the unit.</text>
+<circle cx="31" cy="76" r="4.5" fill="#cdbd9c"/>
+<text x="42.0" y="80.0" font-size="12" fill="#cdbd9c" text-anchor="start" font-weight="normal">exact on all three</text>
+<circle cx="171" cy="76" r="4" fill="none" stroke="#cdbd9c" stroke-width="1.6"/>
+<text x="182.0" y="80.0" font-size="12" fill="#cdbd9c" text-anchor="start" font-weight="normal">not</text>
+<rect x="112" y="96" width="792" height="70" rx="8" fill="#201811"/>
+<text x="24.0" y="136.0" font-size="15" fill="#cfa53d" text-anchor="start" font-weight="bold">Wheat</text>
+<text x="106.0" y="135.0" font-size="11" fill="#a3927a" text-anchor="end" font-weight="normal">0</text>
+<text x="106.0" y="110.0" font-size="11" fill="#a3927a" text-anchor="end" font-weight="normal">+25</text>
+<text x="106.0" y="162.0" font-size="11" fill="#a3927a" text-anchor="end" font-weight="normal">-25</text>
+<line x1="120" y1="131.0" x2="896" y2="131.0" stroke="#3a2c20"/>
+<g><title>05:00 wheat: forecast 77, game 77 (+0)</title><circle cx="132.5" cy="131.0" r="4.5" fill="#cfa53d"/></g>
+<g><title>05:11 wheat: forecast 75, game 75 (+0)</title><circle cx="157.5" cy="131.0" r="4.5" fill="#cfa53d"/></g>
+<g><title>05:22 wheat: forecast 73, game 73 (+0)</title><circle cx="182.6" cy="131.0" r="4" fill="#201811" stroke="#cfa53d" stroke-width="1.8"/></g>
+<g><title>05:33 wheat: forecast 73, game 74 (+1)</title><circle cx="207.6" cy="129.8" r="4" fill="#201811" stroke="#cfa53d" stroke-width="1.8"/></g>
+<g><title>05:44 wheat: forecast 64, game 75 (+11)</title><circle cx="232.6" cy="118.2" r="4" fill="#201811" stroke="#cfa53d" stroke-width="1.8"/></g>
+<g><title>05:56 wheat: forecast 83, game 79 (-4)</title><circle cx="257.7" cy="135.6" r="4" fill="#201811" stroke="#cfa53d" stroke-width="1.8"/></g>
+<g><title>06:02 wheat: forecast 37, game 38 (+1)</title><circle cx="282.7" cy="129.8" r="4" fill="#201811" stroke="#cfa53d" stroke-width="1.8"/></g>
+<g><title>06:14 wheat: forecast 74, game 69 (-5)</title><circle cx="307.7" cy="136.8" r="4" fill="#201811" stroke="#cfa53d" stroke-width="1.8"/></g>
+<g><title>06:25 wheat: forecast 75, game 85 (+10)</title><circle cx="332.8" cy="119.4" r="4" fill="#201811" stroke="#cfa53d" stroke-width="1.8"/></g>
+<g><title>06:37 wheat: forecast 68, game 68 (+0)</title><circle cx="357.8" cy="131.0" r="4" fill="#201811" stroke="#cfa53d" stroke-width="1.8"/></g>
+<g><title>06:48 wheat: forecast 73, game 73 (+0)</title><circle cx="382.8" cy="131.0" r="4" fill="#201811" stroke="#cfa53d" stroke-width="1.8"/></g>
+<g><title>06:59 wheat: forecast 73, game 73 (+0)</title><circle cx="407.9" cy="131.0" r="4" fill="#201811" stroke="#cfa53d" stroke-width="1.8"/></g>
+<g><title>07:11 wheat: forecast 72, game 80 (+8)</title><circle cx="432.9" cy="121.7" r="4" fill="#201811" stroke="#cfa53d" stroke-width="1.8"/></g>
+<g><title>07:48 wheat: forecast 105, game 105 (+0)</title><circle cx="457.9" cy="131.0" r="4.5" fill="#cfa53d"/></g>
+<g><title>07:59 wheat: forecast 63, game 63 (+0)</title><circle cx="483.0" cy="131.0" r="4.5" fill="#cfa53d"/></g>
+<g><title>08:10 wheat: forecast 77, game 77 (+0)</title><circle cx="508.0" cy="131.0" r="4" fill="#201811" stroke="#cfa53d" stroke-width="1.8"/></g>
+<g><title>08:25 wheat: forecast 96, game 96 (+0)</title><circle cx="533.0" cy="131.0" r="4.5" fill="#cfa53d"/></g>
+<g><title>08:36 wheat: forecast 64, game 64 (+0)</title><circle cx="558.1" cy="131.0" r="4.5" fill="#cfa53d"/></g>
+<g><title>08:46 wheat: forecast 75, game 74 (-1)</title><circle cx="583.1" cy="132.2" r="4" fill="#201811" stroke="#cfa53d" stroke-width="1.8"/></g>
+<g><title>08:57 wheat: forecast 70, game 70 (+0)</title><circle cx="608.1" cy="131.0" r="4.5" fill="#cfa53d"/></g>
+<g><title>09:13 wheat: forecast 96, game 96 (+0)</title><circle cx="633.2" cy="131.0" r="4.5" fill="#cfa53d"/></g>
+<g><title>09:19 wheat: forecast 66, game 66 (+0)</title><circle cx="658.2" cy="131.0" r="4.5" fill="#cfa53d"/></g>
+<g><title>09:35 wheat: forecast 38, game 38 (+0)</title><circle cx="683.2" cy="131.0" r="4.5" fill="#cfa53d"/></g>
+<g><title>09:46 wheat: forecast 32, game 32 (+0)</title><circle cx="708.3" cy="131.0" r="4" fill="#201811" stroke="#cfa53d" stroke-width="1.8"/></g>
+<g><title>09:57 wheat: forecast 35, game 35 (+0)</title><circle cx="733.3" cy="131.0" r="4.5" fill="#cfa53d"/></g>
+<g><title>10:08 wheat: forecast 48, game 38 (-10)</title><circle cx="758.3" cy="142.6" r="4" fill="#201811" stroke="#cfa53d" stroke-width="1.8"/></g>
+<g><title>13:56 wheat: forecast 153, game 153 (+0)</title><circle cx="783.4" cy="131.0" r="4.5" fill="#cfa53d"/></g>
+<g><title>14:53 wheat: forecast 153, game 153 (+0)</title><circle cx="808.4" cy="131.0" r="4" fill="#201811" stroke="#cfa53d" stroke-width="1.8"/></g>
+<g><title>15:08 wheat: forecast 34, game 34 (+0)</title><circle cx="833.4" cy="131.0" r="4" fill="#201811" stroke="#cfa53d" stroke-width="1.8"/></g>
+<g><title>15:26 wheat: forecast 130, game 130 (+0)</title><circle cx="858.5" cy="131.0" r="4" fill="#201811" stroke="#cfa53d" stroke-width="1.8"/></g>
+<g><title>15:55 wheat: forecast 111, game 111 (+0)</title><circle cx="883.5" cy="131.0" r="4" fill="#201811" stroke="#cfa53d" stroke-width="1.8"/></g>
+<rect x="112" y="180" width="792" height="70" rx="8" fill="#201811"/>
+<text x="24.0" y="220.0" font-size="15" fill="#4f8d46" text-anchor="start" font-weight="bold">Wood</text>
+<text x="106.0" y="219.0" font-size="11" fill="#a3927a" text-anchor="end" font-weight="normal">0</text>
+<text x="106.0" y="194.0" font-size="11" fill="#a3927a" text-anchor="end" font-weight="normal">+25</text>
+<text x="106.0" y="246.0" font-size="11" fill="#a3927a" text-anchor="end" font-weight="normal">-25</text>
+<line x1="120" y1="215.0" x2="896" y2="215.0" stroke="#3a2c20"/>
+<g><title>05:00 wood: forecast 45, game 45 (+0)</title><circle cx="132.5" cy="215.0" r="4.5" fill="#4f8d46"/></g>
+<g><title>05:11 wood: forecast 70, game 70 (+0)</title><circle cx="157.5" cy="215.0" r="4.5" fill="#4f8d46"/></g>
+<g><title>05:22 wood: forecast 39, game 39 (+0)</title><circle cx="182.6" cy="215.0" r="4" fill="#201811" stroke="#4f8d46" stroke-width="1.8"/></g>
+<g><title>05:33 wood: forecast 59, game 59 (+0)</title><circle cx="207.6" cy="215.0" r="4" fill="#201811" stroke="#4f8d46" stroke-width="1.8"/></g>
+<g><title>05:44 wood: forecast 52, game 51 (-1)</title><circle cx="232.6" cy="216.2" r="4" fill="#201811" stroke="#4f8d46" stroke-width="1.8"/></g>
+<g><title>05:56 wood: forecast 56, game 54 (-2)</title><circle cx="257.7" cy="217.3" r="4" fill="#201811" stroke="#4f8d46" stroke-width="1.8"/></g>
+<g><title>06:02 wood: forecast 23, game 28 (+5)</title><circle cx="282.7" cy="209.2" r="4" fill="#201811" stroke="#4f8d46" stroke-width="1.8"/></g>
+<g><title>06:14 wood: forecast 60, game 60 (+0)</title><circle cx="307.7" cy="215.0" r="4" fill="#201811" stroke="#4f8d46" stroke-width="1.8"/></g>
+<g><title>06:25 wood: forecast 41, game 41 (+0)</title><circle cx="332.8" cy="215.0" r="4" fill="#201811" stroke="#4f8d46" stroke-width="1.8"/></g>
+<g><title>06:37 wood: forecast 60, game 60 (+0)</title><circle cx="357.8" cy="215.0" r="4" fill="#201811" stroke="#4f8d46" stroke-width="1.8"/></g>
+<g><title>06:48 wood: forecast 44, game 42 (-2)</title><circle cx="382.8" cy="217.3" r="4" fill="#201811" stroke="#4f8d46" stroke-width="1.8"/></g>
+<g><title>06:59 wood: forecast 60, game 70 (+10)</title><circle cx="407.9" cy="203.4" r="4" fill="#201811" stroke="#4f8d46" stroke-width="1.8"/></g>
+<g><title>07:11 wood: forecast 53, game 53 (+0)</title><circle cx="432.9" cy="215.0" r="4" fill="#201811" stroke="#4f8d46" stroke-width="1.8"/></g>
+<g><title>07:48 wood: forecast 102, game 102 (+0)</title><circle cx="457.9" cy="215.0" r="4.5" fill="#4f8d46"/></g>
+<g><title>07:59 wood: forecast 39, game 39 (+0)</title><circle cx="483.0" cy="215.0" r="4.5" fill="#4f8d46"/></g>
+<g><title>08:10 wood: forecast 55, game 55 (+0)</title><circle cx="508.0" cy="215.0" r="4" fill="#201811" stroke="#4f8d46" stroke-width="1.8"/></g>
+<g><title>08:25 wood: forecast 74, game 74 (+0)</title><circle cx="533.0" cy="215.0" r="4.5" fill="#4f8d46"/></g>
+<g><title>08:36 wood: forecast 41, game 41 (+0)</title><circle cx="558.1" cy="215.0" r="4.5" fill="#4f8d46"/></g>
+<g><title>08:46 wood: forecast 61, game 61 (+0)</title><circle cx="583.1" cy="215.0" r="4" fill="#201811" stroke="#4f8d46" stroke-width="1.8"/></g>
+<g><title>08:57 wood: forecast 47, game 47 (+0)</title><circle cx="608.1" cy="215.0" r="4.5" fill="#4f8d46"/></g>
+<g><title>09:13 wood: forecast 63, game 63 (+0)</title><circle cx="633.2" cy="215.0" r="4.5" fill="#4f8d46"/></g>
+<g><title>09:19 wood: forecast 62, game 62 (+0)</title><circle cx="658.2" cy="215.0" r="4.5" fill="#4f8d46"/></g>
+<g><title>09:35 wood: forecast 46, game 46 (+0)</title><circle cx="683.2" cy="215.0" r="4.5" fill="#4f8d46"/></g>
+<g><title>09:46 wood: forecast 68, game 68 (+0)</title><circle cx="708.3" cy="215.0" r="4" fill="#201811" stroke="#4f8d46" stroke-width="1.8"/></g>
+<g><title>09:57 wood: forecast 38, game 38 (+0)</title><circle cx="733.3" cy="215.0" r="4.5" fill="#4f8d46"/></g>
+<g><title>10:08 wood: forecast 43, game 46 (+3)</title><circle cx="758.3" cy="211.5" r="4" fill="#201811" stroke="#4f8d46" stroke-width="1.8"/></g>
+<g><title>13:56 wood: forecast 130, game 130 (+0)</title><circle cx="783.4" cy="215.0" r="4.5" fill="#4f8d46"/></g>
+<g><title>14:53 wood: forecast 135, game 135 (+0)</title><circle cx="808.4" cy="215.0" r="4" fill="#201811" stroke="#4f8d46" stroke-width="1.8"/></g>
+<g><title>15:08 wood: forecast 62, game 62 (+0)</title><circle cx="833.4" cy="215.0" r="4" fill="#201811" stroke="#4f8d46" stroke-width="1.8"/></g>
+<g><title>15:26 wood: forecast 135, game 135 (+0)</title><circle cx="858.5" cy="215.0" r="4" fill="#201811" stroke="#4f8d46" stroke-width="1.8"/></g>
+<g><title>15:55 wood: forecast 113, game 113 (+0)</title><circle cx="883.5" cy="215.0" r="4" fill="#201811" stroke="#4f8d46" stroke-width="1.8"/></g>
+<rect x="112" y="264" width="792" height="70" rx="8" fill="#201811"/>
+<text x="24.0" y="304.0" font-size="15" fill="#8d887f" text-anchor="start" font-weight="bold">Stone</text>
+<text x="106.0" y="303.0" font-size="11" fill="#a3927a" text-anchor="end" font-weight="normal">0</text>
+<text x="106.0" y="278.0" font-size="11" fill="#a3927a" text-anchor="end" font-weight="normal">+25</text>
+<text x="106.0" y="330.0" font-size="11" fill="#a3927a" text-anchor="end" font-weight="normal">-25</text>
+<line x1="120" y1="299.0" x2="896" y2="299.0" stroke="#3a2c20"/>
+<g><title>05:00 stone: forecast 116, game 116 (+0)</title><circle cx="132.5" cy="299.0" r="4.5" fill="#8d887f"/></g>
+<g><title>05:11 stone: forecast 141, game 141 (+0)</title><circle cx="157.5" cy="299.0" r="4.5" fill="#8d887f"/></g>
+<g><title>05:22 stone: forecast 155, game 172 (+17)</title><circle cx="182.6" cy="279.3" r="4" fill="#201811" stroke="#8d887f" stroke-width="1.8"/></g>
+<g><title>05:33 stone: forecast 138, game 138 (+0)</title><circle cx="207.6" cy="299.0" r="4" fill="#201811" stroke="#8d887f" stroke-width="1.8"/></g>
+<g><title>05:44 stone: forecast 137, game 137 (+0)</title><circle cx="232.6" cy="299.0" r="4" fill="#201811" stroke="#8d887f" stroke-width="1.8"/></g>
+<g><title>05:56 stone: forecast 140, game 139 (-1)</title><circle cx="257.7" cy="300.2" r="4" fill="#201811" stroke="#8d887f" stroke-width="1.8"/></g>
+<g><title>06:02 stone: forecast 108, game 105 (-3)</title><circle cx="282.7" cy="302.5" r="4" fill="#201811" stroke="#8d887f" stroke-width="1.8"/></g>
+<g><title>06:14 stone: forecast 141, game 139 (-2)</title><circle cx="307.7" cy="301.3" r="4" fill="#201811" stroke="#8d887f" stroke-width="1.8"/></g>
+<g><title>06:25 stone: forecast 147, game 145 (-2)</title><circle cx="332.8" cy="301.3" r="4" fill="#201811" stroke="#8d887f" stroke-width="1.8"/></g>
+<g><title>06:37 stone: forecast 155, game 154 (-1)</title><circle cx="357.8" cy="300.2" r="4" fill="#201811" stroke="#8d887f" stroke-width="1.8"/></g>
+<g><title>06:48 stone: forecast 124, game 123 (-1)</title><circle cx="382.8" cy="300.2" r="4" fill="#201811" stroke="#8d887f" stroke-width="1.8"/></g>
+<g><title>06:59 stone: forecast 133, game 132 (-1)</title><circle cx="407.9" cy="300.2" r="4" fill="#201811" stroke="#8d887f" stroke-width="1.8"/></g>
+<g><title>07:11 stone: forecast 132, game 134 (+2)</title><circle cx="432.9" cy="296.7" r="4" fill="#201811" stroke="#8d887f" stroke-width="1.8"/></g>
+<g><title>07:48 stone: forecast 298, game 298 (+0)</title><circle cx="457.9" cy="299.0" r="4.5" fill="#8d887f"/></g>
+<g><title>07:59 stone: forecast 89, game 89 (+0)</title><circle cx="483.0" cy="299.0" r="4.5" fill="#8d887f"/></g>
+<g><title>08:10 stone: forecast 139, game 139 (+0)</title><circle cx="508.0" cy="299.0" r="4" fill="#201811" stroke="#8d887f" stroke-width="1.8"/></g>
+<g><title>08:25 stone: forecast 195, game 195 (+0)</title><circle cx="533.0" cy="299.0" r="4.5" fill="#8d887f"/></g>
+<g><title>08:36 stone: forecast 102, game 102 (+0)</title><circle cx="558.1" cy="299.0" r="4.5" fill="#8d887f"/></g>
+<g><title>08:46 stone: forecast 147, game 147 (+0)</title><circle cx="583.1" cy="299.0" r="4" fill="#201811" stroke="#8d887f" stroke-width="1.8"/></g>
+<g><title>08:57 stone: forecast 138, game 138 (+0)</title><circle cx="608.1" cy="299.0" r="4.5" fill="#8d887f"/></g>
+<g><title>09:13 stone: forecast 220, game 220 (+0)</title><circle cx="633.2" cy="299.0" r="4.5" fill="#8d887f"/></g>
+<g><title>09:19 stone: forecast 104, game 104 (+0)</title><circle cx="658.2" cy="299.0" r="4.5" fill="#8d887f"/></g>
+<g><title>09:35 stone: forecast 141, game 141 (+0)</title><circle cx="683.2" cy="299.0" r="4.5" fill="#8d887f"/></g>
+<g><title>09:46 stone: forecast 145, game 145 (+0)</title><circle cx="708.3" cy="299.0" r="4" fill="#201811" stroke="#8d887f" stroke-width="1.8"/></g>
+<g><title>09:57 stone: forecast 141, game 141 (+0)</title><circle cx="733.3" cy="299.0" r="4.5" fill="#8d887f"/></g>
+<g><title>10:08 stone: forecast 153, game 142 (-11)</title><circle cx="758.3" cy="311.8" r="4" fill="#201811" stroke="#8d887f" stroke-width="1.8"/></g>
+<g><title>13:56 stone: forecast 315, game 315 (+0)</title><circle cx="783.4" cy="299.0" r="4.5" fill="#8d887f"/></g>
+<g><title>14:53 stone: forecast 544, game 547 (+3)</title><circle cx="808.4" cy="295.5" r="4" fill="#201811" stroke="#8d887f" stroke-width="1.8"/></g>
+<g><title>15:08 stone: forecast 376, game 372 (-4)</title><circle cx="833.4" cy="303.6" r="4" fill="#201811" stroke="#8d887f" stroke-width="1.8"/></g>
+<g><title>15:26 stone: forecast 570, game 594 (+24)</title><circle cx="858.5" cy="271.2" r="4" fill="#201811" stroke="#8d887f" stroke-width="1.8"/></g>
+<g><title>15:55 stone: forecast 404, game 402 (-2)</title><circle cx="883.5" cy="301.3" r="4" fill="#201811" stroke="#8d887f" stroke-width="1.8"/></g>
+<text x="132.5" y="354.0" font-size="10" fill="#a3927a" text-anchor="middle" font-weight="normal">05:00</text>
+<text x="207.6" y="354.0" font-size="10" fill="#a3927a" text-anchor="middle" font-weight="normal">05:33</text>
+<text x="282.7" y="354.0" font-size="10" fill="#a3927a" text-anchor="middle" font-weight="normal">06:02</text>
+<text x="357.8" y="354.0" font-size="10" fill="#a3927a" text-anchor="middle" font-weight="normal">06:37</text>
+<text x="432.9" y="354.0" font-size="10" fill="#a3927a" text-anchor="middle" font-weight="normal">07:11</text>
+<text x="508.0" y="354.0" font-size="10" fill="#a3927a" text-anchor="middle" font-weight="normal">08:10</text>
+<text x="583.1" y="354.0" font-size="10" fill="#a3927a" text-anchor="middle" font-weight="normal">08:46</text>
+<text x="658.2" y="354.0" font-size="10" fill="#a3927a" text-anchor="middle" font-weight="normal">09:19</text>
+<text x="733.3" y="354.0" font-size="10" fill="#a3927a" text-anchor="middle" font-weight="normal">09:57</text>
+<text x="808.4" y="354.0" font-size="10" fill="#a3927a" text-anchor="middle" font-weight="normal">14:53</text>
+<text x="883.5" y="354.0" font-size="10" fill="#a3927a" text-anchor="middle" font-weight="normal">15:55</text>
+</svg>
