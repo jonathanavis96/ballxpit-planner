@@ -1,5 +1,5 @@
-// What a building does, in our own plain words, for the blueprint cards. The words hold no numbers: {bonus}, {time} ...
-// are the game's own values at each level (gamedata.json levels[].params, "5 / 10 / 15"), {stat} a stat's name, and the
+// What a building does, in our own plain words, for the blueprint cards. The numbers that change with the level are not
+// typed in: {bonus}, {time} ... are the game's own values at each level (gamedata.json levels[].params, "5 / 10 / 15"), {stat} a stat's name, and the
 // houses' numbers are lib/houses.ts's. A value the game's data does not state is left out, never guessed.
 import { AD, bdef, STAT_NAME } from './appdata';
 import { houseTiers } from './houses';
@@ -98,7 +98,7 @@ export function buildingDoes(type: string, levels: LevelParams[] | null, units: 
     return v ? { text: `+${v} ${STAT_NAME[d.statBonus] ?? d.statBonus} for everyone`, steps: known.length < n ? `levels 1 to ${known.length} of ${n}` : steps, values: null } : none;
   }
   if (d.statScaling) {
-    return { text: `raises everyone's ${STAT_NAME[d.statScaling] ?? d.statScaling} scaling grade${n > 1 ? ', a step at each level' : ''}`, steps: null, values: null };
+    return { text: `raises ${STAT_NAME[d.statScaling] ?? d.statScaling} scaling; the game's data does not say by how much`, steps: null, values: null };
   }
   const word = WORDS[type];
   const lv = levels?.slice(0, n) ?? null;

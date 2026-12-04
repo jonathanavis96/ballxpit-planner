@@ -18,6 +18,9 @@ describe('what a blueprint does', () => {
   it('a statue: the levels the data states, and no others', () => {
     expect(does('kDexterityStatue')).toMatchObject({ text: '+1 / 2 / 3 / 4 / 5 / 6 Dexterity for everyone', steps: 'levels 1 to 6 of 11' });
   });
+  it('a scaling building: the stat, and no amount the data does not state', () => {
+    expect(does('kMilitaryAcademy')).toEqual({ text: "raises Strength scaling; the game's data does not say by how much", steps: null, values: null });
+  });
   it('a house: its three tiers', () => {
     const h = Object.entries(AD.buildings).find(([, b]) => b.inGame && b.housesChar && b.blueprintLevels.length)![0];
     expect(does(h).text).toBeTruthy();
