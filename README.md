@@ -85,15 +85,13 @@ Your save stays on your computer:
 
 ```mermaid
 flowchart LR
-  A["Your save<br/>(read in the browser)"] --> B["Rust engine<br/>searches layouts, scoring each<br/>by a simulated harvest"]
-  B --> C["Helper writes the layout<br/>(full backup first)"]
-  C --> D["Exact launch<br/>planned aim, fixed frame time"]
-  D --> E["Replay check<br/>forecast against the game"]
-  E -. "the next harvest" .-> A
+  A["Your save"] --> B["Rust engine<br/>search"] --> C["Helper writes<br/>the layout"] --> D["Exact<br/>launch"] --> E["Replay<br/>check"]
 ```
 
-The simulator follows every bounce in the game's own 32-bit physics. By hand, it scores a spread of shots (about ±6°);
-with the helper aiming there is one exact run. The four pieces and the hard problems: [docs/how-it-works.md](docs/how-it-works.md).
+The engine scores each layout by a simulated harvest that follows every bounce in the game's own 32-bit physics. By
+hand it scores a spread of shots (about ±6°); with the helper aiming (the planned angle, a fixed frame time) there is
+one exact run, and the helper backs the save up before it writes. The four pieces and the hard problems:
+[docs/how-it-works.md](docs/how-it-works.md).
 
 ## Speed
 
