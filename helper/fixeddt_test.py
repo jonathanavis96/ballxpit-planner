@@ -389,6 +389,7 @@ class FixedDtHarvestTests(FixedDtBase):
 
     def test_fast_harvest_from_the_setting_and_the_request(self):
         self.game.cfg["fast_harvest"] = True
+        self.game.cfg["write_aim"] = True   # the quick launch (the screen's aim sets the Fast harvest's twice: below)
         self.game.cfg["site_fps"] = 144.0
         j = self.run_job(self.game.start_harvest(self.hplan(), {"record": False}))
         self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
@@ -406,6 +407,85 @@ class FixedDtHarvestTests(FixedDtBase):
         from .jobs import save_layout
         with self.assertRaises(save_layout.SaveError):
             self.game.start_harvest(self.hplan(), {"fast": "yes"})
+
+    def test_fast_harvest_set_before_harvest_mode(self):
+        """The Fast harvest's frame time goes on in the town, before the Harvest click (harvest mode's opening runs at
+        it too), is not set again at the launch, and is restored once after the summary."""
+        self.game.cfg["fast_harvest"] = True
+        self.game.cfg["write_aim"] = True   # the default: the quick launch
+        j = self.run_job(self.game.start_harvest(self.hplan(), {"record": False}))
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertEqual(self.agent.cap_events, [("set", 5644800), ("restore", "asked")])
+        self.assertEqual(self.agent.cap_screens, ["town"], "set before the Harvest click")
+        self.assertEqual(self.agent.cap["count"], 0)
+        r = j["result"]["fixed_dt"]
+        self.assertTrue(r["early"])
+        self.assertTrue(r["restored"])
+        names = [s["name"] for s in j["steps"]]
+        self.assertLess(names.index("fixed frame time"), names.index("harvest mode"))
+        self.assertEqual(names.count("fixed frame time"), 1)
+        self.assertEqual(names.count("frame time chosen"), 1)
+        self.assertLess(self.fake.events.index("capture_dt set"), self.fake.events.index("aim_write launch"))
+        self.assertTrue(j["result"]["aim_read"]["quick"])
+
+    def test_fast_harvest_screen_aim_restores_then_sets_before_the_click(self):
+        """Without the quick launch the screen's aim takes many seconds: the game's own frame times while it reads, the
+        same value set again just before the click."""
+        self.game.cfg["fast_harvest"] = True
+        j = self.run_job(self.game.start_harvest(self.hplan(), {"record": False, "quick": False}))
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertEqual(self.agent.cap_events, [("set", 5644800), ("restore", "asked"), ("set", 5644800),
+                                                 ("restore", "asked")])
+        self.assertEqual(self.agent.cap_screens, ["town", "harvest"])
+        r = j["result"]["fixed_dt"]
+        self.assertEqual((r["early"], r["count"], r["restored"]), (False, 5644800, True))
+        self.assertIn("set again before the click", r["early_note"])
+        self.assertLess(self.fake.events.index("capture_dt set"), self.click_index())
+        self.assertEqual(self.agent.cap["count"], 0)
+
+    def test_fast_harvest_stop_in_harvest_mode_restores(self):
+        self.game.cfg["fast_harvest"] = True
+        self.fake.harvest_click = 1000   # harvest mode never shows
+        j = self.run_job(self.game.start_harvest(self.hplan(), {"record": False}))
+        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "harvest mode"), json.dumps(j["steps"], indent=1))
+        self.assertEqual(self.agent.cap_events, [("set", 5644800), ("restore", "asked")])
+        self.assertEqual(self.agent.cap["count"], 0)
+        self.assertIsNone(self.fake.launched_aim)
+
+    def test_fast_harvest_restore_lost_before_the_screen_aim_is_not_launched(self):
+        from . import harvest
+        self.game.cfg["fast_harvest"] = True
+        real = harvest._fixed_dt_restore
+        calls = []
+
+        def lost_once(game, job):
+            calls.append(1)
+            if len(calls) == 1:   # the write went through, its answer was lost
+                fixeddt.restore(game.host)
+                job.result.setdefault("fixed_dt", {})["restored"] = False
+                return
+            real(game, job)
+        with mock.patch.object(harvest, "_fixed_dt_restore", side_effect=lost_once):
+            j = self.run_job(self.game.start_harvest(self.hplan(), {"record": False, "quick": False}))
+        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "fixed frame time"), json.dumps(j["steps"], indent=1))
+        self.assertIsNone(self.fake.launched_aim)
+        self.assertEqual(self.agent.cap["count"], 0)
+
+    def test_not_fast_or_an_override_or_a_dry_run_is_not_early(self):
+        self.game.cfg["site_fps"] = 144.0
+        j = self.run_job(self.game.start_harvest(self.hplan(), {"record": False}))
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertEqual(self.agent.cap_screens, ["harvest"], "the default path: just before the launch")
+        self.game.cfg["fast_harvest"] = True
+        self.fake.screen = "town"
+        self.agent.cap_screens.clear()
+        j = self.harvest()   # --fixed-dt SECS wins over the Fast harvest: set at the launch, as before
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertEqual((self.agent.cap_events[-2], self.agent.cap_screens), (("set", 587412), ["harvest"]))
+        self.fake.screen = "town"
+        self.agent.cap_events.clear()
+        j = self.run_job(self.game.start_harvest(self.hplan(), {"record": False, "dry_run": True}))
+        self.assertEqual(self.agent.cap_events, [], "a dry run never launches: nothing set")
 
     def test_the_kept_site_rate_and_a_mismatch_is_said(self):
         self.game.cfg["site_fps"] = 144.0

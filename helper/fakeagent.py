@@ -39,6 +39,7 @@ class FakeAgent(threading.Thread):
         self.cap = {"count": 0, "num": 0, "den": 0}
         self.cap_orig, self.cap_matches, self.cap_scale, self.cap_restore_fails = None, 1, 1.0, False
         self.cap_events = []
+        self.cap_screens = []   # the pretend screen at each set (the Fast harvest's goes on in the town)
         # the aim write (op aim_write, helper/aimwrite.py): InputMgr.LastControlType, the knobs the tests turn (an error
         # before anything is pressed, a launch the game refuses, the error of a lost answer) and what was written
         self.control_type, self.aim_write_error, self.aim_write_stays = 0, None, False   # (error: (class, text))
@@ -464,6 +465,7 @@ class FakeAgent(threading.Thread):
         self.cap_orig = dict(self.cap)
         self.cap = {"count": count, "num": q["rate"], "den": 1}
         self.cap_events.append(("set", count))
+        self.cap_screens.append(self.fake.screen)
         self.fake.events.append("capture_dt set")
         self._cap_state(r, "after_")
         r.update(set_count=count, hold_secs=q.get("hold_secs"),

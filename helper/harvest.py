@@ -681,6 +681,7 @@ def _run(game, job, plan, o):
     if st == "town":
         if not det.get("harvest_available"):
             job.fail("harvest mode", "the Harvest button is dimmed: no harvest is available now")
+        _fixed_dt_early(game, job, o, plan, fast)   # Fast harvest only: harvest mode's opening at 1/25 s a frame too
         _mem_arm(game, job, memcheck.TOWN, town, "the town")   # the Harvest button only from the town itself
         png, st, det, _ = shot(game, job, "harvest-open", [["click", *ha.harvest_button(png), 500 if fast else 3500],
                                                            ["move", *o["park"], PARK_MS]], "jpg")
@@ -1204,6 +1205,16 @@ def _run(game, job, plan, o):
         job.result["cursor"] = tg
         job.result["aim_read"] = dict(tg["aim_read"], launched=False)
     else:
+        if getattr(job, "fixed_dt_on", False):
+            # the Fast harvest's frame time went on before harvest mode (_fixed_dt_early); the screen's aim takes many
+            # seconds, which at 1/25 s a frame would run the town's clock ~8x before the launch: the game's own frame
+            # times while it reads, the same value set again just before the click (step 7)
+            job.log("fixed frame time: back to the game's own while the screen's aim is read; set again before the click")
+            _fixed_dt_restore(game, job)
+            if getattr(job, "fixed_dt_on", False):   # the restore's answer was lost: what the game runs at is not known
+                job.fail("fixed frame time", "not put back to the game's own before the screen's aim (see the log): "
+                                             "not launched")
+            job.fixed_dt_early_undone = True
         screen_aim()
 
     if o["dry_run"]:
@@ -1214,14 +1225,21 @@ def _run(game, job, plan, o):
     job.doing("launch")
     rec = None if fast else _record_start(game, job, o)
     if o.get("fixed_dt"):  # chosen (measured, when the site sent no rate) and its code checked before the trace starts
-        if getattr(job, "fixed_choice", None) is None:
+        if getattr(job, "fixed_choice", None) is None and not getattr(job, "fixed_dt_tried", False):
             fixed_dt_choose(game, job, o, plan, measure_now=fast)
-        if o["fixed_dt"] == fixeddt.DEFAULT and getattr(job, "fixed_choice", None):
+        if (o["fixed_dt"] == fixeddt.DEFAULT and getattr(job, "fixed_choice", None)
+                and not getattr(job, "fixed_dt_on", False)):
             _fixed_dt_probe(game, job)
     mem = _mem_start(game, job, o) if fast and not o["dry_run"] else None
     job.mem_on = bool(mem)
-    if getattr(job, "fixed_choice", None):  # the fixed frame time, just before the click; refused -> not launched
+    # the fixed frame time, just before the click (refused -> not launched); already on since before harvest mode with
+    # the Fast harvest (_fixed_dt_early)
+    if getattr(job, "fixed_choice", None) and not getattr(job, "fixed_dt_on", False):
         _fixed_dt_set(game, job, o, fast)
+        if getattr(job, "fixed_dt_early_undone", False):
+            job.result["fixed_dt"]["early"] = False
+            job.result["fixed_dt"]["early_note"] = ("on before harvest mode, back to the game's own for the screen's aim, "
+                                                    "set again before the click")
     job.doing("harvest")  # the overlay is off the screen before the click, and while the workers run (helper/overlay.py)
     # marked launched BEFORE the click goes out: a call that fails after sending it (a timeout in the wait or the shot)
     # must keep the trace and the recording; only a click the agent did not send (mouse moved) clears it
@@ -2408,6 +2426,37 @@ def _fixed_dt_probe(game, job):
     if g.get("count") != 0:
         job.fail("fixed frame time", f"not launched: captureDeltaTime is not 0 in the game (count {g.get('count')}): "
                                      "something else set it. Restart BALL x PIT and try again")
+
+
+def _fixed_dt_early(game, job, o, plan, fast):
+    """With the Fast harvest (the website's setting, a request's "fast"; approved 4 Dec 15:5x): the 1/25 s frame time set
+    just before the Harvest button's click instead of just before the launch, so harvest mode's ~3 s opening (a camera
+    move and the workers walking into line, all in game time) runs ~8x faster. Nothing the search models changes: the
+    game places the launcher at LastHarvestX at once and spawns each worker there, the harvest clock is set from
+    bonuses and counts down only from the launch, and the town's clock is read from the game for the forecast
+    (notes/fixed-dt.md). Only when the frame time chosen is the Fast harvest's (not --fixed-dt SECS), through the job
+    agent, for a launch (not a dry run); anything else (and any refusal) leaves it to step 7 as before. Restored as
+    every set is: after the summary, and in the job's finally on any stop."""
+    from . import fixeddt
+    if not (fast and o.get("fixed_dt") and not o["dry_run"]):
+        return
+    cfg = getattr(game, "cfg", None) or {}
+    want = o.get("fast") if o.get("fast") is not None else bool(cfg.get("fast_harvest", False))
+    if not want or o["fixed_dt"] not in ("auto", fixeddt.DEFAULT):
+        return
+    if getattr(job, "fixed_choice", None) is None:
+        fixed_dt_choose(game, job, o, plan, measure_now=False)
+        job.fixed_dt_tried = True   # chosen (or refused, said) once: step 7 does not choose again
+    c = getattr(job, "fixed_choice", None)
+    if not c or c.get("source") != "fast":
+        return
+    if o["fixed_dt"] == fixeddt.DEFAULT:
+        _fixed_dt_probe(game, job)
+        if getattr(job, "fixed_choice", None) is None:   # the probe could not confirm the code: not set at all
+            return
+    _fixed_dt_set(game, job, o, fast)
+    job.result["fixed_dt"]["early"] = True
+    job.log("fixed frame time: on before the Harvest button (Fast harvest), so harvest mode opens ~8x faster")
 
 
 def _fixed_dt_set(game, job, o, fast):
