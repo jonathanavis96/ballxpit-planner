@@ -763,6 +763,10 @@ a.hero-install { text-decoration: none; }
 .char-main p { margin: 6px 0 0; font-size: var(--t-s); color: var(--bone-2); }
 .char-main p b { color: var(--bone); font-weight: 600; }
 .char-main .char-next { color: var(--bone-3); }
+.char-main .char-reroll { color: var(--bone); }
+.char-main .char-reroll-cost { color: var(--bone-3); white-space: nowrap; }
+.characters .reroll-note { margin: -4px 0 10px; font-size: var(--t-s); color: var(--bone-3); }
+.characters .reroll-note:empty { display: none; }
 .char-xp { display: flex; gap: 10px; align-items: center; margin-top: 8px; font: 600 var(--t-s) / 1 var(--f-label); color: var(--bone-2); }
 .char-xp .xp-num { flex: none; font-variant-numeric: tabular-nums; }
 .is-locked .portrait { filter: grayscale(1) brightness(0.65); }

@@ -14,7 +14,7 @@ import type { Engine } from '@ballxpit/engine-wasm';
 import type {
   AimViewResult, AppEngine, BestLaunchResult, EconInfo, Evaluation, HarvestViewResult, Layout, MapInfo, Plan, PlanCheck,
   PlannedBuilding, Rot, ScoreOpts, SearchOpts, SearchProgress, SearchResult, Town, UpgradeRow, WriteResult,
-  BuyNextOut, BuyNextProgress, BuyNextRequest, BuyNextView,
+  BuyNextOut, BuyNextProgress, BuyNextRequest, BuyNextView, RerollOut, RerollProgress,
 } from './types';
 import type { BuyNextStep } from './core';
 import { BUY_PRIO, buyIn, buyLimit, buyOut, buyProgress, newBuyRun, type BuyTask } from './buyRun';
@@ -511,6 +511,52 @@ export const engine: AppEngine = {
 
   async upgrades(town: Town): Promise<UpgradeRow[]> {
     return upgradeRows(town ?? lastTown!);
+  },
+
+  async reroll(req: BuyNextRequest, onProgress: (p: RerollProgress) => void, signal: AbortSignal): Promise<RerollOut> {
+    if (!bytesNow || !lastTown) throw new Error('No save loaded yet.');
+    if (signal.aborted) throw stopped();
+    // the characters with upgrades, dealt out over workers of their own (the service worker stays free for the page's
+    // scores); each scores its share, the rows are merged. A new save or the signal ends them.
+    const slots = (c: Town['chars'][number]) => Object.values(c.harvest_upgrades).reduce((a, x) => a + x, 0);
+    const chars = lastTown.chars.filter((c) => c.unlocked && slots(c) >= 1);
+    const who = chars.map((c) => c.type);
+    const n = Math.max(1, Math.min(parallelJobs(), who.length));
+    // the biggest first, each to the least loaded worker (outcomes to score: 13 for one pick, 86 for two, ~100 for more)
+    const shares: string[][] = Array.from({ length: n }, () => []);
+    const load = new Array<number>(n).fill(0);
+    const work = (c: Town['chars'][number]) => [0, 13, 86][slots(c)] ?? 100;
+    for (const c of [...chars].sort((a, b) => work(b) - work(a))) {
+      const i = load.indexOf(Math.min(...load));
+      shares[i]!.push(c.type);
+      load[i]! += work(c);
+    }
+    const ws = shares.map(() => newSearcher());
+    const stop = () => { for (const s of ws) s.w.terminate(); };
+    signal.addEventListener('abort', stop, { once: true });
+    buyRuns.add(stop);
+    const done = shares.map(() => 0);
+    try {
+      const outs = await Promise.all(ws.map(async (s, i) => {
+        await s.ready;
+        if (signal.aborted) throw stopped();
+        return s.w.call<RerollOut>('reroll', [{ ...req, chars: shares[i] }], (p) => {
+          done[i] = (p as RerollProgress).done;
+          onProgress({ done: done.reduce((a, x) => a + x, 0), total: who.length, what: (p as RerollProgress).what });
+        }).done;
+      }));
+      const first = outs[0]!;
+      return {
+        ...first,
+        rows: outs.flatMap((o) => o.rows).sort((x, y) => y.gainH - x.gainH),
+        keep: outs.flatMap((o) => o.keep),
+        ms: Math.max(...outs.map((o) => o.ms)),
+      };
+    } finally {
+      signal.removeEventListener('abort', stop);
+      buyRuns.delete(stop);
+      stop();
+    }
   },
 
   async buyNext(req: BuyNextRequest, onProgress: (p: BuyNextProgress) => void, signal: AbortSignal): Promise<BuyNextView> {

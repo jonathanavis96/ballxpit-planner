@@ -13,7 +13,7 @@ import type {
 import type {
   AimViewResult, BestLaunchResult, BuildingView, EconInfo, Evaluation, FoundLayout, HarvestCheck, HarvestSummary, HarvestViewResult,
   Layout, MapInfo, Metric, MoveOrder, MoveStep, PlannedBuilding, Ray, RangeBox, Rot, RuleProblem, ScoreOpts, ScoreResult, SimInfo, Town, TypeDef, WorldLaunch,
-  BuyDetail, BuyNextRequest, BuyNextView, BuySide, Cell,
+  BuyDetail, BuyNextRequest, BuyNextView, BuySide, Cell, RerollOut,
 } from './types';
 import { pyRoundTo } from '../lib/pyround';
 
@@ -526,6 +526,11 @@ export function buyOpts(req: BuyNextRequest): Record<string, unknown> {
  *  dismantle options). One worker alone; local.ts runs the same job on several (buyNextStart, buyNextDone). */
 export function buyNextView(S: Loaded, req: BuyNextRequest, progress: (done: number, what: string) => void): BuyNextView {
   return buyNextViewOf(S.eng.buyNext('', buyOpts(req), (done, _t, what) => progress(done, what)));
+}
+
+/** The Guild Hall re-rolls worth making per character (engine-rs buynext/reroll.rs), scored as Buy next scores. */
+export function reroll(S: Loaded, req: BuyNextRequest & { chars?: string[] }, progress: (done: number, total: number, what: string) => void): RerollOut {
+  return S.eng.reroll('', { ...buyOpts(req), chars: req.chars ?? null }, progress) as RerollOut;
 }
 
 /** One step of Buy next as a job (this worker its coordinator): start it (id null) or hand it batch id's results (the

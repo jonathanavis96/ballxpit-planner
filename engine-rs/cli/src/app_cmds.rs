@@ -107,3 +107,39 @@ pub fn cmd_buy_next(args: &[String]) -> i32 {
     }
     0
 }
+
+/// bxp reroll --save SAVE --harvests-per-hour H [--aim human|scripted] [--frame-dt S] [--chars a,b] [--jobs N] [--out F]: the Guild Hall
+/// re-rolls worth making per character (buynext::reroll), as JSON (and a table on stderr).
+pub fn cmd_reroll(args: &[String]) -> i32 {
+    use bxp_engine::buynext::{reroll::reroll, BuyNextOpts};
+    let gd = crate::game_data();
+    let (town, _) = crate::load_town(args);
+    let d = BuyNextOpts::default();
+    let opts = BuyNextOpts {
+        aim: AimMode::parse(opt_or(args, "--aim", "human")).expect("--aim human|scripted"),
+        harvests_per_hour: opt(args, "--harvests-per-hour").filter(|s| !s.is_empty()).map(pf).unwrap_or(d.harvests_per_hour),
+        gold_per_run: opt(args, "--gold-per-run").filter(|s| !s.is_empty()).map(pf),
+        frame_dt: opt(args, "--frame-dt").filter(|s| !s.is_empty()).map(pf).filter(|v: &f64| v.is_finite() && *v > 0.0),
+        fast: true,
+        dead_penalty: Some(0.0),
+        ..d
+    };
+    // --chars a,b: these characters alone (as one of the site's workers)
+    let only: Option<Vec<String>> = opt(args, "--chars").filter(|s| !s.is_empty()).map(|s| s.split(',').map(String::from).collect());
+    let jobs = opt(args, "--jobs").filter(|s| !s.is_empty()).map(|s| pi(s).max(1) as usize).unwrap_or(0);
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(jobs).build().unwrap();
+    let out = pool.install(|| reroll(gd, &town, &opts, only.as_deref(), &mut |k, n, what| if !what.is_empty() { eprintln!("  {}/{} {}", k + 1, n, what) }));
+    eprintln!("reroll: guild hall {}, aim {}, base {:.1}/h, {:.0} ms on {} threads", if out.unlocked { "built" } else { "missing" }, out.aim, out.base, out.ms, pool.current_num_threads());
+    for r in &out.rows {
+        eprintln!("  {:<20} {:?} -> {:?}  {:+.1}/h ({:+.2} %)  cost {} g, chance {:.3}, ~{:.1} re-rolls, ~{:.0} g, pays back in {:.0} h  ({} tried; alts {:?})",
+                  r.name, r.now, r.best, r.gain_h, r.gain_pct, r.cost, r.chance, r.exp_rerolls, r.exp_cost, r.payback_h, r.tried, r.alts);
+    }
+    eprintln!("  keep: {:?}", out.keep);
+    let j = serde_json::to_string(&out).unwrap();
+    if let Some(f) = opt(args, "--out") {
+        std::fs::write(f, &j).expect("write --out");
+    } else {
+        println!("{}", j);
+    }
+    0
+}

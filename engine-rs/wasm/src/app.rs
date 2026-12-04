@@ -336,6 +336,23 @@ impl WasmEngine {
         Ok(buy_view(&out))
     }
 
+    /// reroll(town, opts, onProgress): the Guild Hall re-rolls worth making per character (buynext::reroll): {unlocked,
+    /// aim, base, rows: [{char, name, slots, now, best, value, gainH, gainPct, ratesDelta, cost, chance, expRerolls,
+    /// expCost, paybackH, worth, tried, alts}], keep, pool, unvalued, ms}. opts: buyNext's, and chars (score these characters
+    /// alone). onProgress(done, total, what) per character.
+    #[wasm_bindgen(js_name = reroll)]
+    pub fn reroll_js(&self, town_json: &str, opts_json: &str, on_progress: &js_sys::Function) -> Result<String, JsValue> {
+        let town = self.town_of(town_json)?;
+        let opts = buy_opts(opts_json)?;
+        // chars: these characters alone (the site splits them over its workers)
+        let only: Option<Vec<String>> = parse(opts_json)?.get("chars").cloned().and_then(|v| serde_json::from_value(v).ok());
+        let this = JsValue::NULL;
+        let out = bxp_engine::buynext::reroll::reroll(self.gd.clone(), &town, &opts, only.as_deref(), &mut |done, total, what| {
+            let _ = on_progress.call3(&this, &JsValue::from(done as u32), &JsValue::from(total as u32), &JsValue::from_str(what));
+        });
+        serde_json::to_string(&out).map_err(err)
+    }
+
     /// buyNextStart(town, opts): Buy next as a job of task batches (buynext.rs BuyJob), this worker its coordinator.
     /// Returns the step: {"batches": [{"id", "phase", "tasks": [{"w", "what", "buy"}]}], "ahead", "purchases", "log"},
     /// the batches newly out (none while the job still waits on batches out already; w: about the task's work, what:

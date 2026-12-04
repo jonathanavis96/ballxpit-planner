@@ -517,6 +517,9 @@ export interface AppEngine {
    *  checked closely. `signal` aborts it: with the reason KEEP_BEST it resolves at once with the ranking so far, else it
    *  rejects with an AbortError. Needs the in-browser engine (the Python adapter rejects it). */
   buyNext(req: BuyNextRequest, onProgress: (p: BuyNextProgress) => void, signal: AbortSignal): Promise<BuyNextView>;
+  /** The Guild Hall re-rolls worth making per character, on a worker of its own (Buy next's request). `signal` aborts
+   *  it (an AbortError). Needs the in-browser engine. */
+  reroll(req: BuyNextRequest, onProgress: (p: RerollProgress) => void, signal: AbortSignal): Promise<RerollOut>;
   /** Worker paths of one traced harvest, per-building bounces and gold per harvest (both aim modes). buildAll: with the
    *  planned buildings built. Needs the in-browser engine (the Python adapter rejects it). */
   harvestView(layout: Layout, planned: PlannedBuilding[], opts: ScoreOpts, buildAll?: boolean): Promise<HarvestViewResult>;
@@ -529,3 +532,30 @@ export interface AppEngine {
   /** Start the search workers ahead of a search (opening Optimise), so the search's budget is all search. */
   warm?(): void;
 }
+
+/** One character's best Guild Hall re-roll (engine-rs buynext/reroll.rs RerollRow). */
+export interface RerollRow {
+  char: string; name: string;
+  /** picks a re-roll gives (its upgrade levels) */
+  slots: number;
+  now: Record<string, number>; best: Record<string, number>;
+  value: number; gainH: number; gainPct: number; ratesDelta: Record<string, number>;
+  /** gold for the next re-roll; chance one re-roll lands `best`; re-rolls and gold that takes on average */
+  cost: number; chance: number; expRerolls: number; expCost: number;
+  /** hours the gain takes to earn expCost back */
+  paybackH: number;
+  /** big enough to advise (1 % of the score or more); smaller gains are about the simulated harvest's own noise */
+  worth: boolean;
+  tried: number;
+  alts: [Record<string, number>, number, number][];
+}
+export interface RerollOut {
+  /** a Guild Hall stands in the town */
+  unlocked: boolean;
+  aim: AimMode; base: number;
+  rows: RerollRow[];
+  /** characters whose upgrades are best as they are */
+  keep: string[];
+  pool: string[]; unvalued: string[]; ms: number;
+}
+export interface RerollProgress { done: number; total: number; what: string }

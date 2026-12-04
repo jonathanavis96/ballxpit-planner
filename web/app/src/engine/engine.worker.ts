@@ -6,7 +6,7 @@
 
 import type { Engine } from '@ballxpit/engine-wasm';
 import type { GameData } from './engine-types';
-import { type EngineProgress, type Loaded, type SearchArgs, aimView, assess, bestLaunch, buyNextDone, buyNextSoFar, buyNextStart, buyNextView, buyOpts, econ, evaluate, harvestView, loadSave, mapInfo, moveOrder, searchOne } from './core';
+import { type EngineProgress, type Loaded, type SearchArgs, aimView, assess, bestLaunch, buyNextDone, buyNextSoFar, buyNextStart, buyNextView, buyOpts, econ, evaluate, harvestView, loadSave, mapInfo, moveOrder, reroll, searchOne } from './core';
 
 let gd: GameData | null = null;
 let eng: Promise<Engine> | null = null;
@@ -69,6 +69,14 @@ self.onmessage = async (e: MessageEvent<Msg>) => {
       case 'bestLaunch':
         value = bestLaunch(need(), args[0] as never, args[1] as never);
         break;
+      case 'reroll': {
+        let last = -Infinity;
+        value = reroll(need(), args[0] as never, (done, total, what) => {
+          const t = performance.now();
+          if (t - last >= 150) { last = t; post({ id, progress: { done, total, what } }); }
+        });
+        break;
+      }
       case 'buyNext': {
         let last = -Infinity;
         value = buyNextView(need(), args[0] as never, (done, what) => {
