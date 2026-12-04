@@ -8,6 +8,7 @@ import { buyState, currentBuyRequest, ensureBuyNext, rankBy, stopBuyNext } from 
 import { costText, duration, num, num1 } from '../lib/format';
 import { map, reducedMotion, town } from '../state';
 import { BuildingIcon, ResIcon, UIIcon } from './Icon';
+import { buyActions, rowStep, stepDetail, type BuyAction } from '../lib/buyActions';
 
 export { cadence } from '../lib/buynext';
 
@@ -177,8 +178,19 @@ function BuyItem({ r, i, open, onToggle, detail, waiting, mapInfo, baseCells }: 
 
 const RATE_ROWS: [Res, string][] = RES.map((r) => [r, `${RES_NAME[r][0].toUpperCase()}${RES_NAME[r].slice(1)} per hour`]);
 
+/** What to do in the game, in order (land, removals, moves, the purchase); nothing when it is the purchase alone. */
+function Actions({ acts }: { acts: BuyAction[] }) {
+  if (acts.length < 2) return null;
+  return (
+    <ol class="bo-acts" aria-label="In the game, in this order">
+      {acts.map((a, j) => <li key={j} class={`bo-act bo-${a.kind}`}><span class="bo-n">{j + 1}</span>{a.text}</li>)}
+    </ol>
+  );
+}
+
 function Detail({ r, d, mapInfo, baseCells }: { r: BuyRow; d: BuyDetail; mapInfo: MapInfo | null; baseCells: Record<number, Cell[]> | null }) {
   const hb = d.before.harvest, ha = d.after.harvest;
+  const acts = mapInfo ? buyActions(mapInfo, rowStep(r), r, d) : [];
   return (
     <div class="buy-ba">
       {mapInfo && <MiniMap m={mapInfo} d={d} baseCells={baseCells} />}
@@ -195,6 +207,8 @@ function Detail({ r, d, mapInfo, baseCells }: { r: BuyRow; d: BuyDetail; mapInfo
             <tr class="total"><th scope="row">All of it per hour, counted in gold</th><td class="n">{num1(d.before.value)}</td><td class="n">{num1(d.after.value)}</td><td class="n up">{signedH(d.after.value - d.before.value)}</td></tr>
           </tbody>
         </table>
+        {acts.length > 1 ? <h4 class="bo-acts-h">In the game, in this order</h4> : null}
+        <Actions acts={acts} />
         <ul class="buy-facts">
           {r.gain_now_h !== undefined && <li>Without moving anything: {signedH(r.gain_now_h)}/h</li>}
           {r.upgrade_gain_h !== undefined && <li>Upgrading the same tiles instead: {signedH(r.upgrade_gain_h)}/h</li>}
@@ -202,7 +216,7 @@ function Detail({ r, d, mapInfo, baseCells }: { r: BuyRow; d: BuyDetail; mapInfo
           {r.staff && <li>Worked by <b>{r.staff}</b>{r.type === 'kGoldMine' ? `: stays home from the harvest (costs ${num1(r.staff_loss_h ?? 0)}/h, the least of the idle characters)` : ' (still harvests)'}</li>}
           {r.bounces != null && <li title="Each worker hit brings in some of it, or adds to the building work">Workers hit it {num(r.bounces)} times per harvest</li>}
           {r.kind === 'bundle' && r.parts && <li>Together: {r.parts.join('; ')}</li>}
-          {r.moves && r.moves.length > 0 && <li>Makes room by moving {r.moves.map((m) => `${m.name} #${m.id} to (${m.to[0]},${m.to[1]})`).join(', ')}</li>}
+          {r.moves && r.moves.length > 0 && !acts.some((a) => a.kind === 'move') && <li>Makes room by moving {r.moves.map((m) => `${m.name} #${m.id} to (${m.to[0]},${m.to[1]})`).join(', ')}</li>}
           {r.build_points ? <li>Workers must hit it {num(r.build_points)} times before it is finished</li> : null}
           <li>Launch after: x {d.after.launch.x.toFixed(2)}, {(Math.atan2(d.after.launch.aim[1], d.after.launch.aim[0]) * 180 / Math.PI).toFixed(1)}°</li>
         </ul>
@@ -236,8 +250,11 @@ function MiniMap({ m, d, baseCells }: { m: MapInfo; d: BuyDetail; baseCells: Rec
     <svg class="buy-map" viewBox={`-2 -2 ${W + 4} ${H + 4}`} role="img" aria-label="The town before and after this purchase">
       {m.tiles.map(([x, y]) => <rect key={`t${x},${y}`} class="bm-tile" x={X(x)} y={Y(y)} width={S} height={S} />)}
       {d.chunk && (() => {
+        // the plot to buy: its tiles, then a red outline over everything with a BUY tag (drawn last, below)
         const [cx, cy] = d.chunk!;
-        return <rect class="bm-land" x={X(cx * 8)} y={Y(cy * 6 + 5)} width={8 * S} height={6 * S} />;
+        const tiles: Cell[] = [];
+        for (let y = cy * 6; y < cy * 6 + 6; y++) for (let x = cx * 8; x < cx * 8 + 8; x++) tiles.push([x, y]);
+        return <g class="bm-land-tiles">{tiles.map(([x, y]) => <rect key={`l${x},${y}`} x={X(x)} y={Y(y)} width={S} height={S} />)}</g>;
       })()}
       {m.buildings.filter((b) => !moved.has(b.id) && !d.removed.some((x) => x.id === b.id)).map((b) =>
         <g key={b.id} class={`bm-b${d.upgraded.includes(b.id) ? ' bm-up' : ''}`}>{cellRects(baseCells?.[b.id] ?? b.cells, 'bm-cell', RES_FILL[b.type] ?? ROLE_FILL[b.role] ?? 'var(--r-other)')}</g>)}
@@ -250,6 +267,16 @@ function MiniMap({ m, d, baseCells }: { m: MapInfo; d: BuyDetail; baseCells: Rec
         </g>
       ))}
       {d.added.map((a) => <g key={`add${a.id}`} class="bm-added">{cellRects(a.cells, 'bm-cell')}</g>)}
+      {d.chunk && (() => {
+        const [cx, cy] = d.chunk!;
+        const x = X(cx * 8), y = Y(cy * 6 + 5);
+        return (
+          <g class="bm-land">
+            <rect x={x + 1} y={y + 1} width={8 * S - 2} height={6 * S - 2} />
+            <text x={x + 4 * S} y={y + 3 * S} dy="0.35em" text-anchor="middle">BUY</text>
+          </g>
+        );
+      })()}
     </svg>
   );
 }
@@ -262,10 +289,13 @@ function Order({ steps, rows, details, mapInfo, baseCells }: { steps: BuyStep[];
   const n = steps.length;
   const k = Math.min(i, n - 1);
   const s = steps[k];
-  const d = details?.[s.key];
   // the reason in a few words: what it changes an hour (the ranked row's own short line)
   const row = rows.find((r) => r.key === s.key);
-  const why = row ? shortWhy(row) : '';
+  // the ranked row's moves are its own placement's: the step says how many buildings it moves
+  const why = row ? shortWhy({ ...row, relaid_moves: s.moves ? s.moves.length : row.relaid_moves }) : '';
+  // the step's own picture (it may place the building elsewhere than the ranked row) and what to do in the game, in order
+  const d = mapInfo ? stepDetail(mapInfo, s, row, details?.[s.key]) : null;
+  const acts = mapInfo ? buyActions(mapInfo, s, row, details?.[s.key]) : [];
   return (
     <section class="buy-order" aria-labelledby="bo-h">
       <header class="bo-head">
@@ -274,12 +304,23 @@ function Order({ steps, rows, details, mapInfo, baseCells }: { steps: BuyStep[];
         <span class="guide-meter" role="progressbar" aria-label="Purchases" aria-valuemin={1} aria-valuemax={n} aria-valuenow={k + 1}><span style={{ width: `${((k + 1) / n) * 100}%` }} /></span>
       </header>
       <div class="bo-step">
-        {mapInfo && d ? <MiniMap m={mapInfo} d={d} baseCells={baseCells} /> : null}
+        {mapInfo && d ? (
+          <figure class="bo-fig">
+            <MiniMap m={mapInfo} d={d} baseCells={baseCells} />
+            <figcaption class="bm-key">
+              {d.chunk ? <span><i class="k-land" />Land to buy</span> : null}
+              {d.removed.length ? <span><i class="k-removed" />Remove</span> : null}
+              {d.moves.length ? <span><i class="k-moved" />Moves</span> : null}
+              {d.added.length ? <span><i class="k-added" />New</span> : null}
+            </figcaption>
+          </figure>
+        ) : null}
         <div class="bo-text">
           <div class="bo-when">{s.wait_h < 1e-9 ? 'Now' : `After ${s.harvests} harvest${s.harvests === 1 ? '' : 's'}`}</div>
           <p class="guide-what">{s.label}</p>
           <p class="bo-what">{buyCostText(s.cost as Cost)} · <b class="gain">{signedH(s.gain_h)}/h</b>{s.payback_h != null ? <> · pays back in {s.payback_h <= 0 ? 'no time' : duration(s.payback_h)}</> : null}</p>
           {why ? <p class="guide-why">{why}</p> : null}
+          <Actions acts={acts} />
           <div class="guide-act">
             <button type="button" class="btn" disabled={k === 0} onClick={() => setI(k - 1)}><UIIcon name="prev" /> Back</button>
             <button type="button" class="btn btn-primary btn-l guide-next" disabled={k === n - 1} onClick={() => setI(k + 1)}>Next <UIIcon name="next" /></button>
