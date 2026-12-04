@@ -1,0 +1,85 @@
+{
+ "id": "n-20261204-1357",
+ "name": "asis layout (#208 live proof)",
+ "time": "2026-12-04 13:57",
+ "before": "before.json",
+ "after": "after.json",
+ "launch": {
+  "x": 16.453598022460938,
+  "aim": [
+   0.32457950711250305,
+   0.9458584189414978
+  ],
+  "angle_deg": 71.06,
+  "source": "LastHarvestX / LastHarvestAim of the save after, the aim read from the game before the click to the bit"
+ },
+ "read_aim": [
+  0.32457950711250305,
+  0.9458584189414978
+ ],
+ "order": [
+  "kItchyFinger",
+  "kRecaller",
+  "kTactician",
+  "kCohabitants",
+  "kSisyphus",
+  "kTunneller",
+  "kBrickHead",
+  "kSpendthrift",
+  "kShade",
+  "kEmptyNester",
+  "kCogitator",
+  "kRadicalAI",
+  "kDefault",
+  "kWimp",
+  "kTiptoer",
+  "kPackRat",
+  "kFlagellant",
+  "kEmbedded"
+ ],
+ "order_after": [
+  "kItchyFinger",
+  "kRecaller",
+  "kTactician",
+  "kCohabitants",
+  "kSisyphus",
+  "kTunneller",
+  "kBrickHead",
+  "kSpendthrift",
+  "kShade",
+  "kEmptyNester",
+  "kCogitator",
+  "kRadicalAI",
+  "kDefault",
+  "kWimp",
+  "kTiptoer",
+  "kPackRat",
+  "kFlagellant",
+  "kEmbedded"
+ ],
+ "world_time": {
+  "before": 228934,
+  "launch": 242564,
+  "after": 242612
+ },
+ "offline_secs": 13625.0,
+ "actual": {
+  "gold": 872,
+  "wheat": 153,
+  "wood": 130,
+  "stone": 315,
+  "source": "the harvest's own counters at the end of the memory trace (F lines gathered, reset to 0 at the launch); actual_saves = the save difference (adds the town's idle earnings at the load)"
+ },
+ "recording": null,
+ "sources": {
+  "before": "helper/jobs/20261204-135649-now-c6a6dd/save-before.yankai",
+  "after": "helper/jobs/20261204-135649-now-c6a6dd/save-after.yankai"
+ },
+ "note": "harvestfast2 #208 live proof; job 20261204-135649-now-c6a6dd",
+ "actual_saves": {
+  "gold": 847,
+  "stone": 315,
+  "wheat": 153,
+  "wood": 130
+ }
+}

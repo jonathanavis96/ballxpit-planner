@@ -32,9 +32,18 @@
 
 </div>
 
-> **The harvest the planner simulates is the harvest the game plays.** With the helper aiming, a live harvest replayed
-> bit for bit: **2,160 of 2,160** worker bounces matched the game exactly, and the forecast said **670 gold and 108
-> stone** where the game counted **671 and 107**. [How that was measured.](#measured-results)
+**The planner's forecast is the harvest the game plays.** A live harvest on 4 Dec 2026, the helper aiming: from the
+save before it, the engine forecast the wheat, wood and stone to the unit.
+
+| | Forecast | Game |
+|---|---|---|
+| Wheat | **153** | **153** |
+| Wood | **130** | **130** |
+| Stone | **315** | **315** |
+| Gold | 859 (754 to 969) | 847 |
+
+<sub>Gold is a range: each Gold Mine hit rolls its amount at random in the game. [How it was measured, and the command
+to rerun it.](#measured-results)</sub>
 
 ## Quickstart
 
@@ -123,11 +132,20 @@ The repository:
 
 | What | Result | How it was measured |
 |---|---|---|
-| Harvest replay, helper aiming | **2,160 of 2,160** worker bounces bit-exact; gold **670** forecast / **671** in the game, stone **108 / 107**, wheat and wood within the forecast | A live harvest on 4 Dec 2026 with the written aim, its memory trace replayed by the engine, the town ticking as in the game |
+| Harvest forecast, helper aiming | wheat **153**, wood **130**, stone **315**: forecast and game equal; gold **859** forecast (754 to 969) / **847** in the game | A live harvest on 4 Dec 2026, 13:57, the helper run from its source of that day (before release v0.2.22): written aim, fixed 1/240 s frame time. The forecast is the engine's `bxp forecast` from the save before (3 h 47 min of town time before the launch, 13,625 s of it offline), with the launch the game recorded; game = the save after minus the save before |
+| Every helper harvest of that day | **12 of 31** exact on wheat, wood and stone; over all 31 the forecast was off by **2.2 %** of the wheat, **1.2 %** of the wood and **1.2 %** of the stone | The same forecast for each of the 31 harvests the helper made with a fixed frame time on 4 Dec 2026, with the engine of the same day |
 | Search speed in the browser | **2,877 to 3,581** trial moves a second (demo town, 12 Web Workers, Chromium) | The site's own search, before and after the engine's flight cast (before: 1,184) |
 | Search speed, native | **2,289** trial moves a second on one thread (demo town) | The engine's command line, same search |
 | Fast harvest (optional) | the harvest's game time runs **7.5 to 9.6x** faster than real time | 1/25 s of game time a frame against the game rendering at 190 to 240 fps; a 48.3 s flight (63.5 s real) would take 5 to 7 s |
 | What fast costs | **-3 %** to **+0 %** of a harvest's value | 64 hand-aim runs at 1/25 s against 1/240 s, on one real town and nine benchmark towns |
+
+To rerun the 4 Dec forecast: [`data/fixtures/harvests/n-20261204-1357/`](data/fixtures/harvests/n-20261204-1357)
+holds the save before the harvest (decoded) and the request (the recorded launch, the worker order, the town seconds,
+1/240 s frames, 64 runs). Wheat, wood and stone come out the same in every run; gold differs only by the Gold Mine rolls.
+
+    cd engine-rs && cargo build --release -p bxp-cli && cd ..
+    engine-rs/target/release/bxp forecast --request data/fixtures/harvests/n-20261204-1357/forecast-request.json \
+      | jq '.keys | map_values(.total | {p10, median, p90})'
 
 On the site's sample town, one 30-second search in the browser (aiming by hand) took the town from **1,715** to
 **2,321** gold equivalents an hour (**+35 %**, 63 buildings moved), and the helper aiming at the same spot and angle
