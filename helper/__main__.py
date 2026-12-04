@@ -111,6 +111,10 @@ def make_parser():
                     "harvest goes on without it when it cannot be set; with this option it is not launched then. SECS: "
                     "that frame time (e.g. 0.0041625)")
     ap.add_argument("--no-fixed-dt", action="store_true", help="harvest/now: no fixed frame time")
+    ap.add_argument("--fast", dest="fast", action="store_true", default=None,
+                    help="harvest/now: the fast harvest, 1/25 s of game time a frame (helper/fixeddt.FAST_HZ; the search "
+                         "scores at it too); default: config fast_harvest (the website's setting, off)")
+    ap.add_argument("--no-fast", dest="fast", action="store_false", help="harvest/now: not the fast harvest")
     ap.add_argument("--write-aim", action="store_true", default=None, help="harvest/now: the aim written into the game "
                     "(helper/aimwrite.py) or no launch. On by default: the launch at the plan's exact angle, by the game's "
                     "Shoot key; the mouse click at the nearest pixel only when the game's build or addresses cannot be "
@@ -410,6 +414,8 @@ def run_harvest_cli(args):
                 "harvest_wait": max(0.0, args.harvest_wait)}
         if args.no_fixed_dt:
             opts["fixed_frame"] = False
+        if getattr(args, "fast", None) is not None:
+            opts["fast"] = args.fast
         if args.angle_tol is not None:
             opts["angle_tol"] = args.angle_tol
         try:

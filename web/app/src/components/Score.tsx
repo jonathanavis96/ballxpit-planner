@@ -192,6 +192,7 @@ const FPS_FROM = {
   yours: 'the rate you set',
   helper: "your game's rate, as the helper measures it",
   screen: "your screen's rate",
+  fast: 'the Fast harvest',
 } as const;
 
 /** The game's frame rate the harvests are simulated at (state.simFps), and a way to change it: bounce paths depend on
@@ -205,7 +206,7 @@ export function FrameLine() {
 /** The site's rate and the helper's differ: said, never picked silently. The harvest runs at the site's. */
 export function FpsMismatch() {
   const f = simFps.value, own = helperFps.value, held = helperFixed.value?.fps;
-  if (!f?.dt || f.from === 'helper') return null;
+  if (!f?.dt || f.from === 'helper' || f.from === 'fast') return null;
   const why = fpsMismatch(f.fps, own?.fps) ?? (held && Math.abs(held / f.fps - 1) > 0.001
     ? `The helper was last sent ${held} fps, not ${f.fps}: its own harvests would run at ${held}.` : null);
   return why ? <p class="framerate-now" role="status">{why}</p> : null;

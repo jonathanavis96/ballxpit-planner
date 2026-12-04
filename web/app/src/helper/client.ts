@@ -65,7 +65,8 @@ export interface HelperUpdate {
   failed: { version: string; at: number; why: string } | null;
   error: string | null;
 }
-export interface FixedFrameStatus { available: boolean; on: boolean; fps: number | null }
+/** `fast`: the Fast harvest setting (config fast_harvest; absent: an older helper, which has none). */
+export interface FixedFrameStatus { available: boolean; on: boolean; fps: number | null; fast?: boolean; fast_hz?: number }
 export interface HelperFrameRate { fps: number | null; jitter: number | null; double?: number | null; triple?: number | null; source: 'memory' | 'settings' | 'unknown' | string }
 /** `at`: seconds from the job's start to the step's end; `secs`: how long the step took (helper/jobs.py Job._stamp). */
 export interface JobStep { name: string; ok: boolean | null; detail: string; at?: number; secs?: number }
@@ -132,7 +133,7 @@ export interface Helper {
   /** Show the panel on top of the game or not (POST /api/overlay); offered only when the status carries `overlay`. */
   setOverlay?(on: boolean): Promise<{ overlay: boolean }>;
   /** The fixed frame time's switch and the site's frame rate (POST /api/fixedframe, either); offered with `fixed_frame`. */
-  setFixedFrame?(change: { on?: boolean; fps?: number | null }): Promise<FixedFrameStatus>;
+  setFixedFrame?(change: { on?: boolean; fps?: number | null; fast?: boolean }): Promise<FixedFrameStatus>;
   /** A harvest's recording as an object URL (GET /api/job/<id>/video, with the token); revoke it when done. */
   video(id: string): Promise<string>;
   /** A job's bug report (GET /api/job/<id>/report): a zip of its record, log and frames, user folder names taken out;
@@ -195,6 +196,8 @@ export interface HarvestOptions {
   force?: boolean;
   /** harvest at a fixed frame time, the one the page simulates at (fps: its frame rate); left out: the helper's own switch */
   fixed_frame?: boolean;
+  /** the fast harvest (1/25 s of game time a frame, FAST_HZ): the page simulates at it; left out: the helper's own setting */
+  fast?: boolean;
   fps?: number;
 }
 /** One button: the layout, launch and order are written when needed, and a closed game is started. */
@@ -202,7 +205,7 @@ export const HARVEST_NOW: HarvestOptions = { apply_layout: true, launch_if_close
 /** The only options the page ever sends. Never model_aim (launch without a readable preview: the page launches only
  *  after the helper's aim check passed), any_order or mem_trace (the read-only memory trace stays the helper's own
  *  choice: off unless its PC sets BXP_MEM_TRACE=1, approved for the maintainer's own game only). */
-const HARVEST_KEYS = ['apply_layout', 'launch_if_closed', 'dry_run', 'force', 'fixed_frame'] as const;
+const HARVEST_KEYS = ['apply_layout', 'launch_if_closed', 'dry_run', 'force', 'fixed_frame', 'fast'] as const;
 export function harvestBody(plan: Plan, options: HarvestOptions): { plan: Plan; options: HarvestOptions } {
   const o: HarvestOptions = {};
   for (const k of HARVEST_KEYS) if (typeof options[k] === 'boolean') o[k] = options[k];
