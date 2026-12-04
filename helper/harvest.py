@@ -1092,6 +1092,8 @@ def _run(game, job, plan, o):
             return r
 
         job.result["cursor"] = tg
+        if _written_aim_no_screen_check(job, tg, px_ang):
+            return
         png, st, det, d, ok, msg, info, moved = aim_check(tg, "aim")
         job.result["check"] = check_result(d, ok, msg, info)
         few_ok, few_msg, few_info = (False, "", {}) if ok else few_agree(d)
@@ -1641,7 +1643,42 @@ def _aim_write_ready(game, job, o):
     return True
 
 
-QUICK_SETTLE_S = 2.0   # harvest mode just opened: the game's aim read again until it holds still, at most this long
+def _written_aim_no_screen_check(job, tg, plan_deg):
+    """The screen's aim with the aim write ready (the quick launch was not taken, 4 Dec job 20261204-143646: a helper
+    without it, or the launcher not read in time): the game launches the plan's written float bits, never the cursor's
+    aim, so no preview frame decides the launch. Red is the game's code rule, already in the plan and checked again by
+    the write itself (BallPreview._isEnabled read from the game), never screen dots; on the 4 Dec job the dots check
+    refused a tight first leg (1.6 tiles, hidden under the launcher) with 0 dots and blocked a written launch. The cursor
+    is put back on its pixel and the game's aim read there once more (the write's own guard needs the cursor where it was
+    read), with the launcher read from the game where the save put it (the write sets only the direction). True: tg is
+    ready for _launch; False (that read failed, no launcher read, or no aim was read): the preview check as before.
+    A write refused at the launch raises _FineAimFirst, and _run then checks the click's pixel on the screen."""
+    if not getattr(job, "aim_write_ready", False) or not tg.get("read") or job.aim_reader is None:
+        return False
+    try:
+        r = job.aim_reader.at(tg["px"])
+    except aimread.AimError as e:
+        job.log(f"aim write: the aim at {tg['px']} could not be read again ({e}); the preview is checked on the screen")
+        return False
+    if r.get("launcher") is None:   # the write sets the direction only: the launcher's x must be read where the save
+        # put it (aimread.check, within LAUNCH_TOL) before the preview frame is skipped, else the frame checks it (Codex, #220)
+        job.log(f"aim write: the launcher is not read from the game ({r.get('launcher_why')}); the preview is checked on "
+                "the screen for its position")
+        return False
+    tg["read"], tg["read_error"] = r, r["angle_deg"] - plan_deg
+    if tg.get("aim_read"):
+        tg["aim_read"] = dict(tg["aim_read"], angle_deg=r["angle_deg"], aim=list(r["aim"]), bits=r["bits"])
+        job.result["aim_read"] = dict(tg["aim_read"], launched=False)
+    job.result["check"] = {"ok": True, "method": "none", "aimed_by": "the plan's aim written",
+                           "message": "no preview frame: the plan's exact aim is written into the game at the launch "
+                                      "(red is the game's code rule, checked by the write)"}
+    job.ok("aim", f"cursor at {tg['px']}: the game aims {r['angle_deg']:.6f} there ({r['angle_deg'] - plan_deg:+.6f} from "
+                  f"the plan); no preview check: the plan's {plan_deg:.6f} degrees is written into the game at the launch "
+                  "and read back")
+    return True
+
+
+QUICK_SETTLE_S = 2.0  # harvest mode just opened: the game's aim read again until it holds still, at most this long
 
 
 def _quick_target(game, job, o, px_x, px_aim, px_ang):

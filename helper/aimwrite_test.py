@@ -140,6 +140,63 @@ class AimWriteHarvestTests(FixedDtBase):
                              aimread.NEAR_DEG)
         self.assertFalse(ar["score"]["scored"])
 
+    # job 20261204-143646-harvest-9ca03b (4 Dec 14:37, helper v0.2.21): the aim write was ready, the screen's preview
+    # check found 0 dots near a 1.6-tile first leg and refused, so the written aim never launched
+    NO_DOTS = "only 0 preview dots within 0.3 tile of the plan's predicted preview (need 3 to fit)"
+
+    def no_dots(self):
+        d = {"method": "bent", "n_dots": 0, "dots_px": [], "few": False}
+        for p in (mock.patch("helper.harvest.ha.read_bent", return_value=dict(d)),
+                  mock.patch("helper.harvest.ha.check_bent", return_value=(False, self.NO_DOTS, {})),
+                  mock.patch("helper.harvest.ha.detect", return_value=dict(d, method="straight")),
+                  mock.patch("helper.harvest.ha.check", return_value=(False, self.NO_DOTS, {}))):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def no_quick(self):
+        def no_launcher(r):   # the quick launch not taken (as with a helper before #208)
+            r["launcher"], r["launcher_why"] = None, "BasePlayer not found"
+        self.agent.aim_hook = no_launcher
+
+    def test_job_1436_a_written_aim_is_not_blocked_by_the_preview_dots(self):
+        # as the 4 Dec job: no quick launch (that helper had none: here switched off), the launcher read from memory
+        self.no_dots()
+        j = self.go(quick=False)
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertIn("camera", self.names(j))   # the screen's aim, as the 4 Dec job
+        bits = [aimread.bits_of(v) for v in j["result"]["plan_launch"]["aim"]]
+        self.assertEqual(self.agent.aim_written, [bits])
+        self.assertEqual(self.clicks(), [], "no launch click")
+        aim = [s for s in j["steps"] if s["name"] == "aim"]
+        self.assertEqual(len(aim), 1)
+        self.assertTrue(aim[0]["ok"])
+        self.assertIn("no preview check", aim[0]["detail"])
+        self.assertEqual(j["result"]["check"]["method"], "none")
+        frames = j["result"].get("frames") or []
+        self.assertFalse([f for f in frames if f.startswith("aim")], frames)
+        self.assertTrue(j["result"]["aim_match"]["recorded_equal"])
+
+    def test_no_launcher_read_keeps_the_preview_check(self):
+        # the write sets only the direction: with the launcher's x not read from memory, the preview frame checks it
+        self.no_quick()
+        self.no_dots()
+        j = self.go()
+        self.assertEqual(j["status"], "failed", json.dumps(j["steps"], indent=1))
+        self.assertEqual((j["steps"][-1]["name"], j["steps"][-1]["ok"]), ("aim", False))
+        self.assertIn("the launcher is not read from the game", "\n".join(j["log"]))
+        self.assertEqual((self.agent.aim_written, self.clicks()), ([], []))
+
+    def test_the_click_fallback_still_checks_the_preview(self):
+        # the write refused at the launch (a build the helper does not know): the mouse click launches the cursor's
+        # own aim, so the screen's preview check decides, and 0 dots refuse it
+        self.no_dots()
+        self.agent.aim_write_error = (self.agent.AimUnconfirmed, "this game build (1, 2) is not the one this helper knows")
+        j = self.go(quick=False)
+        self.assertEqual(j["status"], "failed", json.dumps(j["steps"], indent=1))
+        self.assertEqual(j["steps"][-1]["name"], "launch")
+        self.assertIn("preview check", j["steps"][-1]["detail"])
+        self.assertEqual((self.agent.aim_written, self.clicks()), ([], []))
+
     def test_off_by_the_switch(self):
         self.game.cfg["write_aim"] = False
         self.clicked(self.go())

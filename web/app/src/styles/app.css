@@ -29,6 +29,7 @@ h3 { font: 600 var(--t-l) / 1.2 var(--f-label); }
 p { margin: 0 0 var(--s3); max-width: 72ch; }
 .muted { color: var(--bone-3); }
 .hint { color: var(--bone-3); font-size: var(--t-s); }
+@media (max-width: 380px) { .mast-tools .mast-label { display: none; } } /* the narrowest phones: Reload save's icon alone, its aria-label and title stay */
 .helper-news.is-error { color: var(--bad); }
 .helper-news { display: flex; align-items: center; justify-content: center; gap: 12px; margin: 0; padding: 6px 12px; font-size: var(--t-s); }
 .pad { padding: var(--s6); }
@@ -861,7 +862,7 @@ a.hero-install { text-decoration: none; }
   .wordmark .px-icon { width: 22px; height: 22px; }
   .wm-main { font-size: 1.0625rem; }
   .mast-tools { gap: 6px; }
-  .mast-tools .crt-label, .mast-tools .mast-label { display: none; } /* the icons alone; the buttons keep their titles */
+  .mast-tools .crt-label { display: none; } /* the TV icon alone; the button keeps its title (Reload save keeps its words) */
   .sheets { gap: 2px; }
   .sheet { flex-direction: column; gap: 4px; min-height: 52px; padding: 6px 2px; font-size: var(--t-xs); }
   .save-chip { padding: 0 12px; font-size: var(--t-xs); gap: 6px; }
@@ -1285,7 +1286,7 @@ a.hero-install { text-decoration: none; }
   .masthead:not(.is-bare) .gc-panel { right: var(--s5); }
 }
 @media (min-width: 1100px) and (max-width: 1799px) {
-  .masthead:not(.is-bare) .wm-text, .masthead:not(.is-bare) .crt-label, .masthead:not(.is-bare) .mast-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .masthead:not(.is-bare) .wm-text, .masthead:not(.is-bare) .crt-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
   .masthead:not(.is-bare) .gc-long { display: none; }
   .masthead:not(.is-bare) .gc-short { display: inline; }
 }
