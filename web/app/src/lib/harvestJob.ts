@@ -97,13 +97,24 @@ export function recordingOf(job: Job | null): { href: string | null; path: strin
 
 /** A recorded harvest's replay check (helper/replaycheck.py): the share of the game's bounces the simulator replays bit
  *  for bit, or why it was not made; null when the helper made none (not recorded, an older helper, still running). */
-export type ReplayCheck = { ok: true; exact: number; game: number; pct: number } | { ok: false; error: string };
+/** known / hits: of the paying Gold Mine hits, how many rolls the generator's draws pin down (the rest: one of their
+ *  frame's candidates); only with the generator */
+export type ReplayGold = { replay: number; game: number | null; generator: boolean; known?: number; hits?: number };
+export type ReplayCheck = { ok: true; exact: number; game: number; pct: number; gold?: ReplayGold } | { ok: false; error: string };
 export function replayOf(job: Job | null): ReplayCheck | null {
   const r = job?.result?.replay;
   if (!r || typeof r !== 'object') return null;
   if (typeof r.error === 'string' && r.error) return { ok: false, error: r.error };
   if (typeof r.exact !== 'number' || typeof r.game !== 'number' || r.game <= 0) return null;
-  return { ok: true, exact: r.exact, game: r.game, pct: (100 * r.exact) / r.game };
+  const out: ReplayCheck = { ok: true, exact: r.exact, game: r.game, pct: (100 * r.exact) / r.game };
+  // the replay's gold, only on the game's own Gold Mine rolls (simulated rolls would make it one dice throw of many)
+  const g = r.gold;
+  if (g && typeof g.replay === 'number' && (g.rolls === 'generator' || g.rolls === 'increases'))
+    out.gold = {
+      replay: g.replay, game: typeof g.game === 'number' ? g.game : null, generator: g.rolls === 'generator',
+      ...(g.rolls === 'generator' && typeof g.known === 'number' && typeof g.hits === 'number' ? { known: g.known, hits: g.hits } : {}),
+    };
+  return out;
 }
 
 /** A share as the result shows it: whole numbers, one decimal near 100 (99.7, never a rounded-up 100 that is not). */

@@ -115,7 +115,10 @@ export interface Job {
     recording?: string; recording_trimmed?: string; downloads?: string;
     /** harvest asked to be recorded (options.record): how much of it the simulator replays bounce for bounce, from its
      *  memory trace (helper/replaycheck.py: trace_check exact), or why that was not made */
-    replay?: { exact?: number; game?: number; pct?: number | null; error?: string };
+    replay?: { exact?: number; game?: number; pct?: number | null; error?: string;
+      /** the replay's gold on the game's own Gold Mine rolls (rolls "generator": read from the random generator's
+       *  draws in the memory trace, notes/gold-exact.md), next to the game's */
+      gold?: { replay?: number; game?: number | null; rolls?: string; known?: number; hits?: number } };
     /** harvest: every step's time, also when it failed */
     timings?: { step: string; secs: number | null; at: number | null }[];
     [k: string]: unknown;

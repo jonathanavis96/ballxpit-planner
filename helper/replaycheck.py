@@ -4,7 +4,9 @@ A harvest recorded with its memory trace (helper/memtrace.py, read only) leaves 
 started from, the save after it and memtrace.csv. This turns them into a reference harvest in the job's own folder
 (replay/<job id>/, tools/trace_check.py collect's format) and runs `trace_check.py exact` on it: per worker, how many of
 the game's bounces the f32 replay in the Rust engine (bxp trace, the engine the helper carries) reproduces bit for bit,
-in order. The result's `exact` of `game` bounces is the share the page shows ("replays 97 % bounce for bounce").
+in order. The result's `exact` of `game` bounces is the share the page shows ("replays 97 % bounce for bounce"), and
+`gold` the replay's gold on the game's own Gold Mine rolls (read from the generator when the trace has its R lines,
+notes/gold-exact.md) next to the game's.
 
 The Python around bxp only builds the request (the town, the crew, the stock at launch); every bounce is the Rust
 engine's. Never raises into the job: check() returns {"error": ...} instead.
@@ -128,6 +130,17 @@ def exact(fix_id, base, bxp=None):
         return tc.exact_workers(fix_id)
 
 
+def gold(fix_id, base, bxp=None):
+    """trace_check replay_gold on one reference harvest in base: the replay's gold with the game's own frames and Gold
+    Mine rolls (read from the generator when the trace has its R lines), next to the game's; None without workers."""
+    tc = _tools()
+    load = tc.load
+    os.environ.setdefault("BXP_REPO", ROOT)
+    with _patched(tc, FIX=base, RUST_BIN=bxp or bxp_path(), load=lambda hid, base=base: load(hid, base),
+                  subprocess=_NoWindow(), tempfile=_TempHere(base)), contextlib.redirect_stdout(io.StringIO()):
+        return tc.replay_gold(tc.load(fix_id))
+
+
 def summary(workers):
     """{"exact", "game", "pct", "workers"} from exact()'s per-worker counts."""
     n = sum(w["exact"] for w in workers.values())
@@ -157,6 +170,12 @@ def _check(job_dir, job_id, result, bxp):
         out = summary(exact(fid, base, bxp))
         if not out["game"]:
             return {"error": "the memory trace holds no bounce of the game's to compare"}
+        try:   # the gold is extra: a failure here leaves the bounce check standing
+            g = gold(fid, base, bxp)
+            if g:
+                out["gold"] = g
+        except Exception as e:
+            out["gold_error"] = f"{type(e).__name__}: {e}"
     except SystemExit as e:   # trace_check stops with sys.exit on a missing engine or an older bxp
         return {"error": str(e.code if e.code is not None else e)}
     except Exception as e:

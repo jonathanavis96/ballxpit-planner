@@ -4,7 +4,8 @@
 //! Request: {"cases": [{"save": PATH or the decoded save, "buildings": [{id, type, x, y, rot, lvl, state, planned}],
 //! "tiles": [[x, y], ...], "stage": [bool] (default: not planned), "staff": {id: char}, "exclude": [char],
 //! "order": [char] | null, "stock": [[index, units]] | null, "launch": [x, [ax, ay]], "seeds": [u64],
-//! "frames": [seconds] (optional), "rolls": [gold] (optional), "launch_frames": [frame index per worker] (optional),
+//! "frames": [seconds] (optional), "rolls": [gold] (optional), "unity_rng": [x, y, z, w] (optional: UnityEngine.Random's
+//! state at the launch, read from the game; the rolls after "rolls" are then the game's own draws, helper/rngread.py), "launch_frames": [frame index per worker] (optional),
 //! "launch_sets": [launch_frames, ...] (optional: one run per set and seed, in parallel, instead of "launch_frames"),
 //! "events": [kind] (optional: only these log entries),
 //! "paths": bool (optional),
@@ -119,6 +120,7 @@ pub fn cmd_trace(args: &[String]) -> i32 {
         let want_paths = c["paths"].as_bool().unwrap_or(false);
         let frames: Vec<f64> = c["frames"].as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).collect()).unwrap_or_default();
         let rolls: Vec<i64> = c["rolls"].as_array().map(|a| a.iter().filter_map(|x| x.as_i64()).collect()).unwrap_or_default();
+        let unity_rng = super::unity_state(&c["unity_rng"]);
         // a bad entry would move every later worker onto another frame: refused, not skipped
         let frame_set = |v: &Value| -> Option<Vec<usize>> {
             v.as_array().map(|a| a.iter().map(|x| x.as_u64().expect("launch_frames: non-negative integers") as usize).collect())
@@ -149,6 +151,7 @@ pub fn cmd_trace(args: &[String]) -> i32 {
                 let mut sc = hs::RunScratch::default();
                 sc.frames = frames.clone();
                 sc.rolls = rolls.clone();
+                sc.unity_rng = unity_rng;
                 sc.launch_frames = set.clone();
                 sc.alive_force = alive_force.clone();
                 sc.end_frame = c["end_frame"].as_u64().map(|e| e as usize);
@@ -162,7 +165,8 @@ pub fn cmd_trace(args: &[String]) -> i32 {
                     .collect();
                 json!({"seed": seed, "log": log, "bounces": r.bounces, "took": r.took, "bp": r.bp, "gold": r.gold,
                        "wall_bounces": r.wall_bounces, "duration": r.duration, "ends": r.ends, "wb": r.wb, "wt": r.wt,
-                       "paths": r.paths, "ttook": r.ttook, "regrown": r.regrown, "ticks": r.ticks})
+                       "paths": r.paths, "ttook": r.ttook, "regrown": r.regrown, "ticks": r.ticks,
+                       "unity_draws": sc.unity_draws})
             })
             .collect();
         out.push(json!({"crew": crew.iter().map(|w| w.ch.clone()).collect::<Vec<_>>(), "clock0": p.clock0, "held": p.held,

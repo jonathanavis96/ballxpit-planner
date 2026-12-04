@@ -4,6 +4,12 @@ Each helper release is a tag `vX.Y.Z` with `ballxpit-helper.exe` and its SHA-256
 [Releases](https://github.com/jonathanavis96/ballxpit-planner/releases) page; the site is deployed from the same code.
 The helper updates itself, so you only ever need the latest. Newest first.
 
+## v0.2.37 (5 Dec 2026)
+
+- The harvest result shows the replay's gold on the game's own Gold Mine rolls, read back from its random generator
+  (the helper only reads it), beside the gold the game paid, and how many of the rolls are known.
+- Recorded harvests replay their gold on those rolls too, instead of guessed rolls.
+
 ## v0.2.36 (5 Dec 2026)
 
 - With the helper aiming, each layout is scored on the stock the coming harvest will really find (counted from the

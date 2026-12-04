@@ -15,7 +15,9 @@
 //! times; defaults harvest.rs DEFAULT_*), "frame_dt" (every frame exactly this long: a fixed frame time,
 //! helper/fixeddt.py; with jitter, double and triple 0 the runs then differ only in the Gold Mine rolls and the clock;
 //! with it the balls move in f32 as the game's do, "exact_f32": false for the 64-bit model), "town_tick": true (false: the stock frozen at the launch, as before 3 Dec),
-//! "gold_game_spread": the band added to gold's p10/p90 (default 0.10, GOLD_GAME_SPREAD), "raw": true adds every run's totals}.
+//! "gold_game_spread": the band added to gold's p10/p90 (default 0.10, GOLD_GAME_SPREAD; 0 with "unity_rng"),
+//! "unity_rng": [x, y, z, w] UnityEngine.Random's state at the launch (helper/rngread.py, read from the game): the Gold
+//! Mine rolls are then the game's own draws (no roll spread), "raw": true adds every run's totals}.
 //!
 //! Result: {"runs", "ticks_before_launch", "keys": {gold|wheat|wood|stone|completed: {"total": q, "harvesters": q,
 //! "workers": q, "regrown": q, "exact": bool, "spread": {"rolls": q, "frames": q, "phase": q, "offline": q, "aim": q},
@@ -213,6 +215,10 @@ pub fn cmd_forecast(args: &[String]) -> i32 {
     let n_off = (off_hi - off_lo + 1) as u64;
     let mut rows: Vec<Vec<[[f64; 4]; 5]>> = vec![Vec::new(); 6];
     let mut sc = RunScratch::default();
+    // UnityEngine.Random's state at the launch (read from the game, helper/rngread.py): every run's Gold Mine rolls are
+    // then the game's own draws, the same in each, so the rolls no longer spread the gold
+    let unity_rng = super::unity_state(&req["unity_rng"]);
+    sc.unity_rng = unity_rng;
     for e in 0..6usize {
         if (e == 4 && n_off == 1) || (e == 5 && aim_deg == 0.0) {
             continue;
@@ -260,7 +266,10 @@ pub fn cmd_forecast(args: &[String]) -> i32 {
             // the game's own gold spread is wider than the simulator's: 3 Dec 08:44 and 08:55, the same layout and
             // launch to the bit, gave 654 and 793 (~±10 %). The total's p10/p90 carry that band; the simulator's
             // own are kept as sim_p10/sim_p90.
-            let band = req["gold_game_spread"].as_f64().unwrap_or(GOLD_GAME_SPREAD).max(0.0);
+            let band = req["gold_game_spread"].as_f64().unwrap_or(if unity_rng.is_some() { 0.0 } else { GOLD_GAME_SPREAD }).max(0.0);
+            if unity_rng.is_some() {
+                why.push("Gold Mine rolls: the game's own generator, its state read at the launch".to_string());
+            }
             if band > 0.0 {
                 let t = o.get_mut("total").unwrap();
                 let (lo, hi) = (t["p10"].as_f64().unwrap(), t["p90"].as_f64().unwrap());

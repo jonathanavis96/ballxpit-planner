@@ -1868,7 +1868,8 @@ def _write_aim_launch(job, h, tg, plan_aim, plan_deg):
         job.log(f"aim write: agent: {ln}")
     res.update({k: r.get(k) for k in ("shoot_keys", "key", "control_type", "control_type_key_down", "aim_before_up",
                                       "state_after", "aim_after", "control_type_after", "control_type_end", "restored",
-                                      "down_unix_ms", "up_unix_ms", "launched")})
+                                      "down_unix_ms", "up_unix_ms", "launched", "rng_at_launch", "rng_game_time_bits",
+                                      "rng_torn", "rng_why")})
     pb = r.get("physics_time_bits")   # TimeMgr._physicsTime at the launch (the engine's f32 launch clock)
     if isinstance(pb, int) and not isinstance(pb, bool):
         res["physics_time"] = struct.unpack("<f", struct.pack("<i", pb))[0]
@@ -2283,6 +2284,8 @@ def _forecast(job, data, launch, order, secs, offline=0.0, timing="", off_range=
         t0 = physics_time_at_launch(job)
         if t0 is not None and frames:   # the game's own _physicsTime: its f32 launch gaps, exact at any rate
             req["physics_t0"] = t0
+        # the generator's state at the launch is kept (aim_write.rng_at_launch) but not used here: the town's own draws
+        # (animations, ~11 a second) fall between the rolls, so it cannot make the gold exact (notes/gold-exact.md)
         res = engine.forecast(req, d)
         keys = res["keys"]
         fc = {k: {q: v["total"][q] for q in ("median", "p10", "p90", "mean")} for k, v in keys.items()}

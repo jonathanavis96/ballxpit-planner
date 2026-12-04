@@ -1524,8 +1524,11 @@ def sim_sequences(sim):
 def direction_divergence(gb, sd, s, tol_deg=1.0):
     """The first bounce after which the game's ball leaves in another direction than the simulator's (more than tol_deg
     apart), or None. The ball's aim is read once per frame, so of two bounces in one frame only the second's direction
-    is compared; a difference that is gone by the next bounce is such a pair split over two frames and is skipped. The
-    direction is the reliable part of a memory trace (the target of a bounce is inferred from the buildings' counters)."""
+    is compared; a difference that is gone by the next bounce is such a pair split over two frames and is skipped. Two
+    game bounces with the very same aim bits are such a pair too, read over two samples (a real bounce always turns the
+    ball): n-20261204-1510 worker 3's bounces 252-253 at #39 (8.7842 / 8.7883 s, both the second one's aim; the
+    replay's first of the pair goes the other way and its second matches the game to the bit). The direction is the
+    reliable part of a memory trace (the target of a bounce is inferred from the buildings' counters)."""
     def ang(dx, dy):
         return math.degrees(math.atan2(dy, dx))
 
@@ -1536,7 +1539,7 @@ def direction_divergence(gb, sd, s, tol_deg=1.0):
 
     seen = []
     for j in range(n):
-        if j + 1 < len(gb) and abs(gb[j + 1][0] - gb[j][0]) < 1e-6:
+        if j + 1 < len(gb) and (abs(gb[j + 1][0] - gb[j][0]) < 1e-6 or tuple(gb[j + 1][2]) == tuple(gb[j][2])):
             continue
         d = off(j)
         if abs(d) <= tol_deg:
@@ -1568,7 +1571,7 @@ def shared_state(div, sim, mt, first):
     t = div["game"]["t"]
     # along the ball's last leg (the same in both until here): a resource the two worlds disagree on at t
     at = [e for e in sim["log"] if e[0] == "at" and e[2] == div["worker"]]
-    j = div["bounce"] - 1
+    j = div.get("at_index", div["bounce"] - 1)   # the bounce's own 'at' event (pierced hits are not bounces)
     if 0 < j < len(at):
         x0, y0, x1, y1 = at[j - 1][4], at[j - 1][5], at[j][4], at[j][5]
         n = max(2, int(((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5 / 0.02))
@@ -1613,6 +1616,14 @@ def game_rolls(mt, sim, first):
     deltas = [b - a for a, b in zip(g, g[1:]) if b > a]
     L, P = sim["L"], sim["P"]
     idx = {b.id: i for i, b in enumerate(L)}
+    if mt.get("rng"):   # the generator's own draws (R lines): each paying hit's roll, in hit order (tools/rng_trace.py)
+        import rng_trace
+        mines = {b.id: (int(P.ea[i]), int(P.ex[i]), int(P.el[i])) for i, b in enumerate(L)
+                 if b.type == "kGoldMine" and P.eff[i] == 1}
+        dec = rng_trace.decode_rolls(mt, mines, first) if mines else None
+        if dec and dec["rolls"] and None not in dec["rolls"]:
+            mt["rng_decode"] = {k: v for k, v in dec.items() if k != "rolls"}
+            return dec["rolls"], None
     paying = 0
     for bid, evs in mt["buildings"].items():
         i = idx.get(bid)
@@ -1666,9 +1677,35 @@ def tick_phase(mt, first, dts, frame_t, prev_dt=None):
     return k / 1000.0, best[1], len(ev), n, best[0]
 
 
+def replay_gold(h, mt=None):
+    """The replay's gold on the game's own frames, launch frames and Gold Mine rolls (the generator's draws when the
+    trace has R lines, else the gold increases when they match the paying hits): {"replay", "game", "rolls"
+    ("generator" | "increases" | "simulated"), "decode": rng_trace.decode_rolls' counts} or None without workers. The
+    rolls are the game's, so the replay's gold is one number; it differs from the game's only where the path does."""
+    mt = mt if mt is not None else load_memtrace(h)
+    if mt is None:
+        return None
+    first, dts, gseq, _ = game_sequences(mt)
+    if first is None:
+        return None
+    rolls, why = game_rolls(mt, simulate(h, 0), first)
+    launches = [g["launch_frame"] for g in gseq]
+    # in f32 as the game moves (the bounce check's replay does too: exact_workers)
+    sim = simulate(h, 0, frames=dts, rolls=rolls, launches=launches if None not in launches else None, exact=True)
+    g = mem_gathered(mt)
+    dec = mt.get("rng_decode")
+    out = {"replay": int(hs.run_metrics(sim["field"], sim["P"], sim["r"])["gold"]),
+           "game": None if not g else g.get("gold"),
+           "rolls": "generator" if dec else ("simulated" if why else "increases"), "decode": dec}
+    if dec:   # how many of the rolls are known (the rest: one of their frame's candidates)
+        out.update(known=dec["from_landing"] + dec["from_draws"], hits=dec["hits"])
+    return out
+
+
 def compare_memtrace(h, rep, mt):
     """Per worker: the first bounce whose target differs between the game (memory trace) and the simulator run on the
     game's own frame times; per building: its hits in the harvest, game vs simulator."""
+    import numpy as np
     first, dts, gseq, ghits = game_sequences(mt)
     if first is None:
         rep["notes"].append("memory trace without workers")
@@ -1683,14 +1720,32 @@ def compare_memtrace(h, rep, mt):
     workers = []
     t0 = sim.get("t0", 0.0)
     sdirs = {}
+    # a pierced hit (a take through a resource) is logged with the aim the ball keeps: no bounce, and the game's
+    # NumBounces does not count it (as exact_workers; n-20261204-1510 worker 0's #236 and #198 at 9.50 s); before the
+    # first bounce the aim kept is the launch's (n-20261204-0826 worker 7's #64 and #4)
+    # Each 'dir' event pairs with the 'at' event before it (one per hit), so the targets (sseq) and the positions
+    # (shared_state) are filtered by the same kept indices as the directions.
+    la = (h.get("launch") or {}).get("aim")
+    last, kept, nth = {}, {}, {}
     for e in sim.get("log") or []:
         if e[0] == "dir":
-            sdirs.setdefault(e[2], []).append((e[1] - t0, e[4], e[5]))
+            d = sdirs.setdefault(e[2], [])
+            i = nth[e[2]] = nth.get(e[2], -1) + 1
+            aim = (np.float32(e[4]), np.float32(e[5]))
+            prev = last.get(e[2], (np.float32(la[0]), np.float32(la[1])) if la else None)
+            if aim != prev:
+                d.append((e[1] - t0, e[4], e[5]))
+                kept.setdefault(e[2], []).append(i)
+            last[e[2]] = aim
     for k, g in enumerate(gseq):
         s = sseq[k] if k < len(sseq) else []
+        if sdirs.get(k):
+            s = [s[i] for i in kept[k] if i < len(s)]
         div = direction_divergence(g["bounces"], sdirs.get(k), s) if sdirs.get(k) else None
         if div and div.get("growth") == "sudden":
-            div["growth"] = shared_state(dict(div, worker=k), sim, mt, first) or "sudden"
+            j = div["bounce"] - 1
+            ai = kept[k][j] if j < len(kept[k]) else j
+            div["growth"] = shared_state(dict(div, worker=k, at_index=ai), sim, mt, first) or "sudden"
         for j in range(max(len(g["bounces"]), len(s)) if div is None and not sdirs.get(k) else 0):
             gb = g["bounces"][j] if j < len(g["bounces"]) else None
             sb = s[j] if j < len(s) else None
@@ -1710,7 +1765,10 @@ def compare_memtrace(h, rep, mt):
         sv = None if i is None else sim["r"][0][i] - sim["P"].b0[i]
         bh.append({"id": bid, "name": tname(L, i) if i is not None else str(bid), "game": ghits.get(bid, 0),
                    "sim": sv, "ok": ghits.get(bid, 0) == sv})
-    rep["mem"] = {"workers": workers, "buildings": bh, "frames": len(dts)}
+    rep["mem"] = {"workers": workers, "buildings": bh, "frames": len(dts),
+                  "gold": {"replay": int(hs.run_metrics(sim["field"], sim["P"], sim["r"])["gold"]),
+                           "rolls": "generator" if mt.get("rng_decode") else ("simulated" if why else "increases"),
+                           "decode": mt.get("rng_decode")}}
     gs = mem_stock(mt, L, sim["field"])
     if gs:
         ok, secs, bad = offline_fit(h, L, sim["save"], gs)

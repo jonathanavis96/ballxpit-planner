@@ -68,7 +68,12 @@ function Replay({ job }: { job: Job }) {
   if (!r) return null;
   if (!r.ok) return <p class="muted hn-replay">Replay check not made: {r.error}</p>;
   return (
-    <p class="hn-replay">Replays <b>{fmtPct(r.pct)} %</b> bounce for bounce <span class="muted">({r.exact.toLocaleString('en')} of {r.game.toLocaleString('en')} bounces)</span></p>
+    <>
+      <p class="hn-replay">Replays <b>{fmtPct(r.pct)} %</b> bounce for bounce <span class="muted">({r.exact.toLocaleString('en')} of {r.game.toLocaleString('en')} bounces)</span></p>
+      {r.gold ? (
+        <p class="hn-replay">Replay gold <b>{r.gold.replay.toLocaleString('en')}</b>{r.gold.game != null ? <> (the game: {r.gold.game.toLocaleString('en')})</> : null} <span class="muted">on the game's own Gold Mine rolls{r.gold.generator ? ', read from its random generator' : ''}{r.gold.known != null && r.gold.hits != null && r.gold.known < r.gold.hits ? ` (${r.gold.known.toLocaleString('en')} of ${r.gold.hits.toLocaleString('en')} known, the rest one of their frame's draws)` : ''}</span></p>
+      ) : null}
+    </>
   );
 }
 

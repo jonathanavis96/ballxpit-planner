@@ -12,6 +12,8 @@ One sample per game frame. The trace (CSV lines, parse() reads them):
     F,ms,gameTime,gameDt,fixedDt,baseState,remainingSecs,nBalls[,gathered gold,wheat,wood,stone,gem]
     B,ms,gameTime,ball,char,state,numBounces,numWallBounces,speed,aimX,aimY,lastHitCollider,speedMult[,x,y]
     K,ms,gameTime,id,type,bouncesThisHarvest,upgradePts,upgradeLvl,state,held gold,wheat,wood,stone,gem
+    R,ms,gameTime,x,y,z,w                         (the frame reader: UnityEngine.Random's state, hex, whenever it changed;
+                                                  "# rng xorshift128" in the head, or "# rng none: why"; helper/rngread.py)
     D,ms,gameTime,gameDt,fixedDt[,gc0,gc1,gc2]    (the frame reader: TimeMgr only, ~0.5 ms polls, at the end; gc0-2:
                                                   the agent's own .NET collection counts, to match a gap to a pause)
     T,gameTime,gameTimeAfter                      (a sample the game's frame moved on during: torn)
@@ -58,14 +60,15 @@ def probe_positions(lines):
 
 def start(h, max_secs=180):
     hd, _ = h.call("mem_trace_start", layout=layout(), max_secs=int(max_secs), timeout=30)
-    return {"buildings": hd.get("buildings"), "t0_unix_ms": hd.get("t0_unix_ms")}
+    return {"buildings": hd.get("buildings"), "t0_unix_ms": hd.get("t0_unix_ms"), "rng": hd.get("rng"),
+            "rng_why": hd.get("rng_why")}
 
 
 def stop(h):
     """(info, trace text)."""
     hd, data = h.call("mem_trace_stop", timeout=60)
     info = {k: hd.get(k) for k in ("samples", "frame_lines", "frame_timer", "torn", "error", "buffer_full",
-                                 "frame_buffer_full", "t0_unix_ms", "stop_unix_ms")}
+                                 "frame_buffer_full", "t0_unix_ms", "stop_unix_ms", "rng_lines", "rng_buffer_full")}
     return info, data.decode("utf-8", "replace")
 
 
@@ -83,6 +86,9 @@ def parse(text):
     out = {"frames": [], "dframes": [], "balls": {}, "buildings": {}, "torn": 0, "header": None}
     for ln in text.splitlines():
         if not ln:
+            continue
+        if ln.startswith("# rng"):
+            out["rng_header"] = ln[2:]
             continue
         if ln.startswith("#"):
             out["header"] = ln
@@ -111,6 +117,8 @@ def parse(text):
         elif k == "P":
             v = [_num(x) for x in f[1:]]
             out.setdefault("building_pos", {})[v[0]] = {"tile": (v[1], v[2]), "pos": _pos(v[3], v[4])}
+        elif k == "R":   # the random generator's state when it changed (helper/rngread.py)
+            out.setdefault("rng", []).append({"ms": _num(f[1]), "t": _num(f[2]), "state": tuple(int(x, 16) for x in f[3:7])})
         elif k == "T":
             out["torn"] += 1
         elif k == "E":
@@ -239,7 +247,8 @@ def summary(p):
             "worker_lines_with_position": with_pos,
             "building_hits": hits, "torn": p["torn"], "bounce_lines": bl["bounce_lines"], "wedge_bounces": bl["wedge_bounces"],
             "wedges": bl["wedges"], "bounce_extra_share": bl["extra_share"], "bounce_lines_lost": bl["lost"],
-            "gathered": counters(p), "launch_aim": launch_aim(p)}
+            "gathered": counters(p), "launch_aim": launch_aim(p), "rng_lines": len(p.get("rng") or []),
+            "rng": p.get("rng_header")}
 
 
 def main(ssh_host, work, secs=0):
@@ -252,6 +261,8 @@ def main(ssh_host, work, secs=0):
             print("the game is not running: nothing to probe")
             return 1
         print(json.dumps(probe(h), indent=1))
+        from . import rngread
+        print(json.dumps({"rng": rngread.read(h)}))
         if secs:
             print(json.dumps(start(h, secs + 10)))
             time.sleep(secs)

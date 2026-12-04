@@ -399,6 +399,16 @@ pub enum Effect {
     Fort { bonus: f64, targets: Vec<usize> },
 }
 
+/// IncreaseHarvestClock's own draws, when it adds (a known generator only).
+#[inline]
+fn clock_draws(u: &mut Option<UnityRand>) {
+    if let Some(u) = u.as_mut() {
+        for _ in 0..CLOCK_ADD_DRAWS {
+            u.next();
+        }
+    }
+}
+
 /// The harvest clock's add (BaseMgr.IncreaseHarvestClock: RemainingHarvestSecs += secs, f32 in the game; Pack.exact32).
 #[inline]
 fn clock_add(clock: f64, secs: f64, exact32: bool) -> f64 {
@@ -1707,6 +1717,12 @@ pub struct RunScratch {
     /// range).
     pub frame_seed: Option<u64>,
     pub roll_seed: Option<u64>,
+    /// UnityEngine.Random's state at the launch (read from the game, helper/rngread.py): the Gold Mine rolls are then
+    /// the game's own draws from it (after "rolls"), the clock's adds drawing their two each in between. None: the
+    /// rolls come from roll_seed's stream (or their mean with Pack.expected).
+    pub unity_rng: Option<[u32; 4]>,
+    /// After a run with unity_rng: the generator's draws in it.
+    pub unity_draws: u64,
     pub log: Option<Vec<TraceEv>>,
     /// The game's own resource stock (a memory trace's K lines), for checking each worker against the game on its own:
     /// (frame index, building index, units held), by frame. From that frame on the building holds that stock every
@@ -1758,6 +1774,49 @@ pub fn run(p: &Pack, lx: f64, ax: f64, ay: f64, seed: u64, trace: bool, held0: O
 pub fn run_with(p: &Pack, lx: f64, ax0: f64, ay0: f64, seed: u64, trace: bool, held0: Option<&[i32]>, sc: &mut RunScratch) -> RunResult {
     run_full(p, lx, ax0, ay0, seed, trace, held0, sc, None, None)
 }
+
+/// UnityEngine.Random as the game runs it: xorshift128 on the one global state (UnityPlayer.dll 6000.0.62:
+/// get_value 0xa4620, RandomRangeInt 0x48470; helper/rngread.py, notes/gold-exact.md). The helper reads its state
+/// (read only); with it the Gold Mine rolls are the game's own draws.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnityRand {
+    pub s: [u32; 4],
+    pub draws: u64,
+}
+
+impl UnityRand {
+    pub fn new(s: [u32; 4]) -> Self {
+        UnityRand { s, draws: 0 }
+    }
+    #[inline]
+    pub fn next(&mut self) -> u32 {
+        let [x, y, z, w] = self.s;
+        let t = x ^ (x << 11);
+        let w2 = w ^ (w >> 19) ^ t ^ (t >> 8);
+        self.s = [y, z, w, w2];
+        self.draws += 1;
+        w2
+    }
+    /// Random.RandomRangeInt(a, b): a + next() % (b - a) (a < b), a (a == b), a - next() % (a - b) (a > b).
+    #[inline]
+    pub fn range_int(&mut self, a: i32, b: i32) -> i32 {
+        if a < b {
+            a.wrapping_add((self.next() % (b.wrapping_sub(a) as u32)) as i32)
+        } else if a > b {
+            a.wrapping_sub((self.next() % (a.wrapping_sub(b) as u32)) as i32)
+        } else {
+            a
+        }
+    }
+    /// Random.value: (next() & 0x7FFFFF) x (float)(1 / 8388607), in [0, 1].
+    #[inline]
+    pub fn value(&mut self) -> f32 {
+        (self.next() & 0x7F_FFFF) as f32 * f32::from_bits(0x3400_0001)
+    }
+}
+
+/// The draws BaseMgr.IncreaseHarvestClock makes when it adds (two Random.Range(-0.25, 0.25) for the number's place).
+pub const CLOCK_ADD_DRAWS: u32 = 2;
 
 #[inline]
 fn splitmix(state: &mut u64) -> u64 {
@@ -2163,6 +2222,7 @@ pub fn run_full(
         clock -= frames.first().copied().unwrap_or(0.0); // the frame before the replay's first one
     }
     let mut roll_i = 0usize;
+    let mut urng = sc.unity_rng.map(UnityRand::new);
     let walls = !p.wl.is_empty();
     // Pack.tick: the town ticks on the world clock (towntick.rs) before the frame's movement (WorldTimeMgr.Update runs
     // before TimeMgr.MyUpdate, whose fixed updaters move the balls)
@@ -2713,6 +2773,7 @@ pub fn run_full(
                                     if ml != 0 && !p.mini && mast_n[ri] < MASTER_MAX {
                                         mast_n[ri] += 1;
                                         clock = clock_add(clock, MASTER_SECS * ml as f64, p.exact32);
+                                        clock_draws(&mut urng);
                                     }
                                     if !own_take.is_empty() {
                                         own_take[su] = fi;
@@ -2785,6 +2846,9 @@ pub fn run_full(
                                                 // trace records each result instead)
                                                 roll_i += 1;
                                                 rolls[roll_i - 1]
+                                            } else if let Some(u) = urng.as_mut() {
+                                                // GetHitByWorker: Random.RandomRangeInt(1, bonus + 1) + Gold Digger
+                                                u.range_int(1, ea_.trunc() as i32 + 1) as i64 + ex_ as i64
                                             } else if p.expected {
                                                 let m = ea_.trunc() as i64;
                                                 gold_half += m + 1 + 2 * ex_ as i64;
@@ -2814,6 +2878,9 @@ pub fn run_full(
                                     } else if e == 3 {
                                         if bounces[su] < el_ && !p.mini {
                                             clock = clock_add(clock, ea_, p.exact32);
+                                            if ea_ != 0.0 {
+                                                clock_draws(&mut urng);
+                                            }
                                         }
                                     } else {
                                         let a_ = ea_.trunc() as i32;
@@ -2983,6 +3050,7 @@ pub fn run_full(
                                 if ml != 0 && !p.mini && mast_n[ri] < MASTER_MAX {
                                     mast_n[ri] += 1;
                                     clock = clock_add(clock, MASTER_SECS * ml as f64, p.exact32);
+                                    clock_draws(&mut urng);
                                 }
                                 bflag[k] = 0;
                             }
@@ -3109,6 +3177,7 @@ pub fn run_full(
     for w in 0..w_len.len() {
         wedge_flush(&mut wedge, &mut slow, &w_hit[w], w_len[w], w_wall[w]);
     }
+    sc.unity_draws = urng.map(|u| u.draws).unwrap_or(0);
     RunResult { bounces, took, bp, gold, wall_bounces: wallb, duration: t, ends, paths, wb, wt, wedge, slow, ttook, regrown, ticks, timer_end: ttimer }
 }
 
@@ -3700,7 +3769,44 @@ fn building_edges(gd: &GameData, b: &Bld) -> Vec<((i64, i64, u8), [f32; 4])> {
     } else {
         cells_of(gd, b)
     };
-    rot_edges(&cs, centre(gd, b), b.rot)
+    let mut edges = rot_edges(&cs, centre(gd, b), b.rot);
+    // A polygon Unity splits into convex pieces: a ball meets the edge of the piece under the face, which can run past
+    // the outline's own straight run (under a neighbouring piece), and Box2D's normal is that whole edge's. The rot-1
+    // Stone Domain's notch tops are its bottom row's 3-tile top edge: one f32 ulp of rise over 3.375, not over 1.125
+    // (n-20261204-1510 workers 6, 8, 9 and 12 at #135: the game's normal x is in [1.393e-7, 1.465e-7] with y exactly 1).
+    if let Some(pieces) = building_pieces(gd, b) {
+        for ((x, y, d), e) in edges.iter_mut() {
+            if let Some(pe) = piece_edge(&pieces, *x, *y, *d) {
+                *e = pe;
+            }
+        }
+    }
+    edges
+}
+
+/// The f32 edge (start vertex, normal; as rot_edges) of the piece under face d (rot_edges' numbering: -x, +x, -y, +y)
+/// of cell (x, y): the piece edge on the face's line, facing the same way, that holds the face's midpoint.
+fn piece_edge(pieces: &[PolyPiece], x: i64, y: i64, d: u8) -> Option<[f32; 4]> {
+    let (wx, wy) = [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)][d as usize];
+    let (mx, my) = (x as f64 * TILE + wx * HALF, y as f64 * TILE + wy * HALF);
+    for p in pieces {
+        let n = p.v64.len();
+        for i in 0..n {
+            let (a, q) = (p.v64[i], p.v64[(i + 1) % n]);
+            if a[2] * wx + a[3] * wy < 0.999 {
+                continue;
+            }
+            // on the edge's line and between its ends
+            let (ex, ey) = (q[0] - a[0], q[1] - a[1]);
+            let (px, py) = (mx - a[0], my - a[1]);
+            let len2 = ex * ex + ey * ey;
+            let t = (px * ex + py * ey) / len2;
+            if (px * ey - py * ex).abs() < 1e-9 * len2.sqrt() && t > 0.0 && t < 1.0 {
+                return Some(p.v32[i]);
+            }
+        }
+    }
+    None
 }
 
 /// One convex b2PolygonShape of a polygon building's collider (polypieces.rs): its vertices counter-clockwise, each with
@@ -4347,6 +4453,26 @@ mod frame_dt_tests {
 mod tests {
     use super::*;
 
+    /// UnityRand against UnityPlayer.dll's own code (emulated, helper/rngread_test.py's vectors): InitState(2026),
+    /// value x3, RandomRangeInt(1, 3) x3, RandomRangeInt(1, 5) x3, then the state.
+    #[test]
+    fn unity_rand_is_the_games() {
+        let mut s = [2026u32, 0, 0, 0];
+        for i in 1..4 {
+            s[i] = s[i - 1].wrapping_mul(0x6C07_8965).wrapping_add(1);
+        }
+        let mut u = UnityRand::new(s);
+        let v: Vec<f32> = (0..3).map(|_| u.value()).collect();
+        assert_eq!(v, vec![0.3136804401874542f32, 0.23894992470741272, 0.8843806982040405]);
+        let r: Vec<i32> = [3, 3, 3, 5, 5, 5].iter().map(|&b| u.range_int(1, b)).collect();
+        assert_eq!(r, vec![1, 2, 1, 1, 3, 1]);
+        for _ in 0..3 {
+            u.next(); // Range(-0.25, 0.25): one draw each
+        }
+        assert_eq!(u.s, [2282707756, 2258883016, 3478777617, 1149612671]);
+        assert_eq!(u.draws, 12);
+    }
+
     /// The score's trap check (layout.trap_runs): a run whose worker passed the limit is left out of the means only when
     /// it lifts them; a trapped run below the others stays in; with no trapped run (or all trapped) the means are
     /// aggregate_runs' exactly.
@@ -4752,5 +4878,30 @@ mod tests {
         assert!(poly_exception("kAdventurersGuild", 3, 10, 6).is_none());
         let g = building_pieces(&gd, &b("kAdventurersGuild", 4, 5, 1)).unwrap();
         assert_eq!(g.len(), 5);
+    }
+
+    /// A split polygon's face takes the normal of the piece edge under it (building_edges): the Stone Domain #135 of
+    /// n-20261204-1510 (rot 1 at (12, 5), an H on its side) has its bottom row as one 3-tile piece, so the notch tops at
+    /// y = 5.5 cells are that piece's top edge. The game's normal there, from its out-aim bits at four workers' bounces
+    /// with reflect32 (workers 6, 8, 9, 12), is x in [1.393e-7, 1.465e-7], y exactly 1: one ulp of rise over 3.375, not
+    /// over the outline's own 1.125 (4.24e-7 at (14, 5), the replay's miss). The outer top face (y = 8.5) is unchanged.
+    #[test]
+    fn split_polygon_faces_take_their_piece_edge() {
+        use std::path::PathBuf;
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let Ok(g) = std::fs::read_to_string(repo.join("web/app/src/data/gamedata.json")) else { return };
+        let gd = GameData::from_json_str(&g).unwrap();
+        let b = Bld { id: 135, ty: "kStoneDomain".into(), x: 12, y: 5, rot: 1, lvl: 0, state: "kNormal".into(), planned: false };
+        let e: FxHashMap<_, _> = building_edges(&gd, &b).into_iter().collect();
+        for cell in [(12, 5), (14, 5)] {
+            let n = e[&(cell.0, cell.1, 3)];
+            assert!((1.393e-7..=1.465e-7).contains(&n[2]) && n[3] == 1.0, "notch top {cell:?}: {n:?}");
+        }
+        let outline: FxHashMap<_, _> = rot_edges(&cells_of(&gd, &b), centre(&gd, &b), 1).into_iter().collect();
+        assert_eq!(e[&(13, 8, 3)], outline[&(13, 8, 3)]);
+        // the outline's own 1-tile runs: (12, 5) flat (both ends round alike), (14, 5) one ulp over 1.125 (the replay's
+        // 4.24e-7 before this): neither is the game's
+        assert_eq!(outline[&(12, 5, 3)][2], 0.0);
+        assert!((4.2e-7..=4.3e-7).contains(&outline[&(14, 5, 3)][2]), "{:?}", outline[&(14, 5, 3)]);
     }
 }

@@ -582,6 +582,7 @@ public static class BxpAgent {
       case "mem_aim": return MemAim(q, r);
       case "mem_trace_start": return MemTraceStart(q, r);
       case "mem_trace_stop": return MemTraceStop(q, r);
+      case "rng_read": return RngRead(q, r);
       case "capture_dt": return CaptureDt(q, r);
       case "aim_write": return AimWrite(q, r);
       case "mem_expect": return MemExpect(q, r);
@@ -1180,11 +1181,13 @@ public static class BxpAgent {
   // at the stop (MemTraceStop -> MemText).
   class MemRun {
     public volatile bool Stop; public bool Taken, Pos; public double T0; public string Head;
-    public int[] Rec, DRec;
-    public int RecN, DRecN;
+    public int[] Rec, DRec, RRec;
+    public int RecN, DRecN, RRecN;
+    public long RngAt; public long RngFull;   // the random generator's state (0: not read), its records (R lines)
     public readonly List<string> Errs = new List<string>(), FErrs = new List<string>();
     public long Samples, Torn, Frames, Full, FramesFull; public volatile string Err; public volatile string FrameTimer;
     public MemRun(int maxMs) { Rec = new int[8 << 20]; DRec = new int[7 * Math.Max(200000, maxMs / 1000 * 1200)]; }
+    public void RngOn(long at, int maxMs) { RngAt = at; RRec = new int[6 * Math.Max(200000, maxMs / 1000 * 2400)]; }
     public Thread T, FT;
     public bool Alive() { return (T != null && T.IsAlive) || (FT != null && FT.IsAlive); }
   }
@@ -1512,6 +1515,11 @@ public static class BxpAgent {
     var head = new StringBuilder("# bxp mem trace " + (pos ? "v2" : "v1") + " t0_unix_ms=" +
                                  run.T0.ToString("R", System.Globalization.CultureInfo.InvariantCulture) + "\n");
     if (pos) foreach (var ln in BuildingPositions(blds)) head.Append("P,").Append(ln).Append('\n');
+    // the random generator's state (read only): R lines from the frame reader whenever it changed
+    long rng = RngFind();
+    if (rng != 0) { run.RngOn(rng, maxMs); head.Append("# rng xorshift128\n"); }
+    else head.Append("# rng none: ").Append((RngWhy ?? "?").Replace("\n", " ")).Append('\n');
+    r["rng"] = rng != 0; if (rng == 0) r["rng_why"] = RngWhy;
     run.Head = head.ToString(); run.Pos = pos;
     MemCur = run;
     run.T = new Thread(delegate() {
@@ -1681,6 +1689,7 @@ public static class BxpAgent {
     int oTime = L("TimeMgr_gameTime"), oDt = L("TimeMgr_gameDeltaTime"), oFdt = L("TimeMgr_gameFixedDeltaTime");
     float lastT = float.NaN; int errs = 0;
     byte[] tb = new byte[0x80]; int[] D = run.DRec;
+    byte[] rb = new byte[16]; int[] RR = run.RRec; long rngAt = run.RngAt; int rx = 0, ry = 0, rz = 0, rw = 0; bool rHas = false;
     IntPtr timer = IntPtr.Zero; bool period = false;
     var latency = System.Runtime.GCSettings.LatencyMode;
     try {
@@ -1701,6 +1710,19 @@ public static class BxpAgent {
             D[n + 4] = GC.CollectionCount(0); D[n + 5] = GC.CollectionCount(1); D[n + 6] = GC.CollectionCount(2);
             Volatile.Write(ref run.DRecN, n + 7);
             Interlocked.Increment(ref run.Frames); lastT = gt;
+          }
+          if (rngAt != 0) {   // R: us, gameTime (read before the state), x, y, z, w, whenever the state changed
+            MemReadInto(rngAt, rb, 16);
+            int a = I(rb, 0), b = I(rb, 4), c = I(rb, 8), d = I(rb, 12);
+            if (!rHas || a != rx || b != ry || c != rz || d != rw) {
+              int m = run.RRecN;
+              if (m + 6 > RR.Length) { run.RngFull = 1; rngAt = 0; }
+              else {
+                RR[m] = (int)Math.Round((Now() - run.T0) * 1000); RR[m + 1] = I(tb, oTime); RR[m + 2] = a; RR[m + 3] = b; RR[m + 4] = c; RR[m + 5] = d;
+                Volatile.Write(ref run.RRecN, m + 6);
+                rx = a; ry = b; rz = c; rw = d; rHas = true;
+              }
+            }
           }
         } catch (Exception) { if (++errs >= 4000) throw; }   // ~2 s of failed reads at ~0.5 ms
         if (timer != IntPtr.Zero) {
@@ -1761,6 +1783,10 @@ public static class BxpAgent {
     for (int k = 0; k + 7 <= dn; k += 7)
       sb.Append("D,").Append(Ms(D[k])).Append(',').Append(Fb(D[k + 1])).Append(',').Append(Fb(D[k + 2])).Append(',').Append(Fb(D[k + 3]))
         .Append(',').Append(D[k + 4].ToString(ic)).Append(',').Append(D[k + 5].ToString(ic)).Append(',').Append(D[k + 6].ToString(ic)).Append('\n');
+    int[] RR = run.RRec; int rn = RR == null ? 0 : Volatile.Read(ref run.RRecN);
+    for (int k = 0; k + 6 <= rn; k += 6)
+      sb.Append("R,").Append(Ms(RR[k])).Append(',').Append(Fb(RR[k + 1])).Append(',').Append(Hex8(RR[k + 2])).Append(',').Append(Hex8(RR[k + 3]))
+        .Append(',').Append(Hex8(RR[k + 4])).Append(',').Append(Hex8(RR[k + 5])).Append('\n');
     lock (run.FErrs) foreach (var e in run.FErrs) sb.Append(e).Append('\n');
     return sb.ToString();
   }
@@ -1783,9 +1809,82 @@ public static class BxpAgent {
     r["samples"] = Interlocked.Read(ref run.Samples); r["torn"] = Interlocked.Read(ref run.Torn); r["error"] = run.Err;
     r["t0_unix_ms"] = run.T0; r["stop_unix_ms"] = Now(); r["buffer_full"] = Interlocked.Read(ref run.Full) != 0;
     r["frame_buffer_full"] = Interlocked.Read(ref run.FramesFull) != 0;
+    r["rng_lines"] = run.RRec == null ? 0 : Volatile.Read(ref run.RRecN) / 6; r["rng_buffer_full"] = Interlocked.Read(ref run.RngFull) != 0;
     string s = MemText(run);
-    if (!run.Alive()) { run.Rec = null; run.DRec = null; }   // the buffers (~38 MB at 180 s, up to ~92 MB) once both threads ended
+    if (!run.Alive()) { run.Rec = null; run.DRec = null; run.RRec = null; }   // the buffers (~38 MB at 180 s, up to ~92 MB) once both threads ended
     return Encoding.UTF8.GetBytes(s);
+  }
+
+
+  // ------------------------------------------------------------------------------------------- the random generator
+  // Read only (5 Dec 00:5x): UnityEngine.Random's state, the generator the Gold Mine's roll draws from
+  // (BuildingInst.GetHitByWorker -> Random.RandomRangeInt(1, bonus + 1); helper/rngread.py, notes/gold-exact.md).
+  // UnityPlayer.dll keeps it as xorshift128 {x, y, z, w} (4 uint32) behind a pointer in its .data. The agent finds that
+  // pointer from the generator's own code: get_value, Range(float) and the RandomRangeInt icall stub each load it with
+  // a rip-relative mov, each signature matches exactly once in the module's .text, all three name the same pointer, the
+  // stub jumps to the known RandomRangeInt body, and GameAssembly's Gold Mine roll is the known code (bytes at its RVA).
+  // Anything else: not found, and the forecast keeps its gold range. Nothing is written.
+  const string RngValueSig = "488b15????????0f57c08b42048b0ac1e10b330a89028b42088942048b420c894208c1e80b33c1c1e80833420c33c189420c25ffff7f00f3480f2ac0f30f5905????????c3";
+  const string RngRangeSig = "488b15????????0f28d10f28d80f57c9f30f1005????????8b42048b0ac1e10b330a89028b42088942048b420c894208c1e80b33c1c1e80833420c33c189420c25ffff7f00f3480f2ac8f30f590d????????f30f5cc1f30f59cbf30f59c2f30f58c1c3";
+  const string RngIntCoreSig = "448bd24c8bc9413bd07d358b11452bc28b4104c1e20b331189018b41088941048b410c894108c1e80b33c2c1e80833410c33c233d289410c41f7f0418d0412c3";
+  const string RngIntStubSig = "448bc28bd1488b0d????????e9????????";
+  // GameAssembly.dll RVA 0x4B10ED (in GetHitByWorker, type 26): GetStatBonusAmt; RandomRangeInt(1, bonus + 1)
+  const long GaRollRva = 0x4B10ED; const string GaRollHex = "33d2488bcfe8590c00004533c0b9010000008d5001e8a92ff601";
+  static long RngPtr; static int RngPid; static string RngWhy;
+
+  // the state's address (0 when it cannot be confirmed; RngWhy says why), found once per game process
+  static long RngFind() {
+    if (MemH == IntPtr.Zero) { RngWhy = "the game is not open for reading"; return 0; }
+    if (RngPid == MemPid && RngPtr != 0) return RngPtr;
+    RngPtr = 0; RngPid = MemPid;
+    try {
+      var ga = ReadH(MemH, MemGA + GaRollRva, GaRollHex.Length / 2);
+      var want = Hex(GaRollHex);
+      for (int i = 0; i < want.Length; i++) if (ga[i] != want[i]) throw new Exception("GameAssembly's Gold Mine roll is not the known code (another game build)");
+      var p = Process.GetProcessById(MemPid);
+      long mbase = 0;
+      foreach (ProcessModule m in p.Modules)
+        if (string.Equals(m.ModuleName, "UnityPlayer.dll", StringComparison.OrdinalIgnoreCase)) mbase = m.BaseAddress.ToInt64();
+      if (mbase == 0) throw new Exception("UnityPlayer.dll not loaded");
+      var hdr = ReadH(MemH, mbase, 0x1000);
+      int pe = BitConverter.ToInt32(hdr, 0x3c), nsec = BitConverter.ToUInt16(hdr, pe + 6), opt = BitConverter.ToUInt16(hdr, pe + 20);
+      long tRva = 0, tSize = 0;
+      for (int i = 0; i < nsec; i++) {
+        int sh = pe + 24 + opt + 40 * i;
+        if (Encoding.ASCII.GetString(hdr, sh, 8) == ".text\0\0\0") { tSize = BitConverter.ToUInt32(hdr, sh + 8); tRva = BitConverter.ToUInt32(hdr, sh + 12); }
+      }
+      if (tRva == 0) throw new Exception("UnityPlayer.dll: no .text section");
+      long t0 = mbase + tRva;
+      var v = SigScan(MemH, t0, tSize, RngValueSig); if (v.Count != 1) throw new Exception("Random.get_value: " + v.Count + " matches");
+      var g = SigScan(MemH, t0, tSize, RngRangeSig); if (g.Count != 1) throw new Exception("Random.Range: " + g.Count + " matches");
+      var c = SigScan(MemH, t0, tSize, RngIntCoreSig); if (c.Count != 1) throw new Exception("RandomRangeInt body: " + c.Count + " matches");
+      long slot = RipTarget(MemH, v[0] + 7, v[0] + 3);
+      if (RipTarget(MemH, g[0] + 7, g[0] + 3) != slot) throw new Exception("Random.Range reads another generator");
+      int stubs = 0;
+      foreach (long s in SigScan(MemH, t0, tSize, RngIntStubSig))
+        if (RipTarget(MemH, s + 12, s + 8) == slot && RipTarget(MemH, s + 17, s + 13) == c[0]) stubs++;
+      if (stubs != 1) throw new Exception("RandomRangeInt: " + stubs + " stubs on this generator");
+      // the float constant get_value multiplies by: 1 / 8388607 as a float
+      if (BitConverter.ToInt32(ReadH(MemH, RipTarget(MemH, v[0] + 0x44, v[0] + 0x40), 4), 0) != 0x34000001)
+        throw new Exception("Random.get_value's scale is not 1/8388607");
+      long ptr = BitConverter.ToInt64(ReadH(MemH, slot, 8), 0);
+      if (ptr <= 0x10000) throw new Exception("the generator's pointer is null");
+      RngPtr = ptr; RngWhy = null;
+    } catch (Exception e) { RngWhy = e.Message; RngPtr = 0; }
+    return RngPtr;
+  }
+  static string Hex8(int v) { return ((uint)v).ToString("x8"); }
+  static byte[] RngRead(Dictionary<string, object> q, Dictionary<string, object> r) {
+    MemOpen(q);
+    long a = RngFind();
+    if (a == 0) { r["found"] = false; r["why"] = RngWhy; return null; }
+    var tb = MemRead(Singleton("TimeMgr") + L("TimeMgr_gameTime"), 4);
+    var b = MemRead(a, 16);
+    var tb2 = MemRead(Singleton("TimeMgr") + L("TimeMgr_gameTime"), 4);
+    r["found"] = true;
+    r["state"] = new string[] { Hex8(I(b, 0)), Hex8(I(b, 4)), Hex8(I(b, 8)), Hex8(I(b, 12)) };
+    r["game_time_bits"] = I(tb, 0); r["torn"] = I(tb, 0) != I(tb2, 0);
+    return null;
   }
 
   // ------------------------------------------------------------------------------------------- fixed frame time
@@ -2152,6 +2251,8 @@ public static class BxpAgent {
           r["rehearsed"] = true;
           AwFront();                                 // the rehearsal took a few frames: still the game in front
           { string why = ExpFails(); if (why != null) throw new AimStop("memory: " + why); }
+          long rngAt = RngFind();                    // found before the key (a first find scans UnityPlayer's code)
+          if (rngAt == 0) r["rng_why"] = RngWhy;
           KeyVk(vk, false, false); AwDown = vk; pressed = true; r["down_unix_ms"] = Now();
           AwFrames(o, 4);
           r["control_type_key_down"] = AwI(o.Im + AwTypeOff); r["state_key_down"] = AwState(o);
@@ -2170,6 +2271,14 @@ public static class BxpAgent {
           while (sw.ElapsedMilliseconds < 2000 && (st = AwState(o)) == 4) Thread.Sleep(1);
           // TimeMgr._physicsTime at the launch (read-only): the engine sums the launch gaps in f32 from it, as the game does
           if (MemL.ContainsKey("TimeMgr_physicsTime")) r["physics_time_bits"] = AwI(o.Tm + L("TimeMgr_physicsTime"));
+          // UnityEngine.Random's state at the launch (read only): the Gold Mine rolls' generator (helper/rngread.py)
+          if (rngAt != 0) {
+            try {
+              int g0 = AwI(o.Tm + L("TimeMgr_gameTime")); var rs = MemRead(rngAt, 16); int g1 = AwI(o.Tm + L("TimeMgr_gameTime"));
+              r["rng_at_launch"] = new string[] { Hex8(I(rs, 0)), Hex8(I(rs, 4)), Hex8(I(rs, 8)), Hex8(I(rs, 12)) };
+              r["rng_game_time_bits"] = g0; r["rng_torn"] = g0 != g1;
+            } catch (Exception e) { r["rng_why"] = e.Message; }
+          }
           r["state_after"] = st; r["aim_after"] = AwAim(o); r["control_type_after"] = AwI(o.Im + AwTypeOff);
           AwNote("Shoot key up: CurState " + st + " after " + sw.ElapsedMilliseconds + " ms, _lastAimDir " + string.Join(" ", AwAim(o)) + ", LastControlType " + r["control_type_after"]);
           r["launched"] = st == 5;

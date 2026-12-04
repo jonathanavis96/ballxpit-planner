@@ -995,6 +995,22 @@ fn cmd_search(args: &[String]) -> i32 {
     0
 }
 
+/// UnityEngine.Random's state from a request: [x, y, z, w] as numbers or hex strings (helper/rngread.py); None when
+/// absent. A malformed one is refused: a wrong state would give wrong "exact" gold.
+fn unity_state(v: &Value) -> Option<[u32; 4]> {
+    let a = v.as_array()?;
+    assert!(a.len() == 4, "unity_rng: four words [x, y, z, w]");
+    let mut s = [0u32; 4];
+    for (i, x) in a.iter().enumerate() {
+        s[i] = match x {
+            Value::String(h) => u32::from_str_radix(h.trim_start_matches("0x"), 16).expect("unity_rng: hex words"),
+            _ => u32::try_from(x.as_u64().expect("unity_rng: unsigned words")).expect("unity_rng: 32-bit words"),
+        };
+    }
+    assert!(s != [0; 4], "unity_rng: an all-zero state is no generator");
+    Some(s)
+}
+
 fn lxy(v: &Value) -> hs::LaunchXY {
     (v[0].as_f64().unwrap(), [v[1][0].as_f64().unwrap(), v[1][1].as_f64().unwrap()])
 }

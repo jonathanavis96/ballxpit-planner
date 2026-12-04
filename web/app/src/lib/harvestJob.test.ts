@@ -78,6 +78,12 @@ describe('the clock and the recording', () => {
     expect(replayOf(job({ result: { replay: { error: 'not kept with the job: memtrace.csv' } } }))).toEqual({ ok: false, error: 'not kept with the job: memtrace.csv' });
     expect(replayOf(job({ result: { replay: { exact: 0, game: 0 } } }))).toBeNull();
     expect(replayOf(job({ result: {} }))).toBeNull();
+    expect(replayOf(job({ result: { replay: { exact: 10, game: 20, gold: { replay: 1242, game: 1401, rolls: 'generator' } } } })))
+      .toEqual({ ok: true, exact: 10, game: 20, pct: 50, gold: { replay: 1242, game: 1401, generator: true } });
+    expect(replayOf(job({ result: { replay: { exact: 10, game: 20, gold: { replay: 1263, game: 1401, rolls: 'generator', known: 366, hits: 396 } } } })))
+      .toEqual({ ok: true, exact: 10, game: 20, pct: 50, gold: { replay: 1263, game: 1401, generator: true, known: 366, hits: 396 } });
+    expect(replayOf(job({ result: { replay: { exact: 10, game: 20, gold: { replay: 1242, game: 1401, rolls: 'simulated' } } } })))
+      .toEqual({ ok: true, exact: 10, game: 20, pct: 50 });
     expect(fmtPct(100)).toBe('100');
     expect(fmtPct((100 * 3781) / 3782)).toBe('99.9');   // never rounded up to a 100 that is not
     expect(fmtPct(97.6)).toBe('97');
