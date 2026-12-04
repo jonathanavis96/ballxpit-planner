@@ -3,7 +3,7 @@ import type { AimMode, AimViewResult, BuildingView, Evaluation, Layout, MapInfo,
 import { num1, score, signedScore, townOf } from '../lib/format';
 import { aimLine, evaluateOnce, replayFrame, type Replay } from '../lib/replay';
 import { farPoint, viewBox, WORKER_COLOURS, type AimGuide } from '../lib/scene';
-import { aimMode, reducedMotion, selected } from '../state';
+import { aimMode, chooseAim, reducedMotion, selected } from '../state';
 import { Glyph, ResIcon, UIIcon } from './Icon';
 import type { Overlays } from './MapView';
 import { aimLean, outOfReach } from '../lib/aimReach';
@@ -138,7 +138,7 @@ export function AimSwitch() {
   return (
     <div class="seg aim-switch" role="radiogroup" aria-label="Who aims the harvest">
       {(['human', 'scripted'] as AimMode[]).map((m) => (
-        <button key={m} type="button" role="radio" aria-checked={aimMode.value === m} class={aimMode.value === m ? 'is-on' : ''} onClick={() => { aimMode.value = m; }}>
+        <button key={m} type="button" role="radio" aria-checked={aimMode.value === m} class={aimMode.value === m ? 'is-on' : ''} onClick={() => chooseAim(m)}>
           <UIIcon name={MODE_TEXT[m][2]} /> {MODE_TEXT[m][0]}
         </button>
       ))}

@@ -5641,11 +5641,12 @@ def income_report(pick, rows, log=print):
             for b, n in zip(r["layout"], bn):
                 if b.type == "kGoldMine" and not b.planned:
                     mines.append((b.id, min(n, MINE_CAP), n))
-        e = {k: m.get(k) for k in ("v_production", "gold_h", "stone_h", "wood_h", "wheat_h", "value")}
+        e = {k: m.get(k) for k in ("v_production", "gold_h", "stone_h", "wood_h", "wheat_h", "bp_h", "v_bp", "xp_h", "v_xp", "value")}
         e["mines"] = [{"id": i, "paying": p, "hits": h} for i, p, h in mines]
         out[name] = e
         log(f"income ({name}, the one exact run): production {e['v_production'] or 0:,.0f}/h (gold {e['gold_h'] or 0:,.0f}, stone "
-            f"{e['stone_h'] or 0:,.0f}, wood {e['wood_h'] or 0:,.0f}, wheat {e['wheat_h'] or 0:,.0f} per hour); Gold Mines' paying "
+            f"{e['stone_h'] or 0:,.0f}, wood {e['wood_h'] or 0:,.0f}, wheat {e['wheat_h'] or 0:,.0f}, build points {e['bp_h'] or 0:,.1f} "
+            f"(worth {e['v_bp'] or 0:,.0f}), XP {e['xp_h'] or 0:,.1f} (worth {e['v_xp'] or 0:,.0f}) per hour; total {e['value'] or 0:,.0f}); Gold Mines' paying "
             f"hits (cap {MINE_CAP}): " + (", ".join(f"#{i} {p:g}" + (f" ({h:g} hits)" if h > p else "") for i, p, h in mines)
                                          + f" = {sum(p for _, p, _ in mines):g} of {MINE_CAP * len(mines)}" if mines else "none"))
     return out

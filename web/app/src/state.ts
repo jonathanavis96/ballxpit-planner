@@ -44,10 +44,18 @@ effect(() => { localStorage.setItem('playMode', playMode.value); });
 /** Which aim the score and the search assume: a person aiming by eye, or the helper aiming exactly. */
 export const aimMode = signal<AimMode>(stored('aimMode', ['human', 'scripted'] as const, 'human'));
 effect(() => { localStorage.setItem('aimMode', aimMode.value); });
+/** The player chose who aims (the aim switch, Manual or Fully automated): a helper that connects then leaves it alone. */
+const aimChosen = signal(localStorage.getItem('aimChosen') === '1');
+effect(() => { if (aimChosen.value) localStorage.setItem('aimChosen', '1'); });
+/** Who aims, as the player picks it. */
+export function chooseAim(mode: AimMode, choose = true): void {
+  if (choose) aimChosen.value = true;
+  aimMode.value = mode;
+}
 /** Switch play mode and the aim it implies together: Manual aims by hand, Fully automated lets the helper aim. */
-export function setPlayMode(mode: 'manual' | 'auto'): void {
+export function setPlayMode(mode: 'manual' | 'auto', choose = true): void {
   playMode.value = mode;
-  aimMode.value = mode === 'auto' ? 'scripted' : 'human';
+  chooseAim(mode === 'auto' ? 'scripted' : 'human', choose);
 }
 
 // ---- the game's frame rate: the simulated bounce paths depend on it (lib/framerate.ts) ----
@@ -523,7 +531,12 @@ export async function refreshHelper() {
     const st = await h.status();
     // an answer from a helper no longer in use (the demo started while it was on its way) is dropped
     if (helper.value !== h) return;
-    batch(() => { helperStatus.value = st; statusFrom.value = h; helperError.value = null; helperOffline.value = false; });
+    batch(() => {
+      helperStatus.value = st; statusFrom.value = h; helperError.value = null; helperOffline.value = false;
+      // a connected helper can aim exactly: it does unless the player chose otherwise
+      // (never under a running search: it keeps its aim, and its screen would show the other)
+      if (!aimChosen.value && !demo.value && !searching.value) { playMode.value = 'auto'; aimMode.value = 'scripted'; }
+    });
   } catch (e) {
     if (helper.value !== h) return;
     const f = await helperFailure(e);

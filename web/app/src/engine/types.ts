@@ -34,6 +34,8 @@ export interface ScoreOpts {
   frameTriple?: number;
   /** Every frame exactly this long (seconds): a harvest at a fixed frame time (wasm frameDtForRate). Unset: fps. */
   frameDt?: number | null;
+  /** Score each layout on one exact harvest (scripted aim with frameDt only; local.ts sets it on some of a run's searches). */
+  oneRun?: boolean;
   scaffold?: number[];
   planned?: string[];
   extraChunks?: [number, number][];
@@ -352,6 +354,19 @@ export interface SearchProgress {
   stopping?: boolean;
   /** the best layout of all the searches so far (what Stop keeps) */
   found?: FoundLayout | null;
+  /** helper aim: how this search compares with the same search aiming by hand, measured on this computer */
+  hand?: HandRate;
+  /** how many of the searches score each layout on one exact harvest (helper aim with a fixed frame time) */
+  oneRun?: number;
+}
+/** The layouts tried with the helper aiming against the same search (same save, start, seed and cooling) aiming by hand,
+ *  run beside it for its first `secs` seconds: measured on this computer, never estimated. */
+export interface HandRate {
+  /** layouts tried for each one the hand-aim search tried in the same time */
+  times: number;
+  /** layouts the hand-aim search tried in that time on one core, and this run's searches each on a core on average */
+  byHand: number; byHelper: number;
+  secs: number;
 }
 
 /** A layout a search has found so far, with the launch and Gold Mine staff it was scored at. */
@@ -392,6 +407,8 @@ export interface SearchResult {
   timing?: SearchTiming;
   /** Stop came before the time was up: the best layout found until then */
   stopped?: boolean;
+  /** helper aim: this search against the same one aiming by hand (SearchProgress.hand) */
+  hand?: HandRate;
 }
 
 export interface Change { id: number; type: string; from: [number, number, number]; to: [number, number, number] }

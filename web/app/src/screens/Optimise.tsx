@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'preact/hooks';
 import { engine } from '../engine';
 import type { Evaluation, MoveOrder, MoveStep, SearchProgress } from '../engine';
 import { MetricTable } from '../components/Score';
-import { SearchLive, type Sample } from '../components/SearchLive';
+import { SearchLive, handLine, type Sample } from '../components/SearchLive';
 import { Legend } from '../components/Legend';
 import { BeforeAfter, gainCallouts, StatStrip, StepGuide, StepList, Tabs, type TownByAim } from '../components/Plan';
 import { AimSwitch, GuideLegend, HarvestReplayView, NOW_LABEL, newLabel, townByAimOf } from '../components/Replay';
@@ -345,6 +345,7 @@ export function Optimise() {
       <header class="proposal-head">
         <div class="proposal-title">
           {prop.stopped ? <p class="muted">Stopped early: the best layout found until then.</p> : null}
+          {prop.hand ? <p class="muted">{handLine(prop.iters, prop.hand)}</p> : null}
           <h1 tabIndex={-1}>{better <= 0.05 ? 'Nothing better turned up this time'
             : gain == null && !saveEval.error ? 'Comparing with your town now…'
             : gain != null && gain > 0.05 ? <>A better town: <span class="up">{signedScore(gain)}</span> {pe.econ ? 'gold equivalents an hour' : 'points'}</>
