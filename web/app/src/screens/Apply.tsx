@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'preact/hooks';
 import { engine, PlanRefused } from '../engine';
 import type { Evaluation, PlanCheck } from '../engine';
-import { HARVEST_NOW, HelperError, type Backup, type CheckResult, type Helper } from '../helper/client';
+import { HelperError, type Backup, type CheckResult, type Helper } from '../helper/client';
 import { setDemoMode } from '../lib/demo';
-import { acceptProposal, backToResult, canGoBackToResult, currentPlan, demo, evaluation, fileName, go, helperJob, helperStatus, jobToFollow, keptFound, layout, loadSave, map, original, originalSha1, planned, playMode, proposal, readyHelper, searching, refreshHelper, sendAsked, setPlayMode, trackJob, tuned } from '../state';
+import { acceptProposal, backToResult, canGoBackToResult, currentPlan, demo, evaluation, fileName, go, harvestOptions, helperJob, helperStatus, jobToFollow, keptFound, layout, loadSave, map, original, originalSha1, planned, playMode, proposal, readyHelper, searching, refreshHelper, sendAsked, setPlayMode, trackJob, tuned } from '../state';
 import { mapX } from '../lib/aimReach';
 import { LaunchPanel, launchInfoOf } from '../components/Launch';
 import { AutoHarvest } from '../components/AutoHarvest';
+import { FixedFrameSwitch } from '../components/FixedFrameSwitch';
 import { OverlaySwitch } from '../components/OverlaySwitch';
 import { failureNote } from '../lib/jobOutcome';
 import { fmtSecs, harvestBlocker, harvestPlan, jobSeconds } from '../lib/harvestJob';
@@ -117,7 +118,7 @@ export function Apply() {
       </section>
       {hp ? <HarvestNow key={keyOf(hp)} h={hp} check={check} ev={ev} changes={moves.length} /> : null}
 
-      {hp ? <HelperApply key={keyOf(hp)} h={hp} ok={!!check?.ok && !nothing} /> : (
+      {hp ? <HelperApply key={keyOf(hp)} h={hp} ok={!!check?.ok && !nothing} /> : nothing ? null : (
         <section class="apply-download" aria-labelledby="dl-h">
           <h2 id="dl-h">Without the helper: download and swap the file</h2>
           <div class="row">
@@ -303,7 +304,7 @@ function HarvestNow({ h, check, ev, changes }: { h: Helper | null; check: PlanCh
     setConfirm(false); setError(null); setRefused(null); setStarting(true);
     let id: string;
     try {
-      id = await h.harvest(harvestPlan(currentPlan(), evaluation.value), force ? { ...HARVEST_NOW, force: true } : HARVEST_NOW);
+      id = await h.harvest(harvestPlan(currentPlan(), evaluation.value), force ? { ...harvestOptions(), force: true } : harvestOptions());
     } catch (e) {
       setStarting(false);
       if (e instanceof HelperError && e.code === 'refused') {
@@ -373,7 +374,7 @@ function HarvestNow({ h, check, ev, changes }: { h: Helper | null; check: PlanCh
         <HarvestJob h={h} job={mine} loaded={!!tracked?.loaded} title="Harvest" />
       ) : null}
       {error ? <p class="error" role="alert">{error}</p> : null}
-      {auto && h ? <><OverlaySwitch h={h} /><AutoHarvest h={h} /></> : null}
+      {auto && h ? <><OverlaySwitch h={h} /><FixedFrameSwitch h={h} /><AutoHarvest h={h} /></> : null}
     </section>
   );
 }

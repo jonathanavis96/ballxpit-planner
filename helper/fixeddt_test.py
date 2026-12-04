@@ -162,33 +162,71 @@ class AllowedTests(unittest.TestCase):
         def call(self, *a, **k):
             self.calls.append(a)
 
-    def test_only_over_the_ssh_agent(self):
+    def test_the_agent_on_the_game_pc_or_over_ssh(self):
         self.assertIsNone(fixeddt.allowed(self.H()))
-        self.assertIn("ssh", fixeddt.allowed(self.H(ssh_host=None)) or "")
-        self.assertIn("ssh", fixeddt.allowed(self.H(mode="local")) or "")
+        p = self.H(ssh_host=None)
+        self.assertIn("agent", fixeddt.allowed(p) or "", "neither the game PC nor ssh")
+        p.player = True   # agent.local_agent_host: the helper on the player's own PC
+        self.assertIsNone(fixeddt.allowed(p))
         self.assertIn("agent", fixeddt.allowed(self.H(agent=False)) or "")
-        with mock.patch("helper.config.FROZEN", True):
-            self.assertIn("public helper", fixeddt.allowed(self.H()) or "")
+        p2 = self.H(mode="local", agent=False)
+        self.assertIn("agent", fixeddt.allowed(p2) or "")
         calls = []
-        h = self.H(mode="local", calls=calls)
+        h = self.H(mode="local", agent=False, calls=calls)
         with self.assertRaises(fixeddt.FixedDtError):
             fixeddt.engage(h, 587412, 600)
         self.assertEqual(calls, [], "nothing asked of the agent")
 
-    def test_never_on_a_players_pc(self):
-        from . import harvest
+    def test_the_public_exe_may(self):
+        """Refused until 4 Dec 2026: ballxpit-helper.exe, the player's agent, the HTTP API."""
         from .agent import AgentHost
-        self.assertIsNone(harvest.player_options({"fixed_dt": 0.0041625})["fixed_dt"])
-        self.assertIn("capture_dt", AgentHost.PLAYER_REFUSED)
+        p = self.H(ssh_host=None)
+        p.player = True
+        with mock.patch("helper.config.FROZEN", True):
+            self.assertIsNone(fixeddt.allowed(p))
+        self.assertNotIn("capture_dt", AgentHost.PLAYER_REFUSED)
+        self.assertEqual(AgentHost.PLAYER_REFUSED, ("rec_start", "mem_trace_start"), "the rest is still refused")
+        src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "agent", "BxpAgent.cs")).read()
+        body = src[src.index("static byte[] CaptureDt("):src.index("static void CapRestore(")]
+        self.assertNotIn("TaskName", body, "a local agent (no task) may too")
+        for check in ("captureDeltaTime is not 0", "not what was written: restored", "the agent is exiting: not set"):
+            self.assertIn(check, body)
 
-    def test_never_from_the_http_options(self):
+    def test_on_by_default_for_a_scripted_launch(self):
         from . import harvest
-        self.assertIsNone(harvest.options({"fixed_dt": 0.0041625})["fixed_dt"])
+        self.assertEqual(harvest.options({})["fixed_dt"], fixeddt.DEFAULT)
+        self.assertEqual(harvest.player_options(harvest.options({}))["fixed_dt"], fixeddt.DEFAULT)
+        for off in ({"fixed_frame": False}, {"dry_run": True}, {"mode": "keys"}):
+            self.assertIsNone(harvest.options(off)["fixed_dt"], off)
+        self.assertEqual(harvest.options({"fps": 144})["fps"], 144.0)
+        for bad in ({"fps": 0}, {"fps": 5000}, {"fps": "144"}, {"fps": True}, {"fps": float("nan")},
+                    {"fixed_frame": 1}, {"fixed_frame": "no"}):
+            with self.assertRaises(harvest.save_layout.SaveError, msg=bad):
+                harvest.options(bad)
+
+    def test_seconds_never_from_the_http_options(self):
+        from . import harvest
+        self.assertEqual(harvest.options({"fixed_dt": 0.0041625})["fixed_dt"], fixeddt.DEFAULT)
         self.assertEqual(harvest.with_fixed_dt(harvest.options({}), 0.0041625)["fixed_dt"], 0.0041625)
-        self.assertIsNone(harvest.with_fixed_dt(harvest.options({}), None)["fixed_dt"])
+        self.assertEqual(harvest.with_fixed_dt(harvest.options({}), None)["fixed_dt"], fixeddt.DEFAULT)
         for o, v in (({}, 0.5), ({"dry_run": True}, 0.0041625), ({"mode": "keys"}, 0.0041625)):
             with self.assertRaises(harvest.save_layout.SaveError):
                 harvest.with_fixed_dt(harvest.options(o), v)
+
+    def test_site_rate_is_the_frame_length(self):
+        kw = dict(stored={"fps": 240, "measured_at": 9e9}, settings={})
+        c = fixeddt.choose(None, fixeddt.DEFAULT, 1 / 240, site_fps=144, saved_fps=60, **kw)
+        self.assertEqual((c["source"], c["count"]), ("site", 980000))
+        c = fixeddt.choose(None, fixeddt.DEFAULT, None, saved_fps=60, **kw)
+        self.assertEqual((c["source"], c["count"]), ("site", 2352000))
+        c = fixeddt.choose(None, fixeddt.DEFAULT, None, site_fps=137.5, **kw)
+        self.assertEqual(c["count"], fixeddt.count_for_rate(137.5), "as the site simulates, not snapped")
+        c = fixeddt.choose(None, fixeddt.DEFAULT, None, **kw)
+        self.assertEqual(c["source"], "stored", "the helper's own only when the site has none")
+        self.assertIsNone(fixeddt.mismatch(144, 144))
+        self.assertIsNone(fixeddt.mismatch(143, 144))
+        self.assertIsNone(fixeddt.mismatch(144, None))
+        self.assertIn("240", fixeddt.mismatch(144, 240))
 
 
 class FixedDtBase(AgentBase, st.Base):
@@ -314,11 +352,118 @@ class FixedDtHarvestTests(FixedDtBase):
         self.assertEqual(self.agent.cap["count"], 0)
         self.assertEqual(self.agent.cap_events[-1], ("restore", "agent exit"))
 
-    def test_without_the_option_nothing_is_asked(self):
-        j = self.run_job(self.game.start_harvest(self.hplan(), {"record": False}))
+    def test_switched_off_nothing_is_asked(self):
+        j = self.run_job(self.game.start_harvest(self.hplan(), {"record": False, "fixed_frame": False}))
         self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
         self.assertNotIn("capture_dt", self.agent.ops)
+        self.game.cfg["fixed_frame"] = False   # the website's switch
+        self.fake.screen = "town"
+        j = self.run_job(self.game.start_harvest(self.hplan(), {"record": False, "fps": 144}))
+        self.assertNotIn("capture_dt", self.agent.ops)
         self.assertNotIn("fixed_dt", j["result"])
+
+    def test_default_on_at_the_sites_rate(self):
+        j = self.run_job(self.game.start_harvest(self.hplan(), {"record": False, "fps": 144}))
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertEqual(self.agent.cap_events, [("set", 980000), ("restore", "asked")])
+        self.assertEqual(self.agent.cap["count"], 0)
+        self.assertEqual(j["result"]["fixed_dt"]["source"], "site")
+        self.assertIsNone(j["result"]["fixed_dt_choice"]["mismatch"])
+
+    def test_the_kept_site_rate_and_a_mismatch_is_said(self):
+        self.game.cfg["site_fps"] = 144.0
+        with mock.patch.object(fixeddt, "own_rate", return_value=60):
+            j = self.run_job(self.game.start_harvest(self.hplan(), {"record": False}))
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertEqual(self.agent.cap_events[0], ("set", 980000), "the site's, never the helper's")
+        self.assertIn("60", j["result"]["fixed_dt_choice"]["mismatch"])
+        self.assertTrue(any("NOTE" in ln and "144" in ln for ln in j["log"]))
+
+    def test_a_rate_far_above_the_pcs_is_not_used_and_the_wait_grows(self):
+        with mock.patch.object(fixeddt, "own_rate", return_value=60):
+            j = self.run_job(self.game.start_harvest(self.hplan(), {"record": False, "fps": 360}))
+            self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+            self.assertEqual(self.agent.cap_events, [])
+            self.assertIn("360", j["result"]["fixed_dt_skipped"])
+            self.fake.screen = "town"
+            j = self.run_job(self.game.start_harvest(self.hplan(), {"record": False, "fps": 180}))
+        self.assertEqual(j["result"]["fixed_dt"]["hold_secs"], 150 * 3 + 120)
+
+    def test_remote_mode_harvests_through_an_ssh_agent(self):
+        h = self.game.host
+        self.game.host = self.fake
+        self.fake.mode, was = "remote", self.fake.mode
+        self.addCleanup(setattr, self.fake, "mode", was)
+        self.assertFalse(self.game.fixed_frame()["available"])
+        self.game.remote_agent = lambda: h
+        self.assertTrue(self.game.fixed_frame()["available"])
+        j = self.run_job(self.game.start_harvest(self.hplan(), {"record": False, "fps": 144}))
+        self.game.host = h
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertEqual(self.agent.cap_events, [("set", 980000), ("restore", "asked")])
+
+    def test_default_unconfirmed_code_is_not_written_and_the_harvest_goes_on(self):
+        for set_up in ({"cap_matches": 0}, {"cap_matches": 2}, {"cap_matches": 1, "cap_scale": 2.0}):
+            for k, v in set_up.items():
+                setattr(self.agent, k, v)
+            self.fake.screen = "town"
+            j = self.run_job(self.game.start_harvest(self.hplan(), {"record": False, "fps": 144}))
+            self.assertNotEqual(self.failed_at(j) if j["status"] == "failed" else None, "fixed frame time")
+            self.assertEqual(self.agent.cap_events, [], "nothing written")
+            self.assertEqual(self.agent.cap["count"], 0)
+            self.assertNotIn("fixed_dt", j["result"])
+            self.assertNotIn("fixed_dt_choice", j["result"])
+            self.assertTrue(j["result"]["fixed_dt_skipped"])
+
+    def test_default_not_zero_before_is_not_launched(self):
+        self.agent.cap = {"count": 1234, "num": fixeddt.RATE, "den": 1}
+        j = self.run_job(self.game.start_harvest(self.hplan(), {"record": False, "fps": 144}))
+        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "fixed frame time"))
+        self.assertIsNone(self.fake.launched_aim)
+        self.assertEqual((self.agent.cap["count"], self.agent.cap_events), (1234, []))
+
+    def test_default_with_no_rate_known_goes_on(self):
+        j = self.run_job(self.game.start_harvest(self.hplan(), {"record": False}))
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertEqual(self.agent.cap_events, [])
+        self.assertIn("not known", j["result"]["fixed_dt_skipped"])
+
+    def test_default_restores_on_a_failed_summary_and_at_the_agents_exit(self):
+        self.fake.after_launch = "unknown"
+        self.agent.cap_restore_fails = True
+        j = self.run_job(self.game.start_harvest(self.hplan(), {"record": False, "fps": 144}))
+        self.assertEqual((j["status"], self.agent.cap["count"]), ("failed", 980000))
+        self.game.host.close()
+        self.agent.join(5)
+        self.assertEqual(self.agent.cap["count"], 0)
+        self.assertEqual(self.agent.cap_events[-1], ("restore", "agent exit"))
+
+    def test_players_own_pc(self):
+        """A player's own PC (on_screen's local agent, player True): set and restored; still no memory trace."""
+        h = self.game.host
+        h.player = True
+        self.game.host = self.fake
+        self.fake.mode, was = "local", self.fake.mode
+        self.addCleanup(setattr, self.fake, "mode", was)
+        self.game.local_agent = lambda: h
+        with mock.patch("helper.config.FROZEN", True):
+            j = self.run_job(self.game.start_harvest(self.hplan(), {"fps": 165, "mem_trace": True}))
+        self.game.host = h  # closed by the job; tearDown closes it again (nothing to do)
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertEqual(self.agent.cap_events, [("set", 855273), ("restore", "asked")])
+        self.assertEqual(self.agent.cap["count"], 0)
+        self.assertNotIn("mem_trace_start", self.agent.ops)
+
+    def test_the_sites_setting(self):
+        st_ = self.game.fixed_frame()
+        self.assertEqual((st_["available"], st_["on"], st_["fps"]), (True, True, None))
+        self.assertEqual(self.game.set_fixed_frame({"fps": 144})["fps"], 144.0)
+        self.assertEqual(self.game.set_fixed_frame({"on": False}), {"available": True, "on": False, "fps": 144.0})
+        self.assertIsNone(self.game.set_fixed_frame({"fps": None})["fps"])
+        from .jobs import save_layout
+        for bad in ({}, {"on": 1}, {"fps": 5}, {"fps": "x"}):
+            with self.assertRaises(save_layout.SaveError, msg=bad):
+                self.game.set_fixed_frame(bad)
 
     def test_auto_measures_the_pc_and_snaps(self):
         """--fixed-dt (auto): the PC's own rate measured before the trace and the set, snapped to 165 Hz, count

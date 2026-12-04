@@ -2,9 +2,9 @@
 import { batch, computed, effect, signal } from '@preact/signals';
 import { engine } from './engine';
 import type { AimMode, EconInfo, Evaluation, LaunchExact, Layout, MapInfo, PlannedBuilding, Plan, PlayerGoal, SearchOpts, SearchProgress, SearchResult, Town, WorldLaunch } from './engine';
-import { HelperError, helperBase, mockHelper, pairHelper, readPairLink, realHelper, updateNews, type Helper, type HelperStatus, type Job } from './helper/client';
+import { HARVEST_NOW, HelperError, helperBase, mockHelper, pairHelper, readPairLink, realHelper, updateNews, type HarvestOptions, type Helper, type HelperStatus, type Job } from './helper/client';
 import { localNetworkState, offlineMessage, type LocalNetworkState } from './lib/localNetwork';
-import { measureRefreshRate } from './lib/framerate';
+import { fixedFrameDt, measureRefreshRate, snapRate } from './lib/framerate';
 import { evaluateOnce } from './lib/replay';
 import { foundKeeper, storedFound, type StoredFound } from './lib/foundStore';
 import { KEEP_BEST } from './engine/types';
@@ -67,12 +67,25 @@ const storedFps = Number(localStorage.getItem('simFps'));
 /** The player's own frame rate, when they changed it (kept in this browser); null: automatic. */
 export const fpsOverride = signal<number | null>(storedFps > 0 ? storedFps : null);
 effect(() => { if (fpsOverride.value) localStorage.setItem('simFps', String(fpsOverride.value)); else localStorage.removeItem('simFps'); });
+/** What the helper says about the fixed frame time (its status): it can set it, the switch, the rate it was last sent, and
+ *  whether the game runs on this PC (this screen's rate is the game's then). null: no helper, or one from before it. */
+export const helperFixed = signal<{ available: boolean; on: boolean; fps: number | null; here: boolean } | null>(null);
+/** The harvest runs at a fixed frame time (the helper aims and fixes it): every simulated frame is exactly that long. */
+export const fixedFrame = computed(() => aimMode.value === 'scripted' && !!helperFixed.value?.available && helperFixed.value.on);
 /** The frame rate every harvest is simulated at, and where it came from: the player's choice, the helper's report of
  *  the running game (Fully automated), or this screen's rate (Manual, and Fully automated until the helper reports).
+ *  With a fixed frame time (dt) it is also THE rate the helper fixes the harvest at: the player's choice, else this screen's
+ *  when the game runs on this PC, else the helper's own (a common rate).
  *  null: none known yet (the engine's own default). */
-export const simFps = computed<{ fps: number; jitter?: number; double?: number; triple?: number; from: 'yours' | 'helper' | 'screen' } | null>(() => {
-  if (fpsOverride.value) return { fps: fpsOverride.value, from: 'yours' };
+export const simFps = computed<{ fps: number; jitter?: number; double?: number; triple?: number; dt?: number; from: 'yours' | 'helper' | 'screen' } | null>(() => {
   const h = helperFps.value;
+  if (fixedFrame.value) {
+    const screen = screenFps.value ? { fps: screenFps.value, from: 'screen' as const } : null;
+    const own = h ? { fps: snapRate(h.fps), from: 'helper' as const } : null;
+    const f = fpsOverride.value ? { fps: fpsOverride.value, from: 'yours' as const } : helperFixed.value!.here ? screen ?? own : own ?? screen;
+    return f ? { ...f, jitter: 0, double: 0, triple: 0, dt: fixedFrameDt(f.fps) } : null;
+  }
+  if (fpsOverride.value) return { fps: fpsOverride.value, from: 'yours' };
   if (playMode.value === 'auto' && h) return { fps: h.fps, ...(h.jitter != null ? { jitter: h.jitter } : {}),
     ...(h.double != null ? { double: h.double } : {}), ...(h.triple != null ? { triple: h.triple } : {}), from: 'helper' };
   return screenFps.value ? { fps: screenFps.value, from: 'screen' } : null;
@@ -167,7 +180,7 @@ effect(() => { localStorage.setItem('goal', goal.value); });
  *  chosen aim mode. */
 export const searchScoreOpts = () => ({ scaffold: scaffold.value, ...scoring.value, harvestsPerHour: scoring.value.harvestsPerHour ?? undefined,
   aim: aimMode.value, goal: goal.value, fps: simFps.value?.fps, frameJitter: simFps.value?.jitter,
-  frameDouble: simFps.value?.double, frameTriple: simFps.value?.triple });
+  frameDouble: simFps.value?.double, frameTriple: simFps.value?.triple, frameDt: simFps.value?.dt });
 /** Score options for the layout being edited: at the tuned launch and Gold Mine staff when an accepted proposal
  *  brought them (state.tuned), so the editor scores it as the search did. */
 export const scoreOpts = () => {
@@ -190,7 +203,10 @@ export function reevaluate(delay = 0) {
   evalTimer = window.setTimeout(async () => {
     const seq = ++evalSeq;
     try {
-      const ev = await evaluateOnce(layout.value, planned.value, scoreOpts(), town.value);
+      let ev = await evaluateOnce(layout.value, planned.value, scoreOpts(), town.value);
+      // with a search's launch (or staff) in use, "the save" is still what the town makes now at its own launch, the
+      // Town sheet's figure (the maintainer's decision, 4 Dec): one number everywhere, so a gain is income gained
+      if (tuned.value) ev = { ...ev, save: (await evaluateOnce(saveLayout(), [], searchScoreOpts(), town.value)).score };
       if (seq === evalSeq) { evaluation.value = ev; evalError.value = null; }
     } catch (e) {
       if (seq === evalSeq) evalError.value = (e as Error).message;
@@ -417,6 +433,12 @@ effect(() => {
   else if (!cur || cur.fps !== fps || cur.jitter !== jitter || cur.double !== double || cur.triple !== triple)
     helperFps.value = { fps, jitter, double, triple }; // new object only on change
 });
+effect(() => {
+  const st = helperStatus.value, f = st?.fixed_frame;
+  const next = st && f ? { available: f.available, on: f.on, fps: f.fps ?? null, here: st.mode === 'local' } : null;
+  const cur = helperFixed.peek();
+  if (JSON.stringify(cur) !== JSON.stringify(next)) helperFixed.value = next; // new object only on change
+});
 /** true while a pairing link from the helper is being swapped for its token */
 export const helperPairing = signal(false);
 /** The browser's Local Network Access permission for this page (lib/localNetwork): Chrome and Edge block the fetch to
@@ -439,7 +461,7 @@ async function helperFailure(e: unknown): Promise<{ msg: string; offline: boolea
 /** The helper in use. While the demo runs it is the simulated one (Fully automated) or none (Manual), never the
  *  player's own: the sample town must not reach their game, whatever token is saved. */
 export const helper = computed<Helper | null>(() => {
-  if (simHelper.value) return mockHelper(() => original.value);
+  if (simHelper.value) return mockHelper(() => original.value, () => import('./lib/demo').then((d) => d.demoBytes()));
   if (demo.value) return null;
   const t = helperToken.value.trim();
   return t ? realHelper(t, helperBase(helperPort.value)) : null;
@@ -449,6 +471,28 @@ const statusFrom = signal<Helper | null>(null);
 /** The helper the Apply sheet sends with: the one in use, once it has answered. Null while a status from another
  *  helper (the one before the demo started or ended, the mode switched) is still on show. */
 export const readyHelper = computed<Helper | null>(() => (helperStatus.value && statusFrom.value === helper.value ? helper.value : null));
+/** The options of a harvest the page starts: the one-button ones, at the rate the page simulates at (fixed frame time). */
+export function harvestOptions(): HarvestOptions {
+  const f = simFps.value, hf = helperFixed.value;
+  if (!hf?.available || !hf.on) return HARVEST_NOW;
+  // scored for a hand aim, the helper still aims this harvest: at the page's rate too, unless it is another PC's screen's
+  const fps = f && (f.dt || f.from === 'yours' || (hf.here && f.from === 'screen')) ? f.fps : null;
+  return { ...HARVEST_NOW, fixed_frame: true, ...(fps ? { fps } : {}) };
+}
+// the rate goes to the helper too, for the harvests it starts by itself (auto-harvest, New layout): the player's own or
+// this screen's, once per change. The helper's own rate is never sent back to it as the site's.
+let sentFps: { h: Helper; fps: number | null } | null = null;
+effect(() => {
+  const h = readyHelper.value, f = simFps.value;
+  if (!h?.setFixedFrame || !fixedFrame.value || !f) return;
+  const fps = f.from === 'helper' ? null : f.fps;
+  if (sentFps?.h === h && sentFps.fps === fps) return;
+  sentFps = { h, fps };
+  if (helperFixed.peek()?.fps === fps) return;
+  h.setFixedFrame({ fps }).then((r) => {
+    if (helper.peek() === h && helperStatus.peek()) helperStatus.value = { ...helperStatus.peek()!, fixed_frame: r };
+  }, () => { if (sentFps?.h === h) sentFps = null; }); // sent again at the next change of the status
+});
 /** The helper the 3D view reads the game's art from: these four GETs and nothing else of it. They read the game's own
  *  files, never a save, so the demo may use them too (the sample town in the player's game's look). The same object
  *  for as long as the token and address are the same, also while the helper is away: art it has given stays. */

@@ -15,7 +15,7 @@ from . import VERSION
 from .gameart import CharacterArt
 from .gamemodels import Models
 from .host import HostError
-from . import control
+from . import control, cpu
 from .jobs import Busy, save_layout
 from .live import LiveError, LiveView
 
@@ -119,6 +119,9 @@ class Activity:
             self.on_connect()
         if origin:
             self.origin = origin
+
+
+CPU = cpu.CpuMeter()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -282,12 +285,15 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path == "/api/status":
                 st = dict(g.status(), controls=control.capabilities(g))
+                st["cpu"] = True  # GET /api/cpu answers: the site asks it only when this says so (no 404s from older helpers)
                 overlay = getattr(g, "overlay", None)
                 if overlay is not None and overlay.available:  # the panel on top of the game: a switch on the site
                     st["overlay"] = overlay.on
                 if self.updater:
                     st["update"] = self.updater.status()
                 return self.send(200, st)
+            if path == "/api/cpu":  # whole-machine CPU use since the last call (helper/cpu.py), read-only
+                return self.send(200, CPU.sample())
             if path == "/api/update":
                 if not self.updater:
                     return self.error(404, "this helper does not update itself")
@@ -439,6 +445,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.error(400, "body needs \"on\": true or false")
                 overlay.set(body["on"])
                 return self.send(200, {"overlay": overlay.on})
+            if path == "/api/fixedframe":  # {"on": bool, "fps": number | null}: the fixed frame time and the site's rate
+                return self.send(200, g.set_fixed_frame(body if isinstance(body, dict) else {}))
             if path == "/api/newlayout":
                 job = control.start_new_layout(g, body.get("options") or {})
                 return self.send(202, {"job": job.id})

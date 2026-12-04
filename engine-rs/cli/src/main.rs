@@ -44,6 +44,7 @@ use std::time::Instant;
 mod anneal;
 mod forecast;
 mod preview_cmd;
+mod simserver;
 mod trace;
 mod wedge_cmd;
 
@@ -1405,6 +1406,7 @@ fn main() {
         "search" => cmd_search(args),
         "harvest" => cmd_harvest(args),
         "trace" => trace::cmd_trace(args),
+        "sim" => simserver::cmd_sim(args),
         "forecast" => forecast::cmd_forecast(args),
         "preview" => preview_cmd::cmd_preview(args),
         "wedge" => wedge_cmd::cmd_wedge(args),

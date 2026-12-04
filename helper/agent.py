@@ -425,7 +425,7 @@ class AgentHost(RemoteHost):
     def __exit__(self, *a):
         self.close()
 
-    PLAYER_REFUSED = ("rec_start", "mem_trace_start", "capture_dt")
+    PLAYER_REFUSED = ("rec_start", "mem_trace_start")
 
     def call(self, op, payload=b"", timeout=60, **args):
         if self.player and op in self.PLAYER_REFUSED:

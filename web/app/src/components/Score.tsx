@@ -2,7 +2,8 @@ import type { ComponentChildren } from 'preact';
 import { useState } from 'preact/hooks';
 import type { Evaluation, Metric } from '../engine';
 import { num, score, signedScore, townOf } from '../lib/format';
-import { econ, fpsOverride, playMode, scoring, screenFps, simFps } from '../state';
+import { econ, fpsOverride, helperFixed, helperFps, playMode, scoring, screenFps, simFps } from '../state';
+import { fpsMismatch } from '../lib/framerate';
 
 function fmt(v: unknown, digits = 2): string {
   if (typeof v === 'number') return Number.isInteger(v) ? num(v) : Math.abs(v) >= 100 ? v.toFixed(1) : v.toFixed(digits);
@@ -204,7 +205,16 @@ const FPS_FROM = {
 /** One line: the frame rate the harvests are simulated at, and where it came from. */
 export function FrameLine() {
   const f = simFps.value;
-  return <p class="fps-line" aria-live="polite">{f ? <>Simulating at <b>{Math.round(f.fps)} fps</b>, {FPS_FROM[f.from]}</> : <>Measuring your screen's frame rate…</>}</p>;
+  return <p class="fps-line" aria-live="polite">{f ? <>Simulating {f.dt ? 'and harvesting ' : ''}at <b>{Math.round(f.fps)} fps</b>, {FPS_FROM[f.from]}</> : <>Measuring your screen's frame rate…</>}</p>;
+}
+
+/** The site's rate and the helper's differ: said, never picked silently. The harvest runs at the site's. */
+export function FpsMismatch() {
+  const f = simFps.value, own = helperFps.value, held = helperFixed.value?.fps;
+  if (!f?.dt || f.from === 'helper') return null;
+  const why = fpsMismatch(f.fps, own?.fps) ?? (held && Math.abs(held / f.fps - 1) > 0.001
+    ? `The helper was last sent ${held} fps, not ${f.fps}: its own harvests would run at ${held}.` : null);
+  return why ? <p class="framerate-now" role="status">{why}</p> : null;
 }
 
 export function FrameRate() {
@@ -225,9 +235,10 @@ export function FrameRate() {
   return (
     <div class="framerate">
       <p class="framerate-now" aria-live="polite">
-        {f ? <>Simulating at <b>{f.fps} fps</b>, {FPS_FROM[f.from]}.</> : <>Measuring your screen's frame rate…</>}
+        {f ? <>Simulating {f.dt ? 'and harvesting ' : ''}at <b>{f.fps} fps</b>, {FPS_FROM[f.from]}.{f.dt ? ' The helper holds the game at exactly this rate during the harvest.' : null}</> : <>Measuring your screen's frame rate…</>}
         {f?.from === 'screen' && auto ? ' The helper has not reported the game\'s rate yet.' : null}
       </p>
+      <FpsMismatch />
       <label class="field small">
         <span>Game frame rate (fps)</span>
         <input type="number" min={20} max={1000} step={1} value={draft ?? f?.fps ?? ''}

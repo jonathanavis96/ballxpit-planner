@@ -31,7 +31,7 @@ export function currentBuyRequest(): BuyNextRequest | null {
   const t = town.value;
   if (!t || !map.value) return null;
   return buyNextRequest(t, { aim: aimMode.value, harvestsPerHour: scoring.value.harvestsPerHour, goldPerRun: goldPerRun.value, fps: simFps.value?.fps,
-    frameJitter: simFps.value?.jitter, frameDouble: simFps.value?.double, frameTriple: simFps.value?.triple,
+    frameJitter: simFps.value?.jitter, frameDouble: simFps.value?.double, frameTriple: simFps.value?.triple, frameDt: simFps.value?.dt,
     layout: layoutChange(saveLayout(), layout.value), launch: tuned.value?.launch ?? null });
 }
 

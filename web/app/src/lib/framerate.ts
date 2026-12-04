@@ -11,6 +11,21 @@ export function snapRate(fps: number): number {
   return near ?? Math.round(fps);
 }
 
+/** The exact frame length the helper fixes a harvest at for a rate: the game's own count (round(141120000 / fps) ticks) read
+ *  back as a float, as helper/fixeddt.py dt_of_count and the engine's frameDtForRate do. */
+export function fixedFrameDt(fps: number): number {
+  return Math.fround(Math.round(141120000 / fps) * (1 / 141120000));
+}
+
+/** The site's rate against the one the helper knows for the game's PC: what to say when they are more than 3 % apart. */
+export function fpsMismatch(site: number, own: number | null | undefined): string | null {
+  if (!own || !(own > 0)) return null;
+  const o = snapRate(own);
+  if (Math.abs(site / o - 1) <= 0.03) return null;
+  const x = site > o ? site / o : o / site;
+  return `The helper finds ${o} fps on your game's PC, not ${Math.round(site)}. The harvest still runs at ${Math.round(site)} fps, about ${x.toFixed(1)}x ${site > o ? 'slower' : 'faster'} to watch.`;
+}
+
 /** The median of `xs` (non-empty). */
 export function median(xs: number[]): number {
   const s = [...xs].sort((a, b) => a - b);

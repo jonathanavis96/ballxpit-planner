@@ -1,9 +1,10 @@
 """A fixed frame time for one scripted harvest: Unity's Time.captureDeltaTime in the running game (notes/fixed-dt.md).
 
-The one write into the game that is approved (3 Dec 22:1x), for the developer's own game over ssh only: set just
+The one write into the game that is approved (3 Dec 22:1x; for every helper, the .exe included, 4 Dec 05:4x): set just
 before the launch click, written back to 0 after the harvest summary, and on every failure path (the harvest job's
-finally, the agent's hold timer, and the agent's Cleanup on every way it exits). The public helper never does it:
-refused when frozen (ballxpit-helper.exe), in local mode, or over anything but an ssh agent (the agent refuses too).
+finally, the agent's hold timer, and the agent's Cleanup on every way it exits). On by default for every harvest the
+helper aims; config "fixed_frame" (the website's switch) or the request's fixed_frame turns it off. Only through the
+job agent (the player's own PC or ssh).
 
 What is written (UnityPlayer.dll 6000.0.62f1, `UnityEngine.Time::set_captureDeltaTime(System.Single)`, RVA 0xb7e00,
 a leaf): the TimeManager's capture RationalTime, count (int64 at +0x170) = trunc((double)value x 141120000) and the
@@ -12,7 +13,9 @@ numerator and denominator are all non-zero (TimeManager::IsCapturing, 0x504190),
 frame advances by count x timeScale at that rate, whatever the real frame took. The agent writes the count it is
 given, with that rate: the 16 bytes set_captureDeltaTimeRational stores.
 
-Which frame length (choose()): it adapts to the PC. Before the launch the helper measures the frame rate the game
+Which frame length (choose()): the website's "Game frame rate (fps)", the rate it simulates at (the harvest request's
+fps, else config "site_fps", the last one the site sent): dt = 1 / that fps, unsnapped. Without one it adapts to the PC.
+Before the launch the helper measures the frame rate the game
 actually holds (the median of the game's own frame times over ~1 s, read-only memory trace), snaps it to the refresh
 rate it reliably reaches (snap_rate: 60 / 75 / 120 / 144 / 165 / 240 ...), and uses dt = 1 / that rate, count =
 round(dt x 141120000). Without a measurement (the game closed): the helper's last measured frame rate
@@ -51,6 +54,9 @@ LAYOUT = {
 }
 
 MAX_DT = 0.1
+MAX_SLOWER = 4.0         # a default-on rate above this many times the PC's own is not used; the summary wait grows up to it
+MIN_SITE_FPS, MAX_SITE_FPS = 20, 1000   # what the website's "Game frame rate (fps)" field takes
+DEFAULT = "default"      # a harvest's fixed_dt when nothing asked for one: on, and a harvest without it when it cannot be
 # refresh rates a monitor holds (Hz): a measured frame rate snaps to one of these
 REFRESH_RATES = (30, 48, 50, 60, 72, 75, 85, 90, 100, 120, 144, 160, 165, 170, 175, 180, 200, 240, 280, 300, 360, 390,
                  480, 500, 540)
@@ -130,13 +136,42 @@ def from_rate(fps, source, **kw):
     return choice(count_for_rate(hz), source, why, measured_fps=fps, **kw)
 
 
-def choose(host=None, override=None, plan_dt=None, measure_now=True, stored=None, settings=None):
+def check_fps(fps):
+    """The website's frame rate as a float, or None when it sent none."""
+    if fps is None:
+        return None
+    if isinstance(fps, bool) or not isinstance(fps, (int, float)) or not MIN_SITE_FPS <= fps <= MAX_SITE_FPS:
+        raise FixedDtError(f"fps must be a number from {MIN_SITE_FPS} to {MAX_SITE_FPS}, not {fps!r}")
+    return float(fps)
+
+
+def own_rate(stored=None, settings=None):
+    """The refresh rate the helper itself knows for this PC (its stored measurement, else the settings), snapped, or
+    None: what the website's rate is compared with."""
+    from . import framerate
+    fps = framerate.resolve(stored, settings).get("fps")
+    return snap_rate(fps)[0] if fps else None
+
+
+def mismatch(hz, own):
+    """A sentence when the rate used differs from the one the helper knows for this PC by more than SNAP_TOL."""
+    if not hz or not own or abs(hz / own - 1.0) <= SNAP_TOL:
+        return None
+    return f"the frame rate used ({hz:g} fps) is not this PC's own as the helper knows it ({own:g} fps)"
+
+
+def choose(host=None, override=None, plan_dt=None, measure_now=True, stored=None, settings=None, site_fps=None,
+           saved_fps=None):
     """The fixed frame time for a harvest: {count, dt, hz, source, why, ...}, or None when nothing tells it.
-    override (--fixed-dt SECS) > plan_dt (the plan was scored at it) > a measurement now (game running) > the
-    helper's stored measurement (framerate.load, 30 days) > the monitor's refresh (registry settings)."""
-    if override not in (None, "auto"):
+    override (--fixed-dt SECS) > site_fps (the website's, with this request) > plan_dt (the plan was scored at it) >
+    saved_fps (the website's, kept in the config) > a measurement now (game running) > the helper's stored measurement
+    (framerate.load, 30 days) > the monitor's refresh (registry settings)."""
+    if override not in (None, "auto", DEFAULT):
         v = check_value(override)
         return choice(count_for(v), "override", f"--fixed-dt {v!r}")
+    if site_fps is not None:
+        v = check_fps(site_fps)
+        return choice(count_for_rate(v), "site", f"the website simulates at {v:g} fps")
     if plan_dt:
         try:
             v = check_value(plan_dt)
@@ -145,6 +180,9 @@ def choose(host=None, override=None, plan_dt=None, measure_now=True, stored=None
         if v == "auto":
             raise FixedDtError(f"the plan's frame_dt is not a number of seconds: {plan_dt!r}")
         return choice(count_for(v), "plan", f"the plan was scored at {v!r} s")
+    if saved_fps is not None:
+        v = check_fps(saved_fps)
+        return choice(count_for_rate(v), "site", f"the website's frame rate, {v:g} fps")
     notes = []
     if measure_now and host is not None:
         try:
@@ -199,17 +237,14 @@ def check_value(secs):
 
 
 def allowed(host):
-    """None when this host may set it, else why not: only the developer's own game over the ssh agent."""
-    from .config import FROZEN
-    if FROZEN:
-        return "the public helper never sets the frame time"
+    """None when this host may set it, else why not: only the job agent, on the player's own PC (player) or over ssh."""
     if not getattr(host, "agent", False):
         return "needs the job agent (not --no-agent)"
     if getattr(host, "mode", None) == "fake":   # the selftests' pretend game PC
         return None
-    if getattr(host, "mode", None) != "remote" or not getattr(host, "ssh_host", None):
-        return "only over ssh to the developer's own game PC"
-    return None
+    if getattr(host, "player", False) or (getattr(host, "mode", None) == "remote" and getattr(host, "ssh_host", None)):
+        return None
+    return "only through the helper's own agent, on the game PC or over ssh"
 
 
 def _call(host, action, **kw):

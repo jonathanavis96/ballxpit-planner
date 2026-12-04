@@ -185,7 +185,7 @@ function engineOpts(S: Loaded, o: ScoreOpts) {
     // at it. TODO(fps audit): if the code audit finds the score too sensitive to the frame rate (bounce paths that change
     // between e.g. 144 and 165 fps), score each layout as the mean over several rates around this one (the player's
     // rate and its neighbours, or 60 / 144 / 240 when it is unknown) instead of at one rate.
-    fps: o.fps, frameJitter: o.frameJitter, frameDouble: o.frameDouble, frameTriple: o.frameTriple,
+    fps: o.fps, frameJitter: o.frameJitter, frameDouble: o.frameDouble, frameTriple: o.frameTriple, frameDt: o.frameDt ?? undefined,
   };
 }
 
@@ -516,7 +516,7 @@ export function buyOpts(req: BuyNextRequest): Record<string, unknown> {
   return {
     aim: req.aim, harvestsPerHour: req.harvestsPerHour, harvestsPerHourSource: req.harvestsPerHourSource,
     goldPerRun: req.goldPerRun ?? null, steps: req.steps ?? 5, fps: req.fps, frameJitter: req.frameJitter,
-    frameDouble: req.frameDouble, frameTriple: req.frameTriple, fast: true,
+    frameDouble: req.frameDouble, frameTriple: req.frameTriple, frameDt: req.frameDt, fast: true,
     // a gain is what the town makes more; the tile rule's penalty (400 a dead tile) steers the layout search, it is no income
     deadPenalty: 0,
     layout: req.layout, launch: req.launch,

@@ -11,7 +11,7 @@ import { AimSwitch, GuideLegend, HarvestReplayView, NOW_LABEL, newLabel, townByA
 import { Scene, SimWait, Stage } from '../components/Stage';
 import { BuildingIcon, UIIcon } from '../components/Icon';
 import { bdef } from '../lib/appdata';
-import { plural, ruleCount, signedScore, townOf, when } from '../lib/format';
+import { signedScore, townOf, when } from '../lib/format';
 import { aimGuide, evaluateOnce, harvestFor, type HarvestBundle } from '../lib/replay';
 import { useAsync } from '../lib/useAsync';
 import { forgetFound } from '../lib/foundStore';
@@ -324,12 +324,14 @@ export function Optimise() {
     );
   }
 
-  const pe = prop.evaluation;
+  // the engine scores the save at the proposal's launch (pe.save); every figure shown compares with what the town makes
+  // now at its own launch, the Town sheet's number (saveEval; the maintainer's decision, 4 Dec)
+  const pe = saveEval.value ? { ...prop.evaluation, save: saveEval.value.score } : prop.evaluation;
   const before: Evaluation = { ...pe, score: pe.save };
-  // better: the search's own score (value, layout-rule penalties and moves); gain: what the town makes
-  const better = pe.score.total - pe.save.total;
-  const gain = townOf(pe.score) - townOf(pe.save);
-  const fixed = ruleCount(pe.save) - ruleCount(pe.score);
+  // better: the search's own score (value, layout-rule penalties and moves), both at its launch; gain: what the town
+  // makes an hour, against now
+  const better = prop.evaluation.score.total - prop.evaluation.save.total;
+  const gain = saveEval.value ? townOf(pe.score) - townOf(pe.save) : null;
   const guide = repAfter.value ? aimGuide(repAfter.value) : null;
   const propLaunch = proposalLaunch(prop);
 
@@ -339,8 +341,9 @@ export function Optimise() {
         <div class="proposal-title">
           {prop.stopped ? <p class="muted">Stopped early: the best layout found until then.</p> : null}
           <h1 tabIndex={-1}>{better <= 0.05 ? 'Nothing better turned up this time'
-            : gain > 0.05 ? <>A better town: <span class="up">{signedScore(gain)}</span> {pe.econ ? 'gold equivalents an hour' : 'points'}</>
-            : fixed > 0 ? <>A better layout: {plural(fixed, 'layout rule problem')} fixed</> : 'A better layout'}</h1>
+            : gain == null && !saveEval.error ? 'Comparing with your town now…'
+            : gain != null && gain > 0.05 ? <>A better town: <span class="up">{signedScore(gain)}</span> {pe.econ ? 'gold equivalents an hour' : 'points'}</>
+            : 'A better layout'}</h1>
           {townByAim.error || repAfter.error || repBefore.error ? <p class="error">{townByAim.error ?? repAfter.error ?? repBefore.error}</p> : null}
         </div>
         <ResultActions prop={prop} />
@@ -370,7 +373,7 @@ export function Optimise() {
             ) : <p class={repAfter.error ? 'error' : 'muted pad'}>{repAfter.error ?? 'Working out the aim…'}</p>
           ) : (
             repBefore.value && repAfter.value ? (
-              <HarvestReplayView map={m} overlays={overlays.value} gain={pe} own={saveEval.value ? townOf(saveEval.value.score) : null} sides={[
+              <HarvestReplayView map={m} overlays={overlays.value} gain={saveEval.value ? pe : null} sides={[
                 { key: 'before', label: NOW_LABEL, rep: repBefore.value.replay, buildings: m.buildings },
                 { key: 'after', label: newLabel('search'), rep: repAfter.value.replay, buildings: pe.buildings },
               ]} />

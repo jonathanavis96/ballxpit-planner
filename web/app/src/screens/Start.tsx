@@ -145,7 +145,7 @@ export function Start() {
                 <p><b>Connected{helper.value?.mock ? ' to the simulated helper (the demo: no helper is running and nothing is written)' : ''}.</b> Save: <code>{helperStatus.value.save_path}</code>, last written {when(helperStatus.value.save_mtime)}. The game is {helperStatus.value.game_running ? 'running' : 'closed'}.</p>
                 {helperStatus.value.update && !helper.value?.mock ? <HelperUpdateRow u={helperStatus.value.update} /> : null}
                 <div class="row">
-                  <button type="button" class="btn btn-primary" disabled={busy} onClick={(e) => { e.stopPropagation(); void fromGame(); }}>{busy ? 'Reading…' : 'Load the save from the game'}</button>
+                  <button type="button" class="btn" disabled={busy} onClick={(e) => { e.stopPropagation(); void fromGame(); }}>{busy ? 'Reading…' : 'Load the save from the game'}</button>
                   <button type="button" class="btn btn-quiet" onClick={(e) => { e.stopPropagation(); if (demo.value) setDemoMode('manual'); else forgetHelper(); }}>Disconnect</button>
                 </div>
               </div>
@@ -153,7 +153,7 @@ export function Start() {
               <p class="helper-pairing" role="status">Connecting to the helper on this PC…{lnaHint ? ' If the browser asks to let this site access apps on this device, click Allow.' : ''}</p>
             ) : (
               <div class="helper-get">
-                <a class="btn btn-primary btn-l" href={HELPER_EXE_URL} download="ballxpit-helper.exe" onClick={(e) => { e.stopPropagation(); pick('auto'); }}>
+                <a class="btn btn-l" href={HELPER_EXE_URL} download="ballxpit-helper.exe" onClick={(e) => { e.stopPropagation(); pick('auto'); }}>
                   <UIIcon name="download" /> Download the helper (.exe, Windows)
                 </a>
                 {lnaHint && !helperError.value ? <p class="hint helper-lna">{lnaHint}</p> : null}

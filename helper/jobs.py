@@ -269,6 +269,8 @@ class Game:
         self._userdata = cfg.get("steam_userdata")
         self.game_lock = threading.Lock()
         self.local_agent = _local_agent if os.name == "nt" else None  # on_screen's agent (tests set their own)
+        self.remote_agent = None  # remote mode: () -> an AgentHost over ssh (__main__ serve sets it)
+        self.config_path = None   # where set_fixed_frame keeps the site's choices (serve sets it; None: this run only)
         self.jobs = {}
         self.current = None
 
@@ -327,7 +329,34 @@ class Game:
                 "save_path": self.save_path(), "save_mtime": save.get("mtime"), "save_sha1": save.get("sha1"),
                 "cloud_synced": synced, "backups": len(self.backups()),
                 "job": self.current.id if self.current and self.current.status == "running" else None,
-                "frame_rate": self.frame_rate()}
+                "frame_rate": self.frame_rate(), "fixed_frame": self.fixed_frame()}
+
+    def fixed_frame(self):
+        """The fixed frame time (helper/fixeddt.py) for the website: whether a harvest from here can have it, the switch,
+        and the frame rate the site last sent (None: none). The game's code is checked by the harvest itself."""
+        can = bool(getattr(self.host, "agent", False) or self.local_agent or self.remote_agent)
+        return {"available": can, "on": bool(self.cfg.get("fixed_frame", True)), "fps": self.cfg.get("site_fps")}
+
+    def set_fixed_frame(self, body):
+        """POST /api/fixedframe {"on": bool, "fps": number | null} (either): kept in the config, what is missing stays."""
+        from . import config, fixeddt
+        new = {}
+        if "on" in body:
+            if not isinstance(body["on"], bool):
+                raise save_layout.SaveError("\"on\" must be true or false")
+            new["fixed_frame"] = body["on"]
+        if "fps" in body:
+            try:
+                new["site_fps"] = fixeddt.check_fps(body["fps"])
+            except fixeddt.FixedDtError as e:
+                raise save_layout.SaveError(str(e))
+        if not new:
+            raise save_layout.SaveError("body needs \"on\" or \"fps\"")
+        for k, v in new.items():
+            self.cfg[k] = v
+            if self.config_path:
+                config.set_value(k, v, self.config_path)
+        return self.fixed_frame()
 
     _frame_lock = threading.Lock()
     FRAME_SETTINGS_TTL = 300  # s: the game's frame settings are read from the registry at most this often
@@ -448,6 +477,16 @@ class Game:
         return self.start("apply", lambda job: self.on_screen(
             job, lambda g: g.run_apply(job, plan, target, types, relaunch, done_escape=done_escape)), {"relaunch": relaunch})
 
+    def screen_options(self, g, o):
+        """The options of a harvest on on_screen's Game: a player's own PC (harvest.player_options), or remote mode's ssh
+        agent, where the site's jobs press no Esc at the end (they never could: no agent, controls.done_escape false)."""
+        from . import harvest
+        if g is self:
+            return o
+        return harvest.player_options(o) if g.host_is_player else dict(o, done_escape=False)
+
+    host_is_player = False  # on_screen's Game on a player's own PC (harvest.player_options)
+
     def start_harvest(self, plan, opts=None, fixed_dt=None):
         """The harvest job (helper/harvest.py). opts: see harvest.DEFAULTS. fixed_dt: the command line's --fixed-dt
         (helper/fixeddt.py), never from the HTTP API's options."""
@@ -464,23 +503,27 @@ class Game:
         o = harvest.with_fixed_dt(harvest.options(opts), fixed_dt)
         harvest.validate(plan, o)  # a plan without a usable launch is rejected before anything is touched
         return self.start("harvest", lambda job: self.on_screen(
-            job, lambda g: harvest.run(g, job, plan, harvest.player_options(o) if g is not self else o)), dict(o))
+            job, lambda g: harvest.run(g, job, plan, self.screen_options(g, o)), remote=True), dict(o))
 
-    def on_screen(self, job, fn):
+    def on_screen(self, job, fn, remote=False):
         """fn(game) with the game's screen read and clicked through the job agent (helper/agent.py): any window size,
         any monitor, any scaling. In local mode on Windows (a player's own PC) the host is plain PowerShell, whose
         captures are the maintainer's 2560 x 1509 game monitor, so a job that looks at the screen starts the agent for itself;
-        when it cannot start, the job goes on as before and says so. Any other host already is what it should be."""
-        if self.host.mode != "local" or getattr(self.host, "agent", False) or not self.local_agent:
+        when it cannot start, the job goes on as before and says so. A harvest (remote=True) of the served
+        helper in remote mode does the same over ssh (remote_agent), as the command line's harvests do. Any other host already is what it should be."""
+        start = self.local_agent if self.host.mode == "local" else self.remote_agent if remote else None
+        if getattr(self.host, "agent", False) or not start:
             return fn(self)
         try:
-            host = self.local_agent()
+            host = start()
         except Exception as e:
             job.log(f"the screen agent did not start ({type(e).__name__}: {e}); going on without it (it reads a "
                     "2560 x 1440 game window only)")
             return fn(self)
         g2 = Game(self.cfg, host, sleep=self.sleep, jobs_dir=self.jobs_dir)
         g2.backup_dir = self.backup_dir
+        g2.host_is_player = self.host.mode == "local"
+        g2.auto = getattr(self, "auto", None)  # pause.done_signal asks whether the auto-harvest is on
         try:
             return fn(g2)
         finally:

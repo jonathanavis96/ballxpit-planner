@@ -21,6 +21,10 @@ const BASE_SPEED: f64 = 5.0;
 const ACCEL: f64 = 0.2;
 const MAX_SPEED: f64 = 100.0;
 pub const PICKUP: f64 = 0.125;
+/// The pickup circle reaches this much further (Box2D's polygon skin, b2TestOverlap with radii): two fixed-dt harvests
+/// graze a wheat tile between 0.125 and 0.135 and the game takes it, or stays in touch with it (notes/sim-trace.md).
+/// Only in the f32 mode: the 64-bit scoring keeps 0.125.
+pub const PICKUP_SKIN: f64 = 0.01;
 pub const SKIN: f64 = 0.001;
 const MAX_SUBSTEPS: i32 = 10;
 const WHEAT_BOX: f64 = 0.9;
@@ -1117,7 +1121,7 @@ pub fn pack(field: &Field, crew: &[Worker], stock: Option<&Stock>, clock_extra: 
             BASE_SPEED * speed_mult * w.speed_mult
         };
         p.w_mult[q] = w.speed_mult;
-        p.w_pick[q] = w.pickup;
+        p.w_pick[q] = w.pickup + if field.exact_f32 { PICKUP_SKIN } else { 0.0 };
         for c in 1..=4 {
             let f = faster(c);
             let fb = hu_bonus(f, g(f));
@@ -1929,6 +1933,9 @@ pub fn run_full(
     const FORCE_RAISE_LAG: usize = 48;
     let mut own_take: Vec<usize> = if alive_force.is_empty() { Vec::new() } else { vec![usize::MAX; n] };
     let mut fi = 0usize;
+    if p.exact32 && launch_frames.first() == Some(&0) {
+        clock -= frames.first().copied().unwrap_or(0.0); // the frame before the replay's first one
+    }
     let mut roll_i = 0usize;
     let walls = !p.wl.is_empty();
     // Pack.tick: the town ticks on the world clock (towntick.rs) before the frame's movement (WorldTimeMgr.Update runs
@@ -2721,7 +2728,11 @@ pub fn run_full(
             }
         }
         t += dt;
-        clock -= dt;
+        // the game's clock starts in the frame before the first launch (four fixed-dt traces: its last frame is then the
+        // trace's to the frame); on recorded launch frames it waits for that one
+        if launch_frames.first().map(|&f| fi >= f).unwrap_or(true) {
+            clock -= dt;
+        }
         if end_frame.map(|e| fi > e).unwrap_or(clock <= 0.0) {
             for q in 0..bx.len() {
                 ends[bw[q]] = t;

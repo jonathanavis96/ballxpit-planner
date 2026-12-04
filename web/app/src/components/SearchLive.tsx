@@ -4,6 +4,8 @@
 import type { AimMode, MapInfo, SearchProgress } from '../engine';
 import { num, score } from '../lib/format';
 import { BuildingIcon } from './Icon';
+import { useEffect, useState } from 'preact/hooks';
+import { readyHelper, helperStatus } from '../state';
 
 export interface Sample { t: number; iters: number; harvests: number; best: number }
 
@@ -38,8 +40,30 @@ function Spark({ h, budgetMs }: { h: Sample[]; budgetMs: number }) {
   );
 }
 
+/** This PC's CPU use from the helper while a search runs (GET /api/cpu, every 2 s). Nothing without a helper; an
+ *  older helper without the route is asked three times, then left alone. */
+function useHostCpu(running: boolean): number | null {
+  // only a helper that says it has the route is asked: an older one would answer 404s into the console
+  const h = helperStatus.value?.cpu ? readyHelper.value : null;
+  const [pct, setPct] = useState<number | null>(null);
+  useEffect(() => {
+    if (!running || !h) { setPct(null); return; }
+    let alive = true, misses = 0, timer: ReturnType<typeof setTimeout> | undefined;
+    const tick = async () => {
+      const c = await h.cpu().catch(() => null);
+      if (!alive) return;
+      if (c) { misses = 0; setPct(c.percent); } else { setPct(null); misses++; }
+      if (misses < 3) timer = setTimeout(tick, 2000);
+    };
+    void tick();
+    return () => { alive = false; if (timer) clearTimeout(timer); };
+  }, [running, h]);
+  return pct;
+}
+
 export function SearchLive({ p, h, running, aim, map }: { p: SearchProgress | null; h: Sample[]; running: boolean; aim: AimMode; map: MapInfo }) {
   const pct = p ? Math.min(100, (p.elapsedMs / p.budgetMs) * 100) : 0;
+  const cpu = useHostCpu(running);
   const lay = rate(h, (s) => s.iters), hv = rate(h, (s) => s.harvests);
   const perLayout = p && p.iters > 0 && p.harvests != null ? p.harvests / p.iters : null;
   const first = h.find((s) => isFinite(s.best));
@@ -86,10 +110,19 @@ export function SearchLive({ p, h, running, aim, map }: { p: SearchProgress | nu
         <Spark h={h} budgetMs={p?.budgetMs ?? 1} />
       </div>
 
+      {cpu != null ? (
+        <div class="live-cpu">
+          <span>This PC: {Math.round(cpu)}% CPU</span>
+          <div class="meter" role="progressbar" aria-label="This PC's CPU use" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(cpu)}>
+            <span style={{ transform: `scaleX(${Math.min(100, Math.max(0, cpu)) / 100})` }} />
+          </div>
+        </div>
+      ) : null}
+
       <dl class="live-grid">
         <div><dt>Layouts tried</dt><dd><b>{p ? num(p.iters) : '…'}</b><span>{perSec(lay)}</span></dd></div>
         <div><dt>Harvests simulated</dt><dd><b>{p?.harvests != null ? num(p.harvests) : '…'}</b><span>{perSec(hv)}</span></dd></div>
-        <div><dt>Cores in use</dt><dd><b>{p?.searches ?? '…'}</b><span>{p?.cores ? `of ${p.cores}, one search each` : ''}</span></dd></div>
+        <div><dt>Cores in use</dt><dd><b>{p?.searches ?? '…'}</b><span>{p?.cores ? `of ${p.cores} cores, one search each` : ''}</span></dd></div>
         <div><dt>Harvests per layout</dt><dd><b>{perLayout != null ? perLayout.toFixed(perLayout >= 10 ? 0 : 1) : '…'}</b><span>{aim === 'scripted' ? 'exact aim' : 'aim spread'}</span></dd></div>
       </dl>
 

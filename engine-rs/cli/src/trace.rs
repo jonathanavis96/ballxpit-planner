@@ -36,7 +36,7 @@ fn ev_name(kind: u8) -> &'static str {
     EV_KINDS.get(kind as usize).copied().unwrap_or("inside")
 }
 
-fn ev_json(e: &TraceEv) -> Value {
+pub(crate) fn ev_json(e: &TraceEv) -> Value {
     match e.kind {
         0 => json!(["launch", e.t, e.w, e.a]),
         1 => json!(["hit", e.t, e.w, e.s]),

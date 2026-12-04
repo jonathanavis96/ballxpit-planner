@@ -1762,14 +1762,13 @@ public static class BxpAgent {
   }
 
   // ------------------------------------------------------------------------------------------- fixed frame time
-  // The one write into the game that is approved (3 Dec 22:1x), for his own game only: Unity's native
+  // The one write into the game that is approved (3 Dec 22:1x; for every helper, 4 Dec 05:4x): Unity's native
   // Time.captureDeltaTime, set just before a scripted harvest's launch and written back to 0 after (helper/fixeddt.py,
   // notes/fixed-dt.md). The setter UnityEngine.Time::set_captureDeltaTime (UnityPlayer.dll) stores a RationalTime in
   // the TimeManager and nothing else: count (int64) = trunc((double)value x 141120000), then the rate 141120000 / 1
   // (two uint32). The agent finds the setter by its bytes (the signature comes with the request; exactly one match in
   // the module's .text), takes the TimeManager global from its own instruction, checks the rate constant, that the
-  // getter reads the same global, and that timeScale is 1; anything else is refused. Never in local mode (the public
-  // helper's agent). The previous 16 bytes are kept and written back by "restore", by the hold timer, and in Cleanup()
+  // getter reads the same global, and that timeScale is 1; anything else is refused. The previous 16 bytes are kept and written back by "restore", by the hold timer, and in Cleanup()
   // on every way out (bye, connection closed, idle, max lifetime, fatal).
   [DllImport("kernel32.dll", SetLastError = true)] static extern bool WriteProcessMemory(IntPtr h, IntPtr addr, byte[] buf, IntPtr size, out IntPtr written);
   const uint PROCESS_VM_OPERATION = 0x0008, PROCESS_VM_WRITE = 0x0020;
@@ -1876,7 +1875,6 @@ public static class BxpAgent {
     r[prefix + "value"] = num == 0 ? 0.0 : (double)(float)((double)c * ((double)den / (double)num));  // as the getter
   }
   static byte[] CaptureDt(Dictionary<string, object> q, Dictionary<string, object> r) {
-    if (string.IsNullOrEmpty(TaskName)) throw new Exception("refused: the fixed frame time is for the developer's own game only (not in local mode)");
     string action = Str(q, "action", "get");
     lock (CapLock) try {
       bool force = action == "restore" && Bool(q, "force", false);

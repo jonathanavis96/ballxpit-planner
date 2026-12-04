@@ -32,6 +32,8 @@ export interface ScoreOpts {
    *  measured defaults (0.082 / 0.001, a 240 Hz VSync player). */
   frameDouble?: number;
   frameTriple?: number;
+  /** Every frame exactly this long (seconds): a harvest at a fixed frame time (wasm frameDtForRate). Unset: fps. */
+  frameDt?: number | null;
   scaffold?: number[];
   planned?: string[];
   extraChunks?: [number, number][];
@@ -442,7 +444,7 @@ export interface BuyNextView {
 /** goldPerRun: the Upgrades sheet's "Gold per run" setting (null: the save's average, total gold ever / battles). */
 export interface BuyNextRequest { aim: AimMode; harvestsPerHour: number; harvestsPerHourSource: string; goldPerRun?: number | null; steps?: number;
   /** the game's frame rate, frame-time jitter and doubled / tripled frame shares to simulate at (ScoreOpts) */
-  fps?: number; frameJitter?: number; frameDouble?: number; frameTriple?: number;
+  fps?: number; frameJitter?: number; frameDouble?: number; frameTriple?: number; frameDt?: number;
   /** the page's layout ([id, x, y, rotation]) and launch, where they are not the save's */
   layout?: [number, number, number, number][]; launch?: WorldLaunch }
 /** The parts of a Buy next run, in order. */

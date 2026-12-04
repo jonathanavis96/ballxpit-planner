@@ -40,6 +40,9 @@ DEFAULTS = {
     "menu": None,                # override parts of host.MENU_DEFAULT (row heights, thresholds, click_at)
     "auto_harvest": False,       # the auto-harvest (helper/autoharvest_player.py): OFF unless the player switches it
                                  # on in the website's Fully automated mode
+    "fixed_frame": True,         # every harvest the helper aims runs at a fixed frame time (helper/fixeddt.py); the
+                                 # website's switch
+    "site_fps": None,            # the website's "Game frame rate (fps)", as it last sent it: that frame time's rate
     "overlay": True,             # the panel on top of the game that says what a job is doing (helper/overlay.py)
     "auto_update": True,         # the .exe downloads a newer signed version and restarts into it between jobs
                                  # (helper/update.py); false: it only says one is available

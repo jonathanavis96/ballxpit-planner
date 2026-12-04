@@ -7,11 +7,11 @@
 // (components/HarvestJob).
 import { useEffect, useState } from 'preact/hooks';
 import { engine, type PlanCheck } from '../engine';
-import { HARVEST_NOW, HelperError, type AutoHarvestStatus, type Helper, type HelperStatus } from '../helper/client';
+import { HelperError, type AutoHarvestStatus, type Helper, type HelperStatus } from '../helper/client';
 import { fmtSecs, harvestBlocker, harvestPlan, jobSeconds } from '../lib/harvestJob';
 import { HELPER_EXE_URL } from '../lib/links';
 import { setDemoMode } from '../lib/demo';
-import { currentPlan, demo, evaluation, go, helperJob, helperStatus, jobToFollow, layout, loadError, loadFromHelper, loading, map, original, planned, playMode, readyHelper, route, setPlayMode, trackJob, tuned } from '../state';
+import { currentPlan, demo, evaluation, go, harvestOptions, helperJob, helperStatus, jobToFollow, layout, loadError, loadFromHelper, loading, map, original, planned, playMode, readyHelper, route, setPlayMode, trackJob, tuned } from '../state';
 import { autoHarvest, autoHarvestLine, setAutoHarvestOn, useAutoHarvestPoll } from './AutoHarvest';
 import { HarvestJob } from './HarvestJob';
 import { HelperSteps } from './HelperSteps';
@@ -31,13 +31,13 @@ export function controlStates(h: Helper | null, st: HelperStatus | null): { harv
 /** What each control does, in a sentence, for the prompt a press opens without a helper. */
 export const WHAT: Record<'harvest' | 'newlayout' | 'auto', { title: string; short: string; does: string; notOffered: string }> = {
   harvest: { title: 'Harvest now', short: 'The free helper on your game PC harvests for you, aimed exactly.',
-    does: 'The helper on your game PC writes the layout on screen and its launch into your save (after a full backup), starts the game, aims exactly and launches the harvest, then shows what came in against the forecast.',
+    does: 'The helper backs up your save, writes this layout and its launch, starts the game, aims and harvests, then shows what came in.',
     notOffered: '' },
   newlayout: { title: 'New layout + harvest', short: 'The free helper on your game PC finds a better layout, puts it in the game and harvests.',
     does: 'The helper saves and closes the game, searches a new layout on that save, writes it, starts the game and harvests it, all in one go.',
     notOffered: 'This helper cannot search a layout itself (that needs the planner\'s source checkout on the game PC). Find one on the Optimise sheet instead, then press Harvest now.' },
   auto: { title: 'Auto-harvest', short: 'The free helper on your game PC harvests by itself while you are away.',
-    does: 'Harvests by itself when nobody has touched the game PC for 10 minutes, the game is the window in front and a harvest is ready: the town as it is, from its own last launch. It moves and spends nothing, and any key, mouse move or controller input stops it. Off until you turn it on.',
+    does: 'When nobody has touched the game PC for 10 minutes and a harvest is ready, it harvests the town as it is. It moves and spends nothing; any key or mouse move stops it.',
     notOffered: 'This helper cannot run the auto-harvest on its PC, so there is nothing to switch.' },
 };
 
@@ -169,6 +169,17 @@ export function GameControls() {
     setOpen(true);
   };
   const close = () => { setAsk(null); setInfo(null); setOpen(false); setError(null); };
+  // Escape closes the panel, as the X does; a how-to-get-the-helper prompt also goes when the page changes or a save
+  // opens (it stayed over every sheet before)
+  useEffect(() => {
+    if (!open) return;
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
+    addEventListener('keydown', k);
+    return () => removeEventListener('keydown', k);
+  }, [open]);
+  const sheet = route.value;
+  const town = map.value;
+  useEffect(() => { if (info) close(); }, [sheet, town]);
   const follow = async (id: string) => {
     if (!h) return;
     setLost(null);
@@ -255,7 +266,7 @@ export function GameControls() {
               {blocker ? <p class="hn-why">{blocker}{!reading && playMode.value !== 'auto' ? <> <button type="button" class="btn btn-s" onClick={() => (demo.value ? setDemoMode('auto') : setPlayMode('auto'))}>Switch to Fully automated</button></> : null}</p> : null}
               <div class="row">
                 <button type="button" class="btn btn-primary" disabled={!!blocker}
-                  onClick={() => begin(() => h.harvest(harvestPlan(currentPlan(), evaluation.value), HARVEST_NOW))}>Yes, harvest</button>
+                  onClick={() => begin(() => h.harvest(harvestPlan(currentPlan(), evaluation.value), harvestOptions()))}>Yes, harvest</button>
                 <button type="button" class="btn" onClick={close}>Not now</button>
               </div>
             </div>

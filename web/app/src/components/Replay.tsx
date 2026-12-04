@@ -22,16 +22,14 @@ export const newLabel = (from: 'search' | 'search-edited' | 'edits') => (from ==
 const RATES: [string, string, string][] = [['wheat_h', 'kWheat', 'Wheat'], ['wood_h', 'kWood', 'Wood'], ['stone_h', 'kStone', 'Stone'], ['gold_h', 'kGold', 'Gold']];
 
 /** Above the two replays: what the town makes an hour now and with the new layout, and each resource's change. */
-export function ReplayGain({ ev, own }: { ev: Evaluation;
-  /** what the save makes at its own launch (the aim panel's "was"), when known */
-  own?: number | null }) {
+/** `ev.save` is what the town makes now, at its own launch (the Town sheet's figure). */
+export function ReplayGain({ ev }: { ev: Evaluation }) {
   const was = townOf(ev.save), now = townOf(ev.score), d = now - was;
   const a = new Map(ev.score.metrics.map((m) => [m.key, Number(m.value)])), b = new Map(ev.save.metrics.map((m) => [m.key, Number(m.value)]));
   return (
     <div class="replay-gain" role="group" aria-label="What the new layout gains">
       <p class="rg-main"><span class="stat-label">{ev.econ ? 'Town value an hour' : 'Layout score'}</span>
         <span class="was">{score(was)}</span> <UIIcon name="next" size={14} /> <b>{score(now)}</b> <span class={d >= 0 ? 'up' : 'down'}>{signedScore(d)}{ev.econ ? ' gold eq.' : ''}</span></p>
-      {own != null && Math.abs(own - was) >= 0.5 ? <p class="muted">Both at the new layout's launch. At your save's own launch, your town makes {score(own)} now.</p> : null}
       <ul>
         {RATES.filter(([k]) => a.has(k)).map(([k, res, label]) => {
           const x = b.get(k) ?? 0, y = a.get(k)!, dd = y - x;
@@ -45,7 +43,7 @@ export function ReplayGain({ ev, own }: { ev: Evaluation;
 
 /** What the figures under each replay count: so far / by the end of this one harvest. */
 function CounterKey() {
-  return <p class="counter-key">Under each map, for this one harvest: <b>so far</b> / total by the end. Bounces: hits on buildings. Out: workers still flying / workers sent.</p>;
+  return <p class="counter-key"><b>so far</b> / by the end</p>;
 }
 
 const RES_ORDER: [string, string][] = [['kWheat', 'wheat'], ['kWood', 'wood'], ['kStone', 'stone'], ['kGold', 'gold'], ['bp', 'build points']];
@@ -53,7 +51,7 @@ const SPEEDS = [0.5, 1, 2];
 
 /** One or two harvests on a shared clock: workers launch, bounce, speed up, empty tiles (which then let them
  *  through), fill scaffolds and mine gold, with running totals under each. */
-export function HarvestReplayView({ map, sides, overlays, gain, own }: { map: MapInfo; sides: ReplaySide[]; overlays: Overlays; gain?: Evaluation | null; own?: number | null }) {
+export function HarvestReplayView({ map, sides, overlays, gain }: { map: MapInfo; sides: ReplaySide[]; overlays: Overlays; gain?: Evaluation | null }) {
   const dur = Math.max(...sides.map((s) => s.rep.duration), 0.1);
   const [speed, setSpeed] = useState(1);
   const clock = useClock(dur, speed);
@@ -66,7 +64,7 @@ export function HarvestReplayView({ map, sides, overlays, gain, own }: { map: Ma
 
   return (
     <div class={`replay sides-${sides.length}`}>
-      {gain ? <ReplayGain ev={gain} own={own} /> : null}
+      {gain ? <ReplayGain ev={gain} /> : null}
       {sides.length > 1 ? (
         <div class="seg replay-pick" role="radiogroup" aria-label="Which harvest to show (narrow screens)">
           {sides.map((s, i) => (
@@ -119,7 +117,7 @@ export function HarvestReplayView({ map, sides, overlays, gain, own }: { map: Ma
         </div>
         <p class="transport-caption">
           <span class="step-no">{clock.t.toFixed(1)} s</span>
-          {' '}One exact launch, with what each tile holds in your save{sides[0].rep.stockFrom === 'model' ? ' (modelled stock)' : ''}. Workers in launch order:{' '}
+          {sides[0].rep.stockFrom === 'model' ? ' (modelled stock)' : ''}{' '}
           {sides[sides.length - 1].rep.workers.map((w, i) => (
             <span key={w.char} class="worker-chip"><i style={{ background: WORKER_COLOURS[i % WORKER_COLOURS.length] }} />{w.name}</span>
           ))}

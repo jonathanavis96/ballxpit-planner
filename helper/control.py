@@ -56,7 +56,9 @@ def start_new_layout(game, opts=None):
     o = harvest.options({"apply_layout": True, "launch_if_closed": True, "trim": True, "done_escape": True,
                          "dry_run": bool(opts.get("dry_run"))})
     search = dict(now.SEARCH_DEFAULTS)
-    return game.start("now", lambda j: now.run(game, j, None, o, search), dict(o, search=search))
+    return game.start("now", lambda j: game.on_screen(
+        j, lambda g: now.run(g, j, None, game.screen_options(g, o), search), remote=True) if game.host.mode == "remote"
+        else now.run(game, j, None, o, search), dict(o, search=search))
 
 
 # ------------------------------------------------------------------------------------------------ the recording

@@ -360,6 +360,7 @@ class PlayerAutoHarvest:
             host = self.start_agent()
             try:
                 g2 = Game(self.game.cfg, host, sleep=self.game.sleep, jobs_dir=self.game.jobs_dir)
+                g2.host_is_player = True
                 guard_host(host, switched_off=lambda: not self.on, where="the website's Auto-harvest switch")
                 host.call("guard", on=True)
                 host.guard_armed = True

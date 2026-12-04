@@ -55,11 +55,11 @@ use std::time::Instant;
 /// opts frame_dt, a fixed frame time (ScoreCtx.frame_dt).
 pub(crate) fn cmd_caps() -> i32 {
     println!("{}", json!({"protocol": PROTOCOL, "rules": RULES, "multi_seed": true, "strategy_seeds": seed_hook::AVAILABLE, "named_seeds": seed_hook::AVAILABLE,
-        "frame_rate": true, "frame_dt": true, "zone_seeds": seed_hook::AVAILABLE, "ruin": true, "seed_temp": true, "preview": 1}));
+        "frame_rate": true, "frame_dt": true, "sim": true, "zone_seeds": seed_hook::AVAILABLE, "ruin": true, "seed_temp": true, "preview": 1}));
     0
 }
 
-fn launch_of(v: &Value) -> Launch {
+pub(crate) fn launch_of(v: &Value) -> Launch {
     Launch {
         x: v[0].as_f64().unwrap(),
         aim: [v[1][0].as_f64().unwrap(), v[1][1].as_f64().unwrap()],
@@ -67,7 +67,7 @@ fn launch_of(v: &Value) -> Launch {
     }
 }
 
-fn blds_of(v: &Value) -> Vec<Bld> {
+pub(crate) fn blds_of(v: &Value) -> Vec<Bld> {
     v.as_array()
         .expect("a building list")
         .iter()
@@ -104,7 +104,7 @@ enum Prog<'a> {
 }
 
 /// The scoring context of a request's opts `o` (layout.py's CONF opts) at `launch`.
-fn ctx_of(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, o: &Value, launch: &Launch) -> ScoreCtx {
+pub(crate) fn ctx_of(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, o: &Value, launch: &Launch) -> ScoreCtx {
     let save_launch = launch_of(&rq["save_launch"]);
     let f = |k: &str| o.get(k).and_then(|x| x.as_f64());
     let staff = o.get("staff").and_then(|s| s.as_object()).map(|m| {

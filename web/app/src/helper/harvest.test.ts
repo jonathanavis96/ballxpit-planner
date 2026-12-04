@@ -88,6 +88,12 @@ describe('the real helper client', () => {
     expect(JSON.parse(hits[0].body).options).toEqual({ apply_layout: true, launch_if_closed: true });
   });
 
+  it('sends the rate the page simulates at and the fixed frame time, never an exact time', async () => {
+    const h = realHelper('tok', base);
+    await h.harvest(PLAN, { ...HARVEST_NOW, fixed_frame: true, fps: 144, fixed_dt: 0.004 } as unknown as typeof HARVEST_NOW);
+    expect(JSON.parse(hits[0].body).options).toEqual({ apply_layout: true, launch_if_closed: true, fixed_frame: true, fps: 144 });
+  });
+
   it('a busy helper answers with the running job, a refused plan with the helper\'s own words', async () => {
     postStatus = 409;
     await expect(realHelper('tok', base).harvest(PLAN, HARVEST_NOW)).rejects.toMatchObject({ code: 'busy', job: 'other' });

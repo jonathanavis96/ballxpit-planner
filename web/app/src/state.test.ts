@@ -36,8 +36,23 @@ describe('accepting a proposal', () => {
     S.acceptProposal(proposal);
     expect(S.layout.value[7]).toEqual({ x: 17, y: 9, rot: 0 });
     expect(S.scoreOpts()).toMatchObject({ launch, staff: { 900: 'kCogitator' } });
-    await vi.waitFor(() => expect(evaluate).toHaveBeenCalled());
-    expect(evaluate.mock.lastCall).toMatchObject([S.layout.value, proposal.planned, { launch, staff: { 900: 'kCogitator' } }]);
+    // the editor's layout at the proposal's launch (then the save at its own launch, for "the save": the test below)
+    await vi.waitFor(() => expect(evaluate.mock.calls.some((c) => (c[2] as { launch?: unknown }).launch)).toBe(true));
+    expect(evaluate.mock.calls.find((c) => (c[2] as { launch?: unknown }).launch)).toMatchObject([S.layout.value, proposal.planned, { launch, staff: { 900: 'kCogitator' } }]);
+  });
+
+  it('"the save" stays what the town makes now at its own launch (one number on every sheet)', async () => {
+    // the engine scores the save at whatever launch it is asked for: 200 at the proposal's, 500 at its own
+    evaluate.mockImplementation(async (...a: unknown[]) => {
+      const at = (a[2] as { launch?: unknown }).launch ? 'proposal' : 'own';
+      return { score: { total: at === 'proposal' ? 900 : 500, metrics: [] }, save: { total: at === 'proposal' ? 200 : 500, metrics: [] } } as unknown as Evaluation;
+    });
+    S.scaffold.value = [4242]; // options no earlier test scored with: evaluateOnce keeps its answers per layout and options
+    try {
+      S.acceptProposal(proposal);
+      await vi.waitFor(() => expect(S.evaluation.value?.score.total).toBe(900));
+      expect(S.evaluation.value?.save.total).toBe(500);
+    } finally { S.scaffold.value = []; evaluate.mockReset(); evaluate.mockImplementation(async () => ({ score: { total: 1, metrics: [] } }) as unknown as Evaluation); }
   });
 
   it('keeps the launch through later hand edits, and puts it in the plan', () => {
@@ -253,5 +268,53 @@ describe('the Done card', () => {
     S.route.value = 'town';
     expect(S.freshDone.value).toBeNull();
     S.helperJob.value = null;
+  });
+});
+
+describe('the fixed frame time', () => {
+  const status = (over: object = {}, mode = 'local', fps: number | null = 240) => ({ version: '0.2.15', mode, game_running: true, save_path: '',
+    save_mtime: 0, save_sha1: '', cloud_synced: true, backups: 0, job: null,
+    frame_rate: fps ? { fps, jitter: 0.002, double: 0.08, triple: 0.001, source: 'settings' } : null,
+    fixed_frame: { available: true, on: true, fps: null, ...over } }) as never;
+  beforeEach(() => { S.fpsOverride.value = null; S.screenFps.value = 144; S.setPlayMode('auto'); });
+  const dt = (hz: number) => Math.fround(Math.round(141120000 / hz) * (1 / 141120000));
+
+  it('the site\'s rate is the one simulated and harvested at, with no jitter or missed frames', () => {
+    S.helperStatus.value = status();
+    expect(S.simFps.value).toEqual({ fps: 144, from: 'screen', jitter: 0, double: 0, triple: 0, dt: dt(144) });
+    expect(S.searchScoreOpts()).toMatchObject({ aim: 'scripted', fps: 144, frameDt: dt(144), frameJitter: 0, frameDouble: 0, frameTriple: 0 });
+    expect(S.harvestOptions()).toMatchObject({ fixed_frame: true, fps: 144 });
+    S.fpsOverride.value = 165;
+    expect(S.simFps.value).toMatchObject({ fps: 165, from: 'yours', dt: dt(165) });
+    expect(S.harvestOptions()).toMatchObject({ fps: 165 });
+  });
+
+  it('the helper\'s own rate only when the site has none, or the game runs on another PC', () => {
+    S.screenFps.value = null;
+    S.helperStatus.value = status({}, 'local', 239.6);
+    expect(S.simFps.value).toMatchObject({ fps: 240, from: 'helper', dt: dt(240) });
+    S.screenFps.value = 60;
+    S.helperStatus.value = status({}, 'remote', 239.6);
+    expect(S.simFps.value).toMatchObject({ fps: 240, from: 'helper' });
+  });
+
+  it('switched off, aimed by hand, or an older helper: simulated and harvested as before', () => {
+    for (const off of [status({ on: false }), status({ available: false })]) {
+      S.helperStatus.value = off;
+      expect(S.simFps.value).toMatchObject({ fps: 240, from: 'helper', double: 0.08 });
+      expect(S.searchScoreOpts().frameDt).toBeUndefined();
+      expect(S.harvestOptions()).toEqual({ apply_layout: true, launch_if_closed: true });
+    }
+    S.helperStatus.value = status();
+    S.setPlayMode('manual');
+    expect(S.simFps.value).toEqual({ fps: 144, from: 'screen' });
+    expect(S.harvestOptions()).toMatchObject({ fixed_frame: true, fps: 144 });
+    S.playMode.value = 'auto'; // aimed by hand in Fully automated: the helper's own unsnapped rate is never sent as the site's
+    S.helperStatus.value = status({}, 'local', 239.6);
+    expect(S.simFps.value).toMatchObject({ fps: 239.6, from: 'helper' });
+    expect(S.harvestOptions()).not.toHaveProperty('fps');
+    S.helperStatus.value = null;
+    S.setPlayMode('auto');
+    expect(S.simFps.value).toEqual({ fps: 144, from: 'screen' });
   });
 });

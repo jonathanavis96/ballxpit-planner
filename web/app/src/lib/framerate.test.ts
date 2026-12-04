@@ -1,6 +1,6 @@
 // The frame rate Manual mode simulates at by default: this screen's refresh rate, measured with requestAnimationFrame.
 import { afterEach, describe, expect, it } from 'vitest';
-import { measureRefreshRate, median, snapRate } from './framerate';
+import { fixedFrameDt, fpsMismatch, measureRefreshRate, median, snapRate } from './framerate';
 
 const g = globalThis as { requestAnimationFrame?: (cb: (t: number) => void) => number };
 const saved = g.requestAnimationFrame;
@@ -33,5 +33,18 @@ describe('frame rate', () => {
   it('gives null without requestAnimationFrame (the engine default then applies)', async () => {
     g.requestAnimationFrame = undefined;
     expect(await measureRefreshRate()).toBeNull();
+  });
+
+  it('the fixed frame length is the game\'s own count read back as a float (helper/fixeddt.py dt_of_count)', () => {
+    expect(fixedFrameDt(240)).toBe(Math.fround(1 / 240));
+    expect(fixedFrameDt(60)).toBe(Math.fround(1 / 60));
+    expect(fixedFrameDt(165)).toBe(Math.fround(855273 * (1 / 141120000)));
+  });
+
+  it('says a helper rate more than 3 % from the site\'s', () => {
+    expect(fpsMismatch(144, 143.1)).toBeNull();
+    expect(fpsMismatch(144, null)).toBeNull();
+    expect(fpsMismatch(144, 240)).toMatch(/240 fps.*not 144.*1\.7x faster/);
+    expect(fpsMismatch(240, 60)).toMatch(/4\.0x slower/);
   });
 });

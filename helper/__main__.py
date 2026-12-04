@@ -103,9 +103,11 @@ def make_parser():
                                                     "read is known to be biased")
     ap.add_argument("--fixed-dt", nargs="?", const="auto", metavar="SECS", help="harvest/now: a fixed frame time for "
                     "the harvest: Unity's Time.captureDeltaTime set in the game just before the launch click and written "
-                    "back to 0 after the summary (helper/fixeddt.py; the developer's own game over ssh only). Bare: "
-                    "1 / the refresh rate this PC holds (measured; now --search scores the plan at it); SECS: that "
-                    "frame time (e.g. 0.0041625)")
+                    "back to 0 after the summary (helper/fixeddt.py). On by default at "
+                    "1 / the website's frame rate (else the one this PC holds; now --search scores the plan at it), and a "
+                    "harvest goes on without it when it cannot be set; with this option it is not launched then. SECS: "
+                    "that frame time (e.g. 0.0041625)")
+    ap.add_argument("--no-fixed-dt", action="store_true", help="harvest/now: no fixed frame time")
     ap.add_argument("--restore", action="store_true", help="fixed-dt: write 0 back")
     ap.add_argument("--set", action="store_true", help="fixed-dt: a launch by hand at a fixed frame time: set it, "
                     "trace, wait for the harvest's save (or --secs), write 0 back and read it back")
@@ -246,6 +248,10 @@ def main(argv=None):
     site = args.site or cfg.get("site_url") or config.DEFAULTS["site_url"]
     from .control import SharedLock
     game.shared_lock = SharedLock.default()  # the maintainer's PC: the site's jobs queue with the loop and the auto-harvest
+    game.config_path = args.config
+    if cfg.get("mode") == "remote":
+        from .agent import make_agent_host
+        game.remote_agent = lambda: make_agent_host(cfg)  # the site's harvests, as the command line's
     updater = update.Updater(cfg, args.config, sys.executable if config.FROZEN else os.path.join(config.HOME_DIR, update.EXE),
                              game.game_lock)
     updater.restart_args = relaunch_args(raw_argv)
@@ -394,6 +400,8 @@ def run_harvest_cli(args):
                 "downloads": not args.no_downloads, "mem_trace": args.mem_trace or None,
                 "read_aim": not args.no_read_aim, "force": args.force,
                 "harvest_wait": max(0.0, args.harvest_wait)}
+        if args.no_fixed_dt:
+            opts["fixed_frame"] = False
         if args.angle_tol is not None:
             opts["angle_tol"] = args.angle_tol
         try:

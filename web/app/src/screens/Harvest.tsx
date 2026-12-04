@@ -78,7 +78,7 @@ export function Harvest() {
       <div class="workspace">
         <Stage label="A harvest of your layout" foot={<ReplayLegend />}>
           {reps.error ? <p class="error">{reps.error}</p> : reps.now ? (
-            <HarvestReplayView map={m} overlays={overlays.value} gain={reps.save ? ev : null} own={townSave.value?.[aimMode.value] ?? null} sides={[
+            <HarvestReplayView map={m} overlays={overlays.value} gain={reps.save ? ev : null} sides={[
               ...(reps.save ? [{ key: 'save', label: NOW_LABEL, rep: reps.save.replay, buildings: m.buildings }] : []),
               { key: 'now', label: reps.save ? newLabel(layoutFrom.value) : 'Your town', rep: reps.now.replay, buildings },
             ]} />

@@ -89,6 +89,7 @@ WorkerHarvestResource 0x180482540, BuildingInst.Harvest)
   - Pass-through upgrades (Woodpecker, Stonepiercer): the tile is harvested and the worker does not bounce.
 """
 import argparse
+import hashlib
 import itertools
 import json
 import math
@@ -216,6 +217,7 @@ class Field:
         import economy
         self.opts = dict(DEFAULT_OPTS, **(opts or {}))
         self.L = layout
+        self.tiles = tiles
         n = len(layout)
         if stage_mask is None:
             stage_mask = sum(1 << i for i, b in enumerate(layout) if not b.planned)
@@ -421,13 +423,15 @@ class Pack:
                  "res", "held", "bps", "need", "eff", "ea", "el", "ex", "eff1", "ea1", "el1", "ex1", "rk1",
                  "f_off", "f_tg", "w_off", "w_idx", "ov", "nw", "w_speed", "w_mult", "town_mult", "w_pick", "w_fast", "w_mast", "w_build", "w_pierce", "clock0", "dt", "jit",
                  "bottom_top", "player_y", "top", "left", "right", "chars", "_cargs",
-                 "ly", "own", "mini", "b0")
+                 "ly", "own", "mini", "b0", "src", "def_key")
 
 
 def pack(field, crew, stock=None, clock_extra=0.0, speed_mult=1.0):
     """Flat arrays for run_py / the C core. stock: {layout index: units} (default: full)."""
     P = Pack()
     P._cargs = None
+    P.def_key = None
+    P.src = (field, [w["char"] for w in crew], clock_extra, speed_mult)  # what engine-rs packs the same harvest from (run_many)
     P.gx0, P.gy0 = field.minx - 1, field.miny - 1
     P.gw, P.gh = field.maxx - field.minx + 3, field.maxy - field.miny + 3
     grid = [EMPTY] * (P.gw * P.gh)
@@ -600,6 +604,7 @@ class PackBuilder:
         P = Pack()
         for k in Pack.__slots__:
             setattr(P, k, getattr(P0, k))
+        P.src = P.def_key = None  # (another layout than P0's: run_many needs a Pack of pack())
         gw, gh = P0.gw, P0.gh
         grid = list(self.base_grid)
         for i in self.solid:
@@ -717,6 +722,8 @@ def run_py(P, lx, ax, ay, seed=0, trace=False, seen=None, log=None, frames=None)
     check, fortress_check, tools/trace_check.py). frames: the game's own frame times (seconds, from the first launch's
     frame on: a memory trace, helper/memtrace.py) used in place of 1 / fps and its jitter while they last (Python
     only; the C core and Rust do not take them yet)."""
+    if RUST["bin"]:
+        raise RuntimeError("Python's frozen simulator in an engine-rs run (3 Dec: Rust only)")
     n = P.n
     s_ray = s_pick = s_shape = 0
     gx0, gy0, gw, gh, grid, ovl = P.gx0, P.gy0, P.gw, P.gh, P.grid, P.ov
@@ -1124,6 +1131,8 @@ def _c_args(P):
 def run_c(P, lx, ax, ay, seed=0, seen=None, held=None):
     """harvest_core.c on a Pack: the same results as run_py (without paths). seen: as run_py. held: the tiles' stock
     (default P.held)."""
+    if RUST["bin"]:
+        raise RuntimeError("Python's frozen simulator (its C core) in an engine-rs run (3 Dec: Rust only)")
     import ctypes
     ci, cd = ctypes.c_int, ctypes.c_double
     lib = _core()
@@ -1158,10 +1167,110 @@ def run_c(P, lx, ax, ay, seed=0, seen=None, held=None):
 
 
 def run(P, lx, ax, ay, seed=0, trace=False):
-    """run_c when the C core is available (and no trace is asked for), else run_py."""
+    """run_c when the C core is available (and no trace is asked for), else run_py; engine-rs's run with use_rust."""
+    if RUST["bin"] and not trace:
+        return run_many(P, [(lx, ax, ay, seed, list(P.held))])[0][0]
     if not trace and _core() is not None:
         return run_c(P, lx, ax, ay, seed)
     return run_py(P, lx, ax, ay, seed, trace)
+
+
+# engine-rs as the simulator of run_many (layout.py's check, pocket check, Fortress check, reports): use_rust.
+RUST = {"bin": None, "save": None, "obj": None, "frame": {}, "proc": None, "pid": None, "seen": None}
+
+
+def use_rust(binary, save_path=None, frame=None, save=None):
+    """Run every run_many harvest (and ensemble_stock's) on engine-rs (`bxp sim`) instead of this module's frozen simulator, so a
+    plan's check is scored by the engine its search ran on. binary None: back to this module. frame: fps, frame_dt, frame_jitter,
+    frame_double, frame_triple as the search's (engine-rs's own defaults for what is left out)."""
+    p = RUST["proc"]
+    if p is not None and RUST["pid"] == os.getpid():
+        p.stdin.close()
+        p.wait()
+    RUST.update(bin=binary, save=save_path, obj=save, frame=dict(frame or {}), proc=None, pid=None, seen=None)
+
+
+def _rust_proc():
+    """This process's own `bxp sim` (a forked pool worker starts its own, on one thread)."""
+    import subprocess
+    if RUST["proc"] is None or RUST["pid"] != os.getpid():
+        env = dict(os.environ)
+        if RUST["pid"] is None:
+            RUST["main"] = os.getpid()
+        if RUST.get("main") != os.getpid() or multiprocessing_child():
+            env["RAYON_NUM_THREADS"] = "1"
+        RUST.update(proc=subprocess.Popen([RUST["bin"], "sim"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                                          cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))), env=env), pid=os.getpid(), seen=set())
+    return RUST["proc"]
+
+
+def multiprocessing_child():
+    import multiprocessing
+    return multiprocessing.parent_process() is not None
+
+
+def rust_def(P):
+    """`bxp sim`'s definition of a Pack: the buildings, tiles and crew it was packed from."""
+    field, chars, ce, sm = P.src
+    return dict({"save": RUST["save"] if RUST["save"] and field.save is RUST["obj"] else field.save, "tiles": sorted(list(t) for t in field.tiles), "chars": chars, "clock_extra": ce,
+                 "speed_mult": sm, "stage": [bool(field.stage >> i & 1) for i in range(field.n)],
+                 "staff": {str(k): v for k, v in (field.opts.get("staff") or {}).items()},
+                 "buildings": [{"id": b.id, "type": b.type, "x": b.x, "y": b.y, "rot": b.rot, "lvl": b.lvl, "state": b.state,
+                                "planned": bool(b.planned)} for b in field.L],
+                 "mini": {"hut": P.own, "clock": P.clock0} if P.mini else None}, **RUST["frame"])
+
+
+def held_of(stock, base):
+    """Units per building at a harvest's start: `stock` ({index: units}) where it names one, else `base`."""
+    return [max(0, int(stock[i])) if i in stock else base[i] for i in range(len(base))]
+
+
+def _rust_ask(rq):
+    p = _rust_proc()
+    p.stdin.write(json.dumps(rq, separators=(",", ":"), default=str) + "\n")
+    p.stdin.flush()
+    line = p.stdout.readline()
+    if not line:
+        raise RuntimeError(f"bxp sim ended (exit {p.wait()})")
+    return json.loads(line)
+
+
+def rust_score(req):
+    """engine-rs's score of req["layout"] (`bxp sim`'s score request)."""
+    ans = _rust_ask({"score": req})
+    if "score" not in ans:
+        raise RuntimeError(f"bxp sim: {ans.get('error')}")
+    return ans["score"]
+
+
+def run_many(P, jobs, log=False):
+    """[(result, log or None)] of the harvests jobs = [(x, ax, ay, seed, held units per building)] on one Pack: engine-rs's when
+    use_rust chose it, else run (run_py with a log). Results and logs are run_py's shape."""
+    if RUST["bin"]:
+        if P.def_key is None:
+            P.def_key = hashlib.sha1(json.dumps(rust_def(P), separators=(",", ":"), default=str).encode()).hexdigest()
+        key = P.def_key
+        rq = {"key": key, "runs": [{"x": x, "aim": [ax, ay], "seed": s, "held": h, "log": log} for x, ax, ay, s, h in jobs]}
+        if P.mini:  # (the hut's bounce counters so far: they change from run to run, so they are no part of the definition)
+            rq["b0"] = list(P.b0)
+        _rust_proc()
+        if key not in RUST["seen"]:
+            rq["def"] = rust_def(P)
+        ans = _rust_ask(rq)
+        if ans.get("error") == "unknown key":  # (a definition the server has dropped since is sent again)
+            ans = _rust_ask(dict(rq, **{"def": rust_def(P)}))
+        if "runs" not in ans:
+            raise RuntimeError(f"bxp sim: {ans.get('error')}")
+        RUST["seen"].add(key)
+        return [((*r[:7], None, r[7], r[8]), None if r[9] is None else [tuple(e) for e in r[9]]) for r in ans["runs"]]
+    out = []
+    keep = P.held
+    for x, ax, ay, s, h in jobs:
+        P.held = h
+        lg = [] if log else None
+        out.append((run_py(P, x, ax, ay, s, log=lg) if log else run(P, x, ax, ay, s), lg))
+    P.held = keep
+    return out
 
 
 def simulate(field, crew, launch, stock=None, seed=0, trace=False, clock_extra=0.0, speed_mult=1.0, engine=None):
@@ -1362,9 +1471,12 @@ def ensemble_stock(field, crew, launch, stock_params, runs=8, seed=0, clock_extr
     base_held = list(P.held)
     n = field.n
     results = []
+    if RUST["bin"] and engine is None:
+        results = [r for r, _ in run_many(P, [(lx, ax, ay, seed * 1000 + k, held_of(sample_stock(stock_params, random.Random(
+            seed * 1000 + k + 1)), base_held)) for k, (lx, (ax, ay)) in enumerate(launches)])]
+        return aggregate_runs(field.res, n, results)
     for k, (lx, (ax, ay)) in enumerate(launches):
-        stock = sample_stock(stock_params, random.Random(seed * 1000 + k + 1))
-        P.held = [max(0, int(stock[i])) if i in stock else base_held[i] for i in range(n)]
+        P.held = held_of(sample_stock(stock_params, random.Random(seed * 1000 + k + 1)), base_held)
         r = run_py(P, lx, ax, ay, seed * 1000 + k) if engine == "py" else run(P, lx, ax, ay, seed * 1000 + k)
         results.append(r)
     return aggregate_runs(field.res, n, results)
@@ -1455,9 +1567,7 @@ def aggregate_runs(res, n, results):
 def first_hits(field, crew, launch, stock=None, count=3):
     """Names of the first `count` things the first worker bounces on ('wall', 'bottom' or a layout name)."""
     P = pack(field, crew[:1], stock)
-    r = run_py(P, launch[0], launch[1][0], launch[1][1], 0, trace=False)
-    _ = r
-    # replay with a tiny instrumented loop: walk the first worker's path until `count` hits
+    # ray casts only (no harvest is simulated): walk the first worker's path until `count` hits
     alive = [1 if (P.kind[i] in (1, 2)) and (P.res[i] == 0 or P.held[i] > 0) else 0 for i in range(P.n)]
     x, y = launch[0], P.player_y
     an = math.sqrt(launch[1][0] ** 2 + launch[1][1] ** 2)

@@ -62,7 +62,7 @@ import sys
 import threading
 import time
 
-from . import aimread, engine, pause
+from . import aimread, engine, fixeddt, pause
 from .config import FROZEN, HOME_DIR, ROOT
 from .host import HostError, sha1_bytes
 
@@ -112,6 +112,8 @@ DEFAULTS = {
                              # when BXP_MEM_TRACE=1 in the environment
     "done_escape": False,    # press Esc (the pause menu) when the run is finished and the game is in its town: the
                              # sign for the player (helper/pause.py done_signal). The website's jobs ask for it
+    "fixed_frame": None,     # the fixed frame time (helper/fixeddt.py): True / False; None: config "fixed_frame" (on)
+    "fps": None,             # the website's frame rate, which it simulates at: the fixed frame time is 1 / this
     "evidence": True,        # keep this harvest as calibration evidence: a new zoom's scenery reference, the aim log,
                              # the refit (off for a player's auto-harvest: their helper's files stay as shipped)
 }
@@ -123,7 +125,12 @@ HARVEST_WAIT_MAX = 900  # seconds: the harvest clock is 600 world seconds, so a 
 def options(opts):
     o = dict(DEFAULTS)
     o.update({k: v for k, v in (opts or {}).items() if k in DEFAULTS})
-    o["fixed_dt"] = None  # never from the options a caller passes (the HTTP API): only with_fixed_dt() sets it
+    if o["fixed_frame"] is not None and not isinstance(o["fixed_frame"], bool):
+        raise save_layout.SaveError(f"fixed_frame must be true or false, not {o['fixed_frame']!r}")
+    try:
+        o["fps"] = fixeddt.check_fps(o["fps"])
+    except fixeddt.FixedDtError as e:
+        raise save_layout.SaveError(str(e))
     if o["mode"] not in ("save", "keys"):
         raise save_layout.SaveError(f"mode must be 'save' or 'keys', not {o['mode']!r}")
     try:  # refused here, before anything is touched (the HTTP API passes options as they come)
@@ -133,12 +140,15 @@ def options(opts):
     if o["mode"] == "keys" and o["apply_layout"]:  # keys mode never writes the save, so it cannot write positions
         raise save_layout.SaveError("--apply-layout writes the plan's positions through the save, and --keys never "
                                     "writes the save: run without --keys, or apply the layout first")
+    # the seconds never come from the options (the HTTP API): on for a scripted launch, an exact value by with_fixed_dt()
+    o["fixed_dt"] = None if o["fixed_frame"] is False or o["mode"] == "keys" or o["dry_run"] else fixeddt.DEFAULT
     return o
 
 
 def with_fixed_dt(o, secs):
     """o with a fixed frame time for the harvest (helper/fixeddt.py; the command line's --fixed-dt only, never the
-    HTTP API). secs None: off; "auto": the rate the PC holds (fixeddt.choose); a number of seconds: that."""
+    HTTP API): refused means not launched. secs None: o as it is (on by default, the harvest goes on without it when it
+    cannot be set); "auto": the rate the PC holds (fixeddt.choose); a number of seconds: that."""
     if secs is None:
         return o
     from . import fixeddt
@@ -154,7 +164,7 @@ def with_fixed_dt(o, secs):
 def player_options(o):
     """The options of a harvest on a player's own PC (jobs.Game.on_screen): never a recording of their screen, a memory
     trace or evidence files, as before the agent was used there (it can do all three) and as the auto-harvest runs."""
-    return dict(o, record=False, trim=False, downloads=False, mem_trace=False, evidence=False, fixed_dt=None)
+    return dict(o, record=False, trim=False, downloads=False, mem_trace=False, evidence=False)
 
 
 def plan_launch(plan):
@@ -1077,11 +1087,14 @@ def _run(game, job, plan, o):
     # 7. launch
     job.doing("launch")
     rec = None if fast else _record_start(game, job, o)
-    if o.get("fixed_dt") and getattr(job, "fixed_choice", None) is None:  # measured now, before the trace starts
-        fixed_dt_choose(game, job, o, plan, measure_now=fast)
+    if o.get("fixed_dt"):  # chosen (measured, when the site sent no rate) and its code checked before the trace starts
+        if getattr(job, "fixed_choice", None) is None:
+            fixed_dt_choose(game, job, o, plan, measure_now=fast)
+        if o["fixed_dt"] == fixeddt.DEFAULT and getattr(job, "fixed_choice", None):
+            _fixed_dt_probe(game, job)
     mem = _mem_start(game, job, o) if fast and not o["dry_run"] else None
     job.mem_on = bool(mem)
-    if o.get("fixed_dt"):  # the fixed frame time, just before the click; refused -> not launched
+    if getattr(job, "fixed_choice", None):  # the fixed frame time, just before the click; refused -> not launched
         _fixed_dt_set(game, job, o, fast)
     job.doing("harvest")  # the overlay is off the screen before the click, and while the workers run (helper/overlay.py)
     # marked launched BEFORE the click goes out: a call that fails after sending it (a timeout in the wait or the shot)
@@ -1816,25 +1829,87 @@ def _fmt_split(k, v):
 def fixed_dt_choose(game, job, o, plan, measure_now=True):
     """The job's fixed frame time (helper/fixeddt.choose: --fixed-dt SECS, else the plan's frame_dt, else the rate
     the PC holds, measured now when the game runs, else the stored measurement or the monitor's refresh), kept in
-    job.fixed_choice and job.result["fixed_dt_choice"]. Nothing known: the job stops (not launched)."""
-    from . import fixeddt
+    job.fixed_choice and job.result["fixed_dt_choice"]. The website's rate (the request's, else the one it last sent) is
+    used as it is. Asked for (--fixed-dt) and nothing known or allowed: the job stops (not launched). On by default
+    only (fixeddt.DEFAULT): the harvest goes on at the game's own frame times and the job says so."""
+    from . import fixeddt, framerate
+    soft = o["fixed_dt"] == fixeddt.DEFAULT
+    # never on a player's own PC: a measurement is a memory trace (the stored rate or the settings tell it there)
+    measure_now = measure_now and not (getattr(game, "host_is_player", False) or getattr(game.host, "player", False))
+    cfg = getattr(game, "cfg", None) or {}
+
+    def refuse(why):
+        if not soft:
+            job.fail("fixed frame time", why)
+        _fixed_dt_skip(job, why)
+
+    if soft and o.get("fixed_frame") is None and not cfg.get("fixed_frame", True):
+        job.log("fixed frame time: switched off")
+        return None
     why = fixeddt.allowed(game.host)
     if why:  # refused here, before any look or step, not after the aim
-        job.fail("fixed frame time", why)
+        return refuse(why)
     plan_dt = (plan or {}).get("frame_dt")
     try:
-        c = fixeddt.choose(game.host, o["fixed_dt"], plan_dt, measure_now=measure_now)
+        c = fixeddt.choose(game.host, o["fixed_dt"], plan_dt, measure_now=measure_now, site_fps=o.get("fps"),
+                           saved_fps=cfg.get("site_fps"))
     except fixeddt.FixedDtError as e:
-        job.fail("fixed frame time", str(e))
+        return refuse(str(e))
     if c is None:
-        job.fail("fixed frame time", "the frame rate this PC holds is not known (not measured, none stored, no "
-                                     "refresh rate in the settings): give --fixed-dt SECS")
-    if plan_dt and c["source"] == "override" and c["count"] != fixeddt.count_for(plan_dt):
-        job.log(f"fixed frame time: --fixed-dt {c['dt']!r} s differs from the {plan_dt!r} s the plan was scored at")
+        return refuse("the frame rate this PC holds is not known (not measured, none stored, no refresh rate in the "
+                      "settings): set it on the website, or give --fixed-dt SECS")
+    notes = []
+    if plan_dt and c["source"] in ("override", "site") and c["count"] != fixeddt.count_for(plan_dt):
+        notes.append(f"{c['dt']!r} s differs from the {plan_dt!r} s the plan was scored at")
+    if c["source"] in ("site", "plan") and cfg.get("site_fps") and \
+            abs(c["hz"] / float(cfg["site_fps"]) - 1.0) > 0.001:
+        notes.append(f"the website last sent {cfg['site_fps']:g} fps")
+    try:
+        own = fixeddt.own_rate(framerate.load(), framerate.read_settings(game.host))
+    except Exception:  # only a comparison
+        own = None
+    if c["source"] in ("site", "plan", "override"):
+        m = fixeddt.mismatch(c["hz"], own)
+        if m:
+            notes.append(m)
+        # more frames a game second than the PC shows: it takes longer (an unknown PC: as if it showed 60)
+        if soft and own and c["hz"] > fixeddt.MAX_SLOWER * own:
+            return refuse(f"{c['hz']:g} fps is more than {fixeddt.MAX_SLOWER:g} times the {own:g} fps of this PC")
+        if c["hz"] > (own or 60) * (1 + fixeddt.SNAP_TOL):
+            o["summary_timeout"] = o["summary_timeout"] * min(fixeddt.MAX_SLOWER, c["hz"] / (own or 60))
+    c["own_hz"], c["mismatch"] = own, "; ".join(notes) or None
+    for n in notes:
+        job.log(f"fixed frame time: NOTE: {n}")
     job.fixed_choice = c
     job.result["fixed_dt_choice"] = c
-    job.ok("frame time chosen", f"{c['dt']!r} s ({c['hz']:g} Hz, count {c['count']}): {c['source']}, {c['why']}")
+    job.result.pop("fixed_dt_skipped", None)  # an earlier try (the game closed) had none
+    job.ok("frame time chosen", f"{c['dt']!r} s ({c['hz']:g} Hz, count {c['count']}): {c['source']}, {c['why']}"
+                                + (f"; NOTE: {'; '.join(notes)}" if notes else ""))
     return c
+
+
+def _fixed_dt_skip(job, why):
+    """The harvest goes on without the fixed frame time (nothing was written), and the job says so."""
+    job.fixed_choice = None
+    job.result.pop("fixed_dt_choice", None)
+    job.result["fixed_dt_skipped"] = why
+    job.log(f"fixed frame time: not set ({why}); the harvest runs at the game's own frame times")
+
+
+def _fixed_dt_probe(game, job):
+    """Before a default-on set: the game's own code and value read (nothing written). Code that cannot be confirmed (a
+    game update), a game speed other than normal: the harvest goes on without it. A value that is not 0 (a helper that
+    was killed left it, or another program set it): not launched, as the harvest would not be the game's own either."""
+    from . import fixeddt
+    try:
+        g = fixeddt.get(game.host)
+    except Exception as e:
+        _fixed_dt_skip(job, str(e))
+        job.ok("fixed frame time", f"not set ({e}); the harvest runs at the game's own frame times")
+        return
+    if g.get("count") != 0:
+        job.fail("fixed frame time", f"not launched: captureDeltaTime is not 0 in the game (count {g.get('count')}): "
+                                     "something else set it. Restart BALL x PIT and try again")
 
 
 def _fixed_dt_set(game, job, o, fast):

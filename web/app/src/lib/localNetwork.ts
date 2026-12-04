@@ -68,8 +68,7 @@ export const REALLOW =
 export function beforeConnectHint(state: LocalNetworkState, env: Env = browserEnv()): string | null {
   if (!ruleApplies(env) || state === 'granted') return null;
   if (state === 'denied') return `This browser is set to block this page from reaching apps on this PC, so it cannot reach the helper. To allow it, ${REALLOW}, then double-click the helper again.`;
-  return 'Chrome and Edge will ask to let this site access other apps and services on this device: click Allow. ' +
-    'That is how the page talks to the helper on 127.0.0.1; it reaches nothing else.';
+  return 'Chrome and Edge will ask to let this site access other apps and services on this device: click Allow (it only reaches the helper).';
 }
 
 /** The message for a helper that did not answer: the browser's rule is the likely cause when it applies and the

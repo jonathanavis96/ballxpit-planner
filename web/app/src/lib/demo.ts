@@ -37,7 +37,7 @@ export const DEMO_STEPS: DemoStep[] = [
 ];
 
 let cached: Uint8Array | null = null;
-async function demoBytes(): Promise<Uint8Array> {
+export async function demoBytes(): Promise<Uint8Array> {
   if (cached) return cached;
   const r = await fetch(demoSaveUrl);
   if (!r.ok) throw new Error(`The sample town did not load (answer ${r.status}).`);

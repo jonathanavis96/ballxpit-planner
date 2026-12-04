@@ -104,3 +104,26 @@ describe('updateNews: "Helper updated to vX"', () => {
     expect(updateNews(undefined, null, now)).toBeNull();
   });
 });
+
+describe('realHelper.cpu', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('reads the CPU use with the token', async () => {
+    const fetch = vi.fn(async () => new Response(JSON.stringify({ percent: 87.5, cores: 16, at: 1796203124.5 }), { status: 200 }));
+    vi.stubGlobal('fetch', fetch);
+    await expect(realHelper('tok', helperBase(9001)).cpu()).resolves.toEqual({ percent: 87.5, cores: 16, at: 1796203124.5 });
+    const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('http://127.0.0.1:9001/api/cpu');
+    expect(JSON.stringify(init.headers)).toContain('X-Helper-Token');
+  });
+
+  it('is null from an older helper (404), an unreadable answer or no helper', async () => {
+    const h = realHelper('tok', helperBase(9001));
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: 'not found' }), { status: 404 })));
+    await expect(h.cpu()).resolves.toBeNull();
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ percent: null, cores: 4, at: 1 }), { status: 200 })));
+    await expect(h.cpu()).resolves.toBeNull();
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch'); }));
+    await expect(h.cpu()).resolves.toBeNull();
+  });
+});

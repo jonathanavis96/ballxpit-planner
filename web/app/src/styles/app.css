@@ -941,6 +941,8 @@ a.hero-install { text-decoration: none; }
 .live-aim .chip { font: 700 var(--t-xs) / 1 var(--f-label); color: var(--pit-0); background: var(--sky); padding: 4px 7px; border-radius: 3px; }
 .live-time { display: flex; flex-direction: column; gap: 6px; }
 .live-time-text { font: 600 var(--t-xs) / 1.2 var(--f-label); color: var(--bone-2); font-variant-numeric: tabular-nums; }
+.live-cpu { display: flex; flex-direction: column; gap: 6px; }
+.live-cpu > span { font: 600 var(--t-xs) / 1.2 var(--f-label); color: var(--bone-2); font-variant-numeric: tabular-nums; }
 .meter.is-live span { background: repeating-linear-gradient(90deg, var(--gold) 0 10px, var(--gold-2) 10px 20px); }
 .live.is-running .meter.is-live span { animation: live-march 0.9s linear infinite; background-size: 20px 100%; }
 @keyframes live-march { to { background-position: 20px 0; } }

@@ -14,9 +14,14 @@ export interface HelperStatus {
   cloud_synced: boolean | null; backups: number;
   /** id of the running job, or null */
   job: string | null;
+  /** GET /api/cpu answers (the PC's CPU use). Absent: an older helper, never asked. */
+  cpu?: boolean;
   /** the player's frame rate for the simulator (helper/framerate.py resolve): fps and frame-time jitter measured from
    *  the game's memory, else from its settings and the monitor; fps null: unknown. Absent: an older helper. */
   frame_rate?: HelperFrameRate | null;
+  /** the fixed frame time (helper/fixeddt.py): a harvest from this helper can have it, the switch, and the site's frame rate
+   *  as it was last sent. Absent: an older helper. */
+  fixed_frame?: FixedFrameStatus;
   /** the panel on top of the game is on or off (helper/overlay.py); absent: this helper has no switch for it */
   overlay?: boolean;
   /** which game controls this helper offers (helper/control.py capabilities); absent: an older helper, Harvest now only */
@@ -50,6 +55,7 @@ export interface HelperUpdate {
   failed: { version: string; at: number; why: string } | null;
   error: string | null;
 }
+export interface FixedFrameStatus { available: boolean; on: boolean; fps: number | null }
 export interface HelperFrameRate { fps: number | null; jitter: number | null; double?: number | null; triple?: number | null; source: 'memory' | 'settings' | 'unknown' | string }
 /** `at`: seconds from the job's start to the step's end; `secs`: how long the step took (helper/jobs.py Job._stamp). */
 export interface JobStep { name: string; ok: boolean | null; detail: string; at?: number; secs?: number }
@@ -112,6 +118,8 @@ export interface Helper {
   setAutoHarvest(on: boolean): Promise<AutoHarvestStatus>;
   /** Show the panel on top of the game or not (POST /api/overlay); offered only when the status carries `overlay`. */
   setOverlay?(on: boolean): Promise<{ overlay: boolean }>;
+  /** The fixed frame time's switch and the site's frame rate (POST /api/fixedframe, either); offered with `fixed_frame`. */
+  setFixedFrame?(change: { on?: boolean; fps?: number | null }): Promise<FixedFrameStatus>;
   /** A harvest's recording as an object URL (GET /api/job/<id>/video, with the token); revoke it when done. */
   video(id: string): Promise<string>;
   backups(): Promise<Backup[]>;
@@ -132,10 +140,16 @@ export interface Helper {
   liveInfo(): Promise<LiveInfo>;
   /** One picture of the game window now, at most `width` pixels wide. HelperError 'other' when there is no window. */
   liveFrame(width: number): Promise<Blob>;
+  /** This PC's whole-machine CPU use over the last second or so (GET /api/cpu, helper/cpu.py). null when this helper
+   *  has no such route (an older one answers 404) or cannot read it; never throws. */
+  cpu(): Promise<HostCpu | null>;
   /** The self-update: switch automatic updates on or off, or install the available version now (between jobs; the
    *  helper restarts, which takes a few seconds). Resolves to the new update status. */
   update(change: { auto?: boolean; install?: boolean; check?: boolean }): Promise<HelperUpdate>;
 }
+
+/** GET /api/cpu: the helper PC's CPU use, whole machine, percent since the last call. */
+export interface HostCpu { percent: number; cores: number; at: number }
 
 /** GET /api/autoharvest (helper/autoharvest_player.py status()). */
 export interface AutoHarvestStatus {
@@ -163,16 +177,20 @@ export interface HarvestOptions {
   dry_run?: boolean;
   /** run a plan its own search marked NOT ACCEPTABLE (the helper refuses it without this: HelperError 'refused') */
   force?: boolean;
+  /** harvest at a fixed frame time, the one the page simulates at (fps: its frame rate); left out: the helper's own switch */
+  fixed_frame?: boolean;
+  fps?: number;
 }
 /** One button: the layout, launch and order are written when needed, and a closed game is started. */
 export const HARVEST_NOW: HarvestOptions = { apply_layout: true, launch_if_closed: true };
 /** The only options the page ever sends. Never model_aim (launch without a readable preview: the page launches only
  *  after the helper's aim check passed), any_order or mem_trace (the read-only memory trace stays the helper's own
  *  choice: off unless its PC sets BXP_MEM_TRACE=1, approved for the maintainer's own game only). */
-const HARVEST_KEYS = ['apply_layout', 'launch_if_closed', 'dry_run', 'force'] as const;
+const HARVEST_KEYS = ['apply_layout', 'launch_if_closed', 'dry_run', 'force', 'fixed_frame'] as const;
 export function harvestBody(plan: Plan, options: HarvestOptions): { plan: Plan; options: HarvestOptions } {
   const o: HarvestOptions = {};
   for (const k of HARVEST_KEYS) if (typeof options[k] === 'boolean') o[k] = options[k];
+  if (typeof options.fps === 'number' && options.fps > 0) o.fps = options.fps;
   return { plan, options: o };
 }
 
@@ -266,9 +284,16 @@ export function realHelper(token: string, base = HELPER_URL): Helper {
     screenshot: async (id) => URL.createObjectURL(await (await req(`/api/job/${encodeURIComponent(id)}/screenshot`)).blob()),
     harvest: async (plan, options) => (await post<{ job: string }>('/api/harvest', harvestBody(plan, options))).job,
     newLayout: async (options) => (await post<{ job: string }>('/api/newlayout', { options: { dry_run: options.dry_run === true } })).job,
+    cpu: async () => {
+      try {
+        const c = await json<Partial<HostCpu>>('/api/cpu', { signal: AbortSignal.timeout(POLL_TIMEOUT_MS) });
+        return typeof c.percent === 'number' && isFinite(c.percent) ? { percent: c.percent, cores: c.cores ?? 0, at: c.at ?? 0 } : null;
+      } catch { return null; }
+    },
     autoHarvest: () => json('/api/autoharvest', { signal: AbortSignal.timeout(POLL_TIMEOUT_MS) }),
     setAutoHarvest: (on) => post('/api/autoharvest', { on }),
     setOverlay: (on) => post('/api/overlay', { on }),
+    setFixedFrame: (change) => post('/api/fixedframe', change),
     video: async (id) => URL.createObjectURL(await (await req(`/api/job/${encodeURIComponent(id)}/video`)).blob()),
     backups: () => json('/api/backups'),
     restore: async (id, relaunch) => (await post<{ job: string }>('/api/restore', { id, relaunch })).job,
@@ -343,7 +368,9 @@ const NEW_LAYOUT_STEPS: [string, string, number][] = [
   ...HARVEST_STEPS.filter(([n]) => n !== 'quit the game' && n !== 'read the save'),
 ];
 
-export function mockHelper(bytes: () => Uint8Array | null): Helper {
+/** `fallback`: the save the simulated helper hands out before one is open here (the sample town), so Harvest now on the
+ *  start page opens a town as the real helper's would. */
+export function mockHelper(bytes: () => Uint8Array | null, fallback?: () => Promise<Uint8Array>): Helper {
   const jobs = new Map<string, { t0: number; kind: Job['kind']; steps: string[][]; ms?: number[] }>();
   const files = ['meta1.yankai', 'meta1_backup.yankai', 'saveslotinfo.balls', 'SHA1SUMS.txt', 'plan.json'];
   const backups: Backup[] = [
@@ -361,10 +388,12 @@ export function mockHelper(bytes: () => Uint8Array | null): Helper {
   };
   return {
     mock: true,
-    status: async () => ({ version: 'demo', mode: 'local', game_running: true, save_path: 'C:\\Users\\you\\AppData\\LocalLow\\Kenny Sun\\BALL x PIT\\meta1.yankai',
+    status: async () => ({ version: 'demo', mode: 'local', game_running: true, cpu: true, save_path: 'C:\\Users\\you\\AppData\\LocalLow\\Kenny Sun\\BALL x PIT\\meta1.yankai',
       save_mtime: 1796203124, save_sha1: 'demo', cloud_synced: true, backups: backups.length, job: null,
       controls: { new_layout: true, auto_harvest: true, video: false } }),
-    save: async () => { const b = bytes(); if (!b) throw new HelperError('No save in the demo yet.', 'other'); return b; },
+    // a plausible busy PC while a search runs: wanders around 70-95 %
+    cpu: async () => ({ percent: Math.round((82 + 12 * Math.sin(Date.now() / 1700) + 4 * Math.sin(Date.now() / 530)) * 10) / 10, cores: 8, at: Date.now() / 1000 }),
+    save: async () => { const b = bytes() ?? (fallback ? await fallback() : null); if (!b) throw new HelperError('No save in the demo yet.', 'other'); return b; },
     check: async (plan) => {
       // the demo answers what the real helper would: the save writer's own check, on the save loaded here
       const b = bytes();

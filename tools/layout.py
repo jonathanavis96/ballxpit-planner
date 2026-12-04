@@ -819,8 +819,24 @@ def moved(layout, base):
     return [b for b in layout if not b.planned and b.id in bp and bp[b.id] != set(b.cells())]
 
 
+def rust_total(L, tiles, base, launch):
+    """engine-rs's score of one layout under CONF's options (inside checking(): its 64-harvest check)."""
+    req = _rust_request(tiles, base, launch, 0, 0)
+    for k in ("seconds", "iters", "movable", "tune_launch", "keep_bests", "keep_clean", "jobs", "progress_s", "seeds"):
+        req.pop(k)
+    req["opts"].update(deterministic=False, reuse=False)
+    req["layout"] = _blds_json(L)
+    if SAVE_PATH is None or SAVE is not harvest_sim.RUST["obj"]:  # an in-memory save is not the file's
+        req["save"] = SAVE
+    return harvest_sim.rust_score(req)
+
+
 def total_score(L, tiles, base, launch):
+    """(score, relations, the planned stage's relations or None). In an engine-rs run (use_rust_checks) the score is engine-rs's
+    and the relations' harvests are its too."""
     r1 = relations(L, tiles, launch)
+    if harvest_sim.RUST["bin"] and sim_mode():
+        return rust_total(L, tiles, base, launch), r1, relations(L, tiles, launch, True) if any(b.planned for b in L) else None
     s = raw_score(r1["metrics"]) - MOVE_COST * len(moved(L, base))
     r2 = None
     if any(b.planned for b in L):
@@ -1831,13 +1847,13 @@ def fortress_check(L, tiles, launch, runs=16, mode=None, seed=CHECK_SEED, build_
     wasted = 0  # Fortress hits that gave no point (no site in range needing one: the hits after they all finished)
     nb = 0
     done_at = {}  # site -> [the Fortress bounce (count in that run) at which it completed, per run that completed it]
+    jobs = []
     for k, (lx, (ax, ay)) in enumerate(aim_set(launch, runs, mode, seed, stratified=False)):
         st = harvest_sim.sample_stock(model_, random.Random(seed * 1000 + k + 1))
         if stock:
             st.update({i: u for i, u in stock.items() if i < n})
-        P.held = [max(0, int(st[i])) if i in st else base_held[i] for i in range(n)]
-        log = []
-        r = harvest_sim.run_py(P, lx, ax, ay, seed * 1000 + k, log=log)
+        jobs.append((lx, ax, ay, seed * 1000 + k, harvest_sim.held_of(st, base_held)))
+    for r, log in harvest_sim.run_many(P, jobs, log=True):
         nb += r[0][f]
         fb = 0
         gave = {(ev[1], ev[2]) for ev in log if ev[0] == "fort" and ev[5] > 0}
@@ -1907,9 +1923,9 @@ def pocket_check(L, tiles, launch, runs=12, mode=None, secs=None, build_all=Fals
     earn = fi is not None and any(needs_bp(L[j]) and bmask >> j & 1 and j != fi and in_range(L[fi], L[j])
                                   for j in range(len(L)))
     # the mode's spread with --aim-deg / --aim-x-tiles / --aim-dist for human aim, as the score (engine-rs pocket.rs too)
-    for k, (lx, (ax, ay)) in enumerate(harvest_sim.aim_launches(launch[:2], runs, aim_spec_of(mode), seed=11)):
-        log = []
-        r_ = harvest_sim.run_py(P, lx, ax, ay, k, log=log)
+    jobs = [(lx, ax, ay, k, list(P.held)) for k, (lx, (ax, ay)) in
+            enumerate(harvest_sim.aim_launches(launch[:2], runs, aim_spec_of(mode), seed=11))]
+    for k, (r_, log) in enumerate(harvest_sim.run_many(P, jobs, log=True)):
         m_ = harvest_sim.run_metrics(f, P, r_)
         vals.append(sum(V.get("k" + u.capitalize(), 0.0) * m_.get(u, 0) for u in ("wheat", "wood", "stone", "gem"))
                     + V["bp"] * m_["bp"] + V.get("kGold", 1.0) * m_["gold"])
@@ -2506,6 +2522,29 @@ def use_rust_spread(log=print):
     return sp
 
 
+def rust_frame():
+    """The frame settings of an engine-rs request (CtxOpts; its own defaults for what is left out)."""
+    o = {}
+    if FRAME["fps"] is not None:  # the player's frame rate (engine-rs ScoreCtx.fps; its default only when unknown)
+        o["fps"] = FRAME["fps"]
+    if FRAME["jitter"] is not None:
+        o["frame_jitter"] = FRAME["jitter"]
+    if FRAME["dt"] is not None:  # a fixed frame time: every frame this long, no jitter, no missed vsyncs
+        o.update(frame_dt=FRAME["dt"], fps=1.0 / FRAME["dt"], frame_jitter=0.0, frame_double=0.0, frame_triple=0.0)
+    return o
+
+
+def use_rust_checks():
+    """The checks and reports of an engine-rs run on engine-rs too (harvest_sim.use_rust): until 4 Dec they ran on Python's
+    frozen simulator, which scored one layout 7,262 where the search's own engine scored it 5,338."""
+    if not rust_caps().get("sim"):
+        raise SystemExit(f"NO PLAN: {paths.rel(RUST_BIN, ROOT)} cannot run the checks (bxp sim; rebuild it: tools/build_engine.sh)")
+    harvest_sim.use_rust(RUST_BIN, SAVE_PATH, rust_frame(), SAVE)
+    _HCACHE.clear()
+    if "gatherer_hut" in sys.modules:
+        sys.modules["gatherer_hut"]._WRAP_CACHE.clear()
+
+
 def pick_engine(requested=None):
     """(engine, why it fell back or None): `requested` (--engine) or DEFAULT_ENGINE, with "rust" falling back to
     "python" when the Rust engine cannot run (rust_engine_problem: bxp not built, a Python-only option, a rule not
@@ -2540,12 +2579,7 @@ def _rust_request(tiles, base, launch, seconds, iters, movable=None, tune_launch
     """The common part of a `bxp anneal` request (protocol 2): CONF's scoring options, the base, tiles and budget."""
     opts = {k: v for k, v in CONF["opts"].items() if k not in ("launch_stock",)}
     opts["screen_z"] = SCREEN_Z
-    if FRAME["fps"] is not None:  # the player's frame rate (engine-rs ScoreCtx.fps; its default only when unknown)
-        opts["fps"] = FRAME["fps"]
-    if FRAME["jitter"] is not None:
-        opts["frame_jitter"] = FRAME["jitter"]
-    if FRAME["dt"] is not None:  # a fixed frame time: every frame this long, no jitter, no missed vsyncs
-        opts.update(frame_dt=FRAME["dt"], fps=1.0 / FRAME["dt"], frame_jitter=0.0, frame_double=0.0, frame_triple=0.0)
+    opts.update(rust_frame())
     if screen is False:
         opts["screen"] = False
     return {"save": SAVE_PATH, "opts": opts, "values": CONF["values"], "launch": _launch_json(launch),
@@ -4242,7 +4276,7 @@ def selftest_engine():
                                 f"ported: {', '.join(unported) or 'none'})")
     if SAVE_PATH is None or not sim_mode():
         return ok
-    return ok & selftest_rust_loop()
+    return ok & selftest_rust_loop() & selftest_rust_checks()
 
 
 def selftest_trap_pick():
@@ -4459,6 +4493,94 @@ def selftest_rust_loop(iters=120, seeds=(3, 4, 5)):
     return ok
 
 
+def selftest_rust_checks():
+    """An engine-rs run's checks are engine-rs's (use_rust_checks): the score and the 64-harvest check == bxp anneal's own
+    score of the start layout (one move), `bxp sim`'s harvests == `bxp trace`'s, and Python's simulator refuses to run."""
+    import subprocess
+    import tempfile
+    saved, ok = CONF["opts"], True
+    saved_env = os.environ.get(RUST_GAP_ENV)
+    os.environ[RUST_GAP_ENV] = "1"
+    try:
+        try:
+            use_rust_checks()
+        except SystemExit as e:
+            print(f"FAIL {e}")
+            return False
+        tiles, L, launch = owned_tiles(), town_from_save(), full_launch(launch_params())
+        for aim in ("human", "scripted"):
+            for check in (None, CHECK_RUNS):
+                CONF["opts"] = {**saved, "aim": aim, "check_runs": check}
+                req = _rust_request(tiles, L, launch, 0, 1, tune_launch=False)
+                req["opts"]["reuse"] = False
+                req["seeds"] = [{"seed": 1, "start": _blds_json(L)}]
+                res, errs = _rust_run(req, lambda m: None)
+                a, b = res[1].get("start_score", res[1]["score"]), total_score(L, tiles, L, launch)[0]
+                # (one move can only raise the best: equal, unless that move improved the start)
+                g = not errs and (a == b or (a > b and [tuple(p) for p in res[1]["layout"]] != [(x.x, x.y, x.rot) for x in L]))
+                ok &= g
+                print(("OK   " if g else "FAIL ") + f"engine-rs's score in layout.py, {aim} aim, "
+                      f"{'the check' if check else 'the search score'}: {b:.3f} (bxp anneal {a:.3f})")
+        CONF["opts"] = saved
+        bmask = sum(1 << i for i, b in enumerate(L) if not b.planned)
+        field = harvest_sim.Field(L, tiles, SAVE, stage_mask=bmask, opts={"staff": CONF["opts"].get("staff")})
+        crew = stage_crew(L, bmask, launch)
+        ce, sm = harvest_sim.town_bonuses(L, bmask)
+        P = harvest_sim.pack(field, crew, None, ce, sm)
+        got = harvest_sim.run_many(P, [(launch[0], launch[1][0], launch[1][1], k, list(P.held)) for k in range(3)], log=True)
+        d = harvest_sim.rust_def(P)
+        case = {**{k: d[k] for k in ("save", "buildings", "tiles", "stage", "staff")}, **rust_frame(), "order": d["chars"],
+                "stock": [[i, u] for i, u in enumerate(P.held)], "launch": _launch_json(launch), "seeds": [0, 1, 2]}
+        with tempfile.TemporaryDirectory(prefix="bxp-") as td:
+            p = os.path.join(td, "t.json")
+            with open(p, "w") as fh:
+                json.dump({"cases": [case]}, fh, default=str)
+            q = subprocess.run([RUST_BIN, "trace", "--request", p], cwd=ROOT, capture_output=True, text=True, check=True)
+        want = json.loads(q.stdout)["cases"][0]["runs"]
+        g = all((r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[8]) == (w["bounces"], w["took"], w["bp"], w["gold"], w["wall_bounces"],
+                w["duration"], w["ends"], w["wb"]) and [list(e) for e in lg] == w["log"] for (r, lg), w in zip(got, want))
+        ok &= g
+        print(("OK   " if g else "FAIL ") + f"bxp sim's harvests == bxp trace's, {len(want)} with their logs")
+        # a Gatherer's Hut's pack: its bounce counters change from run to run (P.b0), the definition does not
+        Pm = harvest_sim.mini_pack(field, 0, crew[0])
+        mine = next((i for i in range(field.n) if field.effect[i] and field.effect[i][0] == "mine"), 0)
+        job = [(L[0].centre()[0], *launch[1], 5, list(Pm.held))]
+        r0 = harvest_sim.run_many(Pm, job)[0][0]
+        Pm.b0 = [7 if i == mine else 0 for i in range(field.n)]
+        r1 = harvest_sim.run_many(Pm, job)[0][0]
+        g = r1[0][mine] >= 7 + (r0[0][mine] > 0) and len(r0[0]) == field.n
+        ok &= g
+        print(("OK   " if g else "FAIL ") + "a hut's run on engine-rs, its bounce counters sent run by run")
+        st = None
+        if fortress_of(L) is not None:
+            try:
+                st = fortress_start(L, tiles, L, launch, log=lambda m: None)
+            except RuntimeError as e:
+                ok = False
+                print(f"FAIL the Fortress start needs Python's simulator: {e}")
+        print(f"note: Fortress start: {st[2] if st else 'none on this save'}")
+        n = 0
+        for fn in (harvest_sim.run_py, harvest_sim.run_c):
+            try:
+                fn(P, launch[0], launch[1][0], launch[1][1], 0)
+            except RuntimeError:
+                n += 1
+        ok &= n == 2
+        print(("OK   " if n == 2 else "FAIL ") + "Python's simulator refuses to run in an engine-rs run")
+    finally:
+        CONF["opts"] = saved
+        harvest_sim.use_rust(None)
+        _HCACHE.clear()
+        if "gatherer_hut" in sys.modules:
+            sys.modules["gatherer_hut"]._WRAP_CACHE.clear()
+        RUST_GAP[:] = []
+        if saved_env is None:
+            os.environ.pop(RUST_GAP_ENV, None)
+        else:
+            os.environ[RUST_GAP_ENV] = saved_env
+    return ok
+
+
 def selftest_reuse(moves=1000, seed=11, verbose=True):
     """The run-by-run reuse (StageHarvest) against fresh simulation: after each of `moves` seeded random moves
     (relocations, nudges, swaps, launch moves; 30 % undone, accepted states kept as the reference as the search
@@ -4530,7 +4652,7 @@ def selftest_reuse(moves=1000, seed=11, verbose=True):
                                                             opts={"staff": CONF["opts"].get("staff")}),
                                           stage_crew(L, h.bmask, launch), None, h.ce, h.sm)
                     bad_pack += any(getattr(P1, k) != getattr(P2, k) for k in harvest_sim.Pack.__slots__
-                                    if k not in ("_cargs",))
+                                    if k not in ("_cargs", "src", "def_key"))
             checked += 1
             if rnd.random() < 0.3:  # undo, as a rejected search step does
                 if grp:
@@ -4953,12 +5075,13 @@ def harvest_check(L, tiles, launch, build_all=False, runs=64, seed=7, mode=None,
     hit = [0] * n
     acc = {"collected": {}, "bp": 0.0, "gold": 0.0, "bounces": [0.0] * n, "took": [0.0] * n}
     per_run = []
+    jobs = []
     for k, (lx, (ax, ay)) in enumerate(launches):
         st = harvest_sim.sample_stock(model_, random.Random(seed * 1000 + k + 1))
         if stock:
             st.update({i: u for i, u in stock.items() if i < n})
-        P.held = [max(0, int(st[i])) if i in st else base_held[i] for i in range(n)]
-        r = harvest_sim.run(P, lx, ax, ay, seed * 1000 + k)
+        jobs.append((lx, ax, ay, seed * 1000 + k, harvest_sim.held_of(st, base_held)))
+    for r, _ in harvest_sim.run_many(P, jobs):
         per_run.append(harvest_sim.run_metrics(field, P, r))
         for i in range(n):
             hit[i] += r[0][i] > 0
@@ -5629,10 +5752,9 @@ def trap_runs(L, tiles, launch, runs=CHECK_RUNS, seed=CHECK_SEED):
     P = harvest_sim.pack(field, crew, None, ce, sm)
     base_held = list(P.held)
     vals, trapped = [], []
-    for k, (lx, (ax, ay)) in enumerate(launches):
-        st = harvest_sim.sample_stock(model_, random.Random(seed * 1000 + k + 1))
-        P.held = [max(0, int(st[i])) if i in st else base_held[i] for i in range(field.n)]
-        r = harvest_sim.run(P, lx, ax, ay, seed * 1000 + k)
+    jobs = [(lx, ax, ay, seed * 1000 + k, harvest_sim.held_of(harvest_sim.sample_stock(model_, random.Random(seed * 1000 + k + 1)),
+                                                              base_held)) for k, (lx, (ax, ay)) in enumerate(launches)]
+    for r, _ in harvest_sim.run_many(P, jobs):
         m = harvest_sim.run_metrics(field, P, r)
         vals.append(sum(V.get("k" + u.capitalize(), 0.0) * m.get(u, 0) for u in ("wheat", "wood", "stone", "gem"))
                     + V["bp"] * m["bp"] + V.get("kGold", 1.0) * m["gold"])
@@ -5662,8 +5784,7 @@ def assess(L, tiles, base, launch):
     # search's own 8 score runs are kept for the record (bp_score_runs) but no longer decide it: 17:41 save, 3 Dec,
     # Hidden Temple #139 (kTiptoer, 30 left) got 30.0 on seed 9's 8 score runs and 27.5 on its 64 check runs, and that
     # noise ranked seed 9 (a site never built) over seed 1 (every site reached, check 6,212/h better)
-    _, r1s, _ = total_score(L, tiles, base, launch)
-    hs = r1s.get("harvest")
+    hs = relations(L, tiles, launch).get("harvest")
     unlock_open = []
     for r in sites:
         if r["unlock"]:
@@ -5677,7 +5798,8 @@ def assess(L, tiles, base, launch):
     tr = trap_runs(L, tiles, launch) if sim_mode() else {"trapped": 0, "gain": 0.0, "mean_clean": 0.0}
     # and a layout that leaves a cover slot's entry open pays SLOT_PENALTY_SHARE of an hour's harvests per slot
     slots = cover_slots(L, tiles)
-    slot_pen = len(slots) * SLOT_PENALTY_SHARE * max(0.0, tr["mean_clean"]) * \
+    # (engine-rs's check has that penalty in it already)
+    slot_pen = 0.0 if harvest_sim.RUST["bin"] and CONF["opts"].get("cover_slot_share") else len(slots) * SLOT_PENALTY_SHARE * max(0.0, tr["mean_clean"]) * \
         economy.opts_with(CONF["opts"])["harvests_per_hour"]
     return {"check": s, "sites_short": short, "sites_unreached": unreached, "unlock_open": len(unlock_open),
             "sites": sites, "trapped": pk["trapped"], "trap_cost_h": pk.get("cost_h", 0.0),
@@ -6620,15 +6742,19 @@ def fortress_start(start, tiles, base, launch, variant=0, top=6, log=print):
         return None
     scored = []
     for pos, L, lns in found:
-        fs = FastScore(L, tiles, base, launch)
-        if not fs.supported:
+        rust = bool(harvest_sim.RUST["bin"]) and sim_mode()
+        fs = None if rust else FastScore(L, tiles, base, launch)
+        if fs is not None and not fs.supported:
             continue
         if len(lns) > 40:
             lns = [lns[round(k * (len(lns) - 1) / 39)] for k in range(40)]
         best, bs = None, -math.inf
         for ln in lns:
-            fs.launch = ln
-            s_ = fs.total()
+            if rust:
+                s_ = rust_total(L, tiles, base, ln)
+            else:
+                fs.launch = ln
+                s_ = fs.total()
             if s_ > bs:
                 best, bs = ln, s_
         scored.append((bs, pos, L, best))
@@ -7063,6 +7189,7 @@ def main():
              if ENGINE == "rust" and RUST_GAP else ""), flush=True)
     if ENGINE == "rust":
         use_rust_spread(lambda m: print(m, flush=True))
+        use_rust_checks()
     gw = economy.opts_with(CONF["opts"])["goal_weight"]
     print(f"harvests per hour: {a.harvests_per_hour:.2f} ({hph_src}); goal: {a.goal}"
           + (f" ({economy.GOAL_LABEL[a.goal]} valued x{gw:g})" if economy.GOALS[a.goal] else ""), flush=True)
@@ -7442,6 +7569,7 @@ def main():
     out = {"save": paths.rel(a.save, ROOT), "score": best_s, "aim_mode": aim_mode(), "scores": scores, "helper": helper,
            "pocket": pockets, "first_hit": first_hit_target(), "sequence_error": seq_error,
            "launch_exact": launch_exact(launch_best), "aim": aim_d, "staff": CONF["opts"].get("staff") or {},
+           "frame": {"fps": FRAME["fps"], "jitter": FRAME["jitter"]},  # the frame rate it was scored at (None: engine-rs's default)
            "frame_dt": FRAME["dt"],   # the fixed frame time the plan was scored at (None: the measured frame rate)
            "hut_aim": CONF["opts"].get("hut_aim") or {}, "launch_x_world": m["launch_x"],
            "launch_aim": list(launch[1]), "launch": launch_info(launch_best),

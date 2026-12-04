@@ -150,14 +150,14 @@ export function buyTimeText(p: Pick<BuyNextProgress, 'elapsedMs' | 'leftMs'>): s
 }
 
 export interface BuyNextSettings { aim: AimMode; harvestsPerHour: number | null; goldPerRun: number | null; fps?: number | null; frameJitter?: number | null;
-  frameDouble?: number | null; frameTriple?: number | null;
+  frameDouble?: number | null; frameTriple?: number | null; frameDt?: number | null;
   layout?: [number, number, number, number][] | null; launch?: WorldLaunch | null }
 
 export function buyNextRequest(t: { num_harvests: unknown; stats: Record<string, unknown> }, s: BuyNextSettings): BuyNextRequest {
   const [hph, src] = cadence(t, s.harvestsPerHour);
   return { aim: s.aim, harvestsPerHour: hph, harvestsPerHourSource: src, goldPerRun: s.goldPerRun, steps: 4, ...(s.fps ? { fps: s.fps } : {}),
     ...(s.frameJitter != null ? { frameJitter: s.frameJitter } : {}), ...(s.frameDouble != null ? { frameDouble: s.frameDouble } : {}),
-    ...(s.frameTriple != null ? { frameTriple: s.frameTriple } : {}),
+    ...(s.frameTriple != null ? { frameTriple: s.frameTriple } : {}), ...(s.frameDt ? { frameDt: s.frameDt } : {}),
     ...(s.layout ? { layout: s.layout } : {}), ...(s.launch ? { launch: s.launch } : {}) };
 }
 

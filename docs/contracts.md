@@ -148,6 +148,11 @@ changed). Shapes as returned, with real examples in `helper/README.md`:
   - `GET /api/job/<id>` has `plan` (`[{id, text, secs}]`: what this kind of job does, in order, with the usual seconds)
     and `now` (`{id, text, since, n, of, left}` while it runs, else null): the activity in the words the player reads
     (helper/steps.py). A step that was not needed is passed over.
+  - `GET /api/status` has `fixed_frame` `{available, on, fps}` (absent: an older helper): the fixed frame time of a harvest the
+    helper aims (helper/fixeddt.py), its switch and the site's frame rate as last sent. `POST /api/fixedframe`
+    `{"on": bool, "fps": 20..1000 | null}` (either) changes them, answering the same object. `POST /api/harvest` options take
+    `fixed_frame` (bool) and `fps` for that harvest; the job's `result.fixed_dt_choice.mismatch` says when the rate differs
+    from the helper's own, `result.fixed_dt_skipped` why it ran without.
   - `GET /api/status` has `overlay` (bool; absent: this helper shows no panel on the game); `POST /api/overlay
     {"on": bool}` switches it, answers `{"overlay": bool}`. `controls.done_escape`: a job from the site (harvest,
     newlayout, apply) ends with Esc, the game's pause menu, when the town is at rest, the game in front and nobody at
