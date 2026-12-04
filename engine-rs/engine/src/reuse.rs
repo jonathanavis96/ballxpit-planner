@@ -88,6 +88,10 @@ pub struct StageHarvest {
     forts: Vec<usize>,
     has_bp: Vec<bool>,
     pub scratch: RunScratch,
+    /// The town ticking in the one exact run (ScoreCtx.tick_timers): the layout indices of the buildings that tick tiles in
+    /// flight, idle harvesters and regrowth boosters (their positions are in the run key: one that moves takes from or
+    /// speeds up other tiles in flight).
+    tick_harv: Option<Vec<usize>>,
 }
 
 fn staff_key(ctx: &ScoreCtx) -> String {
@@ -129,7 +133,17 @@ impl StageHarvest {
             forts: vec![],
             has_bp: vec![],
             scratch: RunScratch::default(),
+            tick_harv: None,
         };
+        if ctx.tick_timers.is_some() && ctx.det() {
+            // every building that can tick a tile in flight, by type (towntick::idle_plan's sources): the idle
+            // harvesters (Ws, House) and the regrowth boosters (Regrow). Moving one changes which tiles it takes from or
+            // how fast they regrow, wherever the run looked (Codex review of #188)
+            use crate::economy::SrcKind;
+            h.tick_harv = Some(
+                crate::score::sources(&ctx.gd, l).iter().filter(|s| matches!(s.kind, SrcKind::Ws | SrcKind::House | SrcKind::Regrow)).map(|s| s.i).collect(),
+            );
+        }
         h.derive();
         h
     }
@@ -205,6 +219,15 @@ impl StageHarvest {
             push_f(&mut key, p0.clock0);
             for &w in &p0.w_speed {
                 push_f(&mut key, w);
+            }
+        }
+        let tick = self.tick_harv.is_some() && draw == 0 && ctx.check_runs.get().filter(|c| *c > 0).is_none();
+        if tick {
+            push_s(&mut key, "tick");
+            for &i in self.tick_harv.as_ref().unwrap() {
+                for v in [l[i].x, l[i].y, l[i].rot, self.in_stage[i] as i64] {
+                    key.extend_from_slice(&v.to_le_bytes());
+                }
             }
         }
         let lk = match self.launch_cache.get(&key) {
@@ -328,7 +351,15 @@ impl StageHarvest {
                 }
                 None => {
                     if p.is_none() {
-                        p = Some(bld.build(gd, l));
+                        let mut pk = bld.build(gd, l);
+                        if tick {
+                            let st: Vec<bool> = self.in_stage.iter().map(|&v| v != 0).collect();
+                            let plan = crate::towntick::idle_plan(gd, l, &ctx.town, Some(&st), &ctx.staff.borrow());
+                            let tt = ctx.tick_timers.as_ref().unwrap();
+                            let timer: Vec<i32> = l.iter().map(|b| tt.get(&b.id).copied().unwrap_or(0)).collect();
+                            pk.tick = Some(std::sync::Arc::new(crate::harvest::TickPack { plan, timer, phase: None, prev_dt: pk.dt }));
+                        }
+                        p = Some(pk);
                     }
                     let pk = p.as_ref().unwrap();
                     let (lx, [ax, ay]) = lk[k];

@@ -626,6 +626,9 @@ impl<'a> Scorer for FastScore<'a> {
     fn traps(&mut self, l: &[Bld], launch: Option<&Launch>) -> bool {
         crate::pocket::guard_traps(self.ctx, l, self.tiles, launch)
     }
+    fn path_info(&mut self, l: &[Bld], launch: Option<&Launch>) -> Option<crate::sim::PathInfo> {
+        crate::sim::path_info(self.ctx, l, self.tiles, launch.unwrap_or(&self.launch))
+    }
     fn total(&mut self, l: &[Bld], subset: Option<&[usize]>) -> f64 {
         let mut s = self.raw(l, 0, subset) - MOVE_COST * self.n_moved as f64;
         if self.has2 {

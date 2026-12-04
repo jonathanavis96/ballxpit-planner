@@ -2,8 +2,7 @@
 //! editor's layout with its ranges, rays, rule problems and launch, the values, the harvest and aim views, the best
 //! launch, Buy next and the pocket check. Each takes the Bld lists core.ts builds (planner.build_layout) and the
 //! options it sends (core.ts engineOpts), on the town setTown cached, and returns plain JSON that core.ts only
-//! relabels (planner.state_payload / score_payload shapes). Everything numeric is computed here, bit-identical to
-//! tools/ (tools/parity_check.py --engines rust).
+//! relabels (planner.state_payload / score_payload shapes). Everything numeric is computed here.
 
 use crate::{blds_of, err, parse, rel_json, WasmEngine};
 use bxp_engine::decode::TILE;

@@ -58,6 +58,10 @@ pub trait Scorer {
     fn traps(&mut self, _l: &[Bld], _launch: Option<&Launch>) -> bool {
         false
     }
+    /// The path-aware moves' view of l's one exact run (sim::path_info). None: this scorer has none.
+    fn path_info(&mut self, _l: &[Bld], _launch: Option<&Launch>) -> Option<crate::sim::PathInfo> {
+        None
+    }
 }
 
 /// layout.REPAIR_P / REPAIR_WIN: share of building moves that repair a tile breaking the resource-tile rule while one
@@ -69,6 +73,10 @@ pub const REPAIR_MAX_DISPLACED: usize = 2;
 /// (next to a building the harvest hits reliably; the tile rule passes a tile bounced there, the maintainer 3 Dec). Without
 /// it a boulder could only go into the Theater's range, full on the 15:22 save of 3 Dec (17 boulders), and 2 ended dead.
 pub const BOUNCE_PATH_P: f64 = 0.5;
+/// Path-aware moves: how many of the most crossed cells a short tile may go to, and the share of those moves that do
+/// that (the rest move a dead-end building) when both kinds have candidates.
+pub const PATH_TOP: usize = 30;
+pub const PATH_SHORT_P: f64 = 0.7;
 
 /// layout.search's occupants: ascending indices of the buildings other than k on the cells of mask m.
 fn occupants(owner: &[i32], m: &[usize], k: usize) -> Vec<usize> {
@@ -138,11 +146,18 @@ pub struct AnnealOpts {
     /// it and the incumbent on `draw_runs` other draws each (as launched) and keep the better as the next start. 0: off.
     pub draw_every: u64,
     pub draw_runs: u32,
+    /// Path-aware moves (one-run scoring; Scorer::path_info): the share of building moves that put a tile still holding
+    /// stock (or a Gold Mine below its cap) on a cell the workers' paths cross most (empty, or swapped with a plain
+    /// building), or move a building a worker's path dead-ends on. 0: off (the loop's draws as before).
+    pub path_p: f64,
+    /// Compacting moves (the maintainer's "tighter layouts bounce faster", 4 Dec): the share of building moves that step a
+    /// building one cell toward the buildings' centre. 0: off (the loop's draws as before).
+    pub compact_p: f64,
 }
 
 impl Default for AnnealOpts {
     fn default() -> Self {
-        AnnealOpts { seed: 1, iters: None, seconds: None, t0: 30.0, t1: 0.3, movable: None, progress_ms: 250.0, abort: None, tune: None, screen: None, keep_bests: 0, repair: None, keep_clean: 0, ruin: None, check_every: 0, draw_every: 0, draw_runs: 16 }
+        AnnealOpts { seed: 1, iters: None, seconds: None, t0: 30.0, t1: 0.3, movable: None, progress_ms: 250.0, abort: None, tune: None, screen: None, keep_bests: 0, repair: None, keep_clean: 0, ruin: None, check_every: 0, draw_every: 0, draw_runs: 16, path_p: 0.0, compact_p: 0.0 }
     }
 }
 
@@ -182,6 +197,8 @@ pub struct AnnealResult {
     pub ruin: [u64; 4],
     /// Checks made with check_every, and the check-best's check score (None: off or never checked).
     pub checks: (u64, Option<f64>),
+    /// Path-aware moves made and accepted, and the traced runs they read (0 without AnnealOpts.path_p).
+    pub path: [u64; 3],
 }
 
 /// Buildings b wants to be near (layout.partners).
@@ -530,6 +547,20 @@ pub fn anneal<'s>(
         scorer.accept();
         best_s = cur_s;
     }
+    // the path-aware moves' view of the current state, keyed by its positions and launch
+    let mut pinfo: Option<(u64, Option<std::rc::Rc<crate::sim::PathInfo>>)> = None;
+    let mut n_path = [0u64; 3];
+    let state_key = |cur: &[Bld], l: &Option<Launch>| -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = rustc_hash::FxHasher::default();
+        for b in cur {
+            (b.x, b.y, b.rot).hash(&mut h);
+        }
+        if let Some(l) = l {
+            (l.x.to_bits(), l.aim[0].to_bits(), l.aim[1].to_bits()).hash(&mut h);
+        }
+        h.finish()
+    };
     let mut temp = t0;
     loop {
         if epochs && i >= ep_end {
@@ -625,6 +656,7 @@ pub fn anneal<'s>(
             }
         }
         let is_rr = rr.is_some();
+        let mut is_path = false;
         // a move: relocate ai to (x, y, rot), or swap ai and bi (sh: a repair swap must bring ai into its range)
         let ai: usize;
         let mut rel: Option<(i64, i64, i64)> = None;
@@ -766,6 +798,60 @@ pub fn anneal<'s>(
                     }
                 }
             }
+        } else if opts.path_p > 0.0 && rnd.random() < opts.path_p {
+            let k = state_key(&cur, &launch);
+            if pinfo.as_ref().map(|p| p.0) != Some(k) {
+                n_path[2] += 1;
+                pinfo = Some((k, scorer.path_info(&cur, launch.as_ref()).map(std::rc::Rc::new)));
+            }
+            let Some(pi) = pinfo.as_ref().and_then(|p| p.1.clone()) else { continue };
+            let short: Vec<usize> = pi.short.iter().copied().filter(|&i| mov_t[i]).collect();
+            let dead: Vec<usize> = pi.dead_end.iter().copied().filter(|&i| mov_t[i]).collect();
+            let top = &pi.busy[..pi.busy.len().min(PATH_TOP)];
+            if !short.is_empty() && !top.is_empty() && (dead.is_empty() || rnd.random() < PATH_SHORT_P) {
+                // a tile still holding stock (or a mine below cap) onto one of the most crossed cells
+                ai = *rnd.choice(&short);
+                let (x, y, _) = top[rnd.randint(0, top.len() as i64 - 1) as usize];
+                let o = if x >= gx0 && y >= gy0 && x - gx0 < wd && y - gy0 < hd { owner[((y - gy0) * wd + (x - gx0)) as usize] } else { -1 };
+                if o == -1 {
+                    rel = Some((x, y, *rnd.choice(&drot[ai])));
+                } else if o as usize != ai && mov_t[o as usize] && pi.plain[o as usize] {
+                    sbi = Some(o as usize);
+                } else {
+                    continue;
+                }
+            } else if !dead.is_empty() {
+                // a building a path dead-ends on: anywhere else, or swapped with any building
+                ai = *rnd.choice(&dead);
+                if rnd.random() < 0.5 {
+                    let k = *rnd.choice(&tl);
+                    rel = Some((tx(k), ty(k), *rnd.choice(&drot[ai])));
+                } else {
+                    let bi = *rnd.choice(&mov);
+                    if bi == ai {
+                        continue;
+                    }
+                    sbi = Some(bi);
+                }
+            } else {
+                continue;
+            }
+            n_path[0] += 1;
+            is_path = true;
+        } else if opts.compact_p > 0.0 && rnd.random() < opts.compact_p {
+            // one cell toward the buildings' centre
+            ai = *rnd.choice(&mov);
+            let nb = cur.len() as f64;
+            let (cx, cy) = (cur.iter().map(|b| b.x as f64).sum::<f64>() / nb, cur.iter().map(|b| b.y as f64).sum::<f64>() / nb);
+            let (sx, sy) = (((cx - cur[ai].x as f64).round() as i64).signum(), ((cy - cur[ai].y as f64).round() as i64).signum());
+            if sx == 0 && sy == 0 {
+                continue;
+            }
+            let (dx, dy) = *rnd.choice(&[(sx, sy), (sx, 0), (0, sy)]);
+            if dx == 0 && dy == 0 {
+                continue;
+            }
+            rel = Some((cur[ai].x + dx, cur[ai].y + dy, cur[ai].rot));
         } else {
             ai = *rnd.choice(&mov);
             let kind = rnd.random();
@@ -877,6 +963,9 @@ pub fn anneal<'s>(
         if ok && is_rr {
             n_ruin[rr_kind + 1] += 1;
         }
+        if ok && is_path {
+            n_path[1] += 1;
+        }
         if ok {
             cur_s = s;
             cur_scr = s3;
@@ -945,6 +1034,7 @@ pub fn anneal<'s>(
         clean: clean.len(),
         ruin: n_ruin,
         checks: (n_checks, cb_score),
+        path: n_path,
         bests: bests.into_iter().chain(clean).collect(),
     }
 }

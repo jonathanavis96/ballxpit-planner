@@ -1470,6 +1470,9 @@ pub struct RunResult {
     pub ttook: Vec<i32>,
     pub regrown: Vec<i32>,
     pub ticks: i32,
+    /// Pack.tick: each tile's and idle harvester's timer when the harvest ended (the next harvest's projection starts
+    /// there). Empty without Pack.tick.
+    pub timer_end: Vec<i32>,
 }
 
 /// One event of a traced harvest for tools/trace_check.py (RunScratch.log): kind and fields as harvest_sim.run_py's
@@ -1898,10 +1901,12 @@ pub fn run_full(
     bslow.clear();
     // the flight cast (free_flight): off where a step does more than move and hit, or a building's collider can come
     // back (the town tick's regrowth), or every step is wanted (a memory trace's log)
-    let fly = sc.log.is_none() && p.tick.is_none() && !sc.no_fly;
+    // With the town tick (Pack.tick) the cast stays on: a tick that makes a collider or a stocked wheat field appear
+    // (regrowth) casts every worker's flight again from where it is (a vanishing one only makes the cast short).
+    let fly = sc.log.is_none() && !sc.no_fly;
     // fixed frame times and nobody looking at positions in between: a ball in flight is left alone until the pass its
     // flight ends (bdue), then moved there in one go by the same per-pass additions (blast: the passes it has moved)
-    let lazy = fly && !trace && p.jit == 0.0 && p.fdbl == 0.0 && p.ftri == 0.0 && sc.frames.is_empty() && !sc.no_lazy;
+    let lazy = fly && p.tick.is_none() && !trace && p.jit == 0.0 && p.fdbl == 0.0 && p.ftri == 0.0 && sc.frames.is_empty() && !sc.no_lazy;
     let (mut bdue, mut blast): (Vec<u64>, Vec<u64>) = (Vec::new(), Vec::new());
     let (mut pass_no, mut min_due) = (0u64, 0u64);
     let wheat = &mut sc.wheat;
@@ -2012,11 +2017,20 @@ pub fn run_full(
                     lg.push(TraceEv { kind: 9, t, w: -1, s: -1, a: ticks as f64, b: 0.0 });
                 }
                 let done_ = &done;
+                let mut recast = false;
                 crate::towntick::tick(&tp.plan, held, &mut ttimer, true, &|i| done_[i] != 0, &mut |e| match e {
                     crate::towntick::TickEv::Take { h, tile: j, units: a, left } => {
                         ttook[j] += a;
                         if left <= 0 && (kind[j] == 1 || kind[j] == 2) {
                             alive[j] = 0;
+                        }
+                        if fly && kind[j] == 3 && left <= 0 && a > 0 {
+                            // a wheat field emptied by the town: its cells' live count, as a worker's take does
+                            for ci in 0..wlive.len() {
+                                if p.w_idx[p.w_off[ci]..p.w_off[ci + 1]].contains(&j) {
+                                    wlive[ci] -= 1;
+                                }
+                            }
                         }
                         if let Some(lg) = log.as_mut() {
                             lg.push(TraceEv { kind: 10, t, w: h as i32, s: j as i32, a: a as f64, b: left as f64 });
@@ -2025,13 +2039,31 @@ pub fn run_full(
                     crate::towntick::TickEv::Regrow { tile: j, now } => {
                         regrown[j] += 1;
                         if kind[j] == 1 || kind[j] == 2 {
+                            recast |= alive[j] == 0;
                             alive[j] = 1;
+                        }
+                        if fly && kind[j] == 3 && now == 1 {
+                            // a wheat field stocked again: its cells live again, the pickup lists it again
+                            for ci in 0..wlive.len() {
+                                if p.w_idx[p.w_off[ci]..p.w_off[ci + 1]].contains(&j) {
+                                    wlive[ci] += 1;
+                                }
+                            }
+                            if !wheat.contains(&j) {
+                                wheat.push(j);
+                            }
+                            recast = true;
                         }
                         if let Some(lg) = log.as_mut() {
                             lg.push(TraceEv { kind: 11, t, w: -1, s: j as i32, a: now as f64, b: 0.0 });
                         }
                     }
                 });
+                if recast {
+                    for k in 0..bfree.len() {
+                        (bfree[k], bextra[k]) = (0.0, -1.0);
+                    }
+                }
             }
         }
         let npass = if dt >= FIXED_STEP { ((dt / FIXED_STEP).floor() as i64).min(MAX_PASSES) } else { 1 };
@@ -2829,7 +2861,7 @@ pub fn run_full(
     for w in 0..w_len.len() {
         wedge_flush(&mut wedge, &mut slow, &w_hit[w], w_len[w], w_wall[w]);
     }
-    RunResult { bounces, took, bp, gold, wall_bounces: wallb, duration: t, ends, paths, wb, wt, wedge, slow, ttook, regrown, ticks }
+    RunResult { bounces, took, bp, gold, wall_bounces: wallb, duration: t, ends, paths, wb, wt, wedge, slow, ttook, regrown, ticks, timer_end: ttimer }
 }
 
 /// A run of short legs is a wedge when it is MIN_LEGS long with a wall in it: its building hits go to `wedge` and come
@@ -3092,6 +3124,8 @@ pub struct Ensemble {
     /// (RunCore.slow); empty unless the runs counted them (Pack.wedge).
     pub wedge: Vec<f64>,
     pub slow: Vec<f64>,
+    /// The town's part of the first run with Pack.tick (the one exact run's), None otherwise.
+    pub town: Option<std::sync::Arc<TownRun>>,
 }
 
 impl Ensemble {
@@ -3179,11 +3213,23 @@ pub struct RunCore {
     /// RunResult.wedge and .slow (empty unless Pack.wedge)
     pub wedge: Vec<i32>,
     pub slow: Vec<f64>,
+    /// The town's part of a run with Pack.tick (None without it).
+    pub town: Option<std::sync::Arc<TownRun>>,
+}
+
+/// What the town did during a harvest with Pack.tick (RunResult.ttook, .regrown, .timer_end, .ticks).
+#[derive(Clone, Debug)]
+pub struct TownRun {
+    pub ttook: Vec<i32>,
+    pub regrown: Vec<i32>,
+    pub timer_end: Vec<i32>,
+    pub ticks: i32,
 }
 
 impl RunCore {
     pub fn of(r: RunResult) -> RunCore {
-        RunCore { max_wb: r.wb.iter().copied().max().unwrap_or(0), bounces: r.bounces, took: r.took, bp: r.bp, gold: r.gold, wedge: r.wedge, slow: r.slow }
+        let town = (!r.timer_end.is_empty()).then(|| std::sync::Arc::new(TownRun { ttook: r.ttook, regrown: r.regrown, timer_end: r.timer_end, ticks: r.ticks }));
+        RunCore { max_wb: r.wb.iter().copied().max().unwrap_or(0), bounces: r.bounces, took: r.took, bp: r.bp, gold: r.gold, wedge: r.wedge, slow: r.slow, town }
     }
 }
 
@@ -3243,7 +3289,11 @@ pub fn aggregate_runs<'r>(res_of: &[Option<String>], n: usize, results: impl Ite
     let mut m_ = 0usize;
     let mut acc_w: Vec<f64> = Vec::new();
     let mut acc_s: Vec<f64> = Vec::new();
+    let mut town: Option<std::sync::Arc<TownRun>> = None;
     for rr in results {
+        if town.is_none() {
+            town = rr.town.clone();
+        }
         if !rr.wedge.is_empty() {
             acc_w.resize(n, 0.0);
             acc_s.resize(n, 0.0);
@@ -3287,6 +3337,7 @@ pub fn aggregate_runs<'r>(res_of: &[Option<String>], n: usize, results: impl Ite
         trapped: 0,
         wedge: acc_w.iter().map(|v| v / m).collect(),
         slow: acc_s.iter().map(|v| v / m).collect(),
+        town,
     }
 }
 
@@ -3795,7 +3846,7 @@ mod tests {
     #[test]
     fn trap_lift_left_out() {
         let res = vec![Some("kWheat".to_string()), Some("kStone".to_string())];
-        let run = |w: i32, s: i32, wb: i32| RunCore { bounces: vec![1, 1], took: vec![w, s], bp: vec![0, 0], gold: 0, max_wb: wb, wedge: vec![], slow: vec![] };
+        let run = |w: i32, s: i32, wb: i32| RunCore { bounces: vec![1, 1], took: vec![w, s], bp: vec![0, 0], gold: 0, max_wb: wb, wedge: vec![], slow: vec![], town: None };
         let rule = TrapRule { limit: 1500, w_took: vec![1.0, 2.0], w_bp: 1.0, w_gold: 1.0 };
         let (a, b, t) = (run(10, 1, 200), run(12, 1, 300), run(40, 5, 2400));
         let all = aggregate_runs_trap(&res, 2, &[&a, &b, &t], Some(&rule));

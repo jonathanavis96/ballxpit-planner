@@ -581,3 +581,63 @@ mod tests {
         assert_eq!(ticks, 12);
     }
 }
+
+#[cfg(test)]
+mod tick_flight_tests {
+    use super::*;
+    use crate::gamedata::GameData;
+    use crate::geometry::{owned_tiles, town_from_save};
+    use crate::harvest::{self as hs, FieldOpts, RunScratch};
+    use std::sync::Arc;
+
+    fn repo(p: &str) -> String {
+        std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(p)).unwrap()
+    }
+
+    /// The flight cast with the town ticking (harvest.rs fly: a regrowing collider or wheat field casts every flight
+    /// again) gives the same harvest, bit for bit, as stepping every ray (no_fly): the one exact run's town tick is cheap
+    /// and still exact. Several saves, the game's f32 physics, a fixed frame time, aims across the fan, phases.
+    #[test]
+    fn tick_flight_cast_is_exact() {
+        let gd = Arc::new(GameData::from_json_str(&repo("web/app/src/data/gamedata.json")).unwrap());
+        let mut n_runs = 0;
+        let mut regrew = 0;
+        for fx in ["n-20261203-1534", "n-20261203-0640", "n-20261203-0724"] {
+            let path = format!("data/fixtures/harvests/{fx}/before.json");
+            if !std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(&path).exists() {
+                continue;
+            }
+            let town = Town::from_json_str(&repo(&path)).unwrap();
+            let l = town_from_save(&town, &[]);
+            let plan = idle_plan(&gd, &l, &town, None, &BTreeMap::new());
+            let mut st = TownTimers::from_save(&plan, &l, &town);
+            project(&plan, &mut st, 300, 0);
+            let tiles = owned_tiles(&town, &[]);
+            let fo = FieldOpts { staff: Some(BTreeMap::new()), exact_f32: true, frame_dt: hs::fixed_frame_dt(240.0), frame_jitter: Some(0.0),
+                                 frame_double: Some(0.0), frame_triple: Some(0.0), ..Default::default() };
+            let field = hs::Field::new(&gd, &l, &tiles, &town, None, &fo);
+            let crew = hs::crew_from_save(&town, &[], None);
+            let (ce, sm) = hs::town_bonuses(&gd, &l, None);
+            let stock: hs::Stock = plan.tiles.iter().map(|t| (t.i, st.held[t.i] as f64)).collect();
+            let mut p = hs::pack(&field, &crew, Some(&stock), ce, sm);
+            for (k, deg) in [24.0f64, 41.5, 63.0, 88.8, 101.25, 117.0, 132.000949, 150.5].iter().enumerate() {
+                for phase in [0.1, 0.773] {
+                    p.tick = Some(Arc::new(hs::TickPack { plan: plan.clone(), timer: st.timer.clone(), phase: Some(phase), prev_dt: p.dt }));
+                    let (ax, ay) = (deg.to_radians().cos(), deg.to_radians().sin());
+                    let run = |no_fly: bool| {
+                        let mut sc = RunScratch::default();
+                        sc.no_fly = no_fly;
+                        hs::run_full(&p, 16.117393493652344, ax, ay, k as u64, false, None, &mut sc, None, None)
+                    };
+                    let (a, b) = (run(false), run(true));
+                    assert_eq!((&a.took, &a.ttook, &a.regrown, &a.bounces, &a.bp, a.gold), (&b.took, &b.ttook, &b.regrown, &b.bounces, &b.bp, b.gold), "{fx} aim {deg} phase {phase}");
+                    assert_eq!(a.ends.iter().map(|e| e.to_bits()).collect::<Vec<_>>(), b.ends.iter().map(|e| e.to_bits()).collect::<Vec<_>>(), "{fx} aim {deg} phase {phase}: ends");
+                    n_runs += 1;
+                    regrew += a.regrown.iter().sum::<i32>();
+                }
+            }
+        }
+        assert!(n_runs >= 16, "runs {n_runs}");
+        assert!(regrew > 0, "no tile regrew in flight: the test proves nothing");
+    }
+}

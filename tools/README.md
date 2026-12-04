@@ -1,14 +1,14 @@
 # tools/
 
-The Python side of the planner. The engine (`engine-rs`, Rust; the site runs it as WebAssembly) is a port of
-`layout.py`, `economy.py` and `harvest_sim.py`, and the helper uses `save_layout.py` to write saves.
+The Python side of the planner. The engine (`engine-rs`, Rust; the site runs it as WebAssembly) simulates every
+harvest and scores every layout; `layout.py` asks it, and the helper uses `save_layout.py` to write saves.
 
 | file | what it is |
 |---|---|
 | `odin.py`, `enums.py` | reader and writer for the save's binary format (Sirenix Odin), the game's enums |
 | `decode_save.py` | `meta1.yankai` -> JSON (buildings, chunks, characters, resources) |
 | `save_layout.py` | writes new building positions into a save, then re-reads and diffs it; refuses on any surprise |
-| `layout.py`, `economy.py`, `harvest_sim.py`, `fdlibm.py`, `harvest_core.c` | the original layout search, economy model and harvest simulator |
+| `layout.py`, `economy.py`, `harvest_sim.py`, `fdlibm.py` | the layout search's command line around engine-rs (`bxp`) |
 | `upgrades_available.py`, `cards.py` | upgrade costs; card text from a level's numbers |
 | `extract_gamedata.py`, `unity_assets.py`, `native_values.py`, `native_emu.py`, `desc_params.py`, `build_addrmap.py` | read the game's data and code (see below) |
 | `build_web_data.py`, `strip_game_text.py` | build `web/app/src/data/gamedata.json`; strip the game's wording |

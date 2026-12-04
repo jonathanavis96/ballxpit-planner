@@ -20,6 +20,7 @@
 //! --aim-dist, --staff, --launch-x, --launch-aim, --order, --staff-id, --fps, --frame-jitter, --frame-double, --frame-triple).
 
 mod app_cmds;
+mod collect;
 mod intro_cmd;
 use bxp_engine::decode::{default_launch, launch_of, read_save};
 use bxp_engine::economy::{res_name, Goal, HarvestModel, RES};
@@ -1386,6 +1387,35 @@ fn cmd_bench(args: &[String]) -> i32 {
     0
 }
 
+/// Size rayon's global pool from the command's own thread count so code outside a sized pool (par_iter in trace,
+/// wedge, buy-next, bench) honours `--jobs`: RAYON_NUM_THREADS wins, then `--jobs N` / `--jobs=N` / `-j N`, then the
+/// `jobs` of a `--request FILE` JSON; with none of these rayon keeps its default (every thread).
+fn size_global_pool(args: &[String]) {
+    if std::env::var("RAYON_NUM_THREADS").map_or(false, |v| v.trim().parse::<usize>().map_or(false, |n| n > 0)) {
+        return;
+    }
+    let mut jobs: Option<usize> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if let Some(v) = a.strip_prefix("--jobs=") {
+            jobs = v.parse().ok();
+        } else if a == "--jobs" || a == "-j" {
+            jobs = args.get(i + 1).and_then(|v| v.parse().ok());
+        } else if a == "--request" {
+            if jobs.is_none() {
+                jobs = args.get(i + 1).and_then(|f| std::fs::read_to_string(f).ok())
+                    .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                    .and_then(|v| v["jobs"].as_u64()).map(|n| n as usize);
+            }
+        }
+        i += 1;
+    }
+    if let Some(n) = jobs.filter(|&n| n > 0) {
+        let _ = rayon::ThreadPoolBuilder::new().num_threads(n).build_global();
+    }
+}
+
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     if argv.is_empty() {
@@ -1393,6 +1423,7 @@ fn main() {
         std::process::exit(2);
     }
     let (cmd, args) = (argv[0].as_str(), &argv[1..]);
+    size_global_pool(args);
     let code = match cmd {
         "decode" => cmd_decode(args),
         "write" => cmd_write(args, true),
@@ -1414,6 +1445,7 @@ fn main() {
         "reuse" => cmd_reuse(args),
         "anneal" => anneal::cmd_anneal(args),
         "rescore" => anneal::cmd_rescore(args),
+        "collect" => collect::cmd_collect(args),
         "caps" => anneal::cmd_caps(),
         "aim" => cmd_aim(args),
         "launch-only" => cmd_launch_only(args),

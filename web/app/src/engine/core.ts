@@ -1,8 +1,7 @@
 // What the app's engine does, on engine-rs compiled to WebAssembly (engine-rs/wasm, app.rs), with no adapter and no
 // network. Runs in a Web Worker (./engine.worker.ts); ./local.ts is the AppEngine over it. Every shape is the one the
 // Python adapter (./adapter.ts over web/app/adapter/adapter.py and tools/planner.py) returns, built the same way, so
-// the numbers match `python3 tools/layout.py --report` (tools/parity_check.py checks engine-rs against the Python
-// tools). Every number comes from engine-rs; this file builds the layout the editor shows (planner.build_layout) and
+// the numbers match `python3 tools/layout.py --report` (it asks engine-rs too). Every number comes from engine-rs; this file builds the layout the editor shows (planner.build_layout) and
 // labels what the engine returns. Added on top (only here): the simulated harvest (Evaluation.sim, harvestView,
 // aimView, bestLaunch).
 

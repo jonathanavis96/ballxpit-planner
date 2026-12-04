@@ -1,6 +1,6 @@
 // The engine's data shapes as the app reads them: the game-data bundle (src/data/gamedata.json, tools/build_web_data.py),
 // the decoded save (engine-rs decode.rs, tools/decode_save.py's shape) and what engine-rs (WebAssembly) returns. Types only:
-// every number is computed by engine-rs (tools/parity_check.py checks it against the Python tools).
+// every number is computed by engine-rs (the Python tools ask it too).
 
 
 export type ResourceMap = Record<string, number>;

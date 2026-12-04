@@ -120,6 +120,14 @@ class AimWriteHarvestTests(FixedDtBase):
         self.assertEqual(j["result"]["aim_write"]["control_type_end"], 0)
         self.assertLess(self.fake.events.index("capture_dt set"), self.fake.events.index("aim_write launch"))
         self.assertEqual(self.agent.cap["count"], 0)
+        # the write was checked read-only before the aim was read, so the cursor's aim was read only near the plan and
+        # not scored (its forecast does not decide a launch at the plan's exact bits)
+        self.assertEqual(self.agent.aim_write_actions[0], "get")
+        ar = j["result"]["aim_read"]
+        self.assertTrue(ar["for_write"])
+        self.assertLessEqual(abs(j["result"]["aim_write"]["cursor_deg"] - j["result"]["plan_launch"]["angle_deg"]),
+                             aimread.NEAR_DEG)
+        self.assertFalse(ar["score"]["scored"])
 
     def test_off_by_the_switch(self):
         self.game.cfg["write_aim"] = False
@@ -136,13 +144,18 @@ class AimWriteHarvestTests(FixedDtBase):
         self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
         self.assertEqual((self.agent.aim_written, len(self.clicks())), ([], 1))
         self.assertNotIn("aim_write", j["result"])
+        # a click launches the cursor's own aim: read to the click's tolerance and scored as always
+        self.assertFalse(j["result"]["aim_read"]["for_write"])
+        self.assertLessEqual(abs(j["result"]["aim_read"]["error_deg"]), aimread.TOL_DEG)
         return j
 
     def test_a_build_that_cannot_be_confirmed_is_clicked(self):
         self.agent.aim_write_error = (self.agent.AimUnconfirmed, "this game build (1, 2) is not the one this helper knows")
         j = self.clicked(self.go())
         self.assertIn("build", j["result"]["aim_write_skipped"])
-        self.assertIn("the mouse click launches", "\n".join(j["log"]))
+        # the read-only check answered (the pretend agent refuses only the launch), so the aim was first read only near
+        # the plan: read again to the click's tolerance before the click
+        self.assertIn("read again to the click's tolerance", "\n".join(j["log"]))
 
     def test_an_agent_without_the_op_is_clicked(self):
         self.agent.aim_write_error = (ValueError, "unknown op aim_write")
@@ -198,7 +211,7 @@ class AimWriteHarvestTests(FixedDtBase):
     def test_unconfirmed_checks_the_type_before_the_click(self):
         self.agent.aim_write_error = (self.agent.AimUnconfirmed, "InputMgr.I is a Foo")
         self.clicked(self.go())
-        self.assertEqual(self.agent.aim_write_actions, ["launch", "restore"])
+        self.assertEqual(self.agent.aim_write_actions, ["get", "launch", "restore"])
 
     def test_the_key_did_not_launch(self):
         self.agent.aim_write_stays = True

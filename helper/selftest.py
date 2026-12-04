@@ -91,6 +91,10 @@ def stems(frames):
     game's own frames are partly JPEG)."""
     return {os.path.splitext(f)[0] for f in frames}
 
+# seconds a test waits for a job before calling it hung (BXP_SELFTEST_HANG_S overrides)
+JOB_HANG_S = float(os.environ.get("BXP_SELFTEST_HANG_S", "600"))
+
+
 class Base(unittest.TestCase):
     game_side = False
     save_src = None  # a save folder to test with; None: selftest_save()
@@ -133,7 +137,9 @@ class Base(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def run_job(self, job):
-        job.thread.join(120)  # hang detection only: the refit test takes ~25 s alone, more on a busy machine
+        # hang detection only: the slowest harvest tests take ~40 s alone, and over 120 s with 8 test processes on a loaded
+        # machine (4 Dec: three "job hung" failures that pass alone); a hung job still fails, after JOB_HANG_S
+        job.thread.join(JOB_HANG_S)
         self.assertFalse(job.thread.is_alive(), "job hung")
         return job.to_json()
 

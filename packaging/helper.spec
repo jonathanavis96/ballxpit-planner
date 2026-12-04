@@ -2,8 +2,8 @@
 #   cargo build --release -p bxp-cli   (in engine-rs, with RUSTFLAGS="-C target-feature=+crt-static")
 #   pip install pyinstaller && pyinstaller packaging/helper.spec   (run from the repository root, on Windows)
 # The Rust engine (engine-rs/target/release/bxp.exe, or the file BXP_ENGINE names) goes in as bin/bxp.exe with the game
-# data it reads; a build without it fails. The Python simulator (harvest_sim, layout, economy, gatherer_hut) is left
-# out on purpose: the helper simulates with the engine only (helper/engine.py).
+# data it reads; a build without it fails. The layout tools (harvest_sim, layout, economy, gatherer_hut) are left
+# out on purpose: the helper runs bxp itself (helper/engine.py).
 # The helper imports tools/save_layout.py (and through it odin, decode_save, enums) and reads data/buildings.json and
 # data/characters.json; they are bundled and unpacked next to the program when it starts (helper/config.py ROOT).
 #
@@ -50,7 +50,7 @@ if harvest:
         # ref/rearrange_view.png (7.4 MB; tools/apply_layout.py's screen-driven rearrange, never run by the helper)
         if os.path.isfile(p) and not r.startswith(("ref/user/", "ref/run/")) and r != "ref/rearrange_view.png":
             harvest_datas.append((p, os.path.join("data", os.path.dirname(rel))))
-# the Python simulator and search: imported only by the tools' own tests and reports
+# the layout tools around bxp: imported only by the tools' own tests and reports
 PYTHON_ENGINE = ["harvest_sim", "layout", "economy", "gatherer_hut", "planner"]
 # SciPy subpackages the harvest path never imports (and every test package): left out to keep the .exe small
 SCIPY_UNUSED = ["scipy.cluster", "scipy.datasets", "scipy.differentiate", "scipy.fftpack", "scipy.io", "scipy.misc",

@@ -7,6 +7,8 @@ A job names each activity as it begins (Job.doing); `secs` is how long it usuall
 # id: (what the player reads, usual seconds)
 STEPS = {
     "search": ("Searching for a better layout", 120),
+    "presearch": ("Searching for a better layout while you play", 120),
+    "wait": ("Waiting until the harvest is due", 300),
     "save": ("Saving your game", 9),
     "close": ("Closing the game", 1),
     "backup": ("Backing up your save", 2),
@@ -31,6 +33,9 @@ PLANS = {
                     "read"],
     "now": ["save", "close", "search", "backup", "layout", "position", "start", "load", "view", "aim", "launch",
             "harvest", "read"],
+    # "now" pressed before the harvest is due (helper/now.py _early): the search first, while he plays
+    "now-early": ["presearch", "wait", "save", "close", "backup", "layout", "position", "start", "load", "view", "aim",
+                  "launch", "harvest", "read"],
     "apply": ["save", "close", "backup", "layout", "start", "load"],
     "restore": ["close", "backup", "restore", "start", "load"],
 }

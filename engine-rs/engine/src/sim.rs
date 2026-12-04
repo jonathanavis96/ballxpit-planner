@@ -237,7 +237,8 @@ pub fn harvest_fn<'a>(
         // a staffed hut runs first: the main harvest sees the tiles it drains drained, and its income is added
         let (pxs, sp2) = if huts { crate::gatherer::proxies(ctx, &field, l, bmask, sp, sm) } else { (Vec::new(), Vec::new()) };
         let spm: &[StockParam] = if pxs.is_empty() { sp } else { &sp2 };
-        let mut e = ensemble_stock_trap(&field, &crew, (launch.x, launch.aim), spm, runs, if checking { CHECK_SEED } else { 0 }, ce, sm, Some(score_launches(ctx, launch, Some(runs))), None, rule.as_ref());
+        let tp = tick_pack(ctx, l, &stage, &field, &crew, ce, sm, checking);
+        let mut e = ensemble_stock_trap(&field, &crew, (launch.x, launch.aim), spm, runs, if checking { CHECK_SEED } else { 0 }, ce, sm, Some(score_launches(ctx, launch, Some(runs))), tp.as_ref(), rule.as_ref());
         if !pxs.is_empty() {
             e = crate::gatherer::merge_huts(&field, &e, &pxs, opts_with(&ctx.opts).harvests_per_hour);
         }
@@ -249,6 +250,18 @@ pub fn harvest_fn<'a>(
         hc.insert(key, r.clone());
         r
     }))
+}
+
+/// The one exact run's pack with the town ticking in flight (ScoreCtx.tick_timers; only det(), draw 0, not a check):
+/// the idle plan of this layout and stage, each building's timer at the launch by id. None: the plain pack.
+#[allow(clippy::too_many_arguments)]
+pub fn tick_pack(ctx: &ScoreCtx, l: &[Bld], stage: &[bool], field: &Field, crew: &[Worker], ce: f64, sm: f64, checking: bool) -> Option<crate::harvest::Pack> {
+    let tt = ctx.tick_timers.as_ref().filter(|_| ctx.det() && ctx.draw.get() == 0 && !checking)?;
+    let plan = crate::towntick::idle_plan(&ctx.gd, l, &ctx.town, Some(stage), &ctx.staff.borrow());
+    let timer: Vec<i32> = l.iter().map(|b| tt.get(&b.id).copied().unwrap_or(0)).collect();
+    let mut p = pack(field, crew, None, ce, sm);
+    p.tick = Some(std::sync::Arc::new(crate::harvest::TickPack { plan, timer, phase: None, prev_dt: p.dt }));
+    Some(p)
 }
 
 /// The score's trap check (EconOpts trap_bounces; harvest::TrapRule) for a field whose buildings take `res_of`: None
@@ -1227,4 +1240,122 @@ mod tests {
             assert!(l.x == WALK_X.1 && (deg(&l) - want).abs() < 1e-9, "{a}: {}", deg(&l));
         }
     }
+}
+
+// ---------------------------------------------------------------- paths (the search's path-aware moves)
+
+/// What the one exact run of a layout does, for the search's path-aware moves (search.rs PATH moves): how often the
+/// workers' paths cross each cell, which resource tiles still hold stock after the harvest, which Gold Mines stay
+/// below their 100 paying hits, and which buildings end a worker's useful path (it returns early after hitting it, or
+/// it is held there bouncing with nothing to take until the clock ends it).
+#[derive(Clone, Debug, Default)]
+pub struct PathInfo {
+    /// (x, y, crossings), most crossed first (straight legs between bounces, sampled a quarter tile apart)
+    pub busy: Vec<(i64, i64, i32)>,
+    /// layout indices: resource tiles holding stock after the harvest, and Gold Mines below 100 hits (in stage)
+    pub short: Vec<usize>,
+    /// layout indices of the buildings a worker's path dead-ends on
+    pub dead_end: Vec<usize>,
+    /// per layout index: no resource and not a Gold Mine (a swap partner the move may put on a busy cell)
+    pub plain: Vec<bool>,
+}
+
+/// The seconds a worker must go on hitting without a take for its path to count as held (dead-ended) there.
+pub const HELD_SECS: f64 = 5.0;
+
+/// PathInfo of layout `l` at `launch`: the score's one exact run (det(), draw 0; with the town tick when the score has
+/// it), traced. None outside one-run scoring.
+pub fn path_info(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch) -> Option<PathInfo> {
+    if !ctx.det() || ctx.draw.get() != 0 || !sim_mode(ctx) {
+        return None;
+    }
+    let bmask = stage_mask(l, false);
+    let stage = stage_of(l, &bmask);
+    let field = field_for(ctx, l, tiles, &stage);
+    let crew = stage_crew(ctx, l, &bmask, launch);
+    let (ce, sm) = town_bonuses(&ctx.gd, l, Some(&stage));
+    let model = stock_model(ctx, l, tiles, false);
+    let stock = sample_stock(&model, None);
+    let p = tick_pack(ctx, l, &stage, &field, &crew, ce, sm, false).unwrap_or_else(|| pack(&field, &crew, None, ce, sm));
+    let held: Vec<i32> = (0..field.n).map(|i| stock.get(&i).map(|v| v.trunc().max(0.0) as i32).unwrap_or(p.held[i])).collect();
+    let (lx, [ax, ay]) = score_launches(ctx, launch, Some(1))[0];
+    let mut sc = RunScratch::default();
+    sc.log = Some(Vec::new());
+    let r = crate::harvest::run_full(&p, lx, ax, ay, 0, false, Some(&held), &mut sc, None, None);
+    let log = sc.log.take().unwrap_or_default();
+    let n = field.n;
+    let nw = r.ends.len();
+    let mut last_at: Vec<Option<(f64, f64)>> = vec![None; nw];
+    let mut cross: rustc_hash::FxHashMap<(i64, i64), i32> = rustc_hash::FxHashMap::default();
+    // per worker: its last hit building, its last take's time, and its hits per building since that take
+    let mut last_hit: Vec<i32> = vec![-1; nw];
+    let mut last_take: Vec<f64> = vec![0.0; nw];
+    let mut since: Vec<rustc_hash::FxHashMap<usize, i32>> = vec![Default::default(); nw];
+    for e in &log {
+        let w = e.w;
+        if w < 0 || w as usize >= nw {
+            continue;
+        }
+        let w = w as usize;
+        match e.kind {
+            1 if e.s >= 0 && (e.s as usize) < n => {
+                last_hit[w] = e.s;
+                *since[w].entry(e.s as usize).or_insert(0) += 1;
+            }
+            4 => {
+                last_take[w] = e.t;
+                since[w].clear();
+            }
+            2 => {
+                if let Some((x0, y0)) = last_at[w] {
+                    let (dx, dy) = (e.a - x0, e.b - y0);
+                    let steps = (((dx * dx + dy * dy).sqrt() / (TILE * 0.25)).ceil() as i64).max(1);
+                    let mut prev = (i64::MIN, i64::MIN);
+                    for k in 0..=steps {
+                        let f = k as f64 / steps as f64;
+                        let c = (((x0 + dx * f) / TILE + 0.5).floor() as i64, ((y0 + dy * f) / TILE + 0.5).floor() as i64);
+                        if c != prev {
+                            *cross.entry(c).or_insert(0) += 1;
+                            prev = c;
+                        }
+                    }
+                }
+                last_at[w] = Some((e.a, e.b));
+            }
+            _ => {}
+        }
+    }
+    let mut busy: Vec<(i64, i64, i32)> = cross.into_iter().filter(|(c, _)| tiles.contains(&tkey(c.0, c.1))).map(|(c, k)| (c.0, c.1, k)).collect();
+    busy.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)).then(a.1.cmp(&b.1)));
+    let regrown = |i: usize| r.regrown.get(i).copied().unwrap_or(0);
+    let ttook = |i: usize| r.ttook.get(i).copied().unwrap_or(0);
+    let mut short = Vec::new();
+    for i in 0..n {
+        if !stage[i] {
+            continue;
+        }
+        if l[i].ty == "kGoldMine" {
+            if r.bounces[i] < 100 {
+                short.push(i);
+            }
+        } else if field.res[i].as_deref().map(|x| x != "kGold").unwrap_or(false) && held[i] + regrown(i) - r.took[i] - ttook(i) > 0 {
+            short.push(i);
+        }
+    }
+    let mut dead_end = Vec::new();
+    for w in 0..nw {
+        let end = r.ends[w];
+        if end < 0.0 && last_hit[w] >= 0 {
+            dead_end.push(last_hit[w] as usize); // returned before the clock: the last building it hit sent it out
+        } else if end.abs() - last_take[w] > HELD_SECS {
+            // held: the building it hit most since its last take
+            if let Some((&b, _)) = since[w].iter().max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0))) {
+                dead_end.push(b);
+            }
+        }
+    }
+    dead_end.sort_unstable();
+    dead_end.dedup();
+    let plain = (0..n).map(|i| field.res[i].is_none() && l[i].ty != "kGoldMine").collect();
+    Some(PathInfo { busy, short, dead_end, plain })
 }

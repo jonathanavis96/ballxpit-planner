@@ -224,7 +224,7 @@ pub fn setup(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, build_al
 impl Setup {
     /// One run's value in gold equivalents (the score's value_of: resources, build points and gold).
     pub fn value(&self, r: &RunResult) -> f64 {
-        let core = RunCore { bounces: r.bounces.clone(), took: r.took.clone(), bp: r.bp.clone(), gold: r.gold, max_wb: r.wb.iter().copied().max().unwrap_or(0), wedge: r.wedge.clone(), slow: r.slow.clone() };
+        let core = RunCore { bounces: r.bounces.clone(), took: r.took.clone(), bp: r.bp.clone(), gold: r.gold, max_wb: r.wb.iter().copied().max().unwrap_or(0), wedge: r.wedge.clone(), slow: r.slow.clone(), town: None };
         let e = aggregate_runs(&self.field.res, self.field.n, std::iter::once(&core));
         value_of(&self.values, &e.collected, e.bp, e.gold, true)
     }

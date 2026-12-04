@@ -124,6 +124,11 @@ class AgentHarvestTests(AgentBase, st.HarvestTests):
         # started once harvest mode was open, before the launch click; stopped when the summary showed
         ev = [e if isinstance(e, str) else e[1] for e in self.fake.events]
         self.assertLess(ev.index("rec_start"), ev.index("click_here"))
+        # copied after the result is read (4 Dec: a ~200 MB copy stood in front of the result for 13-29 s)
+        log = [ln.split(" ", 1)[1] for ln in j["log"]]
+        saved = next(i for i, ln in enumerate(log) if ln.lstrip().startswith("ok   save after the harvest"))
+        copied = next(i for i, ln in enumerate(log) if ln.startswith("recording copied"))
+        self.assertLess(saved, copied, "the result first, then the recording")
 
     def test_recording_stopped_when_the_job_fails(self):
         j = self.harvest(self.hplan(ang=self.ANG + 2.0), record=True)

@@ -85,6 +85,9 @@ def make_parser():
     ap.add_argument("--seconds", type=float, help="now --search: the search budget (default 120)")
     ap.add_argument("--goal", help="now --search: build | mixed | resources (default build)")
     ap.add_argument("--aim", help="now --search: scripted | human (default scripted: this job aims)")
+    ap.add_argument("--no-early", action="store_true",
+                    help="now --search: with the harvest not yet due, do not search the live save first and wait; "
+                         "save, quit and search as soon as asked")
     ap.add_argument("--inline", action="store_true", help="agent-check: run the agent in the ssh session (no desktop)")
     ap.add_argument("--shot", action="store_true", help="agent-check: also capture the game monitor once")
     ap.add_argument("--look", action="store_true", help="newday: one screenshot, classified and kept; no input")
@@ -418,6 +421,8 @@ def run_harvest_cli(args):
                 if plan is not None:
                     harvest.validate(plan, o)  # refuses a NOT ACCEPTABLE plan without --force
                 search = {k: v for k, v in (("seconds", args.seconds), ("goal", args.goal), ("aim", args.aim)) if v}
+                if args.no_early:
+                    search["early"] = False
                 job = game.start("now", lambda j: now.run(game, j, plan, o, search if args.search else None),
                                  dict(o, search=search if args.search else None))
             else:

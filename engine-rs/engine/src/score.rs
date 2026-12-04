@@ -100,6 +100,11 @@ pub struct ScoreCtx {
     /// (layout.py project_stock), in place of the median for the tiles it names. The harvest follows the layout's write
     /// by seconds, so the stock does not depend on the layout searched. Only with det() and draw 0.
     pub launch_stock: Option<std::sync::Arc<FxHashMap<i64, i32>>>,
+    /// The town ticking during the one exact run (Director 4 Dec 07:0x: the score is the harvest the game plays): each
+    /// tile's and idle harvester's timer at the launch {building id: CurTaskSecs}, projected with the stock. With it,
+    /// det() and draw 0, harvest_fn runs the harvest with Pack.tick (regrowth and the idle harvesters on the world
+    /// clock during the flight). None: the stock changes only by the workers.
+    pub tick_timers: Option<std::sync::Arc<FxHashMap<i64, i32>>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -195,6 +200,7 @@ pub fn make_ctx(gd: Arc<GameData>, town: Arc<Town>, o: &CtxOpts) -> ScoreCtx {
         deterministic: false,
         draw: Cell::new(0),
         launch_stock: None,
+        tick_timers: None,
     }
 }
 

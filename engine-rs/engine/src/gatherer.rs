@@ -508,6 +508,7 @@ mod tests {
             trapped: 0,
             wedge: vec![],
             slow: vec![],
+            town: None,
         };
         let r = merge_huts(&field, &main, &[(hi, px)], 2.0);
         let px = hut_proxy(&gd, &field, &l, hi, &w, 90.0, &[], AimMode::Human, 1.0);

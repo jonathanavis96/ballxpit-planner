@@ -85,6 +85,13 @@ TOWN_FADE_S = 4.0   # after a load the town fades in: a look that is not yet the
 # refuses (it never passes the plan by accident)
 AIM_SETTLE_MS = 300
 CAMERA_MOVE_TOL = 0.25  # tiles: the aim frame's camera against the fitted one (two fits of one view: <= 0.15)
+# a notice's Cool click: the screen looked at again every CLOSE_POLL_MS until it shows the town or harvest mode, at most
+# CLOSE_WAIT_MS after the click (the old fixed wait); only such a settled frame ends it early, so a dialog that is still
+# there, the next notice, or a frame mid-fade is judged at CLOSE_WAIT_MS exactly as before
+CLOSE_WAIT_MS = 1800
+CLOSE_FIRST_MS = 300
+CLOSE_POLL_MS = 200
+CLOSED_STATES = ("town", "harvest", "harvest-moved")
 
 DEFAULTS = {
     "mode": "save",          # "save": write LastHarvestX / LastHarvestAim first; "keys": move the launcher with keys
@@ -454,7 +461,7 @@ def _after_launch_keep(game, job, o):
         if getattr(job, "mem_on", False):
             _mem_finish(game, job)
         rec = getattr(job, "rec", None)
-        if rec and not rec.get("stopped"):
+        if rec and not rec.get("fetched"):   # stopped and copied here (a job that ended before its result: copied now)
             _agent_rec_finish(game, job, o)
         elif launched.get("rec_name") and "recording" not in job.result:
             _record_fetch(game, job, launched["rec_name"])
@@ -909,7 +916,8 @@ def _run(game, job, plan, o):
         rd.ground = (None if by == "read" or o["mode"] != "save" or rd.map_failed or retarget is None
                      else lambda px, mouse: ha.ground_offset(calib, px, mouse))
         try:
-            return _read_aim(job, rd, scorer, tg, px_ang, retarget, neighbours, o["angle_tol"])
+            return _read_aim(job, rd, scorer, tg, px_ang, retarget, neighbours, o["angle_tol"],
+                             written=getattr(job, "aim_write_ready", False))
         except aimread.AimOffModel as e:
             # the camera model is off at this pixel: its camera may be the wrong one (a scenery or fit mismatch the guard
             # did not see, a view with no pair). The game's own map decides, and is exact
@@ -935,6 +943,7 @@ def _run(game, job, plan, o):
             _aim_by_model(job, str(e), strict=isinstance(e, aimread.AimNotCursor))
             return tg
 
+    job.aim_write_ready = _aim_write_ready(game, job, o)
     try:
         tg = read_aim(tg, target)
     except ValueError as e:   # through the map just read the aim has no pixel (target)
@@ -1124,7 +1133,27 @@ def _run(game, job, plan, o):
     # marked launched BEFORE the click goes out: a call that fails after sending it (a timeout in the wait or the shot)
     # must keep the trace and the recording; only a click the agent did not send (mouse moved) clears it
     job.launched = {"rec_name": rec, "save_before": data}  # from here on a stop keeps the trace and the recording
-    r = _launch(game, job, h, tg, px_aim, px_ang, o)
+    try:
+        r = _launch(game, job, h, tg, px_aim, px_ang, o)
+    except _FineAimFirst as e:
+        # the write was expected (its read-only preflight answered), so the cursor's aim was read only near the plan; the
+        # click launches the cursor's own aim, so it is read to the click's tolerance and scored, and a new pixel's
+        # preview checked, before the click (nothing pressed yet: the trace and the fixed frame time stay on)
+        job.log(f"aim write: not used ({e}): the cursor's aim is read again to the click's tolerance first")
+        job.aim_write_ready = False
+        tg = read_aim({k: v for k, v in tg.items() if k not in ("read", "read_error")}, target)
+        # always looked at again: the search leaves the cursor on its last hover, which need not be the pixel it chose
+        # (even the first one again), and the check moves it back there and reads the game's aim at it (Codex, #192)
+        png, st, det, d, ok, msg, info, moved = aim_check(tg, "aim-click")
+        job.result["check_click"] = check_result(d, ok, msg, info)
+        # as the first check: a plan predicted red has no white line to read, the game's aim read bit for bit is its check
+        if not ok and not few_agree(d)[0] and not (d.get("plan_red") and tg.get("read") and not job.aim_strict):
+            job.launched = None
+            job.fail("launch", f"aim write not used, and the click's pixel {tg['px']} does not pass the preview "
+                               f"check ({msg}): not launched")
+        if tg.get("aim_read"):
+            job.result["aim_read"] = dict(tg["aim_read"], launched=False)
+        r = _click_launch(job, h, tg)
     written = "aim_write" in job.result
     if getattr(job, "rec", None):
         job.rec["launch_unix_ms"] = (r.get("times") or {}).get("click_here")
@@ -1152,7 +1181,9 @@ def _run(game, job, plan, o):
         except Exception as e:  # never in place of the summary step's own failure
             job.log(f"evidence not kept: {type(e).__name__}: {e}")
         raise
-    _keep_harvest_evidence(game, job, o, mem, fast, rec)
+    # the recording stopped now, copied after the result (a copy of ~200 MB took 13-29 s, in front of the result, in every
+    # harvest of 4 Dec; notes/harvest-speed.md)
+    _keep_harvest_evidence(game, job, o, mem, fast, rec, fetch=False)
 
     # 9. the save after the harvest
     job.doing("read")
@@ -1187,6 +1218,8 @@ def _run(game, job, plan, o):
                                      f"{tg['angle_at_pixel']:.3f}); resources gathered (save before and after): "
                                      f"{gathered}" + (f"; forecast from the save before at the recorded launch: {fc}"
                                                       if fc else "") + (f"; {match}" if match else ""))
+    if fast:   # the result is read: now the recording (stopped at the summary) is copied here, trimmed and sent on
+        _agent_rec_finish(game, job, o)
     # 10. the exact pair (cursor pixel -> recorded launch) goes into the log, and the calibration is refitted on it
     if FROZEN and not getattr(h, "log_pairs", False):  # ballxpit-helper.exe: data/ is its unpacked bundle, deleted
         # when it exits; its calibration is the one it was built with (packaging/helper.spec)
@@ -1300,18 +1333,29 @@ def _aim_text(tg, plan_deg):
             f"{r['aim'][1]:.9g})")
 
 
-def _read_aim(job, reader, scorer, tg, plan_deg, retarget, neighbours, angle_tol):
+WRITTEN_UNSCORED = {"rate": "good", "scored": False, "index": {},
+                    "why": "not scored: the plan's exact aim is written into the game at the launch, not this one"}
+
+
+def _read_aim(job, reader, scorer, tg, plan_deg, retarget, neighbours, angle_tol, written=False):
     """Step 6c: the target among tg's pixel and its neighbours whose aim, read from the game, is nearest the plan and
     does not score clearly worse. Raises AimUnavailable when nothing could be read; a read that fails after others
-    worked, a moved mouse or camera, or no usable aim stops the job."""
+    worked, a moved mouse or camera, or no usable aim stops the job.
+    written: the plan's exact aim will be written into the game at the launch (_aim_write_ready): the cursor's own aim
+    only has to show the game aiming near the plan (within aimread.NEAR_DEG, the spread the plan was scored over), so
+    the search stops there and such an aim is not scored (the forecasts were 3-6 s of every harvest)."""
     reader.last = None   # the preview look moved the cursor since the last read
     n0, t0 = len(reader.reads), time.monotonic()
+
+    def score(t):
+        return WRITTEN_UNSCORED if written and abs(t["read_error"]) <= aimread.NEAR_DEG else scorer.score(t)
     try:
-        found = aimread.search(reader, tg, plan_deg, retarget, neighbours)
+        found = aimread.search(reader, tg, plan_deg, retarget, neighbours,
+                               tol=aimread.NEAR_DEG if written else aimread.TOL_DEG)
         near = found[0]
         tried = [near]
-        if scorer.score(near)["rate"] != "good":
-            job.log(f"the aim nearest the plan ({near['read']['angle_deg']:.4f}): {scorer.score(near)['why']}; trying "
+        if score(near)["rate"] != "good":
+            job.log(f"the aim nearest the plan ({near['read']['angle_deg']:.4f}): {score(near)['why']}; trying "
                     "neighbours")
             scorer.needed = True   # an aim that cannot be scored is no way out of a poor score
             found = aimread.search(reader, tg, plan_deg, None, neighbours, more=True, found=found)
@@ -1319,22 +1363,22 @@ def _read_aim(job, reader, scorer, tg, plan_deg, retarget, neighbours, angle_tol
                 if t is near or abs(t["read_error"]) > aimread.NEAR_DEG:
                     continue
                 tried.append(t)
-                if scorer.score(t)["rate"] == "good":
+                if score(t)["rate"] == "good":
                     break
     except aimread.AimError as e:
         if isinstance(e, aimread.AimOffGround) or (isinstance(e, aimread.AimUnavailable) and not reader.reads):
             raise   # the game's own map, or the camera model instead (run's read_aim)
         job.fail("aim", f"the aim must not be used: {e}. Not launched")
         raise  # not reached: job.fail raises
-    best = next((t for t in tried if scorer.score(t)["rate"] == "good"), None)
+    best = next((t for t in tried if score(t)["rate"] == "good"), None)
     if best is None:   # no good one within reach: the best of the weak ones
-        weak = [t for t in tried if scorer.score(t)["rate"] == "weak"]
-        best = max(weak, key=lambda t: scorer.score(t)["index"].get("plan spread") or 0.0, default=None)
+        weak = [t for t in tried if score(t)["rate"] == "weak"]
+        best = max(weak, key=lambda t: score(t)["index"].get("plan spread") or 0.0, default=None)
     if best is None:
         job.fail("aim", f"every aim the cursor can reach near the plan's {plan_deg:.4f} scores clearly worse than the "
-                        "plan's: " + "; ".join(f"{t['read']['angle_deg']:.4f} {scorer.score(t)['why']}" for t in tried)
+                        "plan's: " + "; ".join(f"{t['read']['angle_deg']:.4f} {score(t)['why']}" for t in tried)
                         + ". Not launched; make the plan again")
-    sc = scorer.score(best)
+    sc = score(best)
     far = abs(best["read_error"])
     if far > angle_tol or (far > aimread.NEAR_DEG and not sc["scored"]):
         job.fail("aim", f"the nearest aim the cursor reaches is {best['read_error']:+.4f} degrees from the plan, more than "
@@ -1345,7 +1389,7 @@ def _read_aim(job, reader, scorer, tg, plan_deg, retarget, neighbours, angle_tol
            "error_deg": best["read_error"], "aim": list(best["read"]["aim"]), "bits": best["read"]["bits"],
            "mouse": list(best["read"]["mouse"]), "launcher": best["read"]["launcher"], "pixels": len(reader.reads) - n0,
            "model_error_deg": best["read"]["angle_deg"] - best["angle_at_pixel"], "score": sc,
-           "secs": round(time.monotonic() - t0, 2)}
+           "secs": round(time.monotonic() - t0, 2), "for_write": bool(written)}
     job.ok("aim read", f"cursor {tuple(best['px'])}: the game aims {_aim_text(best, plan_deg)}; the camera model said "
                        f"{best['angle_at_pixel']:.4f}; {len(reader.reads) - n0} pixels hovered in "
                        f"{time.monotonic() - t0:.1f} s; {sc['why']}")
@@ -1415,6 +1459,36 @@ class _AimScorer:
                          "bad": "forecasts clearly worse: "}[rate] + txt}
 
 
+class _FineAimFirst(Exception):
+    """The aim write was expected and is not used: the click needs the cursor's aim read to the click's tolerance."""
+
+
+def _aim_write_planned(game, o):
+    """Whether _launch will try the aim write (the same switches it reads)."""
+    soft = o.get("aim_write") == aimwrite.DEFAULT
+    cfg = getattr(game, "cfg", None) or {}
+    return bool(o.get("aim_write")) and not (soft and o.get("write_aim") is None and not cfg.get("write_aim", True))
+
+
+def _aim_write_ready(game, job, o):
+    """True when the launch will write the plan's exact aim: asked for, the game's aim read, and the agent's read-only
+    aim_write "get" answers (the same build and object checks its launch makes before any key) with the game aiming
+    (kAimWorkers). Then the cursor's own aim only has to be near the plan (_read_aim written). Never raises."""
+    if job.aim_reader is None or not _aim_write_planned(game, o):
+        return False
+    try:
+        r = aimwrite.get(game.host)
+    except Exception as e:
+        job.log(f"aim write: the read-only check did not answer ({type(e).__name__}: {e}); the cursor's aim is read to "
+                "the click's tolerance")
+        return False
+    if r.get("state") != 4:
+        job.log(f"aim write: the game reads CurState {r.get('state')}, not aiming; the cursor's aim is read to the click's "
+                "tolerance")
+        return False
+    return True
+
+
 def _click_launch(job, h, tg):
     """The launch click, only while the game still holds the aim that was read, bit for bit. The steps' answer."""
     hold = [["aim_is", *tg["read"]["bits"]]] if tg.get("read") else []
@@ -1453,6 +1527,8 @@ def _launch(game, job, h, tg, plan_aim, plan_deg, o):
             job.launched = None
             job.fail("launch", f"not launched: the aim write was not used ({e}) and {why}")
         job.result["aim_write_skipped"] = str(e)
+        if getattr(job, "aim_write_ready", False):   # the cursor's aim was read only near the plan: _run reads it again
+            raise _FineAimFirst(str(e))
         job.log(f"aim write: not used ({e}): the mouse click launches")
         return _click_launch(job, h, tg)
 
@@ -1555,13 +1631,14 @@ def _summary(game, job, h, o, fast, t_launch):
     return png, st, det
 
 
-def _keep_harvest_evidence(game, job, o, mem, fast, rec):
-    """The memory trace (memtrace.csv) and the recording, kept after a launch whether the summary step passed or not."""
+def _keep_harvest_evidence(game, job, o, mem, fast, rec, fetch=True):
+    """The memory trace (memtrace.csv) and the recording, kept after a launch whether the summary step passed or not.
+    fetch False: the agent's recording is only stopped here, and copied after the save is read (_run)."""
     if mem:
         _mem_finish(game, job)
         job.mem_on = False  # kept: run()'s _after_launch_keep does not stop it again
     if fast:
-        _agent_rec_finish(game, job, o)
+        _agent_rec_finish(game, job, o, fetch)
     else:
         _record_fetch(game, job, rec)
         job.launched["rec_name"] = None  # fetched (or tried): not again at the end
@@ -1597,9 +1674,16 @@ def close_notices(game, job, png, st, det, o, step, after_launch=False, most=6):
         before = png
         # after the launch the frame before is wait_dialog's PNG: the look after stays PNG so _same_dialog compares
         # like with like
-        png, st, det, _ = shot(game, job, f"after-notice{n}", [["click", *det["dialog_click"], 1800],
-                                                               ["move", *o["park"], PARK_MS]],
-                               "png" if after_launch else "jpg")
+        fmt = "png" if after_launch else "jpg"
+        fast = getattr(game.host, "agent", False)
+        t_click = time.monotonic()
+        png, st, det, _ = shot(game, job, f"after-notice{n}", [["click", *det["dialog_click"],
+                                                                CLOSE_FIRST_MS if fast else CLOSE_WAIT_MS],
+                                                               ["move", *o["park"], PARK_MS]], fmt)
+        # the agent: looked at again until the town (or harvest mode) shows; anything else (a dialog still showing, the
+        # next notice, a frame mid-fade) is judged CLOSE_WAIT_MS after the click, as with the fixed wait
+        while fast and st not in CLOSED_STATES and (time.monotonic() - t_click) * 1000 < CLOSE_WAIT_MS:
+            png, st, det, _ = shot(game, job, f"after-notice{n}", [["wait", CLOSE_POLL_MS]], fmt)
         stuck = stuck + 1 if st == "dialog" and _same_dialog(before, png) else 0
         if stuck >= 2:  # the same notice, unchanged, after two clicks (two unlocks in a row differ in name/face)
             job.fail(step, f"{NOTICE_NAMES.get(kind, kind)} did not close after two clicks on its Cool button; frame "
@@ -2109,18 +2193,23 @@ def _agent_rec_start(game, job, o):
         job.log(f"recording not started: {e}")
 
 
-def _agent_rec_finish(game, job, o):
+def _agent_rec_finish(game, job, o, fetch=True):
     """Stop the recorder, copy the video here (recordings/NAME.mp4, the game PC's copy removed), and in the background
     cut it to 1 s before the launch .. 1 s after the summary showed (recordings/NAME-trimmed.mp4; helper/recording.py),
-    then copy it to Downloads when asked. The job waits for that before it ends."""
+    then copy it to Downloads when asked. The job waits for that before it ends. fetch False: only stopped (the copy
+    comes with a later call)."""
     rec = getattr(job, "rec", None)
-    if not rec:
+    if not rec or rec.get("fetched"):
         return
     h = game.host
     try:
-        st = h.rec_stop()
-        rec["stopped"] = True
-        rec.update({k: st.get(k) for k in ("start_unix_ms", "stop_unix_ms", "size")})
+        if not rec.get("stopped"):
+            st = h.rec_stop()
+            rec["stopped"] = True
+            rec.update({k: st.get(k) for k in ("start_unix_ms", "stop_unix_ms", "size")})
+        if not fetch:
+            return
+        rec["fetched"] = True
         rec_dir = os.path.join(HOME_DIR, "recordings") if FROZEN else os.path.join(ROOT, "recordings")  # the .exe:
         os.makedirs(rec_dir, exist_ok=True)                                         # beside it, not in its bundle
         local = os.path.join(rec_dir, rec["name"] + ".mp4")

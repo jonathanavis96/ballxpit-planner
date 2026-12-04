@@ -3,8 +3,7 @@
  * with init_by_array over the 32-bit words of |seed| (CPython's random_seed), and its draws are CPython's own
  * algorithms: random() from two 32-bit outputs (genrand_res53), randint and choice through _randbelow (getrandbits
  * with rejection), and sample(range(n), 2) by the pool method. So a search with the same seed and iteration budget
- * makes the same draws as tools/layout.py and follows the same trajectory move for move (tools/parity_check.py
- * `search` checks it), and gives the same layout in a browser, a Web Worker, Node and the Rust engine (engine-rs/engine/src/rng.rs).
+ * makes the same draws as tools/layout.py and follows the same trajectory move for move, and gives the same layout in a browser, a Web Worker, Node and the Rust engine (engine-rs/engine/src/rng.rs).
  *
  * Until 2 Dec it was xoshiro128**, whose stream differs from Python's, so a seed meant a different search on the site
  * than on the PC. On data/save.json (1,500 trial moves) seeds 1-4 then averaged 731.90 against 788.14 in layout.py,

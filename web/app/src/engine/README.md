@@ -1,7 +1,6 @@
 # The engine seam
 
-`index.ts` picks the engine in one line: `./local`, engine-rs (the Rust engine, checked against the Python tools bit
-for bit by `tools/parity_check.py --engines rust`) compiled to WebAssembly, running in this browser in Web Workers, with
+`index.ts` picks the engine in one line: `./local`, engine-rs (the Rust engine) compiled to WebAssembly, running in this browser in Web Workers, with
 no adapter and no network. Since 3 Dec it is the only engine: web/engine (the TypeScript port) is gone, and there is no
 fallback. `./adapter` (the Python adapter, `python3 web/app/adapter/adapter.py`) still works if the line is switched
 back; it rejects the simulated-harvest views and Buy next.

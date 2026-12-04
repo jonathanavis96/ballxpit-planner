@@ -8,7 +8,7 @@
 //     its best layout so far with its progress, so a stopped search still has a result (types.ts KEEP_BEST), and so
 //     does one whose workers are not back OVERDUE after its time
 //   - writeSave / checkPlan / upgrades run on the page (fast, no scoring; the writer loads the engine on first use)
-// Numbers are layout.py's: tools/parity_check.py checks engine-rs against the Python tools bit for bit.
+// Numbers are layout.py's: it asks the same engine.
 
 import type { Engine } from '@ballxpit/engine-wasm';
 import type {

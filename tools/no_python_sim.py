@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""Fails when Python simulates a harvest, scores a layout or searches one again (4 Dec: "If there's Python Simulator,
+just delete it. Because it keeps happening."). engine-rs (bxp) is the only simulator; Python asks it (harvest_sim.run_many,
+layout._score_ask, `bxp anneal`).
+
+    python3 tools/no_python_sim.py             # exit 1 and one line per finding
+    python3 tools/no_python_sim.py selftest    # the patterns catch what they are for, and this checkout is clean
+
+Patterns, over every .py file git tracks (or would track) except this one:
+  NAMES     a def or class with a name of the deleted code (run_py, run_c, FastScore, StageHarvest, ...), or any use of one
+  MODULES   an import of a deleted module (or of a compiled core through ctypes: harvest_core)
+  FILES     a C source named harvest_core*, anywhere
+  bounce    an expression `v - 2 * d * n` or `v -= 2 * d * n` (a velocity mirrored at a wall) inside a loop: a worker's path followed hit by hit
+  anneal    a comparison of `.random()` with an `exp(...)`: simulated annealing's acceptance rule
+  score     a def named like the deleted scorers (SCORERS) in any module
+  switch    a string that switches a tool to a Python engine: "--engine python", HARVEST_PY, TRACE_ENGINE, --python in buy_next
+"""
+import ast
+import os
+import re
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+NAMES = {"run_py", "run_c", "PackBuilder", "StockDraws", "StageHarvest", "FastScore", "mini_harvest", "harvest_core", "hs_run",
+         "_search_reference", "_search_job", "search_relayout", "simulate_harvest", "py_harvest", "harvest_py"}
+MODULES = {"harvest_core", "bench_engines", "replace_study", "replace_study2", "wood_study3"}
+SCORERS = {"evaluate", "derive_values", "rates_per_hour", "raw_score", "rule_terms", "site_penalty", "wheat_penalty", "dead_penalty",
+           "site_job_penalty", "structure_value", "harvest_fn", "hut_runs", "hut_proxy", "score_upgrade", "score_build",
+           "score_replace", "score_bundle"}
+SWITCHES = re.compile(r"--engine[ =]python|HARVEST_PY\b|TRACE_ENGINE\b|BXP_SCRIPTED_SPREAD\b")
+
+
+def _two(n):
+    return isinstance(n, ast.Constant) and n.value in (2, 2.0)
+
+
+def _factors(n):
+    return _factors(n.left) + _factors(n.right) if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Mult) else [n]
+
+
+def _mirror(n):
+    """v - 2 * d * n (any order of the factors): three factors or more, one of them 2."""
+    if not (isinstance(n, ast.BinOp) and isinstance(n.op, ast.Sub)):
+        return False
+    f = _factors(n.right)
+    return len(f) >= 3 and any(_two(x) for x in f)
+
+
+def _calls(n, name):
+    return any(isinstance(x, ast.Call) and (getattr(x.func, "attr", None) or getattr(x.func, "id", None)) == name
+               for x in ast.walk(n))
+
+
+def findings(path, src):
+    """[(line, pattern, text)] in one Python file."""
+    try:
+        tree = ast.parse(src)
+    except SyntaxError as e:
+        return [(e.lineno or 0, "syntax", "cannot be parsed, so it cannot be checked")]
+    out = []
+    docs = {id(n.body[0].value) for n in ast.walk(tree) if isinstance(n, (ast.Module, ast.FunctionDef, ast.ClassDef))
+            and n.body and isinstance(n.body[0], ast.Expr)}
+    for n in ast.walk(tree):
+        ln = getattr(n, "lineno", 0)
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if n.name in NAMES:
+                out.append((ln, "NAMES", f"defines {n.name}"))
+            elif n.name in SCORERS:
+                out.append((ln, "score", f"defines {n.name}"))
+        elif isinstance(n, ast.Name) and n.id in NAMES:
+            out.append((ln, "NAMES", f"uses {n.id}"))
+        elif isinstance(n, ast.Attribute) and n.attr in NAMES:
+            out.append((ln, "NAMES", f"uses .{n.attr}"))
+        elif isinstance(n, (ast.Import, ast.ImportFrom)):
+            mods = [a.name for a in n.names] + [getattr(n, "module", None) or ""]
+            out += [(ln, "MODULES", f"imports {m}") for m in mods if m.split(".")[-1] in MODULES | NAMES]
+        elif isinstance(n, (ast.For, ast.While)):
+            for x in ast.walk(n):
+                if _mirror(x) or (isinstance(x, ast.AugAssign) and isinstance(x.op, ast.Sub) and _mirror(ast.BinOp(x.target, ast.Sub(), x.value))):
+                    out.append((x.lineno, "bounce", "a velocity mirrored inside a loop"))
+        elif isinstance(n, ast.Compare):
+            sides = [n.left, *n.comparators]
+            if any(_calls(s, "random") for s in sides) and any(_calls(s, "exp") for s in sides):
+                out.append((ln, "anneal", "random() compared with exp(...)"))
+        elif isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs:
+            if SWITCHES.search(n.value):
+                out.append((ln, "switch", f"{n.value[:60]!r}"))
+            elif "harvest_core" in n.value:
+                out.append((ln, "MODULES", f"{n.value[:60]!r}"))
+    return sorted(set(out))
+
+
+def files():
+    """Every file git tracks or would track, as paths from the root (without git: every file, build folders left out)."""
+    try:
+        r = subprocess.run(["git", "ls-files", "-co", "--exclude-standard"], cwd=ROOT, capture_output=True, text=True, check=True)
+        return [f for f in r.stdout.splitlines() if os.path.isfile(os.path.join(ROOT, f))]
+    except (OSError, subprocess.CalledProcessError):
+        return [os.path.relpath(os.path.join(d, f), ROOT) for d, ds, fs in os.walk(ROOT) for f in fs
+                if not {"node_modules", "target", ".git"} & set(os.path.relpath(d, ROOT).split(os.sep))]
+
+
+def check():
+    out = []
+    for f in files():
+        base = os.path.basename(f)
+        if base.startswith("harvest_core") and base.endswith((".c", ".cc", ".cpp", ".h")):
+            out.append(f"{f}: FILES: a compiled harvest core")
+        if f.endswith(".py") and f != "tools/no_python_sim.py":
+            with open(os.path.join(ROOT, f), encoding="utf-8") as fh:
+                out += [f"{f}:{ln}: {p}: {text}" for ln, p, text in findings(f, fh.read())]
+    return out
+
+
+BAD = {  # pattern -> code it must catch
+    "NAMES": "def run_py(P, lx, ax, ay):\n    return 0\n",
+    "MODULES": "import ctypes\nlib = ctypes.CDLL('build/harvest_core.so')\n",
+    "bounce-aug": "def f(ray):\n    for _ in ray:\n        vx -= 2 * d * nx\n",
+    "bounce": "def f(ray):\n    while True:\n        d2 = dx * nx + dy * ny\n        dx, dy = dx - 2 * d2 * nx, dy - 2 * d2 * ny\n",
+    "anneal": "import math\ndef go(s, cur, T, rnd):\n    if s > cur or rnd.random() < math.exp((s - cur) / T):\n        return s\n",
+    "score": "def evaluate(M, active):\n    return 0\n",
+    "switch": "cmd = ['layout.py', '--engine python']\n",
+}
+
+
+def selftest():
+    ok = True
+    for want, src in BAD.items():
+        got = {p for _, p, _ in findings("x.py", src)}
+        want = want.split("-")[0]
+        print(("OK   " if want in got else "FAIL ") + f"no_python_sim: the {want} pattern catches its sample")
+        ok &= want in got
+    clean = findings("x.py", "def f(a, n):\n    d = a - 2 * n\n    for x in a:\n        d = x - 2 * n\n    return d\n")
+    print(("OK   " if not clean else "FAIL ") + f"no_python_sim: plain arithmetic passes {clean or ''}")
+    found = check()
+    for x in found:
+        print("FAIL " + x)
+    print(("OK   " if not found else "FAIL ") + "no_python_sim: no Python module simulates a harvest, scores a layout or searches one")
+    return ok and not clean and not found
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["selftest"]:
+        sys.exit(0 if selftest() else 1)
+    bad = check()
+    print("\n".join(bad) or "no Python simulator, scorer or search")
+    sys.exit(1 if bad else 0)
