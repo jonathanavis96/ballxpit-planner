@@ -34,8 +34,6 @@ export interface ScoreOpts {
   frameTriple?: number;
   /** Every frame exactly this long (seconds): a harvest at a fixed frame time (wasm frameDtForRate). Unset: fps. */
   frameDt?: number | null;
-  /** Score each layout on one exact harvest (scripted aim with frameDt only; local.ts sets it on some of a run's searches). */
-  oneRun?: boolean;
   scaffold?: number[];
   planned?: string[];
   extraChunks?: [number, number][];
@@ -47,7 +45,7 @@ export interface ScoreOpts {
   values?: Record<string, number>;
   // ---- simulated harvest (engine-rs harvest.rs; ignored by the Python adapter) ----
   /** Which aim the score assumes: 'human' (default: a player aiming by eye, +-6 degrees, +-half a tile) or
-   *  'scripted' (the helper launches at the exact planned angle). Both scores are always reported (Evaluation.sim.scores). */
+   *  'scripted' (the helper aims exactly: +-0.5 degrees). Both scores are always reported (Evaluation.sim.scores). */
   aim?: AimMode;
   /** The launch to score, in WORLD units (x_world, aim vector, optional worker order); default the save's last launch.
    *  Pass a search result's `sim.launch` to score a proposal at the launch it was found with. */
@@ -205,7 +203,7 @@ export interface AimViewResult {
   launchExact: LaunchExact;
   launchInfo: LaunchInfo;
   aim: AimReport;
-  /** The helper's own best launch near this one (layout.helper_launch): the helper launches at the exact planned angle, so it need not use the
+  /** The helper's own best launch near this one (layout.helper_launch): the helper aims exactly, so it need not use the
    *  launch tuned for aiming by hand. score: the total in scripted aim there (never below scores.human); given: at
    *  this launch (scores.scripted). Absent from engines that do not report it. */
   helper?: { launch: WorldLaunch; launchExact: LaunchExact; launchInfo: LaunchInfo; score: number; given: number };
@@ -354,19 +352,6 @@ export interface SearchProgress {
   stopping?: boolean;
   /** the best layout of all the searches so far (what Stop keeps) */
   found?: FoundLayout | null;
-  /** helper aim: how this search compares with the same search aiming by hand, measured on this computer */
-  hand?: HandRate;
-  /** how many of the searches score each layout on one exact harvest (helper aim with a fixed frame time) */
-  oneRun?: number;
-}
-/** The layouts tried with the helper aiming against the same search (same save, start, seed and cooling) aiming by hand,
- *  run beside it for its first `secs` seconds: measured on this computer, never estimated. */
-export interface HandRate {
-  /** layouts tried for each one the hand-aim search tried in the same time */
-  times: number;
-  /** layouts the hand-aim search tried in that time on one core, and this run's searches each on a core on average */
-  byHand: number; byHelper: number;
-  secs: number;
 }
 
 /** A layout a search has found so far, with the launch and Gold Mine staff it was scored at. */
@@ -407,8 +392,6 @@ export interface SearchResult {
   timing?: SearchTiming;
   /** Stop came before the time was up: the best layout found until then */
   stopped?: boolean;
-  /** helper aim: this search against the same one aiming by hand (SearchProgress.hand) */
-  hand?: HandRate;
 }
 
 export interface Change { id: number; type: string; from: [number, number, number]; to: [number, number, number] }
@@ -489,9 +472,7 @@ export class PlanRefused extends Error {}
 /** One move of a layout's order: building `id` from (x, y, turn) to (x, y, turn). parking: out of the way for now. */
 export interface MoveStep { step: number; id: number; name: string; from: [number, number, number]; to: [number, number, number]; turns: number; parking: boolean }
 /** ok false: no order the game can follow was found in the time; the steps are the order that overlaps least. */
-export interface MoveOrder { ok: boolean; steps: MoveStep[]; error?: string;
-  /** no order the game can follow has fewer moves (engine-rs order.rs: it meets the lower bound) */
-  shortest?: boolean }
+export interface MoveOrder { ok: boolean; steps: MoveStep[]; error?: string }
 
 export interface AppEngine {
   /** What runs the numbers, for the footer ("Engine: ..."): after a load or a call, the engine that actually ran. */

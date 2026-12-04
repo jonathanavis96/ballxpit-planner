@@ -30,8 +30,8 @@ export function controlStates(h: Helper | null, st: HelperStatus | null): { harv
 
 /** What each control does, in a sentence, for the prompt a press opens without a helper. */
 export const WHAT: Record<'harvest' | 'newlayout' | 'auto', { title: string; short: string; does: string; notOffered: string }> = {
-  harvest: { title: 'Harvest now', short: 'The free helper on your game PC harvests for you, at exactly the planned angle.',
-    does: 'The helper backs up your save, writes this layout and its launch, starts the game, harvests at exactly the planned angle, then shows what came in.',
+  harvest: { title: 'Harvest now', short: 'The free helper on your game PC harvests for you, aimed exactly.',
+    does: 'The helper backs up your save, writes this layout and its launch, starts the game, aims and harvests, then shows what came in.',
     notOffered: '' },
   newlayout: { title: 'New layout + harvest', short: 'The free helper on your game PC finds a better layout, puts it in the game and harvests.',
     does: 'The helper saves and closes the game, searches a new layout on that save, writes it, starts the game and harvests it, all in one go.',

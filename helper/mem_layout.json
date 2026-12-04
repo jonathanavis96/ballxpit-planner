@@ -9,8 +9,6 @@
  "slot_BaseMgr": 52716352,
  "slot_BuildingMgr": 52743976,
  "slot_TimeMgr": 52888088,
- "slot_InputMgr": 52561184,
- "slot_BallPreview": 52713536,
  "BaseMgr_CurState": 48,
  "BaseMgr_BPlayer": 80,
  "BaseMgr_RemainingHarvestSecs": 104,
@@ -18,9 +16,6 @@
  "BaseMgr_ResourcesGathered": 144,
  "BasePlayer_mousePos": 48,
  "BasePlayer_lastAimDir": 60,
- "InputMgr_LastControlType": 40,
- "InputMgr_kbBtnMapping": 112,
- "BallPreview_isEnabled": 72,
  "TimeMgr_gameTime": 100,
  "TimeMgr_gameDeltaTime": 104,
  "TimeMgr_gameFixedDeltaTime": 116,
@@ -58,7 +53,5 @@
  "nth_parents": 32,
  "ntrs_size": 48,
  "ntrs_scale": 32,
- "ntrs_rot": 16,
- "ga_timestamp": 1791813427,
- "ga_image": 60739584
+ "ntrs_rot": 16
 }

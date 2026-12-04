@@ -118,7 +118,7 @@ DEFAULT_OPTS = {
     #                               level of every building, owned blueprints not built) or 'plan' (the full plan:
     #                               every owned building maxed, every blueprint not owned built and raised; plan_values)
     "plan_p": 4,                  # plan values: the smooth max's power, a whole number (plan_values)
-    "dead_penalty": 0.0,        # ... gold equivalents per hour off per tile out of range + x the bounce share missed
+    "dead_penalty": 400.0,        # ... gold equivalents per hour off per tile out of range + x the bounce share missed
     #                               (200 until 3 Dec: the search traded the rule for a few points of production)
     "dead_min_hit": 0.875,        # ... and must be bounced (wheat: touched) in at least this share of the simulated
     #                               harvests (7 of 8 scripted, 11 of 12 human): an average alone passed 8 boulders in

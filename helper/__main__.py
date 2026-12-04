@@ -108,11 +108,6 @@ def make_parser():
                     "harvest goes on without it when it cannot be set; with this option it is not launched then. SECS: "
                     "that frame time (e.g. 0.0041625)")
     ap.add_argument("--no-fixed-dt", action="store_true", help="harvest/now: no fixed frame time")
-    ap.add_argument("--write-aim", action="store_true", default=None, help="harvest/now: the aim written into the game "
-                    "(helper/aimwrite.py) or no launch. On by default: the launch at the plan's exact angle, by the game's "
-                    "Shoot key; the mouse click at the nearest pixel only when the game's build or addresses cannot be "
-                    "confirmed")
-    ap.add_argument("--no-write-aim", dest="write_aim", action="store_false", help="harvest/now: launch by the mouse click")
     ap.add_argument("--restore", action="store_true", help="fixed-dt: write 0 back")
     ap.add_argument("--set", action="store_true", help="fixed-dt: a launch by hand at a fixed frame time: set it, "
                     "trace, wait for the harvest's save (or --secs), write 0 back and read it back")
@@ -414,14 +409,13 @@ def run_harvest_cli(args):
                 from . import now
                 o = harvest.with_fixed_dt(harvest.options(dict(opts, apply_layout=True, launch_if_closed=True,
                                                                 force=args.force)), args.fixed_dt)
-                o = harvest.with_write_aim(o, args.write_aim)
                 if plan is not None:
                     harvest.validate(plan, o)  # refuses a NOT ACCEPTABLE plan without --force
                 search = {k: v for k, v in (("seconds", args.seconds), ("goal", args.goal), ("aim", args.aim)) if v}
                 job = game.start("now", lambda j: now.run(game, j, plan, o, search if args.search else None),
                                  dict(o, search=search if args.search else None))
             else:
-                job = game.start_harvest(plan, opts, fixed_dt=args.fixed_dt, write_aim=args.write_aim)
+                job = game.start_harvest(plan, opts, fixed_dt=args.fixed_dt)
         except save_layout.SaveError as e:  # refused before anything is touched
             print(f"refused: {e}", file=sys.stderr)
             return 2

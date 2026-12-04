@@ -124,26 +124,26 @@ async function run(tag, viewport, opts = {}) {
   }
 
   await tab(page, 'Step by step');
-  await page.waitForSelector('.guide, .stage-body .error', { timeout: 60000 });
+  await page.waitForSelector('.player, .stage-body .error', { timeout: 60000 });
   if (await page.$('.stage-body .error')) console.error(`[${tag}] no move order for this proposal; step shots skipped`);
   else {
   await settle(page, 600);
-  await page.click('.guide-next');
+  await page.click('button[aria-label="Play the next step"]');
   await settle(page, 260);
-  await page.click('.guide-next').catch(() => undefined);
+  await page.click('button[aria-label="Play the next step"]').catch(() => undefined);
   await settle(page, 1500);
-  await page.click('.guide-next');
+  await page.click('button[aria-label="Play the next step"]');
   await settle(page, 480);
   await shot(page, 'steps-mid-move', tag, opts.full);
   if (opts.video) {
-    await page.click('.guide-play').catch(() => undefined);
+    await page.click('button[aria-label="Play every step"]').catch(() => undefined);
     await settle(page, 7000);
   }
   if (!opts.video && viewport.width > 600) {
     await view(page, '3d');
-    await page.click('.guide-next');
+    await page.click('button[aria-label="Play the next step"]');
     await settle(page, 2200);
-    await page.click('.guide-next');
+    await page.click('button[aria-label="Play the next step"]');
     await settle(page, 480);
     await shot(page, 'steps-3d', tag);
     await view(page, 'map');

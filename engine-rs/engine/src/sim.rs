@@ -51,7 +51,7 @@ pub fn aim_set(ctx: &ScoreCtx, launch: &Launch, runs: usize, mode: Option<AimMod
 /// (save-written launches: x exact, +-0.05 degrees; harvest::SCRIPTED_AIM_DEG).
 pub fn score_runs(ctx: &ScoreCtx) -> usize {
     if ctx.det() {
-        return 1;
+        return 1; // the check too: there is one harvest to check
     }
     if let Some(c) = ctx.check_runs.get().filter(|c| *c > 0) {
         return c;
@@ -77,12 +77,8 @@ pub const CHECK_SEED: i64 = 7;
 /// layout.score_launches: aim_set(launch, runs), stratified over the aim mode's spread (the check: seed CHECK_SEED,
 /// not stratified).
 pub fn score_launches(ctx: &ScoreCtx, launch: &Launch, runs: Option<usize>) -> Vec<LaunchXY> {
-    if !ctx.det() && ctx.check_runs.get().filter(|c| *c > 0).is_some() {
+    if ctx.check_runs.get().filter(|c| *c > 0).is_some() {
         return aim_set(ctx, launch, runs.unwrap_or_else(|| score_runs(ctx)), None, CHECK_SEED, false);
-    }
-    if ctx.det() {
-        // one exact run at the plan's aim
-        return vec![(launch.x, launch.aim); runs.unwrap_or(1)];
     }
     aim_set(ctx, launch, runs.unwrap_or_else(|| score_runs(ctx)), None, 0, true)
 }
@@ -172,9 +168,7 @@ pub fn harvest_fn<'a>(
     if !sim_mode(ctx) {
         return None;
     }
-    Some(Box::new(move |sp0: &[StockParam]| {
-        let sp1 = launch_params(ctx, l, sp0);
-        let sp: &[StockParam] = &sp1;
+    Some(Box::new(move |sp: &[StockParam]| {
         let runs = score_runs(ctx);
         let spec = aim_spec_of(ctx, None);
         let mut key: Vec<u8> = Vec::with_capacity(1024);
@@ -207,7 +201,6 @@ pub fn harvest_fn<'a>(
             push_f(&mut key, p.3);
         }
         push_i(&mut key, runs as i64);
-        push_i(&mut key, if ctx.det() { ctx.draw.get() as i64 } else { -1 });
         for (id, c) in ctx.staff.borrow().iter() {
             push_i(&mut key, *id);
             push_s(&mut key, c);
@@ -259,12 +252,6 @@ pub fn trap_rule_on(ctx: &ScoreCtx) -> bool {
 }
 
 pub fn trap_rule(ctx: &ScoreCtx, res_of: &[Option<String>]) -> Option<crate::harvest::TrapRule> {
-    if ctx.det() {
-        // one exact run (Director, 4 Dec): what it takes is the income. A held worker cannot hold the harvest: the game's
-        // harvest clock (BASE_CLOCK + 1 s a worker + bonuses) ends every worker, and the next harvest is 600 world s after
-        // the launch, not after the end; so no lift is left out and nothing is lost. Only the several-run check keeps the rule.
-        return None;
-    }
     let limit = crate::economy::opts_with(&ctx.opts).trap_bounces;
     if !(limit > 0.0) {
         return None;
@@ -401,22 +388,7 @@ pub fn stock_model(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, build_all: bool) ->
         let drained = p.draw_h >= p.regrow_h && p.freq_h != 0.0 && !p.freq_h.is_nan();
         out.push((p.i, p.stock_cap, p.regrow_h, if drained { p.freq_h } else { 0.0 }));
     }
-    launch_params(ctx, l, &out).into_owned()
-}
-
-/// One-run scoring at the coming harvest's stock (ScoreCtx.launch_stock, opts launch_stock / launch_secs): the stock
-/// parameters with each named tile fixed at its projected units (a whole cap, no draw). The rest, and every other
-/// scoring, keep theirs.
-pub fn launch_params<'a>(ctx: &ScoreCtx, l: &[Bld], sp: &'a [StockParam]) -> std::borrow::Cow<'a, [StockParam]> {
-    match ctx.launch_stock.as_ref().filter(|_| ctx.det() && ctx.draw.get() == 0) {
-        None => std::borrow::Cow::Borrowed(sp),
-        Some(ls) => std::borrow::Cow::Owned(
-            sp.iter().map(|&p| match ls.get(&l[p.0].id) {
-                Some(&s) => (p.0, s.max(0) as f64, p.2, 0.0),
-                None => p,
-            }).collect(),
-        ),
-    }
+    out
 }
 
 pub fn stage_mask(l: &[Bld], build_all: bool) -> Mask {
@@ -708,16 +680,13 @@ fn lab(ctx: &ScoreCtx, b: &Bld) -> String {
 pub fn harvest_check(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, build_all: bool, runs: usize, seed: i64, mode: Option<AimMode>) -> HarvestCheck {
     let bmask = stage_mask(l, build_all);
     let stage = stage_of(l, &bmask);
-    // the field of the mode checked: several runs, whatever the search scores on (one-run scoring: ScoreCtx.deterministic)
-    // helper aim with one-run scoring: the check is the one exact run at the planned aim (4 Dec)
-    let one = ctx.deterministic && mode.unwrap_or(ctx.aim.get()) == AimMode::Scripted;
-    let runs = if one { 1 } else { runs };
-    let field = with_runs(ctx, Some(runs), None, || with_aim(ctx, mode.unwrap_or(ctx.aim.get()), None, || field_for(ctx, l, tiles, &stage)));
+    // the field of the mode checked (deterministic scoring is scripted aim only)
+    let field = with_aim(ctx, mode.unwrap_or(ctx.aim.get()), None, || field_for(ctx, l, tiles, &stage));
+    let runs = if field.expected { 1 } else { runs }; // deterministic scoring: the one harvest the score is
     let crew = stage_crew(ctx, l, &bmask, launch);
     let (ce, sm) = town_bonuses(&ctx.gd, l, Some(&stage));
-    // the stock of the mode checked (a hand-aim check from a helper ctx draws its stock; review of #167)
-    let model = with_aim(ctx, mode.unwrap_or(ctx.aim.get()), None, || stock_model(ctx, l, tiles, build_all));
-    let launches = if one { vec![(launch.x, launch.aim)] } else { with_runs(ctx, Some(runs), None, || aim_set(ctx, launch, runs, mode, seed, false)) };
+    let model = stock_model(ctx, l, tiles, build_all);
+    let launches = aim_set(ctx, launch, runs, mode, seed, false);
     let p = pack(&field, &crew, None, ce, sm);
     let n = field.n;
     let mut hit = vec![0i64; n];

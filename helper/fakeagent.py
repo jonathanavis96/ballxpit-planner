@@ -39,14 +39,6 @@ class FakeAgent(threading.Thread):
         self.cap = {"count": 0, "num": 0, "den": 0}
         self.cap_orig, self.cap_matches, self.cap_scale, self.cap_restore_fails = None, 1, 1.0, False
         self.cap_events = []
-        # the aim write (op aim_write, helper/aimwrite.py): InputMgr.LastControlType, the knobs the tests turn (an error
-        # before anything is pressed, a launch the game refuses, the error of a lost answer) and what was written
-        self.control_type, self.aim_write_error, self.aim_write_stays = 0, None, False   # (error: (class, text))
-        self.aim_written = []
-        self.aim_write_actions = []          # every action asked, in order
-        self.aim_write_launch_anyway = False  # an error after the key whose release launched all the same
-        self.restore_leaves = 0              # what LastControlType reads after a restore
-        self.aim_write_wrote = False         # an error came after the rehearsal's write (the restore then reads)
         self.measure_trace = None  # the text a short trace (fixeddt.measure) returns while the capture is off
         self.start()
 
@@ -139,8 +131,6 @@ class FakeAgent(threading.Thread):
             return None
         if op == "capture_dt":
             return self._capture_dt(q, r)
-        if op == "aim_write":
-            return self._aim_write(q, r)
         if op == "mem_probe":
             if self.base_state is None:
                 raise RuntimeError("BaseMgr: no instance")
@@ -323,56 +313,6 @@ class FakeAgent(threading.Thread):
         self.cap_events.append(("restore", why))
         self._cap_state(r, "after_")
         r.update(restored=True, log=[f"restore ({why}): wrote count 0", f"read back count {self.cap['count']}"])
-
-    class AimStop(Exception):
-        pass
-
-    class AimUnconfirmed(Exception):
-        pass
-
-    class AimPressed(Exception):
-        pass
-
-    def _aim_write(self, q, r):
-        """BxpAgent.AimWrite on a pretend game: the aim as written, launched by the Shoot key."""
-        f = self.fake
-        lay = q["layout"]
-        if (lay.get("InputMgr_LastControlType"), lay.get("BasePlayer_lastAimDir")) != (0x28, 0x3C):
-            raise self.AimUnconfirmed("the layout puts LastControlType / _lastAimDir elsewhere: refused")
-        state = {"harvest": 4, "running": 5}.get(f.screen, 0)
-        self.aim_write_actions.append(q["action"])
-        if self.aim_write_error and self.aim_write_error[0] is ValueError:   # an agent without the op
-            raise ValueError(self.aim_write_error[1])
-        if q["action"] == "restore":   # BxpAgent: reads only when it wrote (the rehearsal of a failed launch)
-            wrote = self.aim_write_wrote
-            r.update(wrote=wrote, **({"restored": True, "control_type": self.restore_leaves} if wrote else {}))
-            return None
-        r.update(shoot_keys=[41], state=state, control_type=self.control_type, preview_enabled=True)
-        if q["action"] == "get":
-            return None
-        if state != 4:
-            raise self.AimStop(f"BaseMgr.CurState is {state}, not kAimWorkers (4): the game is not in harvest mode")
-        if self.control_type != 0:
-            raise self.AimStop(f"LastControlType is {self.control_type}, not mouse and keyboard (0): refused")
-        if self.aim_write_error:
-            if self.aim_write_launch_anyway:
-                f.launched_aim, f.screen, f.running_shots = tuple(aimread.f32(b) for b in q["bits"]), "running", 0
-                f.save_nudge = 1e-4
-            raise self.aim_write_error[0](self.aim_write_error[1])
-        cur = self.view.to_native(*f.cursor) if self.windowed else f.cursor
-        if list(q["cursor"]) != list(cur):
-            raise self.AimStop(f"the cursor is at {cur}: someone moved the mouse")
-        aim = tuple(aimread.f32(b) for b in q["bits"])
-        self.aim_written.append(list(q["bits"]))
-        f.events.append("aim_write launch")
-        if not self.aim_write_stays:
-            f.launched_aim, f.screen, f.running_shots = aim, "running", 0
-            f.save_nudge = 1e-4
-        r.update(key=32, control_type_key_down=0, aim_before_up=list(q["bits"]), aim_after=list(q["bits"]),
-                 state_after=4 if self.aim_write_stays else 5, control_type_after=1, control_type_end=0, restored=True,
-                 launched=not self.aim_write_stays, down_unix_ms=1.0, up_unix_ms=2.0,
-                 log=["wrote LastControlType 1", "restore: LastControlType 1 -> 0, read back 0"])
-        return None
 
     def _capture_dt(self, q, r):
         """BxpAgent.CaptureDt's checks and writes on a pretend TimeManager."""

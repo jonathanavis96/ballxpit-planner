@@ -1413,7 +1413,6 @@ fn main() {
         "intro-search" => intro_cmd::cmd_intro_search(args),
         "reuse" => cmd_reuse(args),
         "anneal" => anneal::cmd_anneal(args),
-        "rescore" => anneal::cmd_rescore(args),
         "caps" => anneal::cmd_caps(),
         "aim" => cmd_aim(args),
         "launch-only" => cmd_launch_only(args),

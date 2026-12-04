@@ -14,10 +14,6 @@
    "file": "kAbbey-r1-l0-kNormal.png",
    "n": 3
   },
-  "kAbbey-r2-l2-kNormal": {
-   "file": "kAbbey-r2-l2-kNormal.png",
-   "n": 1
-  },
   "kAdventurersGuild-r0-l0-kNormal": {
    "file": "kAdventurersGuild-r0-l0-kNormal.png",
    "n": 1
@@ -33,14 +29,6 @@
   "kAlchemist-r3-l1-kNormal": {
    "file": "kAlchemist-r3-l1-kNormal.png",
    "n": 3
-  },
-  "kAlchemist-r3-l3-kNormal": {
-   "file": "kAlchemist-r3-l3-kNormal.png",
-   "n": 1
-  },
-  "kArcheryRange-r0-l0-kNormal": {
-   "file": "kArcheryRange-r0-l0-kNormal.png",
-   "n": 1
   },
   "kBarracks-r0-l4-kNormal": {
    "file": "kBarracks-r0-l4-kNormal.png",
@@ -66,37 +54,9 @@
    "file": "kBoulder-r0-l2-kNormal.png",
    "n": 20
   },
-  "kBoulder-r0-l2-kNormal-empty": {
-   "file": "kBoulder-r0-l2-kNormal-empty.png",
-   "n": 13
-  },
   "kBrickHouse-r0-l1-kNormal": {
    "file": "kBrickHouse-r0-l1-kNormal.png",
    "n": 3
-  },
-  "kBrickHouse-r0-l2-kNormal": {
-   "file": "kBrickHouse-r0-l2-kNormal.png",
-   "n": 1
-  },
-  "kCampground-r2-l0-kNormal": {
-   "file": "kCampground-r2-l0-kNormal.png",
-   "n": 1
-  },
-  "kCandleMaker-r2-l0-kNormal": {
-   "file": "kCandleMaker-r2-l0-kNormal.png",
-   "n": 1
-  },
-  "kCaptainQuarters-r0-l1-kNormal": {
-   "file": "kCaptainQuarters-r0-l1-kNormal.png",
-   "n": 1
-  },
-  "kCarpenter-r1-l0-kNormal": {
-   "file": "kCarpenter-r1-l0-kNormal.png",
-   "n": 1
-  },
-  "kCasino-r0-l2-kNormal": {
-   "file": "kCasino-r0-l2-kNormal.png",
-   "n": 1
   },
   "kCasino-r2-l1-kNormal": {
    "file": "kCasino-r2-l1-kNormal.png",
@@ -105,10 +65,6 @@
   "kClinic-r0-l4-kNormal": {
    "file": "kClinic-r0-l4-kNormal.png",
    "n": 3
-  },
-  "kCobbler-r2-l2-kNormal": {
-   "file": "kCobbler-r2-l2-kNormal.png",
-   "n": 1
   },
   "kCobbler-r3-l2-kNormal": {
    "file": "kCobbler-r3-l2-kNormal.png",
@@ -138,20 +94,12 @@
    "file": "kDenseWheat-r0-l1-kNormal.png",
    "n": 19
   },
-  "kDenseWheat-r0-l1-kNormal-empty": {
-   "file": "kDenseWheat-r0-l1-kNormal-empty.png",
-   "n": 2
-  },
   "kDesertIdol-r0-l0-kNormal": {
    "file": "kDesertIdol-r0-l0-kNormal.png",
    "n": 3
   },
   "kDiplomacyHall-r1-l0-kUpgrading": {
    "file": "kDiplomacyHall-r1-l0-kUpgrading.png",
-   "n": 1
-  },
-  "kDiplomacyHall-r1-l2-kNormal": {
-   "file": "kDiplomacyHall-r1-l2-kNormal.png",
    "n": 1
   },
   "kDiplomacyHall-r2-l0-kNormal": {
@@ -170,10 +118,6 @@
    "file": "kGamblersDen-r0-l0-kNormal.png",
    "n": 3
   },
-  "kGamblersDen-r0-l2-kNormal": {
-   "file": "kGamblersDen-r0-l2-kNormal.png",
-   "n": 1
-  },
   "kGamblersDen-r2-l0-kUpgrading": {
    "file": "kGamblersDen-r2-l0-kUpgrading.png",
    "n": 1
@@ -189,10 +133,6 @@
   "kGoldMine-r0-l2-kNormal": {
    "file": "kGoldMine-r0-l2-kNormal.png",
    "n": 9
-  },
-  "kGraniteSlab-r0-l0-kNormal": {
-   "file": "kGraniteSlab-r0-l0-kNormal.png",
-   "n": 20
   },
   "kGraveyardIdol-r0-l0-kNormal": {
    "file": "kGraveyardIdol-r0-l0-kNormal.png",
@@ -214,29 +154,9 @@
    "file": "kHauntedHouse-r0-l1-kNormal.png",
    "n": 1
   },
-  "kHauntedHouse-r1-l1-kNormal": {
-   "file": "kHauntedHouse-r1-l1-kNormal.png",
-   "n": 1
-  },
   "kHauntedHouse-r3-l1-kNormal": {
    "file": "kHauntedHouse-r3-l1-kNormal.png",
    "n": 2
-  },
-  "kHeavenIdol-r0-l0-kNormal": {
-   "file": "kHeavenIdol-r0-l0-kNormal.png",
-   "n": 1
-  },
-  "kHellIdol-r0-l0-kNormal": {
-   "file": "kHellIdol-r0-l0-kNormal.png",
-   "n": 1
-  },
-  "kHiddenTemple-r1-l0-kNormal": {
-   "file": "kHiddenTemple-r1-l0-kNormal.png",
-   "n": 1
-  },
-  "kHovel-r0-l2-kNormal": {
-   "file": "kHovel-r0-l2-kNormal.png",
-   "n": 1
   },
   "kHovel-r1-l0-kNormal": {
    "file": "kHovel-r1-l0-kNormal.png",
@@ -262,10 +182,6 @@
    "file": "kIdleLumberyard-r0-l1-kUpgrading.png",
    "n": 1
   },
-  "kIdleLumberyard-r0-l2-kNormal": {
-   "file": "kIdleLumberyard-r0-l2-kNormal.png",
-   "n": 1
-  },
   "kJeweler-r0-l0-kNormal": {
    "file": "kJeweler-r0-l0-kNormal.png",
    "n": 1
@@ -278,33 +194,13 @@
    "file": "kJeweler-r2-l0-kNormal.png",
    "n": 2
   },
-  "kJeweler-r3-l1-kNormal": {
-   "file": "kJeweler-r3-l1-kNormal.png",
-   "n": 1
-  },
-  "kMagnetFactory-r0-l0-kNormal": {
-   "file": "kMagnetFactory-r0-l0-kNormal.png",
-   "n": 1
-  },
   "kMansion-r0-l0-kNormal": {
    "file": "kMansion-r0-l0-kNormal.png",
-   "n": 1
-  },
-  "kMansion-r1-l0-kNormal": {
-   "file": "kMansion-r1-l0-kNormal.png",
    "n": 1
   },
   "kMansion-r2-l0-kNormal": {
    "file": "kMansion-r2-l0-kNormal.png",
    "n": 3
-  },
-  "kMarket-r3-l0-kNormal": {
-   "file": "kMarket-r3-l0-kNormal.png",
-   "n": 1
-  },
-  "kMasseuse-r0-l0-kNormal": {
-   "file": "kMasseuse-r0-l0-kNormal.png",
-   "n": 1
   },
   "kMatchMaker-r1-l1-kNormal": {
    "file": "kMatchMaker-r1-l1-kNormal.png",
@@ -318,14 +214,6 @@
    "file": "kMatchMaker-r2-l1-kNormal.png",
    "n": 2
   },
-  "kMatchMaker-r2-l2-kNormal": {
-   "file": "kMatchMaker-r2-l2-kNormal.png",
-   "n": 1
-  },
-  "kMausoleum-r0-l0-kNormal": {
-   "file": "kMausoleum-r0-l0-kNormal.png",
-   "n": 1
-  },
   "kMausoleum-r1-l0-kNormal": {
    "file": "kMausoleum-r1-l0-kNormal.png",
    "n": 3
@@ -338,17 +226,9 @@
    "file": "kMilitaryAcademy-r1-l0-kNormal.png",
    "n": 3
   },
-  "kMilitaryAcademy-r3-l2-kNormal": {
-   "file": "kMilitaryAcademy-r3-l2-kNormal.png",
-   "n": 1
-  },
   "kMonastery-r0-l0-kNormal": {
    "file": "kMonastery-r0-l0-kNormal.png",
    "n": 3
-  },
-  "kMonastery-r3-l1-kNormal": {
-   "file": "kMonastery-r3-l1-kNormal.png",
-   "n": 1
   },
   "kNecromancer-r0-l0-kNormal": {
    "file": "kNecromancer-r0-l0-kNormal.png",
@@ -356,10 +236,6 @@
   },
   "kNecromancer-r0-l0-kUpgrading": {
    "file": "kNecromancer-r0-l0-kUpgrading.png",
-   "n": 1
-  },
-  "kNecromancer-r0-l2-kNormal": {
-   "file": "kNecromancer-r0-l2-kNormal.png",
    "n": 1
   },
   "kRockyHill-r0-l0-kNormal": {
@@ -378,10 +254,6 @@
    "file": "kSheriffOffice-r0-l0-kNormal.png",
    "n": 1
   },
-  "kSheriffOffice-r0-l1-kNormal": {
-   "file": "kSheriffOffice-r0-l1-kNormal.png",
-   "n": 1
-  },
   "kSheriffOffice-r3-l0-kNormal": {
    "file": "kSheriffOffice-r3-l0-kNormal.png",
    "n": 3
@@ -394,29 +266,13 @@
    "file": "kShroomIdol-r0-l0-kNormal.png",
    "n": 3
   },
-  "kSingleFamilyHome-r1-l1-kNormal": {
-   "file": "kSingleFamilyHome-r1-l1-kNormal.png",
-   "n": 1
-  },
   "kSingleFamilyHome-r3-l1-kNormal": {
    "file": "kSingleFamilyHome-r3-l1-kNormal.png",
    "n": 3
   },
-  "kStoneDomain-r1-l0-kNormal": {
-   "file": "kStoneDomain-r1-l0-kNormal.png",
-   "n": 1
-  },
-  "kUnstableTower-r0-l0-kNormal": {
-   "file": "kUnstableTower-r0-l0-kNormal.png",
-   "n": 1
-  },
   "kVeteranHut-r0-l0-kNormal": {
    "file": "kVeteranHut-r0-l0-kNormal.png",
    "n": 3
-  },
-  "kVeteranHut-r1-l0-kNormal": {
-   "file": "kVeteranHut-r1-l0-kNormal.png",
-   "n": 1
   },
   "kVilla-r1-l1-kNormal": {
    "file": "kVilla-r1-l1-kNormal.png",
@@ -429,10 +285,6 @@
   "kWheatField-r0-l2-kNormal": {
    "file": "kWheatField-r0-l2-kNormal.png",
    "n": 9
-  },
-  "kWheelwright-r0-l2-kNormal": {
-   "file": "kWheelwright-r0-l2-kNormal.png",
-   "n": 1
   },
   "kWheelwright-r1-l0-kNormal": {
    "file": "kWheelwright-r1-l0-kNormal.png",

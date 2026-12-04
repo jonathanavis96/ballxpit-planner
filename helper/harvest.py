@@ -63,7 +63,7 @@ import sys
 import threading
 import time
 
-from . import aimread, aimwrite, engine, fixeddt, pause
+from . import aimread, engine, fixeddt, pause
 from .config import FROZEN, HOME_DIR, ROOT
 from .host import HostError, sha1_bytes
 
@@ -114,8 +114,6 @@ DEFAULTS = {
     "done_escape": False,    # press Esc (the pause menu) when the run is finished and the game is in its town: the
                              # sign for the player (helper/pause.py done_signal). The website's jobs ask for it
     "fixed_frame": None,     # the fixed frame time (helper/fixeddt.py): True / False; None: config "fixed_frame" (on)
-    "write_aim": None,       # the exact aim written into the game (helper/aimwrite.py): True / False; None: config
-                             # "write_aim" (on). Never a launch that is not aimed as planned: see _launch
     "fps": None,             # the website's frame rate, which it simulates at: the fixed frame time is 1 / this
     "evidence": True,        # keep this harvest as calibration evidence: a new zoom's scenery reference, the aim log,
                              # the refit (off for a player's auto-harvest: their helper's files stay as shipped)
@@ -128,8 +126,6 @@ HARVEST_WAIT_MAX = 900  # seconds: the harvest clock is 600 world seconds, so a 
 def options(opts):
     o = dict(DEFAULTS)
     o.update({k: v for k, v in (opts or {}).items() if k in DEFAULTS})
-    if o["write_aim"] is not None and not isinstance(o["write_aim"], bool):
-        raise save_layout.SaveError(f"write_aim must be true or false, not {o['write_aim']!r}")
     if o["fixed_frame"] is not None and not isinstance(o["fixed_frame"], bool):
         raise save_layout.SaveError(f"fixed_frame must be true or false, not {o['fixed_frame']!r}")
     try:
@@ -145,9 +141,6 @@ def options(opts):
     if o["mode"] == "keys" and o["apply_layout"]:  # keys mode never writes the save, so it cannot write positions
         raise save_layout.SaveError("--apply-layout writes the plan's positions through the save, and --keys never "
                                     "writes the save: run without --keys, or apply the layout first")
-    # on for a scripted launch that reads the aim; a build that cannot be confirmed falls back to the click
-    o["aim_write"] = (None if o["write_aim"] is False or o["mode"] == "keys" or o["dry_run"] or not o["read_aim"]
-                      else aimwrite.DEFAULT)
     # the seconds never come from the options (the HTTP API): on for a scripted launch, an exact value by with_fixed_dt()
     o["fixed_dt"] = None if o["fixed_frame"] is False or o["mode"] == "keys" or o["dry_run"] else fixeddt.DEFAULT
     return o
@@ -167,16 +160,6 @@ def with_fixed_dt(o, secs):
     if o.get("mode") == "keys" or o.get("dry_run"):
         raise save_layout.SaveError("--fixed-dt is for a scripted launch (not --keys, not --dry-run)")
     return dict(o, fixed_dt=v)
-
-
-def with_write_aim(o, on):
-    """o with --write-aim (True: refused means not launched) or --no-write-aim (False); None: o as it is, on by default."""
-    if on is None:
-        return o
-    if on and (o.get("mode") == "keys" or o.get("dry_run") or not o.get("read_aim")):
-        raise save_layout.SaveError("--write-aim is for a scripted launch with the aim read (not --keys, --dry-run or "
-                                    "--no-read-aim)")
-    return dict(o, write_aim=on, aim_write="asked" if on else None)
 
 
 def player_options(o):
@@ -1124,16 +1107,21 @@ def _run(game, job, plan, o):
     # marked launched BEFORE the click goes out: a call that fails after sending it (a timeout in the wait or the shot)
     # must keep the trace and the recording; only a click the agent did not send (mouse moved) clears it
     job.launched = {"rec_name": rec, "save_before": data}  # from here on a stop keeps the trace and the recording
-    r = _launch(game, job, h, tg, px_aim, px_ang, o)
-    written = "aim_write" in job.result
+    # the click only while the game still holds the aim that was read, bit for bit
+    hold = [["aim_is", *tg["read"]["bits"]]] if tg.get("read") else []
+    r = h.desktop_steps(hold + [["click_here", *tg["px"], 1500], ["shot", "launched"]])
+    if r.get("stopped"):
+        job.launched = None
+        job.fail("launch", f"not launched: {r['stopped']} " + (
+            f"(the game's aim is no longer the one read, {tg['read']['angle_deg']:.6f})"
+            if str(r["stopped"]).startswith("aim-changed") else "(someone moved the mouse after the check)"))
     if getattr(job, "rec", None):
         job.rec["launch_unix_ms"] = (r.get("times") or {}).get("click_here")
     keep(job, "launched", (r.get("shots") or {}).get("launched"))
     t_launch = time.monotonic()
     if tg.get("aim_read"):
         job.result["aim_read"]["launched"] = True
-    job.ok("launch", f"the aim written into the game and launched with the Shoot key: {tg['read']['angle_deg']:.6f}"
-           if written else f"clicked at {tg['px']}")
+    job.ok("launch", f"clicked at {tg['px']}")
     data_before, secs_before = data, t_launch - t_save
 
     # 8. summary (the cursor parked off the dialog, so no building's hover card covers it)
@@ -1195,9 +1183,6 @@ def _run(game, job, plan, o):
     elif not gv.current().reference:  # a resampled window's pixels are not the calibration's
         job.log(f"exact pair not logged (a {gv.current()} window): cursor {tg['px']} -> {s1['angle']:.4f} degrees, aim "
                 f"error {s1['angle'] - tg['angle_at_pixel']:+.4f}")
-    elif written:   # the recorded angle is the one written, not this pixel's: a pair of the camera model it is not
-        job.log(f"exact pair not logged: the aim was written into the game (cursor {tg['px']} aimed "
-                f"{tg['cursor_read']['angle_deg']:.6f}, launched {s1['angle']:.6f})")
     elif o["evidence"] and (game.host.mode in ("local", "remote") or getattr(h, "log_pairs", False)):  # selftest: own files
         if by == "read" and (view_cal is None or ha.ground_offset(view_cal, tg["px"], tg["read"]["mouse"]) > PAIR_TILES):
             # no view of the model's: not a pair of one (the exact pairs stay in result.aim_reads)
@@ -1413,89 +1398,6 @@ class _AimScorer:
         return {"rate": rate, "scored": True, "index": ix, "forecast": fc, "base": bases,
                 "why": {"good": "forecast at that exact aim: ", "weak": "forecasts weak: ",
                          "bad": "forecasts clearly worse: "}[rate] + txt}
-
-
-def _click_launch(job, h, tg):
-    """The launch click, only while the game still holds the aim that was read, bit for bit. The steps' answer."""
-    hold = [["aim_is", *tg["read"]["bits"]]] if tg.get("read") else []
-    r = h.desktop_steps(hold + [["click_here", *tg["px"], 1500], ["shot", "launched"]])
-    if r.get("stopped"):
-        job.launched = None
-        job.fail("launch", f"not launched: {r['stopped']} " + (
-            f"(the game's aim is no longer the one read, {tg['read']['angle_deg']:.6f})"
-            if str(r["stopped"]).startswith("aim-changed") else "(someone moved the mouse after the check)"))
-    return r
-
-
-def _launch(game, job, h, tg, plan_aim, plan_deg, o):
-    """The launch: the plan's exact aim written into the game, or the mouse click. Off (--no-write-aim, the request's
-    write_aim false, config "write_aim" false, a harvest that does not read the aim), or an aim that was not read: the
-    click. On by default, and the game's build or addresses cannot be confirmed (nothing pressed, nothing left written):
-    the click, and the job says why. Any other refusal is a safety stop of its own: not launched."""
-    soft = o.get("aim_write") == aimwrite.DEFAULT
-    cfg = getattr(game, "cfg", None) or {}
-    if not o.get("aim_write") or (soft and o.get("write_aim") is None and not cfg.get("write_aim", True)):
-        return _click_launch(job, h, tg)
-    if not tg.get("read"):
-        if soft:
-            job.log("aim write: the game's aim was not read: the mouse click launches")
-            return _click_launch(job, h, tg)
-        job.launched = None
-        job.fail("launch", "--write-aim needs the game's aim read before the launch: not launched")
-    try:
-        return _write_aim_launch(job, h, tg, plan_aim, plan_deg)
-    except aimwrite.Unconfirmed as e:
-        if not soft:
-            job.launched = None
-            job.fail("launch", f"not launched: {e}")
-        why = aimwrite.put_back(h) if e.asked else None
-        if why:
-            job.launched = None
-            job.fail("launch", f"not launched: the aim write was not used ({e}) and {why}")
-        job.result["aim_write_skipped"] = str(e)
-        job.log(f"aim write: not used ({e}): the mouse click launches")
-        return _click_launch(job, h, tg)
-
-
-def _write_aim_launch(job, h, tg, plan_aim, plan_deg):
-    """The plan's exact aim written into the game and launched with the Shoot key (helper/aimwrite.py). The cursor's own
-    aim, read and checked, is within the aim tolerance of it; tg["read"] becomes the aim written."""
-    try:
-        try:
-            aim = aimwrite.aim_of(plan_aim)
-        except aimwrite.AimWriteError as e:   # an aim the game clamps: the click launches it as before
-            raise aimwrite.Unconfirmed(f"aim write: {e}", asked=False)
-        r = aimwrite.launch(h, [aimread.bits_of(v) for v in aim], tg["read"]["cursor"])
-    except aimwrite.Unconfirmed:
-        raise
-    except Exception as e:
-        # AimStop and the guard's refusals came before any key; anything else (the key was pressed, a lost answer) may
-        # have launched, so the evidence is kept unless the game says it is still aiming
-        if aimwrite.before_the_key(e) or not aimwrite.maybe_launched(h, wait=2.0):
-            job.launched = None
-            aimwrite.put_back(h)   # best effort: the agent wrote it back already, or tries at the next launch and its exit
-        job.fail("launch", f"aim write: {e}")
-    bits = [aimread.bits_of(v) for v in aim]
-    res = job.result["aim_write"] = {"plan_deg": plan_deg, "aim": list(aim), "bits": bits,
-                                     "cursor_deg": tg["read"]["angle_deg"], "cursor_bits": tg["read"]["bits"]}
-    for ln in r.get("log") or []:
-        job.log(f"aim write: agent: {ln}")
-    res.update({k: r.get(k) for k in ("shoot_keys", "key", "control_type", "control_type_key_down", "aim_before_up",
-                                      "state_after", "aim_after", "control_type_after", "control_type_end", "restored",
-                                      "down_unix_ms", "up_unix_ms", "launched")})
-    if not r.get("restored") or r.get("control_type_end") != 0:
-        job.log(f"AIM WRITE NOT PUT BACK: LastControlType reads {r.get('control_type_end')}; moving the mouse makes the "
-                "game write it, and the agent tries again when it exits")
-    if not r.get("launched"):
-        if r.get("state_after") == 4 and not aimwrite.maybe_launched(h, wait=2.0):   # still aiming: not launched
-            job.launched = None
-        job.fail("launch", f"the Shoot key did not launch (CurState {r.get('state_after')})")
-    if job.result.get("aim_read"):   # the launch is this aim (the reference harvests take it from here); the cursor's is in
-        job.result["aim_read"].update(aim=list(aim), bits=bits, angle_deg=aimread.angle(aim),   # aim_write
-                                      error_deg=aimread.angle(aim) - plan_deg)
-    tg["cursor_read"], tg["read"] = tg["read"], {**tg["read"], "aim": aim, "bits": bits, "angle_deg": aimread.angle(aim)}
-    sh = h.desktop_steps([["wait", 1400], ["shot", "launched"]])
-    return {"shots": sh.get("shots"), "times": {"click_here": r.get("up_unix_ms")}}
 
 
 def _aim_match(job, tg, plan_deg, recorded):

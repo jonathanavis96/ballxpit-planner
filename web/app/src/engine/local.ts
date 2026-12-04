@@ -18,7 +18,7 @@ import type {
 } from './types';
 import type { BuyNextStep } from './core';
 import { BUY_PRIO, buyIn, buyLimit, buyOut, buyProgress, newBuyRun, type BuyTask } from './buyRun';
-import type { FoundLayout, HandRate, MoveOrder } from './types';
+import type { FoundLayout, MoveOrder } from './types';
 import { KEEP_BEST, PlanRefused } from './types';
 import { upgradeRows } from '../lib/upgrades';
 import { signal } from '@preact/signals';
@@ -170,17 +170,6 @@ function takeSearchers(n: number): Searcher[] {
   return use;
 }
 
-/** Helper aim: how long the same search runs by hand beside it for the comparison, and the fewest layouts it must have tried. */
-const HAND_SAMPLE_MS = 4000;
-const HAND_MIN_ITERS = 20;
-
-/** Helper aim with a fixed frame time: every search scores each layout on one exact harvest at the planned aim (the game's
- *  f32 physics): the helper writes that aim into the game, so that run is the harvest (ONE search, 4 Dec;
- *  notes/deterministic-mode.md). Hand aim keeps its spread of harvests. */
-export function oneRunSeed(o: { aim?: string; frameDt?: number | null }, _k: number): boolean {
-  return o.aim === 'scripted' && !!o.frameDt;
-}
-
 interface SearchReply {
   layout: Layout; planned: PlannedBuilding[]; total: number; iters: number; movesPerSec: number;
   launch?: SearchResult['launch']; launchExact?: SearchResult['launchExact']; aim?: SearchResult['aim'];
@@ -238,7 +227,7 @@ export const engine: AppEngine = {
     const planEndAt = plan ? epoch0 + budgetMs - finish : undefined;
     running++;
     const used = takeSearchers(jobs);
-    type P = { iters: number; elapsedMs?: number; best: number; current: number; phase?: number; harvests?: number; changed?: number[]; found?: Omit<FoundLayout, 'total'>; currentRank?: [number, number, number]; start?: Omit<FoundLayout, 'total'> };
+    type P = { iters: number; best: number; current: number; phase?: number; harvests?: number; changed?: number[]; found?: Omit<FoundLayout, 'total'>; currentRank?: [number, number, number]; start?: Omit<FoundLayout, 'total'> };
     // per seed: the latest report, plus what phase 1 ended on (phase 2 counts from zero again)
     const prog = new Map<number, P & { off: { iters: number; harvests: number } }>();
     // per seed: the best layout it has reported so far (a later phase's replaces an earlier one's)
@@ -276,42 +265,12 @@ export const engine: AppEngine = {
         cores: typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || jobs : jobs,
         harvests: all.reduce((n, p) => n + p.off.harvests + (p.harvests ?? 0), 0),
         changed: top?.changed ?? [], phase: !all.length ? 1 : running.length || all.length < jobs ? Math.max(1, ...running) : 3,
-        finishing: results.size === jobs, stopping, found: bestFound(), hand, oneRun,
+        finishing: results.size === jobs, stopping, found: bestFound(),
         lines: [...prog.entries()].map(([sd, p]) => `[seed ${sd}] iter ${p.off.iters + p.iters} best ${p.best.toFixed(1)}${p.phase === 2 ? ' (placing planned buildings)' : ''}`),
       });
     };
     const ticker = setInterval(report, 250);
-    // Helper aim: the same search aiming by hand (the first one's start, seed and cooling) beside it for its first
-    // seconds, on a worker of its own, so the page can say how many more layouts this search tries. Counted at the moment
-    // the sample ends, from both searches' own reports; a sample that fails leaves the comparison out.
-    const oneRun = used.filter((_, k) => oneRunSeed(opts, k)).length;
-    let hand: HandRate | undefined, handWorker: Searcher | null = null;
-    const sampleMs = Math.min(HAND_SAMPLE_MS, (seconds * 1000) / 4);
-    const compare = opts.aim === 'scripted' && !(opts.iters && opts.iters > 0) && seconds * 1000 >= 2 * HAND_SAMPLE_MS && jobs > 1
-      // a core of its own: never one the search's workers use (review of #184)
-      && jobs < (typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 0 : 0);
-    const sampleByHand = async () => {
-      let s: Searcher | null = null;
-      let last: { iters: number; elapsedMs: number } | null = null;
-      try {
-        s = handWorker = newSearcher();
-        await s.ready;
-        const run = s.w.call<SearchReply>('search', [{ start, planned, opts: { ...opts, aim: 'human', seed: opts.seed, seconds }, mix: 0, endAt, planEndAt }], (p) => {
-          const q = p as P & { elapsedMs?: number };
-          if (!q.start && (q.phase ?? 1) === 1 && q.elapsedMs) last = { iters: q.iters, elapsedMs: q.elapsedMs };
-        }).done;
-        run.catch(() => undefined);
-        await Promise.race([run, new Promise((r) => setTimeout(r, sampleMs))]);
-        const h = last as { iters: number; elapsedMs: number } | null;
-        const mine = [...prog.values()].filter((p) => (p.phase ?? 1) === 1 && p.elapsedMs);
-        if (stale() || !h || !mine.length || h.iters < HAND_MIN_ITERS) return;
-        // this run's searches each on a core: their mean rate against the hand-aim one's, over the time the latter has searched
-        const ms = h.elapsedMs;
-        const byHand = h.iters, byHelper = (mine.reduce((n, p) => n + p.iters, 0) / mine.reduce((n, p) => n + p.elapsedMs!, 0)) * ms;
-        if (byHand > 0 && byHelper > 0) hand = { times: byHelper / byHand, byHand: Math.round(byHand), byHelper: Math.round(byHelper), secs: ms / 1000 };
-      } catch { /* no comparison */ } finally { s?.w.terminate(); handWorker = null; }
-    };
-    const endWorkers = () => { for (const s of used) s.w.terminate(); handWorker?.w.terminate(); };
+    const endWorkers = () => { for (const s of used) s.w.terminate(); };
     const keep = () => signal.aborted && signal.reason === KEEP_BEST;
     // Stop: terminate every search worker (each is busy in its synchronous search loop) and settle at once; with
     // KEEP_BEST the best layout found so far is scored first (about as long as scoring the town once)
@@ -382,7 +341,7 @@ export const engine: AppEngine = {
       return {
         layout: f.layout, planned: plannedOut, evaluation, iters, movesPerSec: iters ? Math.round(iters / (elapsedMs / 1000)) : 0,
         launch: f.launch, searches: [...prog.entries()].map(([seed, p]) => ({ seed, best: p.best, iters: p.off.iters + p.iters, engine: 'rust' as const })),
-        timing: { budgetMs, elapsedMs, startupMs, searchMs: at, finishMs: elapsedMs - at }, stopped: wasStopped, hand,
+        timing: { budgetMs, elapsedMs, startupMs, searchMs: at, finishMs: elapsedMs - at }, stopped: wasStopped,
       };
     };
     try {
@@ -391,7 +350,7 @@ export const engine: AppEngine = {
         await sr.ready;
         if (++ready === jobs) startupMs = performance.now() - t0;
         const seed = opts.seed + k;
-        const { done: res } = sr.w.call<SearchReply>('search', [{ start, planned, opts: { ...opts, seed, seconds, oneRun: oneRunSeed(opts, k) }, mix: k, endAt, planEndAt }], (p) => {
+        const { done: res } = sr.w.call<SearchReply>('search', [{ start, planned, opts: { ...opts, seed, seconds }, mix: k, endAt, planEndAt }], (p) => {
           const q = p as P, was = prog.get(seed);
           // the current layout and how it ranks: every search reports the same, before it starts
           if (q.start) { startFound = { ...q.start, total: NaN }; startRank = q.currentRank ?? null; return; }
@@ -406,7 +365,6 @@ export const engine: AppEngine = {
         return { seed, r };
       }));
       all.catch(() => undefined);
-      if (compare) void sampleByHand();
       const runs = await Promise.race([all, aborted, late]);
       if (runs === 'late') {
         // a search worker did not come back on its time (a PC far too slow or asleep for the checks): end them all
@@ -436,7 +394,7 @@ export const engine: AppEngine = {
         layout: r.layout, planned: plannedOut, evaluation, iters, movesPerSec: iters ? Math.round(iters / secs) : 0,
         launch: r.launch, launchExact: r.launchExact, aim: r.aim,
         searches: runs.map((x) => ({ seed: x.seed, best: x.r.total, iters: x.r.iters, engine: 'rust' as const, origin: x.r.origin })),
-        timing: { budgetMs, elapsedMs, startupMs, searchMs, finishMs: elapsedMs - searchMs }, hand,
+        timing: { budgetMs, elapsedMs, startupMs, searchMs, finishMs: elapsedMs - searchMs },
       } satisfies SearchResult;
     } catch (e) {
       // Stop, or a worker that failed on its own: the best layout found until then is kept all the same
@@ -446,7 +404,6 @@ export const engine: AppEngine = {
       return await early(keep());
     } finally {
       clearInterval(ticker);
-      (handWorker as Searcher | null)?.w.terminate(); // (set inside sampleByHand: TS cannot see it here)
       clearTimeout(overdue);
       signal.removeEventListener('abort', onAbort);
       // workers that ran to the end are idle and still hold this save: keep them for the next search, unless Stop came

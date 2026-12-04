@@ -89,17 +89,10 @@ pub struct ScoreCtx {
     /// The trap check (EconOpts trap_bounces) applies to the check's harvests too (keep::assess's pick score, as
     /// layout.assess's check_pick: the check without a trapped worker's lift). Default false.
     pub check_trap: Cell<bool>,
-    /// Deterministic (one-run) scoring: one harvest per score, at the exact aim, in the game's f32 physics, every frame
-    /// 1 / fps long, each tile's stock at its median, gold by its expected value. Only in scripted aim (det()); human aim and
-    /// every check (check_runs) are spread over their launches as ever. For a harvest launched with a fixed frame time.
+    /// Deterministic scoring (opt-in): one harvest per score and per check, at the exact aim, every frame 1 / fps long,
+    /// each tile's stock at its median, gold by its expected value. Only in scripted aim (det()); human aim is spread
+    /// over its launches as ever. For a harvest launched with a fixed frame time and the aim read before the click.
     pub deterministic: bool,
-    /// One-run scoring's draw: each tile's median stock (0), or the stock of draw k (a later harvest's: the tiles hold
-    /// something else then, which is another path). The aim is the plan's own in all of them: the helper launches exactly it.
-    pub draw: Cell<u32>,
-    /// One-run scoring's stock (opts launch_stock {building id: units}): the stock projected for the coming harvest
-    /// (layout.py project_stock), in place of the median for the tiles it names. The harvest follows the layout's write
-    /// by seconds, so the stock does not depend on the layout searched. Only with det() and draw 0.
-    pub launch_stock: Option<std::sync::Arc<FxHashMap<i64, i32>>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -193,17 +186,12 @@ pub fn make_ctx(gd: Arc<GameData>, town: Arc<Town>, o: &CtxOpts) -> ScoreCtx {
         hut_aim_cache: RefCell::new(FxHashMap::default()),
         check_trap: Cell::new(false),
         deterministic: false,
-        draw: Cell::new(0),
-        launch_stock: None,
     }
 }
 
 impl ScoreCtx {
-    /// Deterministic scoring is on, the aim is scripted and this is not the independent check (check_runs: the check
-    /// always has its several runs, whatever the search scores on).
+    /// Deterministic scoring is on and the aim is scripted.
     pub fn det(&self) -> bool {
-        // helper aim (4 Dec): nothing uses several runs, the check included: every score, check and staffing
-        // choice is the one exact run at the planned aim. Hand aim keeps its runs and its 64-run check.
         self.deterministic && self.aim.get() == AimMode::Scripted
     }
 
@@ -217,8 +205,7 @@ impl ScoreCtx {
             frame_double: Some(if self.det() { 0.0 } else { self.frame_double }),
             frame_triple: Some(if self.det() { 0.0 } else { self.frame_triple }),
             expected: self.det(),
-            draw: if self.det() { self.draw.get() } else { 0 },
-            exact_f32: self.wedge || self.det(), // one run is the game's own run: its f32 physics
+            exact_f32: self.wedge,
             wedge: self.wedge,
             ..Default::default()
         }

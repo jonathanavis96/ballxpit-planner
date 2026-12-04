@@ -30,8 +30,6 @@ pub struct MoveOrder {
     pub ok: bool,
     pub steps: Vec<MoveStep>,
     pub error: Option<String>,
-    /// no order the game can follow has fewer moves (it meets the lower bound, `fewest`)
-    pub shortest: bool,
 }
 
 type Pos = (i64, i64, i64);
@@ -364,145 +362,35 @@ fn overlap_order(p: &Plan) -> Vec<MoveStep> {
     r.steps
 }
 
-/// Of the time limit, the share spent looking for a shorter order once one is found (the page waits on it).
-const SHORTER_SHARE: f64 = 0.4;
-
-/// The fewest moves any order can have: one for each building that changes cells, and one more for each cycle of them
-/// that block each other (a group where each one's new place covers where another of the group stands: whichever of the
-/// group reaches its place first needs another of it gone, and that one cannot have gone to its own place yet, so it
-/// was parked). An order this short is the shortest.
-fn fewest(p: &Plan) -> usize {
-    let mv: Vec<usize> = (0..p.n).filter(|&i| !p.same(i, p.start[i], p.goal[i])).collect();
-    // who stands where at the start
-    let mut at = vec![-1i32; (p.w * p.h) as usize];
-    for &i in &mv {
-        for (x, y) in p.cells(i, p.start[i]) {
-            if let Some(k) = p.at(x, y) {
-                at[k] = i as i32;
-            }
-        }
-    }
-    let ix: Vec<i32> = {
-        let mut v = vec![-1i32; p.n];
-        for (k, &i) in mv.iter().enumerate() {
-            v[i] = k as i32;
-        }
-        v
-    };
-    // i -> j: i's new place covers where j stands
-    let adj: Vec<Vec<usize>> = mv
-        .iter()
-        .map(|&i| {
-            let mut out: Vec<usize> = p.cells(i, p.goal[i]).filter_map(|(x, y)| p.at(x, y)).filter_map(|k| (at[k] >= 0 && at[k] != i as i32).then(|| ix[at[k] as usize] as usize)).collect();
-            out.sort_unstable();
-            out.dedup();
-            out
-        })
-        .collect();
-    mv.len() + cycles(&adj)
-}
-
-/// The strongly connected groups of more than one (Tarjan's, without recursion).
-fn cycles(adj: &[Vec<usize>]) -> usize {
-    let n = adj.len();
-    let (mut index, mut low, mut on) = (vec![usize::MAX; n], vec![0; n], vec![false; n]);
-    let (mut stack, mut next, mut count) = (Vec::new(), 0, 0);
-    for s in 0..n {
-        if index[s] != usize::MAX {
-            continue;
-        }
-        let mut work: Vec<(usize, usize)> = vec![(s, 0)];
-        index[s] = next;
-        low[s] = next;
-        next += 1;
-        stack.push(s);
-        on[s] = true;
-        while let Some(&mut (v, ref mut e)) = work.last_mut() {
-            if *e < adj[v].len() {
-                let w = adj[v][*e];
-                *e += 1;
-                if index[w] == usize::MAX {
-                    index[w] = next;
-                    low[w] = next;
-                    next += 1;
-                    stack.push(w);
-                    on[w] = true;
-                    work.push((w, 0));
-                } else if on[w] {
-                    low[v] = low[v].min(index[w]);
-                }
-            } else {
-                work.pop();
-                if let Some(&(u, _)) = work.last() {
-                    low[u] = low[u].min(low[v]);
-                }
-                if low[v] == index[v] {
-                    let mut size = 0;
-                    while let Some(w) = stack.pop() {
-                        on[w] = false;
-                        size += 1;
-                        if w == v {
-                            break;
-                        }
-                    }
-                    if size > 1 {
-                        count += 1;
-                    }
-                }
-            }
-        }
-    }
-    count
-}
-
-/// The moves from `base` to `target` in an order the game can follow, the shortest found within `budget_ms`: layout.py's
-/// order, the lookahead one (half the limit at most) and seeded random ones, the fewest moves kept (no search once an
-/// order moves each building once: none is shorter; once one is found, the search for a shorter one ends at
-/// SHORTER_SHARE of the limit). Else the order that overlaps least, with ok false and why.
+/// The moves from `base` to `target` in an order the game can follow, found within `budget_ms` (half of it at most for
+/// the lookahead order, the rest for random ones); else the order that overlaps least, with ok false and why.
 pub fn move_order(gd: &GameData, base: &[Bld], tiles: &Tiles, target: &Layout, budget_ms: f64) -> MoveOrder {
     let t0 = now_ms();
     let end = t0 + budget_ms;
     let p = Plan::new(gd, base, tiles, target);
-    let floor = fewest(&p);
-    let mut best: Option<Vec<MoveStep>> = None;
-    let keep = |best: &mut Option<Vec<MoveStep>>, s: Vec<MoveStep>| {
-        if best.as_ref().map(|b| s.len() < b.len()).unwrap_or(true) {
-            *best = Some(s);
-        }
+    if let Ok(steps) = attempt(&p, How::Plain, end) {
+        return MoveOrder { ok: true, steps, error: None };
+    }
+    let why = match attempt(&p, How::Lookahead, t0 + budget_ms / 2.0) {
+        Ok(steps) => return MoveOrder { ok: true, steps, error: None },
+        Err(e) => e,
     };
-    let short = |best: &Option<Vec<MoveStep>>| best.as_ref().map(|b| b.len() <= floor).unwrap_or(false);
-    // once an order is found, a shorter one is looked for until here
-    let cut = |best: &Option<Vec<MoveStep>>| if best.is_some() { end.min(t0 + budget_ms * SHORTER_SHARE) } else { end };
-    let mut why = "could not order the moves";
-    match attempt(&p, How::Plain, end) {
-        Ok(s) => keep(&mut best, s),
-        Err(e) => why = e,
-    }
-    if !short(&best) {
-        match attempt(&p, How::Lookahead, cut(&best).min(t0 + budget_ms / 2.0)) {
-            Ok(s) => keep(&mut best, s),
-            Err(e) => why = e,
-        }
-    }
+    let mut best: Option<Vec<MoveStep>> = None;
     let mut found = 0;
     for k in 0..TRIES {
-        if found >= ENOUGH || short(&best) || now_ms() >= cut(&best) {
+        if found >= ENOUGH || now_ms() >= end {
             break;
         }
-        if let Ok(s) = attempt(&p, How::Random(&mut Rng::new(k)), cut(&best)) {
+        if let Ok(s) = attempt(&p, How::Random(&mut Rng::new(k)), end) {
             found += 1;
-            keep(&mut best, s);
+            if best.as_ref().map(|b| s.len() < b.len()).unwrap_or(true) {
+                best = Some(s);
+            }
         }
     }
     match best {
-        Some(mut steps) => {
-            for (k, s) in steps.iter_mut().enumerate() {
-                s.step = k + 1;
-            }
-            let shortest = steps.len() <= floor;
-            MoveOrder { ok: true, steps, error: None, shortest }
-        }
-        None => MoveOrder { ok: false, steps: overlap_order(&p), error: Some(why.to_string()), shortest: false },
+        Some(steps) => MoveOrder { ok: true, steps, error: None },
+        None => MoveOrder { ok: false, steps: overlap_order(&p), error: Some(why.to_string()) },
     }
 }
 
@@ -546,7 +434,7 @@ mod tests {
         let Some((gd, base, tiles)) = town() else { return };
         let same: Layout = base.iter().map(|b| (b.id, (b.x, b.y, b.rot))).collect();
         let o = move_order(&gd, &base, &tiles, &same, 1000.0);
-        assert!(o.ok && o.steps.is_empty() && o.shortest);
+        assert!(o.ok && o.steps.is_empty());
     }
 
     /// Two buildings of one shape swapped: one is parked, and the order replays.
@@ -564,8 +452,6 @@ mod tests {
         let o = move_order(&gd, &base, &tiles, &t, 5000.0);
         assert!(o.ok, "{:?}", o.error);
         assert_eq!(o.steps.len(), 3);
-        assert_eq!(fewest(&Plan::new(&gd, &base, &tiles, &t)), 3, "a swap is a cycle of two: one parking");
-        assert!(o.shortest);
         assert!(o.steps[0].parking && !o.steps[1].parking && !o.steps[2].parking);
         assert!(replay(&Plan::new(&gd, &base, &tiles, &t), &o.steps).is_ok());
     }
@@ -580,15 +466,7 @@ mod tests {
         assert!(now_ms() - t0 < 600.0 + 2500.0, "took {} ms", now_ms() - t0); // loose: a loaded machine
         assert!(!o.steps.is_empty());
         if o.ok {
-            let p = Plan::new(&gd, &base, &tiles, &t);
-            assert!(replay(&p, &o.steps).is_ok());
-            assert!(o.steps.len() >= fewest(&p));
-            assert!(o.steps.iter().enumerate().all(|(k, s)| s.step == k + 1));
-        }
-        // never longer than layout.py's own order, when that one is found
-        if let Ok(plain) = attempt(&Plan::new(&gd, &base, &tiles, &t), How::Plain, now_ms() + 5000.0) {
-            eprintln!("cycles: {} moves (layout.py's order {}, fewest possible {})", o.steps.len(), plain.len(), fewest(&Plan::new(&gd, &base, &tiles, &t)));
-            assert!(!o.ok || o.steps.len() <= plain.len(), "{} moves, layout.py's order {}", o.steps.len(), plain.len());
+            assert!(replay(&Plan::new(&gd, &base, &tiles, &t), &o.steps).is_ok());
         }
         // and with no time at all: every moved building once
         let z = move_order(&gd, &base, &tiles, &t, -1.0);

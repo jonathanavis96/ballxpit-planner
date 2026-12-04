@@ -15,7 +15,6 @@ import { HandsOff } from '../components/HandsOff';
 import { AimView } from '../components/AimView';
 import { HarvestJob, JobSteps } from '../components/HarvestJob';
 import { score as fmtScore, townOf, when } from '../lib/format';
-import { HandSteps } from '../components/HandSteps';
 
 const SAVE_DIR = '%USERPROFILE%\\AppData\\LocalLow\\Kenny Sun\\BALL x PIT';
 
@@ -49,6 +48,7 @@ export function Apply() {
     return () => { live = false; };
   }, [layout.value, planned.value, tuned.value]);
 
+  const names = new Map(m.buildings.map((b) => [b.id, b.name]));
   // Send to game and Restore only for the helper in use, once it has answered (never the player's own in the demo)
   const hp = readyHelper.value;
   const moves = check?.changes ?? [];
@@ -93,6 +93,22 @@ export function Apply() {
             <>
               <p><b>{moves.length} of {m.buildings.length} buildings move.</b>{planned.value.length ? ` Planned buildings (${planned.value.length}) are built in the game.` : ''}
                 {ev ? <> {fmtScore(townOf(ev.save))} → <b class="up">{fmtScore(townOf(ev.score))}</b> {ev.econ ? 'gold equivalents an hour' : 'points'}.</> : null}</p>
+              {/* a long list of moves would push the way to write it far down the page: folded past a few */}
+              <details class="fold-inline moves-fold">
+              <summary>Every building that moves ({moves.length}), from and to</summary>
+              <table class="moves">
+                <thead><tr><th scope="col">#</th><th scope="col">Building</th><th scope="col">From</th><th scope="col">To</th></tr></thead>
+                <tbody>
+                  {moves.map((c, i) => (
+                    <tr key={c.id}>
+                      <td class="n">{i + 1}</td><td>{names.get(c.id) ?? c.type}</td>
+                      <td>{c.from[0]},{c.from[1]}{c.from[2] ? `, turned ${c.from[2] * 90}°` : ''}</td>
+                      <td>{c.to[0]},{c.to[1]}{c.to[2] ? `, turned ${c.to[2] * 90}°` : ''}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              </details>
             </>
           )
         ) : (
@@ -120,7 +136,6 @@ export function Apply() {
           <p class="hint">To undo: close the game and put the backup file back as <code>meta1.yankai</code>.</p>
         </section>
       )}
-      {check?.ok && !nothing ? <HandSteps map={m} layout={layout.value} helper={hp} /> : null}
       {hp ? <LaunchPanel ev={ev} /> : <AimView />}
       {hp ? null : <p class="muted">Want the game to do this for you? <a href="#/start" onClick={() => go('start')}>Connect the helper</a>.</p>}
     </div>

@@ -179,7 +179,7 @@ function engineOpts(S: Loaded, o: ScoreOpts) {
     scaffold: o.scaffold, noReserve: o.noReserve,
     lookaheadLevels: o.lookaheadLevels ?? 0, harvestsPerHour: o.harvestsPerHour ?? S.cadence.rate, values: o.values ?? {},
     launch: o.launch ? { x: o.launch.x, aim: o.launch.aim, order: o.launch.order } : S.launch, saveLaunch: S.launch,
-    aim: o.aim ?? 'human', oneRun: o.oneRun, wheatTouch: o.wheatTouch, staffTypes: o.staffTypes, harvestRuns: o.harvestRuns, staff: o.staff,
+    aim: o.aim ?? 'human', wheatTouch: o.wheatTouch, staffTypes: o.staffTypes, harvestRuns: o.harvestRuns, staff: o.staff,
     goal: o.goal ?? 'build', siteMinBp: S.K.GOAL_SITE_MIN_BP[o.goal ?? 'build'],
     // the player's frame rate (state.simFps: the helper's report, or this screen's rate): every simulated harvest runs
     // at it. TODO(fps audit): if the code audit finds the score too sensitive to the frame rate (bounce paths that change
@@ -343,7 +343,7 @@ export function moveOrder(S: Loaded, layout: Layout, budgetMs: number): MoveOrde
   const { base, L } = buildLayout(S, layout, []);
   const name = new Map(base.map((b) => [b.id, bldView(S, b).name]));
   const r = S.eng.moveOrder('', L, base, budgetMs);
-  return { ok: r.ok, steps: r.steps.map((s) => ({ ...s, name: name.get(s.id) ?? '' })) as MoveStep[], shortest: !!r.shortest, ...(r.error ? { error: r.error } : {}) };
+  return { ok: r.ok, steps: r.steps.map((s) => ({ ...s, name: name.get(s.id) ?? '' })) as MoveStep[], ...(r.error ? { error: r.error } : {}) };
 }
 
 /** What the town makes per hour, in gold equivalents: resources + XP + build points (economy value), without the
