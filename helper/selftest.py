@@ -535,7 +535,7 @@ class HarvestTests(Base):
     def white_launch_x(cls, meta):
         """A launcher x for ANG that the game would draw white in the town of the save at meta (the fake's save is
         the newest backup: its buildings change), nearest aim127's 22.1809: the first hit not the red case (a flat
-        face looking down right at the launcher, harvest_sim.preview_polyline) and at least 1.2 units away, so the
+        face looking down right at the launcher, engine.Preview) and at least 1.2 units away, so the
         dots show. None when there is none."""
         from .fakehost import preview_of
         pred = preview_of(meta)
@@ -642,14 +642,14 @@ class HarvestTests(Base):
         cannot vouch for the launch."""
         from unittest import mock
         from . import harvest as hv
-        real = hv._sim_town
+        real = hv._preview
 
         def broken(job, data, name):
             if name == "save-red":
                 raise RuntimeError("no town")
             return real(job, data, name)
         sha0 = fake_sha(self.fake.meta())
-        with mock.patch.object(hv, "_sim_town", broken):
+        with mock.patch.object(hv, "_preview", broken):
             j = self.harvest()
         self.assertEqual((j["status"], self.failed_at(j)), ("failed", "aim preview"), json.dumps(j["steps"], indent=1))
         self.assertIn("nothing written", j["steps"][-1]["detail"])
@@ -2074,6 +2074,8 @@ class CliArgsTests(unittest.TestCase):
 
 from .update_test import (ApiTests as UpdateApiTests, Ed25519Tests, ManifestTests, UpdaterTests,  # noqa: E402,F401
                           WindowLineTests as UpdateWindowLineTests)  # the self-update (helper/update.py)
+from .tray_test import (AutostartTests, ConnectTests, EngineFrameTests, EngineTests, ExeOutputTests,  # noqa: E402,F401
+                        TrayTests)  # the icon by the clock, Start with Windows, the engine
 from .gameart_test import GameArtTests  # noqa: E402,F401  (the art reader, on a Unity file built in the test)
 from .gamemodels_test import LiveTests, ModelTests, RemoteTests  # noqa: E402,F401  (building models, the game PC, the live view)
 from .gamescene_test import CoverTests, EffectTests, SceneTests  # noqa: E402,F401  (town scene, covers, effects)

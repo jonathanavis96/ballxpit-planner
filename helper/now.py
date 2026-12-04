@@ -51,7 +51,10 @@ def run(game, job, plan, o, search=None):
     if plan is None and FROZEN:  # refused before the game is touched
         job.fail("search", "ballxpit-helper.exe does not search for a layout (the website makes the plan and sends it "
                            "with Harvest now); run the search from the repository (python3 -m helper now --search)")
-    from . import harvest
+    from . import engine, harvest
+    why = engine.problem()
+    if why:  # before the game is touched
+        job.fail("engine", f"this helper cannot harvest: {why}; nothing touched")
     h = game.host
     # 0. the game: if it runs, its window must be on the game monitor; save through the pause menu, then quit
     ws = h.window_state()

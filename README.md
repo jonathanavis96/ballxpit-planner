@@ -59,7 +59,7 @@ with its token. Details, settings and the API: [helper/README.md](helper/README.
   screen (or straight from
   [ballxpit.alldonesites.com/download/ballxpit-helper.exe](https://ballxpit.alldonesites.com/download/ballxpit-helper.exe)) and
   double-click it. No questions: it finds the save itself, opens the planner already connected (a one-time code in
-  the link, never the token) and shows a small status window. Or run it from source with Python 3.10+:
+  the link, never the token) and stays as an icon by the Windows clock. Or run it from source with Python 3.10+:
   `py -m helper --setup` then `py -m helper --open --window`.
 - **Two PCs (plan on one, play on the other, advanced):** run the helper from source on the PC with the browser in `remote`
   mode; it reaches the game PC over ssh (Windows OpenSSH Server, key login). `ssh_host` goes in

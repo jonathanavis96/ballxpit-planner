@@ -13,6 +13,7 @@ HELPER_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT = getattr(sys, "_MEIPASS", None) or os.path.dirname(HELPER_DIR)
 HOME_DIR = os.path.dirname(os.path.abspath(sys.executable)) if FROZEN else HELPER_DIR
 CONFIG_PATH = os.path.join(HOME_DIR, "config.json")
+UPDATED = False  # this run handed over to a new version (__main__), so it must end at once
 CMD = "ballxpit-helper.exe" if FROZEN else "python3 -m helper"  # how the user starts it, for messages
 
 DEFAULTS = {

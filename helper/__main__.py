@@ -4,7 +4,8 @@
   python3 -m helper             start the service on 127.0.0.1:8766 (prints the token)
   python3 -m helper --open --window
                                 what a double-click on ballxpit-helper.exe does: start the service, open the web app
-                                already connected (one-time code in the link) and show a small status window
+                                already connected (one-time code in the link) and show the icon by the clock
+                                (from source: a small status window)
   python3 -m helper selftest    run the fake-game-PC tests (never touches a real game; -j N processes)
   python3 -m helper status      print /api/status once and exit (read-only)
   python3 -m helper backups     list the backups and exit
@@ -103,7 +104,7 @@ def make_parser():
     ap.add_argument("--port", type=int)
     ap.add_argument("--new-token", action="store_true", help="with --setup: replace the token")
     ap.add_argument("--open", action="store_true", help="open the web app already connected (one-time pairing code)")
-    ap.add_argument("--window", action="store_true", help="show a small status window instead of the request log")
+    ap.add_argument("--window", action="store_true", help="show the icon by the clock (from source: a small status window) instead of the request log")
     ap.add_argument("--site", help="the web app to open (default: site_url in the config)")
     ap.add_argument("--updated-from", metavar="VERSION", help=argparse.SUPPRESS)  # set by helper/update.py's restart
     ap.add_argument("--version", action="version", version=VERSION)
@@ -211,7 +212,7 @@ def main(argv=None):
 
     from . import update
     from .server import make_server
-    from .window import StatusWindow, ask_running, open_site
+    from .window import ask_running, make_window, open_site
     port = args.port or cfg.get("port") or 8766
     site = args.site or cfg.get("site_url") or config.DEFAULTS["site_url"]
     from .control import SharedLock
@@ -278,7 +279,7 @@ def main(argv=None):
         else:
             if first:
                 banner()
-            win = StatusWindow(game, srv, cfg, port, site, updater=updater) if args.window else None
+            win = make_window(game, srv, cfg, port, site, updater=updater, cfg_path=args.config) if args.window else None
             asked = threading.Event()  # set only when the updater asked: Q or Ctrl+C at the same moment still quits
 
             def stop_serving(win=win, srv=srv, asked=asked):  # the updater found a moment with no job
@@ -311,6 +312,7 @@ def main(argv=None):
                 return 0
         restart_now = False
         if updater.restart():
+            config.UPDATED = True
             return 0  # the new version serves now
         updater.restart_args = relaunch_args(raw_argv)  # serving on: a later update must not open the page again
         print(f"update not installed: {updater.error}", file=sys.stderr)

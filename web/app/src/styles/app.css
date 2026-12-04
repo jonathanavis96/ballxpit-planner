@@ -29,6 +29,7 @@ h3 { font: 600 var(--t-l) / 1.2 var(--f-label); }
 p { margin: 0 0 var(--s3); max-width: 72ch; }
 .muted { color: var(--bone-3); }
 .hint { color: var(--bone-3); font-size: var(--t-s); }
+.helper-news { display: flex; align-items: center; justify-content: center; gap: 12px; margin: 0; padding: 6px 12px; font-size: var(--t-s); }
 .pad { padding: var(--s6); }
 .visually-hidden { position: absolute !important; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .error { color: var(--bad); }

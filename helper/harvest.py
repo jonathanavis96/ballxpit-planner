@@ -5,7 +5,7 @@ Steps (each one is a job step; any failure stops the job before the launch click
   1. read the save: the plan's launch (launch_exact) and worker order; every building the plan places must be in the
      save, as the layout writer resolves it (save_layout.resolve: a stale plan is refused), and the town must match
      the plan's positions (or --apply-layout writes them too; not with --keys, which never writes the save);
-  1b. the aim preview: a launch the game would draw red and disable (harvest_sim.preview_polyline in the town of the
+  1b. the aim preview: a launch the game would draw red and disable (bxp preview in the town of the
      save, after the plan's moves when they are written) is refused here, so nothing is written for it;
   2. write the launch (mode "save", the default): if LastHarvestX / LastHarvestAim do not already hold the plan's
      launch, run the apply job with it (quit the game, Steam cloud check, full backup, write, relaunch, Continue).
@@ -33,7 +33,7 @@ Steps (each one is a job step; any failure stops the job before the launch click
      buildings and resources where the ray has such a pixel: their hover card is drawn at the cursor), and read the
      whole preview back from one screenshot as a guard: the first segment and the bounce line after the first hit
      (tools/harvest_aim.read_bent), fitted against the simulator's preview of that launch in the town the game loaded
-     (harvest_sim.preview_polyline, as BallPreview draws it): launcher x within 0.1 tile, the angle within
+     (bxp preview, as BallPreview draws it): launcher x within 0.1 tile, the angle within
      max(0.5, 2.5 sigma) degrees and the dots on the fitted bent line (RMS 0.04 tile), or stop. The launcher x is
      held to the save's within the camera's error, so a short first leg does not trade x for the angle; the bounce
      line turns with the aim. A read that fails for want of dots gets one more look from the next pixel on the ray
@@ -42,14 +42,13 @@ Steps (each one is a job step; any failure stops the job before the launch click
      skipped if the cursor moved since the check);
   8. summary: wait for the dialog, keep the "A Bountiful Harvest" summary, close it and any unlock notices;
   9. read the save again once the game has written it: the launch it recorded against the plan, and the resources
-     gathered (the save's NumResources before and after), next to the forecast from the save before (harvest_sim
-     project_stock + forecast at the recorded launch, when this branch has them);
+     gathered (the save's NumResources before and after), next to the engine's forecast from the save before (bxp
+     forecast) at the recorded launch;
  10. log the exact pair (cursor pixel -> recorded launch, its view and the measured aim error: recorded angle minus
      the angle the pixel was to aim) in data/harvest-aim-log.jsonl and refit the camera model on every pair
      (tools/harvest_model.refit: per-view residual check and leave-one-out), reporting the expected aim error.
 """
 import datetime
-import json
 import math
 import os
 import subprocess
@@ -57,7 +56,7 @@ import sys
 import threading
 import time
 
-from . import pause
+from . import engine, pause
 from .config import FROZEN, HOME_DIR, ROOT
 from .host import HostError, sha1_bytes
 
@@ -226,6 +225,9 @@ def validate(plan, o):
     marked NOT ACCEPTABLE unless o["force"]."""
     if not isinstance(plan, dict):
         raise save_layout.SaveError("plan must be a JSON object")
+    why = engine.problem()  # the red-launch check, the aim reading and the forecast run on it: no Python stand-in
+    if why:
+        raise save_layout.SaveError(f"this helper cannot harvest: {why}")
     why = plan_refusal(plan, o.get("force"))
     if why:
         raise PlanRefused(why, hard=why.startswith("REFUSED: "))
@@ -343,6 +345,8 @@ def run(game, job, plan, o):
     try:
         _run(game, job, plan, o)
     finally:
+        if getattr(job, "preview", None):
+            job.preview.close()
         _after_launch_keep(game, job, o)
         launched = getattr(job, "launched", None)
         if getattr(job, "mem_on", False) and not launched:  # a trace started for a click that never went out
@@ -1221,28 +1225,21 @@ def decode_to_json(src, out):
             sys.argv = old
 
 
-def _sim_town(job, data, name):
-    """The simulator's town from save bytes (decoded under the job's folder NAME/): (harvest_sim, layout, L, save,
-    field)."""
-    import harvest_sim as hs
-    import layout as lay
+def _preview(job, data, name):
+    """The engine's aim preview (engine.Preview) in the town of save bytes, kept under the job's folder NAME/."""
     d = os.path.join(job.dir, name)
     os.makedirs(d, exist_ok=True)
-    with open(os.path.join(d, "meta1.yankai"), "wb") as f:
+    p = os.path.join(d, "meta1.yankai")
+    with open(p, "wb") as f:
         f.write(data)
-    decode_to_json(os.path.join(d, "meta1.yankai"), os.path.join(d, "save.json"))
-    save = lay.load_save(os.path.join(d, "save.json"))
-    lay.CONF["opts"] = {}
-    lay.configure(values={}, staff={})
-    L, tiles = lay.town_from_save(), lay.owned_tiles()
-    return hs, lay, L, save, hs.Field(L, tiles, save)
+    return engine.Preview(p)
 
 
 def _refuse_red_launch(job, data, target, types, x_world, angle_deg, writes):
     """Step 1b: fail before any write when the game would draw the plan's aim preview red and disable the launch
-    (harvest_sim.preview_polyline, the first hit a face looking straight down right at the launcher), in the town the
-    harvest will launch in: the save as it is, with the plan's moves applied when step 2 writes them (target). In mode
-    "save" (writes) a town the simulator cannot build is refused too: the check cannot vouch for the launch, and only
+    (bxp preview, the first hit a face looking straight down right at the launcher), in the town the harvest will launch
+    in: the save as it is, with the plan's moves applied when step 2 writes them (target). In mode
+    "save" (writes) a town the engine cannot build is refused too: the check cannot vouch for the launch, and only
     the aim step after the write would see it otherwise. In mode "keys" nothing is written: the aim step's own read
     still guards that case."""
     town = data
@@ -1253,13 +1250,11 @@ def _refuse_red_launch(job, data, target, types, x_world, angle_deg, writes):
             job.fail("aim preview", f"the plan's layout cannot be built for the red-preview check ({e}); nothing written")
     try:
         t0 = time.monotonic()
-        hs, _, L, save, field = _sim_town(job, town, "save-red")
-        crew = hs.crew_from_save(save, field)
-        P = hs.pack(field, crew[:1], hs.stock_from_save(L, save))
-        red = bool(hs.preview_polyline(P, x_world, angle_deg).get("red"))
+        with _preview(job, town, "save-red") as predict:
+            red = bool(predict(x_world, angle_deg).get("red"))
     except Exception as e:
         if writes:
-            job.fail("aim preview", f"the simulator could not check the plan's aim preview before writing the launch "
+            job.fail("aim preview", f"the engine could not check the plan's aim preview before writing the launch "
                                     f"({type(e).__name__}: {e}); nothing written")
         job.log(f"NOTE: no red-preview check before the aim ({type(e).__name__}: {e}); nothing is written (keys)")
         return
@@ -1272,19 +1267,17 @@ def _refuse_red_launch(job, data, target, types, x_world, angle_deg, writes):
 
 
 def _preview_predictor(job, data):
-    """(predict, cards): predict(x_world, angle_deg) -> the game's aim preview for that launch
-    (harvest_sim.preview_polyline) in the town of the save the game loaded, for the bent-preview check; cards: the
-    cells that show a hover card under the cursor (harvest_aim.card_cells), for the cursor target. (None, None) with
-    a NOTE when the town cannot be built: the check falls back to the first straight segment."""
+    """(predict, cards): predict(x_world, angle_deg) -> the game's aim preview for that launch (bxp preview) in the town
+    of the save the game loaded, for the bent-preview check; cards: the cells that show a hover card under the cursor,
+    for the cursor target. (None, None) with a NOTE when the town cannot be built: the check falls back to the first
+    straight segment on screen. The engine process ends with the job (run)."""
     try:
         t0 = time.monotonic()
-        hs, _, L, save, field = _sim_town(job, data, "save-aim")
-        crew = hs.crew_from_save(save, field)
-        P = hs.pack(field, crew[:1], hs.stock_from_save(L, save))
-        job.log(f"preview model: the simulator's town of the save the game loaded ({time.monotonic() - t0:.1f} s)")
-        return (lambda x, a: hs.preview_polyline(P, x, a)), ha.card_cells(L)
+        predict = job.preview = _preview(job, data, "save-aim")
+        job.log(f"preview model: the engine's town of the save the game loaded ({time.monotonic() - t0:.1f} s)")
+        return predict, predict.cells
     except Exception as e:
-        job.log(f"NOTE: no simulator town for the bent-preview check ({type(e).__name__}: {e}); checking the first "
+        job.log(f"NOTE: no engine town for the bent-preview check ({type(e).__name__}: {e}); checking the first "
                 "straight segment only")
         return None, None
 
@@ -1305,9 +1298,6 @@ def _too_few_dots(d):
     if not d.get("ok"):
         return (d.get("reason") or "").startswith(("only ", "no preview dots"))
     return d.get("angle_sigma", 0.0) > ha.BENT_SIGMA_MAX or d.get("rms_tiles", 0.0) > ha.BENT_RMS_MAX
-
-
-BXP_BIN = os.path.join(ROOT, "engine-rs", "target", "release", "bxp")
 
 
 # seconds the two-clock estimate of a reload's offline time can be off (3 Dec 15:34: 13 where the Farms' ticks gave 11)
@@ -1334,14 +1324,11 @@ def _forecast(job, data, launch, order, secs, offline=0.0, timing="", off_range=
     regrowth (exact unless a tick falls at the clock's end) and the workers' takes (the path), with why each range is
     a range. Never stops the job."""
     try:
-        if not os.access(BXP_BIN, os.X_OK):
-            raise RuntimeError(f"{os.path.relpath(BXP_BIN, ROOT)} is not built (tools/build_engine.sh)")
         d = os.path.join(job.dir, "save-before")
         os.makedirs(d, exist_ok=True)
         with open(os.path.join(d, "meta1.yankai"), "wb") as f:
             f.write(data)
-        subprocess.run([sys.executable, os.path.join(ROOT, "tools", "decode_save.py"), os.path.join(d, "meta1.yankai"),
-                        "--out", os.path.join(d, "save.json")], check=True, capture_output=True, timeout=120)
+        decode_to_json(os.path.join(d, "meta1.yankai"), os.path.join(d, "save.json"))
         after = None
         if data_after is not None:   # the save after: its harvesters' timers give the offline split exactly
             try:
@@ -1349,9 +1336,7 @@ def _forecast(job, data, launch, order, secs, offline=0.0, timing="", off_range=
                 os.makedirs(da, exist_ok=True)
                 with open(os.path.join(da, "meta1.yankai"), "wb") as f:
                     f.write(data_after)
-                subprocess.run([sys.executable, os.path.join(ROOT, "tools", "decode_save.py"),
-                                os.path.join(da, "meta1.yankai"), "--out", os.path.join(da, "save.json")],
-                               check=True, capture_output=True, timeout=120)
+                decode_to_json(os.path.join(da, "meta1.yankai"), os.path.join(da, "save.json"))
                 after = os.path.join(da, "save.json")
             except Exception as e:  # optional: the forecast goes on with the estimated split
                 job.log(f"forecast: the save after was not decoded ({type(e).__name__}: {e}); offline split estimated")
@@ -1362,13 +1347,7 @@ def _forecast(job, data, launch, order, secs, offline=0.0, timing="", off_range=
                "offline_range": off_range, "save_after": after, "offline_known": off_known, "runs": 64,
                "seed": 1, "fps": fr.get("fps"), "frame_double": fr.get("double"), "frame_triple": fr.get("triple"),
                "frame_jitter": fr.get("jitter")}
-        rq, out = os.path.join(d, "forecast-request.json"), os.path.join(d, "forecast.json")
-        with open(rq, "w") as f:
-            json.dump(req, f)
-        subprocess.run([BXP_BIN, "forecast", "--request", rq, "--out", out], check=True, capture_output=True,
-                       timeout=300, cwd=ROOT)
-        with open(out) as f:
-            res = json.load(f)
+        res = engine.forecast(req, d)
         keys = res["keys"]
         fc = {k: {q: v["total"][q] for q in ("median", "p10", "p90", "mean")} for k, v in keys.items()}
         job.result["forecast"] = {"from_save_secs_before_launch": round(secs, 1), "offline_secs": round(offline, 1),

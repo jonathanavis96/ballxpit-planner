@@ -5,7 +5,6 @@ Steam sync and main menu. Knobs make it misbehave: a game that will not close, S
 that arrives corrupted, a game started or a save changed in the middle of a write, a menu that never shows, a load
 error, a game that falls back to meta1_backup.yankai.
 """
-import json
 import math
 import os
 import posixpath
@@ -312,7 +311,7 @@ class FakeHost(NativeFiles, Host):
         if self.zoom is not None:
             # the standard view: aim127's dots, warped from the 15:26 zoom, break up (3-px dots resampled); draw the
             # game's preview instead, from the save's launcher at aim127's angle, through the model's camera of this
-            # view: the simulator's StartLine + BounceLine in this save's town (harvest_sim.preview_polyline; red by
+            # view: the simulator's StartLine + BounceLine in this save's town (engine.Preview; red by
             # the game's rule), 3-px dots every 0.2 tile (aim127: 15 px apart at 15:26), up to 3.4 tiles
             import harvest_model as hm
             a = np.asarray(im).copy()
@@ -586,25 +585,14 @@ _PREVIEWS = {}
 
 
 def preview_of(meta_path):
-    """predict(x, angle) -> the game's aim preview in the town of the save at meta_path (harvest_aim.bent_town),
-    cached by the save's bytes."""
+    """predict(x, angle) -> the game's aim preview in the town of the save at meta_path (engine.Preview), cached by the
+    save's bytes for the run."""
     import hashlib
-    import subprocess
-    import sys
-    import tempfile
-    from .config import ROOT
+    from . import engine
     with open(meta_path, "rb") as f:
         key = hashlib.sha1(f.read()).hexdigest()
     if key not in _PREVIEWS:
-        sys.path.insert(0, os.path.join(ROOT, "tools"))
-        import harvest_aim as ha
-        with tempfile.TemporaryDirectory() as td:
-            out = os.path.join(td, "save.json")
-            subprocess.run([sys.executable, os.path.join(ROOT, "tools", "decode_save.py"), meta_path, "--out", out],
-                           check=True, capture_output=True, timeout=120)
-            with open(out) as f:
-                save = json.load(f)
-        _PREVIEWS[key] = ha.bent_town(save)[0]
+        _PREVIEWS[key] = engine.Preview(meta_path)
     return _PREVIEWS[key]
 
 

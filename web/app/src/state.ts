@@ -2,7 +2,7 @@
 import { batch, computed, effect, signal } from '@preact/signals';
 import { engine } from './engine';
 import type { AimMode, EconInfo, Evaluation, LaunchExact, Layout, MapInfo, PlannedBuilding, Plan, PlayerGoal, SearchOpts, SearchProgress, SearchResult, Town, WorldLaunch } from './engine';
-import { HelperError, helperBase, mockHelper, pairHelper, readPairLink, realHelper, type Helper, type HelperStatus, type Job } from './helper/client';
+import { HelperError, helperBase, mockHelper, pairHelper, readPairLink, realHelper, updateNews, type Helper, type HelperStatus, type Job } from './helper/client';
 import { localNetworkState, offlineMessage, type LocalNetworkState } from './lib/localNetwork';
 import { measureRefreshRate } from './lib/framerate';
 import { foundKeeper, storedFound, type StoredFound } from './lib/foundStore';
@@ -445,6 +445,33 @@ export async function refreshHelper() {
     batch(() => { helperStatus.value = null; statusFrom.value = null; helperError.value = f.msg; helperOffline.value = f.offline; });
   }
 }
+/** The version the helper just updated itself to ("Helper updated to vX"), until the player closes the notice. */
+export const helperNews = signal<string | null>(null);
+effect(() => {
+  const st = helperStatus.value;
+  if (!st || simHelper.value) return;
+  const v = updateNews(st.update, localStorage.getItem('helperNewsSeen'));
+  if (v && helperNews.peek() !== v) helperNews.value = v;
+});
+export function closeHelperNews() {
+  if (helperNews.value) localStorage.setItem('helperNewsSeen', helperNews.value);
+  helperNews.value = null;
+}
+/** Once a minute while the page is in view and a helper is connected: its status, so an update it took and a game that
+ *  closed show without a click. A missed answer (it restarts for an update) waits for the next one before it counts. */
+let missed = 0;
+async function watchHelper() {
+  const h = helper.value;
+  if (!h || h.mock || !helperStatus.value || document.hidden) return;
+  try {
+    const st = await h.status();
+    missed = 0;
+    if (helper.value === h && helperStatus.value) helperStatus.value = st;
+  } catch {
+    if (++missed >= 2) { missed = 0; if (helper.value === h) await refreshHelper(); }
+  }
+}
+if (!import.meta.env.SSR) setInterval(() => void watchHelper(), 60_000);
 export function forgetHelper() {
   simHelper.value = false;
   localStorage.removeItem('helperToken');

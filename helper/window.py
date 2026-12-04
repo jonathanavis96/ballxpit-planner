@@ -1,4 +1,5 @@
-"""The double-click start: open the web app already connected, then show a small status window until it is closed.
+"""The double-click start: open the web app already connected, then show that the helper runs until it is closed: an icon
+by the clock in ballxpit-helper.exe (helper/tray.py), from source a small status window (StatusWindow).
 
 `ballxpit-helper.exe` with no arguments (and `python -m helper --open --window`) comes here. The site is opened at
 `<site_url>#pair=<one-time code>`; the page swaps the code for the token (server.Pairing), so nobody copies a token.
@@ -16,7 +17,7 @@ import urllib.error
 import urllib.request
 import webbrowser
 
-from . import VERSION
+from . import VERSION, config
 
 DEFAULT_PORT = 8766
 WIDTH = 62
@@ -80,6 +81,14 @@ def _cut(text, n, keep_end=True):
     if len(text) <= n:
         return text
     return "..." + text[-(n - 3):] if keep_end else text[:n - 3] + "..."
+
+
+def make_window(game, srv, cfg, port, site_url, updater=None, cfg_path=None):
+    """What shows that the helper runs: the icon by the clock in ballxpit-helper.exe, the status window from source."""
+    if config.FROZEN and os.name == "nt":
+        from .tray import TrayApp
+        return TrayApp(game, srv, cfg, port, site_url, updater=updater, cfg_path=cfg_path)
+    return StatusWindow(game, srv, cfg, port, site_url, updater=updater)
 
 
 class StatusWindow:
@@ -203,7 +212,8 @@ class StatusWindow:
         try:
             j = self.game.job(job_id) or {}
             steps = j.get("steps") or []
-            kind = "writing the new layout" if j.get("kind") == "apply" else "restoring a backup"
+            kind = {"apply": "writing the new layout", "restore": "restoring a backup", "harvest": "harvesting",
+                    "now": "new layout + harvest"}.get(j.get("kind"), "working")
             # steps are recorded as they finish: show how far it got
             return _cut(f"{kind}, {len(steps)} done: {steps[-1]['name']}" if steps else kind, WIDTH - 11)
         except Exception:

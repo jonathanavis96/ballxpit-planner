@@ -1,6 +1,6 @@
 import { useEffect } from 'preact/hooks';
 import { engineName } from './engine';
-import { canRedo, canUndo, demo, go, helperStatus, loading, map, playMode, redo, route, ROUTES, simHelper, town, undo } from './state';
+import { canRedo, canUndo, closeHelperNews, demo, go, helperNews, helperStatus, loading, map, playMode, redo, route, ROUTES, simHelper, town, undo } from './state';
 import { Start } from './screens/Start';
 import { lazyScreen } from './lib/lazyScreen';
 import { Glyph, UIIcon } from './components/Icon';
@@ -77,6 +77,12 @@ export function App() {
         </div>
         <GameControls />
       </header>
+      {helperNews.value && !demo.value ? (
+        <p class="helper-news" role="status">
+          <span>Helper updated to v{helperNews.value}</span>
+          <button type="button" class="btn btn-quiet btn-s" onClick={closeHelperNews}>OK</button>
+        </p>
+      ) : null}
       {loaded ? <DemoTour /> : null}
 
       <main class={`screen screen-${screen}`} id="main">

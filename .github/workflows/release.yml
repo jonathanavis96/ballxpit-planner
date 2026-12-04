@@ -9,6 +9,10 @@ on:
       tag:
         description: "Release tag to create or update (for example v0.1.0)"
         required: true
+      publish:
+        description: "false: build and check only (the .exe is kept as an artifact, no release)"
+        type: boolean
+        default: true
 permissions:
   contents: write
 jobs:
@@ -19,6 +23,18 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      # the engine the helper simulates with (helper/engine.py): the .exe carries it and has no Python stand-in. The C
+      # runtime goes into it, so it runs on a PC without the Visual C++ packages.
+      - name: the Rust engine (bxp.exe)
+        shell: pwsh
+        working-directory: engine-rs
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: |
+          cargo build --release --locked -p bxp-cli
+          if ($LASTEXITCODE -ne 0) { throw "bxp did not build" }
+          & target\release\bxp.exe caps
+          if ($LASTEXITCODE -ne 0) { throw "bxp does not run" }
       - name: harvest packages (packaging/helper.spec fails without them)
         run: python -m pip install numpy scipy pillow
       - name: build
@@ -29,34 +45,58 @@ jobs:
           python -m pip install "pyinstaller>=6.9,<7" "cryptography>=42"
           python packaging/stamp_version.py "$env:TAG"
           pyinstaller --noconfirm --clean --distpath dist --workpath build packaging/helper.spec
-      # the site's Harvest buttons need a helper that can read the game's screen: v0.2.6 and v0.2.7 were published
-      # without it. harvest-check opens every file and package the harvest uses inside the .exe; not ok = no release.
-      - name: the .exe can harvest
+      # the site's Harvest buttons need a helper that can read the game's screen and run the engine: v0.2.6 and v0.2.7
+      # were published without the first. harvest-check opens every file and package the harvest uses inside the .exe,
+      # and with the sample town runs the bundled bxp: one aim preview and one forecast. Not ok = no release.
+      # The .exe has no console, so its output is read from files (Start-Process, which also waits for it).
+      - name: helper functions
+        shell: pwsh
+        run: |
+          @'
+          function Run-Exe($exe, [string[]]$with, $in = $null) {
+            $o = "$env:RUNNER_TEMP\out.txt"; $e = "$env:RUNNER_TEMP\err.txt"
+            $a = @{ FilePath = $exe; ArgumentList = $with; PassThru = $true; RedirectStandardOutput = $o; RedirectStandardError = $e; WindowStyle = "Hidden" }
+            if ($in) { $a.RedirectStandardInput = $in }
+            $p = Start-Process @a
+            $null = $p.Handle  # keeps the exit code readable
+            if (-not $p.WaitForExit(120000)) { $p.Kill($true); throw "$($with -join ' '): no end within 120 s" }
+            $script:out = "$(Get-Content -Raw $o)"
+            Write-Host "> $($with -join ' ')  (exit $($p.ExitCode))"; Write-Host $script:out; Write-Host (Get-Content -Raw $e)
+            return $p.ExitCode
+          }
+          '@ | Set-Content "$env:RUNNER_TEMP\run.ps1"
+      - name: the .exe can harvest and simulate
         shell: pwsh
         env:
           BALLXPIT_HELPER_NO_UPDATE: "1"
         run: |
-          $exe = "dist\ballxpit-helper.exe"
-          & $exe harvest-check 2>&1 | Out-String | Write-Host
-          if ($LASTEXITCODE -ne 0) { throw "harvest-check failed (exit $LASTEXITCODE): this .exe cannot harvest" }
+          . "$env:RUNNER_TEMP\run.ps1"
+          $exe = "$PWD\dist\ballxpit-helper.exe"
+          $town = "$PWD\web\app\src\data\demo-town.yankai"
+          if ((Run-Exe $exe @("harvest-check", $town)) -ne 0) { throw "harvest-check failed: this .exe cannot harvest" }
+          $rep = $out | ConvertFrom-Json
+          if (-not $rep.ok -or $rep.engine.bxp -ne "bxp.exe") { throw "harvest-check did not run the bundled bxp.exe" }
+          if ($rep.engine.preview.points -lt 2 -or -not $rep.engine.forecast.PSObject.Properties["wheat"]) { throw "bxp gave no preview or forecast" }
       - name: smoke test
         shell: pwsh
         env:
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
           BALLXPIT_HELPER_NO_UPDATE: "1"  # the exe under test must not update itself from the live site
         run: |
-          $exe = "dist\ballxpit-helper.exe"
-          & $exe --help | Out-String | Write-Host
-          if ($LASTEXITCODE -ne 0) { throw "--help failed" }
+          . "$env:RUNNER_TEMP\run.ps1"
+          $exe = "$PWD\dist\ballxpit-helper.exe"
+          if ((Run-Exe $exe @("--help")) -ne 0) { throw "--help failed" }
           # the exe knows its own version (the self-update compares it with the site's manifest)
-          $v = (& $exe --version | Out-String).Trim()
+          $null = Run-Exe $exe @("--version")
+          $v = $out.Trim()
           if ($v -ne $env:TAG.TrimStart("v")) { throw "the exe says version '$v', the tag is $env:TAG" }
           # status without a config must say so and exit 2, not crash
-          & $exe status 2>&1 | Out-String | Write-Host
-          if ($LASTEXITCODE -ne 2) { throw "status without config: exit $LASTEXITCODE" }
+          $code = Run-Exe $exe @("status")
+          if ($code -ne 2) { throw "status without config: exit $code" }
           # setup in a scratch folder (answers: local), then status against an empty fake profile
           $d = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\h"; Copy-Item $exe $d
-          "local" | & "$d\ballxpit-helper.exe" --setup | Out-String | Write-Host
+          "local" | Set-Content "$env:RUNNER_TEMP\in.txt"
+          $null = Run-Exe "$d\ballxpit-helper.exe" @("--setup") "$env:RUNNER_TEMP\in.txt"
           if (-not (Test-Path "$d\config.json")) { throw "setup wrote no config.json next to the exe" }
           # serve, then pair the way the web app does after a double-click: a fresh one-time code (got through the
           # second-start handshake, which never sends the token), swapped for the token with the site's Origin, and
@@ -66,7 +106,8 @@ jobs:
             $h = [System.Security.Cryptography.HMACSHA256]::new([Text.Encoding]::UTF8.GetBytes($cfg.token))
             -join ($h.ComputeHash([Text.Encoding]::UTF8.GetBytes("$role|$c")) | ForEach-Object { $_.ToString("x2") })
           }
-          $p = Start-Process "$d\ballxpit-helper.exe" -ArgumentList "serve","--port","8767" -PassThru -WindowStyle Hidden
+          # as Windows starts it at sign-in: the icon by the clock, no console window, no web page
+          $p = Start-Process "$d\ballxpit-helper.exe" -ArgumentList "--window","--port","8767" -PassThru
           try {
             $challenge = [guid]::NewGuid().ToString("N")
             $hello = $null
@@ -84,6 +125,36 @@ jobs:
             $again = try { Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8767/api/pair -Headers $site -ContentType application/json -Body $body; 200 } catch { [int]$_.Exception.Response.StatusCode }
             if ($again -ne 401) { throw "a used pairing code was not refused (answer $again)" }
             Write-Host "pairing: ok"
+            $log = Get-Content -Raw "$d\ballxpit-helper.log"
+            Write-Host "log:`n$log"
+            if ($log -match [regex]::Escape($cfg.token)) { throw "the log holds the token" }
+            if ($log -notmatch "tray: icon shown") { throw "the icon by the clock did not come up" }
+            # no window of its own: not a console, not a message box
+            $shown = Get-Process ballxpit-helper | Where-Object { $_.MainWindowHandle -ne 0 }
+            if ($shown) { throw "the helper shows a window: $($shown.MainWindowTitle)" }
+            $cpu0 = (Get-Process ballxpit-helper | Measure-Object CPU -Sum).Sum; Start-Sleep 10
+            $cpu = ((Get-Process ballxpit-helper | Measure-Object CPU -Sum).Sum - $cpu0) / 10
+            Write-Host "idle: $([math]::Round(100 * $cpu, 2)) % of one core"
+            if ($cpu -gt 0.1) { throw "the helper uses $cpu of a core while idle" }
+            # the icon's menu, as a right click opens it, in a screenshot kept with the artifact; then close it
+            Add-Type -Namespace W -Name U -MemberDefinition '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern System.IntPtr FindWindowW(string c, string t); [DllImport("user32.dll")] public static extern bool PostMessageW(System.IntPtr h, uint m, System.IntPtr w, System.IntPtr l); [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);'
+            $h = [W.U]::FindWindowW([NullString]::Value, "BALL x PIT helper")
+            if ($h -eq [IntPtr]::Zero) { throw "the icon's window was not found" }
+            $null = [W.U]::SetCursorPos(700, 650)
+            $null = [W.U]::PostMessageW($h, 0x8001, [IntPtr]1, [IntPtr]0x0205)
+            Start-Sleep 3
+            $menu = [W.U]::FindWindowW("#32768", [NullString]::Value)  # Windows' menu window
+            if ($menu -eq [IntPtr]::Zero) { throw "a right click on the icon opened no menu" }
+            try {
+              Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+              $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+              $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+              [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+              $bmp.Save("$PWD\dist\desktop.png")
+            } catch { Write-Host "no screenshot: $_" }
+            $null = [W.U]::PostMessageW($h, 0x001F, [IntPtr]0, [IntPtr]0)  # WM_CANCELMODE closes the menu
+            Start-Sleep 2
+            if ((Invoke-WebRequest -Method Options -SkipHttpErrorCheck http://127.0.0.1:8767/api/status).StatusCode -ne 403) { throw "the helper stopped answering after its menu" }
           } finally {
             Stop-Process -Name ballxpit-helper -Force -ErrorAction SilentlyContinue
           }
@@ -91,6 +162,7 @@ jobs:
       # the self-update manifest (helper/update.py): version, SHA-256 and size, signed with the Ed25519 key that only
       # this secret holds; installed helpers take an update only when this signature verifies against their built-in key
       - name: sign the update manifest
+        if: github.event_name == 'push' || inputs.publish
         env:
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
           HELPER_UPDATE_SIGNING_KEY: ${{ secrets.HELPER_UPDATE_SIGNING_KEY }}
@@ -101,8 +173,10 @@ jobs:
           path: |
             dist/ballxpit-helper.exe*
             dist/helper.json
+            dist/desktop.png
           retention-days: 7
       - name: release
+        if: github.event_name == 'push' || inputs.publish
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}

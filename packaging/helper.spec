@@ -1,5 +1,9 @@
-# PyInstaller spec for ballxpit-helper.exe: one file, console window.
+# PyInstaller spec for ballxpit-helper.exe: one file, no console window (an icon by the clock: helper/tray.py).
+#   cargo build --release -p bxp-cli   (in engine-rs, with RUSTFLAGS="-C target-feature=+crt-static")
 #   pip install pyinstaller && pyinstaller packaging/helper.spec   (run from the repository root, on Windows)
+# The Rust engine (engine-rs/target/release/bxp.exe, or the file BXP_ENGINE names) goes in as bin/bxp.exe with the game
+# data it reads; a build without it fails. The Python simulator (harvest_sim, layout, economy, gatherer_hut) is left
+# out on purpose: the helper simulates with the engine only (helper/engine.py).
 # The helper imports tools/save_layout.py (and through it odin, decode_save, enums) and reads data/buildings.json and
 # data/characters.json; they are bundled and unpacked next to the program when it starts (helper/config.py ROOT).
 #
@@ -18,16 +22,25 @@ HARVEST_TOOLS = ["harvest_aim", "harvest_camera", "harvest_model"]
 HARVEST_DATA = ["harvest-calib.json", "harvest-calib-1526.json", "harvest-camera.json", "harvest-model.json"]
 harvest = not os.environ.get("BXP_HELPER_SMALL")
 harvest_datas = []
+engine_bin = []
 if harvest:
+    bxp = "bxp.exe" if os.name == "nt" else "bxp"
+    engine = os.environ.get("BXP_ENGINE") or os.path.join(root, "engine-rs", "target", "release", bxp)
+    gamedata = os.path.join(root, "web", "app", "src", "data", "gamedata.json")
     missing = [p for p in [f"tools/{m}.py" for m in HARVEST_TOOLS] + [f"data/{f}" for f in HARVEST_DATA]
                + ["data/ref/pause_menu.json", "data/ref/harvest_clock.png", "data/ref/town/index.json"]
                if not os.path.exists(os.path.join(root, p))]
+    missing += [p for p in (engine, gamedata) if not os.path.exists(p)]
     for m in ("numpy", "scipy", "PIL"):
         if importlib.util.find_spec(m) is None:
             missing.append(f"the Python package {m}")
     if missing:
         raise SystemExit("helper.spec: the harvest cannot be bundled, missing: " + ", ".join(missing)
                          + " (BXP_HELPER_SMALL=1 builds the helper without the harvest)")
+    if os.path.basename(engine) != bxp:
+        raise SystemExit(f"helper.spec: BXP_ENGINE must name a file called {bxp}")
+    engine_bin.append((engine, "bin"))
+    harvest_datas.append((gamedata, os.path.join("web", "app", "src", "data")))
     for f in HARVEST_DATA:
         harvest_datas.append((os.path.join(root, "data", f), "data"))
     for p in glob.glob(os.path.join(root, "data", "ref", "**", "*"), recursive=True):
@@ -37,6 +50,8 @@ if harvest:
         # ref/rearrange_view.png (7.4 MB; tools/apply_layout.py's screen-driven rearrange, never run by the helper)
         if os.path.isfile(p) and not r.startswith(("ref/user/", "ref/run/")) and r != "ref/rearrange_view.png":
             harvest_datas.append((p, os.path.join("data", os.path.dirname(rel))))
+# the Python simulator and search: imported only by the tools' own tests and reports
+PYTHON_ENGINE = ["harvest_sim", "layout", "economy", "gatherer_hut", "planner"]
 # SciPy subpackages the harvest path never imports (and every test package): left out to keep the .exe small
 SCIPY_UNUSED = ["scipy.cluster", "scipy.datasets", "scipy.differentiate", "scipy.fftpack", "scipy.io", "scipy.misc",
                 "scipy.odr", "scipy.conftest"]
@@ -47,7 +62,9 @@ TEST_PACKAGES = ["numpy.tests", "numpy.testing.tests", "numpy.typing.tests",
 a = Analysis(
     [os.path.join(root, "packaging", "helper_exe.py")],
     pathex=[root, os.path.join(root, "tools")],
+    binaries=engine_bin,
     datas=[
+        (os.path.join(root, "packaging", "helper.ico"), "packaging"),
         (os.path.join(root, "data", "buildings.json"), "data"),
         (os.path.join(root, "data", "characters.json"), "data"),
         (os.path.join(root, "tools", "save_layout.py"), "tools"),
@@ -55,11 +72,11 @@ a = Analysis(
         (os.path.join(root, "tools", "odin.py"), "tools"),
         (os.path.join(root, "tools", "enums.py"), "tools"),
     ] + harvest_datas,
-    hiddenimports=["helper", "helper.harvest_check", "helper.config", "helper.host", "helper.jobs", "helper.server", "helper.fakehost", "helper.window", "helper.gameart", "helper.gamemodels", "helper.gamescene", "helper.gameeffects", "helper.live", "helper.update", "helper.ed25519",
+    hiddenimports=["helper", "helper.harvest_check", "helper.config", "helper.host", "helper.jobs", "helper.server", "helper.fakehost", "helper.window", "helper.tray", "helper.autostart", "helper.engine", "helper.gameart", "helper.gamemodels", "helper.gamescene", "helper.gameeffects", "helper.live", "helper.update", "helper.ed25519",
                    "save_layout", "decode_save", "odin", "enums"]
                   + (["helper.harvest", "helper.now", "helper.pause", "helper.recording"] + HARVEST_TOOLS
                      if harvest else []),
-    excludes=["tkinter", "matplotlib", "pytest", "IPython"]
+    excludes=["tkinter", "matplotlib", "pytest", "IPython"] + PYTHON_ENGINE
              + ((SCIPY_UNUSED + TEST_PACKAGES if not os.environ.get("BXP_HELPER_NOTRIM") else [])  # NOTRIM: to measure
                 if harvest else ["numpy", "scipy", "PIL"]),
     noarchive=False,
@@ -72,7 +89,8 @@ exe = EXE(
     a.datas,
     [],
     name="ballxpit-helper",
-    console=True,
+    console=False,
+    icon=os.path.join(root, "packaging", "helper.ico"),
     upx=False,
     debug=False,
     strip=False,

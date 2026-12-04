@@ -1,7 +1,7 @@
 // The helper's double-click link: #pair=<one-time code>[&port=N]. The page reads it, swaps the code for the token
 // (POST /api/pair, no token sent) and keeps nothing of it in the address bar.
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { HELPER_URL, helperBase, pairHelper, readPairLink, realHelper, updateLine, type HelperUpdate } from './client';
+import { HELPER_URL, helperBase, pairHelper, readPairLink, realHelper, updateLine, type HelperUpdate, updateNews } from './client';
 
 describe('readPairLink', () => {
   it('reads the code and the port', () => {
@@ -88,5 +88,19 @@ describe('updateLine (the helper .exe updates itself)', () => {
     expect(calls[0][1].method).toBe('POST');
     expect(JSON.parse(String(calls[0][1].body))).toEqual({ auto: false });
     expect((calls[0][1].headers as Record<string, string>)['X-Helper-Token']).toBe('tok');
+  });
+});
+
+describe('updateNews: "Helper updated to vX"', () => {
+  const now = 1_800_000_000_000;
+  const u = { version: '0.3.0', active: true, auto: true, phase: 'idle', latest: '0.3.0', available: null, staged: false,
+    checked_at: 1, updated: { from: '0.2.9', to: '0.3.0', at: now / 1000 - 60 }, failed: null, error: null };
+  it('names the version that just came in', () => { expect(updateNews(u, null, now)).toBe('0.3.0'); });
+  it('says it once', () => { expect(updateNews(u, '0.3.0', now)).toBeNull(); });
+  it('is not news after a day, from source, or without an update', () => {
+    expect(updateNews({ ...u, updated: { ...u.updated, at: now / 1000 - 90000 } }, null, now)).toBeNull();
+    expect(updateNews({ ...u, active: false }, null, now)).toBeNull();
+    expect(updateNews({ ...u, updated: null }, null, now)).toBeNull();
+    expect(updateNews(undefined, null, now)).toBeNull();
   });
 });

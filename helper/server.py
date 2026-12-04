@@ -99,6 +99,9 @@ class Pairing:
             return False
 
 
+GONE_AFTER = 180       # seconds without a request before the next one counts as the page connecting again
+
+
 class Activity:
     """What the status window shows about the page: when it last asked something, and from where."""
 
@@ -107,9 +110,13 @@ class Activity:
         self.origin = None
         self.paired = 0          # pairing codes redeemed since start
         self.last_error = None
+        self.on_connect = None   # called when a page asks for the first time, or again after GONE_AFTER
 
     def seen(self, origin):
-        self.last_seen = time.time()
+        now, last = time.time(), self.last_seen
+        self.last_seen = now
+        if self.on_connect and (last is None or now - last > GONE_AFTER):
+            self.on_connect()
         if origin:
             self.origin = origin
 
@@ -482,6 +489,8 @@ class Server(ThreadingHTTPServer):
 def make_server(game, token, port=8766, quiet=False, updater=None):
     """The service; `srv.pairing` makes one-time codes for the site link, `srv.activity` says what the page did."""
     pairing, activity = Pairing(), Activity()
+    if updater:
+        activity.on_connect = updater.site_connected
     handler = type("BoundHandler", (Handler,), {"game": game, "token": token, "quiet": quiet,
                                                 "pairing": pairing, "activity": activity,
                                                 "art": CharacterArt(game), "models": Models(game),
