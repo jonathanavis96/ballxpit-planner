@@ -906,7 +906,17 @@ def town_fit(img, root, cam=None, init=None, starts=None, tpl=None):
 # ladder (a dropped or doubled wheel notch), and keeps the start that explains the most rim. Accepted when enough of
 # the rim is found, it is found close to the fitted line, and each side alone (pan along its own normal only) agrees
 # with the whole fit; the guard (harvest_model.guard) then says whether that camera is the standard view's.
-RIM_DEFAULT = {"h": 2.26, "e_side": 1.135, "e_top": 0.73, "e_near": 0.0}
+#
+# The land's top edge (LAND_TOP): above its last row there is no desert but a dark trench, whose far bank is wavy
+# scenery. A pit that owns the top plots has no step along that part of its rim (4 Dec 03:01 and 03:15: the 16 x 30
+# pit's whole top rim, steps found at random, 17-27 of 64 points "found" where half are needed: refused, with the
+# camera right), so those samples are left out. Beside the pit the desert ends at the trench on one straight line, the
+# land's lip, e_lip tiles past the last row at the rim's height (0.68 in all seven frames of 3-4 Dec that show it,
+# camera from the left and right rim): that line, over the top plots not owned, is its y check ("lip").
+RIM_DEFAULT = {"h": 2.26, "e_side": 1.135, "e_top": 0.73, "e_near": 0.0, "e_lip": 0.68}
+LAND_PLOTS = 5                  # the land is 5 x 5 plots (the save's BaseChunks)
+LIP_CORNER = 2                  # tiles: no lip samples this close to the owned top plots (the opening is wider than they
+#                                 are by e_side, and its corner is cut) or to the land's own corners
 PIT_PER_EDGE = 4
 PIT_RS = (40, 20, 8, 8, 8)      # px: the edge search half-widths, coarse to fine
 PIT_STEP = 0.15                 # an edge counts when its step is this much of the frame's 90th-percentile gradient
@@ -916,7 +926,16 @@ PIT_MIN_INLIERS = 0.55          # fraction of those found on the fitted rim (rig
 PIT_SIDE_MIN = 8                # inliers a side needs to be checked alone
 PIT_SIDE_FOUND = 0.5            # an expected side (desert outside) shows its step on at least this share of its points
 PIT_SIDE_TOL = 0.06             # tiles: a side, fitted alone along its normal, within this of the whole fit (the guard's pan limit)
-SIDES_X, SIDES_Y = ("left", "right"), ("top", "near")
+LIP_STEP, LIP_FOUND = 0.5, 0.8  # the lip counts as found with a step this strong on this share of its points in view (real:
+#                                 0.8-1.2 on all of them; desert texture 20-60 px off: about 0.3 on 8-12 of 16, which passed
+#                                 as found; loop3's measurement, #141)
+SIDES_X, SIDES_Y = ("left", "right"), ("top", "lip", "near")
+
+
+def land_size():
+    """The land in tiles (w, h): every plot, owned or not."""
+    import save_layout
+    return LAND_PLOTS * save_layout.CHUNK_W, LAND_PLOTS * save_layout.CHUNK_H
 
 
 def rim_params(cam=None):
@@ -926,13 +945,16 @@ def rim_params(cam=None):
 def rim_samples(tiles, per=PIT_PER_EDGE):
     """The rim of a purchased area (tiles: (x, y) cells): sample points on the outline (grid), their outward normals,
     and the side each is on (left, right, top, near: the bottom edge of the pit's lowest row, toward the launcher;
-    bottom: any other edge facing it, a step in an L-shaped pit)."""
+    bottom: any other edge facing it, a step in an L-shaped pit). Along the land's top edge the pit's rim is left out
+    (a trench outside, no step) and, when the pit reaches that row, the land's lip over the plots not owned is sampled
+    ("lip": its bright side, so its normal, is the land below it)."""
     S = {(int(x), int(y)) for x, y in tiles}
     y0 = min(y for _, y in S)
+    land_w, land_h = land_size()
     P, N, side = [], [], []
     for x, y in sorted(S):
         for dx, dy, name in ((-1, 0, "left"), (1, 0, "right"), (0, 1, "top"), (0, -1, "bottom")):
-            if (x + dx, y + dy) in S:
+            if (x + dx, y + dy) in S or (dy > 0 and y + 1 >= land_h):
                 continue
             if dy < 0 and y == y0:
                 name = "near"
@@ -940,6 +962,13 @@ def rim_samples(tiles, per=PIT_PER_EDGE):
                 P.append((x + (dx > 0), y + t) if dx else (x + t, y + (dy > 0)))
                 N.append((dx, dy))
                 side.append(name)
+    own = {x for x, y in S if y == land_h - 1}
+    for x in range(LIP_CORNER, land_w - LIP_CORNER) if own else ():
+        if not any(x + d in own for d in range(-LIP_CORNER, LIP_CORNER + 1)):
+            for t in (np.arange(per) + 0.5) / per:
+                P.append((x + t, land_h))
+                N.append((0, -1))
+                side.append("lip")
     return np.array(P, float), np.array(N, float), np.array(side)
 
 
@@ -962,7 +991,8 @@ class _EdgeFrame:
 
 def _rim_px(cam, C, P, N, side, rim):
     """The rim samples in monitor pixels at camera C, their outward image normals, and their depth sign."""
-    e = np.where(side == "top", rim["e_top"], np.where(side == "near", rim["e_near"], rim["e_side"]))[:, None]
+    e = np.select([side == "top", side == "near", side == "lip"], [rim["e_top"], rim["e_near"], -rim["e_lip"]],
+                  rim["e_side"])[:, None]
     Q = P + e * N
     H = plane_h(cam, np.asarray(C, float), rim["h"])
     v = H @ np.c_[Q, np.ones(len(Q))].T
@@ -1030,7 +1060,7 @@ def _rim_eval(cam, F, C, P, N, side, rim):
     inl = ok & (np.abs(t) <= PIT_INLIER_PX)
     return {"seen": int(seen.sum()), "inliers": int(inl.sum()), "frac": float(inl.sum() / max(1, seen.sum())),
             "rms_px": float(np.sqrt(np.mean(t[inl] ** 2))) if inl.any() else None, "inl": inl, "found": ok,
-            "seen_mask": seen}
+            "seen_mask": seen, "step": pk}
 
 
 def pit_fit(img, tiles, cam=None, init=None, starts=None, valid=None):
@@ -1054,7 +1084,7 @@ def pit_fit(img, tiles, cam=None, init=None, starts=None, valid=None):
     # look varies): each of them must be found where the fitted camera puts it, or the view is not that one
     a0, n0, w0 = _rim_px(cam, C_init, P, N, side, rim)
     seen0 = _rim_detect(F, a0, n0, w0, int(PIT_RS[-1]))[3]
-    expected = [s_ for s_ in ("left", "right", "top") if int((seen0 & (side == s_)).sum()) >= PIT_SIDE_MIN]
+    expected = [s_ for s_ in ("left", "right", "top", "lip") if int((seen0 & (side == s_)).sum()) >= PIT_SIDE_MIN]
     tries = [("expected", C_init)]
     tries += [(f"start {k}", np.asarray(s, float)) for k, s in enumerate(starts or [])]
     ax = axis(cam)
@@ -1077,8 +1107,9 @@ def pit_fit(img, tiles, cam=None, init=None, starts=None, valid=None):
     inl = ev.pop("inl")
     found = ev.pop("found")
     seen_m = ev.pop("seen_mask")
+    step = ev.pop("step")
     sides = {}
-    for s_name in ("left", "right", "top", "near", "bottom"):
+    for s_name in ("left", "right", "top", "lip", "near", "bottom"):
         # each side alone from its own steps (not only those on the whole fit), but the near side from its inliers: its
         # outside is the launch area and its inside row 0's buildings, so a found step there may be either
         sel = (inl if s_name == "near" else found) & (side == s_name)
@@ -1091,6 +1122,12 @@ def pit_fit(img, tiles, cam=None, init=None, starts=None, valid=None):
         sides[s_name] = d
     checked = {k: v for k, v in sides.items() if v.get("shift") is not None}
     missing = [k for k in expected if k not in checked or sides[k]["inliers"] < PIT_SIDE_FOUND * sides[k]["seen"]]
+    lip = side == "lip"
+    if (seen_m & lip).any():
+        sides["lip"]["strong"] = int((inl & lip & (step > LIP_STEP)).sum())
+        if sides["lip"]["strong"] < LIP_FOUND * sides["lip"]["seen"]:
+            checked.pop("lip", None)
+            missing += ["lip"] if "lip" not in missing else []
     res.update({"expected_sides": expected, "C": [round(float(v), 4) for v in C], "zoom": round(float((C - cam["C_base"]) @ -axis(cam)), 3),
                 "start": name, "seen": ev["seen"], "inliers": ev["inliers"], "frac": round(ev["frac"], 3),
                 "rms_px": None if ev["rms_px"] is None else round(ev["rms_px"], 2), "sides": sides,
@@ -1106,7 +1143,12 @@ def pit_fit(img, tiles, cam=None, init=None, starts=None, valid=None):
                          "puts it")
     elif not any(s in checked for s in SIDES_X) or not any(s in checked for s in SIDES_Y):
         res["reason"] = ("the pit's rim shows too little to fix the camera (sides checked: "
-                         f"{', '.join(checked) or 'none'}; needs a left or right side and the top or near side)")
+                         f"{', '.join(checked) or 'none'}; needs a left or right side and the top, lip or near side)")
+    elif max(y for _, y in tiles) + 1 >= land_size()[1] and not any(s in checked for s in ("top", "lip")):
+        # the near side alone lets a pan along the pit through (its steps are often a building's): the rendered pit of
+        # all 25 plots passed 0.3 tile either way on it
+        res["reason"] = ("the pit fills the land's top edge and neither a top rim below that edge nor the land's lip "
+                         "beside it is in view: nothing fixes the camera along the pit")
     elif res["max_side_shift"] > PIT_SIDE_TOL:
         bad = max(checked, key=lambda k: abs(checked[k]["shift"]))
         res["reason"] = (f"the pit's {bad} side, fitted alone, sits {checked[bad]['shift']:+.3f} tile from the camera "
@@ -1184,7 +1226,8 @@ def render_pit(tiles, C, cam=None, blocks=(), seed=0, shape=(1509, 2560)):
     out = 118 + 16 * tex(hx, hy, field) + 60 * tex(hx, hy, rocks)           # desert and rocks
     launch = hy < y0 - rim["e_near"]
     out[launch] = (96 + 22 * tex(hx, hy, field) + 70 * tex(hx, hy, rocks))[launch]
-    op = inside(hx, hy) & ~launch
+    land_h = land_size()[1]
+    op = (inside(hx, hy) | ((hy > land_h + rim["e_lip"]) & (hy < land_h + rim["e_lip"] + 1.2))) & ~launch  # + the trench
     fl = op & inside(fx, fy)
     out[op & ~fl] = (38 + 6 * tex(fx, fy, field))[op & ~fl]                 # the wall
     floor = 50 + 8 * tex(fx, fy, field)
@@ -1197,11 +1240,11 @@ def render_pit(tiles, C, cam=None, blocks=(), seed=0, shape=(1509, 2560)):
 
 
 def rim_calibrate(frames, cam=None, x0=None):
-    """The rim's height and margins (RIM: h, e_side, e_top, e_near) that put the rim on the frames' steps at their
+    """The rim's height and margins (RIM: h, e_side, e_top, e_near, e_lip) that put the rim on the frames' steps at their
     known cameras: frames [(image, tiles, C, valid)]. Least squares on the found steps' offsets (Huber)."""
     cam = cam or load_camera()
     prep = [(_EdgeFrame(img, valid), rim_samples(tiles), np.asarray(C, float)) for img, tiles, C, valid in frames]
-    keys = ("h", "e_side", "e_top", "e_near")
+    keys = ("h", "e_side", "e_top", "e_near", "e_lip")
 
     def res(p):
         rim = dict(zip(keys, p))
@@ -1374,7 +1417,8 @@ def selftest_pit(cam, towns=None):
     56.6, 59.05 and 65.6, four layouts): each is accepted as its own view, refused as the view one wheel notch in or
     out, and refused moved 12 px (a pan). Rendered frames (render_pit) of the towns of pit-towns.json (the grown pit,
     02:30, the demo town, one plot with nothing or only sites on it, an L-shaped pit, all 25 plots, the grown town
-    without wheat or boulders and with every building a site): the standard view of each is accepted, the view a notch
+    without wheat or boulders and with every building a site): the standard view of each is accepted (all 25 plots: refused,
+    nothing fixes the camera along a pit that owns the land's whole top edge), the view a notch
     off is refused, and a pan of 0.2 tile is refused. Yields (ok, message)."""
     import time
     import harvest_model as hm
@@ -1399,7 +1443,9 @@ def selftest_pit(cam, towns=None):
         # pure pans of a few pixels: across the pit (x) refused. Along it (y), 4 px (0.07-0.09 tile) either way is a
         # KNOWN LIMIT of the rim alone (it reads as a zoom step): the job's scenery reference refuses it (any shift of
         # 2 px) from a view's second frame on; reported here, not failed, so a change shows
-        for dx, dy, must in ((6, 0, True), (-6, 0, True), (0, 4, False), (0, -4, False)):  # must: must be refused
+        # a pit at the land's top edge: larger pans along it, where the lip met desert texture before LIP_STEP / LIP_FOUND
+        far = ([(0, d, True) for d in (-60, -40, -36, -24, -20, 20, 36, 40)] if "full" in name else [])
+        for dx, dy, must in [(6, 0, True), (-6, 0, True), (0, 4, False), (0, -4, False)] + far:  # must: must be refused
             oks, rs, ms = _pit_view_fit(model, _shifted(g, dx, dy), tiles, Z, cam,
                                         None if valid is None else _shifted(valid.astype(float), dx, dy) > 0.5)
             if not must:
@@ -1422,10 +1468,14 @@ def selftest_pit(cam, towns=None):
         t = time.time()
         ok, r, msg = _pit_view_fit(model, g, tiles, sv["zoom_dist"], cam)
         dt = time.time() - t
-        yield ok and dt < 3.0, (f"pit fit, rendered town {name} ({len(tw['plots'])} plots, {len(tw['blocks'])} "
+        yield (ok or bool(tw.get("no_far_side"))) and dt < 3.0, (f"pit fit, rendered town {name} ({len(tw['plots'])} plots, {len(tw['blocks'])} "
                                 f"buildings, pit {b}): standard view {sv['key']} ({sv['notches_in']} notches in) "
                                 f"{'accepted' if ok else 'REFUSED'} ({msg}); rim {r.get('inliers')}/{r.get('seen')}, "
                                 f"{dt:.2f} s")
+        if tw.get("no_far_side"):  # a pit that owns every top plot: no lip, so never accepted (a known limit)
+            yield not r["ok"] and "nothing fixes the camera along the pit" in r["reason"], \
+                f"  {name}: refused, as its whole top rim is on the land's edge ({msg})"
+            continue
         n, z0 = sv["notches_in"], sv["zoom_out"]
         Zw = (hm.ladder_zoom(n + 1, z0) if hm.ladder_zoom(n + 1, z0) < sv["zoom_dist"] - 1e-6
               else hm.ladder_zoom(n - 1, z0))
@@ -1443,11 +1493,11 @@ def selftest_pit(cam, towns=None):
             yield (not oka and okm and vm is a_), (f"  {name}: the game at {a_['key']} ({a_['why']}): not the "
                                                     f"standard view, accepted as {vm and vm['key']} ({mm})")
         # small pans: across the sides (x) and along them (y: the far rim, which every standard view shows). KNOWN
-        # LIMIT: a y pan of -0.08 tile (towards the launcher) is accepted on the grown town, town0230 and full25 (it
+        # LIMIT: a y pan of -0.08 tile (towards the launcher) is accepted on the grown town and town0230 (it
         # reads as +0.06..0.14 tile along the view axis, inside the guard), and on the real frames 4 px either way is
         # (above): the y pan is the scenery reference's to refuse, which it does from a view's second frame on
         pans = ([0.2, 0.2, 0.0], [0.08, 0.0, 0.0], [0.0, 0.08, 0.0], [0.0, 0.3, 0.0], [0.0, -0.3, 0.0])
-        for pan in pans if name in ("grown", "town0230", "starter", "full25", "grown30") else pans[:1]:
+        for pan in pans if name in ("grown", "town0230", "starter", "grown30", "grown30full") else pans[:1]:
             gp = render_pit(tiles, np.asarray(sv["guard_camera"]) + pan, cam, blocks, seed=len(name))
             okp, rp, mp = _pit_view_fit(model, gp, tiles, sv["zoom_dist"], cam)
             okp = okp or (rp.get("ok") and hm.match_view(model, sv, rp["C"])[0])

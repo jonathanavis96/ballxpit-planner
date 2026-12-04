@@ -137,15 +137,15 @@ pub const QUICK: Fid = Fid {
 pub const STEP: Fid = Fid { check_runs: CHECK_RUNS, id: 2, ..QUICK };
 /// BuyNextOpts::fast, the second pass over the best of the first.
 pub const DEEP: Fid =
-    Fid { check_runs: CHECK_RUNS, screen_runs: SCREEN_RUNS, keep: 4, tune_top: 1, spots: 48, tune: true, one_set: false, id: 0, fill_max: 4, fill_spots: 14, fill_runs: Some(6), climb: 2 };
+    Fid { check_runs: CHECK_RUNS, screen_runs: SCREEN_RUNS, keep: 4, tune_top: 1, spots: 32, tune: true, one_set: false, id: 0, fill_max: 4, fill_spots: 10, fill_runs: Some(6), climb: 2 };
 /// BuyNextOpts::fast: the rows the second pass takes (the best of the first by rank, then new buildings and land near
 /// break-even), and its re-laid-with-the-purchase search.
-pub const FAST_TOP: usize = 12;
-pub const FAST_MAX: usize = 15;
-pub const FAST_RELAID_TOP: usize = 4;
-pub const FAST_RELAID_MAX: usize = 6;
+pub const FAST_TOP: usize = 10;
+pub const FAST_MAX: usize = 12;
+pub const FAST_RELAID_TOP: usize = 3;
+pub const FAST_RELAID_MAX: usize = 4;
 pub const FAST_RELAID_SEEDS: usize = 1;
-pub const FAST_RELAID_ITERS: u64 = 250;
+pub const FAST_RELAID_ITERS: u64 = 180;
 
 /// Every n-th of the items, so that at most `max` are left (all of them when there are fewer).
 fn thin<T>(v: Vec<T>, max: usize) -> Vec<T> {

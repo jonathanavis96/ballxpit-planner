@@ -155,7 +155,7 @@ export interface BuyNextSettings { aim: AimMode; harvestsPerHour: number | null;
 
 export function buyNextRequest(t: { num_harvests: unknown; stats: Record<string, unknown> }, s: BuyNextSettings): BuyNextRequest {
   const [hph, src] = cadence(t, s.harvestsPerHour);
-  return { aim: s.aim, harvestsPerHour: hph, harvestsPerHourSource: src, goldPerRun: s.goldPerRun, steps: 5, ...(s.fps ? { fps: s.fps } : {}),
+  return { aim: s.aim, harvestsPerHour: hph, harvestsPerHourSource: src, goldPerRun: s.goldPerRun, steps: 4, ...(s.fps ? { fps: s.fps } : {}),
     ...(s.frameJitter != null ? { frameJitter: s.frameJitter } : {}), ...(s.frameDouble != null ? { frameDouble: s.frameDouble } : {}),
     ...(s.frameTriple != null ? { frameTriple: s.frameTriple } : {}),
     ...(s.layout ? { layout: s.layout } : {}), ...(s.launch ? { launch: s.launch } : {}) };

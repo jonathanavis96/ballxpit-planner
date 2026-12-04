@@ -180,6 +180,7 @@ class NewDayTest(unittest.TestCase):
             mock.patch.object(newday, "read_day", fake_read_day),
             mock.patch.object(newday, "keep", lambda job, name, png: None),
             mock.patch.object(newday, "_ha", lambda: _FakeHa()),
+            mock.patch("helper.pause.resume", lambda game, job, step: False),  # (it needs a real picture)
         ]
         for p in self.patches:
             p.start()

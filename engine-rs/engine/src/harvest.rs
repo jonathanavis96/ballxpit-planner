@@ -88,6 +88,42 @@ pub fn scene_walls(tiles: &Tiles) -> Vec<(f64, f64, f64, f64)> {
     out
 }
 
+/// The same wall boxes with the faces Box2D gets (FieldOpts.exact_f32): in f32, the collider's centre (level2's
+/// Transforms: a cover at (9 i + 3.93, 6.75 j + 2.709), half 4.5 x 3.375) minus / plus the half size. Some faces are 1-2
+/// ulps off the decimal value's f32: the underside of a second-row cover 6.0839996, the left board wall -0.3699999.
+pub fn scene_walls32(tiles: &Tiles) -> Vec<(f64, f64, f64, f64)> {
+    let face = |lo: f64, hi: f64, c: f64, h: f64| -> (f64, f64) {
+        let (c, h) = (c as f32, h as f32);
+        let (a, b) = ((c - h) as f64, (c + h) as f64);
+        // the box must be the one scene_walls gave (a centre here that is not its middle would move a wall)
+        debug_assert!((a - lo).abs() < 1e-5 && (b - hi).abs() < 1e-5, "wall {lo}..{hi} is not {a}..{b}");
+        (a, b)
+    };
+    scene_walls(tiles)
+        .into_iter()
+        .map(|w| {
+            // a board wall's centre and half size along x / y, where a worker can meet that face; the others as they are
+            let (x0, x1) = if w == BOARD_WALLS[0] {
+                face(w.0, w.2, -4.87, 4.5)
+            } else if w == BOARD_WALLS[1] {
+                face(w.0, w.2, 48.8, 4.5)
+            } else if w == BOARD_WALLS[2] {
+                (w.0, w.2)
+            } else {
+                face(w.0, w.2, w.0 - COVER.0 + 3.93, 4.5)
+            };
+            let (y0, y1) = if w == BOARD_WALLS[0] || w == BOARD_WALLS[1] {
+                (w.1, w.3)
+            } else if w == BOARD_WALLS[2] {
+                face(w.1, w.3, 36.4, 3.375)
+            } else {
+                face(w.1, w.3, w.1 - COVER.1 + 2.709, 3.375)
+            };
+            (x0, y0, x1, y1)
+        })
+        .collect()
+}
+
 /// The nearest wall box along the ray within dist: (t, nx, ny). A box that contains the origin is ignored
 /// (Physics2DSettings.m_QueriesStartInColliders = false).
 #[inline(never)]
@@ -494,7 +530,13 @@ impl Field {
             oob_left: (minx - 1) as f64 * TILE - 1.0,
             oob_right: (maxx + 1) as f64 * TILE + 1.0,
             bottom_top,
-            walls: if opts.grid_walls { Vec::new() } else { scene_walls(tiles) },
+            walls: if opts.grid_walls {
+                Vec::new()
+            } else if opts.exact_f32 {
+                scene_walls32(tiles)
+            } else {
+                scene_walls(tiles)
+            },
             cells,
             ov: FxIndexMap::default(),
             redge: FxHashMap::default(),
@@ -1029,7 +1071,11 @@ pub fn pack(field: &Field, crew: &[Worker], stock: Option<&Stock>, clock_extra: 
     for (q, w) in crew.iter().enumerate() {
         let up = &w.upg;
         let g = |k: &str| up.get(k).copied().unwrap_or(0.0);
-        p.w_speed[q] = BASE_SPEED * speed_mult * w.speed_mult;
+        p.w_speed[q] = if field.exact_f32 {
+            launch_speed32(speed_mult, w.speed_mult)
+        } else {
+            BASE_SPEED * speed_mult * w.speed_mult
+        };
         p.w_mult[q] = w.speed_mult;
         p.w_pick[q] = w.pickup;
         for c in 1..=4 {
@@ -1937,7 +1983,13 @@ pub fn run_full(
             by.push(if p.exact32 { p.ly as f32 as f64 } else { p.ly });
             bdx.push(ax);
             bdy.push(ay);
-            bsp.push(if rk_on { BASE_SPEED * town_mult * p.w_mult[nxt] } else { p.w_speed[nxt] });
+            bsp.push(if !rk_on {
+                p.w_speed[nxt]
+            } else if p.exact32 {
+                launch_speed32(town_mult, p.w_mult[nxt])
+            } else {
+                BASE_SPEED * town_mult * p.w_mult[nxt]
+            });
             if p.wedge {
                 w_v0[nxt] = *bsp.last().unwrap();
             }
@@ -3189,14 +3241,29 @@ pub fn rot_edges(cells: &[(i64, i64)], centre: (f64, f64), rot: i64) -> Vec<((i6
     out
 }
 
-/// The ray's direction as Physics2D.Raycast casts it (Pack.exact32): the ball's aim normalized again in f32. Written as
-/// Vector2.normalized (x / |v|); the traces are consistent with it but cannot tell it from x * (1 / |v|). So p2 = p1 + dir x distance can differ from p1 + aim x distance by an ulp. Measured on
-/// the traced harvests: n-20261203-0917 worker 1's Boulder #100 bounce (its 2nd) is bit-exact only with it (1 -> 26
-/// exact bounces); no other worker of the 12 traced fixtures changes. A divide and a reciprocal-multiply normalize give
-/// the same counts.
+/// A worker's launch speed as the game computes it, in f32 (Pack.exact32): BuildingMgr.CalculateBonuses' worker speed
+/// 5 x (1 + Road Keeper bonus), then BallObj.InitWorker's (kHarvestSpeed bonus x 0.01 + 1) x that. A +40 % worker with a
+/// 30 % Road Keeper goes at 9.099999, not 9.1 (n-20261203-1620 and -1634 worker 3).
+fn launch_speed32(town_mult: f64, worker_mult: f64) -> f64 {
+    // the game's own steps from the whole percentages: bonus x 0.01f + 1f, twice
+    let mult32 = |m: f64| ((m - 1.0) * 100.0).round() as f32 * 0.01f32 + 1.0f32;
+    (mult32(worker_mult) * (BASE_SPEED as f32 * mult32(town_mult))) as f64
+}
+
+/// The ray's direction as Physics2D.Raycast casts it (Pack.exact32): the ball's aim normalized again in f32, as
+/// x * (1 / |v|). So p2 = p1 + dir x distance can differ from p1 + aim x distance by an ulp: n-20261203-0917 worker 1's
+/// Boulder #100 bounce (its 2nd) is bit-exact only with it. The reciprocal, not x / |v| (Vector2.normalized's divide,
+/// reflect32's), shows on the launch aim, which is 1 - 1e-7 long: of 55 workers that reach a round boulder over plain
+/// faces with no lost frame, 55 match with the reciprocal and 53 with the divide; n-20261203-1236 and -1321 worker 1 are
+/// bit-exact to the harvest's end only with it.
 fn cast_dir32(ax: f32, ay: f32) -> (f32, f32) {
     let m = (ax * ax + ay * ay).sqrt();
-    if m > 1e-5 { (ax / m, ay / m) } else { (ax, ay) }
+    if m > 1e-5 {
+        let inv = 1.0 / m;
+        (ax * inv, ay * inv)
+    } else {
+        (ax, ay)
+    }
 }
 
 /// One bounce in f32, as BaseMgr.MoveBalls and Box2D compute it (Pack.exact32; the Python prototype that checked it bit
@@ -3587,6 +3654,34 @@ mod tests {
     /// of n-20261203-0640, workers 1 and 2's first hits on it. The ball's f32 state before each hit (as the replay has
     /// it, bit-exact to that point) gives the game's outgoing aim bits with the radius 2 ulps up (Unity's lossy scale
     /// 1.0000002 of the rotated ColWrapper) and not with 1.125 itself. Rot 0 and rot 2 keep the radius as it is.
+    #[test]
+    fn launch_speed_matches_the_game() {
+        // the B lines' speeds after the first bounce (launch + 0.2 in f32): 6.7, 8 and, for a +40 % worker under a 30 %
+        // Road Keeper, 9.299999 (n-20261203-1620 worker 3), which 9.1 + 0.2 = 9.3 is not
+        for (mult, game) in [(1.0, 6.7f32), (1.2, 8.0), (1.4, 9.299999)] {
+            assert_eq!(launch_speed32(1.3, mult) as f32 + ACCEL as f32, game, "+{mult}");
+        }
+        assert_ne!((BASE_SPEED * 1.3 * 1.4) as f32 + ACCEL as f32, 9.299999f32);
+    }
+
+    #[test]
+    fn scene_walls_in_f32() {
+        // chunk (1, 0) and (2, 0) bought: the covers of (0, 0) and (1, 1) are the left wall and the top
+        let mut tiles = Tiles::default();
+        for x in 8..24 {
+            for y in 0..6 {
+                tiles.insert(tkey(x, y));
+            }
+        }
+        let w = scene_walls32(&tiles);
+        assert!(w.iter().any(|b| b.2 as f32 == 8.43f32), "the cover of chunk (0, 0)");
+        // level2's Chunk_Base_Cover_Placed_*: y centre 9.459, half 3.375, in f32 one ulp under 6.084
+        assert!(w.iter().any(|b| b.1 == (9.459f32 - 3.375f32) as f64 && (b.1 as f32) < 6.084f32), "{w:?}");
+        for (a, b) in scene_walls(&tiles).iter().zip(&w) {
+            assert!((a.0 - b.0).abs() < 1e-5 && (a.1 - b.1).abs() < 1e-5 && (a.2 - b.2).abs() < 1e-5 && (a.3 - b.3).abs() < 1e-5);
+        }
+    }
+
     #[test]
     fn rotated_circle_radius_matches_the_game() {
         let r3 = circle_radius32(1.125, 3);
