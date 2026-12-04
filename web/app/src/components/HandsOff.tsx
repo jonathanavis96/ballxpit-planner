@@ -33,7 +33,7 @@ export function HandsOff({ job, mock, sending }: { job: Job | null; mock?: boole
     return (
       <div class="hands-off is-done" role="status">
         <span class="ho-check"><UIIcon name="check" size={34} /></span>
-        <div><p class="ho-title">Done</p><p>You can use your mouse and keyboard again.{job?.result?.done_signal === 'paused' ? ' The game is paused: press Escape to go on.' : ''}</p></div>
+        <div><p class="ho-title">Done</p><p>You can use your mouse and keyboard again.</p></div>
       </div>
     );
   }

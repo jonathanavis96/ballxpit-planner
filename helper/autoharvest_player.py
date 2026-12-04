@@ -357,6 +357,7 @@ class PlayerAutoHarvest:
         out = {}
 
         def run(j):
+            j.no_memory = True   # no memory reads here (its end check, helper/pause.py, reads the screen instead)
             host = self.start_agent()
             try:
                 g2 = Game(self.game.cfg, host, sleep=self.game.sleep, jobs_dir=self.game.jobs_dir)

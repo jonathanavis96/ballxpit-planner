@@ -15,6 +15,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 
 from . import selftest as st
 from .agent import AgentHost, Conn, pack, read_msg
@@ -71,7 +72,69 @@ class AgentPauseTests(AgentBase, st.PauseTests):
         self.assertNotIn("quit", self.fake.events)
 
 
-class AgentHarvestTests(AgentBase, st.HarvestTests):
+    def test_every_picture_is_taken_with_the_panel_off(self):
+        """helper/capturegate.py: each agent call that captures the screen holds the gate (the panel off the screen,
+        job 20261204-154913); the others do not."""
+        from . import capturegate
+        conn, seen = self.game.host.conn, []
+        real = conn.call
+
+        def call(op, payload=b"", **args):
+            seen.append((op, capturegate.captures(op, args, payload), capturegate.GATE.n > 0))
+            return real(op, payload, **args)
+        conn.call = call
+        j = self.apply()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        shots = [s for s in seen if s[1]]
+        self.assertTrue(shots)
+        self.assertEqual([s for s in seen if s[1] != s[2]], [], "held exactly while a picture is taken")
+
+
+class DoneRunningMixin:
+    """The end of a site job (done_escape): the game left running in its town, never paused (4 Dec 16:1x: job
+    15:27:33 ended 'done signal: paused', and an AFK town earns nothing paused). Run as part of AgentHarvestTests: a
+    TestCase of its own would run the whole harvest suite again."""
+
+    def end_of_job(self, screen=None, **opts):
+        """The job, with (screen) the pretend game on that screen when the done signal begins; the keys pressed from
+        then on."""
+        from . import pause
+        real, at = pause.done_signal, []
+
+        def signal(game, job):
+            if screen:
+                self.fake.screen = screen
+            at.append(len(self.fake.events))
+            return real(game, job)
+        with unittest.mock.patch.object(pause, "done_signal", signal):
+            j = self.harvest(done_escape=True, **opts)
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertEqual(len(at), 1, "the done signal runs once, at the end")
+        keys = [e[2] for e in self.fake.events[at[0]:] if isinstance(e, tuple) and e[:2] == ("step", "key")]
+        return j, keys
+
+    def test_a_harvest_ends_with_the_game_running(self):
+        probes = len([o for o in self.game.host.server.ops if o == "mem_probe"])
+        j, keys = self.end_of_job()
+        self.assertEqual((j["result"]["done_signal"], keys), ("running", []))
+        self.assertNotEqual(self.fake.screen, "pause")
+        self.assertGreaterEqual(len([o for o in self.game.host.server.ops if o == "mem_probe"]) - probes, 2)
+
+    def test_a_pause_menu_left_open_is_closed(self):
+        """The game paused at the end of the run (as the old done signal left it): Esc closes the menu, through the
+        guard, and the memory shows its clock moving again."""
+        j, keys = self.end_of_job("pause")
+        self.assertEqual((j["result"]["done_signal"], keys), ("running", ["ESCAPE"]))
+        self.assertEqual(self.fake.screen, "town")
+        self.assertTrue(any("Esc closed it" in ln for ln in j["log"]))
+
+    def test_a_clock_that_stands_still_is_reported(self):
+        j, keys = self.end_of_job("pause-unknown")   # a screen no step knows, the clock stopped: no key, said so
+        self.assertEqual(keys, [])
+        self.assertIn("not running as usual", j["result"]["done_signal"])
+
+
+class AgentHarvestTests(DoneRunningMixin, AgentBase, st.HarvestTests):
     """Every harvest test, through the agent (the summary found by wait_cool, the save by wait_change)."""
 
     def test_splash_skipped_only_after_a_launch(self):

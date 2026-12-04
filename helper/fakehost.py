@@ -216,9 +216,13 @@ class FakeHost(NativeFiles, Host):
              "dialog-short": (1278, 982)}
     # The pause menu and its confirm: live captures (data/ref/user), Return to Main Menu at PAUSE_CLICK, Yes at
     # CONFIRM_YES. pause_flow "moved": the same menu with that button blanked (a menu that does not look as recorded).
+    # "covered": its title under a black box (PANEL_BOX).
     # "unknown": a pretend panel on the town frame (a screen no template knows).
     PAUSE_PANEL = (1000, 350, 1560, 650)
     PAUSE_CLICK = (1278, 897)
+    # "covered": a black box over the menu's title, where the helper's panel showed in the capture of job
+    # 20261204-154913 (x 885-1672, y 28-203 of the 2560x1440 window; y + 69 here), down past the title
+    PANEL_BOX = (885, 97, 1672, 300)
     CONFIRM_YES = (1097, 862)  # the confirm after Return to Main Menu (live frame of 2 Dec 19:28)
 
     def pause_frame(self, seed):
@@ -243,6 +247,8 @@ class FakeHost(NativeFiles, Host):
             if self.pause_flow == "moved":
                 x, y = self.PAUSE_CLICK
                 im.paste((40, 20, 30), (x - 260, y - 40, x + 260, y + 40))
+            elif self.pause_flow == "covered":  # the helper's panel as the capture saw it (job 20261204-154913)
+                im.paste((0, 0, 0), self.PANEL_BOX)
         else:
             im = Image.open(os.path.join(ROOT, "data", "fixtures", "harvest", self.FRAMES["town"])).convert("RGB")
             x0, y0, x1, y1 = self.PAUSE_PANEL
@@ -493,6 +499,8 @@ class FakeHost(NativeFiles, Host):
                 self.screen = "town"   # BaseMgr.OnBPressed: harvest mode (kAimWorkers) -> the town (kNormal)
             elif op == "key" and st[1] == "ESCAPE" and self.screen == "entering":
                 self.screen = "battle"   # kEnteringLvl: CompleteEnterLvl, the battle starts (job 20261203-195738)
+            elif op == "key" and st[1] == "ESCAPE" and self.screen == "pause":
+                self.screen = "town"   # BasePauseUI.OnBPressed: Esc on the pause menu resumes
             elif op == "key" and st[1] == "ESCAPE" and self.screen in ("town", "town-done"):
                 self.screen = "pause-unknown" if self.pause_flow == "unknown" else "pause"
             elif op == "shot":

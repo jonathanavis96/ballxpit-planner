@@ -124,8 +124,9 @@ DEFAULTS = {
                              # 600-world-second clock; a cycle may relaunch the game just before it is due)
     "mem_trace": None,       # the read-only memory trace of the harvest (helper/memtrace.py; agent only). None: on
                              # when BXP_MEM_TRACE=1 in the environment
-    "done_escape": False,    # press Esc (the pause menu) when the run is finished and the game is in its town: the
-                             # sign for the player (helper/pause.py done_signal). The website's jobs ask for it
+    "done_escape": True,     # at the end: leave the game running in its town, never paused (helper/pause.py
+                             # done_signal: closes a pause menu left open, confirms from memory). A failed run does it
+                             # too (pause.end_check); false: only after a failure
     "fixed_frame": None,     # the fixed frame time (helper/fixeddt.py): True / False; None: config "fixed_frame" (on)
     "write_aim": None,       # the exact aim written into the game (helper/aimwrite.py): True / False; None: config
                              # "write_aim" (on). Never a launch that is not aimed as planned: see _launch
@@ -427,8 +428,13 @@ def town_fit_safe(png, root, init):
 
 
 def run(game, job, plan, o):
+    pause.mark_start(game, job)
     try:
         _run_and_finish(game, job, plan, o)
+    except Exception as e:
+        if not o.get("dry_run"):  # a failed run leaves the game running too, never in a pause menu it opened
+            pause.end_check(game, job, failed=e)
+        raise
     finally:   # last: after the frame time is restored and the trace stopped, and after the done Escape (checked too)
         if getattr(job, "mem_armed", False):
             why = memcheck.clear(game.host)

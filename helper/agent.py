@@ -41,7 +41,7 @@ import tempfile
 import threading
 import time
 
-from . import APP_ID
+from . import APP_ID, capturegate
 from .host import POINTER_OPS, SAVE_SUBDIR, HostError, RemoteHost, check_steps
 
 AGENT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "agent")
@@ -432,6 +432,9 @@ class AgentHost(RemoteHost):
     def call(self, op, payload=b"", timeout=60, **args):
         if self.player and op in self.PLAYER_REFUSED and not self.record_ok:
             raise HostError(f"{op} is run on a player's own PC only when they ask for the recording")
+        if capturegate.captures(op, args, payload):  # the helper's panel off the screen first (helper/capturegate.py)
+            with capturegate.hold():
+                return self.conn.call(op, payload, timeout=timeout, **args)
         return self.conn.call(op, payload, timeout=timeout, **args)
 
     def stats(self):
@@ -656,9 +659,22 @@ class AgentHost(RemoteHost):
         return _gv().stamp(png, _gv().make_view(c[2], c[3])) if c and png else png
 
     def click(self, x, y):
-        return self.call("click", x=int(x), y=int(y))[0].get("out")
+        out = self.call("click", x=int(x), y=int(y))[0].get("out")
+        self.presses += 1
+        return out
+
+    presses = 0   # calls that sent a key, click, move or wheel (pause.end_check: a failed job that pressed nothing is left
+                  # alone; counted after the call, so one the guard refused before it sent anything is not counted)
 
     def desktop_steps(self, steps, timeout=300):
+        if any(st and st[0] in POINTER_OPS + ("key",) for st in steps):
+            out = self._desktop_steps(steps, timeout)
+            if not out.get("stopped"):
+                self.presses += 1
+            return out
+        return self._desktop_steps(steps, timeout)
+
+    def _desktop_steps(self, steps, timeout=300):
         v, extra, cursor = None, {}, None
         if self.client and any(st and st[0] in POINTER_OPS + ("shot",) for st in steps):
             v = self._need_view()

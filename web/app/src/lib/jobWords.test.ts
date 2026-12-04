@@ -62,9 +62,10 @@ describe('the sign that a run has finished', () => {
   const plan = [{ id: 'aim', text: 'Aiming', secs: 3 }];
   const esc = { overlay: true, controls: { new_layout: true, auto_harvest: true, done_escape: true } };
   it('promises only what the helper says it does', () => {
-    expect(doneSign({ kind: 'harvest', plan }, esc, false)).toContain('pause menu');
-    expect(doneSign({ kind: 'apply', plan }, esc, false)).toContain('pause menu');
-    expect(doneSign({ kind: 'harvest', plan }, esc, true)).toContain('green'); // auto-harvest on: no Escape
+    // the game is left running at the end, never paused (4 Dec): no pause menu promised, with or without done_escape
+    expect(doneSign({ kind: 'harvest', plan }, esc, false)).toContain('green');
+    expect(doneSign({ kind: 'apply', plan }, esc, false)).toContain('green');
+    expect(doneSign({ kind: 'harvest', plan }, esc, true)).toContain('green');
     expect(doneSign({ kind: 'restore', plan }, esc, false)).toContain('green');
     expect(doneSign({ kind: 'harvest', plan }, { ...esc, overlay: false }, true)).toBeNull();
     expect(doneSign({ kind: 'harvest' }, {}, false)).toBeNull(); // an older helper

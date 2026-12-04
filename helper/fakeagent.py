@@ -22,6 +22,7 @@ class FakeAgent(threading.Thread):
         self.recording = None
         # the auto-harvest's view of the PC (ops idle, guard, mem_probe; helper/autoharvest.py): the tests set these
         self.idle_ms, self.fg_is_game, self.base_state = 10 ** 7, True, 0
+        self.game_time = 1.0
         self.guard, self.touched = False, False
         self.touch_at_op = None  # someone touches the PC when this op (counted from the guard) is served
         self.guarded_ops = 0
@@ -163,7 +164,11 @@ class FakeAgent(threading.Thread):
         if op == "mem_probe":
             if self.base_state is None:
                 raise RuntimeError("BaseMgr: no instance")
-            r.update(base_state=self.base_state, remaining_secs=0.0, game_time=1.0, game_dt=0.004, game_fixed_dt=0.02,
+            # the game's clock: it moves while the game runs, not under the pause menu (helper/pause.py _running)
+            if not str(getattr(self.fake, "screen", "")).startswith("pause"):
+                self.game_time += 0.5
+            r.update(base_state=self.base_state, remaining_secs=0.0, game_time=self.game_time, game_dt=0.004,
+                     game_fixed_dt=0.02,
                      balls=0, buildings=0, building_ids=[], read_ms=1.0, classes=[])
             return None
         if op == "hello":
