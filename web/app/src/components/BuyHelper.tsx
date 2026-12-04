@@ -11,7 +11,7 @@ import { basketRequest, stepLines, type BasketEntry } from '../lib/basket';
 import { RES, RES_NAME } from '../lib/appdata';
 import { num } from '../lib/format';
 import { HELPER_EXE_URL } from '../lib/links';
-import { demo, helperJob, map, setPlayMode, trackJob } from '../state';
+import { demo, helperJob, map, reducedMotion, setPlayMode, trackJob } from '../state';
 import { toConnect } from './GameControls';
 import { HarvestJob } from './HarvestJob';
 import { HelperSteps } from './HelperSteps';
@@ -32,6 +32,15 @@ export interface BuyAsk { entries: BasketEntry[];
   at: (id: number) => [number, number] | undefined }
 
 const stockText = (c: Rm) => RES.map((r) => `${num(Math.floor(c[r] ?? 0))} ${RES_NAME[r]}`).join(', ');
+
+/** Scrolls the sheet's top into view below the sticky masthead (its height differs with the window's width: one row on a
+ *  wide screen, three at 390 px), so the title, Before / After and the answer are never under it. */
+export function intoView(el: HTMLElement) {
+  const top = el.getBoundingClientRect().top;
+  const under = document.querySelector('.masthead')?.getBoundingClientRect().bottom ?? 0;
+  if (top >= under + 8 && top < innerHeight - 120) return;
+  scrollBy?.({ top: top - under - 12, behavior: reducedMotion.value ? 'auto' : 'smooth' });
+}
 
 export function BuySheet({ h, control, ask: live, clash, auto = false, onRemove, onStarted, onClose }: { h: Helper | null; control: BuyControl; ask: BuyAsk;
   /** Buy by itself opened it: it confirms on its own once the helper's check passes (never on a refusal or a clash) */
@@ -64,7 +73,7 @@ export function BuySheet({ h, control, ask: live, clash, auto = false, onRemove,
   }, [h, control, reqKey, clash]);
   // in view when it opens (a press far down the list), and closed with Escape too
   const box = useRef<HTMLDivElement>(null);
-  useEffect(() => { box.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' }); }, [ask.entries.length]);
+  useEffect(() => { if (box.current) intoView(box.current); }, [ask.entries.length]);
   useEffect(() => {
     const k = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
     addEventListener('keydown', k);

@@ -17,6 +17,14 @@ const cache = join(homedir(), '.cache/ms-playwright');
 const d = readdirSync(cache).filter((x) => /^chromium-\d+$/.test(x)).sort((a, b) => Number(b.split('-')[1]) - Number(a.split('-')[1]))[0];
 const exe = ['chrome-linux64/chrome', 'chrome-linux/chrome'].map((s) => join(cache, d, s)).find(existsSync);
 
+/** An element as the page lays it out, from a full-page capture at the top (an element shot scrolls it under the sticky
+ *  masthead). */
+async function shot(page, sel, path) {
+  const b = await page.evaluate((q) => { const r = document.querySelector(q).getBoundingClientRect(); return { x: r.x, y: r.y + scrollY, width: r.width, height: r.height }; }, sel);
+  await page.evaluate(() => scrollTo(0, 0));
+  await page.screenshot({ path, fullPage: true, clip: b });
+}
+
 const browser = await chromium.launch({ executablePath: exe, args: ['--disable-gpu'] });
 const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, reducedMotion: 'reduce' });
 page.on('pageerror', (e) => console.error('page error:', e.message));
@@ -41,7 +49,7 @@ console.log('Buy all:', await all.textContent(), (await all.isDisabled()) ? `(of
 if (!(await all.isDisabled())) {
   await all.click();
   await page.waitForSelector('.buy-sheet .btn-primary:not([disabled])', { timeout: 30000 }).catch(() => undefined);
-  await page.locator('.buy-sheet').screenshot({ path: join(out, 'autobuy-confirm-all.png') });
+  await shot(page, '.buy-sheet', join(out, 'autobuy-confirm-all.png'));
   if (!args.includes('--no-job')) {
     await page.click('.buy-sheet .btn-primary');
     await page.waitForSelector('.buy-sheet .job', { timeout: 30000 });
@@ -60,10 +68,10 @@ console.log('in the basket:', await page.locator('.btn-added').count());
 if (await page.locator('.buy-sheet').count()) {
   await page.waitForSelector('.buy-sheet .buy-sheet-stock span, .buy-sheet .hn-why', { timeout: 30000 }).catch(() => undefined);
   console.log('sheet:', (await page.locator('.buy-sheet').innerText()).replace(/\n+/g, ' | '));
-  await page.locator('.buy-sheet').screenshot({ path: join(out, 'autobuy-basket.png') });
+  await shot(page, '.buy-sheet', join(out, 'autobuy-basket.png'));
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForTimeout(400);
-  await page.locator('.buy-sheet').screenshot({ path: join(out, 'autobuy-basket-phone.png') });
+  await shot(page, '.buy-sheet', join(out, 'autobuy-basket-phone.png'));
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.click('.buy-sheet .btn:not(.btn-primary)');
 }

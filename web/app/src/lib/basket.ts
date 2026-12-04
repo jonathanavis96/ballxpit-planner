@@ -166,6 +166,7 @@ export function stepLines(buys: readonly BuyItem[], priced: readonly (Rm | undef
   at: (id: number) => [number, number] | undefined): StepLine[] {
   const gone: { id: number; name: string; cells: Cell[] }[] = [];
   const built: { step: number; name: string; cells: Cell[] }[] = [];
+  const named = new Set<number>();
   const out: StepLine[] = [];
   buys.forEach((it, i) => {
     if (it.kind === 'move') return;
@@ -180,16 +181,25 @@ export function stepLines(buys: readonly BuyItem[], priced: readonly (Rm | undef
       out.push({ text: `Take down ${name} #${it.id}${near ? ` ${near}` : ''}${refund ? `: refund ${refund}` : ''}`, cost: null, off: true });
       return;
     }
-    const cost = c ?? it.cost ?? null;
+    // a price with nothing in it (a purchase priced only as part of its row) shows none, never "nothing"
+    const raw = c ?? it.cost ?? null;
+    const cost = raw && Object.values(raw).some((v) => Math.abs(v) > 1e-9) ? raw : null;
     if (it.kind === 'build' && m) {
       const name = nameOf(it.type);
       const cells = cellsAt(m, { type: it.type, cells: [[it.place[0], it.place[1]]] }, it.place[0], it.place[1], rotOf(it.place[2]));
       const lvl = it.to_level && it.to_level > 1 ? ` at level ${it.to_level}` : '';
       const step = out.length + 1;
       const was = gone.find((g) => g.cells.some(([x, y]) => cells.some(([a, b]) => a === x && b === y)));
-      const near = [...built].reverse().find((p) => cellGap(p.cells, cells) <= 1);
+      // the latest tile beside it, one straight beside it before one off a corner
+      const touch = [...built].reverse().filter((p) => cellGap(p.cells, cells) <= 1);
+      const near = touch.find((p) => !sideOf(p.cells, cells).includes(' and ')) ?? touch[0];
       built.push({ step, name, cells });
-      if (was) { out.push({ text: `Build ${name} where ${was.name} #${was.id} stood${lvl}`, cost, off: false }); return; }
+      // the first tile on a taken-down one's ground names it; the next ones there, the tile beside them
+      if (was && !(near && named.has(was.id))) {
+        named.add(was.id);
+        out.push({ text: `Build ${name} where ${was.name} #${was.id} stood${lvl}`, cost, off: false });
+        return;
+      }
       if (near) {
         out.push({ text: `Build ${name} ${sideOf(near.cells, cells)} the ${near.name === name ? 'one' : near.name} in step ${near.step}${lvl}`, cost, off: false });
         return;

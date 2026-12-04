@@ -118,4 +118,16 @@ describe('the sheet in words', () => {
     expect(lines.map((l) => l.off)).toEqual([true, false, false, false]);
     expect(lines.every((l) => !/\(\d+,\d+\)/.test(l.text))).toBe(true);
   });
+  it('several tiles on one taken-down building: the first names it, the next ones the tile beside them', () => {
+    const big = { ...m, buildings: [...m.buildings, b(7, 'kHouse', 'House', 'house', [[2, 8], [3, 8], [2, 9], [3, 9]])] } as unknown as MapInfo;
+    const lines = stepLines([
+      { kind: 'dismantle', id: 7, type: 'kHouse' },
+      { kind: 'build', type: 'kBoulder', place: [2, 8, 0] }, { kind: 'build', type: 'kBoulder', place: [3, 8, 0] },
+      { kind: 'build', type: 'kBoulder', place: [2, 9, 0] },
+    ], [], big, () => undefined);
+    expect(lines.slice(1).map((l) => l.text)).toEqual(['Build Boulder where House #7 stood', 'Build Boulder right of the one in step 2', 'Build Boulder above the one in step 2']);
+    // no price of its own (priced as part of its row): none shown
+    expect(lines[1].cost).toBeNull();
+    expect(stepLines([{ kind: 'build', type: 'kBoulder', place: [2, 8, 0] }], [{}], big, () => undefined)[0].cost).toBeNull();
+  });
 });
