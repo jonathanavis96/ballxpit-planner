@@ -254,6 +254,44 @@ describe('back to the result from Apply', () => {
   });
 });
 
+describe('the last result (Optimise opened again, the way back from Apply)', () => {
+  beforeEach(() => { S.proposal.value = null; S.lastResult.value = null; S.searchAgain.value = false; });
+
+  it('stays after the result is used, held by the editor; a new search drops it', async () => {
+    const s = pendingSearch();
+    const run = S.runSearch(opts, () => undefined);
+    s.finish(proposal);
+    await run;
+    expect(S.lastResult.value).toBe(proposal);
+    S.acceptProposal(proposal);
+    expect(S.proposal.value).toBeNull();
+    expect(S.lastResult.value).toBe(proposal);
+    expect(S.resultInUse(proposal)).toBe(true);
+    S.commit({ ...S.layout.value, 7: { x: 1, y: 1, rot: 0 } });
+    expect(S.resultInUse(proposal)).toBe(false); // edited since: using it puts it in again
+    expect(S.lastResult.value).toBe(proposal);
+    S.undo(); S.undo();
+    S.searchAgain.value = true;
+    const s2 = pendingSearch();
+    const run2 = S.runSearch(opts, () => undefined);
+    expect(S.lastResult.value).toBeNull();
+    expect(S.searchAgain.value).toBe(false);
+    s2.finish(proposal);
+    await run2;
+    S.proposal.value = null;
+  });
+
+  it('Discard forgets it; another save drops it', async () => {
+    S.lastResult.value = proposal; S.proposal.value = proposal;
+    S.discardResult();
+    expect(S.lastResult.value).toBeNull();
+    expect(S.proposal.value).toBeNull();
+    S.lastResult.value = proposal;
+    await S.loadSave(new Uint8Array([9, 9]));
+    expect(S.lastResult.value).toBeNull();
+  });
+});
+
 describe('the Done card', () => {
   const h = {} as never;
   const job = (id: string, status: string) => { S.helperJob.value = { h, id, job: { id, kind: 'harvest', status, steps: [], log: [] }, over: status !== 'running', loaded: false, shot: null } as never; };

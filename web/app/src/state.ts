@@ -8,7 +8,7 @@ import { localNetworkState, offlineMessage, type LocalNetworkState } from './lib
 import { FAST_HZ, fixedFrameDt, measureRefreshRate, snapRate } from './lib/framerate';
 import { evaluateOnce } from './lib/replay';
 import { staffingChanges, staffPlanKeys } from './lib/staffing';
-import { foundKeeper, storedFound, type StoredFound } from './lib/foundStore';
+import { foundKeeper, forgetFound, storedFound, type StoredFound } from './lib/foundStore';
 import { KEEP_BEST, staffPlanOf } from './engine/types';
 import { createSaveWatch, sameBuildings, startSaveWatch, type WatchSource } from './lib/saveWatch';
 import type { SaveHandle } from './lib/savePicker';
@@ -263,6 +263,20 @@ export const selected = signal<number | null>(null);
 
 // ---- optimise ----
 export const proposal = signal<SearchResult | null>(null);
+/** The last search's result on the open save, used or not: the Optimise sheet shows it whenever it is opened again (from
+ *  Apply, another sheet, a reload: lib/foundStore.ts) until the save changes, a new search starts or it is discarded. */
+export const lastResult = signal<SearchResult | null>(null);
+/** The player asked to search again: Optimise shows its form, with the last result a click away, until a search starts. */
+export const searchAgain = signal(false);
+/** Make a result the proposal and the last result (a search's end, a kept one shown again). */
+function showResult(p: SearchResult | null) {
+  batch(() => { proposal.value = p; lastResult.value = p; searchAgain.value = false; });
+}
+/** Forget the last result (Discard): the proposal, the kept copy in the browser and the one Optimise shows again. */
+export function discardResult() {
+  forgetFound();
+  batch(() => { proposal.value = null; lastResult.value = null; searchAgain.value = false; });
+}
 
 /** The launch a proposal was found and scored at (its evaluation's, else the search's), or null for the save's. */
 export function proposalLaunch(p: SearchResult): TunedLaunch | null {
@@ -286,7 +300,8 @@ export async function runSearch(opts: SearchOpts, onProgress: (p: SearchProgress
   const ac = new AbortController();
   searchRun = ac;
   showSeq++;
-  searching.value = true;
+  // a new search drops the last result (it stays shown until then: Search again)
+  batch(() => { searching.value = true; lastResult.value = null; searchAgain.value = false; });
   // what a search finds also goes to the browser's storage, so a tab that dies or is closed does not lose it
   const keeper = demo.value ? null : foundKeeper(originalSha1, opts);
   try {
@@ -297,7 +312,7 @@ export async function runSearch(opts: SearchOpts, onProgress: (p: SearchProgress
     }, ac.signal);
     if (searchRun !== ac || (ac.signal.aborted && ac.signal.reason !== KEEP_BEST)) return null;
     keeper?.result(res);
-    proposal.value = res;
+    showResult(res);
     return res;
   } finally {
     if (searchRun === ac) { searchRun = null; searching.value = false; }
@@ -336,7 +351,7 @@ export async function showKeptFound(f: StoredFound): Promise<void> {
   const evaluation = await engine.evaluate(l, f.planned, { ...searchScoreOpts(), aim: f.aim ?? aimMode.value, launch: f.launch, staff: f.staff, ...(f.staffing ? { staffing: f.staffing } : {}) });
   // another save, a search, Forget it or another proposal came first: it is not shown over them
   if (original.value !== gen || seq !== showSeq || searching.value || proposal.value || demo.value || storedFound.value?.at !== f.at) return;
-  proposal.value = { layout: f.layout, planned: f.planned, evaluation, iters: f.iters, movesPerSec: 0, launch: f.launch, ...staffPlanOf(f) };
+  showResult({ layout: f.layout, planned: f.planned, evaluation, iters: f.iters, movesPerSec: 0, launch: f.launch, ...staffPlanOf(f), ...(f.stopped ? { stopped: true } : {}) });
 }
 
 /** What a result's button asked the Apply sheet to open at once: its send-and-harvest or its send question. */
@@ -352,10 +367,16 @@ export function backToResult() {
   const p = taken.value?.p;
   if (!p || !canGoBackToResult.value) return;
   undo();
-  batch(() => { proposal.value = p; taken.value = null; sendAsked.value = null; });
+  batch(() => { showResult(p); taken.value = null; sendAsked.value = null; });
   // scored again: the game may have saved newer levels or upgrades since it was accepted (lib/saveWatch.ts keeps it)
   void rescoreProposal();
   go('optimise');
+}
+
+/** The editor holds exactly what using this result put there: Optimise's actions then only go on to Apply or the Town,
+ *  without putting it into the editor again (an extra undo step over the same layout). */
+export function resultInUse(p: SearchResult | null): boolean {
+  return !!p && !proposal.value && taken.value?.p === p && sameSnap({ layout: layout.value, planned: planned.value, tuned: tuned.value }, taken.value.now);
 }
 
 /** Use a search proposal: its layout, planned buildings and the launch it was scored at go into the editor (undoable). */
@@ -411,6 +432,8 @@ export async function loadSave(bytes: Uint8Array, name = 'meta1.yankai',
       planned.value = kept.planned;
       tuned.value = kept.tuned;
       proposal.value = null;
+      lastResult.value = null;
+      searchAgain.value = false;
       taken.value = null;
       sendAsked.value = null;
       selected.value = null;
@@ -431,15 +454,22 @@ export async function loadSave(bytes: Uint8Array, name = 'meta1.yankai',
 /** A search result kept over a newer save of the same town (loadSave's auto): scored again on it, at the launch and staff
  *  it was found with, as a new object so every preview that hangs on it (Optimise's comparison, its harvest) runs again. */
 async function rescoreProposal() {
-  const p = proposal.value;
+  const p = proposal.value ?? lastResult.value;
   if (!p) return;
   const t = proposalLaunch(p), gen = original.value;
   try {
     const evaluation = await engine.evaluate({ ...layout.value, ...p.layout }, p.planned, { ...searchScoreOpts(),
       ...(t ? { launch: t.launch, ...(t.staff ? { staff: t.staff } : {}), ...(t.staffing ? { staffing: t.staffing } : {}) } : {}) });
-    if (proposal.value === p && original.value === gen) proposal.value = { ...p, evaluation };
+    if (original.value !== gen) return;
+    const q = { ...p, evaluation };
+    batch(() => {
+      if (proposal.value === p) proposal.value = q;
+      if (lastResult.value === p) lastResult.value = q;
+      if (taken.value?.p === p) taken.value = { ...taken.value, p: q };
+    });
   } catch {
-    if (proposal.value === p && original.value === gen) proposal.value = null; // it cannot be scored on this save: not shown with old figures
+    // it cannot be scored on this save: not shown with old figures
+    if (original.value === gen) batch(() => { if (proposal.value === p) proposal.value = null; if (lastResult.value === p) lastResult.value = null; });
   }
 }
 export async function sha1Hex(bytes: Uint8Array): Promise<string> {

@@ -141,9 +141,8 @@ export function aboutTime(s: number): string {
   return `about ${m} minute${m === 1 ? '' : 's'}`;
 }
 
-/** How the player will see on the game's own screen that a run has finished: only what this helper says it does. Escape
- *  is not pressed while the auto-harvest is on (a paused game's clock stands still). */
-export function doneSign(job: Pick<Job, 'kind' | 'plan'>, s: Pick<HelperStatus, 'overlay' | 'controls'> | null, autoOn: boolean): string | null {
-  if (s?.controls?.done_escape && job.kind !== 'restore' && !autoOn) return "When it has finished, the game's pause menu opens.";
+/** How the player will see on the game's own screen that a run has finished: only what this helper says it does. The
+ *  game is left running in its town at the end, never paused (4 Dec): a paused game's clock stands still. */
+export function doneSign(job: Pick<Job, 'kind' | 'plan'>, s: Pick<HelperStatus, 'overlay' | 'controls'> | null, _autoOn: boolean): string | null {
   return job.plan?.length && s?.overlay === true ? 'When it has finished, the box on your game screen turns green.' : null;
 }

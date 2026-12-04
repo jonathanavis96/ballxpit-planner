@@ -1,13 +1,15 @@
 // What to do with a layout the search found, beside its gain. With the helper: send it and harvest (Apply opens its
 // question at once), or send it without harvesting. Without: write it into the save file, or follow the moves by hand.
+// A result already in use (the way back from Apply) goes on without being put into the editor again.
 import type { SearchResult } from '../engine';
-import { forgetFound } from '../lib/foundStore';
-import { acceptProposal, go, optimiseTab, playMode, proposal, readyHelper, sendAsked } from '../state';
+import { acceptProposal, discardResult, go, optimiseTab, playMode, readyHelper, resultInUse, searchAgain, sendAsked } from '../state';
 import { UIIcon } from './Icon';
 
 export function ResultActions({ prop }: { prop: SearchResult }) {
   const helper = !!readyHelper.value && playMode.value === 'auto';
-  const apply = (ask: 'harvest' | 'send' | null) => { acceptProposal(prop); sendAsked.value = ask; go('apply'); };
+  const inUse = resultInUse(prop);
+  const use = () => { if (!inUse) acceptProposal(prop); };
+  const apply = (ask: 'harvest' | 'send' | null) => { use(); sendAsked.value = ask; go('apply'); };
   return (
     <div class="result-actions">
       {helper ? (
@@ -17,9 +19,11 @@ export function ResultActions({ prop }: { prop: SearchResult }) {
       )}
       <div class="row">
         <button type="button" class="btn" onClick={() => apply(helper ? 'send' : null)}>{helper ? 'Send without harvesting' : 'Put it in my save file'}</button>
-        <button type="button" class="btn" onClick={() => { acceptProposal(prop); go('town'); }}>Edit it</button>
-        <button type="button" class="btn btn-quiet" onClick={() => { forgetFound(); proposal.value = null; }}>Discard</button>
+        <button type="button" class="btn" onClick={() => { use(); go('town'); }}>Edit it</button>
+        <button type="button" class="btn search-again" onClick={() => { searchAgain.value = true; }}><UIIcon name="bolt" /> Search again</button>
+        {inUse ? null : <button type="button" class="btn btn-quiet" onClick={discardResult}>Discard</button>}
       </div>
+      {inUse ? <p class="muted in-use">In use: this layout is the one in your town plan.</p> : null}
     </div>
   );
 }

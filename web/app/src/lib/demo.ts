@@ -7,7 +7,7 @@ import demoSaveUrl from '../data/demo-town.yankai?url';
 import type { SearchResult } from '../engine';
 import {
   acceptProposal, aimMode, demo, evaluation, go, helperError, helperStatus, layout, loadError, loading, loadSave, map, optimiseTab,
-  original, planned, playMode, proposal, refreshHelper, selected, simHelper, dropSearch, town, tuned, undo,
+  lastResult, original, planned, playMode, proposal, refreshHelper, selected, simHelper, dropSearch, town, tuned, undo,
 } from '../state';
 
 export type DemoMode = 'manual' | 'auto';
@@ -149,6 +149,7 @@ export function leaveDemo() {
     endDemo();
     resetWalk();
     proposal.value = null;
+    lastResult.value = null;
     evaluation.value = null;
     selected.value = null;
     layout.value = {};
@@ -178,7 +179,7 @@ export function goDemoStep(i: number) {
       go('optimise');
       const p = proposal.value;
       // a proposal searched for the other aim (the mode was switched): search again for this one
-      if (p && p.evaluation.sim?.aimMode && p.evaluation.sim.aimMode !== aimMode.value) proposal.value = null;
+      if (p && p.evaluation.sim?.aimMode && p.evaluation.sim.aimMode !== aimMode.value) batch(() => { proposal.value = null; lastResult.value = null; });
       if (!proposal.value) demoSearchRequest.value++;
       break;
     }

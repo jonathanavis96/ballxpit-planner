@@ -2,7 +2,7 @@ import { signal } from '@preact/signals';
 import { useComputed } from '@preact/signals';
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { engine } from '../engine';
-import type { Evaluation, MoveOrder, MoveStep, SearchProgress } from '../engine';
+import type { Evaluation, MoveOrder, MoveStep, SearchProgress, SearchResult } from '../engine';
 import { MetricTable } from '../components/Score';
 import { SearchLive, handLine, type Sample } from '../components/SearchLive';
 import { Legend } from '../components/Legend';
@@ -14,10 +14,10 @@ import { bdef } from '../lib/appdata';
 import { signedScore, townOf, when } from '../lib/format';
 import { aimGuide, evaluateOnce, harvestFor, type HarvestBundle } from '../lib/replay';
 import { useAsync } from '../lib/useAsync';
-import { forgetFound } from '../lib/foundStore';
+import { forgetFound, type StoredFound } from '../lib/foundStore';
 import { groupSteps, stepReasons } from '../lib/steps';
 import { savePositions } from '../lib/saveCheck';
-import { aimMode, econ, evaluation, keptFound, map, noReserve, proposal, proposalLaunch, reducedMotion, runSearch, saveLayout, scaffold, scoreOpts, optimiseTab, readyHelper, scoring, searching, searchScoreOpts, selected, showKeptFound, simFps, stopSearch, town } from '../state';
+import { aimMode, econ, evaluation, keptFound, lastResult, map, noReserve, proposal, proposalLaunch, reducedMotion, runSearch, saveLayout, scaffold, scoreOpts, optimiseTab, readyHelper, scoring, searching, searchScoreOpts, selected, showKeptFound, simFps, stopSearch, searchAgain, town } from '../state';
 import { LaunchPanel } from '../components/Launch';
 import { ResultActions } from '../components/ResultActions';
 import { BuildingPicker } from '../components/BuildingPicker';
@@ -137,6 +137,54 @@ const NO_ORDER = 'No order the game can follow was found: the town has too few f
  *  does not render the whole sheet. */
 const progress = signal<SearchProgress | null>(null);
 const hist = signal<Sample[]>([]);
+/** Both layouts' figures in both aims, per pair of harvests (Optimise's townByAim). */
+const townCache = new WeakMap<HarvestBundle, WeakMap<HarvestBundle, Promise<TownByAim>>>();
+/** The save the last search's stats belong to: they stay while the sheet is closed and opened again on it. */
+let statsFor: unknown = null;
+
+/** Put a kept result's search settings back on the form, so Search again asks for the same search. */
+function restoreSettings(f: StoredFound) {
+  const s = f.settings;
+  if (!s) return;
+  if (s.seconds) seconds.value = s.seconds;
+  if (s.seed) seed.value = s.seed;
+  fromEdits.value = !!s.startFromEdits;
+  plannedTypes.value = s.planned ?? [];
+  noReserve.value = !!s.noReserve;
+  if (s.scaffold?.length && !scaffold.value.length) scaffold.value = s.scaffold;
+}
+/** The kept result was found with the upgrades marked queued now (or none marked now, when they can be put back). */
+const sameScaffold = (f: StoredFound) => {
+  const a = f.settings?.scaffold ?? [], b = scaffold.value;
+  return !b.length || (a.length === b.length && a.every((x, i) => x === b[i]));
+};
+
+/** The move order of each result, worked out once: opening the sheet again shows it at once. A run the sheet left before it
+ *  ended is dropped (it was aborted) and asked again next time. */
+const orders = new WeakMap<object, { m: unknown; p: Promise<MoveOrder>; ac: AbortController; value?: MoveOrder; done?: boolean }>();
+function orderFor(layoutObj: SearchResult['layout'], m: unknown) {
+  let o = orders.get(layoutObj);
+  if (o && o.m !== m) o = undefined;
+  if (!o) {
+    const ac = new AbortController();
+    const entry: { m: unknown; p: Promise<MoveOrder>; ac: AbortController; value?: MoveOrder; done?: boolean } = { m, ac, p: null! };
+    entry.p = engine.moveOrder(layoutObj, ac.signal).then((value) => {
+      if (!value.ok) console.warn('No move order found for this proposal (shown on screen):', value.error);
+      const v = value.ok ? value : { ...value, error: NO_ORDER };
+      entry.value = v; entry.done = true;
+      return v;
+    }, (e) => {
+      if ((e as Error).name === 'AbortError') { if (orders.get(layoutObj) === entry) orders.delete(layoutObj); throw e; }
+      console.warn(e);
+      const v: MoveOrder = { ok: false, steps: [], error: 'The order of moves could not be worked out; the layout itself is unaffected.' };
+      entry.value = v; entry.done = true;
+      return v;
+    });
+    orders.set(layoutObj, entry);
+    o = entry;
+  }
+  return o;
+}
 
 function LiveSearch({ running, aim }: { running: boolean; aim: typeof aimMode.value }) {
   const p = progress.value;
@@ -173,12 +221,18 @@ export function Optimise() {
   const ev = evaluation.value;
   const running = searching.value;
   // the last search's stats belong to the save it ran on
-  useEffect(() => { if (!searching.value) { progress.value = null; hist.value = []; } }, [m]);
+  useEffect(() => {
+    if (!searching.value && statsFor !== m) { progress.value = null; hist.value = []; }
+    statsFor = m;
+  }, [m]);
   const [error, setError] = useState<string | null>(null);
   const [active, setActive] = useState(0);
   const [runAim, setRunAim] = useState(aimMode.value);
   const [showing, setShowing] = useState(false);
-  const prop = proposal.value;
+  // the result on show: the proposal, else the last search's result on this save after it was used (the way back from
+  // Apply), until the player asks to search again
+  const last = lastResult.value;
+  const prop = searchAgain.value ? null : proposal.value ?? last;
   // leaving the sheet stops its search, keeping the best layout found (the proposal when the player comes back); a
   // proposal's move order is worked out in a worker, ended with the sheet
   // the search workers start now, so a search's whole budget is spent searching
@@ -193,6 +247,7 @@ export function Optimise() {
     hist.value = [];
     setRunAim(aimMode.value);
     proposal.value = null;
+    searchAgain.value = false;
     // the live stats sit above the form, and the keyboard goes to their Stop button (the Search button it was on is now
     // disabled). The page stays where the player has it; only on a phone, when the stats are wholly off screen, are they
     // brought into view (scripts/demo-scroll-check.mjs holds a desktop page still)
@@ -242,22 +297,21 @@ export function Optimise() {
     }
   };
   // the move order the game can follow, from the save to the proposal
+  // (kept per result: orderFor) — one still running when the sheet closes is ended with it
   const [order, setOrder] = useState<{ for: unknown; value: MoveOrder } | null>(null);
   useEffect(() => {
     if (!prop) { setOrder(null); return; }
     let live = true;
-    const ac = new AbortController();
-    engine.moveOrder(prop.layout, ac.signal).then((value) => {
-      if (!value.ok) console.warn('No move order found for this proposal (shown on screen):', value.error);
-      if (live) setOrder({ for: prop, value: value.ok ? value : { ...value, error: NO_ORDER } });
-    }).catch((e) => {
-      if (!live || (e as Error).name === 'AbortError') return;
-      console.warn(e);
-      setOrder({ for: prop, value: { ok: false, steps: [], error: 'The order of moves could not be worked out; the layout itself is unaffected.' } });
-    });
-    return () => { live = false; ac.abort(); };
-  }, [prop, m]);
-  const seq = { value: order && order.for === prop ? order.value : null };
+    const o = orderFor(prop.layout, m);
+    o.p.then((value) => { if (live) setOrder({ for: prop.layout, value }); }).catch(() => undefined);
+    return () => {
+      live = false;
+      // dropped at once: the sheet opened again straight away asks it afresh, not the aborted run
+      if (!o.done) { o.ac.abort(); if (orders.get(prop.layout) === o) orders.delete(prop.layout); }
+    };
+  }, [prop?.layout, m]);
+  const known = prop ? orders.get(prop.layout) : undefined;
+  const seq = { value: order && prop && order.for === prop.layout ? order.value : known?.m === m && known.done ? known.value ?? null : null };
   const steps: MoveStep[] = useMemo(() => seq.value?.steps ?? [], [seq.value]);
   const groups = useMemo(() => groupSteps(m, steps), [m, steps]);
   const reasons = useMemo(() => stepReasons(m, steps, groups), [m, steps, groups]);
@@ -278,11 +332,19 @@ export function Optimise() {
   const townByAim = useAsync<TownByAim>(() => {
     const b = repBefore.value?.aim, a = repAfter.value?.aim;
     if (!prop || !b || !a) return null;
+    // the same two harvests give the same figures: kept with them, so the sheet opened again shows them at once
+    const had = townCache.get(repAfter.value!)?.get(repBefore.value!);
+    if (had) return had;
     // each layout at its own launch, in both aims: the save at its saved launch, the proposal at the search's launch
     // and staff (the headline's figures; one number per aim mode on every page)
     const o = { ...opts, launch: prop.launch, staff: prop.evaluation.sim?.staff, staffing: prop.staffing ?? prop.evaluation.sim?.staffing };
-    return Promise.all([townByAimOf(b, saveLayout(), [], { ...opts, staffing: undefined }, town.value), townByAimOf(a, prop.layout, prop.planned, o, town.value)])
+    const made = Promise.all([townByAimOf(b, saveLayout(), [], { ...opts, staffing: undefined }, town.value), townByAimOf(a, prop.layout, prop.planned, o, town.value)])
       .then(([before, after]) => ({ before, after }));
+    let byBefore = townCache.get(repAfter.value!);
+    if (!byBefore) townCache.set(repAfter.value!, (byBefore = new WeakMap()));
+    byBefore.set(repBefore.value!, made);
+    made.catch(() => byBefore!.delete(repBefore.value!));
+    return made;
   }, [repBefore.value, repAfter.value]);
   const hb = repBefore.value?.view.check[aimMode.value], ha = repAfter.value?.view.check[aimMode.value];
   const vals = econ.value ? { ...econ.value.values, ...scoring.value.values } : null;
@@ -294,13 +356,23 @@ export function Optimise() {
     fromEdits.value = false;
     void run();
   }, [demoSearchRequest.value]);
+  // a page opened again on the same save (a reload, a tab that was closed): the last search's finished result comes back
+  // by itself, with the settings it was found with
+  const autoKept = !prop && !running && !searchAgain.value && !last ? keptFound.value : null;
+  const autoShow = !!autoKept && autoKept.ended && sameScaffold(autoKept) && !demoSearchRequest.value;
+  useEffect(() => {
+    if (!autoShow || !autoKept || showing) return;
+    setShowing(true);
+    restoreSettings(autoKept);
+    showKeptFound(autoKept).catch((e) => setError((e as Error).message)).finally(() => setShowing(false));
+  }, [autoShow, autoKept?.at]);
   const pins = useMemo(() => (prop ? gainCallouts(prop.evaluation.buildings, hb, ha, saveEval.value?.relations, prop.evaluation.relations, vals) : []),
     [prop, hb, ha, saveEval.value]);
 
 
   if (!prop) {
     const live = <LiveSearch running={running} aim={runAim} />;
-    const kept = running ? null : keptFound.value;
+    const kept = running || (searchAgain.value && last) ? null : keptFound.value;
     return (
       <div class="workspace search-view">
         <Stage label="Your town" tools={<OverlayToggles />} foot={<Legend />}>
@@ -310,6 +382,15 @@ export function Optimise() {
           {/* a running search's live stats come first, where the Search button was: below the form they were off screen */}
           {running ? live : null}
           {running && error ? <p class="error" role="alert">{error}</p> : null}
+          {!running && searchAgain.value && (proposal.value ?? last) ? (
+            <section class="panel kept-found" aria-labelledby="kept-h">
+              <header class="panel-head"><h2 id="kept-h">Your last result</h2></header>
+              <p>It stays until a new search starts or the game saves the town again.</p>
+              <div class="row">
+                <button type="button" class="btn btn-primary back-to-result" onClick={() => { searchAgain.value = false; }}>Back to the result</button>
+              </div>
+            </section>
+          ) : null}
           {kept ? (
             <section class="panel kept-found" aria-labelledby="kept-h">
               <header class="panel-head"><h2 id="kept-h">A layout your last search found</h2></header>
@@ -317,6 +398,7 @@ export function Optimise() {
               <div class="row">
                 <button type="button" class="btn btn-primary" disabled={showing} onClick={() => {
                   setShowing(true);
+                  restoreSettings(kept);
                   showKeptFound(kept).catch((e) => setError((e as Error).message)).finally(() => setShowing(false));
                 }}>{showing ? 'Scoring it…' : 'Show it'}</button>
                 <button type="button" class="btn" disabled={showing} onClick={forgetFound}>Forget it</button>

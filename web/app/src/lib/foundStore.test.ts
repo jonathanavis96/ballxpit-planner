@@ -24,6 +24,13 @@ describe('foundKeeper', () => {
     expect(JSON.parse(localStorage.getItem('foundLayout')!).layout[1].x).toBe(7);
   });
 
+  it('keeps the settings the search ran with (put back on the form when it is shown again after a reload)', () => {
+    const r = { layout: { 1: { x: 9, y: 0, rot: 0 } }, planned: [], iters: 3, stopped: true, evaluation: { relations: { moved: [1] } } } as unknown as SearchResult;
+    foundKeeper(signal('abc'), { aim: 'scripted', seconds: 120, seed: 3, planned: ['kFarm'], scaffold: [4], noReserve: true }).result(r);
+    expect(storedFound.value).toMatchObject({ aim: 'scripted', stopped: true,
+      settings: { seconds: 120, seed: 3, planned: ['kFarm'], scaffold: [4], noReserve: true, startFromEdits: false } });
+  });
+
   it('keeps the result, and nothing for a result that moves nothing', () => {
     const r = (moved: number[]) => ({ layout: { 1: { x: 9, y: 0, rot: 0 } }, planned: [], iters: 3, evaluation: { relations: { moved } } }) as unknown as SearchResult;
     foundKeeper(signal('abc'), {}).result(r([]));
