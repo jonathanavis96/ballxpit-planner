@@ -570,12 +570,13 @@ class HarvestTests(Base):
 
     def setUp(self):
         super().setUp()
-        self.X = self.white_launch_x(self.fake.meta())
+        # never the launch the save holds already (the backup of 2 Dec 15:54 has this very one): the job has one to write
+        self.X = self.white_launch_x(self.fake.meta(), not_x=self.launch_in_save()[0])
         if self.X is None:
             self.skipTest("no white launch at aim127's angle in this town")
 
     @classmethod
-    def white_launch_x(cls, meta):
+    def white_launch_x(cls, meta, not_x=None):
         """A launcher x for ANG that the game would draw white in the town of the save at meta (the fake's save:
         any town, with BXP_SELFTEST_SAVE), nearest aim127's 22.1809: the first hit not the red case (a flat
         face looking down right at the launcher, engine.Preview) and at least 1.2 units away, so the
@@ -584,7 +585,7 @@ class HarvestTests(Base):
         pred = preview_of(meta)
         for k in range(0, 60):
             for x in {HarvestTests.X + 0.28125 * k, HarvestTests.X - 0.28125 * k}:
-                if not 2.0 < x < 30.0:
+                if not 2.0 < x < 30.0 or (not_x is not None and abs(x - not_x) < 1e-3):
                     continue
                 pr = pred(x, cls.ANG)
                 (x0, y0), (x1, y1) = pr["pts"][:2]
@@ -800,7 +801,11 @@ class HarvestTests(Base):
     def test_worker_order_that_cannot_be_written(self):
         """A character the save's worker list does not hold (or no character at all): refused before the game is
         closed, nothing written, nothing launched."""
-        for bad in (["kNotACharacter"], ["kTunneller"] if "kTunneller" not in self.save_order() else ["kWimp"]):
+        with open(os.path.join(ROOT, "data", "characters.json")) as f:
+            real = json.load(f)
+        absent = [c for c in sorted(real) if c not in self.save_order()]  # real characters this save has not got
+        self.assertTrue(absent, "the save holds every character")
+        for bad in (["kNotACharacter"], absent[:1]):
             self.fake.events.clear()
             j = self.harvest(self.hplan(order=bad))
             self.assertEqual((j["status"], self.failed_at(j)), ("failed", "write the launch"), bad)
@@ -888,9 +893,6 @@ class HarvestTests(Base):
             f.write(real[old[0]])
         with open(hm.MODEL_PATH, "wb") as f:
             f.write(real[old[1]])
-        # the stored standard view (current_aim_error's) is the one of the town it was set for: this save's here
-        with open(self.fake.meta(), "rb") as f:
-            hm.set_standard(ha.town_bounds(save_layout.parse(f.read())), quiet=True)
 
         def restore():
             ha.AIM_LOG_PATH, hm.MODEL_PATH = old
@@ -932,7 +934,11 @@ class HarvestTests(Base):
                      and hm._at_view(json.loads(x), z, view["rows"]))
             self.assertEqual(cal["views"][view["key"]]["pairs"], n0 + 1)
             self.assertTrue(all(v["status"] == "ok" for v in cal["views"].values()), cal["views"])
-            e = hm.current_aim_error()
+            self.assertEqual(cal["write_guard"]["view"], view["key"])  # the guard checked this town's view
+            self.assertEqual(tuple(last["view"]["bounds"]), tuple(view["bounds"]))
+            self.assertEqual(hm.last_view()["key"], view["key"])
+            e = hm.current_aim_error(view=view)
+            self.assertEqual(e, hm.current_aim_error())  # the last harvested town's, when none is given
             self.assertIn(last["aim_error_deg"], e["measured"])
             self.assertEqual(len(e["measured"]), min(n0 + 1, 5))  # the last `recent` (5) harvests at the view
             self.assertTrue(e["known"] and not e["uncalibrated"], e)
@@ -970,11 +976,37 @@ class HarvestTests(Base):
             m0 = json.loads(model0)
             self.assertEqual((m1["pairs"], sorted(m1["views"])), (m0["pairs"], sorted(m0["views"])),
                              "the refit saw only the old pairs")
-            e = hm.current_aim_error()
+            view = self.std_view()
+            e = hm.current_aim_error(view=view)
             self.assertEqual((e["deg"], e["known"], e["quarantined_recent"]), (None, False, 1), e)
-            self.assertEqual(hm.search_aim_error()[0], hm.SEARCH_WORST_DEG)
+            self.assertEqual(hm.search_aim_error(view=view)[0], hm.SEARCH_WORST_DEG)
         finally:
             restore()
+
+    def test_refit_guard_gets_the_harvested_towns_view(self):
+        """The refit's write guard checks the view of the town the job harvested: 18, 30 and 12 rows alike
+        (4 Dec: it checked a stored view, still the 18-row town's, while the town had 30 rows)."""
+        import types
+        import harvest_aim as ha
+        from . import harvest as harvestmod
+        hm = harvestmod.hm
+
+        def pit(name):
+            with open(os.path.join(ROOT, "data", "fixtures", name, "meta1.yankai"), "rb") as f:
+                return ha.town_bounds(save_layout.parse(f.read()))
+        # the 18-row pit as bounds (no raw save of that day is tracked)
+        for bounds, want in (((8, 0, 24, 18), "Z59.05"), (pit("save-3dec-30rows"), "Z92.99-R30"),
+                             (pit("save-2dec-1554"), "Z47.83-R12")):
+            v = hm.standard_view(hm.load_model(), bounds)
+            restore, _ = self.on_copies()
+            try:
+                job = types.SimpleNamespace(log=lambda msg: None, result={"view": {
+                    k: v[k] for k in ("notches_in", "zoom_dist", "rows", "bounds", "key")}})
+                harvestmod._refit(job)
+                cal = job.result["calibration"]
+            finally:
+                restore()
+            self.assertEqual((cal["write_guard"]["view"], cal["refused"]), (want, None))
 
     def test_steps_off_the_game_monitor_refused(self):
         """A pointer step outside the game monitor (2560 x 1509) refuses the whole list before anything runs: the
@@ -1304,6 +1336,7 @@ class ThirtyRowViewTests(Base):
         self.assertAlmostEqual(self.fake.zoom, D, places=9)  # 12 notches out left it where harvest mode opened it
         v = j["result"]["view"]
         self.assertEqual((v["key"], v["notches_in"], v.get("also_view")), ("Z92.99-R30", 0, None))
+        self.assertEqual(tuple(v["bounds"]), (8, 0, 24, 30))  # what the refit's guard checks the view over
         cam = j["result"]["camera"]
         self.assertEqual(cam["by"], "pit")
         self.assertEqual((cam["guard"]["ok"], cam["guard"]["view"]), (True, "Z92.99-R30"))
@@ -2205,24 +2238,21 @@ class LoadEarningTests(unittest.TestCase):
 
 
 class ModelAimTests(unittest.TestCase):
-    """--model-aim launches only on a frame with no readable preview line and no red one (helper.harvest)."""
+    """--model-aim launches only on a frame with no readable preview line (helper.harvest)."""
 
     def test_no_preview_line(self):
         from . import harvest as hv
-        white, red = (lambda: {"ok": False}), (lambda: {"ok": False, "red": True})
         few = hv.ha.BENT_MIN_DOTS - 1
-        self.assertTrue(hv._no_preview_line({"ok": False, "n_dots_seen": 0}, white), "straight read, no line")
-        self.assertFalse(hv._no_preview_line({"ok": False, "red": True}, white), "straight read, red line")
-        self.assertFalse(hv._no_preview_line({"ok": True}, white), "a line was read")
-        self.assertTrue(hv._no_preview_line({"ok": False, "method": "bent", "n_dots_seen": few}, white),
-                        "bent read, too few dots, nothing red on screen")
-        self.assertFalse(hv._no_preview_line({"ok": False, "method": "bent", "n_dots_seen": 0}, red),
-                         "bent read sees no white dots but the game drew a red preview: never launch")
-        self.assertFalse(hv._no_preview_line({"ok": False, "method": "bent", "n_dots_seen": few + 5}, white),
+        self.assertTrue(hv._no_preview_line({"ok": False, "n_dots_seen": 0}), "straight read, no line")
+        self.assertTrue(hv._no_preview_line({"ok": False, "n_dots_seen": 0, "n_red_dots": 5}), "red dots refuse nothing")
+        self.assertFalse(hv._no_preview_line({"ok": True}), "a line was read")
+        self.assertTrue(hv._no_preview_line({"ok": False, "method": "bent", "n_dots_seen": few}),
+                        "bent read, too few dots")
+        self.assertFalse(hv._no_preview_line({"ok": False, "method": "bent", "n_dots_seen": few + 5}),
                          "dots seen off the predicted bent line refuse")
-        self.assertFalse(hv._no_preview_line({"ok": False, "method": "bent", "plan_red": True, "n_dots_seen": 0},
-                                             white), "the plan's own preview is red")
-        self.assertFalse(hv._no_preview_line({"ok": False, "method": "bent", "n_dots_seen": 1, "few": [{}]}, white),
+        self.assertFalse(hv._no_preview_line({"ok": False, "method": "bent", "plan_red": True, "n_dots_seen": 0}),
+                         "the plan's own preview is red")
+        self.assertFalse(hv._no_preview_line({"ok": False, "method": "bent", "n_dots_seen": 1, "few": [{}]}),
                          "dots near the plan's preview were checked: they decide, not --model-aim")
 
 
@@ -2231,8 +2261,8 @@ class FewDotsTests(unittest.TestCase):
     tools/harvest_aim.check_few)."""
 
     @staticmethod
-    def read(off=0.005, along=0.2, red=0, **kw):
-        return {"ok": False, "method": "bent", "reason": "only 2 preview dots ...", "few_red": red,
+    def read(off=0.005, along=0.2, **kw):
+        return {"ok": False, "method": "bent", "reason": "only 2 preview dots ...",
                 "few": [{"px": [0, 0], "off_tiles": off, "along_tiles": along, "leg": 0, "sigma_tiles": 0.015}], **kw}
 
     def test_agree(self):
@@ -2241,13 +2271,14 @@ class FewDotsTests(unittest.TestCase):
         ok, msg, info = hv._few_dots_agree(self.read(), o)
         self.assertTrue(ok, msg)
         self.assertEqual(info["few_dots"], 1)
+        # red dots on screen refuse nothing (4 Dec 04:07: 5 "red dots" of orange scenery; the click fired)
+        self.assertTrue(hv._few_dots_agree(self.read(few_red=5), o)[0])
 
     def test_refused(self):
         from . import harvest as hv
         o = hv.options({})
         for d, why in ((self.read(off=0.05), "off the plan's preview by more than 3 sigma"),
                        (self.read(off=0.05, along=4.0), "off by more than 4 tiles x tan 0.5 degree"),
-                       (self.read(red=2), "red dots on the plan's preview"),
                        (self.read(plan_red=True), "the plan's preview is red"),
                        ({"ok": False, "method": "bent", "reason": "no preview dots on screen"}, "no dots"),
                        ({"ok": False, "method": "straight"}, "a straight read")):

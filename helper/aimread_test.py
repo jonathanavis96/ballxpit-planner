@@ -203,6 +203,123 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(len(found), 1)
 
 
+class MapTests(unittest.TestCase):
+    """The game's own pixel -> ground map from five hovers (aimread.probe, harvest_aim.ground_calib): the first pixel of a
+    view no camera was fitted to. The game: the camera model's, zoomed, panned and turned, its numbers float32."""
+
+    @classmethod
+    def setUpClass(cls):
+        import sys
+        from .config import ROOT
+        sys.path.insert(0, os.path.join(ROOT, "tools"))
+        import harvest_aim
+        import harvest_model
+        import numpy
+        cls.ha, cls.hm, cls.np = harvest_aim, harvest_model, numpy
+
+    def setUp(self):
+        self.ha.gv.set_current(None)
+
+    def calib(self, Z=92.99, rows=30, pan=(0, 0, 0), roll=0.0):
+        np, c = self.np, self.hm.load_model()["camera"]
+        base = self.hm.view_calib(self.hm.load_model(), Z, rows)
+        s, k = math.sin(math.radians(roll)), math.cos(math.radians(roll))
+        R = np.array([[k, -s, 0], [s, k, 0], [0, 0, 1.0]]) @ c["R"]
+        H = self.hm.plane_h(c["f"], c["cx"], c["cy"], R, np.add(base["model_camera"], pan))
+        return {**base, "H": H, "Hinv": np.linalg.inv(H)}
+
+    def game(self, calib, x=14.0):
+        ha, T = self.ha, self.ha.TILE
+        la = (x, (ha.LAUNCH_GY - 0.5) * T)
+
+        class G(FakeGame):
+            def call(self, op, payload=b"", timeout=None, **kw):
+                assert op == "mem_aim", op
+                g = ha.to_grid(calib, [self.cursor])[0]
+                m = [aimread.f32(aimread.bits_of((v - 0.5) * T)) for v in g]
+                dx, dy = m[0] - la[0], m[1] - la[1]
+                a = min(160.0, max(20.0, math.degrees(math.atan2(dy, dx))))
+                a = (math.cos(math.radians(a)), math.sin(math.radians(a)))
+                return {"aim_bits": [aimread.bits_of(v) for v in a], "mouse_bits": [aimread.bits_of(v) for v in (*m, 0.0)],
+                        "launcher": [*la, 0.0], "cursor": list(self.cursor), "frames": 3, "waited_ms": 10.0}, b""
+        return G(None), aimread.Reader(G(None), la, lambda s: None), la
+
+    def land(self, calib, x, deg, seed=None, bounds=(8, 0, 24, 30)):
+        """(hovers, found): the job's path through the game's own map (seed None) or from a seed calibration."""
+        ha = self.ha
+        _, rd, _ = self.game(calib, x)
+        if seed is None:
+            pp = [calib["pp"][0], calib["pp"][1]]
+            seed = ha.ground_calib(aimread.probe(rd, ha.probe_pixels()), pp)
+        found = aimread.search(rd, ha.cursor_target(seed, x, deg, bounds), deg,
+                               lambda a: ha.cursor_target(seed, x, a, bounds),
+                               lambda p: ha.neighbour_targets(seed, x, p, aimread.SPIRAL_R, bounds))
+        return len(rd.reads), found
+
+    VIEWS = [dict(), dict(Z=90.0), dict(Z=75.3), dict(Z=59.05, rows=18), dict(pan=(0.4, 0.3, 0)), dict(pan=(-3.0, 2.0, 0)),
+             dict(Z=80.0, pan=(1.0, -1.0, 0.5), roll=3.0)]
+
+    def test_any_view_lands_on_the_plan(self):
+        for v in self.VIEWS:
+            for x, deg in ((11.025, 130.0), (14.0, 75.9), (20.0, 47.3)):
+                b = (8, 0, 24, v.get("rows", 30))
+                best = min(abs(t["angle_error"]) for t in [self.ha.cursor_target(self.calib(**v), x, deg, b)])
+                n, found = self.land(self.calib(**v), x, deg, bounds=b)
+                self.assertLessEqual(abs(found[0]["read_error"]), max(aimread.TOL_DEG, best + 1e-3), (v, x, deg))
+                self.assertLessEqual(n, 5 + aimread.ROUNDS + aimread.SPIRAL_MAX, (v, x, deg))
+
+    def test_map_is_the_games(self):
+        cal = self.calib(pan=(1.0, 1.0, 0.0), roll=2.0)
+        _, rd, _ = self.game(cal)
+        got = self.ha.ground_calib(aimread.probe(rd, self.ha.probe_pixels()))
+        self.assertLess(got["max_px"], 0.05)
+        for px in ((300, 300), (1400, 500), (2300, 1200)):
+            a, b = self.ha.to_grid(got, [px])[0], self.ha.to_grid(cal, [px])[0]
+            self.assertLess(math.hypot(*(a - b)), 1e-3)
+        self.assertLess(self.ha.ground_offset(cal, (1400, 500), [(v - 0.5) * self.ha.TILE
+                                                                for v in self.ha.to_grid(cal, [(1400, 500)])[0]]), 1e-9)
+
+    def test_hovers_only_on_the_safe_screen_in_any_window(self):
+        ha = self.ha
+        for w, h in ((2560, 1440), (1920, 1080), (1600, 900), (3840, 1600), (1280, 1024), (3840, 2160)):
+            ha.gv.set_current(ha.gv.View(w, h))
+            self.addCleanup(ha.gv.set_current, None)
+            px = ha.probe_pixels()
+            self.assertEqual(len(set(px)), 5)
+            for p in px:
+                self.assertTrue(ha._in_box(p, ha.safe_box()), (w, h, p))
+                self.assertFalse(any(ha._in_box(p, b) for b in ha.ui_boxes()), (w, h, p))
+                self.assertEqual(p, ha.gv.current().from_native(*ha.gv.current().to_native(*p)))
+        ha.gv.set_current(None)
+        g, rd, _ = self.game(self.calib())
+        aimread.probe(rd, ha.probe_pixels())   # FakeGame asserts every step is a move
+        self.assertEqual(rd.h.moves, [tuple(p) for p in ha.probe_pixels()])
+
+    def test_a_camera_that_moves_between_the_reads_gives_no_map(self):
+        ha, cal = self.ha, self.calib()
+        pairs = [(p, tuple((v - 0.5) * ha.TILE for v in ha.to_grid(cal, [p])[0])) for p in ha.probe_pixels()]
+        ha.ground_calib(pairs)
+        for k in range(5):
+            bad = list(pairs)
+            bad[k] = (bad[k][0], (bad[k][1][0] + 0.3, bad[k][1][1]))
+            with self.assertRaisesRegex(ValueError, "not one view"):
+                ha.ground_calib(bad)
+        with self.assertRaises(ValueError):
+            ha.ground_calib(pairs[:4])
+        with self.assertRaises(ValueError):
+            ha.ground_calib([pairs[0]] * 5)
+        with self.assertRaises(ValueError):
+            ha.ground_calib([*pairs[:4], (pairs[4][0], (float("nan"), 1.0))])
+
+    def test_off_the_model_is_told_from_a_wrong_layout(self):
+        ok = aimread.decode(answer(60.0))
+        with self.assertRaises(aimread.AimOffModel):
+            aimread.check(ok, LAUNCHER, 64.0)
+        with self.assertRaises(aimread.AimNotCursor) as e:
+            aimread.check(dict(ok, mouse=(0.0, 20.0, 0.0)), LAUNCHER, 64.0)
+        self.assertNotIsInstance(e.exception, aimread.AimOffModel)
+
+
 class ScoreTests(unittest.TestCase):
     BASE = {"gold": 100.0, "wheat": 50.0, "wood": 0.0, "stone": 40.0, "completed": 1.0}
 

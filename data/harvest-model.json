@@ -675,57 +675,5 @@
  ],
  "new_view_rms": 0.025056926425182206,
  "new_view_n": 2,
- "pairs": 45,
- "standard": {
-  "notches_out": 12,
-  "notches_in": 2,
-  "zoom_dist": 59.049000000000014,
-  "wheel_at": [
-   1280,
-   700
-  ],
-  "bounds": [
-   8,
-   0,
-   24,
-   18
-  ],
-  "shows_pit": true,
-  "hidden_under_ui": 0.00297441998810232,
-  "pit_corners_px": [
-   [
-    465.4,
-    1277.3
-   ],
-   [
-    1507.9,
-    1277.0
-   ],
-   [
-    1482.5,
-    203.5
-   ],
-   [
-    559.1,
-    205.2
-   ]
-  ],
-  "guard_camera": [
-   19.839799298094125,
-   -10.592917429847205,
-   50.74614182059313
-  ],
-  "quantisation": {
-   "launches": 444,
-   "pixel_error_max": 0.11516320222622056,
-   "pixel_error_rms": 0.006700899331368026,
-   "within_0.002": 0.9279279279279279,
-   "pixel_error_p95": 0.003312104275501319,
-   "pixel_error_p99": 0.010622398432916532,
-   "deg_per_px_median": 0.05706171644815511,
-   "deg_per_px_max": 0.8398278362465772,
-   "aim_point_tiles_median": 14.459718796686634,
-   "aim_point_tiles_min": 0.9950750443771675
-  }
- }
+ "pairs": 45
 }

@@ -5,6 +5,8 @@
 //! "tiles": [[x, y], ...], "stage": [bool] (default: not planned), "staff": {id: char}, "exclude": [char],
 //! "order": [char] | null, "stock": [[index, units]] | null, "launch": [x, [ax, ay]], "seeds": [u64],
 //! "frames": [seconds] (optional), "rolls": [gold] (optional), "launch_frames": [frame index per worker] (optional),
+//! "launch_sets": [launch_frames, ...] (optional: one run per set and seed, in parallel, instead of "launch_frames"),
+//! "events": [kind] (optional: only these log entries),
 //! "paths": bool (optional),
 //! "fps": f, "frame_dt": f (every frame exactly this long: a fixed frame time), "frame_jitter": f, "frame_double": f, "frame_triple": f, "grid_walls": bool, "exact_f32": bool
 //! (optional field options)}]}.
@@ -23,7 +25,16 @@
 use bxp_engine::geometry::{tkey, Bld, Tiles};
 use bxp_engine::harvest::{self as hs, TraceEv};
 use bxp_engine::town::Town;
+use rayon::prelude::*;
 use serde_json::{json, Value};
+
+/// Every log entry kind ev_json writes, and the one a TraceEv code gives.
+const EV_KINDS: [&str; 12] =
+    ["launch", "hit", "at", "complete", "take", "fort", "gold", "inside", "dir", "tick", "htake", "regrow"];
+
+fn ev_name(kind: u8) -> &'static str {
+    EV_KINDS.get(kind as usize).copied().unwrap_or("inside")
+}
 
 fn ev_json(e: &TraceEv) -> Value {
     match e.kind {
@@ -104,35 +115,54 @@ pub fn cmd_trace(args: &[String]) -> i32 {
         let want_paths = c["paths"].as_bool().unwrap_or(false);
         let frames: Vec<f64> = c["frames"].as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).collect()).unwrap_or_default();
         let rolls: Vec<i64> = c["rolls"].as_array().map(|a| a.iter().filter_map(|x| x.as_i64()).collect()).unwrap_or_default();
-        let launch_frames: Vec<usize> = c["launch_frames"]
+        // a bad entry would move every later worker onto another frame: refused, not skipped
+        let frame_set = |v: &Value| -> Option<Vec<usize>> {
+            v.as_array().map(|a| a.iter().map(|x| x.as_u64().expect("launch_frames: non-negative integers") as usize).collect())
+        };
+        let launch_sets: Vec<Vec<usize>> = match c["launch_sets"].as_array() {
+            Some(a) => a.iter().map(|s| frame_set(s).expect("launch_sets: lists of frames")).collect(),
+            None => vec![frame_set(&c["launch_frames"]).unwrap_or_default()],
+        };
+        // "events": the log entries wanted (a name that is none of them is refused: it would silently give nothing)
+        let events: Option<Vec<String>> = c["events"].as_array().map(|_| strs(&c["events"]));
+        for k in events.iter().flatten() {
+            assert!(EV_KINDS.contains(&k.as_str()), "events: unknown kind {k}");
+        }
+        let alive_force: Vec<(usize, usize, i32)> = c["alive_force"]
             .as_array()
-            // a bad entry would move every later worker onto another frame: refused, not skipped
-            .map(|a| a.iter().map(|x| x.as_u64().expect("launch_frames: non-negative integers") as usize).collect())
+            .map(|a| {
+                a.iter()
+                    .map(|e| (e[0].as_u64().unwrap() as usize, e[1].as_u64().unwrap() as usize, e[2].as_i64().unwrap() as i32))
+                    .collect()
+            })
             .unwrap_or_default();
         let seeds: Vec<u64> =
             c["seeds"].as_array().map(|a| a.iter().filter_map(|x| x.as_u64()).collect()).unwrap_or_else(|| vec![0]);
-        let mut runs = Vec::new();
-        for &seed in &seeds {
-            let mut sc = hs::RunScratch::default();
-            sc.frames = frames.clone();
-            sc.rolls = rolls.clone();
-            sc.launch_frames = launch_frames.clone();
-            sc.alive_force = c["alive_force"]
-                .as_array()
-                .map(|a| {
-                    a.iter()
-                        .map(|e| (e[0].as_u64().unwrap() as usize, e[1].as_u64().unwrap() as usize, e[2].as_i64().unwrap() as i32))
-                        .collect()
-                })
-                .unwrap_or_default();
-            sc.end_frame = c["end_frame"].as_u64().map(|e| e as usize);
-            sc.log = Some(Vec::new());
-            let r = hs::run_full(&p, lx, ax, ay, seed, want_paths, None, &mut sc, None, None);
-            let log: Vec<Value> = sc.log.as_ref().unwrap().iter().map(ev_json).collect();
-            runs.push(json!({"seed": seed, "log": log, "bounces": r.bounces, "took": r.took, "bp": r.bp, "gold": r.gold,
-                             "wall_bounces": r.wall_bounces, "duration": r.duration, "ends": r.ends, "wb": r.wb, "wt": r.wt,
-                             "paths": r.paths, "ttook": r.ttook, "regrown": r.regrown, "ticks": r.ticks}));
-        }
+        let jobs: Vec<(u64, &Vec<usize>)> = seeds.iter().flat_map(|&s| launch_sets.iter().map(move |l| (s, l))).collect();
+        let runs: Vec<Value> = jobs
+            .par_iter()
+            .map(|&(seed, set)| {
+                let mut sc = hs::RunScratch::default();
+                sc.frames = frames.clone();
+                sc.rolls = rolls.clone();
+                sc.launch_frames = set.clone();
+                sc.alive_force = alive_force.clone();
+                sc.end_frame = c["end_frame"].as_u64().map(|e| e as usize);
+                sc.log = Some(Vec::new());
+                let r = hs::run_full(&p, lx, ax, ay, seed, want_paths, None, &mut sc, None, None);
+                let log: Vec<Value> = sc
+                    .log
+                    .as_ref()
+                    .unwrap()
+                    .iter()
+                    .filter(|e| events.as_ref().is_none_or( |k| k.iter().any(|n| n == ev_name(e.kind))))
+                    .map(ev_json)
+                    .collect();
+                json!({"seed": seed, "log": log, "bounces": r.bounces, "took": r.took, "bp": r.bp, "gold": r.gold,
+                       "wall_bounces": r.wall_bounces, "duration": r.duration, "ends": r.ends, "wb": r.wb, "wt": r.wt,
+                       "paths": r.paths, "ttook": r.ttook, "regrown": r.regrown, "ticks": r.ticks})
+            })
+            .collect();
         out.push(json!({"crew": crew.iter().map(|w| w.ch.clone()).collect::<Vec<_>>(), "clock0": p.clock0, "held": p.held,
                         "need": p.need, "walls": field.walls, "runs": runs}));
     }

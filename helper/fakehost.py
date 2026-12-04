@@ -314,13 +314,12 @@ class FakeHost(NativeFiles, Host):
             # game's preview instead, from the save's launcher at aim127's angle, through the model's camera of this
             # view: the simulator's StartLine + BounceLine in this save's town (engine.Preview; red by
             # the game's rule), 3-px dots every 0.2 tile (aim127: 15 px apart at 15:26), up to 3.4 tiles
-            import harvest_model as hm
             a = np.asarray(im).copy()
             pink = np.all(np.abs(a.astype(int) - ha.DOT_RGB) < 45, axis=-1)
             a[pink] = 0
             im = Image.fromarray(a)
             d = ImageDraw.Draw(im)
-            cal = hm.view_calib(hm.load_model(), self.zoom, self.rows())
+            cal = self.view_calib()
             x, _ = sl.current_launch(root)
             # aim127's angle, or (preview_follows_cursor) the angle the cursor aims at through this camera, the
             # pretend game's own: the direction from the launcher to where the cursor's ray meets the ground
@@ -354,6 +353,18 @@ class FakeHost(NativeFiles, Host):
         return _png(im)
 
     PREVIEW_ANGLE = 126.49593189633657  # the preview line of aim127 (what the game recorded for that launch)
+
+    def view_calib(self):
+        """The calibration of the pretend game's camera in the view it is in (self.zoom, self.pan)."""
+        import numpy as np
+        import harvest_model as hm
+        model = hm.load_model()
+        cal = hm.view_calib(model, self.zoom, self.rows())
+        if any(self.pan):
+            c = model["camera"]
+            H = hm.plane_h(c["f"], c["cx"], c["cy"], c["R"], np.add(cal["model_camera"], self.pan))
+            cal = {**cal, "H": H, "Hinv": np.linalg.inv(H)}
+        return cal
 
     def current_camera(self):
         """The pretend harvest camera (harvest_camera.fit coordinates)."""
@@ -433,12 +444,11 @@ class FakeHost(NativeFiles, Host):
         sys.path.insert(0, os.path.join(ROOT, "tools"))
         import harvest_aim as ha
         import harvest_camera as hc
-        import harvest_model as hm
         import save_layout as sl
         x, _ = sl.current_launch(_parsed(open(self.meta(), "rb").read()))
         cal = ha.load_calib()
-        if self.zoom is not None:  # the model's camera of that view (the pan is the job's guard's)
-            cal = hm.view_calib(hm.load_model(), self.zoom, self.rows())
+        if self.zoom is not None:  # the model's camera of that view, panned
+            cal = self.view_calib()
         elif self.camera is not None:
             cal = hc.frame_calib(hc.load_camera(), self.camera, cal)
         g = ha.to_grid(cal, [self.cursor])[0]
@@ -534,6 +544,9 @@ class FakeHost(NativeFiles, Host):
                     with open(self.meta(), "wb") as f:
                         f.write(new)
             elif op == "aim_is":
+                if self.screen != "harvest":
+                    out["stopped"] = "aim-changed the game left harvest mode (state 0)"
+                    break
                 now = self.game_aim()[0]
                 if [aimread.bits_of(v) for v in now] != [int(st[1]), int(st[2])]:
                     out["stopped"] = "aim-changed to " + " ".join(f"{v:.9g}" for v in now)

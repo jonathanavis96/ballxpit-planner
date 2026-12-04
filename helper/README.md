@@ -172,8 +172,8 @@ One job at a time: a second apply or restore while one runs gets `409`.
 camera from the frame's wheat fields, check the worker order the game loaded against the plan, put the cursor on the far point of the aim ray, read the dotted preview back from one
 screenshot (launcher x within 0.1 tile, angle within max(0.5, 2.5 sigma) degrees; once more from the next pixel on the
 ray when it has too few dots; a preview with only 1-2 dots near the plan's predicted one, as a tight first leg gives,
-is aimed by the camera model when those dots agree with it within 3 sigma or the angle tolerance, the plan's preview
-is white and no red dot lies on it: `check.aimed_by` says "bent fit" or "model, N dots agree"), click without moving
+is aimed by the camera model when those dots agree with it within 3 sigma or the angle tolerance, and the plan's
+predicted preview is white: `check.aimed_by` says "bent fit" or "model, N dots agree"), click without moving
 the cursor,
 wait for the summary, close it, and read the launch the game recorded and the resources gathered from the save.
 Before that the job reads, from the running game's memory (read-only: nothing is written or injected), the aim the game

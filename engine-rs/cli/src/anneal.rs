@@ -55,7 +55,7 @@ use std::time::Instant;
 /// opts frame_dt, a fixed frame time (ScoreCtx.frame_dt).
 pub(crate) fn cmd_caps() -> i32 {
     println!("{}", json!({"protocol": PROTOCOL, "rules": RULES, "multi_seed": true, "strategy_seeds": seed_hook::AVAILABLE, "named_seeds": seed_hook::AVAILABLE,
-        "frame_rate": true, "frame_dt": true, "zone_seeds": seed_hook::AVAILABLE, "ruin": true, "preview": 1}));
+        "frame_rate": true, "frame_dt": true, "zone_seeds": seed_hook::AVAILABLE, "ruin": true, "seed_temp": true, "preview": 1}));
     0
 }
 
@@ -143,6 +143,12 @@ fn ctx_of(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, o: &Value, launch: &
         ctx.aim_x.set(Some(x)); // world units, as layout.py's CONF
     }
     let mut ctx = ctx;
+    // layout.py's opts scripted_runs (economy.DEFAULT_OPTS, 8): the search's simulated harvests per evaluation in
+    // scripted aim; RuleOpts does not read it, so a request that asks for more (16, 24: the noise study, 3 Dec) sets it here
+    if let Some(sr) = o.get("scripted_runs").and_then(|x| x.as_u64()).filter(|x| *x > 0) {
+        let hr = bxp_engine::economy::opts_with(&ctx.opts).harvest_runs;
+        ctx.runs_override.set(Some((hr, sr as usize)));
+    }
     ctx.reuse = o.get("reuse").and_then(|x| x.as_bool()).unwrap_or(true);
     ctx.screen = o.get("screen").and_then(|x| x.as_bool()).unwrap_or(true);
     // the search's pocket guard (layout.py's CONF opts pocket_guard): search.rs Scorer::traps -> pocket::guard_traps
@@ -210,6 +216,12 @@ fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog
             keep_bests: rq["keep_bests"].as_u64().unwrap_or(40) as usize,
             keep_clean: rq["keep_clean"].as_u64().unwrap_or(20) as usize,
             repair: Some(bxp_engine::score::repair_info(&ctx, &start)),
+            // a seed's own temperatures (opts t0 / t1, caps seed_temp): layout.py's polish seeds anneal the save's own
+            // layout at a low temperature (local moves only); the others keep the defaults
+            t0: f("t0").filter(|t| *t > 0.0).unwrap_or(AnnealOpts::default().t0),
+            t1: f("t1").filter(|t| *t > 0.0).unwrap_or(AnnealOpts::default().t1),
+            // the noise study (3 Dec): re-check the best state on the 64-run check every N iterations (opts check_every)
+            check_every: o.get("check_every").and_then(|x| x.as_u64()).unwrap_or(0),
             // the game's launch rule inside the search (no red aim preview), the same check as the final pick's
             launch_rule: if sim { Some(bxp_engine::rules::launch_rule(&ctx, &start, &tiles, Some(launch.clone()))) } else { None },
             ruin: {
@@ -250,6 +262,10 @@ fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog
         if lay::screen_of(&ctx, None).is_some() {
             extra += &format!("; screen rejected {} of {} scored trials", r.screened, r.screened + r.full_evals);
         }
+    }
+    if r.checks.0 > 0 {
+        extra += &format!("; {} checks on {} harvests, check-best {}", r.checks.0, bxp_engine::sim::CHECK_RUNS,
+                          r.checks.1.map(|c| py_fmt_f(c, 1)).unwrap_or_default());
     }
     if r.start_reaimed || r.red_rejected > 0 {
         extra += &format!("; red-preview launch rule: {} trials met a red launch (re-aimed or rejected){}", r.red_rejected, if r.start_reaimed { ", start launch re-aimed" } else { "" });

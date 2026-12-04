@@ -28,6 +28,7 @@ MODEL_DEG = 3.0        # a read farther than this from the camera model's aim at
 SELF_DEG = 0.02        # the aim against the direction launcher -> _mousePos the game made it from
 CLAMP = (20.0, 160.0)  # BallMgr.ClampAimDir: at its ends the aim is not the cursor's direction
 LAUNCH_TOL = 0.12      # world units: the launcher read against the one the save put there (0.1 tile)
+GROUND_TILES = 0.03   # the model's ground point of a pixel this far from the game's: its own map is read and used instead
 SCORE_TOL = 0.15       # clearly worse: the forecast index this much below the plan's
 SCORE_RUNS = 48
 SCORE_SECS = 20        # a forecast slower than this is dropped, and no more are made
@@ -44,6 +45,16 @@ class AimUnavailable(AimError):
 class AimNotCursor(AimUnavailable):
     """What is read is not the aim of this cursor: the layout moved, or the game aims by a gamepad. The camera model aims,
     and only a full fit of the drawn preview may launch."""
+
+
+class AimOffModel(AimNotCursor):
+    """A consistent read far from the camera model's aim at that pixel: not this cursor's aim, or the model's camera is not
+    the game's. The game's own pixel -> ground map tells which (probe)."""
+
+
+class AimOffGround(AimOffModel):
+    """The game's cursor position is not where the camera model has that pixel's ground: the aim is this cursor's, the
+    model's camera is off (Reader.ground)."""
 
 
 def f32(bits):
@@ -105,7 +116,7 @@ def check(r, launcher, model_deg=None):
             raise AimNotCursor(f"the aim {a:.4f} is not the direction to the game's cursor position ({made:.4f}): a gamepad "
                            "used last, the left trigger held, or the layout does not fit this game")
     if model_deg is not None and abs(a - model_deg) > MODEL_DEG:
-        raise AimNotCursor(f"the aim {a:.4f} is {a - model_deg:+.4f} degrees from the camera model's {model_deg:.4f} at this "
+        raise AimOffModel(f"the aim {a:.4f} is {a - model_deg:+.4f} degrees from the camera model's {model_deg:.4f} at this "
                        "pixel: not this cursor's aim")
     return r
 
@@ -116,7 +127,13 @@ class Reader:
     def __init__(self, h, launcher, sleep):
         self.h, self.launcher, self.sleep = h, launcher, sleep
         self.last = None    # the last settled read (None: the cursor was moved by something else since)
+        self.ground = None  # (px, mouse) -> tiles between the model's ground point and the game's (at's check), or None
+        self.map_failed = False   # the game's own map could not be read (the job: not tried again)
         self.reads = []     # every hover, in order: {"px", "angle_deg", "bits", "mouse", ...} (the job keeps them)
+
+    def check_now(self):
+        """The game's aim as it is now, checked (AimError): harvest mode, settled, and the cursor's. Moves nothing."""
+        return check(call(self.h), self.launcher)
 
     def at(self, px, model_deg=None):
         """px: a canonical point of the picture (tools/game_view.py: whole pixels at a 2560 x 1440 window)."""
@@ -141,6 +158,9 @@ class Reader:
             if max(abs(a - b) for a, b in zip(want, before["cursor"])) > SAME_PX:
                 raise AimNotCursor(f"the game's cursor position did not follow the mouse to {want}")
         check(r, self.launcher, model_deg)
+        off = self.ground(px, r["mouse"]) if self.ground and model_deg is not None else 0.0
+        if off > GROUND_TILES:
+            raise AimOffGround(f"the game's cursor position at {px} is {off:.2f} tile from the camera model's")
         if before["cursor"] == want and r["bits"] != before["bits"]:
             raise AimError(f"the aim at {want} changed between two reads without a move: the camera is moving")
         self.last = r
@@ -191,6 +211,13 @@ def search(reader, start, plan_deg, retarget=None, neighbours=None, tol=TOL_DEG,
             if not more and abs(best()["read_error"]) <= tol:
                 break
     return sorted(got.values(), key=lambda t: abs(t["read_error"]))
+
+
+def probe(reader, pixels):
+    """[(px, (world x, world y)), ...]: the game's ground point of the cursor at each pixel, every read checked as an aim
+    is (check: the aim is the direction from the launcher to that point), without a camera model. Hovers only."""
+    reader.last = None   # the cursor was parked or the view turned since the last read
+    return [(tuple(px), tuple(float(v) for v in reader.at(px)["mouse"][:2])) for px in pixels]
 
 
 def index(fc, base):

@@ -610,6 +610,12 @@ fn frag_grid(om: &[i32], is_tile: &[u8], wd: usize) -> i64 {
 }
 
 impl<'a> Scorer for FastScore<'a> {
+    fn check(&mut self, l: &[Bld], base: &[Bld], launch: Option<&crate::town::Launch>) -> Option<f64> {
+        let ln = launch.cloned().unwrap_or_else(|| self.launch.clone());
+        Some(crate::sim::with_runs(self.ctx, Some(crate::sim::CHECK_RUNS), None, || {
+            crate::score::total_score(self.ctx, l, self.tiles, base, &ln).0
+        }))
+    }
     fn update(&mut self, l: &[Bld], idxs: &[usize]) {
         self.update_impl(l, idxs);
     }

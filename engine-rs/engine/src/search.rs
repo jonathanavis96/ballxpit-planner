@@ -23,6 +23,11 @@ pub trait Scorer {
     fn total(&mut self, l: &[Bld], subset: Option<&[usize]>) -> f64;
     /// The launch the score simulates.
     fn set_launch(&mut self, _l: &Launch) {}
+    /// The independent check's score of l (layout.check_score: CHECK_RUNS harvests, seed CHECK_SEED) at `launch`
+    /// (None: the scorer's), for AnnealOpts.check_every. None: this scorer cannot check.
+    fn check(&mut self, _l: &[Bld], _base: &[Bld], _launch: Option<&Launch>) -> Option<f64> {
+        None
+    }
     /// The search accepted the last scored state (a scorer that reuses runs keeps them).
     fn accept(&mut self) {}
     /// True when total(subset) screens on reused runs (FastScore with the run cache).
@@ -216,11 +221,15 @@ pub struct AnnealOpts {
     pub launch_rule: Option<LaunchRule>,
     /// Ruin-and-recreate moves (zones.rs): None keeps the loop's draws exactly as before (parity with layout.search).
     pub ruin: Option<crate::zones::RuinOpts>,
+    /// Re-check the best state on the independent check (Scorer::check) at most every this many iterations, and hand
+    /// the check-best back as one more of `bests` (noise study, 3 Dec: the search's 8-run score ranks a packed town's
+    /// states differently from the 64-run check). 0: off.
+    pub check_every: u64,
 }
 
 impl Default for AnnealOpts {
     fn default() -> Self {
-        AnnealOpts { seed: 1, iters: None, seconds: None, t0: 30.0, t1: 0.3, movable: None, progress_ms: 250.0, abort: None, tune: None, screen: None, keep_bests: 0, repair: None, keep_clean: 0, launch_rule: None, ruin: None }
+        AnnealOpts { seed: 1, iters: None, seconds: None, t0: 30.0, t1: 0.3, movable: None, progress_ms: 250.0, abort: None, tune: None, screen: None, keep_bests: 0, repair: None, keep_clean: 0, launch_rule: None, ruin: None, check_every: 0 }
     }
 }
 
@@ -264,6 +273,8 @@ pub struct AnnealResult {
     pub clean: usize,
     /// Ruin-and-recreate trials made and accepted, block moves made and accepted (0 without AnnealOpts.ruin).
     pub ruin: [u64; 4],
+    /// Checks made with check_every, and the check-best's check score (None: off or never checked).
+    pub checks: (u64, Option<f64>),
 }
 
 /// Buildings b wants to be near (layout.partners).
@@ -544,6 +555,18 @@ pub fn anneal<'s>(
     let mut last_report = 0.0;
     let mut sent_best = f64::NAN; // best_s of the last report that carried the layout
     let mut i: u64 = 0;
+    // check_every: the check-best state (layout, check score, search score, launch)
+    let mut cbest: Option<(Vec<Bld>, f64, f64, Option<Launch>)> = None;
+    let (mut n_checks, mut last_check, mut checked_s) = (0u64, 0u64, f64::NAN);
+    let check_best = |scorer: &mut Box<dyn Scorer + 's>, b: &[Bld], s: f64, l: &Option<Launch>,
+                      cbest: &mut Option<(Vec<Bld>, f64, f64, Option<Launch>)>, n: &mut u64| {
+        if let Some(c) = scorer.check(b, base, l.as_ref()) {
+            *n += 1;
+            if cbest.as_ref().map(|x| c > x.1).unwrap_or(true) {
+                *cbest = Some((b.to_vec(), c, s, l.clone()));
+            }
+        }
+    };
     let mut temp = t0;
     loop {
         let el = now_ms() - t_start;
@@ -576,6 +599,11 @@ pub fn anneal<'s>(
                 found: (best_s != sent_best).then(|| (best.clone(), best_l.clone())),
             });
             sent_best = best_s;
+        }
+        if opts.check_every > 0 && i >= last_check + opts.check_every && best_s != checked_s {
+            check_best(&mut scorer, &best, best_s, &best_l, &mut cbest, &mut n_checks);
+            checked_s = best_s;
+            last_check = i;
         }
         temp = t0 * (t1 / t0).powf(frac);
         i += 1;
@@ -956,6 +984,15 @@ pub fn anneal<'s>(
             }
         }
     }
+    if opts.check_every > 0 && best_s != checked_s {
+        check_best(&mut scorer, &best, best_s, &best_l, &mut cbest, &mut n_checks);
+    }
+    let cb_score = cbest.as_ref().map(|x| x.1);
+    if let Some((l, _, s, ln)) = cbest {
+        if l != best {
+            bests.push((l, s, ln)); // one more candidate for the final pick (it checks every one again)
+        }
+    }
     let elapsed_ms = now_ms() - t_start;
     on_progress(&AnnealProgress {
         iters: i,
@@ -982,6 +1019,7 @@ pub fn anneal<'s>(
         start_reaimed,
         launch_rule_off,
         ruin: n_ruin,
+        checks: (n_checks, cb_score),
         bests: bests.into_iter().chain(clean).collect(),
     }
 }

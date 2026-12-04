@@ -4,7 +4,8 @@ expected aim error.
 
 Usage:
     python3 tools/harvest_model.py refit [--write]      # fit the model on every exact pair, leave each launch out
-    python3 tools/harvest_model.py report [--json]      # the standard view, its expected aim error, quantisation
+    python3 tools/harvest_model.py report [--json]      # the town's standard view, its expected aim error, quantisation
+    (refit, report: --bounds gx0 gy0 gx1 gy1 names the town; without it, the town of the last logged harvest)
     python3 tools/harvest_model.py selftest
 
 Why (notes/harvest-aim.md, "The standard view"). The per-frame camera fit (tools/harvest_camera.py) finds the zoom
@@ -37,9 +38,11 @@ the recorded line (DOT_SIGMA). Each launch is then left out and predicted from t
 the RMS of those errors is the expected aim error there. A view whose pairs do not fit (a fitted residual over
 RESID_MAX) is reported as such, the others are still written: the old all-or-nothing guard refused the whole refit
 when one zoom disagreed. Two things do stop a write (the old model is kept and the refusal printed to stderr, `refused`
-in the summary; `refit --write --force` overrides): the standard view's own pairs fitting worse than RESID_MAX, and the
-new model turning the standard view's aim more than AIM_SHIFT_MAX from the old one (aim_shift). The model file is
-written atomically (a temp file in the same folder, then os.replace).
+in the summary; `refit --write --force` overrides): the harvested view's own pairs fitting worse than RESID_MAX, and the
+new model turning that view's aim more than AIM_SHIFT_MAX from the old one (aim_shift). The harvested view is the one
+the job aimed in (standard_view of that town's pit, or the view it accepts too): nothing stores a standard view, so a
+town that grows is never checked at the view of the smaller one. The model file is written atomically (a temp file in
+the same folder, then os.replace).
 
 Outliers (log_pair): a harvest's pair whose measured aim error is far above its view's leave-one-out max
 (quarantine_limit) goes to data/harvest-aim-quarantine.jsonl with the reason instead of the aim log, so the refit
@@ -337,10 +340,11 @@ def guard_line(obs, cam=None):
             "frames": len(G)}
 
 
-def refit(write=False, quiet=False, loo=True, log_path=None, obs_path=None, force=False):
+def refit(write=False, quiet=False, loo=True, log_path=None, obs_path=None, force=False, view=None):
     """Fit the model on every exact pair (and the wheat and dot observations), leave each launch out, and report per
-    view. With write, store data/harvest-model.json (the standard view kept) unless write_guard refuses (then
-    "refused" says why; force writes anyway). Returns the summary."""
+    view. With write, store data/harvest-model.json unless write_guard refuses at `view`, the view of the town harvested
+    (standard_view's, the job's; default last_view: the last logged harvest's): then "refused" says why; force writes
+    anyway. Returns the summary."""
     say = (lambda *a: None) if quiet else print
     pairs = log_pairs(log_path)
     obs = load_obs(obs_path)
@@ -397,9 +401,8 @@ def refit(write=False, quiet=False, loo=True, log_path=None, obs_path=None, forc
         old = json.load(open(MODEL_PATH)) if os.path.exists(MODEL_PATH) else {}
         out = {"about": "tools/harvest_model.py refit: the game's harvest camera (see that file's docstring)",
                **{k: summary[k] for k in ("camera", "guard_line", "views", "pair_residuals_deg", "new_view_rms",
-                                          "new_view_n", "pairs")},
-               "standard": old.get("standard")}
-        why = write_guard(old, out)
+                                          "new_view_n", "pairs")}}
+        why = write_guard(old, out, view or last_view(log_path))
         summary["write_guard"] = why
         if why["refuse"] and not force:
             summary["refused"] = "; ".join(why["refuse"])
@@ -442,23 +445,33 @@ def aim_shift(old, new, Z, bounds, step_x=2.0, step_a=10.0, reach=8.0):
     return worst, float(np.linalg.norm(view_camera(new, Z, rows) - view_camera(old, Z, rows)))
 
 
-def write_guard(old_raw, new_raw):
-    """Should a refit be written? Refused when the standard view's own pairs fit worse than RESID_MAX or the new model
-    turns the standard view's aim more than AIM_SHIFT_MAX from the old one. {"refuse": [reasons], ...}."""
-    out = {"refuse": []}
-    st = (old_raw or {}).get("standard") or {}
-    Z = st.get("zoom_dist")
-    if Z is None:
+def write_guard(old_raw, new_raw, view):
+    """Should a refit be written? view: the view of the town harvested (zoom_dist, rows, bounds: standard_view's, or the
+    job's), any pit size. Refused when that view's own pairs (and those of the zoom it was aimed at, view["aim_zoom"])
+    fit worse than RESID_MAX or the new model turns the aim at either zoom more than AIM_SHIFT_MAX from the old one; and, as nothing
+    can be checked then, when the view or its pit is not known. {"refuse": [reasons], "view": its key, ...}."""
+    out = {"refuse": [], "view": None}
+    if not (old_raw or {}).get("camera"):
+        return out  # the first model: nothing to turn from
+    Z = (view or {}).get("zoom_dist")
+    bounds = (view or {}).get("bounds")
+    if Z is None or not bounds:
+        out["refuse"].append("the pit of the town harvested is not known, so its view cannot be checked (refit --bounds "
+                             "gx0 gy0 gx1 gy1)")
         return out
-    vd = new_raw["views"].get(zkey(Z, st.get("rows")))
-    if vd and vd["fit_max"] > RESID_MAX:
-        out["refuse"].append(f"the standard view's pairs fit worse than {RESID_MAX} degrees ({vd['fit_max']:.4f})")
-    if old_raw.get("camera") and st.get("bounds"):
-        shift, moved = aim_shift(_as_model(old_raw), _as_model(new_raw), Z, st["bounds"])
-        out.update(aim_shift_deg=shift, camera_moved_tiles=moved)
-        if shift > AIM_SHIFT_MAX:
-            out["refuse"].append(f"the new model turns the standard view's aim by up to {shift:.3f} degrees (limit "
-                                 f"{AIM_SHIFT_MAX}; its camera moved {moved:.3f} tile)")
+    rows = pit_rows(bounds)
+    out["view"] = zkey(Z, rows)
+    zooms = [Z] if abs((view.get("aim_zoom") or Z) - Z) < 1e-9 else [Z, view["aim_zoom"]]
+    for key in dict.fromkeys(zkey(z, rows) for z in zooms):
+        vd = new_raw["views"].get(key)
+        if vd and vd["fit_max"] > RESID_MAX:
+            out["refuse"].append(f"the pairs of the harvested view {key} fit worse than {RESID_MAX} degrees "
+                                 f"({vd['fit_max']:.4f})")
+    shift, moved = max(aim_shift(_as_model(old_raw), _as_model(new_raw), z, bounds) for z in zooms)
+    out.update(aim_shift_deg=shift, camera_moved_tiles=moved)
+    if shift > AIM_SHIFT_MAX:
+        out["refuse"].append(f"the new model turns the aim at the harvested view {out['view']} by up to {shift:.3f} "
+                             f"degrees (limit {AIM_SHIFT_MAX}; its camera moved {moved:.3f} tile)")
     return out
 
 
@@ -802,73 +815,90 @@ def _at_view(r, Z, rows=None):
             and zkey(Z, v.get("rows")) == zkey(Z, rows))
 
 
-def current_aim_error(model=None, log_path=None, recent=5):
-    """The script's current aim error at the standard view, for the layout search's scripted trap check: the larger
-    of the model's leave-one-out RMS there and the RMS of the last `recent` harvests' measured errors at that view
-    (the recorded angle minus the angle the job's pixel was to aim). Returns {"deg", "known", "uncalibrated",
-    "loo_rms", "measured_rms", "measured", "quarantined_recent", "source", "view"}.
+def _wheeled_to(r, Z, rows=None):
+    """Was this log line's harvest in the view at ZoomDist Z, whatever zoom its pixel was picked through (view_zoom: the
+    view, when that was the fitted zoom)?"""
+    v = r.get("view") or {}
+    return _at_view({"view": {**v, "zoom_dist": v.get("view_zoom") or v.get("zoom_dist")}}, Z, rows)
 
-    "deg" is None (known False) when nothing says how good the aim is (no standard view, no leave-one-out error and no
-    measured harvest) or when one of the view's recent harvests was quarantined: a caller treats None as unknown, the
-    worst case, never as 0 (search_aim_error does). "uncalibrated": the standard view has no pair of its own yet."""
+
+def last_view(log_path=None):
+    """The view of the last harvest that was logged (or quarantined): {"zoom_dist", "rows", "key", "bounds"}, the view
+    the job wheeled to; bounds None for a line from before they were logged. None when no line has a view."""
+    got = [(r.get("time") or "", k, r) for k, r in enumerate(_lines(log_path or ha.AIM_LOG_PATH)
+                                                             + _lines(quarantine_path(log_path)))
+           if (r.get("view") or {}).get("zoom_dist") is not None]
+    if not got:
+        return None
+    v = max(got, key=lambda t: t[:2])[2]["view"]
+    Z = v.get("view_zoom") or v["zoom_dist"]  # view_zoom: the pixel was picked through the fitted zoom (zoom_dist)
+    return {"zoom_dist": Z, "rows": v.get("rows"), "key": zkey(Z, v.get("rows")), "bounds": v.get("bounds"),
+            "notches_in": v.get("notches_in")}
+
+
+def measured_view(model, bounds):
+    """standard_view of a pit, with its pixel quantisation."""
+    sv = standard_view(model, bounds)
+    return {**sv, "quantisation": quantisation(model, sv["zoom_dist"], bounds)}
+
+
+def current_aim_error(model=None, log_path=None, recent=5, view=None):
+    """The script's current aim error at a town's view, for the layout search's scripted trap check: the larger of the
+    model's leave-one-out RMS there and the RMS of the last `recent` harvests' measured errors at that view (the
+    recorded angle minus the angle the job's pixel was to aim). view: standard_view(model, town_bounds), of the town the
+    number is for; default the last harvested town's (last_view). Returns {"deg", "known", "uncalibrated", "loo_rms",
+    "measured_rms", "measured", "quarantined_recent", "source", "view"}.
+
+    "deg" is None (known False) when nothing says how good the aim is (no view, no leave-one-out error and no measured
+    harvest) or when one of the view's recent harvests was quarantined: a caller treats None as unknown, the worst case,
+    never as 0 (search_aim_error does). "uncalibrated": the view has no pair of its own yet."""
     model = model or load_model()
-    st = model.get("standard") or {}
-    Z = st.get("zoom_dist")
+    view = view or last_view(log_path) or {}
+    Z = view.get("zoom_dist")
     if Z is None:
-        return {"deg": None, "known": False, "uncalibrated": True,
-                "source": "no standard view in data/harvest-model.json"}
-    rows = st.get("rows") or (pit_rows(st["bounds"]) if st.get("bounds") else None)
+        return {"deg": None, "known": False, "uncalibrated": True, "view": None,
+                "source": "no view: no town given and no harvest logged"}
+    rows = view.get("rows")
+    if rows is None and view.get("bounds"):
+        rows = pit_rows(view["bounds"])
     exp = expected_error(model, Z, rows)
     lines = _lines(log_path or ha.AIM_LOG_PATH)
-    at = [r for r in lines if _at_view(r, Z, rows) and r.get("aim_error_deg") is not None]
+    at = [r for r in lines if _wheeled_to(r, Z, rows) and r.get("aim_error_deg") is not None]
     meas = [float(r["aim_error_deg"]) for r in reversed(at)][:recent]
     # a quarantined harvest at this view since the oldest of those: the aim there is in doubt
     since = min((r.get("time") or "" for r in at[-recent:]), default="")
-    quar = [r for r in _lines(quarantine_path(log_path)) if _at_view(r, Z, rows) and (r.get("time") or "") >= since]
+    quar = [r for r in _lines(quarantine_path(log_path)) if _wheeled_to(r, Z, rows) and (r.get("time") or "") >= since]
     mrms = float(np.sqrt(np.mean(np.square(meas)))) if meas else None
     cands = [v for v in (exp.get("loo_rms"), mrms) if v is not None]
-    q = st.get("quantisation") or {}
     vd = (model.get("views") or {}).get(zkey(Z, rows)) or {}
     deg = max(cands) if cands and not quar else None
     if quar:
-        src = (f"{len(quar)} recent harvest(s) at the standard view quarantined ({quar[-1]['quarantined']['reason']}): "
+        src = (f"{len(quar)} recent harvest(s) at {zkey(Z, rows)} quarantined ({quar[-1]['quarantined']['reason']}): "
                "unknown until it is checked")
     elif deg is None:
-        src = "no leave-one-out error and no measured harvest at the standard view: unknown"
+        src = f"no leave-one-out error and no measured harvest at {zkey(Z, rows)}: unknown"
     else:
-        src = "max(leave-one-out RMS, RMS of the last harvests at the standard view)"
+        src = f"max(leave-one-out RMS, RMS of the last harvests) at {zkey(Z, rows)}"
     return {"deg": deg, "known": deg is not None, "uncalibrated": not vd.get("pairs"),
             "loo_rms": exp.get("loo_rms"), "loo_source": exp.get("source"),
             "measured_rms": mrms, "measured": meas, "quarantined_recent": len(quar),
-            "pixel_error_max": q.get("pixel_error_max"), "view": zkey(Z, rows), "notches_in": st.get("notches_in"),
-            "source": src}
+            "view": zkey(Z, rows), "notches_in": view.get("notches_in"), "source": src}
 
 
-def search_aim_error(model=None, log_path=None, worst=SEARCH_WORST_DEG):
-    """The aim error (degrees) the layout search's scripted check should assume: current_aim_error's when known,
-    else `worst` (never 0). Returns (deg, current_aim_error's dict)."""
+def search_aim_error(model=None, log_path=None, worst=SEARCH_WORST_DEG, view=None):
+    """The aim error (degrees) the layout search's scripted check should assume at `view` (as current_aim_error):
+    current_aim_error's when known, else `worst` (never 0). Returns (deg, current_aim_error's dict)."""
     try:
-        e = current_aim_error(model, log_path)
+        e = current_aim_error(model, log_path, view=view)
     except (OSError, ValueError, KeyError) as ex:
         e = {"deg": None, "known": False, "source": f"the model could not be read: {ex}"}
     return (e["deg"] if e.get("deg") is not None else worst), e
 
 
-def set_standard(bounds, write=True, quiet=False):
-    """Pick the standard view for these pit bounds, measure its pixel quantisation, store it in the model file."""
-    model = load_model()
-    sv = standard_view(model, bounds)
-    sv["quantisation"] = quantisation(model, sv["zoom_dist"], bounds)
-    model_raw = json.load(open(MODEL_PATH))
-    model_raw["standard"] = sv
-    if write:
-        write_json_atomic(MODEL_PATH, model_raw)
-    if not quiet:
-        print(json.dumps(sv, indent=1))
-    return sv
-
-
 # ------------------------------------------------------------------------------------------------ selftest
+
+SELFTEST_PITS = {18: (8, 0, 24, 18), 30: (8, 0, 24, 30)}  # the town's pits of 2-3 December and of 4 December
+
 
 def selftest():
     fails = 0
@@ -910,7 +940,7 @@ def selftest():
             + (f", leave-one-out RMS {d['loo_rms']:.4f}" if d.get("loo_rms") is not None else ""))
     # the model's homography and its ray cast agree (view_calib is what the job aims with)
     c = model["camera"]
-    st = model["standard"]
+    st = standard_view(model, SELFTEST_PITS[18])
     cal = view_calib(model, st["zoom_dist"])
     P = np.array([[400.0, 1200.0], [1280.0, 789.0], [2200.0, 300.0]])
     g1 = ha.to_grid(cal, P)
@@ -927,9 +957,9 @@ def selftest():
     gl = model["guard_line"]
     rep(gl["max_across"] < GUARD_PAN / 2 and gl["max_along"] < GUARD_ZOOM / 2,
         f"guard line: {gl['frames']} frames within {gl['max_across']:.3f} across and {gl['max_along']:.3f} along")
-    # the standard view shows the pit (stored bounds) and the job's steps reach it
-    sv = standard_view(model, st["bounds"])
-    rep(sv["notches_in"] == st["notches_in"] and sv["shows_pit"],
+    # the standard view shows the pit and the job's steps reach it
+    sv = st
+    rep(sv["notches_in"] == 2 and sv["shows_pit"],
         f"standard view for pit {st['bounds']}: {sv['notches_in']} notches in (ZoomDist {sv['zoom_dist']:.2f}), "
         f"{sv['hidden_under_ui'] * 100:.1f}% of the pit under a UI panel")
     steps = wheel_steps(sv)
@@ -957,8 +987,8 @@ def selftest():
         f"{moved['C1526']:.1e} tile, S within {moved['S']:.1e}, principal point within {moved['pp']:.1e} px"
         + ("" if len(pairs) == len(stored) else f" ({len(stored) - len(pairs)} of the model's pairs are no longer "
            "pairs in the aim log (excluded since?): the model is stale, refit it"))
-    e = current_aim_error(model)
-    rep(e["deg"] is not None, f"current aim error {e['deg']} degrees ({e['loo_source']}; measured {e['measured']})")
+    e = current_aim_error(model, view=st)
+    rep(e["deg"] is not None and e["view"] == st["key"], f"current aim error {e['deg']} degrees ({e['loo_source']}; measured {e['measured']})")
     # the pit's rows pan the camera (RunEnterWorkerMode): half a tile a row, along grid y only; the 18-row pit is the
     # model's own (its key unchanged); the grown 16 x 24 pit's standard view is a notch nearer than its zoom-out limit;
     # all 25 plots still get a view (the zoom-out limit, a little under the UI)
@@ -1007,17 +1037,18 @@ def _safety_tests(model):
                and sorted(os.listdir(tmp)) == ["m.json"], "a good write replaces the file and keeps its mode")
 
         # unknown aim error: None (never 0), and the search assumes the worst case
-        bare = {"camera": model["camera"], "views": {}, "new_view_rms": None, "standard": model["standard"]}
+        st, st30 = (standard_view(model, SELFTEST_PITS[n]) for n in (18, 30))
+        bare = {"camera": model["camera"], "views": {}, "new_view_rms": None}
         empty_log = os.path.join(tmp, "empty.jsonl")
         open(empty_log, "w").close()
-        e = current_aim_error(bare, empty_log)
-        d, _ = search_aim_error(bare, empty_log)
+        e = current_aim_error(bare, empty_log, view=st)
+        d, _ = search_aim_error(bare, empty_log, view=st)
         yield ("unknown aim error", e["deg"] is None and not e["known"] and e["uncalibrated"] and d == SEARCH_WORST_DEG,
                f"no pairs, no measured harvest: deg {e['deg']}, the search assumes {d}")
-        e = current_aim_error({**bare, "standard": None}, empty_log)
-        d, _ = search_aim_error({**bare, "standard": None}, empty_log)
+        e = current_aim_error(bare, empty_log)
+        d, _ = search_aim_error(bare, empty_log)
         yield ("unknown aim error", e["deg"] is None and d == SEARCH_WORST_DEG,
-               f"no standard view: deg {e['deg']}, the search assumes {d}")
+               f"no town given, no harvest logged: deg {e['deg']}, the search assumes {d}")
         d, e = search_aim_error(None, os.path.join(tmp, "missing.jsonl"))
         yield ("unknown aim error", d > 0, f"no aim log at all: the search assumes {d} ({e['source']})")
 
@@ -1025,12 +1056,12 @@ def _safety_tests(model):
         lim_d, _ = quarantine_limit(model, 56.63)
         # the standard view without pairs (the live model may have some by now: drop them from a copy)
         nopairs = {**model, "views": {k: v for k, v in (model.get("views") or {}).items()
-                                      if k != zkey(model["standard"]["zoom_dist"])}}
-        lim_n, _ = quarantine_limit(nopairs, model["standard"]["zoom_dist"])
+                                      if k != st["key"]}}
+        lim_n, _ = quarantine_limit(nopairs, st["zoom_dist"], st["rows"])
         yield ("quarantine limit", QUAR_MIN <= lim_d < 0.1 and lim_d < lim_n <= QUAR_UNKNOWN,
                f"default view {lim_d:.3f} degrees, the standard view without pairs {lim_n:.3f}")
         qlog = os.path.join(tmp, "q-aim.jsonl")
-        Z = model["standard"]["zoom_dist"]
+        Z = st["zoom_dist"]
         where1, _ = log_pair({"time": "2026-12-03 10:00", "view": {"zoom_dist": Z}, "aim_error_deg": 0.004}, model, qlog)
         where2, why = log_pair({"time": "2026-12-03 10:05", "view": {"zoom_dist": Z}, "aim_error_deg": 2.0}, model, qlog)
         e = current_aim_error(model, qlog)
@@ -1042,12 +1073,39 @@ def _safety_tests(model):
         yield ("quarantine", e["deg"] is not None and e["quarantined_recent"] == 0,
                f"a clean harvest after it, recent=1: aim error {e['deg']} again")
 
+        # each town's own view: the 18-row pit's and the 30-row pit's, whatever else is logged
+        vlog = os.path.join(tmp, "views", "v-aim.jsonl")  # its own folder: the quarantine log is per folder
+        os.makedirs(os.path.dirname(vlog))
+        for t, v, err in (("10:00", st, 0.004), ("10:05", st30, 0.02), ("10:10", st, 0.006)):
+            log_pair({"time": "2026-12-03 " + t, "aim_error_deg": err, "view": {"zoom_dist": v["zoom_dist"],
+                     "rows": v["rows"], "bounds": v["bounds"]}}, model, vlog)
+        e18, e30 = current_aim_error(model, vlog, view=st), current_aim_error(model, vlog, view=st30)
+        none = last_view(vlog + ".missing")
+        yield ("each town's view", (st["key"], st30["key"]) == ("Z59.05", "Z92.99-R30")
+               and (e18["view"], e18["measured"]) == ("Z59.05", [0.006, 0.004]) and e18["known"]
+               and (e30["view"], e30["measured"]) == ("Z92.99-R30", [0.02]),
+               f"aim error: 18 rows {e18['view']} {e18['measured']}, 30 rows {e30['view']} {e30['measured']}")
+        s18, s30 = (search_aim_error(model, vlog, view=v)[1]["view"] for v in (st, st30))
+        yield ("each town's view", (s18, s30) == ("Z59.05", "Z92.99-R30"), f"the search's: {s18}, {s30}")
+        last = [last_view(vlog)["key"]]
+        fitted = {"zoom_dist": 92.5, "rows": 30, "view_zoom": st30["zoom_dist"], "bounds": st30["bounds"]}
+        log_pair({"time": "2026-12-03 10:12", "aim_error_deg": 0.03, "view": fitted}, model, vlog)
+        ef = current_aim_error(model, vlog)
+        # a quarantined harvest counts as the last one too, and a pixel picked through a fitted zoom is the view's
+        log_pair({"time": "2026-12-03 10:15", "aim_error_deg": 2.0, "view": fitted}, model, vlog)
+        eq = current_aim_error(model, vlog)
+        last.append(eq["view"])
+        yield ("each town's view", (ef["view"], ef["measured"], ef["known"]) == ("Z92.99-R30", [0.03, 0.02], True)
+               and (eq["deg"], eq["quarantined_recent"]) == (None, 1),
+               f"harvests aimed through a fitted zoom count at their view: {ef['measured']}; quarantined: {eq['deg']}")
+        yield ("each town's view", last == ["Z59.05", "Z92.99-R30"] and none is None,
+               f"no town given: the last harvested one's, {last}")
+
         # the refit's write guard, on copies of the model and the aim log
         MODEL_PATH = os.path.join(tmp, "model.json")
         ha.AIM_LOG_PATH = os.path.join(tmp, "aim.jsonl")
         shutil.copyfile(old_model, MODEL_PATH)
         shutil.copyfile(old_log, ha.AIM_LOG_PATH)
-        st = model["standard"]
         cal = view_calib(model, Z)
         gx = (st["bounds"][0] + st["bounds"][2]) / 2
         px = [int(round(v)) for v in ha.to_px(cal, gx + 6 * math.cos(math.radians(70)),
@@ -1062,15 +1120,15 @@ def _safety_tests(model):
                                     "recorded": {"x_world": ha.gx_to_world(gx), "angle": angle}}) + "\n")
         before = open(MODEL_PATH, "rb").read()
         add(true_ang + 0.6)
-        r = refit(write=True, quiet=True, loo=False)
+        r = refit(write=True, quiet=True, loo=False, view=st)
         yield ("refit write guard", not r["written"] and r.get("refused") and open(MODEL_PATH, "rb").read() == before,
                f"a pair 0.6 degrees off at the standard view: refused ({r.get('refused')}), model kept")
-        r = refit(write=True, quiet=True, loo=False, force=True)
+        r = refit(write=True, quiet=True, loo=False, force=True, view=st)
         forced = r["written"] and json.load(open(MODEL_PATH))["pairs"] == r["pairs"]
         shutil.copyfile(old_model, MODEL_PATH)
         shutil.copyfile(old_log, ha.AIM_LOG_PATH)
         add(true_ang)
-        r = refit(write=True, quiet=True, loo=False)
+        r = refit(write=True, quiet=True, loo=False, view=st)
         g2 = r["write_guard"]
         yield ("refit write guard", forced and r["written"] and not r.get("refused")
                and g2.get("aim_shift_deg", 1) < AIM_SHIFT_MAX,
@@ -1078,9 +1136,41 @@ def _safety_tests(model):
                f"{g2.get('aim_shift_deg', float('nan')):.4f} degrees, camera moved {g2.get('camera_moved_tiles', float('nan')):.4f} tile)")
         bad = copy.deepcopy(json.load(open(MODEL_PATH)))
         bad["camera"]["S"][0] += 0.5
-        w = write_guard(json.load(open(MODEL_PATH)), bad)
+        w = write_guard(json.load(open(MODEL_PATH)), bad, st)
         yield ("refit write guard", bool(w["refuse"]) and w["aim_shift_deg"] > AIM_SHIFT_MAX,
                f"a camera moved 0.5 tile: aim shift {w['aim_shift_deg']:.3f} degrees, refused")
+
+        # ... at the view of the town harvested, both sizes: a model that keeps the one view and turns the other
+        good = json.load(open(MODEL_PATH))
+        for keep, turn in ((st, st30), (st30, st)):
+            bad = copy.deepcopy(good)
+            bad["camera"]["kz"] += 0.1
+            # C = S - kz Z a (view_camera): S moved with kz, so the camera at keep's zoom stays where it was
+            bad["camera"]["S"] = [s_ + 0.1 * keep["zoom_dist"] * a_
+                                  for s_, a_ in zip(good["camera"]["S"], good["camera"]["R"][2])]
+            wk, wt = write_guard(good, bad, keep), write_guard(good, bad, turn)
+            yield ("refit write guard", not wk["refuse"] and wk["aim_shift_deg"] < 1e-6 and bool(wt["refuse"])
+                   and (wk["view"], wt["view"]) == (keep["key"], turn["key"]),
+                   f"a model that turns the aim at {turn['key']} by {wt['aim_shift_deg']:.3f} degrees and at "
+                   f"{keep['key']} by {wk['aim_shift_deg']:.3f}: refused for that town only")
+            bad = copy.deepcopy(good)
+            bad["views"][turn["key"]] = {"pairs": 2, "fit_max": 2 * RESID_MAX, "status": "check"}
+            bad["views"].pop(keep["key"], None)
+            wk, wt = write_guard(good, bad, keep), write_guard(good, bad, turn)
+            yield ("refit write guard", not wk["refuse"] and len(wt["refuse"]) == 1 and turn["key"] in wt["refuse"][0],
+                   f"pairs at {turn['key']} that fit badly: refused for that town only ({wt['refuse']})")
+        # the pixel picked through a fitted zoom: that zoom is checked too
+        bad = copy.deepcopy(good)
+        bad["camera"]["kz"] += 0.1
+        bad["camera"]["S"] = [s_ + 0.1 * st30["zoom_dist"] * a_ for s_, a_ in zip(good["camera"]["S"],
+                                                                                good["camera"]["R"][2])]
+        wa = write_guard(good, bad, {**st30, "aim_zoom": 90.0})
+        yield ("refit write guard", bool(wa["refuse"]) and wa["aim_shift_deg"] > AIM_SHIFT_MAX,
+               f"a model that turns the aim at the fitted zoom by {wa['aim_shift_deg']:.3f} degrees: refused")
+        w = write_guard(good, good, {"zoom_dist": st30["zoom_dist"], "rows": 30, "bounds": None})
+        w0 = write_guard({}, good, None)
+        yield ("refit write guard", bool(w["refuse"]) and bool(write_guard(good, good, None)["refuse"])
+               and not w0["refuse"], "a view whose pit is not known: refused; the first model: written")
     finally:
         MODEL_PATH, ha.AIM_LOG_PATH = old_model, old_log
         shutil.rmtree(tmp, ignore_errors=True)
@@ -1095,27 +1185,34 @@ def main():
     r = sub.add_parser("refit")
     r.add_argument("--write", action="store_true")
     r.add_argument("--force", action="store_true", help="write even when the write guard refuses")
-    s = sub.add_parser("standard")
+    s = sub.add_parser("standard", help="the standard view of a pit, with its pixel quantisation")
     s.add_argument("bounds", nargs=4, type=int, help="gx0 gy0 gx1 gy1 (harvest_aim.town_bounds)")
-    s.add_argument("--write", action="store_true")
     rp = sub.add_parser("report")
     rp.add_argument("--json", action="store_true")
+    for q in (r, rp):
+        q.add_argument("--bounds", nargs=4, type=int, metavar=("GX0", "GY0", "GX1", "GY1"),
+                       help="the town's pit (harvest_aim.town_bounds); default the last logged harvest's")
     sub.add_parser("selftest")
     a = ap.parse_args()
     if a.cmd == "refit":
-        r = refit(a.write, force=a.force)
+        r = refit(a.write, force=a.force, view=standard_view(load_model(), tuple(a.bounds)) if a.bounds else None)
         if r.get("refused"):
             sys.exit(2)
     elif a.cmd == "standard":
-        set_standard(tuple(a.bounds), a.write)
+        print(json.dumps(measured_view(load_model(), tuple(a.bounds)), indent=1))
     elif a.cmd == "report":
         m = load_model()
-        e = current_aim_error(m)
-        out = {"standard": m.get("standard"), "current_aim_error": e, "views": m["views"]}
+        bounds = a.bounds or (last_view() or {}).get("bounds")
+        st = measured_view(m, tuple(bounds)) if bounds else None
+        e = current_aim_error(m, view=st)
+        out = {"standard": st, "current_aim_error": e, "views": m["views"]}
         if a.json:
             print(json.dumps(out, indent=1))
+            return
+        if st is None:
+            print(f"standard view {e.get('view')}: the last harvest's line has no pit bounds (--bounds gives its "
+                  "quantisation)")
         else:
-            st = m["standard"]
             q = st["quantisation"]
             print(f"standard view: {st['notches_out']} notches out, {st['notches_in']} in (ZoomDist "
                   f"{st['zoom_dist']:.3f}), pit {st['bounds']}")
@@ -1125,10 +1222,10 @@ def main():
                   f"{q['deg_per_px_median']:.3f} "
                   f"degrees at the median aim point ({q['aim_point_tiles_median']:.1f} tiles out), "
                   f"{q['deg_per_px_max']:.3f} at most")
-            print("current aim error: " + (f"{e['deg']:.4f} degrees" if e["deg"] is not None else "UNKNOWN (the "
-                  f"search assumes {SEARCH_WORST_DEG})") + f" ({e['source']}; {e.get('loo_source')}; measured at this "
-                  f"view: {e.get('measured')})" + ("; UNCALIBRATED: no pair at this view yet" if e.get("uncalibrated")
-                                                    else ""))
+        print("current aim error: " + (f"{e['deg']:.4f} degrees" if e["deg"] is not None else "UNKNOWN (the "
+              f"search assumes {SEARCH_WORST_DEG})") + f" ({e['source']}; {e.get('loo_source')}; measured at this "
+              f"view: {e.get('measured')})" + ("; UNCALIBRATED: no pair at this view yet" if e.get("uncalibrated")
+                                                else ""))
     elif a.cmd == "selftest":
         sys.exit(0 if selftest() else 1)
 

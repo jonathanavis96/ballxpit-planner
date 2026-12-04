@@ -1924,6 +1924,9 @@ pub fn run_full(
     // alive_force: the frame of the replay's own last take from a building (a K line can lag that take by a frame or
     // two: the game's held is read mid-frame); for FORCE_LAG frames after it the K lines do not overwrite its stock
     const FORCE_LAG: usize = 10;
+    // and longer before they may put a stone back: a torn sample (the reader read for up to 86 frames of r0413 while the
+    // game moved on) shows the stock before the replay's own take, so a higher K value would bring the stone back
+    const FORCE_RAISE_LAG: usize = 48;
     let mut own_take: Vec<usize> = if alive_force.is_empty() { Vec::new() } else { vec![usize::MAX; n] };
     let mut fi = 0usize;
     let mut roll_i = 0usize;
@@ -1961,7 +1964,8 @@ pub fn run_full(
                     af_i += 1;
                 }
                 for (j, &u) in forced.iter().enumerate() {
-                    if u >= 0 && !(own_take[j] != usize::MAX && fi <= own_take[j] + FORCE_LAG) {
+                    let lag = if u > held[j] { FORCE_RAISE_LAG } else { FORCE_LAG };
+                    if u >= 0 && !(own_take[j] != usize::MAX && fi <= own_take[j] + lag) {
                         held[j] = u;
                         alive[j] = u8::from(u > 0);
                     }
@@ -2458,7 +2462,12 @@ pub fn run_full(
                                         }
                                     } else if e == 2 {
                                         if bounces[su] < el_ {
-                                            bsp[k] *= ea_;
+                                            // BuildingInst.GetHitByWorker: BallSpeed = (bonus x 0.01f + 1f) x BallSpeed
+                                            bsp[k] = if p.exact32 {
+                                                (mult32(ea_) * bsp[k] as f32) as f64
+                                            } else {
+                                                bsp[k] * ea_
+                                            };
                                         }
                                     } else if e == 3 {
                                         if bounces[su] < el_ && !p.mini {
@@ -3744,6 +3753,14 @@ mod tests {
         assert!(w.iter().any(|b| b.1 == (9.459f32 - 3.375f32) as f64 && (b.1 as f32) < 6.084f32), "{w:?}");
         for (a, b) in scene_walls(&tiles).iter().zip(&w) {
             assert!((a.0 - b.0).abs() < 1e-5 && (a.1 - b.1).abs() < 1e-5 && (a.2 - b.2).abs() < 1e-5 && (a.3 - b.3).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn bounce_speed_bonus_matches_the_game() {
+        // Haunted House (+30 %), then the bounce's +0.2: speeds before and after, from the traces
+        for (a, b) in [(12.899994f32, 16.969992f32), (8.699998, 11.509996), (9.0999975, 12.029996)] {
+            assert_eq!(mult32(1.3) * a + 0.2f32, b, "{a}");
         }
     }
 

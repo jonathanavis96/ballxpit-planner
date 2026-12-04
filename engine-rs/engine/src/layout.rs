@@ -498,6 +498,10 @@ impl<'a> Scorer for FullScorer<'a> {
     fn traps(&mut self, l: &[Bld], launch: Option<&Launch>) -> bool {
         crate::pocket::guard_traps(self.ctx, l, self.tiles, launch.or(self.launch.as_ref()))
     }
+    fn check(&mut self, l: &[Bld], base: &[Bld], launch: Option<&Launch>) -> Option<f64> {
+        let ln = launch.or(self.launch.as_ref()).cloned().unwrap_or_else(|| self.ctx.launch.clone());
+        Some(crate::sim::with_runs(self.ctx, Some(crate::sim::CHECK_RUNS), None, || total_score(self.ctx, l, self.tiles, base, &ln).0))
+    }
 }
 
 pub fn make_scorer<'a>(ctx: &'a ScoreCtx, tiles: &'a Tiles, base: &'a [Bld], l: &[Bld]) -> Box<dyn Scorer + 'a> {

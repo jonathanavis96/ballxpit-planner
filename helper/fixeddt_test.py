@@ -154,25 +154,6 @@ class TraceReplayTests(unittest.TestCase):
         self.assertEqual((e["frame_jitter"], e["frame_double"], e["frame_triple"]), (0.0, 0.0, 0.0))
 
 
-class RedDotsOverrideTests(unittest.TestCase):
-    """BXP_AIM_RED_OK=1 lets check_few pass a few-dots preview with red dots on it (test path); off by default."""
-
-    def test_red_dots_refuse_unless_overridden(self):
-        import sys
-        sys.path.insert(0, os.path.join(st.ROOT, "tools"))
-        import harvest_aim
-        det = {"ok": False, "few": [{"px": [1, 2], "off_tiles": 0.01, "along_tiles": 0.3, "leg": 0, "sigma_tiles": 0.03}],
-               "few_red": 2, "few_red_px": [[3, 4], [5, 6]]}
-        with mock.patch.dict(os.environ, {"BXP_AIM_RED_OK": ""}):
-            ok, msg, _ = harvest_aim.check_few(det)
-            self.assertFalse(ok)
-            self.assertIn("never launch", msg)
-        with mock.patch.dict(os.environ, {"BXP_AIM_RED_OK": "1"}):
-            ok, msg, _ = harvest_aim.check_few(det)
-            self.assertTrue(ok)
-            self.assertIn("IGNORED", msg)
-
-
 class AllowedTests(unittest.TestCase):
     class H:
         def __init__(self, agent=True, mode="remote", ssh_host="game-pc", calls=None):

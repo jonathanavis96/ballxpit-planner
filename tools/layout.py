@@ -2316,6 +2316,16 @@ RUIN = {"ruin_p": 0.0, "block_p": 0.0}
 # and recreate on 5 % and block moves on 2 % of their trial moves. --zone-seeds 0 runs the old mix alone.
 ZONE_SEEDS_DEFAULT = 3
 RUIN_DEFAULT = {"ruin_p": 0.05, "block_p": 0.02}
+# {seed: (t0, t1)}: polish seeds (director 21:4x, 3 Dec: on the 21:29 save every seed was a restart, the hub and district
+# seeds had taken every seed that started from the save, and 120 s of annealing from a restart never got back to the
+# save, so the run kept the save). Extra seeds that start from the save's own layout and launch and anneal at a low
+# temperature (bxp opts t0 / t1, caps seed_temp): local moves that keep what the player built and fix what is wrong
+# with it (the repair move takes dead tiles toward a harvester or the bounce path). main() adds --polish-seeds of them.
+POLISH_SEEDS = {}
+POLISH_SEEDS_DEFAULT = 2
+SAVE_STARTS_MIN = 2  # seeds that always search from the save's own layout (polish seeds included)
+SAVE_EXTRA = set()  # seeds added to reach SAVE_STARTS_MIN when the mix holds too few save starts
+POLISH_TEMP = (5.0, 0.3)  # the other seeds anneal from 30 down to 0.3 (search.rs AnnealOpts)
 # With --iters, the seed source's piece table runs this many trial moves (bxp anneal strategy_table_trials) instead of
 # its 3 s, so a seeded run gives the same starts on the dev PC and the game PC (the dev PC scores 130-280 in its 3 s).
 STRATEGY_TABLE_TRIALS = 120
@@ -2700,9 +2710,12 @@ def _run_searches_rust(start, tiles, base, launch, seconds, seeds, jobs, iters, 
             spec["opts"] = {"aim": aims[s]}
         if ruin and s in named and named[s] == "zone":
             spec.setdefault("opts", {}).update(ruin)
+        if s in POLISH_SEEDS and rust_caps().get("seed_temp") and not strat:
+            spec.setdefault("opts", {}).update(t0=POLISH_SEEDS[s][0], t1=POLISH_SEEDS[s][1])
         req["seeds"].append(spec)
-    # the zoned seeds are extra seeds: a thread each on top of --jobs, so a timed search keeps its wall time
-    n = min(max(1, jobs) + sum(1 for s in seeds if named.get(s) == "zone"), len(seeds))
+    # the zoned and polish seeds are extra seeds: a thread each on top of --jobs, so a timed search keeps its wall time
+    n = min(max(1, jobs) + sum(1 for s in seeds if named.get(s) == "zone" or s in POLISH_SEEDS or s in SAVE_EXTRA),
+            len(seeds))
     req["jobs"] = n  # bxp sizes its thread pool from the request (review, 3 Dec: the extra threads never reached it)
     budget = f"{iters} moves" if iters else f"{seconds:.0f}s"
     print(f"search: {len(seeds)} seeds ({seeds[0]}..{seeds[-1]}), {budget} each, engine-rs (bxp anneal) on {n} "
@@ -6910,6 +6923,23 @@ def main():
                     help="N extra seeds, after the usual ones, start from a zoned start engine-rs builds from scratch "
                          "(zones.rs; caps zone_seeds): Fortress lane, harvester fields, one inert block; each gets a "
                          f"search thread on top of --jobs (default {ZONE_SEEDS_DEFAULT}; 0: the old seed mix only)")
+    ap.add_argument("--polish-seeds", type=int, default=POLISH_SEEDS_DEFAULT, metavar="N",
+                    help="N extra seeds that start from the save's own layout and launch and anneal at a low temperature "
+                         f"(local moves; bxp caps seed_temp), a search thread each on top of --jobs (with --jobs "
+                         f"at every core, as layout-now.sh on the game PC, the zoned and polish seeds' threads share the "
+                         f"cores and each timed seed makes fewer moves; default {POLISH_SEEDS_DEFAULT}; 0: none)")
+    ap.add_argument("--save-starts", type=int, default=SAVE_STARTS_MIN, metavar="N",
+                    help=f"at least N seeds search from the save's own layout, polish seeds included, whatever the "
+                         f"Fortress hub and district seeds take; extra seeds are added when the mix holds fewer "
+                         f"(engine-rs; default {SAVE_STARTS_MIN})")
+    ap.add_argument("--scripted-runs", type=int, default=None, metavar="N",
+                    help="simulated harvests per evaluation of the search's score in scripted aim (economy opts "
+                         "scripted_runs, default 8; the noise study, 3 Dec)")
+    ap.add_argument("--check-every", type=int, default=0, metavar="N",
+                    help="each search re-checks its best state on the 64-run check at most every N trial moves and hands "
+                         "back the check-best as one more candidate (bxp opts check_every; default 0: off)")
+    ap.add_argument("--polish-temp", type=float, default=POLISH_TEMP[0], metavar="T",
+                    help=f"the polish seeds' starting temperature (default {POLISH_TEMP[0]:g}; the others start at 30)")
     ap.add_argument("--ruin", type=float, default=RUIN_DEFAULT["ruin_p"], metavar="P",
                     help="share of the zoned seeds' trial moves that ruin a rectangle and recreate it by role "
                          f"(zones.rs ruin_move; caps ruin; the other seeds never; default {RUIN_DEFAULT['ruin_p']:g})")
@@ -6978,6 +7008,10 @@ def main():
                   f"simulated harvests (one trapped worker swings a score taken on a few)", flush=True)
             a.harvest_runs = MIN_SCORE_RUNS
         ho["harvest_runs"] = a.harvest_runs
+    if a.scripted_runs:
+        ho["scripted_runs"] = max(a.scripted_runs, 1)
+    if a.check_every:
+        ho["check_every"] = a.check_every
     if a.wheat_touch:
         ho["wheat_touch"] = a.wheat_touch
     if a.dead_penalty is not None:
@@ -7107,16 +7141,26 @@ def main():
                     mix = mixed_starts(seeds, known, start, tiles, launch, base)
                     starts = {sd: (L, ln) for sd, (L, ln, _) in mix.items()}
             aims[seeds[-1]] = "human"
+        # at least SAVE_STARTS_MIN seeds search from the player's own layout (director 21:5x, 3 Dec: on the 21:29 save
+        # the hub seeds took 2 save starts and --district-seeds 4 the other 3, so none did): the polish seeds count
+        # (they are extra, so nothing takes them); without them the last save starts stay with the save
+        polish_n = a.polish_seeds if ENGINE == "rust" and not STRATEGY_SEEDS and not a.bench else 0
+        save_sd = [sd for sd in seeds if sd not in aims and mix.get(sd, (0, 0, ""))[2] == "the save"]
+        takeable = save_sd[:max(0, len(save_sd) - max(0, a.save_starts - max(polish_n, 0)))]
         HUB_SEEDS.clear()
         if (ENGINE == "rust" and not STRATEGY_SEEDS and fortress_of(start) is not None
                 and any(needs_bp(b) and not b.planned for b in start) and rust_caps().get("named_seeds")):
-            for sd in [sd for sd in seeds if sd not in aims and mix.get(sd, (0, 0, ""))[2] == "the save"][:2]:
+            for sd in takeable[:2]:
                 HUB_SEEDS[sd] = "hub"
                 mix[sd] = (start, mix[sd][1], f"Iron Fortress hub {len(HUB_SEEDS) - 1} (engine-rs seeds.rs; the save if it "
                                               "does not fit)")
         if a.district_seeds and known:  # district starts (the maintainer's variant, 3 Dec) on seeds that start from the save
-            for k, sd in enumerate([sd for sd in seeds if sd not in aims and sd not in HUB_SEEDS
-                                    and mix.get(sd, (0, 0, ""))[2] == "the save"][:a.district_seeds]):
+            dist_sd = [sd for sd in takeable if sd not in HUB_SEEDS][:a.district_seeds]
+            if len(dist_sd) < a.district_seeds:
+                print(f"note: --district-seeds {a.district_seeds}: only {len(dist_sd)} seeds start from districts: "
+                      f"{len(save_sd)} seeds would start from the save, the Fortress hub took {len(HUB_SEEDS)} and "
+                      f"--save-starts kept {len(save_sd) - len(takeable)} with the save", flush=True)
+            for k, sd in enumerate(dist_sd):
                 r_ = district_start(start, tiles, base, launch, variant=k, log=lambda m: print(m, flush=True))
                 if r_ is not None:
                     mix[sd] = r_
@@ -7137,6 +7181,34 @@ def main():
         elif a.zone_seeds > 0 and ENGINE == "rust" and not STRATEGY_SEEDS and not a.bench:
             print("note: --zone-seeds: this bxp has no zoned starts (caps zone_seeds); "
                   "the seeds start as before", flush=True)
+        POLISH_SEEDS.clear()
+        if ENGINE == "rust" and not STRATEGY_SEEDS and not a.bench and a.polish_seeds > 0:
+            # extra seeds after the others: the save's own layout and launch, annealed at a low temperature; every other
+            # seed searches exactly as before (the final pick ranks a superset)
+            t0 = max(a.polish_temp, POLISH_TEMP[1])
+            nxt = max(seeds) + 1
+            for k in range(a.polish_seeds):
+                sd = nxt + k
+                seeds.append(sd)
+                POLISH_SEEDS[sd] = (t0, POLISH_TEMP[1])
+                mix[sd] = (start, full_launch(launch), f"the save, polished (local moves at temperature {t0:g} down to "
+                                                        f"{POLISH_TEMP[1]:g}; polish seed {k})")
+                starts[sd] = (mix[sd][0], mix[sd][1])
+            if not rust_caps().get("seed_temp"):
+                print("note: --polish-seeds: this bxp has no per-seed temperature (caps seed_temp; rebuild it: "
+                      "tools/build_engine.sh); the polish seeds search from the save at the usual temperature", flush=True)
+        SAVE_EXTRA.clear()
+        if ENGINE == "rust" and not STRATEGY_SEEDS and not a.bench:
+            # the floor keeps save starts but the mix can hold fewer than it asks (earlier plans fill the first slots,
+            # few jobs, --polish-seeds 0; review of #120): add extra seeds from the save, each with its own thread
+            have = sum(1 for sd in seeds if sd not in aims and mix.get(sd, (0, 0, ""))[2].startswith("the save"))
+            nxt = max(seeds) + 1
+            for k in range(max(0, a.save_starts - have)):
+                sd = nxt + k
+                seeds.append(sd)
+                SAVE_EXTRA.add(sd)
+                mix[sd] = (start, full_launch(launch), f"the save (extra seed {k}: --save-starts {a.save_starts})")
+                starts[sd] = (mix[sd][0], mix[sd][1])
         a.ruin, a.block_move = min(max(a.ruin, 0.0), 0.5), min(max(a.block_move, 0.0), 0.5)  # leave normal moves
         RUIN["ruin_p"], RUIN["block_p"] = a.ruin, a.block_move
         if ZONE_SEEDS and (a.ruin or a.block_move) and not rust_caps().get("ruin"):
@@ -7146,6 +7218,12 @@ def main():
             if sd in aims:
                 mix[sd] = (L, ln, origin + f", searched in {aims[sd]} aim")
             print(f"seed {sd} starts from {mix[sd][2]}", flush=True)
+        if not STRATEGY_SEEDS:  # (with strategy seeds every start comes from bxp's seed source)
+            n_save = sum(1 for sd in seeds if sd not in aims and mix.get(sd, (0, 0, ""))[2].startswith("the save"))
+            print(f"seeds from the save's own layout: {n_save}, not counting human-aim seeds (at least {a.save_starts} "
+                  f"wanted)", flush=True)
+        if os.environ.get("LAYOUT_STARTS_ONLY"):  # scripts/test-save-starts.sh: the seeds' starts, no search
+            return
         stage_time("search starts")
         retune_job = start_retune(start, tiles, base, launch) if known and sim_mode() else None
         t_wall = time.time()

@@ -14,5 +14,15 @@ codegen-units = 1
 panic = "unwind"
 debug = false
 
+# The fix-verify loop only (tools/trace_check.py exact --fast; target/fastrelease/bxp): an incremental rebuild of bxp in
+# seconds after a one-file change. Same code and the same floating-point results as release (Rust never reorders or
+# fuses float operations, whatever the profile), slower at run time. Nothing shipped is built with it.
+[profile.fastrelease]
+inherits = "release"
+opt-level = 2
+lto = "off"
+codegen-units = 256
+incremental = true
+
 [profile.test]
 opt-level = 2

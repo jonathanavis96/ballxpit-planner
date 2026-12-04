@@ -154,10 +154,175 @@ class AgentHarvestTests(AgentBase, st.HarvestTests):
         self.assertFalse(os.path.exists(self.game.host.server.recording), "the stray recording is deleted")
 
 
+    # with the game's aim read, a camera the job cannot confirm is no reason to stop (it only suggests the first pixel):
+    # the base class's refusals of a view, through the agent, launch at the plan's angle or never click
+
+    def launched_exact(self, j):
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        r = j["result"]
+        self.assertLessEqual(abs(r["aim_read"]["error_deg"]), aimread.TOL_DEG)
+        self.assertTrue(r["aim_match"]["recorded_equal"])
+        ev = [e for e in self.fake.events if isinstance(e, tuple) and e[0] == "step" and e[1] in ("aim_is", "click_here")]
+        self.assertEqual([e[1] for e in ev], ["aim_is", "click_here"])
+        return r
+
+    def aimed_exact(self, j):
+        """The aim read within the tolerance; launched at it, or refused by the preview check only (the pretend game's
+        warped frames show no readable preview in some towns), then never clicked."""
+        if j["status"] == "done":
+            return self.launched_exact(j)
+        self.assertEqual(self.failed_at(j), "aim", json.dumps(j["steps"], indent=1))
+        self.assertRegex(j["steps"][-1]["detail"], "preview")
+        self.assertNotIn("camera moved", j["steps"][-1]["detail"])
+        self.assertLessEqual(abs(j["result"]["cursor"]["read_error"]), aimread.TOL_DEG)
+        self.assertIsNone(self.fake.launched_aim)
+        return j["result"]
+
+    def test_panned_view_stops(self):
+        """Panned off the harvest line: refused by the guard, launched through the game's own map (through the model's
+        camera of the view this pan is 2 degrees off)."""
+        self.fake.pan, self.fake.preview_follows_cursor = (0.4, 0.3, 0.0), True
+        r = self.launched_exact(self.harvest())
+        self.assertEqual(r["camera"]["by"], "read")
+        self.assertFalse(r["camera"]["tries"][-1]["view_ok"])
+        self.assertEqual(len(r["camera"]["tries"]), 1, "no second wheel: the map was read")
+        self.assertLess(r["camera"]["read_map"]["max_px"], 0.1)
+        self.assertLessEqual(len(r["aim_reads"]), 5 + aimread.ROUNDS + aimread.SPIRAL_MAX)
+
+    def test_a_panned_view_without_the_read_aim_stops(self):
+        for why, opts in (("--no-read-aim", {"read_aim": False}),):
+            self.fake.pan = (0.4, 0.3, 0.0)
+            j = self.harvest(**opts)
+            self.assertEqual((j["status"], self.failed_at(j)), ("failed", "camera"), json.dumps(j["steps"], indent=1))
+            self.assertIn("not the standard view", j["steps"][-1]["detail"])
+            self.assertIn(why, j["steps"][-1]["detail"])
+            self.assertIsNone(self.fake.launched_aim)
+
+    def test_a_panned_view_with_an_unusable_read_stops(self):
+        """The memory read there but not this cursor's aim (a gamepad, a layout off), or failing: the view still gates."""
+        ag = self.game.host.server
+        for why, kw in (("did not follow the mouse", {"aim_stuck": True}), ("points at class Foo", {"aim_error": "x points at class Foo"}),
+                        ("not kAimWorkers", {"aim_error": "BaseMgr.CurState is 5, not kAimWorkers (4)"})):
+            ag.aim_stuck, ag.aim_held, ag.aim_error = False, None, None
+            for k, v in kw.items():
+                setattr(ag, k, v)
+            self.fake.pan, self.fake.zoom, self.fake.screen = (0.4, 0.3, 0.0), None, "town"
+            j = self.harvest()
+            self.assertEqual((j["status"], self.failed_at(j)), ("failed", "camera"), json.dumps(j["steps"], indent=1))
+            self.assertIn(why, j["steps"][-1]["detail"])
+            self.assertIsNone(self.fake.launched_aim)
+
+    def test_the_view_turning_during_the_reads_stops(self):
+        """The camera drifts all through the hovers: five reads of no one view, twice each wheel: not launched."""
+        self.fake.pan = (0.4, 0.3, 0.0)
+
+        def drift(r):
+            self.fake.pan = (self.fake.pan[0] + 0.2, self.fake.pan[1], 0.0)
+        self.game.host.server.aim_hook = drift
+        j = self.harvest()
+        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "camera"), json.dumps(j["steps"], indent=1))
+        self.assertIn("not one view", j["steps"][-1]["detail"])
+        self.assertIsNone(self.fake.launched_aim)
+
+    def test_harvest_mode_left_before_the_click_is_not_clicked(self):
+        """Through the game's own map too: the last thing before the click asks the game for its state and the aim."""
+        self.fake.pan, self.fake.preview_follows_cursor = (0.4, 0.3, 0.0), True
+
+        def op(name):
+            if name == "mem_trace_start":
+                self.game.host.server.aim_error = "BaseMgr.CurState is 0, not kAimWorkers (4)"
+                self.fake.screen = "town"
+        self.game.host.server.hook = op
+        j = self.harvest(mem_trace=True)
+        self.assertEqual(j["status"], "failed", json.dumps(j["steps"], indent=1))
+        self.assertIsNone(self.fake.launched_aim)
+
+    def test_wheel_turns_lost_then_slow(self):
+        """The wheel turn is ignored whole: no second, slow wheel, the game's own map is read in the view there is."""
+        self.fake.lost_wheels, self.fake.preview_follows_cursor = 1, True
+        r = self.aimed_exact(self.harvest())
+        self.assertEqual([(t["view_ok"], t["read_map"]) for t in r["camera"]["tries"]], [(False, None)])
+
+    def test_wheel_never_taken_stops(self):
+        self.fake.lost_wheels, self.fake.preview_follows_cursor = 2, True
+        r = self.aimed_exact(self.harvest())
+        self.assertEqual(len(r["camera"]["tries"]), 1)
+
+    def test_town_fit_error_stops_cleanly(self):
+        """An error inside the pit fit is a refused view: the game's own map is read; without the read, stopped (the base
+        test's refusal)."""
+        from . import harvest as harvestmod
+        fit, sc = harvestmod.hc.pit_fit, harvestmod.hm.scenery_check
+        self.addCleanup(setattr, harvestmod.hc, "pit_fit", fit)
+        self.addCleanup(setattr, harvestmod.hm, "scenery_check", sc)
+
+        def boom(*a, **k):
+            raise FileNotFoundError("data/ref/town/kX.png")
+        harvestmod.hc.pit_fit = boom
+        harvestmod.hm.scenery_check = lambda *a, **k: (None, "no scenery reference (test)", {})
+        j = self.harvest(read_aim=False)
+        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "camera"))
+        self.assertIn("the pit fit failed: FileNotFoundError", j["steps"][-1]["detail"])
+        self.assertIsNone(self.fake.launched_aim)
+        self.fake.zoom, self.fake.screen, self.fake.preview_follows_cursor = None, "town", True
+        self.assertEqual(self.aimed_exact(self.harvest())["camera"]["by"], "read")
+
+    def test_outlier_pair_quarantined(self):
+        """The game aims 1 degree off the camera model's pixel (0.35 tile): the first hover shows it, the game's own map is
+        read and the launch is the plan's; no pair of that view is logged. (Without the read: the base test's quarantine.)"""
+        import harvest_aim as ha
+        restore, log0 = self.on_copies()
+        try:
+            self.fake.log_pairs, self.fake.launch_bias_deg = True, 1.0
+            r = self.aimed_exact(self.harvest())   # (the pretend town is not turned with the aim: its preview may differ)
+            self.assertEqual(r["camera"]["by"], "read")
+            self.assertEqual(open(ha.AIM_LOG_PATH, "rb").read(), log0)
+            self.assertNotIn("quarantined", r)
+        finally:
+            restore()
+
+    def test_a_view_off_by_less_is_read_and_its_pair_kept(self):
+        """Confirmed view, its model 0.15 tile off: aimed through the map, and the pair (with the view model's own error)
+        is logged as that view's."""
+        import harvest_aim as ha
+        import harvest_model as hm
+        restore, log0 = self.on_copies()
+        try:
+            self.fake.log_pairs, self.fake.launch_bias_deg = True, 0.5
+            j = self.harvest()
+            r = self.launched_exact(j)
+            self.assertEqual(r["camera"]["by"], "read")
+            new = open(ha.AIM_LOG_PATH, "rb").read()[len(log0):] + (open(hm.quarantine_path(), "rb").read()
+                                                                    if os.path.exists(hm.quarantine_path()) else b"")
+            rec = [json.loads(x) for x in new.splitlines() if x.strip()]
+            self.assertEqual(len(rec), 1)
+            self.assertAlmostEqual(rec[0]["aim_error_deg"], 0.5, places=2)
+        finally:
+            restore()
+
+    def test_camera_moved_before_the_aim(self):
+        """The camera moves after the view was confirmed, before the aim is read: the model is off, the game's aim is not."""
+        self.fake.camera_after_fit = self.moved_camera(zoom_out=2.0, pan=(0.0, 0.0))
+        self.fake.preview_follows_cursor = True
+        self.aimed_exact(self.harvest())
+
+    def test_no_wheat_in_view_stops(self):
+        """Panned to an empty corner: no pixel aims the plan there, or no preview is on the screen. Not clicked."""
+        self.fake.pan = (14.0, 10.0, 0.0)
+        j = self.harvest()
+        self.assertEqual(j["status"], "failed", json.dumps(j["steps"], indent=1))
+        self.assertIn(self.failed_at(j), ("camera", "aim"))
+        self.assertIsNone(self.fake.launched_aim)
+
+
 class AnyWindowTests(AgentBase, st.HarvestTests):
     """The harvest on a window that is not 2560 x 1440, at an offset on the desktop (helper/fakeagent.py client mode): the
     pretend game's frames are drawn as that window shows them (its picture scaled by height, its panels at their own
-    whole scale and anchors), and every click must land on them. The launch it records must be the plan's."""
+    whole scale and anchors), and every click must land on them. The launch it records must be the plan's.
+
+    Always on the pinned town: such a frame has no pixels where the 2560 x 1440 panels stood, so a 30-row town's lip there
+    is not in it (measured 4 Dec: every lip point missing at these windows was under a panel)."""
+    save_src = st.DEFAULT_SAVE
 
     def run_window(self, w, h, render_h=None):
         gv = __import__("game_view")

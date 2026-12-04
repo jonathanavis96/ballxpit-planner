@@ -385,6 +385,77 @@ def neighbour_targets(calib, x_world, px, radius, bounds=None, avoid=None):
     return out
 
 
+# ---- the calibration from the game's own cursor positions (helper/aimread.py reads, with each aim, the ground point the
+# game's camera gives the cursor: BasePlayer._mousePos). The game's pixel -> ground map is projective (a perspective ray
+# meeting a plane), so four pixels give it exactly, whatever the zoom, the pan or the rotation: no camera is fitted.
+PROBE_AT = ((0.22, 0.25), (0.75, 0.3), (0.25, 0.75), (0.72, 0.72), (0.5, 0.5))   # shares of the safe screen box
+PROBE_TOL_PX = 1.5   # the fifth pixel against the map of the first four (a game drawn smaller than its window: 1 pixel)
+
+
+def probe_pixels():
+    """Five pixels spread over the safe screen, off the panels and the edges (an edge pans the view): the cursor is
+    hovered there to read the game's pixel -> ground map (ground_calib)."""
+    view, panels = gv.current(), ui_boxes()
+    x0, y0, x1, y1 = safe_box()
+    out = []
+    for fx, fy in PROBE_AT:
+        for k in range(12):   # a panel there: towards the middle of the screen
+            t = 1.0 - k / 12.0
+            p = (x0 + (0.5 + (fx - 0.5) * t) * (x1 - x0), y0 + (0.5 + (fy - 0.5) * t) * (y1 - y0))
+            p = view.from_native(*view.to_native(*p))
+            if not any(_in_box(p, b) for b in panels):
+                break
+        out.append(p)
+    return out
+
+
+def _homography(src, dst):
+    """The 3 x 3 map src -> dst (N x 2 each, N >= 4), least squares on normalised points."""
+    def norm(P):
+        c = P.mean(0)
+        s = math.sqrt(2) / max(1e-12, float(np.linalg.norm(P - c, axis=1).mean()))
+        return np.array([[s, 0, -s * c[0]], [0, s, -s * c[1]], [0, 0, 1.0]])
+    src, dst = np.asarray(src, float), np.asarray(dst, float)
+    A, B = norm(src), norm(dst)
+    rows = []
+    for (x, y), (u, v) in zip((np.c_[src, np.ones(len(src))] @ A.T)[:, :2], (np.c_[dst, np.ones(len(dst))] @ B.T)[:, :2]):
+        rows += [[x, y, 1, 0, 0, 0, -u * x, -u * y, -u], [0, 0, 0, x, y, 1, -v * x, -v * y, -v]]
+    _, sv, Vt = np.linalg.svd(np.array(rows))
+    if len(sv) < 8 or sv[7] < 1e-6 * sv[0]:
+        raise ValueError("the points do not give a map (three on a line, or the same one)")
+    H = np.linalg.inv(B) @ Vt[-1].reshape(3, 3) @ A
+    return H / np.linalg.norm(H)
+
+
+def ground_calib(pairs, pp=None, tol=None):
+    """The calibration (load_calib's H / Hinv) of exact pairs [(pixel, (world x, world y)), ...]: the map of the first
+    four, which must put every other pair within tol pixels (ValueError: the camera moved between the reads, or they
+    are not this screen's), then the map of them all. "max_px": the worst pair, off the map of the first four."""
+    tol = PROBE_TOL_PX if tol is None else tol
+    px = np.array([p for p, _ in pairs], float)
+    if len(px) < 5 or not np.isfinite(px).all() or not np.isfinite(np.array([w for _, w in pairs], float)).all():
+        raise ValueError("five finite pairs are needed")
+    grid = np.array([(w[0] / TILE + 0.5, w[1] / TILE + 0.5) for _, w in pairs], float)
+
+    def to(H):
+        v = np.c_[grid, np.ones(len(grid))] @ H.T
+        return v[:, :2] / v[:, 2:]
+    off = np.linalg.norm(to(_homography(grid[:4], px[:4])) - px, axis=1)
+    worst = float(off.max())
+    if not worst <= tol:
+        raise ValueError(f"the game's cursor positions are not one view of the ground: {worst:.1f} px off")
+    H = _homography(grid, px)
+    return {"H": H, "Hinv": np.linalg.inv(H), "pp": pp, "view": "read", "zoom_dist": None, "max_px": worst,
+            "pairs": [[list(p), list(w)] for p, w in pairs],
+            "expected_error_deg": {"loo_rms": None, "source": "the game's own pixel -> ground map, read"}}
+
+
+def ground_offset(calib, px, world):
+    """Tiles between the ground point calib gives a pixel and the one the game read there."""
+    g = to_grid(calib, [px])[0]
+    return float(np.hypot(g[0] - (world[0] / TILE + 0.5), g[1] - (world[1] / TILE + 0.5)))
+
+
 def town_bounds(root):
     """Grid bounds (gx0, gy0, gx1, gy1) of the purchased chunks of a parsed save (tools/save_layout.parse)."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -570,10 +641,9 @@ def detect(img, calib=None, launch_gy=LAUNCH_GY, expect_x=None):
                 gx0 = world_to_gx(expect_x)
                 near = [c for c in tried_r if len(c) >= 3 and abs(_cross_x(Gr[c], launch_gy) - gx0) < 0.3]
                 red_chain = max(near, key=len) if near else []
-        res["reason"] = ("the aim preview is red (the cursor points below the allowed angles or at the UI)"
+        res["reason"] = ("no white aim preview line found above the launcher, only red dots (scenery, or a red preview)"
                          if len(red_chain) >= 3 else "no aim preview line found above the launcher")
-        res["n_red_dots"] = int(len(red))
-        res["red"] = len(red_chain) >= 3  # the game drew a red preview: this aim is not allowed (never launch)
+        res["n_red_dots"] = int(len(red))  # information only: orange scenery reads as red dots (4 Dec 04:07)
         return res
     Gc = G[ch]
     c, d = fit_line(Gc)
@@ -751,18 +821,6 @@ def read_bent(img, calib, predict, x_world, angle_deg, corridor=BENT_CORRIDOR, x
         if few:
             res["few"] = few
             res["plan_len_tiles"] = float(np.hypot(*np.diff(Q0, axis=0).T).sum())
-            # and red dots on the plan's preview line (within BENT_KEEP: a red preview is drawn where the white one
-            # would be; red scenery 0.1-0.3 tile off it is not, as in the fake game's frame): the straight
-            # reader's red chain is not used here, as it reads red wheat 1.1 tiles off a 0.4-tile preview (cycle 18)
-            # (but not the launcher's own red-pink sprite: none within BENT_RED_SKIP tile of the launcher)
-            rb = ((max(0, int(box[0])), max(0, int(box[1])), min(a.shape[1], int(box[2])), min(a.shape[0], int(box[3])))
-                  if box else (0, 0, 0, 0))
-            R = find_dots(a, RED_RGB, tol=35, region=rb) if rb[2] > rb[0] and rb[3] > rb[1] else np.zeros((0, 2))
-            if len(R):
-                R = R[np.hypot(*(preview_to_grid(calib, R) - Q0[0]).T) > BENT_RED_SKIP]
-            R = R[poly_dist(preview_to_grid(calib, R), Q0)[0] < BENT_KEEP] if len(R) else R  # on the line itself
-            res["few_red"] = int(len(R))
-            res["few_red_px"] = [[round(float(x), 1), round(float(y), 1)] for x, y in R]
         return res
 
     def resid(p, Gs):
@@ -840,8 +898,6 @@ def read_bent(img, calib, predict, x_world, angle_deg, corridor=BENT_CORRIDOR, x
     return res
 
 
-BENT_RED_SKIP = 0.08      # tiles: the launcher sprite's red-pink pixels read as a red dot this close to it (cycle 18:
-                          # 0.04 tile); the same as BENT_FEW_SKIP for white dots
 BENT_FEW_SHORT = 0.6      # tiles: a predicted preview shorter than this shows at most 2 dots past the launcher sprite
                           # (cycle 18: dots at 0.16 and 0.32 tile along a 0.43-tile preview), so another cursor pixel
                           # cannot show more; the job aims by the model at once instead of looking again
@@ -884,12 +940,10 @@ def check_few(det, angle_tol=0.5, k=BENT_FEW_K):
     msg = (f"{len(few)} preview dot{'s' if len(few) > 1 else ''} near the plan's preview (too few to fit, need "
            f"{BENT_MIN_DOTS}), off it by " + ", ".join(rows) + " tile: "
            + ("they agree" if ok else "they DISAGREE (a wrong camera, or the preview is elsewhere)"))
-    info = {"few_dots": len(few), "few": few, "few_red": det.get("few_red", 0), "few_red_px": det.get("few_red_px")}
-    if ok and det.get("few_red"):
-        if os.environ.get("BXP_AIM_RED_OK") == "1":  # test path only: the 04:13 red test (4 Dec) fired a launch this refused
-            return ok, msg + f"; {det['few_red']} red dots on it IGNORED (BXP_AIM_RED_OK=1)", info
-        return False, msg + f"; but {det['few_red']} red dots lie on it: the game may have drawn it red (never launch)", info
-    return ok, msg, info
+    # red dots on screen decide nothing: 4 Dec 04:07 the job refused a launch the engine draws white for 5 "red dots"
+    # that were orange scenery; clicked by hand, it fired (notes/harvest-aim.md). A really red preview is predicted
+    # (plan_red: the job's step 1b)
+    return ok, msg, {"few_dots": len(few), "few": few}
 
 
 def check_bent(det, x_world, angle_deg, x_tol_tiles=0.1, angle_tol=0.5, rms_max=BENT_RMS_MAX, sigma_max=BENT_SIGMA_MAX):
@@ -1821,9 +1875,9 @@ def selftest_few(rep):
         d = read_bent(a, calib, pred, x, plan)
         secs = time.monotonic() - t0
         ok, msg, info = check_few(d)
-        rep(not d["ok"] and ok and info["few_dots"] == n and d["few_red"] == 0
+        rep(not d["ok"] and ok and info["few_dots"] == n
             and d["plan_len_tiles"] < BENT_FEW_SHORT,
-            f"cycle 18 {frame} (refused live): {msg}; red dots on it {d['few_red']}, predicted preview "
+            f"cycle 18 {frame} (refused live): {msg}; predicted preview "
             f"{d['plan_len_tiles']:.2f} tile (read {secs:.2f} s)")
         # a wrong camera: the frame 3 px off across the first leg (up-right, the leg runs up-left)
         b = np.roll(a, (-3, 3) if frame.endswith("r.png") else (3, -3), axis=(0, 1))
