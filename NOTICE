@@ -1,3 +1,8 @@
 BALL x PIT and its content belong to their owners. This project is an unofficial
 fan tool and is not affiliated with the developers of BALL x PIT. The MIT licence
 in LICENSE covers this project's own code and drawings only.
+
+The images in data/ref/ are small crops of the game's own screens (menu buttons,
+dialog titles, building tiles, scenery). The helper compares the screen with them
+to know which screen the game shows. They belong to the game's owners and are not
+covered by the MIT licence.

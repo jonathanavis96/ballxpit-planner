@@ -13,16 +13,20 @@ on:
         description: "false: build and check only (the .exe is kept as an artifact, no release)"
         type: boolean
         default: true
+# read-only by default: only the last job (release), which runs no code from the repository, may write. No trigger here
+# runs for a pull request, so a fork never reaches the signing key or a write token.
 permissions:
-  contents: write
+  contents: read
 jobs:
   # the recorder's ffmpeg.exe (packaging/ffmpeg/build.sh: gdigrab, Windows' H.264 encoder, mp4; LGPL, ~3 MB), cross-built
   # once per change of its script
   ffmpeg:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         id: cache
         with:
           path: build/ffmpeg
@@ -32,7 +36,7 @@ jobs:
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq gcc mingw-w64 make nasm >/dev/null
           packaging/ffmpeg/build.sh build/ffmpeg
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ffmpeg
           path: build/ffmpeg/ffmpeg.exe
@@ -41,12 +45,14 @@ jobs:
     runs-on: windows-latest
     needs: ffmpeg
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ffmpeg
           path: build/ffmpeg
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
       # the engine the helper simulates with (helper/engine.py): the .exe carries it and has no Python stand-in. The C
@@ -224,7 +230,7 @@ jobs:
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
           HELPER_UPDATE_SIGNING_KEY: ${{ secrets.HELPER_UPDATE_SIGNING_KEY }}
         run: python packaging/sign_manifest.py dist/ballxpit-helper.exe "$env:TAG" dist/helper.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ballxpit-helper
           path: |
@@ -233,12 +239,23 @@ jobs:
             dist/desktop.png
             dist/panel.png
           retention-days: 7
+  # the only job with a write token: it publishes what the exe job built and checked, and checks out nothing
+  release:
+    runs-on: ubuntu-latest
+    needs: exe
+    if: github.event_name == 'push' || inputs.publish
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ballxpit-helper
+          path: dist
       - name: release
-        if: github.event_name == 'push' || inputs.publish
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Helper $TAG" --notes "ballxpit-helper.exe for Windows: the optional helper for the BALL x PIT Planner's Fully automated mode. See helper/README.md. The SHA-256 is in ballxpit-helper.exe.sha256."
-          gh release upload "$TAG" dist/ballxpit-helper.exe dist/ballxpit-helper.exe.sha256 dist/helper.json --clobber
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create "$TAG" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Helper $TAG" --notes "ballxpit-helper.exe for Windows: the optional helper for the BALL x PIT Planner's Fully automated mode. See helper/README.md. The SHA-256 is in ballxpit-helper.exe.sha256."
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" dist/ballxpit-helper.exe dist/ballxpit-helper.exe.sha256 dist/helper.json --clobber

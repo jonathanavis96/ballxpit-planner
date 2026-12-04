@@ -196,9 +196,11 @@ The site runs in any modern browser. The helper `.exe` is for Windows; its sourc
 
 <details><summary><b>Is any of the game's art or text in here?</b></summary>
 
-No. Every icon and picture is drawn for the planner, and the data files hold only numbers and names it computes with.
-With the helper connected, the 3D view can show art from your own installed copy, labelled as such; none of it is
-stored or published.
+The site's icons and pictures are all drawn for the planner, and the data files hold only numbers and names it computes
+with. One exception: the helper recognises the game's screens by comparing them with small crops of them, kept in
+[`data/ref/`](data/ref) (menu buttons, dialog titles, building tiles at map size, patches of scenery) and bundled in the
+helper `.exe`. Those crops are the game's own art and belong to its owners. With the helper connected, the 3D view can
+also show art from your own installed copy, labelled as such; none of that is stored or published.
 </details>
 
 <details><summary><b>Can I help?</b></summary>
@@ -230,4 +232,5 @@ Tests that need a real save look for `data/raw/save/meta1.yankai` (git-ignored) 
 ## Licence
 
 MIT, for this project's own code and drawings ([LICENSE](LICENSE), [NOTICE](NOTICE)). BALL x PIT and its art, audio
-and text belong to their owners; none of it is included here.
+and text belong to their owners. The only pieces of it here are the helper's screen crops in `data/ref/` (see the FAQ),
+which the MIT licence does not cover.
