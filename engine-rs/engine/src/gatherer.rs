@@ -354,7 +354,8 @@ pub fn best_aim(ctx: &ScoreCtx, field: &Field, l: &[Bld], hi: usize, w: &Worker,
     }
     // every scoring context of the process shares the answers (Buy next scores one town in many contexts: each spot,
     // its re-evaluation, every launch of its re-tune, its check), keyed by everything the hut's runs read
-    let shared = shared_key(&key, field, l, w, &(gd as *const GameData as usize));
+    // (the game data only as the hut's runs read it: its timing and its centre, the same in every Web Worker)
+    let shared = shared_key(&key, field, l, w, &(hut_timing(gd, l[hi].lvl), centre(gd, &l[hi])));
     if let Some(r) = shared_get(shared) {
         ctx.hut_aim_cache.borrow_mut().insert(key, r);
         return r;
@@ -436,9 +437,9 @@ fn threads() -> bool {
 static SHARED_AIM: std::sync::OnceLock<std::sync::Mutex<rustc_hash::FxHashMap<u128, (f64, f64)>>> = std::sync::OnceLock::new();
 const SHARED_AIM_MAX: usize = 50_000;
 
-fn shared_key(key: &[u8], field: &Field, l: &[Bld], w: &Worker, gd: &usize) -> u128 {
+fn shared_key(key: &[u8], field: &Field, l: &[Bld], w: &Worker, gd: &((f64, f64), (f64, f64))) -> u128 {
     use std::hash::{Hash, Hasher};
-    let text = format!("{:?}|{:?}|{:?}|{}", field, l, w, gd);
+    let text = format!("{:?}|{:?}|{:?}|{:?}", field, l, w, gd);
     let h = |salt: u8| {
         let mut s = std::collections::hash_map::DefaultHasher::new();
         salt.hash(&mut s);
@@ -453,7 +454,43 @@ fn shared_get(k: u128) -> Option<(f64, f64)> {
     SHARED_AIM.get_or_init(Default::default).lock().ok()?.get(&k).copied()
 }
 
+/// A hut direction best_aim found, as it travels between the site's Web Workers (the key in hex: JSON numbers stop at
+/// 2^53 in JavaScript).
+pub type AimEntry = (String, f64, f64);
+
+thread_local! {
+    /// The entries best_aim adds on this thread while recording (aims_recorded).
+    static RECORD: std::cell::RefCell<Option<Vec<AimEntry>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// f, with the hut directions best_aim worked out on this thread meanwhile (to hand to other workers: aims_preload).
+pub fn aims_recorded<T>(f: impl FnOnce() -> T) -> (T, Vec<AimEntry>) {
+    let saved = RECORD.with(|r| r.borrow_mut().replace(Vec::new()));
+    let out = f();
+    let got = RECORD.with(|r| std::mem::replace(&mut *r.borrow_mut(), saved)).unwrap_or_default();
+    (out, got)
+}
+
+/// Hut directions another worker worked out (aims_recorded), into this process's shared answers.
+pub fn aims_preload(es: &[AimEntry]) {
+    if es.is_empty() {
+        return;
+    }
+    if let Ok(mut m) = SHARED_AIM.get_or_init(Default::default).lock() {
+        for (k, d, v) in es {
+            if let Ok(k) = u128::from_str_radix(k, 16) {
+                m.insert(k, (*d, *v));
+            }
+        }
+    }
+}
+
 fn shared_put(k: u128, v: (f64, f64)) {
+    RECORD.with(|r| {
+        if let Some(rec) = r.borrow_mut().as_mut() {
+            rec.push((format!("{:x}", k), v.0, v.1));
+        }
+    });
     if let Ok(mut m) = SHARED_AIM.get_or_init(Default::default).lock() {
         if m.len() >= SHARED_AIM_MAX {
             m.clear();

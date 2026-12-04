@@ -91,6 +91,7 @@ CAMERA_MOVE_TOL = 0.25  # tiles: the aim frame's camera against the fitted one (
 CLOSE_WAIT_MS = 1800
 CLOSE_FIRST_MS = 300
 CLOSE_POLL_MS = 200
+SAVE_AT_CLOSE_S = 3.0   # the game writes its save as the harvest summary closes: watched this long after the Cool click
 CLOSED_STATES = ("town", "harvest", "harvest-moved")
 
 DEFAULTS = {
@@ -124,6 +125,8 @@ DEFAULTS = {
     "write_aim": None,       # the exact aim written into the game (helper/aimwrite.py): True / False; None: config
                              # "write_aim" (on). Never a launch that is not aimed as planned: see _launch
     "fps": None,             # the website's frame rate, which it simulates at: the fixed frame time is 1 / this
+    "quick": True,           # the quick launch when the exact aim is written (_quick_target); False: the screen's aim
+                             # (camera, cursor search, preview frame) before every launch, as before 4 Dec
     "evidence": True,        # keep this harvest as calibration evidence: a new zoom's scenery reference, the aim log,
                              # the refit (off for a player's auto-harvest: their helper's files stay as shipped)
 }
@@ -536,6 +539,8 @@ def _check_staffing(job, root, want_staff, planned, o):
 def _run(game, job, plan, o):
     h = game.host
     fast = getattr(h, "agent", False)  # the job agent (helper/agent.py): waits on the game PC, records there
+    if o.get("fixed_dt") and getattr(job, "fixed_choice", None) is None:
+        prefetch_frame_settings(game, job)   # read beside the steps, for the frame time chosen before the launch
     px_x, px_aim, px_ang = plan_launch(plan)
     le = plan.get("launch_exact") or {}
     want_order = list(le.get("order") or [])
@@ -704,463 +709,489 @@ def _run(game, job, plan, o):
     if fast and o["record"] and not o["dry_run"]:  # started now so it is running by the launch click; trimmed after
         _agent_rec_start(game, job, o)
 
-    # 4. camera: the standard view (the wheel out to the limit, then the view's notches in), its camera from the model
-    # (the zoom, and the pan the game sets from the pit's rows). Whether the frame is that view is decided from what every
-    # town has, whatever stands in it: the fixed scenery outside the pit (a reference stored per view) and the pit's own
-    # rim (hc.pit_fit). The town fit (buildings, boulders, free cells) only cross-checks: it can refuse a view, never
-    # accept one, so no building, field or resource is ever needed to aim (3 Dec: "aim would need to work
-    # with any tile layout").
-    model = hm.load_model()
-    view = hm.standard_view(model, ha.town_bounds(s0["root"]))
-    rows = view["rows"]
-    job.result["view"] = {k: view[k] for k in ("notches_out", "notches_in", "zoom_dist", "rows", "bounds", "key",
-                                               "shows_pit", "hidden_under_ui")}
-    if not view["shows_pit"]:
-        msg = f"no view on the zoom ladder shows the whole pit {view['bounds']} (the town grew?)"
-        can, why = _read_aim_decides(job, o)
-        if not can:
-            job.fail("camera", f"{msg}: tools/harvest_model.py standard ({why})")
-        job.log(f"camera: {msg}; going on, the aim is read from the game")
-    tiles = sorted(save_layout.purchased_tiles(s0["root"]))
-    pit_starts = [v["guard_camera"] for v in view["ladder"]]  # every other view: a dropped notch is found, not guessed
-    views = [view] + list(view.get("also") or [])  # the views the job accepts (a pit opened past 90: 90 as well)
-    if view.get("also"):
-        job.log(f"camera: harvest mode opens this {rows}-row pit at ZoomDist {view['opens_at']:.2f}, past the zoom-out "
-                f"limit {hm.ZOOM_MAX:.0f}: the wheel out leaves it there (standard view {view['key']}); "
-                f"{', '.join(a_['key'] for a_ in view['also'])} accepted too")
-    tries = []
-    # every notch out, quickly, then the same slowly if refused. Turning only the 4 that reach the limit from the
-    # default zoom after a load was refused in 2 of 4 live runs (3 Dec 10:50, 11:08: the view left zoomed in, the first
-    # notches not taken), and 12 at 180 ms were accepted every time: 8 more notches cost 1.4 s, a retry ~5 s
-    ladder = [(hm.WHEEL_GAP_MS, view["notches_out"], "view"),
-              (hm.WHEEL_SLOW_GAP_MS, view["notches_out"], "view-slow")]
-    for k, (gap, n_out, frame) in enumerate(ladder):
-        t_cam = time.time()
-        png, st, det, _ = shot(game, job, frame, hm.wheel_steps(view, gap_ms=gap, notches_out=n_out)
-                               + [["move", *o["park"], PARK_MS]], "jpg")
-        if st not in ("harvest", "harvest-moved"):
-            job.fail("camera", f"after the zoom the screen reads {st!r} ({det}); frame {fr(job, frame)} kept with the job")
-        # the scenery outside the pit first (0.1 s a view): a match is the standard view (or a view it accepts too,
-        # view["also"]). The pit fit (about 1 s) when there is no reference for this view yet (then the pit decides,
-        # and its frame becomes the reference) or the scenery disagrees (the view moved: refused, whatever the fits say)
-        sc_ok, sc_msg, sc_info, sc_view, sc_all = _scenery_any(png, views, rows)
-        job.result["camera"] = {"scenery": {"ok": sc_ok, "message": sc_msg, **sc_info}}
-        if not sc_ok:  # the pit fit (and a new scenery reference) read a lossless frame: the same view, no input
-            png, st, det, _ = shot(game, job, frame)
+    def check_workers():
+        """Steps 5 and 5b: the worker order and who works where, as the plan has them, on the save the game loaded."""
+        # 5. worker order: written with the launch (CharWorkerOrder, approved 2026-12-02 18:40); checked here on the save
+        # the game loaded. Only --keys (no save write) can still meet a different order.
+        if want_order and s0["order"][:len(want_order)] != want_order:
+            msg = f"the game's worker order is {s0['order']}, the plan's is {want_order}"
+            if not o["any_order"]:
+                job.fail("worker order", msg + (". Run without --keys: the job writes the order into the save with the "
+                                                "launch" if o["mode"] == "keys" else ", after writing it into the save")
+                         + ". Or run with --any-order to launch with the current order")
+            job.ok("worker order", msg + " (launching anyway: --any-order)")
+        else:
+            job.ok("worker order", f"as planned: {s0['order']}"
+                   + (" (written into the save with the launch)" if job.result.get("order_written") else ""))
+        # 5b. who works where (approved 2026-12-04 05:5x): as the order, on the save the game loaded
+        if want_staff is not None:
+            _check_staffing(job, s0["root"], want_staff, planned, o)
+
+    # what the screen's aim (steps 4-6, screen_aim) leaves for the launch and the report; the quick launch needs none of it
+    tg = d = by = calib = view_cal = model = read_aim = target = aim_check = check_result = few_agree = None
+    ok = msg = info = moved = None
+
+    def screen_aim(write_ok=True):
+        """Steps 4-6 on the screen: the standard view (camera), the cursor's pixel and the game's aim read there, the
+        preview check. write_ok False: the aim write is not used (a quick launch's write was refused), so the cursor's
+        aim is read to the click's tolerance and scored."""
+        nonlocal tg, d, by, calib, view_cal, model, read_aim, target, aim_check, check_result, few_agree
+        nonlocal png, st, det, ok, msg, info, moved
+        # 4. camera: the standard view (the wheel out to the limit, then the view's notches in), its camera from the model
+        # (the zoom, and the pan the game sets from the pit's rows). Whether the frame is that view is decided from what every
+        # town has, whatever stands in it: the fixed scenery outside the pit (a reference stored per view) and the pit's own
+        # rim (hc.pit_fit). The town fit (buildings, boulders, free cells) only cross-checks: it can refuse a view, never
+        # accept one, so no building, field or resource is ever needed to aim (3 Dec: "aim would need to work
+        # with any tile layout").
+        model = hm.load_model()
+        view = hm.standard_view(model, ha.town_bounds(s0["root"]))
+        rows = view["rows"]
+        job.result["view"] = {k: view[k] for k in ("notches_out", "notches_in", "zoom_dist", "rows", "bounds", "key",
+                                                   "shows_pit", "hidden_under_ui")}
+        if not view["shows_pit"]:
+            msg = f"no view on the zoom ladder shows the whole pit {view['bounds']} (the town grew?)"
+            can, why = _read_aim_decides(job, o)
+            if not can:
+                job.fail("camera", f"{msg}: tools/harvest_model.py standard ({why})")
+            job.log(f"camera: {msg}; going on, the aim is read from the game")
+        tiles = sorted(save_layout.purchased_tiles(s0["root"]))
+        pit_starts = [v["guard_camera"] for v in view["ladder"]]  # every other view: a dropped notch is found, not guessed
+        views = [view] + list(view.get("also") or [])  # the views the job accepts (a pit opened past 90: 90 as well)
+        if view.get("also"):
+            job.log(f"camera: harvest mode opens this {rows}-row pit at ZoomDist {view['opens_at']:.2f}, past the zoom-out "
+                    f"limit {hm.ZOOM_MAX:.0f}: the wheel out leaves it there (standard view {view['key']}); "
+                    f"{', '.join(a_['key'] for a_ in view['also'])} accepted too")
+        tries = []
+        # every notch out, quickly, then the same slowly if refused. Turning only the 4 that reach the limit from the
+        # default zoom after a load was refused in 2 of 4 live runs (3 Dec 10:50, 11:08: the view left zoomed in, the first
+        # notches not taken), and 12 at 180 ms were accepted every time: 8 more notches cost 1.4 s, a retry ~5 s
+        ladder = [(hm.WHEEL_GAP_MS, view["notches_out"], "view"),
+                  (hm.WHEEL_SLOW_GAP_MS, view["notches_out"], "view-slow")]
+        for k, (gap, n_out, frame) in enumerate(ladder):
+            t_cam = time.time()
+            png, st, det, _ = shot(game, job, frame, hm.wheel_steps(view, gap_ms=gap, notches_out=n_out)
+                                   + [["move", *o["park"], PARK_MS]], "jpg")
             if st not in ("harvest", "harvest-moved"):
-                job.fail("camera", f"after the zoom the screen reads {st!r} ({det}); frame {fr(job, frame)} kept with "
-                                   "the job")
-            sc_ok, sc_msg, sc_info, sc_view, sc_all = _scenery_any(png, views, rows)  # the guard decides on the PNG
+                job.fail("camera", f"after the zoom the screen reads {st!r} ({det}); frame {fr(job, frame)} kept with the job")
+            # the scenery outside the pit first (0.1 s a view): a match is the standard view (or a view it accepts too,
+            # view["also"]). The pit fit (about 1 s) when there is no reference for this view yet (then the pit decides,
+            # and its frame becomes the reference) or the scenery disagrees (the view moved: refused, whatever the fits say)
+            sc_ok, sc_msg, sc_info, sc_view, sc_all = _scenery_any(png, views, rows)
             job.result["camera"] = {"scenery": {"ok": sc_ok, "message": sc_msg, **sc_info}}
-        seen_view = view
-        if sc_ok:
-            fit_r = {"ok": False, "C": None, "reason": "not fitted: the scenery matched"}
-            ok_view, vmsg, by, seen_view = True, sc_msg, "scenery", sc_view
-            if (h.mode in ("local", "remote") and o["evidence"] and not FROZEN
-                    and gv.current().reference):  # kinds of cell the town fit has
-                # not seen yet, from this real frame (the .exe: its bundle is deleted when it exits; a player's
-                # auto-harvest keeps no evidence)
-                t_tl = time.time()
-                try:
-                    new = hc.town_learn(png, s0["root"], sc_view["guard_camera"], only_new=True)
-                    if new:
-                        job.log(f"camera: stored how {len(new)} new kinds of cell look, for the town fit "
-                                f"({', '.join(sorted(new))}; {time.time() - t_tl:.1f} s)")
-                except Exception as e:  # the appearances are a convenience
-                    job.log(f"camera: town appearances not stored ({type(e).__name__}: {e})")
-            if not _view_pairs(model, sc_view["key"]):
-                # a view without pairs: its reference only says the frame is the one that was stored, which may itself
-                # have been taken for the wrong view (3 Dec 19:51: a 92.99 frame stored as Z90.00-R30 by a run with
-                # the guard relaxed, then aimed with 90's camera). The pit's rim says which view it is, and gives the
-                # camera the aim may need (FIT_AIM_ALONG)
-                fit_r = pit_fit_safe(png, tiles, sc_view["guard_camera"], pit_starts)
-                ok2, msg2, vinfo2, matched = (hm.match_view(model, view, fit_r["C"]) if fit_r["ok"]
-                                              else (False, ha._fit_text(fit_r), {}, None))
-                job.result["camera"].update({k2: fit_r.get(k2) for k2 in ("ok", "C", "zoom", "inliers", "seen",
-                                                                         "max_side_shift", "secs", "reason")})
-                job.result["camera"]["guard"] = {"ok": ok2, "view": (matched or view)["key"], **vinfo2}
-                if not ok2:
-                    ok_view, vmsg = False, (f"the scenery matched {sc_view['key']} (a view without pairs), but the "
-                                            f"pit fit does not take the frame for any accepted view: {msg2}")
-                elif matched["key"] != sc_view["key"]:
-                    if sc_all.get(matched["key"], (None,))[0] is False:
-                        ok_view, vmsg = False, (f"the scenery matched {sc_view['key']} and the pit fit says "
-                                                f"{matched['key']}, whose own reference disagrees: {msg2}")
-                    else:
-                        moved_to = (_set_aside_reference(job, sc_view["key"])
-                                    if h.mode in ("local", "remote") and o["evidence"] and not FROZEN
-                                    and gv.current().reference else None)  # never moved by a resampled frame
-                        job.log(f"SUSPECT SCENERY REFERENCE: {sc_view['key']} matched, but the pit fit puts the frame "
-                                f"at {matched['key']} ({msg2}); the reference was stored for the wrong view"
-                                + (f", set aside as {moved_to}" if moved_to else "") + f"; aiming in {matched['key']}")
-                        seen_view, by, vmsg = matched, "pit", msg2
+            if not sc_ok:  # the pit fit (and a new scenery reference) read a lossless frame: the same view, no input
+                png, st, det, _ = shot(game, job, frame)
+                if st not in ("harvest", "harvest-moved"):
+                    job.fail("camera", f"after the zoom the screen reads {st!r} ({det}); frame {fr(job, frame)} kept with "
+                                       "the job")
+                sc_ok, sc_msg, sc_info, sc_view, sc_all = _scenery_any(png, views, rows)  # the guard decides on the PNG
+                job.result["camera"] = {"scenery": {"ok": sc_ok, "message": sc_msg, **sc_info}}
+            seen_view = view
+            if sc_ok:
+                fit_r = {"ok": False, "C": None, "reason": "not fitted: the scenery matched"}
+                ok_view, vmsg, by, seen_view = True, sc_msg, "scenery", sc_view
+                if (h.mode in ("local", "remote") and o["evidence"] and not FROZEN
+                        and gv.current().reference):  # kinds of cell the town fit has
+                    # not seen yet, from this real frame (the .exe: its bundle is deleted when it exits; a player's
+                    # auto-harvest keeps no evidence)
+                    t_tl = time.time()
+                    try:
+                        new = hc.town_learn(png, s0["root"], sc_view["guard_camera"], only_new=True)
+                        if new:
+                            job.log(f"camera: stored how {len(new)} new kinds of cell look, for the town fit "
+                                    f"({', '.join(sorted(new))}; {time.time() - t_tl:.1f} s)")
+                    except Exception as e:  # the appearances are a convenience
+                        job.log(f"camera: town appearances not stored ({type(e).__name__}: {e})")
+                if not _view_pairs(model, sc_view["key"]):
+                    # a view without pairs: its reference only says the frame is the one that was stored, which may itself
+                    # have been taken for the wrong view (3 Dec 19:51: a 92.99 frame stored as Z90.00-R30 by a run with
+                    # the guard relaxed, then aimed with 90's camera). The pit's rim says which view it is, and gives the
+                    # camera the aim may need (FIT_AIM_ALONG)
+                    fit_r = pit_fit_safe(png, tiles, sc_view["guard_camera"], pit_starts)
+                    ok2, msg2, vinfo2, matched = (hm.match_view(model, view, fit_r["C"]) if fit_r["ok"]
+                                                  else (False, ha._fit_text(fit_r), {}, None))
+                    job.result["camera"].update({k2: fit_r.get(k2) for k2 in ("ok", "C", "zoom", "inliers", "seen",
+                                                                             "max_side_shift", "secs", "reason")})
+                    job.result["camera"]["guard"] = {"ok": ok2, "view": (matched or view)["key"], **vinfo2}
+                    if not ok2:
+                        ok_view, vmsg = False, (f"the scenery matched {sc_view['key']} (a view without pairs), but the "
+                                                f"pit fit does not take the frame for any accepted view: {msg2}")
+                    elif matched["key"] != sc_view["key"]:
+                        if sc_all.get(matched["key"], (None,))[0] is False:
+                            ok_view, vmsg = False, (f"the scenery matched {sc_view['key']} and the pit fit says "
+                                                    f"{matched['key']}, whose own reference disagrees: {msg2}")
+                        else:
+                            moved_to = (_set_aside_reference(job, sc_view["key"])
+                                        if h.mode in ("local", "remote") and o["evidence"] and not FROZEN
+                                        and gv.current().reference else None)  # never moved by a resampled frame
+                            job.log(f"SUSPECT SCENERY REFERENCE: {sc_view['key']} matched, but the pit fit puts the frame "
+                                    f"at {matched['key']} ({msg2}); the reference was stored for the wrong view"
+                                    + (f", set aside as {moved_to}" if moved_to else "") + f"; aiming in {matched['key']}")
+                            seen_view, by, vmsg = matched, "pit", msg2
+            else:
+                by = "pit"
+                fit_r = pit_fit_safe(png, tiles, view["guard_camera"], pit_starts)
+                job.result["camera"].update({k2: fit_r.get(k2) for k2 in ("ok", "C", "zoom", "start", "seen", "inliers",
+                                                                         "frac", "rms_px", "sides", "max_side_shift",
+                                                                         "secs", "reason")})
+                ok_view, vmsg, vinfo, matched = (hm.match_view(model, view, fit_r["C"]) if fit_r["ok"]
+                                                 else (False, ha._fit_text(fit_r), {}, None))
+                seen_view = matched or view
+                job.result["camera"]["guard"] = {"ok": ok_view, "view": seen_view["key"], **vinfo}
+                job.log(f"camera: the pit fit {'accepted' if fit_r['ok'] else 'refused'} the frame "
+                        f"({fit_r.get('reason') or 'rim found'}: {fit_r.get('inliers')} of {fit_r.get('seen')} rim points, "
+                        f"sides within {fit_r.get('max_side_shift')} tile, {fit_r.get('secs')} s); "
+                        f"guard: {'standard view' if ok_view else 'not the standard view'}")
+                if ok_view:  # the cross-check from the layout: it can only refuse (an accepted town fit off the view)
+                    t_tw = time.time()
+                    tw = town_fit_safe(png, s0["root"], fit_r["C"])
+                    okx, msgx, _ = (hm.guard(model, seen_view["zoom_dist"], tw["C"], rows) if tw.get("ok")
+                                    else (None, f"no cross-check: {tw.get('reason')}", {}))
+                    job.result["camera"]["town"] = {**{k2: tw.get(k2) for k2 in ("ok", "C", "ncc", "n_known",
+                                                                              "max_quad_shift", "reason")},
+                                                    "agrees": okx, "secs": round(time.time() - t_tw, 2)}
+                    job.log("camera: town cross-check " + ("agrees" if okx else "DISAGREES" if okx is False else "skipped")
+                            + f" ({msgx if okx is not None else tw.get('reason')}; {time.time() - t_tw:.1f} s)")
+                    if okx is False:
+                        ok_view, vmsg = False, f"the pit fit's view, but the town fit disagrees: {msgx}"
+                sc_ok, sc_msg = sc_all[seen_view["key"]][:2]  # the scenery of the view the pit fit found
+                if ok_view and sc_ok is False:
+                    # the view's own scenery reference disagrees (a shift of 2 px or more): the scenery outside the pit is
+                    # fixed (a pit with other rows has its own key), so the view moved. The pit and town fits do not see a
+                    # y pan under ~0.1 tile towards the launcher (46 px a tile at Z72.90-R24: -3 px passed both), so they
+                    # never overrule the reference
+                    ok_view, vmsg = False, ("the scenery differs from this view's reference, though the pit fit "
+                                            "accepted the frame. If the scenery itself changed (a game update), delete "
+                                            f"data/ref/standard-view/{seen_view['key']}-*.png and run again")
+                ref_ok = _reference_guard(vinfo)
+                if ok_view and sc_ok is None and h.mode in ("local", "remote") and not ref_ok:
+                    job.log(f"camera: scenery reference for {seen_view['key']} NOT stored: the frame is "
+                            f"{vinfo.get('across', 0):.3f} tile across and {vinfo.get('along', 0):+.2f} along from it, "
+                            f"outside the built-in limits {hm.REF_GUARD} (a relaxed guard must never store one)")
+                if (ok_view and sc_ok is None and h.mode in ("local", "remote") and ref_ok and o["evidence"] and not FROZEN
+                        and gv.current().reference):  # only a 2560 x 1440 window's own pixels become a reference
+                    # a view without a scenery reference: this real frame becomes it (never a test's pretend frame), only
+                    # when it is within the built-in guard limits whatever GUARD_PAN / GUARD_ZOOM are set to (19:08: a run
+                    # with the guard at 3 tiles stored a 92.99 frame as Z90.00-R30)
+                    try:
+                        hm.scenery_write(png, seen_view["zoom_dist"], rows)
+                        job.log(f"camera: stored this view's scenery as the reference for {seen_view['key']}")
+                    except Exception as e:  # a reference is a convenience
+                        job.log(f"camera: scenery reference not stored ({type(e).__name__}: {e})")
+                if not ok_view:
+                    vmsg = f"{vmsg}; {sc_msg}"
+            job.result["camera"]["secs"] = round(time.time() - t_cam, 2)
+            tries.append({"gap_ms": gap, "notches_out": n_out, "fit_ok": fit_r["ok"], "view_ok": ok_view, "by": by,
+                          "view": seen_view["key"] if ok_view else None, "C": fit_r.get("C"), "message": vmsg,
+                          "secs": round(time.time() - t_cam, 2)})
+            if ok_view:
+                break
+            # not a view the model knows: no reason to stop when the game's own aim can be read. Its pixel -> ground map
+            # (five hovers) says where to put the cursor, whatever the zoom or the pan; the read aim is then launched
+            read_calib, why = _read_calib(job, o, model, px_x, px_ang, ha.town_bounds(s0["root"]))
+            tries[-1]["read_map"] = why
+            if read_calib is not None:
+                by = "read"
+                break
+            if k + 1 < len(ladder):
+                g2, n2, _ = ladder[k + 1]
+                job.log(f"camera: the view was refused ({vmsg}); wheeling again, {n2} notches out {g2} ms apart")
+        job.result["camera"]["tries"] = tries
+        job.result["view"]["notches_out"] = tries[-1]["notches_out"]  # as turned (the view's own: from the zoom-in limit)
+        job.result["camera"]["by"] = by
+        if ok_view and seen_view is not view:  # a view the standard one accepts too (the zoom-out limit after a turn in)
+            job.log(f"camera: the frame is {seen_view['key']}, not {view['key']}: {seen_view['why']}; aiming in that view")
+            view = {**view, **{k: seen_view[k] for k in ("notches_in", "zoom_dist", "key", "guard_camera")}}
+            job.result["view"].update({k: view[k] for k in ("notches_in", "zoom_dist", "key")}, also_view=True)
+        if by != "read" and not ok_view:
+            job.fail("camera", f"not the standard view: {vmsg} (after {len(tries)} tries, the last {tries[-1]['gap_ms']} "
+                               f"ms between notches). Not aimed (a pan, or a wheel notch the game missed): frame "
+                               f"{fr(job, frame)} kept with the job. The aim could not be read either: {tries[-1]['read_map']}")
+        # a view with no exact pair of its own: aimed only because the guard passed, and said loudly
+        uncal = not _view_pairs(model, view["key"])
+        calib = read_calib if by == "read" else hm.view_calib(model, view["zoom_dist"], rows)
+        along = (job.result["camera"].get("guard") or {}).get("along") if by != "read" and fit_r.get("ok") else None
+        if uncal and along is not None and abs(along) > hm.FIT_AIM_ALONG:
+            # the frame's own camera, where it is farther from the view than the pit fit's error (3 Dec 19:08: the view
+            # expected at 90, the game at 92.99, the dots 0.16-0.20 tile off with the view's camera): the model's camera
+            # at the zoom the pit fit measured. The view keeps its name (its pairs and scenery)
+            z_fit = hm.fitted_zoom(model, view["zoom_dist"], fit_r["C"], rows)
+            calib = {**hm.view_calib(model, z_fit, rows), "view": view["key"], "zoom_dist": view["zoom_dist"],
+                     "aim_zoom": z_fit}
+            job.log(f"camera: aiming from the fitted camera, ZoomDist {z_fit:.2f} ({along:+.2f} tile along the axis from "
+                    f"{view['key']}, over {hm.FIT_AIM_ALONG}; no pair at this view yet)")
+        job.result["view"]["aim_zoom"] = calib.get("aim_zoom", view["zoom_dist"])
+        view_cal = None if by == "read" else calib   # the confirmed view's camera model (the exact pair is measured on it)
+        calib["camera"] = (None if by == "read" else fit_r["C"] if by == "pit"
+                           else list(map(float, view["guard_camera"])))
+        exp0 = calib["expected_error_deg"]
+        job.result["view"]["uncalibrated"] = uncal
+        if uncal and by != "read":
+            job.log(f"UNCALIBRATED VIEW: no exact pair at {view['key']} yet; aiming with the model "
+                    "alone (the camera guard passed). This harvest's pair calibrates it")
+        if by == "read":
+            job.result["view"].update(standard=False)
+            job.ok("camera", f"not a view the camera model knows ({vmsg}); no reason to stop: the game's own pixel -> ground "
+                             f"map was read ({len(calib['pairs'])} cursor positions, {calib['max_px']:.2f} px apart at most) "
+                             "and the aim is read before the click")
         else:
-            by = "pit"
-            fit_r = pit_fit_safe(png, tiles, view["guard_camera"], pit_starts)
-            job.result["camera"].update({k2: fit_r.get(k2) for k2 in ("ok", "C", "zoom", "start", "seen", "inliers",
-                                                                     "frac", "rms_px", "sides", "max_side_shift",
-                                                                     "secs", "reason")})
-            ok_view, vmsg, vinfo, matched = (hm.match_view(model, view, fit_r["C"]) if fit_r["ok"]
-                                             else (False, ha._fit_text(fit_r), {}, None))
-            seen_view = matched or view
-            job.result["camera"]["guard"] = {"ok": ok_view, "view": seen_view["key"], **vinfo}
-            job.log(f"camera: the pit fit {'accepted' if fit_r['ok'] else 'refused'} the frame "
-                    f"({fit_r.get('reason') or 'rim found'}: {fit_r.get('inliers')} of {fit_r.get('seen')} rim points, "
-                    f"sides within {fit_r.get('max_side_shift')} tile, {fit_r.get('secs')} s); "
-                    f"guard: {'standard view' if ok_view else 'not the standard view'}")
-            if ok_view:  # the cross-check from the layout: it can only refuse (an accepted town fit off the view)
-                t_tw = time.time()
-                tw = town_fit_safe(png, s0["root"], fit_r["C"])
-                okx, msgx, _ = (hm.guard(model, seen_view["zoom_dist"], tw["C"], rows) if tw.get("ok")
-                                else (None, f"no cross-check: {tw.get('reason')}", {}))
-                job.result["camera"]["town"] = {**{k2: tw.get(k2) for k2 in ("ok", "C", "ncc", "n_known",
-                                                                          "max_quad_shift", "reason")},
-                                                "agrees": okx, "secs": round(time.time() - t_tw, 2)}
-                job.log("camera: town cross-check " + ("agrees" if okx else "DISAGREES" if okx is False else "skipped")
-                        + f" ({msgx if okx is not None else tw.get('reason')}; {time.time() - t_tw:.1f} s)")
-                if okx is False:
-                    ok_view, vmsg = False, f"the pit fit's view, but the town fit disagrees: {msgx}"
-            sc_ok, sc_msg = sc_all[seen_view["key"]][:2]  # the scenery of the view the pit fit found
-            if ok_view and sc_ok is False:
-                # the view's own scenery reference disagrees (a shift of 2 px or more): the scenery outside the pit is
-                # fixed (a pit with other rows has its own key), so the view moved. The pit and town fits do not see a
-                # y pan under ~0.1 tile towards the launcher (46 px a tile at Z72.90-R24: -3 px passed both), so they
-                # never overrule the reference
-                ok_view, vmsg = False, ("the scenery differs from this view's reference, though the pit fit "
-                                        "accepted the frame. If the scenery itself changed (a game update), delete "
-                                        f"data/ref/standard-view/{seen_view['key']}-*.png and run again")
-            ref_ok = _reference_guard(vinfo)
-            if ok_view and sc_ok is None and h.mode in ("local", "remote") and not ref_ok:
-                job.log(f"camera: scenery reference for {seen_view['key']} NOT stored: the frame is "
-                        f"{vinfo.get('across', 0):.3f} tile across and {vinfo.get('along', 0):+.2f} along from it, "
-                        f"outside the built-in limits {hm.REF_GUARD} (a relaxed guard must never store one)")
-            if (ok_view and sc_ok is None and h.mode in ("local", "remote") and ref_ok and o["evidence"] and not FROZEN
-                    and gv.current().reference):  # only a 2560 x 1440 window's own pixels become a reference
-                # a view without a scenery reference: this real frame becomes it (never a test's pretend frame), only
-                # when it is within the built-in guard limits whatever GUARD_PAN / GUARD_ZOOM are set to (19:08: a run
-                # with the guard at 3 tiles stored a 92.99 frame as Z90.00-R30)
-                try:
-                    hm.scenery_write(png, seen_view["zoom_dist"], rows)
-                    job.log(f"camera: stored this view's scenery as the reference for {seen_view['key']}")
-                except Exception as e:  # a reference is a convenience
-                    job.log(f"camera: scenery reference not stored ({type(e).__name__}: {e})")
-            if not ok_view:
-                vmsg = f"{vmsg}; {sc_msg}"
-        job.result["camera"]["secs"] = round(time.time() - t_cam, 2)
-        tries.append({"gap_ms": gap, "notches_out": n_out, "fit_ok": fit_r["ok"], "view_ok": ok_view, "by": by,
-                      "view": seen_view["key"] if ok_view else None, "C": fit_r.get("C"), "message": vmsg,
-                      "secs": round(time.time() - t_cam, 2)})
-        if ok_view:
-            break
-        # not a view the model knows: no reason to stop when the game's own aim can be read. Its pixel -> ground map
-        # (five hovers) says where to put the cursor, whatever the zoom or the pan; the read aim is then launched
-        read_calib, why = _read_calib(job, o, model, px_x, px_ang, ha.town_bounds(s0["root"]))
-        tries[-1]["read_map"] = why
-        if read_calib is not None:
-            by = "read"
-            break
-        if k + 1 < len(ladder):
-            g2, n2, _ = ladder[k + 1]
-            job.log(f"camera: the view was refused ({vmsg}); wheeling again, {n2} notches out {g2} ms apart")
-    job.result["camera"]["tries"] = tries
-    job.result["view"]["notches_out"] = tries[-1]["notches_out"]  # as turned (the view's own: from the zoom-in limit)
-    job.result["camera"]["by"] = by
-    if ok_view and seen_view is not view:  # a view the standard one accepts too (the zoom-out limit after a turn in)
-        job.log(f"camera: the frame is {seen_view['key']}, not {view['key']}: {seen_view['why']}; aiming in that view")
-        view = {**view, **{k: seen_view[k] for k in ("notches_in", "zoom_dist", "key", "guard_camera")}}
-        job.result["view"].update({k: view[k] for k in ("notches_in", "zoom_dist", "key")}, also_view=True)
-    if by != "read" and not ok_view:
-        job.fail("camera", f"not the standard view: {vmsg} (after {len(tries)} tries, the last {tries[-1]['gap_ms']} "
-                           f"ms between notches). Not aimed (a pan, or a wheel notch the game missed): frame "
-                           f"{fr(job, frame)} kept with the job. The aim could not be read either: {tries[-1]['read_map']}")
-    # a view with no exact pair of its own: aimed only because the guard passed, and said loudly
-    uncal = not _view_pairs(model, view["key"])
-    calib = read_calib if by == "read" else hm.view_calib(model, view["zoom_dist"], rows)
-    along = (job.result["camera"].get("guard") or {}).get("along") if by != "read" and fit_r.get("ok") else None
-    if uncal and along is not None and abs(along) > hm.FIT_AIM_ALONG:
-        # the frame's own camera, where it is farther from the view than the pit fit's error (3 Dec 19:08: the view
-        # expected at 90, the game at 92.99, the dots 0.16-0.20 tile off with the view's camera): the model's camera
-        # at the zoom the pit fit measured. The view keeps its name (its pairs and scenery)
-        z_fit = hm.fitted_zoom(model, view["zoom_dist"], fit_r["C"], rows)
-        calib = {**hm.view_calib(model, z_fit, rows), "view": view["key"], "zoom_dist": view["zoom_dist"],
-                 "aim_zoom": z_fit}
-        job.log(f"camera: aiming from the fitted camera, ZoomDist {z_fit:.2f} ({along:+.2f} tile along the axis from "
-                f"{view['key']}, over {hm.FIT_AIM_ALONG}; no pair at this view yet)")
-    job.result["view"]["aim_zoom"] = calib.get("aim_zoom", view["zoom_dist"])
-    view_cal = None if by == "read" else calib   # the confirmed view's camera model (the exact pair is measured on it)
-    calib["camera"] = (None if by == "read" else fit_r["C"] if by == "pit"
-                       else list(map(float, view["guard_camera"])))
-    exp0 = calib["expected_error_deg"]
-    job.result["view"]["uncalibrated"] = uncal
-    if uncal and by != "read":
-        job.log(f"UNCALIBRATED VIEW: no exact pair at {view['key']} yet; aiming with the model "
-                "alone (the camera guard passed). This harvest's pair calibrates it")
-    if by == "read":
-        job.result["view"].update(standard=False)
-        job.ok("camera", f"not a view the camera model knows ({vmsg}); no reason to stop: the game's own pixel -> ground "
-                         f"map was read ({len(calib['pairs'])} cursor positions, {calib['max_px']:.2f} px apart at most) "
-                         "and the aim is read before the click")
-    else:
-        job.ok("camera", f"standard view: {tries[-1]['notches_out']} notches out, {view['notches_in']} in (ZoomDist "
-                     f"{view['zoom_dist']:.2f}); {vmsg}; aiming with the model's camera of "
-                     + (f"the fitted zoom {calib['aim_zoom']:.2f}" if "aim_zoom" in calib else "this view")
-                     + " (expected error "
-                     + (f"{exp0['loo_rms']:.3f}" if exp0.get("loo_rms") is not None else "UNKNOWN")
-                     + f" degrees: {exp0['source']})" + ("; UNCALIBRATED: no exact pair at this view yet" if uncal else "")
-                     + f"; {len(tries)} {'try' if len(tries) == 1 else 'tries'}, {tries[-1]['gap_ms']} ms between "
-                       "notches")
+            job.ok("camera", f"standard view: {tries[-1]['notches_out']} notches out, {view['notches_in']} in (ZoomDist "
+                         f"{view['zoom_dist']:.2f}); {vmsg}; aiming with the model's camera of "
+                         + (f"the fitted zoom {calib['aim_zoom']:.2f}" if "aim_zoom" in calib else "this view")
+                         + " (expected error "
+                         + (f"{exp0['loo_rms']:.3f}" if exp0.get("loo_rms") is not None else "UNKNOWN")
+                         + f" degrees: {exp0['source']})" + ("; UNCALIBRATED: no exact pair at this view yet" if uncal else "")
+                         + f"; {len(tries)} {'try' if len(tries) == 1 else 'tries'}, {tries[-1]['gap_ms']} ms between "
+                           "notches")
 
-    # 5. worker order: written with the launch (CharWorkerOrder, approved 2026-12-02 18:40); checked here on the save
-    # the game loaded. Only --keys (no save write) can still meet a different order.
-    if want_order and s0["order"][:len(want_order)] != want_order:
-        msg = f"the game's worker order is {s0['order']}, the plan's is {want_order}"
-        if not o["any_order"]:
-            job.fail("worker order", msg + (". Run without --keys: the job writes the order into the save with the "
-                                            "launch" if o["mode"] == "keys" else ", after writing it into the save")
-                     + ". Or run with --any-order to launch with the current order")
-        job.ok("worker order", msg + " (launching anyway: --any-order)")
-    else:
-        job.ok("worker order", f"as planned: {s0['order']}"
-               + (" (written into the save with the launch)" if job.result.get("order_written") else ""))
-    # 5b. who works where (approved 2026-12-04 05:5x): as the order, on the save the game loaded
-    if want_staff is not None:
-        _check_staffing(job, s0["root"], want_staff, planned, o)
 
-    bounds = ha.town_bounds(s0["root"])
-    predict, cards = _preview_predictor(job, data)
+        check_workers()
+        bounds = ha.town_bounds(s0["root"])
+        predict, cards = _preview_predictor(job, data)
 
-    # 6a. keys: move the launcher (only when the launch was not written)
-    if o["mode"] == "keys":
-        job.doing("position")
-        _keys_loop(game, job, calib, bounds, px_x, o)
+        # 6a. keys: move the launcher (only when the launch was not written)
+        if o["mode"] == "keys":
+            job.doing("position")
+            _keys_loop(game, job, calib, bounds, px_x, o)
 
-    # 6b. aim and check
-    job.doing("aim")
+        # 6b. aim and check
+        job.doing("aim")
 
-    def target(a):
-        return ha.cursor_target(calib, px_x, a, bounds, avoid=cards)
+        def target(a):
+            return ha.cursor_target(calib, px_x, a, bounds, avoid=cards)
 
-    try:
-        tg = target(px_ang)
-    except ValueError as e:
-        job.fail("aim", f"{e} in this view ({ha._fit_text(fit_r)}): zoomed in too far. Zoom out with the mouse wheel "
-                        "until the town's bottom rows and the launcher are in view, then run again")
-        return
-    if tg.get("on_card"):
-        job.log(f"NOTE: no cursor pixel on the aim ray off a building or resource tile; the cursor at {tg['px']} shows "
-                "a hover card")
-
-    # 6c. the aim the game will launch with, read at the pixel and its neighbours
-    scorer = _AimScorer(job, data, px_x, px_aim, s0, t_save, reload_at, predict)
-
-    def neighbours(px):
-        return ha.neighbour_targets(calib, px_x, px, aimread.SPIRAL_R, bounds, avoid=cards)
-
-    def read_aim(tg, retarget):
-        """tg moved to the pixel near it whose aim, as the game has it, is nearest the plan and scores like it; tg as the
-        camera model has it when the game's aim cannot be read."""
-        nonlocal calib, by
-        rd = job.aim_reader
-        if rd is None:
-            return tg
-        must_read = by == "read" or not view["shows_pit"]   # no model aim there: the view was refused, or shows no whole pit
-        # not for a retry pixel (retarget None): its frame is compared with the first pixel's, through one camera
-        rd.ground = (None if by == "read" or o["mode"] != "save" or rd.map_failed or retarget is None
-                     else lambda px, mouse: ha.ground_offset(calib, px, mouse))
         try:
-            return _read_aim(job, rd, scorer, tg, px_ang, retarget, neighbours, o["angle_tol"],
-                             written=getattr(job, "aim_write_ready", False))
-        except aimread.AimOffModel as e:
-            # the camera model is off at this pixel: its camera may be the wrong one (a scenery or fit mismatch the guard
-            # did not see, a view with no pair). The game's own map decides, and is exact
-            new, why = (None, "already read") if by == "read" or rd.map_failed else _read_calib(job, o, model, px_x,
-                                                                                               px_ang, bounds)
-            if new is not None:
-                job.log(f"camera: {e}; the game's own pixel -> ground map is read and used instead")
-                calib, by = {**new, "camera": None}, "read"
-                job.result["camera"]["by"] = by
-                return read_aim(target(px_ang), target)
-            if isinstance(e, aimread.AimOffGround):   # only off: the reads correct the model, as far as they reach
-                job.log(f"camera: {e}; the game's own map could not be read ({why})")
-                rd.map_failed = True
-                return read_aim(tg, retarget)
-            if must_read:
-                job.fail("aim", f"{e}; {why}. Not launched: the camera model does not know this view")
-            _aim_by_model(job, f"{e}; {why}", strict=True)
-            return tg
-        except aimread.AimUnavailable as e:
-            if must_read:   # no view the model knows: nothing to fall back to
-                job.fail("aim", f"the view is not one the camera model knows and the game's aim cannot be read: {e}. Not "
-                                "launched")
-            _aim_by_model(job, str(e), strict=isinstance(e, aimread.AimNotCursor))
-            return tg
+            tg = target(px_ang)
+        except ValueError as e:
+            job.fail("aim", f"{e} in this view ({ha._fit_text(fit_r)}): zoomed in too far. Zoom out with the mouse wheel "
+                            "until the town's bottom rows and the launcher are in view, then run again")
+            return
+        if tg.get("on_card"):
+            job.log(f"NOTE: no cursor pixel on the aim ray off a building or resource tile; the cursor at {tg['px']} shows "
+                    "a hover card")
 
-    job.aim_write_ready = _aim_write_ready(game, job, o)
-    try:
-        tg = read_aim(tg, target)
-    except ValueError as e:   # through the map just read the aim has no pixel (target)
-        job.fail("aim", f"{e} in this view (read from the game). Not launched")
+        # 6c. the aim the game will launch with, read at the pixel and its neighbours
+        scorer = _AimScorer(job, data, px_x, px_aim, s0, t_save, reload_at, predict)
 
-    def aim_of(tg):
-        """The angle the preview must show: the one read from the game, else the plan's."""
-        return tg["read"]["angle_deg"] if tg.get("read") else px_ang
+        def neighbours(px):
+            return ha.neighbour_targets(calib, px_x, px, aimread.SPIRAL_R, bounds, avoid=cards)
 
-    def aim_check(tg, name):
-        """Move the cursor to tg, take frame NAME and check the preview: (png, st, det, read, ok, message, details,
-        moved)."""
-        png, st, det, _ = shot(game, job, name, [["move", *tg["px"], AIM_SETTLE_MS]])
-        # the camera must be where it was fitted (an edge pan or a wheel turn since then would move the aim). With the
-        # aim read, the game says so itself: the same aim, bit for bit, at the same cursor is the same camera, and the
-        # step aim_is asks once more at the click
-        moved = 0.0
-        if by == "read" and not tg.get("read"):   # (a retry pixel always has one: read_aim fails without)
-            job.fail("aim", "the view is not one the camera model knows and the aim is not read: not launched")
-        if by == "read" and st not in ("harvest", "harvest-moved"):
-            job.fail("aim", f"the screen reads {st!r} at the aim, not harvest mode ({det}). Not launched; frame {name}.png "
-                            "kept with the job")
-        if tg.get("read"):
-            why = _read_again(job, tg)
-            job.result["camera_at_aim"] = {"by": "read", "ok": why is None, "message": why or "the same aim, bit for bit"}
-            if why:
-                job.fail("aim", f"the camera moved between the read and the aim: {why}. Not launched; frame {name}.png "
-                                "kept with the job")
-        elif by == "scenery":  # the view was known by its scenery: the aim frame's scenery must still match
-            sc_ok, sc_msg, sc_info = hm.scenery_check(png, view["zoom_dist"], rows)
-            moved = 0.0 if sc_ok else float("inf")
-            job.result["camera_at_aim"] = {"by": "scenery", "ok": bool(sc_ok), "message": sc_msg, **sc_info}
-            if not sc_ok:
-                job.fail("aim", f"the camera moved between the view and the aim: {sc_msg}. Not launched; frames "
-                                f"{name}.png and the view frame kept with the job")
-        else:  # the pit fit from the fitted camera: the zoom on the harvest line, each side's pan (~0.2 s)
-            again = pit_fit_safe(png, tiles, calib["camera"])
-            moved = float(np.linalg.norm(np.subtract(again.get("C") or [1e9] * 3, calib["camera"])))
-            job.result["camera_at_aim"] = {"by": "pit", "C": again.get("C"), "moved_tiles": moved, "ok": again["ok"],
-                                           "max_side_shift": again.get("max_side_shift")}
-            if not again["ok"] or moved > CAMERA_MOVE_TOL:
-                job.fail("aim", f"the camera moved between the fit and the aim ({moved:.3f} tile; "
-                                f"{ha._fit_text(again)}). Not launched; frame {name}.png kept with the job")
-        d = None
-        if predict is not None:  # the whole bent preview against the simulator's (tools/harvest_aim.read_bent)
+        def read_aim(tg, retarget):
+            """tg moved to the pixel near it whose aim, as the game has it, is nearest the plan and scores like it; tg as the
+            camera model has it when the game's aim cannot be read."""
+            nonlocal calib, by
+            rd = job.aim_reader
+            if rd is None:
+                return tg
+            must_read = by == "read" or not view["shows_pit"]   # no model aim there: the view was refused, or shows no whole pit
+            # not for a retry pixel (retarget None): its frame is compared with the first pixel's, through one camera
+            rd.ground = (None if by == "read" or o["mode"] != "save" or rd.map_failed or retarget is None
+                         else lambda px, mouse: ha.ground_offset(calib, px, mouse))
             try:
-                # the launcher x is the save's in mode "save" (held within the camera's error); keys moved it there only
-                # within the x tolerance, so it is free then
-                d = ha.read_bent(png, calib, predict, px_x, aim_of(tg), x_prior=o["mode"] == "save")
-                ok, msg, info = ha.check_bent(d, px_x, aim_of(tg), o["x_tol_tiles"], o["angle_tol"])
-            except Exception as e:  # a reader bug must not decide the launch: the straight check instead, said loudly
-                job.log(f"NOTE: the bent-preview reader failed ({type(e).__name__}: {e}); checking the first straight "
-                        "segment only")
-                d = None
-        if d is None:  # no simulator town (or the reader failed): the first straight segment only
-            d = ha.detect(png, calib, expect_x=px_x)
-            ok, msg, info = ha.check(d, px_x, aim_of(tg), o["x_tol_tiles"], o["angle_tol"])
-        if ok and job.aim_strict and (d.get("method") != "bent" or info.get("weak")):
-            ok, msg = False, "the game's aim was read and is not this cursor's: only a full preview fit may launch"
-        return png, st, det, d, ok, msg, info, moved
+                return _read_aim(job, rd, scorer, tg, px_ang, retarget, neighbours, o["angle_tol"],
+                                 written=getattr(job, "aim_write_ready", False))
+            except aimread.AimOffModel as e:
+                # the camera model is off at this pixel: its camera may be the wrong one (a scenery or fit mismatch the guard
+                # did not see, a view with no pair). The game's own map decides, and is exact
+                new, why = (None, "already read") if by == "read" or rd.map_failed else _read_calib(job, o, model, px_x,
+                                                                                                   px_ang, bounds)
+                if new is not None:
+                    job.log(f"camera: {e}; the game's own pixel -> ground map is read and used instead")
+                    calib, by = {**new, "camera": None}, "read"
+                    job.result["camera"]["by"] = by
+                    return read_aim(target(px_ang), target)
+                if isinstance(e, aimread.AimOffGround):   # only off: the reads correct the model, as far as they reach
+                    job.log(f"camera: {e}; the game's own map could not be read ({why})")
+                    rd.map_failed = True
+                    return read_aim(tg, retarget)
+                if must_read:
+                    job.fail("aim", f"{e}; {why}. Not launched: the camera model does not know this view")
+                _aim_by_model(job, f"{e}; {why}", strict=True)
+                return tg
+            except aimread.AimUnavailable as e:
+                if must_read:   # no view the model knows: nothing to fall back to
+                    job.fail("aim", f"the view is not one the camera model knows and the game's aim cannot be read: {e}. Not "
+                                    "launched")
+                _aim_by_model(job, str(e), strict=isinstance(e, aimread.AimNotCursor))
+                return tg
 
-    def check_result(d, ok, msg, info):
-        return {"ok": ok, "message": msg, **info, "method": d.get("method", "straight"),
-                **{k: d.get(k) for k in ("x_world", "angle", "angle_sigma", "x_sigma_tiles", "n_dots", "rms_tiles",
-                                         "dots_per_leg", "plan_preview", "fit_preview", "dots_px", "secs")}}
+        job.aim_write_ready = write_ok and _aim_write_ready(game, job, o)
+        try:
+            tg = read_aim(tg, target)
+        except ValueError as e:   # through the map just read the aim has no pixel (target)
+            job.fail("aim", f"{e} in this view (read from the game). Not launched")
 
-    def few_agree(d):
-        """A preview too short (or too hidden) to fit: the camera model aims (_few_dots_agree). Not when the game's aim
-        was read and is not this cursor's: then only a full fit of the preview may launch."""
-        if job.aim_strict:
-            return False, "the game's aim was read and is not this cursor's: only a full preview fit may launch", {}
-        r = _few_dots_agree(d, o)
-        if r[1]:
-            job.result["check"]["few_dots"] = {"ok": r[0], "message": r[1], **r[2]}
-        return r
+        def aim_of(tg):
+            """The angle the preview must show: the one read from the game, else the plan's."""
+            return tg["read"]["angle_deg"] if tg.get("read") else px_ang
 
-    job.result["cursor"] = tg
-    png, st, det, d, ok, msg, info, moved = aim_check(tg, "aim")
-    job.result["check"] = check_result(d, ok, msg, info)
-    few_ok, few_msg, few_info = (False, "", {}) if ok else few_agree(d)
-    short = few_ok and d.get("plan_len_tiles", 99.0) < ha.BENT_FEW_SHORT  # no other pixel can show more dots
-    if not ok and not short and _too_few_dots(d) and tg.get("alternates"):
-        # too few dots to check (cycle 7, 3 Dec 07:33): once more from the next pixel on the ray, a tile or more nearer
-        # the launcher, so a hover card at the cursor is elsewhere (about 3 s; not for a preview too short to show
-        # more, which the model aims at once)
-        alt = {**tg["alternates"][0], "candidates": tg["candidates"], "expected_error_deg": tg["expected_error_deg"],
-               "retry_of": tg["px"]}
-        alt = read_aim(alt, None)
-        job.log(f"too few preview dots from the cursor at {tg['px']} ({msg}); once more from {alt['px']} "
-                f"({alt['dist_tiles']:.1f} tiles along the aim, {alt['angle_error']:+.4f} from the plan)")
-        job.result["cursor_first"], job.result["check_first"] = tg, job.result["check"]
-        # the first frame's dots were enough to fit and did not fit (or fitted too loosely): evidence against the plan
-        # that a few dots near the launcher cannot answer, so only a full bent fit from the next pixel may launch
-        first_unfit = (d.get("method") == "bent" and not d.get("few") and not _no_dots_near(d)) and msg
-        tg = alt
+        def aim_check(tg, name):
+            """Move the cursor to tg, take frame NAME and check the preview: (png, st, det, read, ok, message, details,
+            moved)."""
+            png, st, det, _ = shot(game, job, name, [["move", *tg["px"], AIM_SETTLE_MS]])
+            # the camera must be where it was fitted (an edge pan or a wheel turn since then would move the aim). With the
+            # aim read, the game says so itself: the same aim, bit for bit, at the same cursor is the same camera, and the
+            # step aim_is asks once more at the click
+            moved = 0.0
+            if by == "read" and not tg.get("read"):   # (a retry pixel always has one: read_aim fails without)
+                job.fail("aim", "the view is not one the camera model knows and the aim is not read: not launched")
+            if by == "read" and st not in ("harvest", "harvest-moved"):
+                job.fail("aim", f"the screen reads {st!r} at the aim, not harvest mode ({det}). Not launched; frame {name}.png "
+                                "kept with the job")
+            if tg.get("read"):
+                why = _read_again(job, tg)
+                job.result["camera_at_aim"] = {"by": "read", "ok": why is None, "message": why or "the same aim, bit for bit"}
+                if why:
+                    job.fail("aim", f"the camera moved between the read and the aim: {why}. Not launched; frame {name}.png "
+                                    "kept with the job")
+            elif by == "scenery":  # the view was known by its scenery: the aim frame's scenery must still match
+                sc_ok, sc_msg, sc_info = hm.scenery_check(png, view["zoom_dist"], rows)
+                moved = 0.0 if sc_ok else float("inf")
+                job.result["camera_at_aim"] = {"by": "scenery", "ok": bool(sc_ok), "message": sc_msg, **sc_info}
+                if not sc_ok:
+                    job.fail("aim", f"the camera moved between the view and the aim: {sc_msg}. Not launched; frames "
+                                    f"{name}.png and the view frame kept with the job")
+            else:  # the pit fit from the fitted camera: the zoom on the harvest line, each side's pan (~0.2 s)
+                again = pit_fit_safe(png, tiles, calib["camera"])
+                moved = float(np.linalg.norm(np.subtract(again.get("C") or [1e9] * 3, calib["camera"])))
+                job.result["camera_at_aim"] = {"by": "pit", "C": again.get("C"), "moved_tiles": moved, "ok": again["ok"],
+                                               "max_side_shift": again.get("max_side_shift")}
+                if not again["ok"] or moved > CAMERA_MOVE_TOL:
+                    job.fail("aim", f"the camera moved between the fit and the aim ({moved:.3f} tile; "
+                                    f"{ha._fit_text(again)}). Not launched; frame {name}.png kept with the job")
+            d = None
+            if predict is not None:  # the whole bent preview against the simulator's (tools/harvest_aim.read_bent)
+                try:
+                    # the launcher x is the save's in mode "save" (held within the camera's error); keys moved it there only
+                    # within the x tolerance, so it is free then
+                    d = ha.read_bent(png, calib, predict, px_x, aim_of(tg), x_prior=o["mode"] == "save")
+                    ok, msg, info = ha.check_bent(d, px_x, aim_of(tg), o["x_tol_tiles"], o["angle_tol"])
+                except Exception as e:  # a reader bug must not decide the launch: the straight check instead, said loudly
+                    job.log(f"NOTE: the bent-preview reader failed ({type(e).__name__}: {e}); checking the first straight "
+                            "segment only")
+                    d = None
+            if d is None:  # no simulator town (or the reader failed): the first straight segment only
+                d = ha.detect(png, calib, expect_x=px_x)
+                ok, msg, info = ha.check(d, px_x, aim_of(tg), o["x_tol_tiles"], o["angle_tol"])
+            if ok and job.aim_strict and (d.get("method") != "bent" or info.get("weak")):
+                ok, msg = False, "the game's aim was read and is not this cursor's: only a full preview fit may launch"
+            return png, st, det, d, ok, msg, info, moved
+
+        def check_result(d, ok, msg, info):
+            return {"ok": ok, "message": msg, **info, "method": d.get("method", "straight"),
+                    **{k: d.get(k) for k in ("x_world", "angle", "angle_sigma", "x_sigma_tiles", "n_dots", "rms_tiles",
+                                             "dots_per_leg", "plan_preview", "fit_preview", "dots_px", "secs")}}
+
+        def few_agree(d):
+            """A preview too short (or too hidden) to fit: the camera model aims (_few_dots_agree). Not when the game's aim
+            was read and is not this cursor's: then only a full fit of the preview may launch."""
+            if job.aim_strict:
+                return False, "the game's aim was read and is not this cursor's: only a full preview fit may launch", {}
+            r = _few_dots_agree(d, o)
+            if r[1]:
+                job.result["check"]["few_dots"] = {"ok": r[0], "message": r[1], **r[2]}
+            return r
+
         job.result["cursor"] = tg
-        png, st, det, d, ok, msg, info, moved = aim_check(tg, "aim-retry")
+        png, st, det, d, ok, msg, info, moved = aim_check(tg, "aim")
         job.result["check"] = check_result(d, ok, msg, info)
-        first_ok, first_msg = few_ok, few_msg
         few_ok, few_msg, few_info = (False, "", {}) if ok else few_agree(d)
-        if not ok and first_ok and _no_dots_near(d):
-            # the first pixel's few dots agreed and this one shows none near the preview: the click must be at a
-            # pixel whose own frame was checked, so back to the first pixel and look there once more
-            job.log(f"no preview dot near the plan's from {tg['px']}; back to {tg['retry_of']}, where {first_msg}")
-            job.result["check_retry"] = job.result["check"]
-            tg = {**job.result["cursor_first"], "back_from": tg["px"]}
+        short = few_ok and d.get("plan_len_tiles", 99.0) < ha.BENT_FEW_SHORT  # no other pixel can show more dots
+        if not ok and not short and _too_few_dots(d) and tg.get("alternates"):
+            # too few dots to check (cycle 7, 3 Dec 07:33): once more from the next pixel on the ray, a tile or more nearer
+            # the launcher, so a hover card at the cursor is elsewhere (about 3 s; not for a preview too short to show
+            # more, which the model aims at once)
+            alt = {**tg["alternates"][0], "candidates": tg["candidates"], "expected_error_deg": tg["expected_error_deg"],
+                   "retry_of": tg["px"]}
+            alt = read_aim(alt, None)
+            job.log(f"too few preview dots from the cursor at {tg['px']} ({msg}); once more from {alt['px']} "
+                    f"({alt['dist_tiles']:.1f} tiles along the aim, {alt['angle_error']:+.4f} from the plan)")
+            job.result["cursor_first"], job.result["check_first"] = tg, job.result["check"]
+            # the first frame's dots were enough to fit and did not fit (or fitted too loosely): evidence against the plan
+            # that a few dots near the launcher cannot answer, so only a full bent fit from the next pixel may launch
+            first_unfit = (d.get("method") == "bent" and not d.get("few") and not _no_dots_near(d)) and msg
+            tg = alt
             job.result["cursor"] = tg
-            png, st, det, d, ok, msg, info, moved = aim_check(tg, "aim-back")
+            png, st, det, d, ok, msg, info, moved = aim_check(tg, "aim-retry")
             job.result["check"] = check_result(d, ok, msg, info)
+            first_ok, first_msg = few_ok, few_msg
             few_ok, few_msg, few_info = (False, "", {}) if ok else few_agree(d)
-        elif first_unfit and not ok:
-            few_ok = False
-            few_msg = f"from the first pixel the dots did not fit the plan's preview: {first_unfit}" + (
-                f"; from the next pixel: {few_msg}" if few_msg else "")
-        elif first_msg and not first_ok and not ok:
-            # the first pixel's few dots disagreed: that refuses, whatever few dots the retry shows
-            # (a retry's 1 dot near the launcher cannot see an angle the first frame's farther dots refused), and
-            # stands against --model-aim below
-            few_ok = False
-            few_msg = f"from the first pixel: {first_msg}" + (f"; from the next pixel: {few_msg}" if few_msg else "")
-    if ok:
-        job.result["check"]["aimed_by"] = "bent fit" if d.get("method") == "bent" else "straight fit"
-    elif few_ok:
-        # the preview has too few dots to fit (a tight first leg: cycle 18, 3 Dec 09:29, 2 dots over 0.4 tile), and
-        # the ones there agree with the plan's preview: the camera model aims, as it has within 0.02 degree of the
-        # plan in every recorded harvest; the launcher x is the save's (3 Dec: a tight first leg is never a
-        # reason to refuse a launch)
-        n = few_info["few_dots"]
-        src = "read aim" if tg.get("read") else "model"
-        job.result["check"]["aimed_by"] = f"{src}, {n} dot{'s' if n > 1 else ''} agree"
-        if tg.get("read"):
-            job.ok("aim", f"READ AIM ({job.result['check']['aimed_by']}): {few_msg}; launching on the aim read from the game")
-        else:
-            job.ok("aim", f"MODEL AIM ({job.result['check']['aimed_by']}): {few_msg}; launching on the camera model, "
-                          "launcher x written into the save")
-        msg, ok = f"aimed by the {'aim read from the game' if tg.get('read') else 'camera model'}: {few_msg}", True
-    if (not ok and not few_msg and not job.aim_strict and o.get("model_aim") and o["mode"] == "save"  # checked dots (few_msg) decide
-            and _no_preview_line(d)):
-        job.result["check"]["model_aim"] = True
-        src = "read aim" if tg.get("read") else "model"
-        job.result["check"]["aimed_by"] = f"{src}, no preview line (--model-aim)"
-        job.ok("aim", f"{src.upper()}{'' if tg.get('read') else ' AIM'}: no readable preview line ({msg}); launching on the "
-                      f"{'aim read from the game' if tg.get('read') else 'camera model alone'}, launcher x written into the "
-                      "save (--model-aim)")
-        ok = True
-    if not ok:
-        job.fail("aim", f"cursor at {tg['px']}: {msg}" + (f"; {few_msg}" if few_msg else "")
-                        + ". Not launched; frame aim.png"
-                        + (" and aim-retry.png (from the next pixel)" if job.result.get("cursor_first") else "")
-                        + (" and aim-back.png" if tg.get("back_from") else "")
-                        + " kept with the job")
-    exp = tg.get("expected_error_deg")
-    job.ok("aim", f"cursor at {tg['px']} ({tg['dist_tiles']:.1f} tiles along the aim; "
-                  + ("the game aims the same at the aim frame, bit for bit" if tg.get("read") else
-                     f"camera {calib['camera']}, unchanged at the aim frame within {moved:.3f} tile") + "): "
-                  + f"the {'game map read' if by == 'read' else 'calibration'} says this "
-                  f"pixel aims {tg['angle_at_pixel']:.3f} ({tg['angle_error']:+.3f} from the plan"
-                  + (f", expected error {exp:.3f} degrees" if exp is not None else ", expected error UNKNOWN")
-                  + (f"); the game's own aim there, read before the click: {_aim_text(tg, px_ang)}" if tg.get("read")
-                     else f"); {job.result['aim_by']}")
-                  + f"; preview check: {msg}"
-                  + ("; NOTE: the preview check is weak (angle limit over 1 degree)" if info.get("weak") else "")
-                  + ("; the preview was read from 1-px dots (far zoom)" if d.get("sparse") else ""))
-    if tg.get("aim_read"):
-        job.result["aim_read"] = dict(tg["aim_read"], launched=False)   # the pixel the click is for
+            if not ok and first_ok and _no_dots_near(d):
+                # the first pixel's few dots agreed and this one shows none near the preview: the click must be at a
+                # pixel whose own frame was checked, so back to the first pixel and look there once more
+                job.log(f"no preview dot near the plan's from {tg['px']}; back to {tg['retry_of']}, where {first_msg}")
+                job.result["check_retry"] = job.result["check"]
+                tg = {**job.result["cursor_first"], "back_from": tg["px"]}
+                job.result["cursor"] = tg
+                png, st, det, d, ok, msg, info, moved = aim_check(tg, "aim-back")
+                job.result["check"] = check_result(d, ok, msg, info)
+                few_ok, few_msg, few_info = (False, "", {}) if ok else few_agree(d)
+            elif first_unfit and not ok:
+                few_ok = False
+                few_msg = f"from the first pixel the dots did not fit the plan's preview: {first_unfit}" + (
+                    f"; from the next pixel: {few_msg}" if few_msg else "")
+            elif first_msg and not first_ok and not ok:
+                # the first pixel's few dots disagreed: that refuses, whatever few dots the retry shows
+                # (a retry's 1 dot near the launcher cannot see an angle the first frame's farther dots refused), and
+                # stands against --model-aim below
+                few_ok = False
+                few_msg = f"from the first pixel: {first_msg}" + (f"; from the next pixel: {few_msg}" if few_msg else "")
+        if ok:
+            job.result["check"]["aimed_by"] = "bent fit" if d.get("method") == "bent" else "straight fit"
+        elif few_ok:
+            # the preview has too few dots to fit (a tight first leg: cycle 18, 3 Dec 09:29, 2 dots over 0.4 tile), and
+            # the ones there agree with the plan's preview: the camera model aims, as it has within 0.02 degree of the
+            # plan in every recorded harvest; the launcher x is the save's (3 Dec: a tight first leg is never a
+            # reason to refuse a launch)
+            n = few_info["few_dots"]
+            src = "read aim" if tg.get("read") else "model"
+            job.result["check"]["aimed_by"] = f"{src}, {n} dot{'s' if n > 1 else ''} agree"
+            if tg.get("read"):
+                job.ok("aim", f"READ AIM ({job.result['check']['aimed_by']}): {few_msg}; launching on the aim read from the game")
+            else:
+                job.ok("aim", f"MODEL AIM ({job.result['check']['aimed_by']}): {few_msg}; launching on the camera model, "
+                              "launcher x written into the save")
+            msg, ok = f"aimed by the {'aim read from the game' if tg.get('read') else 'camera model'}: {few_msg}", True
+        if (not ok and not few_msg and not job.aim_strict and o.get("model_aim") and o["mode"] == "save"  # checked dots
+                and _no_preview_line(d)):   # (few_msg) decide
+            job.result["check"]["model_aim"] = True
+            src = "read aim" if tg.get("read") else "model"
+            job.result["check"]["aimed_by"] = f"{src}, no preview line (--model-aim)"
+            job.ok("aim", f"{src.upper()}{'' if tg.get('read') else ' AIM'}: no readable preview line ({msg}); launching on the "
+                          f"{'aim read from the game' if tg.get('read') else 'camera model alone'}, launcher x written into the "
+                          "save (--model-aim)")
+            ok = True
+        if not ok:
+            job.fail("aim", f"cursor at {tg['px']}: {msg}" + (f"; {few_msg}" if few_msg else "")
+                            + ". Not launched; frame aim.png"
+                            + (" and aim-retry.png (from the next pixel)" if job.result.get("cursor_first") else "")
+                            + (" and aim-back.png" if tg.get("back_from") else "")
+                            + " kept with the job")
+        exp = tg.get("expected_error_deg")
+        job.ok("aim", f"cursor at {tg['px']} ({tg['dist_tiles']:.1f} tiles along the aim; "
+                      + ("the game aims the same at the aim frame, bit for bit" if tg.get("read") else
+                         f"camera {calib['camera']}, unchanged at the aim frame within {moved:.3f} tile") + "): "
+                      + f"the {'game map read' if by == 'read' else 'calibration'} says this "
+                      f"pixel aims {tg['angle_at_pixel']:.3f} ({tg['angle_error']:+.3f} from the plan"
+                      + (f", expected error {exp:.3f} degrees" if exp is not None else ", expected error UNKNOWN")
+                      + (f"); the game's own aim there, read before the click: {_aim_text(tg, px_ang)}" if tg.get("read")
+                         else f"); {job.result['aim_by']}")
+                      + f"; preview check: {msg}"
+                      + ("; NOTE: the preview check is weak (angle limit over 1 degree)" if info.get("weak") else "")
+                      + ("; the preview was read from 1-px dots (far zoom)" if d.get("sparse") else ""))
+        if tg.get("aim_read"):
+            job.result["aim_read"] = dict(tg["aim_read"], launched=False)   # the pixel the click is for
+
+    # 4-6. the quick launch (_quick_target): the plan's exact aim will be written, so with the game's aim and the launcher
+    # read from memory nothing on the screen decides the launch; else (a dry run, --keys, the click) the screen's aim
+    quick = _quick_target(game, job, o, px_x, px_aim, px_ang)
+    if quick is not None:
+        tg = quick
+        check_workers()
+        job.result["cursor"] = tg
+        job.result["aim_read"] = dict(tg["aim_read"], launched=False)
+    else:
+        screen_aim()
+
     if o["dry_run"]:
         job.ok("dry run", "aimed and checked; not launched. Move the mouse to cancel, or click to launch by hand")
         return
@@ -1184,24 +1215,37 @@ def _run(game, job, plan, o):
     try:
         r = _launch(game, job, h, tg, px_aim, px_ang, o)
     except _FineAimFirst as e:
-        # the write was expected (its read-only preflight answered), so the cursor's aim was read only near the plan; the
-        # click launches the cursor's own aim, so it is read to the click's tolerance and scored, and a new pixel's
-        # preview checked, before the click (nothing pressed yet: the trace and the fixed frame time stay on)
-        job.log(f"aim write: not used ({e}): the cursor's aim is read again to the click's tolerance first")
-        job.aim_write_ready = False
-        tg = read_aim({k: v for k, v in tg.items() if k not in ("read", "read_error")}, target)
-        # always looked at again: the search leaves the cursor on its last hover, which need not be the pixel it chose
-        # (even the first one again), and the check moves it back there and reads the game's aim at it (Codex, #192)
-        png, st, det, d, ok, msg, info, moved = aim_check(tg, "aim-click")
-        job.result["check_click"] = check_result(d, ok, msg, info)
-        # as the first check (a red preview is no pass: the game will not fire it, notes/aim-write.md)
-        if not ok and not few_agree(d)[0]:
-            job.launched = None
-            job.fail("launch", f"aim write not used, and the click's pixel {tg['px']} does not pass the preview "
-                               f"check ({msg}): not launched")
-        if tg.get("aim_read"):
-            job.result["aim_read"] = dict(tg["aim_read"], launched=False)
-        r = _click_launch(job, h, tg)
+        if quick is not None:
+            # a quick launch's write was refused before any key (nothing pressed; the trace and the fixed frame time stay
+            # on): the screen's aim as before, with the cursor's aim read to the click's tolerance and scored, then the
+            # click at that checked pixel
+            job.log(f"aim write: not used ({e}): no quick launch; the camera, the cursor's aim to the click's tolerance "
+                    "and the preview check first, then the click")
+            job.launched = None   # a stop on the way is a stop before the launch
+            screen_aim(write_ok=False)
+            job.doing("harvest")   # the screen's aim showed the panel again: off the screen before the click (Codex, #208)
+            job.launched = {"rec_name": rec, "save_before": data}
+            quick = None
+            r = _click_launch(job, h, tg)
+        else:
+            # the write was expected (its read-only preflight answered), so the cursor's aim was read only near the plan; the
+            # click launches the cursor's own aim, so it is read to the click's tolerance and scored, and a new pixel's
+            # preview checked, before the click (nothing pressed yet: the trace and the fixed frame time stay on)
+            job.log(f"aim write: not used ({e}): the cursor's aim is read again to the click's tolerance first")
+            job.aim_write_ready = False
+            tg = read_aim({k: v for k, v in tg.items() if k not in ("read", "read_error")}, target)
+            # always looked at again: the search leaves the cursor on its last hover, which need not be the pixel it chose
+            # (even the first one again), and the check moves it back there and reads the game's aim at it (Codex, #192)
+            png, st, det, d, ok, msg, info, moved = aim_check(tg, "aim-click")
+            job.result["check_click"] = check_result(d, ok, msg, info)
+            # as the first check (a red preview is no pass: the game will not fire it, notes/aim-write.md)
+            if not ok and not few_agree(d)[0]:
+                job.launched = None
+                job.fail("launch", f"aim write not used, and the click's pixel {tg['px']} does not pass the preview "
+                                   f"check ({msg}): not launched")
+            if tg.get("aim_read"):
+                job.result["aim_read"] = dict(tg["aim_read"], launched=False)
+            r = _click_launch(job, h, tg)
     written = "aim_write" in job.result
     if getattr(job, "rec", None):
         job.rec["launch_unix_ms"] = (r.get("times") or {}).get("click_here")
@@ -1214,12 +1258,46 @@ def _run(game, job, plan, o):
     data_before, secs_before = data, t_launch - t_save
     _mem_arm(game, job, memcheck.TOWN, town, "the summary", now_too=False)   # the summary, then the town and its notices
 
+    def result_of(new):
+        """The result from the save the game wrote after the harvest: into job.result at once (the website shows it as
+        soon as it is there); returns (s1, gathered, dx, da)."""
+        s1 = save_facts(new)
+        gathered = {k: s1["resources"].get(k, 0) - s0["resources"].get(k, 0) for k in s1["resources"]}
+        dx, da = (s1["x"] - px_x) / ha.TILE, s1["angle"] - px_ang
+        job.result["recorded_launch"] = {"x_world": s1["x"], "aim": list(s1["aim"]), "angle_deg": s1["angle"],
+                                         "dx_tiles": dx, "dangle": da}
+        job.result["gathered"] = gathered
+        return s1, gathered, dx, da
+
+    saved = {}   # the save after the harvest, when read as the summary closed (at_cool)
+
+    def at_cool():
+        """The summary's Cool was clicked (close_notices): the game's own frame time back first, then the save the game
+        writes as the summary closes, read the moment it is written (the agent watches it on the game PC) and its result
+        published, before the looks that follow the click, the memory trace and the recording. Never stops the job: step
+        9 reads the save as before when this did not."""
+        if getattr(job, "fixed_dt_on", False):
+            _fixed_dt_restore(game, job)
+        try:
+            t_w = time.monotonic()
+            changed, _ = h.wait_file_change(game.save_path(), s0["sha1"], SAVE_AT_CLOSE_S)
+            if changed:
+                saved["data"] = game.read_save()
+                result_of(saved["data"])
+                job.log(f"the save after the harvest read {time.monotonic() - t_w:.2f} s after the Cool click: "
+                        f"gathered {job.result['gathered']}")
+            else:
+                job.log(f"the save did not change within {SAVE_AT_CLOSE_S:g} s of the Cool click: read after the summary")
+        except Exception as e:   # step 9 reads it
+            job.log(f"the save after the harvest not read at the Cool click ({type(e).__name__}: {e}); read after the "
+                    "summary")
+
     # 8. summary (the cursor parked off the dialog, so no building's hover card covers it)
     # the harvest ran: a failure from here on (a dialog the job does not know, a notice that will not close) still
     # keeps the memory trace and the recording, the evidence of what the game did
     try:
         try:
-            png, st, det = _summary(game, job, h, o, fast, t_launch)
+            png, st, det = _summary(game, job, h, o, fast, t_launch, on_click=at_cool if fast else None)
         finally:  # the harvest is over (or the job stops): the game's own frame time back before anything else
             if getattr(job, "fixed_dt_on", False):
                 _fixed_dt_restore(game, job)
@@ -1237,8 +1315,8 @@ def _run(game, job, plan, o):
     # 9. the save after the harvest
     job.doing("read")
     t0 = time.monotonic()
-    new = None
-    if fast:  # the agent watches the file on the game PC
+    new = saved.get("data")
+    if fast and new is None:  # the agent watches the file on the game PC
         changed, _ = h.wait_file_change(game.save_path(), s0["sha1"], o["save_timeout"])
         new = game.read_save() if changed else None
     while new is None and not fast and time.monotonic() - t0 < o["save_timeout"]:
@@ -1249,13 +1327,7 @@ def _run(game, job, plan, o):
     if new is None:
         job.fail("save after the harvest", f"meta1.yankai did not change within {o['save_timeout']} s")
     _keep_saves(job, data_before, new)
-    s1 = save_facts(new)
-    gathered = {k: s1["resources"].get(k, 0) - s0["resources"].get(k, 0) for k in s1["resources"]}
-    dx = (s1["x"] - px_x) / ha.TILE
-    da = s1["angle"] - px_ang
-    job.result["recorded_launch"] = {"x_world": s1["x"], "aim": list(s1["aim"]), "angle_deg": s1["angle"],
-                                     "dx_tiles": dx, "dangle": da}
-    job.result["gathered"] = gathered
+    s1, gathered, dx, da = result_of(new)
     match = _aim_match(job, tg, px_ang, s1["aim"])
     secs, offline, timing = forecast_secs(s0["root"], s1["root"], secs_before, reload_at,
                                           job.result.get("load_earning_secs"))
@@ -1263,23 +1335,25 @@ def _run(game, job, plan, o):
                    offline_range(secs, offline, job.result.get("load_earning_secs") is not None or reload_at is None),
                    new, job.result.get("load_earning_secs") is not None)
     job.ok("save after the harvest", f"the game recorded x {s1['x']:.4f} ({dx:+.3f} tile), {s1['angle']:.3f} "
-                                     f"degrees ({da:+.3f} from the plan; the cursor pixel was to aim "
-                                     f"{tg['angle_at_pixel']:.3f}); resources gathered (save before and after): "
+                                     f"degrees ({da:+.3f} from the plan"
+                                     + (f"; the cursor pixel was to aim {tg['angle_at_pixel']:.3f}"
+                                        if tg.get("angle_at_pixel") is not None else "")
+                                     + "); resources gathered (save before and after): "
                                      f"{gathered}" + (f"; forecast from the save before at the recorded launch: {fc}"
                                                       if fc else "") + (f"; {match}" if match else ""))
     if fast:   # the result is read: now the recording (stopped at the summary) is copied here, trimmed and sent on
         _agent_rec_finish(game, job, o)
     # 10. the exact pair (cursor pixel -> recorded launch) goes into the log, and the calibration is refitted on it
-    if FROZEN and not getattr(h, "log_pairs", False):  # ballxpit-helper.exe: data/ is its unpacked bundle, deleted
+    if written:   # the recorded angle is the one written, not this pixel's: a pair of the camera model it is not
+        job.log(f"exact pair not logged: the aim was written into the game (cursor {tg['px']} aimed "
+                f"{tg['cursor_read']['angle_deg']:.6f}, launched {s1['angle']:.6f})")
+    elif FROZEN and not getattr(h, "log_pairs", False):  # ballxpit-helper.exe: data/ is its unpacked bundle, deleted
         # when it exits; its calibration is the one it was built with (packaging/helper.spec)
         job.log(f"exact pair not logged (ballxpit-helper.exe keeps the calibration it was built with): cursor "
                 f"{tg['px']} -> {s1['angle']:.4f} degrees, aim error {s1['angle'] - tg['angle_at_pixel']:+.4f}")
     elif not gv.current().reference:  # a resampled window's pixels are not the calibration's
         job.log(f"exact pair not logged (a {gv.current()} window): cursor {tg['px']} -> {s1['angle']:.4f} degrees, aim "
                 f"error {s1['angle'] - tg['angle_at_pixel']:+.4f}")
-    elif written:   # the recorded angle is the one written, not this pixel's: a pair of the camera model it is not
-        job.log(f"exact pair not logged: the aim was written into the game (cursor {tg['px']} aimed "
-                f"{tg['cursor_read']['angle_deg']:.6f}, launched {s1['angle']:.6f})")
     elif o["evidence"] and (game.host.mode in ("local", "remote") or getattr(h, "log_pairs", False)):  # selftest: own files
         if by == "read" and (view_cal is None or ha.ground_offset(view_cal, tg["px"], tg["read"]["mouse"]) > PAIR_TILES):
             # no view of the model's: not a pair of one (the exact pairs stay in result.aim_reads)
@@ -1567,6 +1641,64 @@ def _aim_write_ready(game, job, o):
     return True
 
 
+QUICK_SETTLE_S = 2.0   # harvest mode just opened: the game's aim read again until it holds still, at most this long
+
+
+def _quick_target(game, job, o, px_x, px_aim, px_ang):
+    """The quick launch (asked 4 Dec: the launch within 10 s of pressing Harvest): the target for _launch, or None for
+    the screen's aim (screen_aim: the camera, the cursor's aim read pixel by pixel, the preview frame).
+
+    When the plan's exact aim will be written into the game (_aim_write_ready: asked for, and the agent's read-only check
+    answers with the game aiming, in the game build the helper knows), the cursor's pixel decides nothing: the game
+    launches the written float bits, and the write itself checks them (written, read back, held 4 frames, the game's own
+    preview rule BallPreview._isEnabled, the cursor not moved, the game in front). What the screen still answered before
+    the launch is read from the game's memory instead, read-only: one read of the aim and the launcher (aimread.check:
+    the launcher where the save put it, within 0.1 tile; the aim the direction to the game's cursor position, so the
+    game is in harvest mode and taking the mouse). After the launch the aim recorded in the save and in the memory trace
+    is compared to the written bits as always (_aim_match). Not for a dry run (it shows the aimed preview), --keys, a
+    helper that does not read the aim, or an aim the game clamps; a write refused at the launch falls back to the
+    screen's aim and the click (_run)."""
+    if (o["mode"] != "save" or o["dry_run"] or not o.get("quick", True) or job.aim_reader is None
+            or not getattr(game.host, "agent", False)):
+        return None
+    try:
+        aimwrite.aim_of(px_aim)
+    except aimwrite.AimWriteError:
+        return None
+    if not _aim_write_ready(game, job, o):
+        return None
+    t0 = time.monotonic()
+    job.aim_write_ready = True   # a write refused at the launch: _FineAimFirst, never a click at the parked cursor
+    while True:
+        try:
+            r = job.aim_reader.check_now()
+            if r["launcher"] is None:   # no launcher of its own read: the preview frame checks where it stands
+                raise aimread.AimUnavailable(f"the launcher is not read ({r.get('launcher_why')})")
+            break
+        except aimread.AimError as e:
+            unreadable = isinstance(e, aimread.AimUnavailable) and not isinstance(e, aimread.AimNotCursor)
+            if unreadable or time.monotonic() - t0 >= QUICK_SETTLE_S:   # not this cursor's aim yet: read again
+                job.log(f"quick launch: not taken, the game's aim and launcher are not read ({e}); aiming on the screen")
+                return None
+            game.sleep(0.2)   # the view's opening move: read again
+    dx = (r["launcher"][0] - px_x) / ha.TILE
+    secs = round(time.monotonic() - t0, 2)
+    rec = {"px": list(o["park"]), "plan_deg": px_ang, "angle_deg": r["angle_deg"], "error_deg": r["angle_deg"] - px_ang,
+           "aim": list(r["aim"]), "bits": r["bits"], "mouse": list(r["mouse"]), "launcher": r["launcher"], "pixels": 0,
+           "model_error_deg": None, "score": WRITTEN_UNSCORED, "secs": secs, "for_write": True, "quick": True}
+    job.result["aim_reads"].append({"px": tuple(o["park"]), "window_px": tuple(r["cursor"]), "model_deg": None,
+                                    **{k: r[k] for k in ("angle_deg", "aim", "bits", "mouse")}})
+    job.result["check"] = {"ok": True, "method": "none", "aimed_by": "the plan's aim written (quick launch)",
+                           "message": "no preview frame: the plan's exact aim is written into the game at the launch",
+                           "launcher_dx_tiles": dx}
+    job.ok("aim read", f"quick launch: harvest mode, the game aims {r['angle_deg']:.6f} at the parked cursor "
+                       f"{tuple(o['park'])}; the launcher reads x {r['launcher'][0]:.4f} ({dx:+.4f} tile from the "
+                       f"save's); read in {secs:.2f} s. No camera, cursor search or preview frame: the plan's "
+                       f"{px_ang:.6f} degrees is written into the game at the launch and read back")
+    return {"px": list(o["park"]), "read": r, "read_error": r["angle_deg"] - px_ang, "angle_at_pixel": None,
+            "angle_error": None, "dist_tiles": None, "quick": True, "aim_read": rec}
+
+
 def _click_launch(job, h, tg):
     """The launch click, only while the game still holds the aim that was read, bit for bit. The steps' answer."""
     hold = [["aim_is", *tg["read"]["bits"]]] if tg.get("read") else []
@@ -1590,7 +1722,10 @@ def _launch(game, job, h, tg, plan_aim, plan_deg, o):
     the click, and the job says why. Any other refusal is a safety stop of its own: not launched."""
     soft = o.get("aim_write") == aimwrite.DEFAULT
     cfg = getattr(game, "cfg", None) or {}
-    if not o.get("aim_write") or (soft and o.get("write_aim") is None and not cfg.get("write_aim", True)):
+    off = not o.get("aim_write") or (soft and o.get("write_aim") is None and not cfg.get("write_aim", True))
+    if tg.get("quick") and (off or not tg.get("read")):   # a quick target is never clicked: its cursor is only parked
+        raise _FineAimFirst("the aim write is off" if off else "the quick launch has no aim read")
+    if off:
         return _click_launch(job, h, tg)
     if not tg.get("read"):
         if soft:
@@ -1609,7 +1744,8 @@ def _launch(game, job, h, tg, plan_aim, plan_deg, o):
             job.launched = None
             job.fail("launch", f"not launched: the aim write was not used ({e}) and {why}")
         job.result["aim_write_skipped"] = str(e)
-        if getattr(job, "aim_write_ready", False):   # the cursor's aim was read only near the plan: _run reads it again
+        if getattr(job, "aim_write_ready", False) or tg.get("quick"):   # the cursor's aim was read only near the plan
+            # (or not at all: a quick launch's parked cursor): _run reads it again before any click
             raise _FineAimFirst(str(e))
         job.log(f"aim write: not used ({e}): the mouse click launches")
         return _click_launch(job, h, tg)
@@ -1679,9 +1815,9 @@ def _aim_match(job, tg, plan_deg, recorded):
     return txt
 
 
-def _summary(game, job, h, o, fast, t_launch):
+def _summary(game, job, h, o, fast, t_launch, on_click=None):
     """Step 8: wait for the summary after the launch, keep its frame, close it and any notices on it. Returns the
-    screen after (png, state, details)."""
+    screen after (png, state, details). on_click: called once, right after the summary's Cool click (close_notices)."""
     first = None
     while time.monotonic() - t_launch < o["summary_timeout"]:
         if fast:  # the agent looks for the Cool button on the game PC (5 looks a second); this PC checks the frame
@@ -1705,7 +1841,7 @@ def _summary(game, job, h, o, fast, t_launch):
     if first is None:
         job.fail("summary", f"no summary dialog within {o['summary_timeout']} s; last frame wait.png kept")
     job.keep_screenshot(first)
-    png, st, det = close_notices(game, job, png, st, det, o, "summary", after_launch=True)
+    png, st, det = close_notices(game, job, png, st, det, o, "summary", after_launch=True, on_click=on_click)
     seen = job.result.get("notices", [])
     if not any(n["kind"] == "summary" for n in seen[-6:]):
         keep(job, "summary", first)
@@ -1729,11 +1865,13 @@ def _keep_harvest_evidence(game, job, o, mem, fast, rec, fetch=True):
 NOTICE_NAMES = {"away": "While You Were Gone", "unlock": "a new character unlocked", "summary": "the harvest summary"}
 
 
-def close_notices(game, job, png, st, det, o, step, after_launch=False, most=6):
+def close_notices(game, job, png, st, det, o, step, after_launch=False, most=6, on_click=None):
     """Close the known notices on screen, one Cool click each, until none is left (harvest_aim.dialog_kind: While
     You Were Gone, a character unlock, the harvest summary). Each frame is kept (notice<n>-<kind>.png; the first
     summary also as summary.png). Stops the job on a dialog it does not know, or if one will not close. A summary
-    recognised only by its Cool button (its title covered) counts only after a launch. Returns the screen after."""
+    recognised only by its Cool button (its title covered) counts only after a launch. Returns the screen after.
+    on_click (the agent only): called once, right after the first summary's Cool click, before the look that follows
+    it (_run reads the save the game writes as the summary closes)."""
     notices = job.result.setdefault("notices", [])
     stuck = 0
     for _ in range(most):
@@ -1759,9 +1897,17 @@ def close_notices(game, job, png, st, det, o, step, after_launch=False, most=6):
         fmt = "png" if after_launch else "jpg"
         fast = getattr(game.host, "agent", False)
         t_click = time.monotonic()
-        png, st, det, _ = shot(game, job, f"after-notice{n}", [["click", *det["dialog_click"],
-                                                                CLOSE_FIRST_MS if fast else CLOSE_WAIT_MS],
-                                                               ["move", *o["park"], PARK_MS]], fmt)
+        if on_click is not None and fast and kind == "summary":
+            # the click alone, then on_click, then the look (by then the dialog has had its time to close)
+            game.host.desktop_steps([["click", *det["dialog_click"], 0], ["move", *o["park"], 0]])
+            on_click()
+            on_click = None
+            png, st, det, _ = shot(game, job, f"after-notice{n}", [["wait", max(0, CLOSE_FIRST_MS - int(
+                (time.monotonic() - t_click) * 1000))]], fmt)
+        else:
+            png, st, det, _ = shot(game, job, f"after-notice{n}", [["click", *det["dialog_click"],
+                                                                    CLOSE_FIRST_MS if fast else CLOSE_WAIT_MS],
+                                                                   ["move", *o["park"], PARK_MS]], fmt)
         # the agent: looked at again until the town (or harvest mode) shows; anything else (a dialog still showing, the
         # next notice, a frame mid-fade) is judged CLOSE_WAIT_MS after the click, as with the fixed wait
         while fast and st not in CLOSED_STATES and (time.monotonic() - t_click) * 1000 < CLOSE_WAIT_MS:
@@ -2114,9 +2260,12 @@ def fixed_dt_choose(game, job, o, plan, measure_now=True):
     if why:  # refused here, before any look or step, not after the aim
         return refuse(why)
     plan_dt = (plan or {}).get("frame_dt")
+    stored = framerate.load()
+    # the registry settings decide only without a stored measurement (fixeddt.choose, own_rate): else not waited for
+    settings = frame_settings(game, job, wait=stored is None)
     try:
         c = fixeddt.choose(game.host, o["fixed_dt"], plan_dt, measure_now=measure_now, site_fps=o.get("fps"),
-                           saved_fps=cfg.get("site_fps"))
+                           saved_fps=cfg.get("site_fps"), stored=stored, settings=settings)
     except fixeddt.FixedDtError as e:
         return refuse(str(e))
     if c is None:
@@ -2129,7 +2278,7 @@ def fixed_dt_choose(game, job, o, plan, measure_now=True):
             abs(c["hz"] / float(cfg["site_fps"]) - 1.0) > 0.001:
         notes.append(f"the website last sent {cfg['site_fps']:g} fps")
     try:
-        own = fixeddt.own_rate(framerate.load(), framerate.read_settings(game.host))
+        own = fixeddt.own_rate(stored, settings)
     except Exception:  # only a comparison
         own = None
     if c["source"] in ("site", "plan", "override"):
@@ -2150,6 +2299,38 @@ def fixed_dt_choose(game, job, o, plan, measure_now=True):
     job.ok("frame time chosen", f"{c['dt']!r} s ({c['hz']:g} Hz, count {c['count']}): {c['source']}, {c['why']}"
                                 + (f"; NOTE: {'; '.join(notes)}" if notes else ""))
     return c
+
+
+def prefetch_frame_settings(game, job):
+    """The game's frame settings (framerate.read_settings: a PowerShell run on the game PC, ~0.6 s, beside the job agent,
+    not through it) read in the background from the job's start, so the frame time chosen just before the launch does
+    not wait for them (frame_settings)."""
+    if getattr(job, "frame_settings", None) is not None:
+        return
+    from . import framerate
+    box = {}
+
+    def go():
+        try:
+            box["s"] = framerate.read_settings(game.host)
+        except Exception:   # read_settings answers None itself; anything else: as unreadable
+            box["s"] = None
+    t = threading.Thread(target=go, name="frame-settings", daemon=True)
+    job.frame_settings = (t, box)
+    t.start()
+
+
+def frame_settings(game, job, wait=True):
+    """The prefetched frame settings (prefetch_frame_settings), else read now; None when they cannot be read, or (wait
+    False) are not read yet."""
+    from . import framerate
+    fs = getattr(job, "frame_settings", None)
+    if fs is None:
+        return framerate.read_settings(game.host) if wait else None
+    t, box = fs
+    if wait:
+        t.join(40)
+    return box.get("s")
 
 
 def _fixed_dt_skip(job, why):

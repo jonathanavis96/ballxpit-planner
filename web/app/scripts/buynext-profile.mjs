@@ -2,7 +2,7 @@
 // stall (one long task) or idle cores show up, with the CPU the browser used (from /proc, so a busy machine's queueing
 // does not count).
 //   node web/app/scripts/buynext-profile.mjs [https://ballxpit.alldonesites.com] [--save FILE] [--aim human|scripted]
-//        [--cores 8] [--cap 600] [--out FILE]
+//        [--hph 4.9] [--cores 8] [--cap 600] [--out FILE] [--alone]
 import { chromium } from 'playwright-core';
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -17,6 +17,7 @@ const save = resolve(flag('--save', join(root, 'data/fixtures/save-3dec-30rows/m
 const aim = flag('--aim', 'human');
 const cores = Number(flag('--cores', '8'));
 const cap = Number(flag('--cap', '600'));
+const hph = flag('--hph', '4.9');
 
 function chromePath() {
   const cache = join(homedir(), '.cache/ms-playwright');
@@ -72,9 +73,16 @@ await page.waitForSelector('.drop');
 await page.setInputFiles('input[type=file]', save);
 await page.waitForURL(/#\/town/);
 await page.waitForTimeout(2000);
+// --alone: the run the page starts by itself once a save is loaded (buyStore.ts, hand aim for a save from a file) ends
+// first, so the profiled run has the workers to itself
+if (args.includes('--alone')) {
+  const t = Date.now();
+  while (!jobLog.some((l) => / s in all$/.test(l[0])) && Date.now() - t < cap * 1000) await new Promise((r) => setTimeout(r, 100));
+  jobLog.length = 0;
+}
 const pids = kids(pid);
 const c0 = cpu(pids), t0 = Date.now();
-const r = await page.evaluate(async ({ aim, cap }) => {
+const r = await page.evaluate(async ({ aim, cap, hph }) => {
   const e = globalThis.ballxpitEngine;
   globalThis.__calls.length = 0;
   const t0 = performance.now();
@@ -83,13 +91,13 @@ const r = await page.evaluate(async ({ aim, cap }) => {
   const to = setTimeout(() => ac.abort(), cap * 1000);
   let v = null, err = null;
   try {
-    v = await e.buyNext({ aim, harvestsPerHour: 4.9, harvestsPerHourSource: 'given', goldPerRun: null, steps: 5 },
+    v = await e.buyNext({ aim, harvestsPerHour: Number(hph), harvestsPerHourSource: 'given', goldPerRun: null, steps: 5 },
       (p) => prog.push([Math.round(performance.now() - t0), p.done, p.what]), ac.signal);
   } catch (x) { err = String(x); }
   clearTimeout(to);
   const calls = globalThis.__calls.map((c) => ({ ...c, t0: Math.round(c.t0 - t0), t1: c.t1 === undefined ? null : Math.round(c.t1 - t0) }));
   return { s: (performance.now() - t0) / 1000, err, calls, prog, rows: v?.out?.rows?.map((x) => [x.key, x.label, x.gain_h]) };
-}, { aim, cap });
+}, { aim, cap, hph });
 const wall = (Date.now() - t0) / 1000, used = cpu(pids) - c0;
 const tasks = r.calls.filter((c) => c.op === 'buyNextTask');
 const dur = (c) => (c.t1 ?? r.s * 1000) - c.t0;

@@ -2,12 +2,12 @@
 // workers), and what it answers:
 //   (cd web/app/dist && python3 -m http.server 8793 --bind 127.0.0.1) &
 //   node web/app/scripts/buynext-timing.mjs [http://127.0.0.1:8793] [--save FILE] [--aim human|scripted] [--hph 4.9]
-//        [--runs 1] [--out FILE] [--ui] [--auto]
+//        [--runs 1] [--out FILE] [--ui] [--alone]
 // Loads the save through the file input, then calls the page's engine.buyNext directly and timestamps the first
 // progress line and the answer (the ranked rows). --out writes the answer's rows and order (to compare with
-// `bxp buy-next --out`). --ui also times the Buy next tab: from opening it to the ranked list on screen. --auto times
-// the run the page starts by itself once the save is loaded (buyStore.ts, in --aim's mode, set before the load), alone:
-// the job's own total from its last log line, and the wall time from the save's load. Prints JSON.
+// `bxp buy-next --out`). --ui also times the Buy next tab: from opening it to the ranked list on screen. --alone waits
+// for the run the page starts by itself once a save is loaded (buyStore.ts; a save from a file is hand aim, Start.tsx) to
+// end, so the timed run has the workers to itself. Prints JSON.
 import { chromium } from 'playwright-core';
 import { existsSync, readdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -37,21 +37,14 @@ page.on('pageerror', (e) => errors.push(String(e)));
 // the job's log lines (local.ts: console.debug '[buy next] ...'), with the page's clock
 const jobLog = [];
 page.on('console', (m) => { if (m.text().startsWith('[buy next] ')) jobLog.push(m.text().slice(11)); });
-if (args.includes('--auto')) await page.addInitScript((a) => localStorage.setItem('aimMode', a), aim);
 await page.goto(`${base}/#/start`);
 await page.waitForSelector('.drop');
-const tLoad = Date.now();
 await page.setInputFiles('input[type=file]', save);
 await page.waitForURL(/#\/town/);
-if (args.includes('--auto')) {
+if (args.includes('--alone')) {
   const t = Date.now();
   while (!jobLog.some((l) => / s in all$/.test(l)) && Date.now() - t < 600000) await new Promise((r) => setTimeout(r, 100));
-  const last = jobLog.find((l) => / s in all$/.test(l)) ?? '';
-  console.log(JSON.stringify({ save, aim, auto: true, job_s: Number((last.match(/([0-9.]+) s in all$/) ?? [])[1]),
-    from_load_s: (Date.now() - tLoad) / 1000, workers: await page.evaluate(() => navigator.hardwareConcurrency),
-    log: jobLog.filter((l) => !l.startsWith('  step ') && !l.startsWith('    (its')), errors }, null, 1));
-  await browser.close();
-  process.exit(0);
+  jobLog.length = 0;
 }
 const times = [];
 let answer = null;

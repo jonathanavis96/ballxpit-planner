@@ -69,6 +69,8 @@ def run(game, job, plan, o, search=None):
         job.plan = steps.plan("now", skip=("search",))
     h = game.host
     early = None
+    if o.get("fixed_dt"):   # the game's frame settings read beside the first steps, for the frame time chosen below
+        harvest.prefetch_frame_settings(game, job)
     # 0. the game: if it runs, its window must be on the game monitor; save through the pause menu, then quit
     ws = h.window_state()
     if ws.get("running"):

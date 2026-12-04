@@ -1267,6 +1267,52 @@ fn par_map<T: Send, R: Send>(items: Vec<T>, f: impl Fn(T) -> R + Sync + Send) ->
     items.into_iter().map(f).collect()
 }
 
+thread_local! {
+    /// A Warm task running (k, n): the spot screen takes only its k-th slice of n and the task stops right after it
+    /// (its hut directions are all it is for).
+    static WARM: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
+}
+
+/// The Warm task's slice, if one runs.
+fn warm_slice() -> Option<(usize, usize)> {
+    WARM.with(|w| w.get())
+}
+
+/// Items k, k+n, k+2n, ... of v (a Warm task's slice), else all of them.
+fn slice_of<T>(v: Vec<T>) -> Vec<T> {
+    match warm_slice() {
+        Some((k, n)) => v.into_iter().enumerate().filter(|(i, _)| i % n == k).map(|x| x.1).collect(),
+        None => v,
+    }
+}
+
+/// Slices of a hut-heavy task worked ahead (Task::Warm), and whether this job does that: where each task runs on one
+/// thread (the site's Web Workers; BXP_BUY_WARM=1 for a check elsewhere). A thread pool shares the hut directions as
+/// it goes, so there it would only add work.
+const WARM_N: u32 = 8;
+fn warm_on() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        true
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::env::var("BXP_BUY_WARM").map(|v| !v.is_empty() && v != "0").unwrap_or(false)
+    }
+}
+
+/// A row whose scoring screens spots for a new building (best_placement: a build or a plot with a type, the only path
+/// that honours a Warm slice) and works out Gatherer's Hut directions there (a hut it adds, or one the town has without
+/// a direction): the long tasks Warm splits. (An upgrade, a bundle or bare land places nothing: a Warm task of it would
+/// score it all again for nothing; Codex on #213.)
+fn hut_heavy(gd: &GameData, town: &Town, row: &BuyRow) -> bool {
+    matches!(row.kind.as_str(), "build" | "land")
+        && row.ty.is_some()
+        && (row.ty.as_deref() == Some(crate::gatherer::HUT)
+            || town.buildings.iter().any(|b| b.ty == crate::gatherer::HUT && crate::gatherer::saved_aim(town, b.id).is_none())
+                && gd.bdef(crate::gatherer::HUT).is_some())
+}
+
 /// Whether par_map runs on several threads here.
 fn par_on() -> bool {
     #[cfg(feature = "parallel")]
@@ -1747,6 +1793,8 @@ fn best_placement(
         sps = thin(sps, fx.fid.spots);
     }
     let sr = fx.fid.screen_runs;
+    let warm1 = warm_slice().is_some();
+    let sps = slice_of(sps);
     let mut scored: Vec<(f64, usize, Arc<Town>, PlaceInfo)> = par_map(sps, |(k, sp)| {
         let g = G::new(fx);
         let p = place(&g, vs, t, bid, &sp, staff)?;
@@ -1757,7 +1805,7 @@ fn best_placement(
     .into_iter()
     .flatten()
     .collect();
-    if scored.is_empty() {
+    if scored.is_empty() || warm1 {
         return Placement::NoRoom;
     }
     let n = scored.len();
@@ -2880,7 +2928,7 @@ fn score_land_fill(g: &G, st: &State, chunk: (i64, i64), mut row: BuyRow, res: O
         }
         // only free cells: the plot's own room
         let free: Vec<(usize, Spot)> = spots(g, &cur, t, Some(&region), false, None).into_iter().enumerate().filter(|(_, sp)| sp.3.is_empty()).collect();
-        let sps = thin(free, fx.fid.fill_spots);
+        let sps = slice_of(thin(free, fx.fid.fill_spots));
         let (c2, l2) = (cur.clone(), launch.clone());
         let mut sc: Vec<(f64, usize, Spot)> = par_map(sps, |(k, sp)| {
             let g = G::new(fx);
@@ -2894,6 +2942,9 @@ fn score_land_fill(g: &G, st: &State, chunk: (i64, i64), mut row: BuyRow, res: O
         .collect();
         sc.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1)));
         ranked_.push((t.clone(), sc.into_iter().map(|x| x.2).collect()));
+    }
+    if warm_slice().is_some() {
+        return (row, Some(res)); // a WarmFill: its slice of the screens is all it is for
     }
     let t0 = row.ty.clone().unwrap();
     let mut items = vec![FillItem { name: bname(gd, &t0), ty: t0, at: row.place.unwrap(), gain_h: row.gain_h.unwrap(), cost: row.cost.clone() }];
@@ -3431,6 +3482,13 @@ fn score_deep(g: &G, st: &State, row: &BuyRow, types: &[String]) -> Option<Score
     }
 }
 
+/// score_deep of a plot of land up to its placement: what score_deep fills (a Fill of it gives score_deep's result).
+fn score_deep_place(g: &G, st: &State, row: &BuyRow) -> Option<Scored> {
+    let (t, c) = (row.ty.as_deref()?, row.chunk.flatten()?);
+    let cells: FxHashSet<i64> = chunk_cells(c).into_iter().collect();
+    score_build(g, st, t, Some(&cells), false, Some(c), true).map(|x| (x.0, x.1))
+}
+
 /// A replacement against simply upgrading the same tiles one level (the fast run): the better of the two. The
 /// replacement row keeps what the upgrade would have brought (upgrade_gain_h); when the upgrade is as good, that is
 /// the row ("Upgrade these", not "swap them").
@@ -3718,6 +3776,14 @@ pub enum Task {
     Level { st: usize, house: i64 },
     /// The fast run's second pass: a row of the first scored closely (a plot of land filled with `types` too).
     Deep { st: usize, row: BuyRow, types: Vec<String> },
+    /// Work ahead for a Deep (or, `rescore`, a Rescore) of the same row on another Web Worker: one slice (k of n) of its
+    /// spots' screen, only for the Gatherer's Hut directions it works out (Done::aims), which the next batches carry to
+    /// the task itself. Its own result is nothing.
+    Warm { st: usize, row: BuyRow, types: Vec<String>, rescore: bool, k: u32, n: u32 },
+    /// A Deep of a hut plot split in three where warm_on (fast_flow): its placement alone (then a Fill of it), and,
+    /// between them, slice k of n of the fill's screens worked ahead (as Warm: only for the hut directions).
+    DeepPlace { st: usize, row: BuyRow },
+    WarmFill { st: usize, chunk: (i64, i64), row: BuyRow, res: Option<BuyResult>, types: Vec<String>, bare: Option<f64>, k: u32, n: u32 },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -3735,6 +3801,10 @@ pub struct Done {
     pub out: Out,
     pub ticks: Vec<String>,
     pub ms: f64,
+    /// The Gatherer's Hut directions the task worked out (gatherer::aims_recorded): the job hands them on with its
+    /// next batches, so the site's other Web Workers need not work them out again (a thread pool shares them anyway).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aims: Vec<crate::gatherer::AimEntry>,
 }
 
 /// The tasks to run next, with the towns and states they refer to by index.
@@ -3750,6 +3820,9 @@ pub struct Batch {
     /// The fidelity (Fid::id; 0: the job's own), and the part of the run it belongs to (PHASES), for the progress shown.
     #[serde(default)]
     pub fid: u8,
+    /// The hut directions the job's tasks have worked out so far (Done::aims), loaded before the tasks run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aims: Vec<crate::gatherer::AimEntry>,
     #[serde(default)]
     pub phase: String,
 }
@@ -3801,13 +3874,16 @@ impl Task {
             Task::Fill { chunk, .. } => format!("fill {:?}", chunk),
             Task::Level { house, .. } => format!("level #{}", house),
             Task::Deep { row, .. } => format!("deep {}", row.key),
+            Task::Warm { row, k, n, .. } => format!("warm {} {}/{}", row.key, k + 1, n),
+            Task::DeepPlace { row, .. } => format!("deep-place {}", row.key),
+            Task::WarmFill { chunk, k, n, .. } => format!("warm-fill {:?} {}/{}", chunk, k + 1, n),
         }
     }
 
     /// What the task is about, in the page's words (a purchase's name; "" for the rest).
     pub fn label(&self, gd: &GameData) -> String {
         match self {
-            Task::Deep { row, .. } | Task::Rescore { row, .. } => row.label.clone().unwrap_or_default(),
+            Task::Deep { row, .. } | Task::Rescore { row, .. } | Task::DeepPlace { row, .. } => row.label.clone().unwrap_or_default(),
             Task::Build { ty, .. } => format!("Build {}", bname(gd, ty)),
             Task::Bare { chunk, .. } | Task::Pick { chunk, .. } | Task::Fill { chunk, .. } => format!("Land ({},{})", chunk.0, chunk.1),
             Task::LandBuild { chunk, ty, .. } => format!("{} on land ({},{})", bname(gd, ty), chunk.0, chunk.1),
@@ -3826,7 +3902,7 @@ impl Task {
         matches!(
             self,
             Task::Upgrade { .. } | Task::Build { .. } | Task::Bare { .. } | Task::Bundle { .. } | Task::LandBuild { .. } | Task::Replace { .. } | Task::Level { .. }
-                | Task::Deep { .. }
+                | Task::Deep { .. } | Task::DeepPlace { .. }
         )
     }
 
@@ -3848,7 +3924,7 @@ impl Task {
             Task::Replace { .. } => q(32.0, 500.0),
             Task::Pick { .. } => q(1.0, 40.0),
             Task::Fill { .. } => q(1.0, 900.0),
-            Task::Rescore { row, .. } | Task::Deep { row, .. } => {
+            Task::Rescore { row, .. } | Task::Deep { row, .. } | Task::DeepPlace { row, .. } => {
                 let w = match row.kind.as_str() {
                     "upgrade" | "level" => (32.0, 240.0),
                     "replace" => (32.0, 400.0),
@@ -3857,6 +3933,7 @@ impl Task {
                 };
                 q(w.0, w.1)
             }
+            Task::Warm { n, .. } | Task::WarmFill { n, .. } => q(64.0, 900.0) / (*n).max(1) as f64,
         }
     }
 
@@ -3887,9 +3964,10 @@ impl Task {
             Task::Bare { .. } | Task::LandBuild { .. } => Out::Land(None),
             Task::Pick { opts, .. } => Out::Scored(opts.first().map(|o| (BuyRow { skip: Some(TOO_LONG.into()), ..o.row.clone() }, None))),
             Task::Fill { row, res, .. } => Out::Scored(Some((row.clone(), res.clone()))),
-            Task::Upgrade { .. } | Task::Bundle { .. } | Task::Replace { .. } | Task::Level { .. } | Task::Rescore { .. } | Task::Deep { .. } => Out::Scored(None),
+            Task::Upgrade { .. } | Task::Bundle { .. } | Task::Replace { .. } | Task::Level { .. } | Task::Rescore { .. } | Task::Deep { .. }
+            | Task::Warm { .. } | Task::DeepPlace { .. } | Task::WarmFill { .. } => Out::Scored(None),
         };
-        Done { out, ticks: Vec::new(), ms: 0.0 }
+        Done { out, ticks: Vec::new(), ms: 0.0, aims: Vec::new() }
     }
 }
 
@@ -3907,8 +3985,9 @@ pub fn run_task(f: &Fixed, b: &Batch, i: usize) -> Done {
     };
     let g = G::new(fq.as_ref().unwrap_or(f));
     let t0 = now_ms();
+    crate::gatherer::aims_preload(&b.aims);
     let ev = |e: Ev| Out::Ev { v: e.v, rates: e.rates, sum: RelSum::of(&e.rel) };
-    let out = match &b.tasks[i] {
+    let (out, aims) = crate::gatherer::aims_recorded(|| match &b.tasks[i] {
         Task::Check { town, launch } => ev(check(&g, &Vs::of(b.towns[*town].clone()), launch)),
         Task::Eval { town, launch } => ev(evaluate(&g, &Vs::of(b.towns[*town].clone()), launch)),
         Task::Pocket { town, launch } => Out::Trapped(pocket(&g, &Vs::of(b.towns[*town].clone()), launch)),
@@ -3932,9 +4011,23 @@ pub fn run_task(f: &Fixed, b: &Batch, i: usize) -> Done {
         }
         Task::Level { st, house } => Out::Scored(score_level(&g, &b.states[*st], *house).map(done)),
         Task::Deep { st, row, types } => Out::Scored(score_deep(&g, &b.states[*st], row, types).map(done)),
-    };
+        Task::Warm { st, row, types, rescore: rs, k, n } => {
+            WARM.with(|w| w.set(Some((*k as usize, (*n).max(1) as usize))));
+            let st = &b.states[*st];
+            let _ = if *rs { rescore(&g, st, row) } else { score_deep(&g, st, row, types) };
+            WARM.with(|w| w.set(None));
+            Out::Scored(None)
+        }
+        Task::DeepPlace { st, row } => Out::Scored(score_deep_place(&g, &b.states[*st], row).map(done)),
+        Task::WarmFill { st, chunk, row, res, types, bare, k, n } => {
+            WARM.with(|w| w.set(Some((*k as usize, (*n).max(1) as usize))));
+            let _ = score_land_fill(&g, &b.states[*st], *chunk, row.clone(), res.as_ref().map(|r| r.res()), types, *bare);
+            WARM.with(|w| w.set(None));
+            Out::Scored(None)
+        }
+    });
     let ticks = g.ticks.take();
-    Done { out, ticks, ms: now_ms() - t0 }
+    Done { out, ticks, ms: now_ms() - t0, aims }
 }
 
 impl Fixed {
@@ -4003,6 +4096,8 @@ struct Chan {
     purchases: Cell<usize>,
     /// The ranking so far (BuyJob::so_far).
     so: RefCell<SoFar>,
+    /// The hut directions the tasks have worked out (Done::aims; each once), for the batches handed out after.
+    aims: RefCell<(Vec<crate::gatherer::AimEntry>, FxHashSet<String>)>,
 }
 
 /// The fast run's rows as they are scored: the base each is measured against and, once the second pass is done, the
@@ -4049,11 +4144,24 @@ async fn run(ch: &Chan, b: Batch) -> Vec<Out> {
     let n = b.tasks.len();
     let id = ch.next.get();
     ch.next.set(id + 1);
+    let mut b = b;
+    b.aims = ch.aims.borrow().0.clone();
     ch.pending.borrow_mut().push((id, b));
     let d = Wait(ch, id).await;
     assert_eq!(d.len(), n, "buy next: a batch came back with {} results for {} tasks", d.len(), n);
+    {
+        let mut a = ch.aims.borrow_mut();
+        for e in d.iter().flat_map(|d| d.aims.iter()) {
+            if a.0.len() < AIMS_MAX && a.1.insert(e.0.clone()) {
+                a.0.push(e.clone());
+            }
+        }
+    }
     d.into_iter().map(|d| d.out).collect()
 }
+
+/// The most hut directions a batch carries (Batch::aims; about 60 bytes each).
+const AIMS_MAX: usize = 20_000;
 
 /// Both futures, polled in turn until both are done (so both can have a batch out at once).
 async fn join2<A, B>(a: impl Future<Output = A>, b: impl Future<Output = B>) -> (A, B) {
@@ -4852,6 +4960,7 @@ async fn order(ch: &Chan, g: &G<'_>, st0: &Arc<State>, rows: &[BuyRow], results:
             base_states(ch, vec![(res.town.clone(), res.launch.clone())], g.fid.climb, "order").await.pop().unwrap()
         });
         let tb = now_ms();
+        warm_ahead(ch, g, &nst, &cur.iter().map(|(p, _)| (p.clone(), Vec::new())).collect::<Vec<_>>(), true, "order").await;
         let mut b = Batch::default();
         let si = b.state(&nst);
         for (p, _) in &cur {
@@ -4876,6 +4985,26 @@ async fn order(ch: &Chan, g: &G<'_>, st0: &Arc<State>, rows: &[BuyRow], results:
         cur = nxt;
     }
     out
+}
+
+/// The hut-heavy rows' Warm tasks (hut_heavy; WARM_N slices of each one's spot screen), before their own tasks run on
+/// st with g. Nothing where warm_on is off. The rows' results do not change: only the hut directions travel
+/// (Batch::aims). (Slicing a plot's fill screens too was tried: each slice had to place the row again, which cost more
+/// than it saved.)
+async fn warm_ahead(ch: &Chan, g: &G<'_>, st: &Arc<State>, rows: &[(BuyRow, Vec<String>)], rescore: bool, phase: &str) {
+    if !warm_on() {
+        return;
+    }
+    let mut b = Batch::default();
+    let si = b.state(st);
+    for (r, types) in rows.iter().filter(|(r, _)| hut_heavy(&g.gd, &st.town, r)) {
+        for k in 0..WARM_N {
+            b.tasks.push(Task::Warm { st: si, row: r.clone(), types: types.clone(), rescore, k, n: WARM_N });
+        }
+    }
+    if !b.tasks.is_empty() {
+        run_p(ch, b, g, phase).await;
+    }
 }
 
 /// A town as it stands for the rough pass: one check, at the launch given (no climb, no pockets).
@@ -4944,16 +5073,53 @@ async fn fast_flow(ch: Rc<Chan>, f0: Arc<Fixed>, town: Arc<Town>, opts: BuyNextO
         v.iter().take(BUNDLE_TYPES).filter_map(|r| r.ty.clone()).collect()
     };
     let types = fill_types(&g, &st.town, &bundle);
+    warm_ahead(ch, &g, &st, &sel.iter().map(|&i| (rows_q[i].clone(), types.clone())).collect::<Vec<_>>(), false, "deep").await;
+    // a hut plot (warm_on): placed, its fill's screens worked ahead in slices, then filled (score_deep's result)
+    let split = |r: &BuyRow| {
+        warm_on() && g.fid.fill_max > 1 && r.kind == "land" && r.ty.is_some() && r.chunk.flatten().is_some() && hut_heavy(&g.gd, &st.town, r)
+    };
     let mut b = Batch::default();
     let si = b.state(&st);
     for &i in &sel {
-        b.tasks.push(Task::Deep { st: si, row: rows_q[i].clone(), types: types.clone() });
+        b.tasks.push(if split(&rows_q[i]) {
+            Task::DeepPlace { st: si, row: rows_q[i].clone() }
+        } else {
+            Task::Deep { st: si, row: rows_q[i].clone(), types: types.clone() }
+        });
     }
     ch.ahead.set((deep_w - FAST_MAX as f64 * 900.0).max(0.0) + order_w);
+    let mut outs = run_p(ch, b, &g, "deep").await;
+    let fills: Vec<(usize, (i64, i64), BuyRow, BuyResult, Option<f64>)> = sel
+        .iter()
+        .enumerate()
+        .filter(|(_, &i)| split(&rows_q[i]))
+        .filter_map(|(p, &i)| match &outs[p] {
+            Out::Scored(Some((r, Some(res)))) => Some((p, rows_q[i].chunk.flatten().unwrap(), r.clone(), res.clone(), rows_q[i].bare_gain_h.flatten())),
+            _ => None,
+        })
+        .collect();
+    if !fills.is_empty() {
+        let mut b = Batch::default();
+        let si = b.state(&st);
+        for (_, c, r, res, bare) in &fills {
+            for k in 0..WARM_N {
+                b.tasks.push(Task::WarmFill { st: si, chunk: *c, row: r.clone(), res: Some(res.clone()), types: types.clone(), bare: *bare, k, n: WARM_N });
+            }
+        }
+        run_p(ch, b, &g, "deep").await;
+        let mut b = Batch::default();
+        let si = b.state(&st);
+        for (_, c, r, res, bare) in &fills {
+            b.tasks.push(Task::Fill { st: si, chunk: *c, row: r.clone(), res: Some(res.clone()), types: types.clone(), bare: *bare });
+        }
+        for ((p, ..), o) in fills.iter().zip(run_p(ch, b, &g, "deep").await) {
+            outs[*p] = o;
+        }
+    }
     let mut rows: Vec<BuyRow> = Vec::new();
     let mut results: IndexMap<String, BuyResult> = IndexMap::new();
     let mut replaced: FxHashSet<usize> = FxHashSet::default();
-    for (&i, o) in sel.iter().zip(run_p(ch, b, &g, "deep").await) {
+    for (&i, o) in sel.iter().zip(outs) {
         if let Some((row, res)) = scored_of(o) {
             replaced.insert(i);
             if rows.iter().any(|r| r.key == row.key) {

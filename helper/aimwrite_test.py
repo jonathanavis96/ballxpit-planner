@@ -120,9 +120,20 @@ class AimWriteHarvestTests(FixedDtBase):
         self.assertEqual(j["result"]["aim_write"]["control_type_end"], 0)
         self.assertLess(self.fake.events.index("capture_dt set"), self.fake.events.index("aim_write launch"))
         self.assertEqual(self.agent.cap["count"], 0)
-        # the write was checked read-only before the aim was read, so the cursor's aim was read only near the plan and
-        # not scored (its forecast does not decide a launch at the plan's exact bits)
+        # the write was checked read-only first, so the launch is quick: the cursor's own aim (wherever it is parked) is
+        # read once, not searched for near the plan, and not scored (it does not decide a launch at the plan's bits)
         self.assertEqual(self.agent.aim_write_actions[0], "get")
+        ar = j["result"]["aim_read"]
+        self.assertTrue(ar["for_write"] and ar["quick"])
+        self.assertFalse(ar["score"]["scored"])
+
+    def test_screen_aim_with_the_write_reads_only_near_the_plan(self):
+        # not quick (here: no launcher read for it): the cursor's aim is searched only to within NEAR_DEG of the plan
+        def no_launcher(r):
+            r["launcher"], r["launcher_why"] = None, "BasePlayer not found"
+        self.agent.aim_hook = no_launcher
+        j = self.go()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
         ar = j["result"]["aim_read"]
         self.assertTrue(ar["for_write"])
         self.assertLessEqual(abs(j["result"]["aim_write"]["cursor_deg"] - j["result"]["plan_launch"]["angle_deg"]),
@@ -153,9 +164,10 @@ class AimWriteHarvestTests(FixedDtBase):
         self.agent.aim_write_error = (self.agent.AimUnconfirmed, "this game build (1, 2) is not the one this helper knows")
         j = self.clicked(self.go())
         self.assertIn("build", j["result"]["aim_write_skipped"])
-        # the read-only check answered (the pretend agent refuses only the launch), so the aim was first read only near
-        # the plan: read again to the click's tolerance before the click
-        self.assertIn("read again to the click's tolerance", "\n".join(j["log"]))
+        # the read-only check answered (the pretend agent refuses only the launch), so the launch was quick: the screen's
+        # aim, read to the click's tolerance and checked, before the click
+        self.assertIn("no quick launch; the camera, the cursor's aim to the click's tolerance", "\n".join(j["log"]))
+        self.assertIn("camera", [s["name"] for s in j["steps"]])
 
     def test_an_agent_without_the_op_is_clicked(self):
         self.agent.aim_write_error = (ValueError, "unknown op aim_write")
@@ -216,6 +228,91 @@ class AimWriteHarvestTests(FixedDtBase):
     def test_the_key_did_not_launch(self):
         self.agent.aim_write_stays = True
         self.not_launched(self.go())
+
+    # the quick launch (asked 4 Dec: the launch within 10 s of pressing Harvest)
+    def names(self, j):
+        return [s["name"] for s in j["steps"]]
+
+    def test_quick_launch_needs_no_screen_aim(self):
+        j = self.go()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        names = self.names(j)
+        for n in ("camera", "aim"):   # no wheel, no cursor search, no preview frame before the Shoot key
+            self.assertNotIn(n, names)
+        self.assertLess(names.index("harvest mode"), names.index("aim read"))
+        self.assertLess(names.index("aim read"), names.index("launch"))
+        frames = j["result"].get("frames") or []
+        self.assertFalse([f for f in frames if f.startswith(("view", "aim"))], frames)
+        self.assertEqual([e for e in self.fake.events if isinstance(e, tuple) and e[:2] == ("step", "wheel")], [])
+        ar = j["result"]["aim_read"]
+        self.assertTrue(ar["quick"] and ar["for_write"] and ar["launched"])
+        self.assertEqual(ar["pixels"], 0)
+        self.assertLess(abs(j["result"]["check"]["launcher_dx_tiles"]), 0.1)
+        bits = [aimread.bits_of(v) for v in j["result"]["plan_launch"]["aim"]]
+        self.assertEqual(self.agent.aim_written, [bits])   # the plan's bits, written; checked after as always
+        self.assertTrue(j["result"]["aim_match"]["recorded_equal"])
+        self.assertEqual(self.agent.aim_write_actions, ["get", "launch"])
+        self.assertLess(self.fake.events.index("capture_dt set"), self.fake.events.index("aim_write launch"))
+        self.assertEqual(self.agent.cap["count"], 0, "the frame time is back")
+
+    def test_quick_launch_waits_for_the_view_to_settle(self):
+        calls = []
+
+        def unsettled(r):   # harvest mode just opened: the first read is not yet an aim the game launches
+            calls.append(1)
+            if len(calls) == 1:
+                r["aim_bits"] = [aimread.bits_of(0.5), aimread.bits_of(0.5)]
+        self.agent.aim_hook = unsettled
+        j = self.go()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertNotIn("camera", self.names(j))
+        self.assertGreaterEqual(len(calls), 2)
+
+    def test_no_launcher_read_aims_on_the_screen(self):
+        def no_launcher(r):
+            r["launcher"], r["launcher_why"] = None, "BasePlayer not found"
+        self.agent.aim_hook = no_launcher
+        j = self.go()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertIn("camera", self.names(j))   # the screen's aim, as before
+        self.assertIn("quick launch: not taken", "\n".join(j["log"]))
+        self.assertFalse(j["result"]["aim_read"].get("quick"))
+        self.assertEqual(len(self.agent.aim_written), 1)
+
+    def test_quick_launch_in_the_packaged_helper(self):
+        # the .exe keeps no calibration pairs: its log line must not need the cursor pixel's angle (Codex, #208)
+        with mock.patch("helper.harvest.FROZEN", True):
+            j = self.go()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertTrue(j["result"]["aim_read"]["quick"])
+        self.assertIn("exact pair not logged: the aim was written into the game", "\n".join(j["log"]))
+
+    def test_the_fallback_click_hides_the_panel_again(self):
+        # a quick launch's write refused: the screen's aim shows the panel ("aim"), so it goes off again before the click
+        from . import jobs
+        seen = []
+        self.agent.aim_write_error = (self.agent.AimUnconfirmed, "this game build (1, 2) is not the one this helper knows")
+        with mock.patch.object(jobs.Job, "listener", staticmethod(seen.append)):
+            j = self.clicked(self.go())
+        self.assertIn("camera", self.names(j))
+        last_aim = max(i for i, s in enumerate(seen) if s == "aim")
+        self.assertIn("harvest", seen[last_aim:])
+
+    def test_a_dry_run_is_never_quick(self):
+        # (a dry run sets no fixed frame time: --fixed-dt is refused with it)
+        j = self.run_job(self.game.start_harvest(self.hplan(), {"record": False, "dry_run": True}))
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertIn("camera", self.names(j))
+        self.assertIn("dry run", self.names(j))
+
+    def test_the_save_is_read_at_the_cool_click(self):
+        j = self.go()
+        log = "\n".join(j["log"])
+        self.assertIn("after the Cool click: gathered", log)
+        at_click = next(i for i, ln in enumerate(j["log"]) if "after the Cool click" in ln)
+        restored = next(i for i, ln in enumerate(j["log"]) if "fixed frame time restored" in ln)
+        self.assertLess(restored, at_click, "the game's own frame time back before anything else")
+        self.assertIsNotNone(j["result"].get("gathered"))
 
 
 if __name__ == "__main__":
