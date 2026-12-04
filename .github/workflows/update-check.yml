@@ -43,7 +43,7 @@ jobs:
           if ((Get-FileHash $exe -Algorithm SHA256).Hash.ToLower() -ne $want.sha256) { throw "the program on disk is not the signed one" }
           if (-not (Get-Process ballxpit-helper -ErrorAction SilentlyContinue)) { throw "the new helper does not run" }
           $r = Invoke-WebRequest -Method Options -SkipHttpErrorCheck http://127.0.0.1:8767/api/status
-          if ($r.Headers.Server -notmatch [regex]::Escape($want.version)) { throw "the helper that answers is $($r.Headers.Server)" }
+          if ("$($r.Headers.Server)" -notmatch [regex]::Escape($want.version)) { throw "the helper that answers is $($r.Headers.Server)" }
           if (Test-Path "$d\ballxpit-helper.log") { Get-Content "$d\ballxpit-helper.log" }
           Get-Process | Where-Object { $_.MainWindowTitle -match "ballxpit|BALL x PIT" } | ForEach-Object { throw "a window is left open: $($_.MainWindowTitle)" }
           if (-not (Select-String -Quiet "tray: icon shown" "$d\ballxpit-helper.log")) { throw "no icon by the clock after the update" }

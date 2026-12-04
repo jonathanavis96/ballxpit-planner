@@ -274,6 +274,14 @@ impl<'a> FastScore<'a> {
         fs
     }
 
+    /// Simulate with a ray per frame (no harvest::free_flight), for the parity fixture that compares which runs are
+    /// reused: the flight cast marks a few more cells as read, so it reuses a little less.
+    pub fn no_fly(&mut self) {
+        for h in self.sh.iter_mut().flatten() {
+            h.scratch.no_fly = true;
+        }
+    }
+
     /// Simulated runs asked for and reused so far, over both stages.
     pub fn stats(&self) -> HarvestStats {
         let mut out = HarvestStats::default();

@@ -87,7 +87,7 @@ pub struct StageHarvest {
     res_idx: Vec<usize>,
     forts: Vec<usize>,
     has_bp: Vec<bool>,
-    scratch: RunScratch,
+    pub scratch: RunScratch,
 }
 
 fn staff_key(ctx: &ScoreCtx) -> String {

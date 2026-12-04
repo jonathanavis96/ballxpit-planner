@@ -90,7 +90,7 @@ pub fn scene_walls(tiles: &Tiles) -> Vec<(f64, f64, f64, f64)> {
 
 /// The nearest wall box along the ray within dist: (t, nx, ny). A box that contains the origin is ignored
 /// (Physics2DSettings.m_QueriesStartInColliders = false).
-#[inline]
+#[inline(never)]
 fn wall_hit(wl: &[f64], x: f64, y: f64, dx: f64, dy: f64, dist: f64) -> Option<(f64, f64, f64, f64)> {
     let mut best: Option<(f64, f64, f64, f64)> = None;
     for b in wl.as_chunks::<4>().0 {
@@ -1389,11 +1389,23 @@ pub struct RunScratch {
     bflag: Vec<u8>,
     bw: Vec<usize>,
     btouch: Vec<Vec<usize>>,
+    /// The flight cast's results per worker (free_flight): how far it flies before anything can happen to it, how much
+    /// further before its ray can hit, how far it flies before its wheat is looked up again, and (per pass) whether it
+    /// needs the full step.
+    bfree: Vec<f64>,
+    bextra: Vec<f64>,
+    bwin: Vec<f64>,
+    bslow: Vec<u8>,
     now: Vec<usize>,
     alive: Vec<u8>,
     held: Vec<i32>,
     need: Vec<i32>,
     mast_n: Vec<i32>,
+    wheat: Vec<usize>,
+    /// Per grid cell, how many of the wheat fields its pickup lookup lists still hold stock.
+    wlive: Vec<u16>,
+    /// Tests: every step through the full ray cast (no free_flight).
+    pub no_fly: bool,
     /// When Some, run_full appends every bounce as (t, worker, shape, x, y): run_py's ("at", ...) log, which the pocket
     /// check (buy_next.pocket_spans) reads.
     pub at_log: Option<Vec<(f64, usize, i32, f64, f64)>>,
@@ -1417,6 +1429,244 @@ fn splitmix(state: &mut u64) -> u64 {
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
     z ^ (z >> 31)
+}
+
+/// v.floor() as i64 without a library call (baseline x86-64 has no rounding instruction): the same value for every v,
+/// NaN (0) and out-of-range ones (saturated) included.
+#[inline(always)]
+fn ifloor(v: f64) -> i64 {
+    let i = v as i64;
+    i.saturating_sub(((i as f64) > v) as i64)
+}
+
+/// Margin of the flight cast, world units: far above the drift of a flight's summed steps (about 1e-11), far below the
+/// skin (1e-3). FLIGHT_CORNER: a ray passing a cell corner nearer than this stops there (which cell the step-by-step
+/// ray takes at the corner depends on rounding).
+const FLIGHT_EPS: f64 = 1e-6;
+const FLIGHT_CORNER: f64 = 1e-7;
+const FLIGHT_MAX: f64 = 100.0;
+
+/// How far a worker at (x, y) flying along (dx, dy) goes before a step of run_full's ray cast could hit something or the
+/// worker could leave the board: a lower bound, so a step that ends before it is exactly `position += direction x
+/// distance`. Buildings only lose their colliders during a harvest without Pack.tick, so it stays valid until the worker
+/// bounces. Marks what those steps' rays and wheat pickups would look at in `seen`. Also how far it flies before it is
+/// in a cell whose pickup lookup lists a wheat field that still holds stock (wlive > 0).
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn free_flight(p: &Pack, alive: &[u8], wlive: &[u16], x: f64, y: f64, dx: f64, dy: f64, seen: &mut Option<&mut Seen>) -> (f64, f64) {
+    let (gx0, gy0, gw, gh) = (p.gx0, p.gy0, p.gw, p.gh);
+    // a lower bound: the inverses' rounding is far below the margins
+    const INV_TILE: f64 = 1.0 / TILE;
+    let mut cx = ifloor(x * INV_TILE + 0.5);
+    let mut cy = ifloor(y * INV_TILE + 0.5);
+    // a start on a grid line: its cell depends on rounding
+    let (ex, ey) = (x - (cx as f64 - 0.5) * TILE, y - (cy as f64 - 0.5) * TILE);
+    if ex < FLIGHT_CORNER || ey < FLIGHT_CORNER || TILE - ex < FLIGHT_CORNER || TILE - ey < FLIGHT_CORNER {
+        return (0.0, 0.0);
+    }
+    let (ix, iy) = (1.0 / dx, 1.0 / dy); // infinite for a ray along an axis: not used then
+    let less = |a: f64, b: f64| if a < b { a } else { b };
+    let mut lim = FLIGHT_MAX;
+    if dy > 0.0 {
+        lim = less((p.top - y) * iy, lim);
+    } else if dy < 0.0 {
+        let floor = if y >= p.bottom_top { p.bottom_top.max(p.player_y) } else { p.player_y };
+        lim = less((floor - y) * iy, lim);
+    }
+    if dx > 0.0 {
+        lim = less((p.right - x) * ix, lim);
+    } else if dx < 0.0 {
+        lim = less((p.left - x) * ix, lim);
+    }
+    let walls = !p.wl.is_empty();
+    let (sx, mut tmx, tdx): (i64, f64, f64) = if dx > 0.0 {
+        (1, ((cx as f64 + 0.5) * TILE - x) * ix, TILE * ix)
+    } else if dx < 0.0 {
+        (-1, ((cx as f64 - 0.5) * TILE - x) * ix, -TILE * ix)
+    } else {
+        (0, 1e300, 1e300)
+    };
+    let (sy, mut tmy, tdy): (i64, f64, f64) = if dy > 0.0 {
+        (1, ((cy as f64 + 0.5) * TILE - y) * iy, TILE * iy)
+    } else if dy < 0.0 {
+        (-1, ((cy as f64 - 0.5) * TILE - y) * iy, -TILE * iy)
+    } else {
+        (0, 1e300, 1e300)
+    };
+    let cross = (dx * dy).abs();
+    // where the ray may first touch circle c (INFINITY: never ahead of it)
+    let circle = |c: usize| -> f64 {
+        let ox = x - p.cx[c];
+        let oy = y - p.cy[c];
+        let bq = ox * dx + oy * dy;
+        let cq = ox * ox + oy * oy - p.cr[c] * p.cr[c];
+        let disc = bq * bq - cq;
+        if disc < -FLIGHT_EPS {
+            return f64::INFINITY;
+        }
+        let tt = -bq - disc.max(0.0).sqrt() - if disc < FLIGHT_EPS { 2e-3 } else { 0.0 };
+        if -bq < -2.0 * p.cr[c] || (tt < -FLIGHT_EPS && disc > FLIGHT_EPS) {
+            f64::INFINITY
+        } else {
+            tt.max(0.0)
+        }
+    };
+    let mut skip: i32 = -1000;
+    let mut left = false;
+    let mut first = true;
+    let mut near_wall = false;
+    let mut t_in = 0.0f64;
+    let mut t_wheat = f64::INFINITY;
+    while t_in <= lim {
+        let (gx, gy) = (cx - gx0, cy - gy0);
+        if !(gx >= 0 && gx < gw && gy >= 0 && gy < gh) {
+            if first {
+                return (0.0, 0.0); // a start outside the grid could still fly into it
+            }
+            if walls {
+                near_wall = true;
+            } else {
+                lim = t_in;
+            }
+            break;
+        }
+        let ci = (gy * gw + gx) as usize;
+        let s = p.grid[ci];
+        let o = p.ov[ci];
+        near_wall |= p.wcell[ci] != 0;
+        if wlive[ci] != 0 && t_in < t_wheat {
+            t_wheat = t_in;
+        }
+        if let Some(sn) = seen.as_deref_mut() {
+            if sn.ray[ci] == 0 {
+                sn.ray[ci] = 1;
+                if s >= 0 {
+                    sn.shape[s as usize] = 1;
+                }
+                if o >= 0 {
+                    sn.shape[o as usize] = 1;
+                }
+            }
+            if sn.pick[ci] == 0 {
+                sn.pick[ci] = 1;
+                for &w in &p.w_idx[p.w_off[ci]..p.w_off[ci + 1]] {
+                    sn.shape[w] = 1;
+                }
+            }
+        }
+        if first && s >= 0 && p.kind[s as usize] != 2 {
+            skip = s;
+        }
+        if s != EMPTY && (s < 0 || alive[s as usize] != 0) {
+            if s >= 0 && p.kind[s as usize] == 2 {
+                let c = circle(s as usize);
+                if c < lim {
+                    lim = c;
+                }
+            } else if !first && (s != skip || left) {
+                if t_in < lim {
+                    lim = t_in;
+                }
+                break;
+            }
+        }
+        if s != skip {
+            left = true;
+        }
+        if o >= 0 && o != s && alive[o as usize] != 0 {
+            let c = circle(o as usize);
+            if c < lim {
+                lim = c;
+            }
+        }
+        first = false;
+        if sx != 0 && sy != 0 && (tmx - tmy).abs() * cross < FLIGHT_CORNER {
+            let t = if tmx < tmy { tmx } else { tmy };
+            if t < lim {
+                lim = t;
+            }
+            break;
+        }
+        if tmx < tmy {
+            t_in = tmx;
+            tmx += tdx;
+            cx += sx;
+        } else {
+            t_in = tmy;
+            tmy += tdy;
+            cy += sy;
+        }
+    }
+    if walls && near_wall {
+        for b in p.wl.as_chunks::<4>().0 {
+            let (x0, y0, x1, y1) = (b[0] - FLIGHT_EPS, b[1] - FLIGHT_EPS, b[2] + FLIGHT_EPS, b[3] + FLIGHT_EPS);
+            let (mut ta, mut tb) = (f64::NEG_INFINITY, f64::INFINITY);
+            if dx != 0.0 {
+                let (u, v) = ((x0 - x) * ix, (x1 - x) * ix);
+                (ta, tb) = if u < v { (u, v) } else { (v, u) };
+            } else if x < x0 || x > x1 {
+                continue;
+            }
+            if dy != 0.0 {
+                let (u, v) = ((y0 - y) * iy, (y1 - y) * iy);
+                let (u, v) = if u < v { (u, v) } else { (v, u) };
+                ta = if u > ta { u } else { ta };
+                tb = less(v, tb);
+            } else if y < y0 || y > y1 {
+                continue;
+            }
+            if ta <= tb && tb >= 0.0 && ta < lim {
+                lim = ta.max(0.0);
+            }
+        }
+    }
+    ((lim - FLIGHT_EPS).max(0.0), (t_wheat - FLIGHT_EPS).max(0.0))
+}
+
+/// The wheat pickup ahead of a worker at (x, y) flying along (dx, dy) with pickup radius pr: (enter, leave). enter: how
+/// far it flies before it can touch a wheat field that holds stock (0: it is at one now); leave: while at one, how far
+/// before it has left those it is at.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn wheat_ahead(p: &Pack, wheat: &mut Vec<usize>, held: &[i32], x: f64, y: f64, dx: f64, dy: f64, pr: f64) -> (f64, f64) {
+    let r = pr + FLIGHT_EPS;
+    let (mut enter, mut leave) = (f64::INFINITY, 0.0f64);
+    let (ix, iy) = (1.0 / dx, 1.0 / dy);
+    let mut q = 0;
+    while q < wheat.len() {
+        let i = wheat[q];
+        if held[i] <= 0 {
+            wheat.swap_remove(q); // no regrowth in this harvest
+            continue;
+        }
+        q += 1;
+        let (x0, y0, x1, y1) = (p.bx0[i] - r, p.by0[i] - r, p.bx1[i] + r, p.by1[i] + r);
+        let (mut ta, mut tb) = (f64::NEG_INFINITY, f64::INFINITY);
+        if dx != 0.0 {
+            let (u, v) = ((x0 - x) * ix, (x1 - x) * ix);
+            (ta, tb) = if u < v { (u, v) } else { (v, u) };
+        } else if x < x0 || x > x1 {
+            continue;
+        }
+        if dy != 0.0 {
+            let (u, v) = ((y0 - y) * iy, (y1 - y) * iy);
+            let (u, v) = if u < v { (u, v) } else { (v, u) };
+            ta = if u > ta { u } else { ta };
+            tb = if v < tb { v } else { tb };
+        } else if y < y0 || y > y1 {
+            continue;
+        }
+        if ta > tb || tb < 0.0 {
+            continue;
+        }
+        if ta <= 0.0 {
+            enter = 0.0;
+            leave = leave.max(tb);
+        } else if ta < enter {
+            enter = ta;
+        }
+    }
+    (enter, leave)
 }
 
 /// The harvest loop with what it read (`seen`) and its timeline (`events`) recorded when given.
@@ -1490,6 +1740,22 @@ pub fn run_full(
     mast_n.resize(nw * 5, 0);
     let (bx, by, bdx, bdy, bsp, bflag, bw, btouch) =
         (&mut sc.bx, &mut sc.by, &mut sc.bdx, &mut sc.bdy, &mut sc.bsp, &mut sc.bflag, &mut sc.bw, &mut sc.btouch);
+    let (bfree, bextra, bwin, bslow) = (&mut sc.bfree, &mut sc.bextra, &mut sc.bwin, &mut sc.bslow);
+    bfree.clear();
+    bextra.clear();
+    bwin.clear();
+    bslow.clear();
+    // the flight cast (free_flight): off where a step does more than move and hit, or a building's collider can come
+    // back (the town tick's regrowth), or every step is wanted (a memory trace's log, the f32 cast)
+    let fly = !p.exact32 && sc.log.is_none() && p.tick.is_none() && !sc.no_fly;
+    let wheat = &mut sc.wheat;
+    wheat.clear();
+    wheat.extend((0..n).filter(|&i| kind[i] == 3));
+    let wlive = &mut sc.wlive;
+    wlive.clear();
+    for ci in 0..(gw * gh) as usize {
+        wlive.push(p.w_idx[p.w_off[ci]..p.w_off[ci + 1]].iter().filter(|&&i| held[i] > 0).count() as u16);
+    }
     bx.clear();
     by.clear();
     bdx.clear();
@@ -1599,6 +1865,10 @@ pub fn run_full(
                 w_v0[nxt] = *bsp.last().unwrap();
             }
             bflag.push(0);
+            bfree.push(0.0);
+            bextra.push(-1.0);
+            bwin.push(0.0);
+            bslow.push(1);
             btouch.push(Vec::new());
             bw.push(nxt);
             if let Some(ps) = paths.as_mut() {
@@ -1611,14 +1881,38 @@ pub fn run_full(
             nxt += 1;
         }
         for _pass in 0..npass {
+            if fly {
+                let m = bx.len();
+                let (bx, by, bdx, bdy) = (&mut bx[..m], &mut by[..m], &bdx[..m], &bdy[..m]);
+                let (bsp, bfree, bslow) = (&bsp[..m], &mut bfree[..m], &mut bslow[..m]);
+                let mut slow_n = 0u32;
+                for k in 0..m {
+                    let d = bsp[k] * pdt;
+                    let f = d < bfree[k];
+                    let a = if f { d } else { 0.0 };
+                    bx[k] += bdx[k] * a;
+                    by[k] += bdy[k] * a;
+                    bfree[k] -= a;
+                    bslow[k] = !f as u8;
+                    slow_n += !f as u32;
+                }
+                if slow_n == 0 {
+                    continue;
+                }
+            }
             let mut k = 0usize;
             while k < bx.len() {
+                if fly && bslow[k] == 0 {
+                    k += 1;
+                    continue;
+                }
                 let wi = bw[k];
                 let mut dist = if p.exact32 { ((bsp[k] as f32) * (pdt as f32)) as f64 } else { bsp[k] * pdt };
                 let mut sub = 0;
                 let mut removed = false;
                 while dist > 0.0 && sub < MAX_SUBSTEPS {
                     let (x, y, dx, dy) = (bx[k], by[k], bdx[k], bdy[k]);
+                    let step = dist;
                     let (tx_, ty_) = if p.exact32 {
                         // MoveBalls: aim x dist + pos, per component, in f32
                         (((dx as f32) * (dist as f32) + x as f32) as f64, ((dy as f32) * (dist as f32) + y as f32) as f64)
@@ -1633,10 +1927,35 @@ pub fn run_full(
                     let (mut hkind, mut hface, mut hcirc) = (0u8, 0.0f64, 0usize);
                     // a rotated building's f32 edge for that face (Pack.redge), else None
                     let mut hedge: Option<[f32; 4]> = None;
-                    let mut cx = (x / TILE + 0.5).floor() as i64;
-                    let mut cy = (y / TILE + 0.5).floor() as i64;
+                    // the flight cast: a step that ends before anything its ray could hit needs no ray
+                    let mut flying = false;
+                    if fly {
+                        let mut ray = bfree[k] + bextra[k];
+                        if ray < 0.0 {
+                            let wheat_at;
+                            (ray, wheat_at) = free_flight(p, alive, wlive, x, y, dx, dy, &mut seen);
+                            let free = if btouch[k].is_empty() && wheat_at < ray { wheat_at } else if btouch[k].is_empty() { ray } else { 0.0 };
+                            bfree[k] = free;
+                            bextra[k] = ray - free;
+                            bwin[k] = 0.0;
+                            if step < free {
+                                bx[k] = tx_;
+                                by[k] = ty_;
+                                bfree[k] -= step;
+                                break;
+                            }
+                        }
+                        flying = dist < ray;
+                        if !flying {
+                            (bfree[k], bextra[k]) = (0.0, -1.0); // cast again after this step
+                        }
+                    }
+                    let (cx0, cy0) = (ifloor(x / TILE + 0.5), ifloor(y / TILE + 0.5));
+                    let (mut cx, mut cy) = (cx0, cy0);
                     let (sx, mut tmx, tdx): (i64, f64, f64);
-                    if dx > 0.0 {
+                    if flying {
+                        (sx, tmx, tdx) = (0, 0.0, 0.0);
+                    } else if dx > 0.0 {
                         sx = 1;
                         tmx = ((cx as f64 + 0.5) * TILE - x) / dx;
                         tdx = TILE / dx;
@@ -1650,7 +1969,9 @@ pub fn run_full(
                         tdx = 1e300;
                     }
                     let (sy, mut tmy, tdy): (i64, f64, f64);
-                    if dy > 0.0 {
+                    if flying {
+                        (sy, tmy, tdy) = (0, 0.0, 0.0);
+                    } else if dy > 0.0 {
                         sy = 1;
                         tmy = ((cy as f64 + 0.5) * TILE - y) / dy;
                         tdy = TILE / dy;
@@ -1672,7 +1993,7 @@ pub fn run_full(
                     // cell (audit #1); a circle does this through tt >= 0
                     let mut near_wall = false;
                     let mut skip: i32 = -1000;
-                    {
+                    if !flying {
                         let (gx, gy) = (cx - gx0, cy - gy0);
                         if gx >= 0 && gx < gw && gy >= 0 && gy < gh {
                             let s0 = grid[(gy * gw + gx) as usize];
@@ -1686,7 +2007,7 @@ pub fn run_full(
                             }
                         }
                     }
-                    while t_in <= dist {
+                    while !flying && t_in <= dist {
                         let gx = cx - gx0;
                         let gy = cy - gy0;
                         let s: i32;
@@ -1697,12 +2018,14 @@ pub fn run_full(
                             o = ovl[ci];
                             near_wall |= p.wcell[ci] != 0;
                             if let Some(sn) = seen.as_deref_mut() {
-                                sn.ray[ci] = 1;
-                                if s >= 0 {
-                                    sn.shape[s as usize] = 1;
-                                }
-                                if o >= 0 {
-                                    sn.shape[o as usize] = 1;
+                                if sn.ray[ci] == 0 {
+                                    sn.ray[ci] = 1;
+                                    if s >= 0 {
+                                        sn.shape[s as usize] = 1;
+                                    }
+                                    if o >= 0 {
+                                        sn.shape[o as usize] = 1;
+                                    }
                                 }
                             }
                         } else if walls {
@@ -1819,7 +2142,7 @@ pub fn run_full(
                         }
                     }
                     // ---- the bottom wall: the plane y = bt, unless the ray starts below it (inside the collider)
-                    if !skipb && dy < 0.0 {
+                    if !flying && !skipb && dy < 0.0 {
                         let tb = (bt - y) / dy;
                         let first = if p.exact32 && hit_s != EMPTY && tb <= dist {
                             before32(p, x, y, dx, dy, dist, tb, bt, 0.0, 1.0, th, hkind, hface, hcirc, hnx, hny, hedge)
@@ -2063,20 +2386,21 @@ pub fn run_full(
                         break;
                     }
                     // ---- wheat pickup at the position before this sub-step
-                    let gx = (x / TILE + 0.5).floor() as i64 - gx0;
-                    let gy = (y / TILE + 0.5).floor() as i64 - gy0;
+                    let (gx, gy) = (cx0 - gx0, cy0 - gy0);
                     let ci: i64 = if gx >= 0 && gx < gw && gy >= 0 && gy < gh { gy * gw + gx } else { -1 };
                     let lo = if ci >= 0 { p.w_off[ci as usize] } else { 0 };
                     let hi = if ci >= 0 { p.w_off[ci as usize + 1] } else { 0 };
                     if ci >= 0 {
                         if let Some(sn) = seen.as_deref_mut() {
-                            sn.pick[ci as usize] = 1;
-                            for q in lo..hi {
-                                sn.shape[p.w_idx[q]] = 1;
+                            if sn.pick[ci as usize] == 0 {
+                                sn.pick[ci as usize] = 1;
+                                for q in lo..hi {
+                                    sn.shape[p.w_idx[q]] = 1;
+                                }
                             }
                         }
                     }
-                    if lo < hi || !btouch[k].is_empty() {
+                    if (lo < hi && (!fly || wlive[ci as usize] != 0)) || !btouch[k].is_empty() {
                         let pr = p.w_pick[wi];
                         now.clear();
                         for q in lo..hi {
@@ -2113,6 +2437,13 @@ pub fn run_full(
                                 }
                                 held[i] -= amt;
                                 took[i] += amt;
+                                if fly && held[i] <= 0 && amt > 0 {
+                                    for ci in 0..wlive.len() {
+                                        if p.w_idx[p.w_off[ci]..p.w_off[ci + 1]].contains(&i) {
+                                            wlive[ci] -= 1;
+                                        }
+                                    }
+                                }
                                 if let Some(ev) = events.as_deref_mut() {
                                     ev.push((t, wi, i as i32, 1, amt as f64));
                                 }
@@ -2133,6 +2464,22 @@ pub fn run_full(
                     }
                     bx[k] = nx_;
                     by[k] = ny_;
+                    if flying {
+                        // how much further it can fly without even a wheat lookup
+                        let ray = bfree[k] + bextra[k] - step;
+                        bwin[k] -= step;
+                        let mut free = 0.0;
+                        if bwin[k] <= 0.0 && btouch[k].is_empty() {
+                            let (enter, leave) = wheat_ahead(p, wheat, held, nx_, ny_, dx, dy, p.w_pick[wi]);
+                            if enter > 0.0 {
+                                free = enter.min(ray).max(0.0);
+                            } else {
+                                bwin[k] = leave;
+                            }
+                        }
+                        bfree[k] = free;
+                        bextra[k] = ray - free;
+                    }
                     if hit_s != EMPTY {
                         if let Some(ps) = paths.as_mut() {
                             ps[wi].push([nx_, ny_, t]);
@@ -2178,6 +2525,10 @@ pub fn run_full(
                     bflag.remove(k);
                     bw.remove(k);
                     btouch.remove(k);
+                    bfree.remove(k);
+                    bextra.remove(k);
+                    bwin.remove(k);
+                    bslow.remove(k);
                 } else {
                     k += 1;
                 }
@@ -3149,6 +3500,76 @@ mod tests {
         for (x, [ax, ay]) in ls {
             assert_eq!(x, 18.98);
             assert!((ay.atan2(ax) - a0).to_degrees().abs() <= 0.05 + 1e-12);
+        }
+    }
+
+    /// The flight cast (free_flight) changes nothing: on every bench and pro town, at random launches, with the 1x1
+    /// buildings shuffled about, a run that skips rays equals the run that casts one per frame, and it read at least
+    /// what that run read (a superset only makes reuse.rs reuse a run less often).
+    #[test]
+    fn flight_cast_is_exact() {
+        use crate::layout::{ctx_for, ScoreOpts};
+        use crate::score::build_start;
+        use std::path::PathBuf;
+        use std::sync::Arc;
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let Ok(g) = std::fs::read_to_string(repo.join("web/app/src/data/gamedata.json")) else { return };
+        let gd = Arc::new(GameData::from_json_str(&g).unwrap());
+        let mut saves: Vec<PathBuf> = ["bench", "pro"]
+            .iter()
+            .flat_map(|d| std::fs::read_dir(repo.join("data/fixtures").join(d)).into_iter().flatten().flatten().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|e| e == "json"))
+            .collect();
+        saves.sort();
+        let (mut runs, mut extra, mut read) = (0, 0usize, 0usize);
+        for sp in &saves {
+            let town = Arc::new(Town::from_value(serde_json::from_str(&std::fs::read_to_string(sp).unwrap()).unwrap()).unwrap());
+            let o = ScoreOpts::default();
+            let ctx = ctx_for(gd.clone(), town.clone(), &o);
+            let st = build_start(&ctx, &o.start_opts()).unwrap();
+            let mut l = st.start.clone();
+            let crew = crew_from_save(&town, &[], None);
+            let (ce, sm) = town_bonuses(&gd, &l, None);
+            let xr = crate::sim::launch_range(&st.tiles);
+            let mut rnd = PyRandom::from_i64(7);
+            let ones: Vec<usize> = (0..l.len()).filter(|&i| cells_of(&gd, &l[i]).len() == 1).collect();
+            for shuffle in 0..4 {
+                if shuffle > 0 {
+                    let mut pos: Vec<(i64, i64, i64)> = ones.iter().map(|&i| (l[i].x, l[i].y, l[i].rot)).collect();
+                    rnd.shuffle(&mut pos);
+                    for (&i, q) in ones.iter().zip(pos) {
+                        (l[i].x, l[i].y, l[i].rot) = q;
+                    }
+                }
+                let field = Field::new(&gd, &l, &st.tiles, &town, None, &ctx.field_opts());
+                let p = pack(&field, &crew, None, ce, sm);
+                let (mut a, mut b) = (RunScratch::default(), RunScratch { no_fly: true, ..Default::default() });
+                for k in 0..6u64 {
+                    let x = rnd.uniform(xr.0, xr.1);
+                    let t = radians(rnd.uniform(20.0, 160.0));
+                    let (mut sa, mut sb) = (Seen::new(&p), Seen::new(&p));
+                    let ra = run_full(&p, x, cos(t), sin(t), k, true, None, &mut a, Some(&mut sa), None);
+                    let rb = run_full(&p, x, cos(t), sin(t), k, true, None, &mut b, Some(&mut sb), None);
+                    assert_eq!(format!("{ra:?}"), format!("{rb:?}"), "{} launch x {x} at {t}", sp.display());
+                    for (u, v) in [(&sa.ray, &sb.ray), (&sa.pick, &sb.pick), (&sa.shape, &sb.shape)] {
+                        for (q, w) in u.iter().zip(v.iter()) {
+                            assert!(q >= w, "{}: a cell the full run read is not marked", sp.display());
+                            extra += (q > w) as usize;
+                            read += *w as usize;
+                        }
+                    }
+                    runs += 1;
+                }
+            }
+        }
+        eprintln!("flight cast: {runs} harvests on {} towns identical; {extra} extra cells marked over {read}", saves.len());
+        assert!(runs > 100 || saves.is_empty());
+    }
+
+    #[test]
+    fn ifloor_is_floor() {
+        for v in [0.0, -0.0, 0.5, -0.5, 1.0, -1.0, -1.0000001, 41.999999999, 1e15, -1e15, 1e300, -1e300, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(ifloor(v), v.floor() as i64, "{v}");
         }
     }
 }

@@ -1021,8 +1021,11 @@ fn cmd_harvest(args: &[String]) -> i32 {
             secs += t0.elapsed().as_secs_f64();
             n += 1;
             let mut seen = hs::Seen::new(&p);
+            // the run that casts a ray every frame reads exactly what Python's does; it must equal the flying run above
             let mut sc = hs::RunScratch::default();
-            hs::run_full(&p, lx, ax, ay, seeds[k], false, None, &mut sc, Some(&mut seen), None);
+            sc.no_fly = true;
+            let r2 = hs::run_full(&p, lx, ax, ay, seeds[k], false, None, &mut sc, Some(&mut seen), None);
+            assert_eq!(format!("{r:?}"), format!("{r2:?}"), "the flight cast changed a harvest");
             let idx = |f: &[u8]| f.iter().enumerate().filter(|(_, v)| **v != 0).map(|(i, _)| i).collect::<Vec<_>>();
             runs.push(json!({"b": r.bounces, "t": r.took, "p": r.bp, "g": r.gold, "w": r.wall_bounces, "d": r.duration, "e": r.ends,
                              "wb": r.wb, "wt": r.wt, "seen": [idx(&seen.ray), idx(&seen.pick), idx(&seen.shape)]}));
@@ -1103,6 +1106,7 @@ fn cmd_reuse(args: &[String]) -> i32 {
         let mut l = fs0.l;
         let full = bxp_engine::sim::full_launch(&town, &launch0);
         let mut fs = bxp_engine::fastscore::FastScore::new(&ctx, &l, &fs0.tiles, &fs0.base, full.clone());
+        fs.no_fly(); // the reused-run counts compare with Python's
         fs.set_launch(&full);
         let start = fs.total(&l, None);
         fs.accept();
