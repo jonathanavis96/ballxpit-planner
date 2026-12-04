@@ -6,6 +6,10 @@ above 60 fps), so wheat pickup and timing depend on the player's frame rate. Wha
 Application.targetFrameRate = min(monitor refresh, 120), 60 when the refresh rate is unknown. With VSync on Unity
 ignores the target: the game runs at the monitor's refresh rate.
 
+During a harvest (the fixed frame time on) the game renders fewer frames a second than in the town (13:56 4 Dec:
+~181 fps against 240, with other programs open): held_of reads that rate from each traced flight and held() gives the
+fixed frame time its rate, so the harvest's game time runs as fast as real time (fixeddt.choose, source "held").
+
 Best to worst:
   memory    the running game's own frame times (TimeMgr._gameDeltaTime, the read-only memory trace of a harvest or a
             mem-probe), kept in frame-rate.json next to the helper's config
@@ -87,6 +91,61 @@ def record(dts, what, path=STORE, now=None):
         json.dump(m, f)
     os.replace(tmp, path)
     return m
+
+
+HELD_STORE = os.path.join(HOME_DIR, "held-rate.json")   # the rate the game held through each traced harvest's flight
+HELD_KEEP = 5                    # flights kept
+HELD_USE = 3                     # the choice: the median of the last this many
+HELD_MAX_AGE_SECS = 7 * 86400    # older flights give way to the other sources
+HELD_MIN_SECS = 5.0              # a flight shorter than this (real seconds) is not a measurement
+
+
+def held_of(p, dt):
+    """The frame rate the game held through a harvest's flight with the fixed frame time dt on, from a parsed memory
+    trace (memtrace.parse): the game time the flight advanced (every frame exactly dt) over the real time it took, in
+    frames per second. {fps, game_s, real_s, ratio (game s per real s), frames, dt}, or None without a flight of
+    HELD_MIN_SECS. The flight: the frames in kBounceWorkers (BaseMgr.CurState 5)."""
+    fl = [f for f in p.get("frames") or [] if f.get("state") == 5 and f.get("ms") is not None and f.get("t") is not None]
+    if len(fl) < 2 or not dt or dt <= 0:
+        return None
+    real = (fl[-1]["ms"] - fl[0]["ms"]) / 1000.0
+    game = fl[-1]["t"] - fl[0]["t"]
+    if real < HELD_MIN_SECS or game <= 0:
+        return None
+    return {"fps": round(game / dt / real, 2), "game_s": round(game, 2), "real_s": round(real, 2),
+            "ratio": round(game / real, 4), "frames": int(round(game / dt)), "dt": dt}
+
+
+def record_held(m, what, path=None, now=None):
+    """Keep a flight's held rate (held_of) with the last HELD_KEEP; returns the list."""
+    path = path or HELD_STORE
+    rows = load_held(path)
+    rows.append(dict(m, measured_at=int(now if now is not None else time.time()), what=what))
+    rows = rows[-HELD_KEEP:]
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(rows, f)
+    os.replace(tmp, path)
+    return rows
+
+
+def load_held(path=None):
+    try:
+        with open(path or HELD_STORE) as f:
+            rows = json.load(f)
+        return [r for r in rows if isinstance(r, dict) and isinstance(r.get("fps"), (int, float))]
+    except (OSError, ValueError, TypeError):
+        return []
+
+
+def held(path=None, now=None):
+    """The frame rate the game holds through a harvest here: the median of the last HELD_USE flights of HELD_MAX_AGE_SECS
+    ({fps, n, flights}), or None."""
+    now = now if now is not None else time.time()
+    rows = [r for r in load_held(path) if now - r.get("measured_at", 0) <= HELD_MAX_AGE_SECS][-HELD_USE:]
+    if not rows:
+        return None
+    return {"fps": round(statistics.median(r["fps"] for r in rows), 2), "n": len(rows), "flights": rows}
 
 
 def load(path=STORE):

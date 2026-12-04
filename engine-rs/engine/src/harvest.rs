@@ -505,6 +505,8 @@ pub struct Field {
     /// FieldOpts.exact_f32 only: the f32 Box2D edge of each outline face of a rotated building, by (cell x, cell y,
     /// face 0 -x / 1 +x / 2 -y / 3 +y): [start vertex x, y, normal x, y] (rot_edges).
     pub redge: FxHashMap<(i64, i64, u8), [f32; 4]>,
+    /// Per building: the convex pieces of a polygon collider Unity splits into several Box2D shapes (building_pieces).
+    pub poly: Vec<Option<std::sync::Arc<Vec<PolyPiece>>>>,
     pub kind: Vec<Option<Kind>>,
     pub circ: Vec<Option<(f64, f64, f64)>>,
     pub boxes: Vec<Option<(f64, f64, f64, f64)>>,
@@ -588,6 +590,7 @@ impl Field {
             cells,
             ov: FxIndexMap::default(),
             redge: FxHashMap::default(),
+            poly: vec![None; n],
             kind: vec![None; n],
             circ: vec![None; n],
             boxes: vec![None; n],
@@ -689,6 +692,7 @@ impl Field {
                 if opts.exact_f32 && b.rot.rem_euclid(4) != 0 {
                     f.redge.extend(building_edges(gd, b));
                 }
+                f.poly[i] = building_pieces(gd, b).map(std::sync::Arc::new);
             }
             for (x, y) in cells_of(gd, b) {
                 f.cells.insert(tkey(x, y), i as i32);
@@ -897,6 +901,8 @@ pub struct Pack {
     pub b0: Vec<i32>,
     /// Field.redge (exact32 only).
     pub redge: FxHashMap<(i64, i64, u8), [f32; 4]>,
+    /// Field.poly: per building, its convex pieces when Unity splits its polygon collider (building_pieces).
+    pub poly: Vec<Option<std::sync::Arc<Vec<PolyPiece>>>>,
     /// The town's idle tick during the harvest (towntick.rs): regrowth and harvester takes on the world clock. None: the
     /// stock only changes by the workers (as before 3 Dec; the search and Python's harvest_sim).
     pub tick: Option<std::sync::Arc<TickPack>>,
@@ -1041,6 +1047,7 @@ pub fn pack(field: &Field, crew: &[Worker], stock: Option<&Stock>, clock_extra: 
         mini: false,
         b0: vec![0; n],
         redge: field.redge.clone(),
+        poly: field.poly.clone(),
         tick: None,
     };
     for (&k, &i) in &field.ov {
@@ -1191,6 +1198,9 @@ pub struct PackBuilder {
     wreg_memo: FxHashMap<PosKey, std::rc::Rc<Vec<usize>>>,
     /// exact_f32 only: each rotated building's f32 edges (Pack.redge) by position.
     edge_memo: FxHashMap<PosKey, std::rc::Rc<Vec<((i64, i64, u8), [f32; 4])>>>,
+    /// buildings with a split polygon collider (Field.poly), and their pieces by position.
+    polyb: Vec<usize>,
+    poly_memo: FxHashMap<PosKey, Option<std::sync::Arc<Vec<PolyPiece>>>>,
 }
 
 impl PackBuilder {
@@ -1211,6 +1221,7 @@ impl PackBuilder {
         let is_fort = |e: &Option<Effect>| matches!(e, Some(Effect::Fort { .. }));
         let forts = (0..n).filter(|&i| is_fort(&field.effect[i]) || is_fort(&field.effect1[i])).collect();
         let bp_targets = (0..n).filter(|&j| field.bp_state[j] != 0).collect();
+        let polyb = (0..n).filter(|&i| field.poly[i].is_some()).collect();
         PackBuilder {
             p0,
             base_grid,
@@ -1224,6 +1235,8 @@ impl PackBuilder {
             cell_memo: FxHashMap::default(),
             wreg_memo: FxHashMap::default(),
             edge_memo: FxHashMap::default(),
+            polyb,
+            poly_memo: FxHashMap::default(),
         }
     }
 
@@ -1319,6 +1332,11 @@ impl PackBuilder {
             }
         }
         p.grid = grid;
+        for k in 0..self.polyb.len() {
+            let i = self.polyb[k];
+            let b = &l[i];
+            p.poly[i] = self.poly_memo.entry(pos_key(gd, b)).or_insert_with(|| building_pieces(gd, b).map(std::sync::Arc::new)).clone();
+        }
         if !self.ovb.is_empty() {
             let mut ov = vec![-1i32; (self.p0.gw * self.p0.gh) as usize];
             for k in 0..self.ovb.len() {
@@ -1740,6 +1758,10 @@ fn free_flight(p: &Pack, alive: &[u8], wlive: &[u16], x: f64, y: f64, dx: f64, d
         }
         if first && s >= 0 && p.kind[s as usize] != 2 {
             skip = s;
+            if p.poly[s as usize].is_some() {
+                // inside a split polygon building: its other pieces can stop the ray anywhere (piece_hit)
+                return (0.0, 0.0);
+            }
         }
         if s != EMPTY && (s < 0 || alive[s as usize] != 0) {
             if s >= 0 && p.kind[s as usize] == 2 {
@@ -2428,6 +2450,33 @@ pub fn run_full(
                             tmy += tdy;
                             cy += sy;
                             axis = 2;
+                        }
+                    }
+                    // ---- the other pieces of a split polygon building the ray starts in (piece_hit): only the piece
+                    // holding the origin is skipped, the grid walk above skipped the whole building
+                    if !flying && skip >= 0 && alive[skip as usize] != 0 {
+                        if let Some(pcs) = p.poly[skip as usize].as_deref() {
+                            if let Some((tq, fq, e, (qnx, qny))) = piece_hit(pcs, x, y, dx, dy, dist, p.exact32) {
+                                let first = if hit_s == EMPTY {
+                                    true
+                                } else if p.exact32 {
+                                    let fh = frac32(p, x, y, dx, dy, dist, hkind, hface, hcirc, hnx, hny, hedge)
+                                        .map(|h| h.0)
+                                        .unwrap_or((th / dist) as f32);
+                                    fq < fh
+                                } else {
+                                    tq < th
+                                };
+                                if first {
+                                    hit_s = skip;
+                                    th = tq;
+                                    hnx = qnx;
+                                    hny = qny;
+                                    hkind = 1;
+                                    hface = 0.0;
+                                    hedge = Some(e);
+                                }
+                            }
                         }
                     }
                     // ---- the scene's wall boxes (audit #3)
@@ -3487,6 +3536,163 @@ fn building_edges(gd: &GameData, b: &Bld) -> Vec<((i64, i64, u8), [f32; 4])> {
     rot_edges(&cs, centre(gd, b), b.rot)
 }
 
+/// One convex b2PolygonShape of a polygon building's collider (polypieces.rs): its vertices counter-clockwise, each with
+/// the normal of the edge that starts there, in f32 as Box2D holds them ([x, y, normal x, normal y]) and in f64.
+#[derive(Clone, Debug)]
+pub struct PolyPiece {
+    pub v32: Vec<[f32; 4]>,
+    pub v64: Vec<[f64; 4]>,
+}
+
+/// The convex pieces of a polygon building (collider 1) whose collider Unity splits into more than one Box2D shape, in the
+/// world (polypieces.rs: libtess2's tessellation of BuildingInfo.PolyColPoints turned by the building's rotation, as
+/// PolygonCollider2D::PreparePolygonShapes runs it on the transformed points). Each corner is in the rotated footprint's
+/// frame (as geometry::cells_of's cells), taken to f32 through ColWrapper's matrix as rot_edges' outline is; each normal
+/// is b2PolygonShape::Set's cross(edge, 1), normalised (f32: x (1 / length)). None for any other building.
+pub fn building_pieces(gd: &GameData, b: &Bld) -> Option<Vec<PolyPiece>> {
+    let def = gd.def(&b.ty);
+    if def.collider != Some(1) {
+        return None;
+    }
+    let (_, per_rot) = crate::polypieces::POLY_PIECES.iter().find(|(t, _)| *t == b.ty)?;
+    let r = b.rot.rem_euclid(4) as usize;
+    let list = per_rot[r];
+    if list.len() < 2 {
+        return None;
+    }
+    let (m00, m01, m10, m11) = rot_matrix32(r);
+    let c = centre(gd, b);
+    let world32 = |wx: f64, wy: f64| -> (f32, f32) {
+        let (mut lx, mut ly) = (wx - c.0, wy - c.1);
+        for _ in 0..r {
+            (lx, ly) = (-ly, lx);
+        }
+        let (lx, ly, px, py) = (lx as f32, ly as f32, c.0 as f32, c.1 as f32);
+        ((m00 * lx + m01 * ly) + px, (m10 * lx + m11 * ly) + py)
+    };
+    let mut out = Vec::with_capacity(list.len());
+    for piece in list.iter() {
+        let mut pts: Vec<(f64, f64)> =
+            piece.iter().map(|&(u, v)| ((b.x as f64 + u as f64 - 0.5) * TILE, (b.y as f64 + v as f64 - 0.5) * TILE)).collect();
+        let area: f64 = (0..pts.len()).map(|i| {
+            let (a, q) = (pts[(i + pts.len() - 1) % pts.len()], pts[i]);
+            a.0 * q.1 - q.0 * a.1
+        }).sum();
+        if area < 0.0 {
+            pts.reverse();
+        }
+        let p32: Vec<(f32, f32)> = pts.iter().map(|&(x, y)| world32(x, y)).collect();
+        let n = pts.len();
+        let mut v32 = Vec::with_capacity(n);
+        let mut v64 = Vec::with_capacity(n);
+        for i in 0..n {
+            let (a, q) = (p32[i], p32[(i + 1) % n]);
+            let (ex, ey) = (q.0 - a.0, q.1 - a.1);
+            let (mut nx, mut ny) = (ey, -ex);
+            let len = (nx * nx + ny * ny).sqrt();
+            if len >= f32::EPSILON {
+                let inv = 1.0 / len;
+                nx *= inv;
+                ny *= inv;
+            }
+            v32.push([a.0, a.1, nx, ny]);
+            let (a, q) = (pts[i], pts[(i + 1) % n]);
+            let (ex, ey) = (q.0 - a.0, q.1 - a.1);
+            let len = (ex * ex + ey * ey).sqrt();
+            v64.push([a.0, a.1, ey / len, -ex / len]);
+        }
+        out.push(PolyPiece { v32, v64 });
+    }
+    Some(out)
+}
+
+/// The first hit of a ray from (x, y) along (dx, dy) over dist on the pieces of a polygon building that do not hold its
+/// origin (Physics2DSettings.m_QueriesStartInColliders = false skips a fixture whose b2PolygonShape::TestPoint holds the
+/// ray's start; every other fixture of the same collider is cast: a ball pushed 0.001 inside a concave building at a
+/// corner hits the inner edges of its other pieces, 4 Dec c68-c71). b2PolygonShape::RayCast, in f32 with `exact32` (the
+/// ray p1 -> p1 + cast_dir32(aim) x dist) else in f64. Returns (distance along the ray, f32 fraction, the hit edge
+/// [start x, start y, normal x, normal y] in f32, its f64 normal).
+#[allow(clippy::type_complexity)]
+fn piece_hit(pieces: &[PolyPiece], x: f64, y: f64, dx: f64, dy: f64, dist: f64, exact32: bool) -> Option<(f64, f32, [f32; 4], (f64, f64))> {
+    let mut best: Option<(f64, f32, [f32; 4], (f64, f64))> = None;
+    if exact32 {
+        let (x3, y3, d3) = (x as f32, y as f32, dist as f32);
+        let (cx, cy) = cast_dir32(dx as f32, dy as f32);
+        let (p2x, p2y) = (x3 + cx * d3, y3 + cy * d3);
+        let (rx, ry) = (p2x - x3, p2y - y3);
+        for pc in pieces {
+            // b2PolygonShape::TestPoint: inside unless dot(normal, p - vertex) > 0 for some edge
+            if pc.v32.iter().all(|e| e[2] * (x3 - e[0]) + e[3] * (y3 - e[1]) <= 0.0) {
+                continue;
+            }
+            let (mut lower, mut upper, mut index) = (0.0f32, 1.0f32, usize::MAX);
+            let mut miss = false;
+            for (i, e) in pc.v32.iter().enumerate() {
+                let num = e[2] * (e[0] - x3) + e[3] * (e[1] - y3);
+                let den = e[2] * rx + e[3] * ry;
+                if den == 0.0 {
+                    if num < 0.0 {
+                        miss = true;
+                        break;
+                    }
+                } else if den < 0.0 && num < lower * den {
+                    lower = num / den;
+                    index = i;
+                } else if den > 0.0 && num < upper * den {
+                    upper = num / den;
+                }
+                if upper < lower {
+                    miss = true;
+                    break;
+                }
+            }
+            if miss || index == usize::MAX {
+                continue;
+            }
+            if best.map(|b| lower < b.1).unwrap_or(true) {
+                let e64 = pc.v64[index];
+                best = Some((lower as f64 * dist, lower, pc.v32[index], (e64[2], e64[3])));
+            }
+        }
+    } else {
+        let (rx, ry) = (dx * dist, dy * dist);
+        for pc in pieces {
+            if pc.v64.iter().all(|e| e[2] * (x - e[0]) + e[3] * (y - e[1]) <= 0.0) {
+                continue;
+            }
+            let (mut lower, mut upper, mut index) = (0.0f64, 1.0f64, usize::MAX);
+            let mut miss = false;
+            for (i, e) in pc.v64.iter().enumerate() {
+                let num = e[2] * (e[0] - x) + e[3] * (e[1] - y);
+                let den = e[2] * rx + e[3] * ry;
+                if den == 0.0 {
+                    if num < 0.0 {
+                        miss = true;
+                        break;
+                    }
+                } else if den < 0.0 && num < lower * den {
+                    lower = num / den;
+                    index = i;
+                } else if den > 0.0 && num < upper * den {
+                    upper = num / den;
+                }
+                if upper < lower {
+                    miss = true;
+                    break;
+                }
+            }
+            if miss || index == usize::MAX {
+                continue;
+            }
+            if best.map(|b| lower * dist < b.0).unwrap_or(true) {
+                let e = pc.v64[index];
+                best = Some((lower * dist, lower as f32, pc.v32[index], (e[2], e[3])));
+            }
+        }
+    }
+    best
+}
+
 /// A speed multiplier in f32 as the game computes it from its whole percentage: bonus x 0.01f + 1f.
 fn mult32(m: f64) -> f32 {
     ((m - 1.0) * 100.0).round() as f32 * 0.01f32 + 1.0f32
@@ -4228,5 +4434,48 @@ mod tests {
         assert!(a.gold > 0 && rolls.iter().all(|r| r.bounces == a.bounces && r.took == a.took && r.bp == a.bp));
         let mean = rolls.iter().map(|r| r.gold as f64).sum::<f64>() / rolls.len() as f64;
         assert!((mean - a.gold as f64).abs() < 0.02 * a.gold as f64, "expected {} rolled {mean}", a.gold);
+    }
+
+    /// Unity splits a concave PolygonCollider2D into libtess2's convex pieces (polypieces.rs). Cozy Home #23 of 4 Dec c69 /
+    /// c70 (rot 0, the upside-down T at (9, 26)): four pieces covering its four cells. A ball pushed inside the stem's
+    /// upper-left half hits the stem's diagonal, the edge of the lower-right piece, with that piece's outward normal
+    /// (-1, 1) / sqrt 2, as the game did; the piece holding the ray's start is skipped. The Adventurer's Guild at rot 3 has
+    /// its 5-cell column as one rectangle (Unity tessellates the turned points: c71 w9 b2336 hits its side x = 10.5).
+    #[test]
+    fn polygon_pieces_cozy_home_and_guild() {
+        use std::path::PathBuf;
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let Ok(g) = std::fs::read_to_string(repo.join("web/app/src/data/gamedata.json")) else { return };
+        let gd = GameData::from_json_str(&g).unwrap();
+        let b = |ty: &str, x: i64, y: i64, rot: i64| Bld { id: 1, ty: ty.into(), x, y, rot, lvl: 0, state: "kNormal".into(), planned: false };
+        let cozy = building_pieces(&gd, &b("kCozyHome", 9, 26, 0)).expect("Cozy Home is split");
+        assert_eq!(cozy.len(), 4);
+        let area: f64 = cozy
+            .iter()
+            .map(|pc| {
+                let v = &pc.v64;
+                (0..v.len()).map(|i| v[i][0] * v[(i + 1) % v.len()][1] - v[(i + 1) % v.len()][0] * v[i][1]).sum::<f64>() / 2.0
+            })
+            .sum();
+        assert!((area - 4.0 * TILE * TILE).abs() < 1e-9, "pieces cover {area}");
+        let (dx, dy) = (1.0 / 1.04f64.sqrt(), -0.2 / 1.04f64.sqrt());
+        for exact in [true, false] {
+            let (t, _, e, (nx, ny)) = piece_hit(&cozy, 10.70, 29.70, dx, dy, 2.0, exact).expect("an inner edge");
+            assert!((t - 0.833_333 * 1.04f64.sqrt()).abs() < 1e-4, "hit at {t}");
+            assert!((nx + std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-6 && (ny - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-6);
+            assert!((e[2] as f64 - nx).abs() < 1e-6);
+        }
+        assert!(building_pieces(&gd, &b("kForest", 9, 26, 0)).is_none());
+        // rot 3: one piece is the whole column x = 10 (cells (10, 6)-(10, 10)), so x = 10.5 cells is an edge
+        let guild = building_pieces(&gd, &b("kAdventurersGuild", 10, 6, 3)).expect("the Guild is split");
+        let col = guild.iter().any(|pc| {
+            let xs: Vec<f64> = pc.v64.iter().map(|v| v[0]).collect();
+            let ys: Vec<f64> = pc.v64.iter().map(|v| v[1]).collect();
+            pc.v64.len() == 4
+                && xs.iter().all(|&x| (x - 9.5 * TILE).abs() < 1e-9 || (x - 10.5 * TILE).abs() < 1e-9)
+                && ys.iter().cloned().fold(f64::MAX, f64::min) == 5.5 * TILE
+                && ys.iter().cloned().fold(f64::MIN, f64::max) == 10.5 * TILE
+        });
+        assert!(col, "rot 3 Guild pieces: {:?}", guild.iter().map(|p| &p.v64).collect::<Vec<_>>());
     }
 }

@@ -578,3 +578,72 @@ class FixedDtNowTests(FixedDtBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HeldRateTests(unittest.TestCase):
+    """The frame rate the game holds through a harvest's flight (framerate.held_of / held, fixeddt source "held"):
+    13:56 4 Dec held ~181 fps at a 1/240 s fixed frame, so 48.3 s of game time took 64.1 s."""
+
+    @staticmethod
+    def flight(fps, dt=1 / 240, secs=60.0, state=5):
+        """A parsed trace's frames: the game held fps real frames a second, each advancing dt of game time."""
+        n = int(secs * fps)
+        return {"frames": [{"ms": 1000.0 * k / fps, "t": 17.0 + k * dt, "state": state} for k in range(n)]}
+
+    def test_held_of(self):
+        from . import framerate
+        m = framerate.held_of(self.flight(181.0), 1 / 240)
+        self.assertAlmostEqual(m["fps"], 181.0, delta=0.05)
+        self.assertAlmostEqual(m["ratio"], 181.0 / 240, delta=1e-3)
+        self.assertIsNone(framerate.held_of(self.flight(181.0, state=4), 1 / 240), "no flight frames")
+        self.assertIsNone(framerate.held_of(self.flight(181.0, secs=3.0), 1 / 240), "too short")
+        # at the held rate the flight's game time is its real time
+        m = framerate.held_of(self.flight(181.0, dt=1 / 181.0), 1 / 181.0)
+        self.assertAlmostEqual(m["ratio"], 1.0, delta=1e-3)
+
+    def test_record_and_median(self):
+        from . import framerate
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "held-rate.json")
+            self.assertIsNone(framerate.held(p))
+            for k, fps in enumerate((219.0, 218.0, 220.5, 181.2, 183.0, 185.0)):
+                framerate.record_held({"fps": fps}, f"job {k}", path=p, now=1000 + k)
+            self.assertEqual(len(framerate.load_held(p)), framerate.HELD_KEEP)
+            h = framerate.held(p, now=1010)
+            self.assertEqual((h["fps"], h["n"]), (183.0, 3))   # the median of the last three
+            self.assertIsNone(framerate.held(p, now=1010 + framerate.HELD_MAX_AGE_SECS))
+
+    def test_choose_order(self):
+        h = {"fps": 181.2, "n": 3}
+        c = fixeddt.choose(None, held=h, stored={"fps": 239.9, "measured_at": 9e12}, measure_now=False)
+        self.assertEqual((c["source"], c["count"]), ("held", fixeddt.count_for_rate(181.2)))   # unsnapped
+        self.assertAlmostEqual(c["hz"], 181.2, delta=0.01)
+        self.assertEqual(fixeddt.choose(None, plan_dt=1 / 240, held=h)["source"], "plan")   # a plan's dt decides
+        self.assertEqual(fixeddt.choose(None, site_fps=240, held=h)["source"], "site")
+        self.assertEqual(fixeddt.choose(None, saved_fps=240, held=h)["source"], "site")
+        low = fixeddt.choose(None, held={"fps": 20.0, "n": 1}, stored={"fps": 239.9, "measured_at": 9e12},
+                             measure_now=False)
+        self.assertEqual(low["source"], "stored", "a flight behind other windows (20 fps) is no rate to use")
+
+
+class HeldRateHarvestTests(FixedDtBase):
+    def test_harvest_at_the_held_rate(self):
+        """The held rate chooses the frame time; the flight's own held rate goes into the result and the store."""
+        from . import framerate, harvest
+        with mock.patch("helper.framerate.held", return_value={"fps": 181.2, "n": 3, "flights": []}):
+            j = self.run_job(self.game.start_harvest(self.hplan(), {"record": False}, fixed_dt="auto"))
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        c = j["result"]["fixed_dt_choice"]
+        self.assertEqual((c["source"], c["count"]), ("held", fixeddt.count_for_rate(181.2)))
+        self.assertEqual(self.agent.cap_events[0], ("set", fixeddt.count_for_rate(181.2)))
+
+        class J:
+            id = "t1"
+            result = {"fixed_dt": {"dt": 1 / 181.2}}
+
+            def log(self, s):
+                pass
+        harvest._held_rate(J(), HeldRateTests.flight(181.2, dt=1 / 181.2))
+        self.assertAlmostEqual(J.result["fixed_dt"]["held"]["ratio"], 1.0, delta=1e-3)
+        self.assertEqual(framerate.load_held()[-1]["what"], "harvest job t1")   # the test's own store (selftest.Base)

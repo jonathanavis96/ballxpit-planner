@@ -25,6 +25,7 @@ pub mod buynext;
 pub mod odin;
 pub mod order;
 pub mod pocket;
+pub mod polypieces;
 pub mod preview;
 pub mod py;
 pub mod reuse;

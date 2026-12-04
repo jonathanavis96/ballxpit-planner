@@ -61,6 +61,7 @@ DEFAULT = "default"      # a harvest's fixed_dt when nothing asked for one: on, 
 REFRESH_RATES = (30, 48, 50, 60, 72, 75, 85, 90, 100, 120, 144, 160, 165, 170, 175, 180, 200, 240, 280, 300, 360, 390,
                  480, 500, 540)
 SNAP_TOL = 0.03          # a measured rate within 3 % of a refresh rate sits on it
+HELD_MIN_FPS = 60        # a held rate below this is not used (a harvest that dropped frames, the window behind others)
 MEASURE_SECS = 1.2       # the measurement's length (~290 frames at 240 Hz)
 
 
@@ -161,11 +162,12 @@ def mismatch(hz, own):
 
 
 def choose(host=None, override=None, plan_dt=None, measure_now=True, stored=None, settings=None, site_fps=None,
-           saved_fps=None):
+           saved_fps=None, held=None):
     """The fixed frame time for a harvest: {count, dt, hz, source, why, ...}, or None when nothing tells it.
     override (--fixed-dt SECS) > site_fps (the website's, with this request) > plan_dt (the plan was scored at it) >
-    saved_fps (the website's, kept in the config) > a measurement now (game running) > the helper's stored measurement
-    (framerate.load, 30 days) > the monitor's refresh (registry settings)."""
+    saved_fps (the website's, kept in the config) > held (framerate.held: the rate the game held through the last
+    harvests' flights, unsnapped, so the flight's game time runs as fast as real time) > a measurement now (game
+    running) > the helper's stored measurement (framerate.load, 30 days) > the monitor's refresh (registry settings)."""
     if override not in (None, "auto", DEFAULT):
         v = check_value(override)
         return choice(count_for(v), "override", f"--fixed-dt {v!r}")
@@ -183,6 +185,12 @@ def choose(host=None, override=None, plan_dt=None, measure_now=True, stored=None
     if saved_fps is not None:
         v = check_fps(saved_fps)
         return choice(count_for_rate(v), "site", f"the website's frame rate, {v:g} fps")
+    if held and held.get("fps") and HELD_MIN_FPS <= float(held["fps"]) <= MAX_SITE_FPS:
+        fps = float(held["fps"])
+        n = held.get("n") or 1
+        return choice(count_for_rate(fps), "held", f"the game held {fps:g} fps through the last "
+                      f"{'harvest' if n == 1 else f'{n} harvests'} (median), so the harvest's game time runs at real time",
+                      held_fps=fps, held_n=n)
     notes = []
     if measure_now and host is not None:
         try:

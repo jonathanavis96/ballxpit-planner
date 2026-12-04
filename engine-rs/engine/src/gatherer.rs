@@ -3,8 +3,10 @@
 //!
 //! Every 10 / 9 / 8 minutes (level 1-3) a staffed hut sends its character out from the hut along a preset direction;
 //! the worker bounces like a harvest worker and comes home after 10 / 15 / 20 s or when it bounces on its own hut
-//! (harvest.rs: Pack.mini, Pack.own). Its character stays home from the main harvest. The hut's runs are spread by
-//! the hut's aim mode (human +-6 degrees, scripted +-0.3), the tiles' stock sampled from the economy model; two
+//! (harvest.rs: Pack.mini, Pack.own). Its character stays home from the main harvest. In hand aim the hut's runs are
+//! spread by the hut's aim mode (human +-6 degrees, scripted +-0.3); in helper aim (one-run scoring) the helper writes
+//! the direction and the game launches exactly along it, so it is one exact run (HutPlan). The tiles' stock is sampled
+//! from the economy model (its median in one-run scoring); two
 //! passes, the second with every tile the hut drains holding only what regrows between its visits. Its income joins
 //! the main harvest's result per harvest (per hour / harvests per hour), and the main harvest sees the tiles it drains
 //! drained. Placement, staffing and re-aiming after a search (best_hut, assign_huts, retune_aims) stay in Python.
@@ -16,7 +18,7 @@ use crate::economy::{StockParam, Values};
 use crate::fdlibm::{atan2, cos, degrees, radians, sin};
 use crate::gamedata::GameData;
 use crate::geometry::{centre, Bld};
-use crate::harvest::{aim_launches, hu_bonus, pack, run, run_with, AimMode, RunScratch, AimSpec, Dist, Effect, Ensemble, Field, Pack, StockDraws, Worker, PICKUP};
+use crate::harvest::{aim_launches, hu_bonus, pack, run_with, AimMode, RunScratch, AimSpec, Dist, Effect, Ensemble, Field, Pack, StockDraws, Worker, PICKUP};
 use crate::py::py_sum;
 use crate::score::ScoreCtx;
 use crate::town::{js_str, truthy, Town};
@@ -32,6 +34,36 @@ pub const PROXY_RUNS: usize = 12;
 /// HUT_AIM: the spread of the hut's direction in its aim mode.
 pub fn hut_spec(mode: AimMode) -> AimSpec {
     AimSpec { deg: if mode == AimMode::Scripted { 0.3 } else { 6.0 }, x: 0.0, dist: Dist::Uniform }
+}
+
+/// How a hut's runs are scored: the spread of its direction, and runs per direction while screening (best_aim) and per
+/// proxy pass.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HutPlan {
+    pub spec: AimSpec,
+    pub screen: usize,
+    pub proxy: usize,
+}
+
+impl HutPlan {
+    /// One run exactly along the direction (notes/gatherer-hut.md "Exact launch").
+    pub const EXACT: HutPlan = HutPlan { spec: AimSpec { deg: 0.0, x: 0.0, dist: Dist::Uniform }, screen: 1, proxy: 1 };
+
+    pub fn of_mode(mode: AimMode) -> HutPlan {
+        HutPlan { spec: hut_spec(mode), screen: SCREEN_RUNS, proxy: PROXY_RUNS }
+    }
+
+    /// The score's plan. Helper aim (ScoreCtx::det: one-run scoring) is one exact run: the helper writes the hut's
+    /// LauncherAimDir, and the game launches the worker exactly along it (BaseMgr.LaunchIdleLauncher 0x180487B10 passes
+    /// the BuildingInst's +0x4C/+0x50 straight to CreateWorker 0x180485C00 -> BallObj.InitWorker; no random call on the
+    /// way). Hand aim keeps the hut's aim mode's spread (hut_aim_mode, default human: set by eye in launcher mode).
+    pub fn of(ctx: &ScoreCtx) -> HutPlan {
+        if ctx.det() {
+            HutPlan::EXACT
+        } else {
+            HutPlan::of_mode(ctx.hut_mode)
+        }
+    }
 }
 
 pub fn aim_vec(deg: f64) -> [f64; 2] {
@@ -161,17 +193,18 @@ pub struct HutRuns {
     pub home: f64,
 }
 
-/// hut_runs: `runs` hut runs aimed at deg (spread by `mode`), the stock sampled from `sp` (StockDraws(seed)).
+/// hut_runs: `runs` hut runs aimed at deg (spread by `spec`), the stock sampled from `sp` (StockDraws(seed); each tile at
+/// its median in one-run scoring, field.expected).
 #[allow(clippy::too_many_arguments)]
-pub fn hut_runs(gd: &GameData, field: &Field, l: &[Bld], hi: usize, w: &Worker, deg: f64, sp: &[StockParam], runs: usize, mode: AimMode, speed_mult: f64, b0: &[i32], seed: i64) -> HutRuns {
+pub fn hut_runs(gd: &GameData, field: &Field, l: &[Bld], hi: usize, w: &Worker, deg: f64, sp: &[StockParam], runs: usize, spec: AimSpec, speed_mult: f64, b0: &[i32], seed: i64) -> HutRuns {
     let p = mini_pack(gd, field, l, hi, w, speed_mult, b0);
-    hut_runs_p(gd, field, l, hi, &p, deg, sp, runs, mode, seed, &mut RunScratch::default())
+    hut_runs_p(gd, field, l, hi, &p, deg, sp, runs, spec, seed, &mut RunScratch::default())
 }
 
 /// hut_runs on the hut's mini pack made once (mini_pack: the same for every direction and pass), its runs on one
 /// scratch (as an ensemble's): the same result.
 #[allow(clippy::too_many_arguments)]
-pub fn hut_runs_p(gd: &GameData, field: &Field, l: &[Bld], hi: usize, p: &Pack, deg: f64, sp: &[StockParam], runs: usize, mode: AimMode, seed: i64, sc: &mut RunScratch) -> HutRuns {
+pub fn hut_runs_p(gd: &GameData, field: &Field, l: &[Bld], hi: usize, p: &Pack, deg: f64, sp: &[StockParam], runs: usize, spec: AimSpec, seed: i64, sc: &mut RunScratch) -> HutRuns {
     let base = p.held.clone();
     let mut draws = StockDraws::new(seed);
     draws.median = field.expected;
@@ -179,7 +212,7 @@ pub fn hut_runs_p(gd: &GameData, field: &Field, l: &[Bld], hi: usize, p: &Pack, 
     let n = field.n;
     let (mut took, mut bnc, mut bpb, mut hit) = (vec![0.0; n], vec![0.0; n], vec![0.0; n], vec![0.0; n]);
     let (mut gold, mut t_end, mut home) = (0.0, 0.0, 0.0);
-    let dirs = aim_launches((0.0, aim_vec(deg)), runs, hut_spec(mode), seed, true);
+    let dirs = if spec.deg == 0.0 { vec![(0.0, aim_vec(deg)); runs] } else { aim_launches((0.0, aim_vec(deg)), runs, spec, seed, true) };
     for (k, &(_, [ax, ay])) in dirs.iter().enumerate() {
         let held = if sp.is_empty() { base.clone() } else { draws.held(sp, k, &base) };
         let r = run_with(p, cx, ax, ay, (seed * 1000 + k as i64) as u64, false, Some(&held), sc);
@@ -244,14 +277,14 @@ pub struct Proxy {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn hut_proxy(gd: &GameData, field: &Field, l: &[Bld], hi: usize, w: &Worker, deg: f64, sp: &[StockParam], mode: AimMode, speed_mult: f64) -> Proxy {
+pub fn hut_proxy(gd: &GameData, field: &Field, l: &[Bld], hi: usize, w: &Worker, deg: f64, sp: &[StockParam], plan: HutPlan, speed_mult: f64) -> Proxy {
     let rph = 3600.0 / hut_timing(gd, l[hi].lvl).0;
     let b0 = limits_b0(field);
     let p = mini_pack(gd, field, l, hi, w, speed_mult, &b0);
     let mut sc = RunScratch::default();
-    let r1 = hut_runs_p(gd, field, l, hi, &p, deg, sp, PROXY_RUNS, mode, 0, &mut sc);
+    let r1 = hut_runs_p(gd, field, l, hi, &p, deg, sp, plan.proxy, plan.spec, 0, &mut sc);
     let sp2 = drained_params(sp, &r1, rph);
-    let r2 = hut_runs_p(gd, field, l, hi, &p, deg, &sp2, PROXY_RUNS, mode, 1, &mut sc);
+    let r2 = hut_runs_p(gd, field, l, hi, &p, deg, &sp2, plan.proxy, plan.spec, 1, &mut sc);
     Proxy { rph, pass2: r2, sp: sp2 }
 }
 
@@ -318,7 +351,8 @@ pub fn aim_grid(step: f64, lo: f64, hi: f64) -> Vec<f64> {
 }
 
 /// best_aim: (degrees, value/h) of the best direction for the hut at hi: the 2-degree grid, then +-1.5 in 0.5 steps
-/// around the best, on the hut's own two-pass value (SCREEN_RUNS runs each) in the hut's aim mode. Cached.
+/// around the best, on the hut's own two-pass value (HutPlan: SCREEN_RUNS runs each in the hut's aim mode, one exact
+/// run in helper aim). Cached.
 #[allow(clippy::too_many_arguments)]
 pub fn best_aim(ctx: &ScoreCtx, field: &Field, l: &[Bld], hi: usize, w: &Worker, sp: &[StockParam], speed_mult: f64, v: &Values) -> (f64, f64) {
     let gd = &*ctx.gd;
@@ -342,7 +376,8 @@ pub fn best_aim(ctx: &ScoreCtx, field: &Field, l: &[Bld], hi: usize, w: &Worker,
             key.extend_from_slice(&x.to_bits().to_le_bytes());
         }
     }
-    for x in [speed_mult, hph, ctx.hut_mode as u8 as f64] {
+    let plan = HutPlan::of(ctx);
+    for x in [speed_mult, hph, ctx.hut_mode as u8 as f64, plan.screen as f64, plan.spec.deg] {
         key.extend_from_slice(&x.to_bits().to_le_bytes());
     }
     for (k, x) in v {
@@ -362,12 +397,11 @@ pub fn best_aim(ctx: &ScoreCtx, field: &Field, l: &[Bld], hi: usize, w: &Worker,
     }
     let rph = 3600.0 / hut_timing(gd, l[hi].lvl).0;
     let b0 = limits_b0(field);
-    let mode = ctx.hut_mode;
     let p = mini_pack(gd, field, l, hi, w, speed_mult, &b0);
     let val = |d: f64, sc: &mut RunScratch| {
         // both passes: a first pass alone sees full tiles at every run and overrates a direction that empties them
-        let r1 = hut_runs_p(gd, field, l, hi, &p, d, sp, SCREEN_RUNS, mode, 0, sc);
-        let r2 = hut_runs_p(gd, field, l, hi, &p, d, &drained_params(sp, &r1, rph), SCREEN_RUNS, mode, 1, sc);
+        let r1 = hut_runs_p(gd, field, l, hi, &p, d, sp, plan.screen, plan.spec, 0, sc);
+        let r2 = hut_runs_p(gd, field, l, hi, &p, d, &drained_params(sp, &r1, rph), plan.screen, plan.spec, 1, sc);
         screen_value(v, field, &r2, rph, sp, hph)
     };
     // each direction's value alone (on rayon's threads when there are: the same values), folded in grid order below
@@ -506,6 +540,7 @@ pub fn proxies(ctx: &ScoreCtx, field: &Field, l: &[Bld], bmask: &[u32], sp: &[St
     let gd = &*ctx.gd;
     let mut cur = sp.to_vec();
     let mut out = Vec::new();
+    let plan = HutPlan::of(ctx);
     for (hi, ch, deg) in huts_in(ctx, l, bmask) {
         let w = worker_of(&ctx.town, &ch);
         let deg = match deg {
@@ -519,7 +554,7 @@ pub fn proxies(ctx: &ScoreCtx, field: &Field, l: &[Bld], bmask: &[u32], sp: &[St
                 }
             }
         };
-        let px = hut_proxy(gd, field, l, hi, &w, deg, &cur, ctx.hut_mode, speed_mult);
+        let px = hut_proxy(gd, field, l, hi, &w, deg, &cur, plan, speed_mult);
         cur = px.sp.clone();
         out.push((hi, px));
     }
@@ -560,7 +595,7 @@ pub fn merge_huts(field: &Field, main: &Ensemble, huts: &[(usize, Proxy)], hph: 
 mod tests {
     use super::*;
     use crate::geometry::{cells_of, owned_tiles, tkey, town_from_save};
-    use crate::harvest::FieldOpts;
+    use crate::harvest::{run, FieldOpts};
     use crate::score::{make_ctx, CtxOpts};
     use std::sync::Arc;
 
@@ -609,7 +644,7 @@ mod tests {
         assert_eq!(hut_timing(&gd, 0), (600.0, 10.0));
         assert_eq!(hut_timing(&gd, 2), (480.0, 20.0));
         assert_eq!(hut_timing(&gd, 12), (60.0, 55.0)); // both lists clamped at their last entry, as harvest_sim._at
-        let px = hut_proxy(&gd, &field, &l, hi, &w, 90.0, &[], AimMode::Human, 1.0);
+        let px = hut_proxy(&gd, &field, &l, hi, &w, 90.0, &[], HutPlan::of_mode(AimMode::Human), 1.0);
         assert_eq!(px.rph, 6.0);
         assert!(px.pass2.t_end > 0.0 && px.pass2.t_end <= 10.0 + 1e-6, "t_end {}", px.pass2.t_end);
         assert!((0.0..=1.0).contains(&px.pass2.home));
@@ -630,7 +665,7 @@ mod tests {
             town: None,
         };
         let r = merge_huts(&field, &main, &[(hi, px)], 2.0);
-        let px = hut_proxy(&gd, &field, &l, hi, &w, 90.0, &[], AimMode::Human, 1.0);
+        let px = hut_proxy(&gd, &field, &l, hi, &w, 90.0, &[], HutPlan::of_mode(AimMode::Human), 1.0);
         for i in 0..n {
             assert!((r.took[i] - px.pass2.took[i] * 6.0 / 2.0).abs() < 1e-9);
             assert!((r.bounces[i] - px.pass2.bounces[i] * 6.0 / 2.0).abs() < 1e-9);
@@ -641,5 +676,20 @@ mod tests {
         assert_eq!(hut_spec(AimMode::Scripted).deg, 0.3);
         assert_eq!(hut_spec(AimMode::Human).deg, 6.0);
         assert_eq!(aim_grid(2.0, AIM_MIN, AIM_MAX).len(), 71);
+        // hand aim spreads the hut's runs; helper aim (one-run scoring) is one run exactly along the written direction
+        assert_eq!(HutPlan::of(&ctx), HutPlan::of_mode(AimMode::Human));
+        ctx.aim.set(AimMode::Scripted);
+        assert_eq!(HutPlan::of(&ctx), HutPlan::of_mode(AimMode::Human), "scripted aim without one-run scoring keeps the spread");
+        ctx.deterministic = true;
+        assert_eq!(HutPlan::of(&ctx), HutPlan::EXACT);
+        let e = hut_runs(&gd, &field, &l, hi, &w, 90.0, &[], 1, HutPlan::EXACT.spec, 1.0, &b0, 0);
+        let [ax, ay] = aim_vec(90.0);
+        let one = run(&p, centre(&gd, &l[hi]).0, ax, ay, 0, false, Some(&p.held));
+        for i in 0..n {
+            assert_eq!(e.took[i], one.took[i] as f64);
+            assert_eq!(e.bounces[i], (one.bounces[i] - p.b0[i]) as f64);
+        }
+        let px1 = hut_proxy(&gd, &field, &l, hi, &w, 90.0, &[], HutPlan::EXACT, 1.0);
+        assert!(px1.pass2.home == 0.0 || px1.pass2.home == 1.0, "one run ends home or not");
     }
 }

@@ -15,7 +15,11 @@ HUT = hs.HUT
 
 
 def hut_mode():
-    """The hut's aim mode: CONF opts 'hut_aim_mode' (default human: the game sets it by hand in launcher mode)."""
+    """The hut's aim mode as engine-rs scores it (gatherer.rs HutPlan): "exact" in one-run scoring (helper aim: the
+    helper writes LauncherAimDir and the game launches exactly along it, one run), else CONF opts 'hut_aim_mode'
+    (default human: the game sets it by hand in launcher mode)."""
+    if lay.ONE_RUN.get("on"):
+        return "exact"
     return lay.CONF["opts"].get("hut_aim_mode") or "human"
 
 

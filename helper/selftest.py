@@ -112,6 +112,9 @@ class Base(unittest.TestCase):
             self.addCleanup(setattr, hm, "SCENERY_DIR", hm.SCENERY_DIR)
             hm.SCENERY_DIR = os.path.join(self.tmp, "standard-view")
             os.makedirs(hm.SCENERY_DIR)
+        from . import framerate   # the held frame rate: the test's own file, never the helper's (helper/held-rate.json)
+        self.addCleanup(setattr, framerate, "HELD_STORE", framerate.HELD_STORE)
+        framerate.HELD_STORE = os.path.join(self.tmp, "held-rate.json")
         if self.save_src:
             need(self.save_src)
         self.fake = FakeHost(self.save_src or selftest_save(), root=os.path.join(self.tmp, "pc"), game_side_backups=self.game_side,

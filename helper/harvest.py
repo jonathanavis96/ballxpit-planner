@@ -2265,7 +2265,7 @@ def fixed_dt_choose(game, job, o, plan, measure_now=True):
     settings = frame_settings(game, job, wait=stored is None)
     try:
         c = fixeddt.choose(game.host, o["fixed_dt"], plan_dt, measure_now=measure_now, site_fps=o.get("fps"),
-                           saved_fps=cfg.get("site_fps"), stored=stored, settings=settings)
+                           saved_fps=cfg.get("site_fps"), stored=stored, settings=settings, held=framerate.held())
     except fixeddt.FixedDtError as e:
         return refuse(str(e))
     if c is None:
@@ -2438,6 +2438,7 @@ def _mem_finish(game, job):
             hist = fixeddt.dt_histogram(memtrace.frame_dts(parsed))
             job.result["fixed_dt"]["trace_dt_histogram"] = [[d, n] for d, n in hist]
             job.log("frame times in the trace (fixed frame time): " + ", ".join(f"{d!r} s x {n}" for d, n in hist))
+            _held_rate(job, parsed)
         from . import framerate
         try:  # a fixed frame time's trace is that dt, not this PC's frame rate: never stored as one
             fr = None if job.result.get("fixed_dt") else framerate.record(memtrace.frame_dts(parsed),
@@ -2458,6 +2459,26 @@ def _mem_finish(game, job):
                 + (f"; error: {info['error']}" if info.get("error") else "") + ")")
     except Exception as e:
         job.log(f"memory trace not kept: {e}")
+
+
+def _held_rate(job, parsed):
+    """The frame rate the game held through this flight (framerate.held_of): into the result and the log, and kept for
+    the next harvests' fixed frame time (framerate.record_held, source "held"). With the frame time at that rate, the
+    flight's game time equals its real time (ratio 1). Never stops the job."""
+    from . import framerate
+    try:
+        dt = (job.result.get("fixed_dt") or {}).get("dt")
+        m = framerate.held_of(parsed, dt)
+        if m is None:
+            job.log("held frame rate: no flight long enough in the trace to measure it")
+            return
+        job.result["fixed_dt"]["held"] = m
+        job.log(f"held frame rate: the game held {m['fps']:g} fps through the flight ({m['game_s']:.1f} s of game time "
+                f"in {m['real_s']:.1f} s real, {m['ratio']:.3f} game s a real s, at {1 / dt:g} fps fixed)")
+        if m["fps"] >= fixeddt.HELD_MIN_FPS and getattr(job, "id", None):
+            framerate.record_held(m, f"harvest job {job.id}")
+    except Exception as e:   # a report
+        job.log(f"held frame rate not measured: {type(e).__name__}: {e}")
 
 
 def _agent_rec_start(game, job, o):
