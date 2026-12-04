@@ -45,3 +45,12 @@ export function houseDoes(house: string | null, storedLvl: number): string | nul
   const text = w[0].replace(/#/g, () => String(tiers[i++]![Math.max(0, tier)]));
   return tier < 0 ? `${text} (from level ${AD.houseAbilityLvls[0]! + 1})` : text;
 }
+
+/** What the house does, with its three tiers' numbers ("10 / 9 / 8": its character at level 4, 7 and 9). */
+export function houseTiers(house: string): string | null {
+  const w = WORDS[house];
+  if (!w) return null;
+  const tiers = w.slice(1) as Tiers[];
+  let i = 0;
+  return w[0].replace(/#/g, () => { const t = tiers[i++]!; return new Set(t).size === 1 ? String(t[0]) : t.join(' / '); });
+}

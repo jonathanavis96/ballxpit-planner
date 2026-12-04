@@ -2,7 +2,7 @@ import { signal } from '@preact/signals';
 import { useComputed } from '@preact/signals';
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { engine } from '../engine';
-import type { Evaluation, SearchProgress } from '../engine';
+import type { Evaluation, MoveOrder, MoveStep, SearchProgress } from '../engine';
 import { MetricTable } from '../components/Score';
 import { SearchLive, type Sample } from '../components/SearchLive';
 import { Legend } from '../components/Legend';
@@ -14,8 +14,6 @@ import { bdef } from '../lib/appdata';
 import { plural, ruleCount, signedScore, townOf, when } from '../lib/format';
 import { aimGuide, harvestFor, type HarvestBundle } from '../lib/replay';
 import { useAsync } from '../lib/useAsync';
-import type { MoveStep } from '../lib/sequence';
-import { moveOrder, type MoveOrder } from '../lib/moveOrder';
 import { forgetFound } from '../lib/foundStore';
 import { groupSteps } from '../lib/steps';
 import { aimMode, econ, evaluation, keptFound, map, noReserve, proposal, proposalLaunch, reducedMotion, runSearch, saveLayout, scaffold, scoreOpts, optimiseTab, scoring, searching, searchScoreOpts, selected, showKeptFound, simFps, stopSearch, town } from '../state';
@@ -124,6 +122,8 @@ function belowMasthead(el: Element) {
   scrollTo({ top: Math.max(0, scrollY + el.getBoundingClientRect().top - under - 12), behavior: reducedMotion.value ? 'auto' : 'smooth' });
 }
 
+const NO_ORDER = 'No order the game can follow was found: the town has too few free spots to park the buildings in the way. The steps are in the order that overlaps least; some land on a building that has not moved yet.';
+
 /** What the running (or last) search reports, four times a second: read only by the two parts that show it, so a report
  *  does not render the whole sheet. */
 const progress = signal<SearchProgress | null>(null);
@@ -139,7 +139,7 @@ function LiveSearch({ running, aim }: { running: boolean; aim: typeof aimMode.va
       <header class="panel-head">
         <h2 id="prog-h">{running ? <><span class="live-dot" aria-hidden="true" />{stopping ? 'Stopping' : 'Searching'}</> : 'Last search'}</h2>
         {running ? <button type="button" class="btn btn-s stop-search" disabled={stopping}
-          onClick={() => { setStopAsked(true); stopSearch(); }}>{stopping ? 'Stopping…' : 'Stop'}</button> : null}
+          onClick={() => { setStopAsked(true); stopSearch(); }}>{stopping ? 'Stopping…' : 'Stop and use the best'}</button> : null}
       </header>
       <SearchLive p={p} h={hist.value} running={running} aim={aim} map={map.value!} />
       <p class="hint">Stop uses the best layout found so far.</p>
@@ -237,9 +237,16 @@ export function Optimise() {
   useEffect(() => {
     if (!prop) { setOrder(null); return; }
     let live = true;
-    const o = moveOrder(m, m.buildings, prop.layout);
-    o.done.then((value) => { if (live) setOrder({ for: prop, value }); }).catch((e) => console.warn(e));
-    return () => { live = false; o.stop(); };
+    const ac = new AbortController();
+    engine.moveOrder(prop.layout, ac.signal).then((value) => {
+      if (!value.ok) console.warn('No move order found for this proposal (shown on screen):', value.error);
+      if (live) setOrder({ for: prop, value: value.ok ? value : { ...value, error: NO_ORDER } });
+    }).catch((e) => {
+      if (!live || (e as Error).name === 'AbortError') return;
+      console.warn(e);
+      setOrder({ for: prop, value: { ok: false, steps: [], error: 'The order of moves could not be worked out; the layout itself is unaffected.' } });
+    });
+    return () => { live = false; ac.abort(); };
   }, [prop, m]);
   const seq = { value: order && order.for === prop ? order.value : null };
   const steps: MoveStep[] = useMemo(() => seq.value?.steps ?? [], [seq.value]);

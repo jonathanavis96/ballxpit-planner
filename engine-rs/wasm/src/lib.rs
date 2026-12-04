@@ -248,6 +248,7 @@ impl WasmEngine {
             plan_iters: ov.get("planIters").and_then(|v| v.as_u64()),
             wall_seconds: ov.get("wallSeconds").and_then(|v| v.as_f64()),
             plan_wall_seconds: ov.get("planWallSeconds").and_then(|v| v.as_f64()),
+            mix: ov.get("mix").and_then(|v| v.as_u64()).map(|k| k as usize),
             tune_launch: ov.get("tuneLaunch").and_then(|v| v.as_bool()).unwrap_or(true),
             aim_report: ov.get("aimReport").and_then(|v| v.as_bool()).unwrap_or(true),
             abort: Some(abort.clone()),
@@ -264,9 +265,10 @@ impl WasmEngine {
                 if let Some(r) = p.current_rank {
                     msg["currentRank"] = json!([r.0, r.1, r.2]);
                 }
-                if let Some(f) = &p.found {
+                for (key, f) in [("found", &p.found), ("start", &p.start)] {
+                    let Some(f) = f else { continue };
                     let pos = |b: &bxp_engine::geometry::Bld| json!({"x": b.x, "y": b.y, "rot": b.rot.rem_euclid(4)});
-                    msg["found"] = json!({
+                    msg[key] = json!({
                         "layout": Value::Object(f.layout.iter().filter(|b| !b.planned).map(|b| (b.id.to_string(), pos(b))).collect()),
                         "planned": f.layout.iter().filter(|b| b.planned).map(|b| json!({"id": b.id, "type": b.ty, "x": b.x, "y": b.y, "rot": b.rot.rem_euclid(4)})).collect::<Vec<_>>(),
                         "launch": f.launch,

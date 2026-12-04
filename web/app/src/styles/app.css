@@ -761,6 +761,15 @@ a.hero-install { text-decoration: none; }
 .bp-group.is-short h3 { color: var(--bad); }
 .bp-missing { font: 600 var(--t-l) / 1.35 var(--f-label); color: var(--bad); }
 .bp-owned { font-size: var(--t-s); line-height: 1.45; color: #fff; }
+/* a blueprint's name: hover, focus or a tap shows its card */
+/* a name keeps its comma: no line starts with one */
+.bp-item { white-space: nowrap; }
+.bp-name { all: unset; cursor: help; text-decoration: underline dotted 1px; text-underline-offset: 3px; text-decoration-color: color-mix(in srgb, currentColor 45%, transparent); }
+.bp-name:hover, .bp-name[aria-expanded="true"] { text-decoration-style: solid; text-decoration-color: currentColor; }
+.bp-name:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; border-radius: 2px; }
+.bp-card .card-does { margin: 6px 0 0; font-size: var(--t-s); line-height: 1.4; }
+.bp-card .card-does::first-letter { text-transform: uppercase; }
+@media (pointer: coarse) { .bp-name { padding: 6px 0; } }
 
 /* ---------------------------------------------------------------- motion */
 @media (prefers-reduced-motion: no-preference) {

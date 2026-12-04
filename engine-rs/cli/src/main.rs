@@ -848,6 +848,8 @@ fn search_opts(args: &[String], o: ScoreOpts, seed: u32) -> SearchOpts {
         plan_iters: opt(args, "--plan-iters").map(|v| pi(v) as u64),
         wall_seconds: None,
         plan_wall_seconds: None,
+        // --mix: the variety of starts and moves the website's searches have (layout.rs mix_of), one per --jobs search
+        mix: if has(args, "--mix") { Some((seed - pi(opt_or(args, "--seed", "1")) as u32) as usize) } else { None },
         tune_launch: true,
         aim_report: true,
         abort: None,
@@ -902,6 +904,20 @@ fn cmd_search(args: &[String]) -> i32 {
     };
     let wall = t0.elapsed().as_secs_f64();
     let total_iters: u64 = runs.iter().map(|r| r.main_iters).sum();
+    // with --mix every search's start and how the check ranks its layout, and the best by that rank (the website's pick)
+    let seeds_out: Vec<Value> = runs
+        .iter()
+        .map(|r| json!({"start": r.result.get("seedOrigin"), "rank": r.result.get("rank"), "score": r.result["score"]["total"], "kept": r.result.get("keptCurrent"), "iters": r.main_iters}))
+        .collect();
+    let rank_of = |r: &lay::SearchRun| -> [f64; 3] {
+        let g = |i: usize| r.result["rank"].get(i).and_then(|v| v.as_f64()).unwrap_or(f64::INFINITY);
+        [g(0), g(1), g(2)]
+    };
+    let mut runs = runs;
+    if has(args, "--mix") {
+        runs.sort_by(|a, b| rank_of(a).partial_cmp(&rank_of(b)).unwrap_or(std::cmp::Ordering::Equal));
+        runs.truncate(1);
+    }
     let r = runs
         .into_iter()
         .max_by(|a, b| a.result["score"]["total"].as_f64().unwrap_or(f64::NAN).partial_cmp(&b.result["score"]["total"].as_f64().unwrap_or(f64::NAN)).unwrap_or(std::cmp::Ordering::Equal))
@@ -916,7 +932,7 @@ fn cmd_search(args: &[String]) -> i32 {
                    "movesPerSecAll": total_iters as f64 / wall.max(1e-9),
                    "scores": res["score"]["scores"], "launch": res["launch"], "launchExact": res["launchExact"], "staff": res["staff"],
                    "harvest": res.get("harvest"), "screened": res.get("screened"),
-                   "keptCurrent": res.get("keptCurrent"), "assess": res.get("assess")})
+                   "keptCurrent": res.get("keptCurrent"), "assess": res.get("assess"), "rank": res.get("rank"), "searches": seeds_out})
         );
     } else {
         let h = &res["harvest"];
@@ -1335,6 +1351,7 @@ fn cmd_bench(args: &[String]) -> i32 {
         plan_iters: None,
         wall_seconds: None,
         plan_wall_seconds: None,
+        mix: None,
         tune_launch: true,
         aim_report: false,
         abort: None,

@@ -6,7 +6,7 @@
 
 import type { Engine } from '@ballxpit/engine-wasm';
 import type { GameData } from './engine-types';
-import { type EngineProgress, type Loaded, type SearchArgs, aimView, assess, bestLaunch, buyNextStep, buyNextView, buyOpts, econ, evaluate, harvestView, loadSave, mapInfo, searchOne } from './core';
+import { type EngineProgress, type Loaded, type SearchArgs, aimView, assess, bestLaunch, buyNextStep, buyNextView, buyOpts, econ, evaluate, harvestView, loadSave, mapInfo, moveOrder, searchOne } from './core';
 
 let gd: GameData | null = null;
 let eng: Promise<Engine> | null = null;
@@ -49,6 +49,9 @@ self.onmessage = async (e: MessageEvent<Msg>) => {
         value = { ...evaluate(need(), l, p, o), ms: performance.now() - t };
         break;
       }
+      case 'moveOrder':
+        value = moveOrder(need(), args[0] as never, args[1] as number);
+        break;
       case 'assess': {
         const [l, p, o] = args as never[];
         value = assess(need(), l, p, o);
@@ -110,6 +113,7 @@ self.onmessage = async (e: MessageEvent<Msg>) => {
           const t = performance.now();
           const ph = p.phase ?? 1;
           if (ph !== lastPhase && held) send(held);
+          if (p.start) { post({ id, progress: p }); return; }
           if (p.found) found = p.found;
           if (t - last >= 400 || ph !== lastPhase) {
             last = t; lastPhase = ph; held = null;
@@ -118,7 +122,7 @@ self.onmessage = async (e: MessageEvent<Msg>) => {
         };
         const r = searchOne(need(), args[0] as SearchArgs, onProgress);
         value = { layout: r.layout, planned: r.planned, total: r.score.total, iters: r.iters, movesPerSec: r.movesPerSec,
-          launch: r.launch, launchExact: r.launchExact, aim: r.aim, staff: r.staff, aborted: false };
+          launch: r.launch, launchExact: r.launchExact, aim: r.aim, staff: r.staff, rank: r.rank, origin: r.seedOrigin, aborted: false };
         break;
       }
       default:

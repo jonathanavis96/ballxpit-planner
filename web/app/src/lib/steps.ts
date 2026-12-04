@@ -2,7 +2,7 @@
 // into plain-word steps, and the picture at any point of the timeline (T = number of moves done, fractional
 // while a move is under way).
 import type { BuildingView, MapInfo, Rot } from '../engine';
-import type { MoveStep } from './sequence';
+import type { MoveStep } from '../engine/types';
 import { centre, viewAt, type Arrow, type Ghost, type Layers, type Pose } from './scene';
 
 export interface StepGroup {

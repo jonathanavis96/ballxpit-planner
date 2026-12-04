@@ -41,7 +41,7 @@ export function characterRows(town: Town): CharRow[] {
 export interface LockedChar { type: string; name: string; house: string | null; does: string | null; how: string; ready: boolean }
 
 const COST_NAME: Record<string, string> = { kGold: 'gold', kWheat: 'wheat', kWood: 'wood', kStone: 'stone', kGem: 'gem crystals' };
-function costWords(cost: Record<string, number | undefined>): string {
+export function costWords(cost: Record<string, number | undefined>): string {
   return Object.entries(COST_NAME).filter(([k]) => cost[k]).map(([k, n]) => `${cost[k]!.toLocaleString('en-GB')} ${n}`).join(', ') || 'free';
 }
 
@@ -78,7 +78,8 @@ export function lockedCharacters(town: Town): LockedChar[] {
 }
 
 /** One level's blueprints, as the game's level screen counts them (its trophy and its boss's house included). */
-export interface BlueprintGroup { biome: string; key: string; missing: string[]; owned: string[] }
+export interface Blueprint { type: string; name: string }
+export interface BlueprintGroup { biome: string; key: string; missing: Blueprint[]; owned: Blueprint[] }
 
 export function blueprints(town: Town) {
   const has = new Set(town.blueprints.filter((b) => b.has).map((b) => b.type));
@@ -87,13 +88,14 @@ export function blueprints(town: Town) {
     if (!d.inGame) continue;
     for (const lv of d.blueprintLevels) {
       const g = groups.get(lv) ?? { biome: AD.biomes[lv] ?? lv, key: lv, missing: [], owned: [] };
-      (has.has(t) ? g.owned : g.missing).push(d.name);
+      (has.has(t) ? g.owned : g.missing).push({ type: t, name: d.name });
       groups.set(lv, g);
     }
   }
   const order = Object.keys(AD.biomes);
   const list = [...groups.values()].sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key));
-  list.forEach((g) => { g.missing.sort(); g.owned.sort(); });
+  const byName = (a: Blueprint, b: Blueprint) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  list.forEach((g) => { g.missing.sort(byName); g.owned.sort(byName); });
   const found = list.reduce((n, g) => n + g.owned.length, 0);
   return { groups: list, found, total: found + list.reduce((n, g) => n + g.missing.length, 0) };
 }

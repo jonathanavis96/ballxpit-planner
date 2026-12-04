@@ -409,6 +409,9 @@ export interface SearchResult {
 /** One search's result (engine-rs layout::search, the WebAssembly wrapper's search). */
 export interface SearchRun extends SearchResult {
   buildings: Bld[];
+  /** what this search started from (with mix), and how the check ranks its layout (keep.rs Assess::rank) */
+  seedOrigin?: string;
+  rank?: [number, number, number];
   /** Trial moves and time of the main search (without the planned-building phase). */
   main: { iters: number; elapsedMs: number; score: number };
 }

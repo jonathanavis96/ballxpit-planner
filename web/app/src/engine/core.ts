@@ -13,7 +13,7 @@ import type {
 } from './engine-types';
 import type {
   AimViewResult, BestLaunchResult, BuildingView, EconInfo, Evaluation, FoundLayout, HarvestCheck, HarvestSummary, HarvestViewResult,
-  Layout, MapInfo, Metric, PlannedBuilding, Ray, RangeBox, Rot, RuleProblem, ScoreOpts, ScoreResult, SimInfo, Town, TypeDef, WorldLaunch,
+  Layout, MapInfo, Metric, MoveOrder, MoveStep, PlannedBuilding, Ray, RangeBox, Rot, RuleProblem, ScoreOpts, ScoreResult, SimInfo, Town, TypeDef, WorldLaunch,
   BuyDetail, BuyNextRequest, BuyNextView, BuySide, Cell,
 } from './types';
 import { pyRoundTo } from '../lib/pyround';
@@ -338,6 +338,14 @@ export function assess(S: Loaded, layout: Layout, planned: PlannedBuilding[], o:
   return S.eng.appAssess('', L, base, engineOpts(S, o)).rank;
 }
 
+/** The order of moves from the save to `layout` (engine-rs order.rs), found within `budgetMs`. */
+export function moveOrder(S: Loaded, layout: Layout, budgetMs: number): MoveOrder {
+  const { base, L } = buildLayout(S, layout, []);
+  const name = new Map(base.map((b) => [b.id, bldView(S, b).name]));
+  const r = S.eng.moveOrder('', L, base, budgetMs);
+  return { ok: r.ok, steps: r.steps.map((s) => ({ ...s, name: name.get(s.id) ?? '' })) as MoveStep[], ...(r.error ? { error: r.error } : {}) };
+}
+
 /** What the town makes per hour, in gold equivalents: resources + XP + build points (economy value), without the
  *  layout rules' penalties and the layout-shape term, which only steer the search. */
 export function townValue(m: Record<string, unknown>): number {
@@ -430,6 +438,10 @@ export interface SearchArgs {
   /** iters: a fixed budget of trial moves instead of seconds (phase 2, the planned buildings, gets a third of it); the
    *  same seed then gives the same result on every machine (scripts/engine-check.mjs). */
   opts: ScoreOpts & { seed: number; seconds: number; iters?: number; startFromEdits?: boolean };
+  /** This search's place among the ones run side by side: what it starts from and which moves it makes (engine-rs
+   *  layout.rs mix_of: the current layout, a low-temperature polish of it, zoned layouts built from scratch, Fortress
+   *  hubs, the piece table, random layouts, ruin-and-recreate). Left out: the current layout, the usual moves. */
+  mix?: number;
   /** Wall-clock ends (Date.now() ms) set by the page: the main search, and the planned-building search after it. The
    *  search stops on them, so worker start-up and set-up come out of the budget instead of adding to it. */
   endAt?: number;
@@ -450,7 +462,7 @@ export function searchOptions(S: Loaded, a: SearchArgs) {
   const budget = o.iters && o.iters > 0
     ? { iters: Math.round(o.iters), planIters: Math.max(1, Math.round(o.iters / 3)) }
     : { seconds: secs, planSeconds: Math.max(5, Math.round(secs / 3)) };
-  return { ...engineOpts(S, o), seed: o.seed, ...budget, planned: plan, noReserve: !!o.noReserve, startFrom };
+  return { ...engineOpts(S, o), seed: o.seed, ...budget, planned: plan, noReserve: !!o.noReserve, startFrom, mix: a.mix };
 }
 
 /** What engine-rs's search reports: `found` (the best layout so far) only when it changed since the last report with it. */
@@ -459,6 +471,8 @@ export interface EngineProgress {
   found?: Omit<FoundLayout, 'total'>;
   /** how the layout the search started from ranks (assess), known before it starts */
   currentRank?: [number, number, number];
+  /** that layout, in the one report sent before the search (no search numbers in it) */
+  start?: Omit<FoundLayout, 'total'>;
 }
 
 /** One search on engine-rs. With the page's end times the whole call ends on them (wallSeconds: the checks of the best

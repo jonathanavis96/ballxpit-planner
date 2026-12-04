@@ -16,7 +16,7 @@ import type {
   PlannedBuilding, Rot, ScoreOpts, SearchOpts, SearchProgress, SearchResult, Town, UpgradeRow, WriteResult,
   BuyNextProgress, BuyNextRequest, BuyNextView,
 } from './types';
-import type { FoundLayout } from './types';
+import type { FoundLayout, MoveOrder } from './types';
 import { KEEP_BEST, PlanRefused } from './types';
 import { upgradeRows } from '../lib/upgrades';
 import { signal } from '@preact/signals';
@@ -141,6 +141,8 @@ const finishMs = (budgetMs: number) => Math.min(Math.max(FINISH_MS, lastEvaluate
 /** Search workers still running this long after the search's time are ended, and the best layout found is used. */
 /** After a search is cut short: no further layout it found is checked once this has gone by. */
 const ASSESS_MS = 2500;
+/** How long the engine looks for the order of moves of a proposal. */
+const MOVE_ORDER_MS = 5000;
 /** A check that is not back by then (a worker that cannot start, a PC far too slow) is left out. */
 const CHECK_MAX_MS = 15_000;
 const overdueMs = (budgetMs: number) => Math.max(5000, budgetMs * 0.1);
@@ -181,7 +183,7 @@ function takeSearchers(n: number): Searcher[] {
 interface SearchReply {
   layout: Layout; planned: PlannedBuilding[]; total: number; iters: number; movesPerSec: number;
   launch?: SearchResult['launch']; launchExact?: SearchResult['launchExact']; aim?: SearchResult['aim'];
-  staff?: Record<number, string>; aborted: boolean;
+  staff?: Record<number, string>; rank?: [number, number, number]; origin?: string; aborted: boolean;
 }
 
 export const engine: AppEngine = {
@@ -235,14 +237,14 @@ export const engine: AppEngine = {
     const planEndAt = plan ? epoch0 + budgetMs - finish : undefined;
     running++;
     const used = takeSearchers(jobs);
-    type P = { iters: number; best: number; current: number; phase?: number; harvests?: number; changed?: number[]; found?: Omit<FoundLayout, 'total'>; currentRank?: [number, number, number] };
+    type P = { iters: number; best: number; current: number; phase?: number; harvests?: number; changed?: number[]; found?: Omit<FoundLayout, 'total'>; currentRank?: [number, number, number]; start?: Omit<FoundLayout, 'total'> };
     // per seed: the latest report, plus what phase 1 ended on (phase 2 counts from zero again)
     const prog = new Map<number, P & { off: { iters: number; harvests: number } }>();
     // per seed: the best layout it has reported so far (a later phase's replaces an earlier one's)
     const found = new Map<number, FoundLayout & { phase: number }>();
     const results = new Map<number, SearchReply>();
     let startupMs = 0, searchMs = 0, stopping = false;
-    /** what the searches started from: the first layout any of them reports */
+    /** the current layout, which every search reports before it starts */
     let startFound: FoundLayout | null = null;
     /** how it ranks, once a search has checked it (each does before it starts) */
     let startRank: [number, number, number] | null = null;
@@ -358,12 +360,12 @@ export const engine: AppEngine = {
         await sr.ready;
         if (++ready === jobs) startupMs = performance.now() - t0;
         const seed = opts.seed + k;
-        const { done: res } = sr.w.call<SearchReply>('search', [{ start, planned, opts: { ...opts, seed, seconds }, endAt, planEndAt }], (p) => {
+        const { done: res } = sr.w.call<SearchReply>('search', [{ start, planned, opts: { ...opts, seed, seconds }, mix: k, endAt, planEndAt }], (p) => {
           const q = p as P, was = prog.get(seed);
+          // the current layout and how it ranks: every search reports the same, before it starts
+          if (q.start) { startFound = { ...q.start, total: NaN }; startRank = q.currentRank ?? null; return; }
           let off = was?.off ?? { iters: 0, harvests: 0 };
           if (was && (was.phase ?? 1) !== 2 && q.phase === 2) off = { iters: was.iters, harvests: was.harvests ?? 0 };
-          if (q.currentRank) startRank = q.currentRank;
-          if (q.found && q.phase !== 2) startFound ??= { ...q.found, total: q.best };
           if (q.found) found.set(seed, { ...q.found, total: q.best, phase: q.phase === 2 ? 2 : 1 });
           prog.set(seed, { ...q, found: undefined, off });
         });
@@ -385,7 +387,12 @@ export const engine: AppEngine = {
       }
       if (stale()) throw stopped();
       reusable = true;
-      const best = runs.reduce((a, b) => (b.r.total > a.r.total ? b : a));
+      // the searches start from very different layouts: the 64-harvest check every one made of its own best decides (build
+      // first, unlock first, the check score), not the search's few harvests; with planned buildings their total does,
+      // under build first and unlock first
+      const key = (r: SearchReply) => [r.rank?.[0] ?? 0, r.rank?.[1] ?? 0, plan || !r.rank ? -r.total : r.rank[2]];
+      const before = (a: number[], b: number[]) => { const i = a.findIndex((v, j) => v !== b[j]); return i >= 0 && a[i] < b[i]; };
+      const best = runs.reduce((a, b) => (before(key(b.r), key(a.r)) ? b : a));
       const iters = runs.reduce((n, x) => n + x.r.iters, 0);
       const r = best.r;
       // Stop while the best layout is scored settles at once too (the abort has terminated the search workers)
@@ -396,7 +403,7 @@ export const engine: AppEngine = {
       return {
         layout: r.layout, planned: plannedOut, evaluation, iters, movesPerSec: iters ? Math.round(iters / secs) : 0,
         launch: r.launch, launchExact: r.launchExact, aim: r.aim,
-        searches: runs.map((x) => ({ seed: x.seed, best: x.r.total, iters: x.r.iters, engine: 'rust' as const })),
+        searches: runs.map((x) => ({ seed: x.seed, best: x.r.total, iters: x.r.iters, engine: 'rust' as const, origin: x.r.origin })),
         timing: { budgetMs, elapsedMs, startupMs, searchMs, finishMs: elapsedMs - searchMs },
       } satisfies SearchResult;
     } catch (e) {
@@ -416,6 +423,33 @@ export const engine: AppEngine = {
       // Stop ended the warm workers: start new ones, so the next search does not pay for their start
       running--;
       if (signal.aborted && gen === loadGen && keep() && running === 0) engine.warm?.();
+    }
+  },
+
+  async moveOrder(layout, signal): Promise<MoveOrder> {
+    if (!bytesNow) throw new Error('No save loaded yet.');
+    if (signal.aborted) throw stopped();
+    const gen = bytesGen;
+    const [s] = takeSearchers(1); // a warm search worker when one is idle
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: () => void = () => undefined;
+    let ok = false;
+    try {
+      const run = (async () => { await s.ready; return s.w.call<MoveOrder>('moveOrder', [layout, MOVE_ORDER_MS]).done; })();
+      run.catch(() => undefined);
+      const cut = new Promise<never>((_, rej) => {
+        onAbort = () => rej(stopped());
+        signal.addEventListener('abort', onAbort, { once: true });
+        // the engine keeps its own limit; this is for a worker that cannot start or does not answer
+        timer = setTimeout(() => rej(new Error('The order of moves was not found in time.')), MOVE_ORDER_MS + 15_000);
+      });
+      const r = await Promise.race([run, cut]);
+      ok = true;
+      return r;
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
+      if (ok && gen === bytesGen) pool.push(s); else s.w.terminate();
     }
   },
 

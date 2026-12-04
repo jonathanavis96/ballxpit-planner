@@ -682,7 +682,7 @@ export function hoverCardPos(px: number, py: number, w: number, h: number, vw: n
   return { left: place(px, w, vw), top: place(py, h, vh) };
 }
 
-function HoverCard(p: { px: number; py: number; children: ComponentChildren }) {
+export function HoverCard(p: { px: number; py: number; children: ComponentChildren }) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
   useLayoutEffect(() => {

@@ -34,7 +34,8 @@ class FakeWorker {
     if (m.op === 'search' && FakeWorker.searchMode === 'busy') {
       this.busy = true;
       const found = FakeWorker.found?.((m.args[0] as { opts: { seed: number } }).opts.seed);
-      if (found) setTimeout(() => { if (!this.terminated) this.onmessage?.({ data: { id: m.id, progress: found } }); }, 1);
+      const send = (progress: unknown) => { if (!this.terminated) this.onmessage?.({ data: { id: m.id, progress } }); };
+      if (found) setTimeout(() => { send({ start: { layout: { 9: { x: 0, y: 0, rot: 0 } }, planned: [] }, currentRank: [0, 0, -0.5] }); send(found); }, 1);
       return;
     }
     const slow = m.op === 'search' && FakeWorker.searchMode === 'slow';
@@ -177,7 +178,7 @@ describe('local engine search: Stop', () => {
 // 4 Dec: Stop threw away what a long search had found, and a search whose workers did not come back had no result at all.
 describe('local engine search: the best layout found so far is kept', () => {
   const report = (seed: number) => ({
-    iters: 100, best: seed * 10, current: 1, elapsedMs: 50, phase: 1, harvests: 7, changed: [seed], currentRank: [0, 0, -0.5],
+    iters: 100, best: seed * 10, current: 1, elapsedMs: 50, phase: 1, harvests: 7, changed: [seed],
     found: { layout: { [seed]: { x: seed, y: 0, rot: 0 } }, planned: [], launch: { x: seed, aim: [0, 1] }, staff: {} },
   });
   const evaluateOf = () => FakeWorker.all.flatMap((w) => w.msgs.filter((m) => m.op === 'evaluate')).at(-1)!;
@@ -214,6 +215,20 @@ describe('local engine search: the best layout found so far is kept', () => {
       await until(() => (last as SearchProgress | null)?.found?.total === 30);
       ac.abort(KEEP_BEST);
       expect((await run).layout).toEqual({ 2: { x: 2, y: 0, rot: 0 } });
+    } finally { FakeWorker.rank = was; }
+  });
+
+  it('Stop when nothing found ranks above the current layout gives the current layout', async () => {
+    FakeWorker.found = report;
+    const was = FakeWorker.rank;
+    FakeWorker.rank = () => [0, 1, 0]; // every layout found leaves an unlock open
+    try {
+      const ac = new AbortController();
+      let last: SearchProgress | null = null;
+      const run = engine.search({}, [], { seed: 1, seconds: 300, jobs: 2 }, (p) => { last = p; }, ac.signal);
+      await until(() => (last as SearchProgress | null)?.found?.total === 20);
+      ac.abort(KEEP_BEST);
+      expect((await run).layout).toEqual({ 9: { x: 0, y: 0, rot: 0 } });
     } finally { FakeWorker.rank = was; }
   });
 
@@ -282,6 +297,19 @@ describe('local engine search: the best layout found so far is kept', () => {
     expect(r.layout).toEqual({ 2: { x: 2, y: 0, rot: 0 } });
     expect(r.stopped).toBe(false);
     expect(FakeWorker.all.filter((w) => w.msgs.some((m) => started.includes(m))).every((w) => w.terminated)).toBe(true);
+  });
+});
+
+describe('the order of moves', () => {
+  it('runs in a worker, which stays for the next search; ending it ends the worker', async () => {
+    const r = await engine.moveOrder({}, new AbortController().signal);
+    expect(r).toBe(true); // the fake worker's answer
+    const w = FakeWorker.all.find((q) => q.ops.includes('moveOrder'))!;
+    expect(w.terminated).toBe(false);
+    const ac = new AbortController();
+    const run = engine.moveOrder({}, ac.signal);
+    ac.abort();
+    await expect(run).rejects.toMatchObject({ name: 'AbortError' });
   });
 });
 

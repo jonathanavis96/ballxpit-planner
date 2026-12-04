@@ -384,7 +384,8 @@ export interface SearchResult {
   launch?: WorldLaunch; launchExact?: LaunchExact; aim?: AimReport | null;
   /** the best score of each search (one per seed / Web Worker) */
   /** engine: 'rust' (engine-rs in WebAssembly, the only engine) */
-  searches?: { seed: number; best: number; iters: number; engine?: 'rust' }[];
+  /** origin: what that search started from (the current layout, a zoned layout from scratch, ...) */
+  searches?: { seed: number; best: number; iters: number; engine?: 'rust'; origin?: string }[];
   /** where the wall time went (in-browser engine only) */
   timing?: SearchTiming;
   /** Stop came before the time was up: the best layout found until then */
@@ -441,6 +442,11 @@ export interface BuyNextProgress { done: number; what: string }
 export class PlanRefused extends Error {}
 
 /** The engine as the app uses it: async, so the HTTP adapter and Web Workers fit the same shape. */
+/** One move of a layout's order: building `id` from (x, y, turn) to (x, y, turn). parking: out of the way for now. */
+export interface MoveStep { step: number; id: number; name: string; from: [number, number, number]; to: [number, number, number]; turns: number; parking: boolean }
+/** ok false: no order the game can follow was found in the time; the steps are the order that overlaps least. */
+export interface MoveOrder { ok: boolean; steps: MoveStep[]; error?: string }
+
 export interface AppEngine {
   /** What runs the numbers, for the footer ("Engine: ..."): after a load or a call, the engine that actually ran. */
   readonly name: string;
@@ -463,6 +469,8 @@ export interface AppEngine {
   aimView(layout: Layout, planned: PlannedBuilding[], opts: ScoreOpts): Promise<AimViewResult>;
   /** The best launch x, angle and worker order for the layout as it stands (layout.py --launch-only; a few seconds). */
   bestLaunch(layout: Layout, opts: ScoreOpts): Promise<BestLaunchResult>;
+  /** The order of moves from the save to a layout (engine-rs order.rs), in a worker with a time limit; `signal` ends it. */
+  moveOrder(layout: Layout, signal: AbortSignal): Promise<MoveOrder>;
   /** Start the search workers ahead of a search (opening Optimise), so the search's budget is all search. */
   warm?(): void;
 }

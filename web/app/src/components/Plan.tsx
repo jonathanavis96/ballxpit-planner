@@ -1,7 +1,7 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { AimMode, BuildingView, Evaluation, HarvestCheck, MapInfo, Relations } from '../engine';
-import type { MoveStep } from '../lib/sequence';
+import type { MoveStep } from '../engine';
 import { bdef } from '../lib/appdata';
 import { ruleCount, score, signedScore, townOf } from '../lib/format';
 import { centre, type AimGuide, type Callout, type Layers } from '../lib/scene';

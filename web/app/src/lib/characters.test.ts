@@ -80,7 +80,7 @@ describe('blueprints', () => {
   it("follows the game's level order and its own level of each blueprint", () => {
     const { groups } = blueprints(town);
     expect(groups.slice(0, 4).map((g) => g.key)).toEqual(['kGraveyard', 'kSnowy', 'kDesert', 'kShroom']);
-    const at = (name: string) => groups.filter((g) => [...g.owned, ...g.missing].includes(name)).map((g) => g.key);
+    const at = (name: string) => groups.filter((g) => [...g.owned, ...g.missing].some((b) => b.name === name)).map((g) => g.key);
     expect(at('Gold Mine')).toEqual(['kDesert']);       // BuildingUtl.GetBlueprintLvlIdx, not the LevelType's number
     expect(at('Hidden Temple')).toEqual(['kHell']);     // added by InfoDB.Awake
     expect(at('Iron Fortress')).toEqual(['kShroom']);   // its boss's house

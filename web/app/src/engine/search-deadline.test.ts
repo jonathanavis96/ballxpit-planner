@@ -33,6 +33,9 @@ describe('searchOne: ends on the page end time', () => {
     const r = searchOne(S, { start: {}, planned: [], opts: { seed: 1, seconds: 10, aim: 'scripted' } as never, endAt: t0 + 4000 }, (p) => seen.push(p));
     expect(Date.now() - t0).toBeLessThan(4000 + 3000);
     expect(seen.at(-1)!.phase).toBe(3);
+    // the current layout and its rank come first, once
+    expect((seen[0] as { start?: object; currentRank?: number[] }).start).toBeTruthy();
+    expect((seen[0] as { currentRank?: number[] }).currentRank).toHaveLength(3);
     const found = seen.filter((p) => p.found);
     expect(found.length).toBeGreaterThan(0);
     expect(Object.keys(found[0].found!.layout).length).toBe(Object.keys(r.layout).length);

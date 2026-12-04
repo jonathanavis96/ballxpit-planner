@@ -62,6 +62,8 @@ await page.setInputFiles('input[type=file]', save);
 await page.waitForURL(/#\/town/, { timeout: 90000 });
 await page.evaluate(() => { location.hash = '#/optimise'; });
 await page.waitForSelector('.opt-form');
+// loading a save sets the aim for the play mode: choose it here, on the sheet's own switch
+await page.click(`.opt-form .aim-switch button:nth-child(${flag('--aim', 'human') === 'scripted' ? 2 : 1})`);
 await page.evaluate((s) => {
   const r = document.querySelector('.opt-form input[type=range]');
   r.value = String(s);
@@ -71,7 +73,8 @@ const start = await page.evaluate(() => performance.now());
 await page.click('.search-go');
 const t0 = Date.now();
 const since = () => (Date.now() - t0) / 1000;
-const out = { base, save: save.replace(root + '/', ''), seconds, cores, view: flag('--view', 'map'), aim: flag('--aim', 'human'), stopAt };
+const aimShown = await page.evaluate(() => document.querySelector('.live-aim')?.innerText.replace(/\s+/g, ' ') ?? '');
+const out = { aim_shown: aimShown, base, save: save.replace(root + '/', ''), seconds, cores, view: flag('--view', 'map'), aim: flag('--aim', 'human'), stopAt };
 if (stopAt) {
   await new Promise((r) => setTimeout(r, stopAt * 1000));
   out.live_before_stop = await within(page.evaluate(() => document.querySelector('.live')?.innerText.replace(/\s+/g, ' ').slice(0, 220)), 10000);

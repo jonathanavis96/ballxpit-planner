@@ -4,6 +4,7 @@ import { blueprints, characterRows, lockedCharacters } from '../lib/characters';
 import { loadCharArt } from '../lib/charArt';
 import { num } from '../lib/format';
 import { houseDoes } from '../lib/houses';
+import { BlueprintNames } from '../components/BlueprintCard';
 import { Portrait } from '../components/Portrait';
 import { helperStatus, town } from '../state';
 
@@ -68,8 +69,8 @@ export function Characters() {
           {bp.groups.map((g) => (
             <div key={g.key} class={`bp-group ${g.missing.length ? 'is-short' : 'is-done'}`}>
               <h3>{g.biome} <span class="bp-tally">{g.missing.length ? `${g.owned.length} of ${g.owned.length + g.missing.length}` : '✓ complete'}</span></h3>
-              {g.missing.length ? <p class="bp-missing"><span class="visually-hidden">Missing: </span>{g.missing.join(', ')}</p> : null}
-              {g.owned.length ? <p class="bp-owned"><span class="visually-hidden">Owned: </span>{g.owned.join(', ')}</p> : null}
+              {g.missing.length ? <p class="bp-missing"><span class="visually-hidden">Missing: </span><BlueprintNames list={g.missing} owned={false} /></p> : null}
+              {g.owned.length ? <p class="bp-owned"><span class="visually-hidden">Owned: </span><BlueprintNames list={g.owned} owned /></p> : null}
             </div>
           ))}
         </div>

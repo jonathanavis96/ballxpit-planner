@@ -239,6 +239,17 @@ impl WasmEngine {
         Ok(json!({"rank": [r.0, r.1, r.2], "text": a.text()}).to_string())
     }
 
+    /// moveOrder(town, blds, base, budgetMs): the order of moves the game can follow from base to blds (order.rs), found
+    /// within budgetMs: {ok, steps: [{step, id, from, to, turns, parking}], error}.
+    #[wasm_bindgen(js_name = moveOrder)]
+    pub fn move_order_js(&self, town_json: &str, blds_json: &str, base_json: &str, budget_ms: f64) -> Result<String, JsValue> {
+        let town = self.town_of(town_json)?;
+        let tiles = bxp_engine::geometry::owned_tiles(&town, &[]);
+        let target = blds_of(blds_json)?.iter().filter(|b| !b.planned).map(|b| (b.id, (b.x, b.y, b.rot))).collect();
+        let o = bxp_engine::order::move_order(&self.gd, &blds_of(base_json)?, &tiles, &target, budget_ms);
+        serde_json::to_string(&o).map_err(err)
+    }
+
     /// appEcon(town, opts): the values (economy.derive_values) and the table that explains them.
     #[wasm_bindgen(js_name = appEcon)]
     pub fn app_econ(&self, town_json: &str, opts_json: &str) -> Result<String, JsValue> {

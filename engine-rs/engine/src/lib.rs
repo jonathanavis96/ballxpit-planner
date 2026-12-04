@@ -23,6 +23,7 @@ pub mod helper;
 pub mod layout;
 pub mod buynext;
 pub mod odin;
+pub mod order;
 pub mod pocket;
 pub mod preview;
 pub mod py;
