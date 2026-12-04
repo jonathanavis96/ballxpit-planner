@@ -6,7 +6,7 @@ import { farPoint, viewBox, WORKER_COLOURS, type AimGuide } from '../lib/scene';
 import { aimMode, reducedMotion, selected } from '../state';
 import { Glyph, ResIcon, UIIcon } from './Icon';
 import type { Overlays } from './MapView';
-import { aimLean, mapX, outOfReach } from '../lib/aimReach';
+import { aimLean, outOfReach } from '../lib/aimReach';
 import { AimDial } from './AimDial';
 import { useClock } from './Plan';
 import { Scene } from './Stage';
