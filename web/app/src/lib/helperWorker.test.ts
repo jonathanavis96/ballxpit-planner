@@ -36,3 +36,48 @@ describe('site Worker cache headers', () => {
     expect([post.status, post.headers.get('Cache-Control')]).toEqual([405, 'no-store']);
   });
 });
+
+describe('site Worker bug reports', () => {
+  /** a KV namespace in memory; `refuse` makes every put of a limit/ key throw, as KV does for two writes in a second */
+  const kv = (refuse = false) => {
+    const m = new Map<string, unknown>();
+    return {
+      m,
+      get: async (k: string) => (m.get(k) as string | undefined) ?? null,
+      put: async (k: string, v: unknown) => { if (refuse && k.startsWith('limit/')) throw new Error('429 too many writes'); m.set(k, v); },
+    };
+  };
+  const zip = new Uint8Array([0x50, 0x4b, 3, 4, 1, 2, 3]);
+  const send = (BUGS: unknown, body: BodyInit = zip, type = 'application/zip', ip = '1.2.3.4') => worker.fetch(
+    new Request('https://site.example/api/bug-report', { method: 'POST', body, headers: { 'Content-Type': type, 'X-Report-Job': 'job/../1', 'CF-Connecting-IP': ip } }),
+    { BUGS, ASSETS: { fetch: async () => new Response('x') } }, { waitUntil() {} });
+
+  it('keeps a zip under its own key and answers its id', async () => {
+    const BUGS = kv();
+    const r = await send(BUGS);
+    expect(r.status).toBe(201);
+    const { id } = await r.json() as { id: string };
+    const keys = [...BUGS.m.keys()].filter((k) => k.startsWith('reports/'));
+    expect(keys).toHaveLength(1);
+    expect(keys[0]).toBe(`reports/${id}-job..1.zip`);   // the job header cleaned to safe characters
+  });
+
+  it('refuses what is not a zip or JSON, and a "zip" that is not one', async () => {
+    expect((await send(kv(), 'hi', 'text/plain')).status).toBe(415);
+    expect((await send(kv(), 'not a zip')).status).toBe(400);
+    expect((await worker.fetch(new Request('https://site.example/api/bug-report'), { BUGS: kv() }, { waitUntil() {} })).status).toBe(405);
+  });
+
+  it('10 an hour from one address, then 429; another address still reports', async () => {
+    const BUGS = kv();
+    for (let i = 0; i < 10; i++) expect((await send(BUGS)).status).toBe(201);
+    expect((await send(BUGS)).status).toBe(429);
+    expect((await send(BUGS, zip, 'application/zip', '5.6.7.8')).status).toBe(201);
+  });
+
+  it('a counter write KV refuses never loses the report', async () => {
+    const BUGS = kv(true);
+    expect((await send(BUGS)).status).toBe(201);
+    expect([...BUGS.m.keys()].some((k) => k.startsWith('reports/'))).toBe(true);
+  });
+});

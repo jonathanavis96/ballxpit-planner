@@ -3,6 +3,7 @@
 import { useState } from 'preact/hooks';
 import type { Helper } from '../helper/client';
 import { helperStatus } from '../state';
+import { ErrorLine } from './ErrorLine';
 
 export function OverlaySwitch({ h }: { h: Helper }) {
   const [saving, setSaving] = useState(false);
@@ -28,7 +29,7 @@ export function OverlaySwitch({ h }: { h: Helper }) {
           <span class="ah-knob" aria-hidden="true" /><span class="ah-state">{on ? 'On' : 'Off'}</span>
         </button>
       </div>
-      {error ? <p class="error" role="alert">{error}</p> : null}
+      <ErrorLine message={error} />
     </section>
   );
 }

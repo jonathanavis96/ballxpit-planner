@@ -45,6 +45,8 @@ export interface HelperControls {
   auto_harvest: boolean;
   /** GET /api/job/<id>/video serves a harvest's recording */
   video?: boolean;
+  /** GET /api/job/<id>/report serves a job's bug report (a zip: its record, log and frames) */
+  report?: boolean;
   /** the helper presses Escape (the game's pause menu) when a run is finished */
   done_escape?: boolean;
 }
@@ -133,6 +135,9 @@ export interface Helper {
   setFixedFrame?(change: { on?: boolean; fps?: number | null }): Promise<FixedFrameStatus>;
   /** A harvest's recording as an object URL (GET /api/job/<id>/video, with the token); revoke it when done. */
   video(id: string): Promise<string>;
+  /** A job's bug report (GET /api/job/<id>/report): a zip of its record, log and frames, user folder names taken out;
+   *  the save files the job kept only when `save` is true. */
+  report?(id: string, save: boolean): Promise<Blob>;
   backups(): Promise<Backup[]>;
   restore(id: string, relaunch: boolean): Promise<string>;
   /** The game's own character art, read by the helper from the install on its PC: character type -> object URL of a
@@ -307,6 +312,7 @@ export function realHelper(token: string, base = HELPER_URL): Helper {
     setOverlay: (on) => post('/api/overlay', { on }),
     setFixedFrame: (change) => post('/api/fixedframe', change),
     video: async (id) => URL.createObjectURL(await (await req(`/api/job/${encodeURIComponent(id)}/video`)).blob()),
+    report: async (id, save) => (await req(`/api/job/${encodeURIComponent(id)}/report${save ? '?save=1' : ''}`)).blob(),
     backups: () => json('/api/backups'),
     restore: async (id, relaunch) => (await post<{ job: string }>('/api/restore', { id, relaunch })).job,
     characterArt: async () => {

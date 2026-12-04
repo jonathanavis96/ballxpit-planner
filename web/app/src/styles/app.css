@@ -713,6 +713,15 @@ a.hero-install { text-decoration: none; }
 .hn-fail { border: 1px solid rgba(255, 111, 94, 0.5); background: rgba(255, 111, 94, 0.08); border-radius: var(--radius); padding: var(--s3) var(--s4); }
 .hn-fail p { margin: 0; }
 .hn-fail p + p { margin-top: 6px; color: var(--bone-2); }
+.herr { border: 1px solid rgba(255, 111, 94, 0.5); background: rgba(255, 111, 94, 0.08); border-radius: var(--radius); padding: var(--s3) var(--s4); }
+.herr p { margin: 0; }
+.herr-line { max-width: 70ch; }
+.herr-more { margin-top: 6px; }
+.herr-more summary { cursor: pointer; color: var(--bone-2); font-size: 0.9em; }
+.herr-tech { margin-top: 4px !important; color: var(--bone-2); font-size: 0.9em; overflow-wrap: anywhere; }
+.herr-report { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); margin-top: var(--s2); }
+.herr-save { color: var(--bone-2); font-size: 0.9em; display: inline-flex; align-items: center; gap: 6px; }
+.herr-sent { margin-top: var(--s2) !important; }
 .hn-table { overflow-x: auto; }
 .apply .moves.fva { display: table; width: 100%; max-width: 44rem; min-width: 28rem; }
 .fva th[scope='row'] { font-weight: 600; text-align: left; }

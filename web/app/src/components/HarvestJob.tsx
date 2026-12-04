@@ -3,11 +3,11 @@
 // sheet's Harvest now card and the top bar's game controls (components/GameControls.tsx).
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { Helper, Job } from '../helper/client';
-import { failureNote } from '../lib/jobOutcome';
 import { fmtSecs, forecastVsActual, jobSeconds, recordingOf } from '../lib/harvestJob';
 import { helperStatus } from '../state';
 import { currentWords, stepWords } from '../lib/jobWords';
 import { HandsOff } from './HandsOff';
+import { ErrorLine } from './ErrorLine';
 
 export function JobSteps({ job }: { job: Job }) {
   const last = [...job.steps].reverse().find((s) => s.at != null)?.at ?? 0;
@@ -73,12 +73,7 @@ export function HarvestJob({ h, job, loaded, title }: { h: Helper | null; job: J
       <h3>{title}: {job.status === 'running' ? 'working' : job.status === 'done' ? 'done' : 'stopped'}
         {job.status !== 'running' && total != null ? <span class="muted"> in {fmtSecs(total)}</span> : null}</h3>
       <HandsOff job={job} mock={h?.mock} />
-      {failed ? (
-        <div class="error hn-fail" role="alert">
-          <p><b>The helper stopped at “{stepWords(failed.name)}”:</b> {failed.detail}</p>
-          <p>{failureNote(job)}</p>
-        </div>
-      ) : null}
+      {failed ? <ErrorLine h={h} job={job} /> : null}
       {rows.length ? (
         <>
           <h3>Forecast against what came in</h3>

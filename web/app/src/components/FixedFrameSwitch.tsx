@@ -4,6 +4,7 @@ import { useState } from 'preact/hooks';
 import type { Helper } from '../helper/client';
 import { helperStatus, simFps } from '../state';
 import { FpsMismatch } from './Score';
+import { ErrorLine } from './ErrorLine';
 
 export function FixedFrameSwitch({ h }: { h: Helper }) {
   const [saving, setSaving] = useState(false);
@@ -31,7 +32,7 @@ export function FixedFrameSwitch({ h }: { h: Helper }) {
         </button>
       </div>
       {on ? <FpsMismatch /> : null}
-      {error ? <p class="error" role="alert">{error}</p> : null}
+      <ErrorLine message={error} />
     </section>
   );
 }

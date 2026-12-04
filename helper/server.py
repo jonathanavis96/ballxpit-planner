@@ -22,7 +22,7 @@ from .live import LiveError, LiveView
 ALLOWED_ORIGINS = {"https://ballxpit.alldonesites.com"}
 LOCAL_ORIGIN = re.compile(r"^http://(localhost|127\.0\.0\.1)(:\d{1,5})?$")
 MAX_BODY = 2 * 1024 * 1024
-JOB_PATH = re.compile(r"^/api/job/([0-9A-Za-z_-]+)(/screenshot|/video)?$")
+JOB_PATH = re.compile(r"^/api/job/([0-9A-Za-z_-]+)(/screenshot|/video|/report)?$")
 RANGE = re.compile(r"^bytes=(\d{0,15})-(\d{0,15})$")
 ART_PATH = re.compile(r"^/api/art/character/(k[A-Za-z0-9]{1,40})\.png$")
 MODEL_PATH = re.compile(r"^/api/assets/model/(k[A-Za-z0-9]{1,40})\.glb$")
@@ -367,6 +367,12 @@ class Handler(BaseHTTPRequestHandler):
                     if not p:
                         return self.error(404, "no recording for this job")
                     return self.send_file_range(p, "video/mp4")
+                if m.group(2) == "/report":   # Report a bug on the site: the job as a zip, user folder names taken out
+                    from . import bugreport
+                    save = parse_qs(url.query).get("save", ["0"])[0] == "1"
+                    data, _ = bugreport.build(os.path.join(g.jobs_dir, m.group(1)), job, include_save=save,
+                                              version=VERSION)
+                    return self.send(200, data, "application/zip")
                 if m.group(2):
                     p = os.path.join(g.jobs_dir, m.group(1), "screenshot.png")
                     if not os.path.exists(p):

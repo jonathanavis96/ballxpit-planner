@@ -9,7 +9,7 @@ import { LaunchPanel, launchInfoOf } from '../components/Launch';
 import { AutoHarvest } from '../components/AutoHarvest';
 import { FixedFrameSwitch } from '../components/FixedFrameSwitch';
 import { OverlaySwitch } from '../components/OverlaySwitch';
-import { failureNote } from '../lib/jobOutcome';
+import { ErrorLine } from '../components/ErrorLine';
 import { fmtSecs, harvestBlocker, harvestPlan, jobSeconds } from '../lib/harvestJob';
 import { HandsOff } from '../components/HandsOff';
 import { AimView } from '../components/AimView';
@@ -225,14 +225,12 @@ function HelperApply({ h, ok }: { h: Helper; ok: boolean }) {
           <h3>{job.kind === 'restore' ? 'Restore' : 'Send to game'}: {job.status === 'running' ? 'working' : job.status === 'done' ? 'done' : 'stopped'}</h3>
           <HandsOff job={job} mock={h.mock} />
           {job.status === 'running' ? null : <details class="hn-steps" open={job.status === 'failed'}><summary>Every step and its time</summary><JobSteps job={job} /></details>}
-          {job.status === 'failed' ? (
-            <p class="error" role="alert">{failureNote(job)}</p>
-          ) : null}
+          {job.status === 'failed' ? <ErrorLine h={h} job={job} /> : null}
           {note ? <p class="ok" role="status">{note}</p> : null}
           {shot ? <figure class="shot"><img src={shot} alt="The game after the helper pressed Continue" /><figcaption>What the game showed after Continue.</figcaption></figure> : null}
         </div>
       ) : null}
-      {error ? <p class="error" role="alert">{error}</p> : null}
+      <ErrorLine h={h} message={error} />
       <h3>Backups the helper made</h3>
       {backups.length ? (
         <table class="moves">
@@ -363,7 +361,7 @@ function HarvestNow({ h, check, ev, changes, workers }: { h: Helper | null; chec
       {mine ? (
         <HarvestJob h={h} job={mine} loaded={!!tracked?.loaded} title="Harvest" />
       ) : null}
-      {error ? <p class="error" role="alert">{error}</p> : null}
+      <ErrorLine h={h} message={error} />
       {auto && h ? <><OverlaySwitch h={h} /><FixedFrameSwitch h={h} /><AutoHarvest h={h} /></> : null}
     </section>
   );

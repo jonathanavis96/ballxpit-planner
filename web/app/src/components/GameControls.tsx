@@ -14,6 +14,7 @@ import { setDemoMode } from '../lib/demo';
 import { currentPlan, demo, evaluation, go, harvestOptions, helperJob, helperStatus, jobToFollow, layout, loadError, loadFromHelper, loading, map, original, planned, playMode, readyHelper, route, setPlayMode, trackJob, tuned } from '../state';
 import { autoHarvest, autoHarvestLine, setAutoHarvestOn, useAutoHarvestPoll } from './AutoHarvest';
 import { HarvestJob } from './HarvestJob';
+import { ErrorLine } from './ErrorLine';
 import { HelperSteps } from './HelperSteps';
 import { UIIcon } from './Icon';
 
@@ -296,7 +297,7 @@ export function GameControls() {
           {autoErr && ask === 'auto' ? <p class="error" role="alert">The helper did not say how the auto-harvest is: {autoErr} It asks again every 30 seconds.</p> : null}
           {job && ask !== 'harvest' && ask !== 'newlayout' ? <HarvestJob h={h} job={job} loaded={!!tracked?.loaded} title={job.kind === 'now' ? 'New layout + harvest' : 'Harvest'} /> : null}
           {!job && !ask && !info && !starting && !error ? <p class="muted">Nothing running.</p> : null}
-          {error ? <p class="error" role="alert">{error}</p> : null}
+          <ErrorLine h={h} message={error} />
         </div>
       ) : null}
     </div>

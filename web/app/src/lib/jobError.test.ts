@@ -1,0 +1,62 @@
+import { describe, expect, it } from 'vitest';
+import type { Job } from '../helper/client';
+import { helperError, jobError } from './jobError';
+
+const ok = (name: string, detail = '') => ({ name, ok: true, detail, at: 1, secs: 1 });
+const fail = (name: string, detail: string) => ({ name, ok: false, detail, at: 2, secs: 1 });
+
+// job 20261204-143646-harvest-9ca03b (4 Dec 14:37): the layout written, then stopped at the aim
+const job1436: Job = {
+  id: '20261204-143646-harvest-9ca03b', kind: 'harvest', status: 'failed', log: [],
+  steps: [ok('write the save'), ok('harvest mode'),
+    fail('aim', 'cursor at (492, 1154): only 0 preview dots within 0.3 tile of the plan\'s predicted preview (need 3 to fit). Not launched; frame aim.png and aim-retry.png (from the next pixel) kept with the job')],
+  result: { written: true, save_changed: true },
+};
+
+describe('jobError', () => {
+  it('says the 4 Dec failure in one plain line, the helper\'s words under More info', () => {
+    const e = jobError(job1436)!;
+    expect(e.what).toBe('The helper could not check the aim line on the screen');
+    expect(e.means).toMatch(/new layout is in your save but nothing was launched/);
+    expect(e.todo).toMatch(/Report a bug/);
+    expect(e.line).toBe(`${e.what}. ${e.means} ${e.todo}`);
+    expect(e.line).not.toMatch(/preview dots|tile|aim\.png/);
+    expect(e.technical).toMatch(/^aim: cursor at \(492, 1154\): only 0 preview dots/);
+  });
+
+  it('nothing changed: the save is as it was', () => {
+    const j: Job = { ...job1436, result: {}, steps: [fail('harvest mode', 'the Harvest button is dimmed: no harvest is available now')] };
+    const e = jobError(j)!;
+    expect(e.what).toBe('No harvest is ready in the game yet');
+    expect(e.means).toBe('Nothing was changed or launched: your save is as it was.');
+    expect(e.todo).toMatch(/Harvest button lights up/);
+  });
+
+  it('after the launch: check the game, nothing tried again', () => {
+    const j: Job = { ...job1436, steps: [ok('launch'), fail('read the result', 'the summary did not show within 60 s')] };
+    const e = jobError(j)!;
+    expect(e.means).toBe('The harvest already ran in the game.');
+    expect(e.todo).toMatch(/Check the game/);
+  });
+
+  it('an unknown failure names its step', () => {
+    const e = jobError({ ...job1436, result: {}, steps: [fail('worker order', 'something new')] })!;
+    expect(e.what).toMatch(/^The helper stopped at “/);
+    expect(e.technical).toBe('worker order: something new');
+  });
+
+  it('a job that did not fail has no error', () => {
+    expect(jobError({ ...job1436, status: 'done' })).toBeNull();
+  });
+});
+
+describe('helperError', () => {
+  it('a request error in plain words', () => {
+    const e = helperError('game PC: aim_write: AimStop: someone moved the mouse');
+    expect(e.what).toMatch(/mouse or keyboard was used/);
+    expect(e.technical).toBe('game PC: aim_write: AimStop: someone moved the mouse');
+  });
+  it('an unknown one still says what to do', () => {
+    expect(helperError('???').line).toMatch(/Try again; if it stops again, press Report a bug\./);
+  });
+});

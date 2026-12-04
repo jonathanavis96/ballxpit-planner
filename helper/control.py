@@ -41,7 +41,7 @@ def capabilities(game):
     from . import pause
     auto = getattr(game, "auto", None)
     return {"new_layout": can_search(game), "auto_harvest": auto is not None and auto.unsupported() is None,
-            "video": True, "done_escape": pause.can_signal(game)}
+            "video": True, "report": True, "done_escape": pause.can_signal(game)}
 
 
 # ------------------------------------------------------------------------------------------------ new layout
