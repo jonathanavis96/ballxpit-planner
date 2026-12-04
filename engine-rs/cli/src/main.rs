@@ -1285,7 +1285,7 @@ fn cmd_paths(args: &[String]) -> i32 {
                 p["end"].as_str().unwrap()
             );
         }
-        println!("gold {}, collected {}", v["traced"]["gold"], v["traced"]["collected"]);
+        println!("gold {}, collected {}, available {}", v["traced"]["gold"], v["traced"]["collected"], v["traced"]["available"]);
     }
     0
 }

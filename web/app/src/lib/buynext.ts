@@ -63,6 +63,25 @@ export function rankRows(rows: BuyRow[], by: RankBy): BuyRow[] {
     || (by === 'gain' ? cmp(gain(b), gain(a)) : cmp(pay(a), pay(b)) || cmp(gain(b), gain(a))) || (a.key < b.key ? -1 : 1));
 }
 
+/** What a row of the held order is known by: its key, the rough row's it stands for when its close check changed the key
+ *  (out.rest.was: a plot's fill, a replacement that is an upgrade), and for land its plot. */
+export function holdIds(r: { key: string; chunk?: [number, number] | null }, was?: Record<string, string>): string[] {
+  const ids = [r.key];
+  if (was?.[r.key]) ids.push(was[r.key]!);
+  if (r.chunk) ids.push(`plot:${r.chunk[0]},${r.chunk[1]}`);
+  return ids;
+}
+
+/** The rows in an order held from before (hand aim's first answer while the rest are checked closely: no row jumps while
+ *  it is filled in): `order` lists each held row's ids (holdIds); a row takes the place of the first id it matches; a
+ *  row the order does not know goes last, the others keep theirs. */
+export function holdOrder<T extends { key: string; chunk?: [number, number] | null }>(rows: T[], order: string[][], was?: Record<string, string>): T[] {
+  const at = new Map<string, number>();
+  order.forEach((ids, i) => { for (const id of ids) if (!at.has(id)) at.set(id, i); });
+  const place = (r: T) => holdIds(r, was).map((id) => at.get(id)).find((x) => x !== undefined);
+  return rows.map((r, i) => ({ r, i, k: place(r) ?? order.length + i })).sort((a, b) => a.k - b.k || a.i - b.i).map((x) => x.r);
+}
+
 /** The gold a run can bring with the Gold Mines that have a worker, from none of their gold (min) to every paying hit at
  *  its best roll (max): engine-rs's (economy.rs gold_range, sent with the economy info). Until it arrives, 0 to twice
  *  the average. */

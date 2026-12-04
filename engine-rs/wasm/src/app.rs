@@ -546,7 +546,7 @@ impl BuyWorker {
             Some(x) if x.is_none() => {}
             _ => return Err(JsValue::from_str("buyNextDone: not a task still out")),
         }
-        let row = self.job.as_ref().map(|j| j.note(&o.batch, &d)).unwrap_or(false);
+        let row = self.job.as_ref().map(|j| j.note(&o.batch, i, &d)).unwrap_or(false);
         o.done[i] = Some(d);
         if o.done.iter().any(|x| x.is_none()) {
             return Ok(json!({"row": row, "log": []}).to_string());

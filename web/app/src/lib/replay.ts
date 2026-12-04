@@ -21,6 +21,8 @@ export interface Replay {
   need: Record<number, number>;
   stockFrom: 'save' | 'model';
   totals: { collected: Record<string, number>; gold: number; bp: number };
+  /** by resource, what every built tile held at launch, reached or not: the counters' "/ available" */
+  available?: Record<string, number>;
 }
 
 export interface HarvestBundle { view: HarvestViewResult; aim: AimViewResult; replay: Replay }
@@ -52,7 +54,7 @@ export function toReplay(v: HarvestViewResult, town: Town | null): Replay {
   }
   return {
     launchX: v.launchFrom[0], duration: t.duration, workers, events, stock: t.stock ?? {}, need: t.need ?? {},
-    stockFrom: t.stockFrom ?? 'model', totals: { collected: t.collected, gold: t.gold, bp },
+    stockFrom: t.stockFrom ?? 'model', totals: { collected: t.collected, gold: t.gold, bp }, available: t.available ?? {},
   };
 }
 

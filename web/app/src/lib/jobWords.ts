@@ -134,6 +134,14 @@ export function secondsLeft(job: JobLike, ran: number): number {
   return Math.max(0, st[i].secs - Math.max(0, ran - began)) + st.slice(i + 1).reduce((a, s) => a + s.secs, 0);
 }
 
+/** The hands-off line's count, live to the second: "~45 s", "~2 min 10 s" (asked 4 Dec 2026: "for ~N s", with the time left). */
+export function handsOffFor(s: number): string {
+  const n = Math.max(1, Math.ceil(s));
+  if (n < 90) return `~${n} s`;
+  const m = Math.floor(n / 60), r = n % 60;
+  return r ? `~${m} min ${r} s` : `~${m} min`;
+}
+
 /** "about 40 seconds", "about 2 minutes". */
 export function aboutTime(s: number): string {
   if (s < 75) return `about ${Math.max(5, s < 20 ? Math.ceil(s / 5) * 5 : Math.ceil(s / 10) * 10)} seconds`;

@@ -133,6 +133,9 @@ pub struct EconOpts {
     pub market: String,
     /// Share of the next unit's sell price the floor uses.
     pub market_sell_share: f64,
+    /// The price the floor uses: "next" (what the next unit sells for, the save's MarketResources) or "sustained" (what
+    /// selling the town's daily income pays a unit, day after day: market_sustained; Buy next's, 4 Dec).
+    pub market_basis: String,
     /// What the resource values weigh (derive_values): "next" (the shopping list) or "plan" (the full plan: every
     /// owned building maxed, every blueprint not owned built and raised; plan_values).
     pub value_basis: String,
@@ -231,6 +234,7 @@ impl Default for EconOpts {
             frag_penalty: 0.0,
             market: "save".into(),
             market_sell_share: 1.0,
+            market_basis: "next".into(),
             value_basis: "next".into(),
             plan_p: 4.0,
             trap_bounces: 0.0,
@@ -268,6 +272,7 @@ pub struct RuleOpts {
     pub frag_penalty: Option<f64>,
     pub market: Option<String>,
     pub market_sell_share: Option<f64>,
+    pub market_basis: Option<String>,
     pub value_basis: Option<String>,
     pub plan_p: Option<f64>,
     pub trap_bounces: Option<f64>,
@@ -296,6 +301,7 @@ impl RuleOpts {
                 _ => None,
             }),
             market_sell_share: f("market_sell_share"),
+            market_basis: o.get("market_basis").and_then(|x| x.as_str()).map(|x| x.to_string()),
             value_basis: o.get("value_basis").and_then(|x| x.as_str()).map(|x| x.to_string()),
             plan_p: f("plan_p"),
             trap_bounces: f("trap_bounces"),
@@ -319,6 +325,7 @@ impl RuleOpts {
             "frag_penalty" => self.frag_penalty = x(),
             "market" => self.market = Some(v.to_string()),
             "market_sell_share" => self.market_sell_share = x(),
+            "market_basis" => self.market_basis = Some(v.to_string()),
             "value_basis" => self.value_basis = Some(v.to_string()),
             "plan_p" => self.plan_p = x(),
             "trap_bounces" => self.trap_bounces = x(),
@@ -328,10 +335,10 @@ impl RuleOpts {
         true
     }
 
-    pub const KEYS: [&'static str; 16] = [
+    pub const KEYS: [&'static str; 17] = [
         "dead_penalty", "dead_min_bounces", "dead_min_hit", "site_range_harvests", "fort_site_penalty", "fort_hub_weight",
         "fort_site_potential", "inert_bounce_penalty", "site_job_penalty", "frag_penalty", "market", "market_sell_share",
-        "value_basis", "plan_p",
+        "market_basis", "value_basis", "plan_p",
         "trap_bounces", "cover_slot_share",
     ];
 }
@@ -385,6 +392,9 @@ pub fn opts_with(o: &EconOptsPartial) -> EconOpts {
     }
     if let Some(m) = &r.value_basis {
         d.value_basis = m.clone();
+    }
+    if let Some(m) = &r.market_basis {
+        d.market_basis = m.clone();
     }
     d
 }
@@ -1352,6 +1362,9 @@ pub struct ValuesWhy {
     pub raised: Vec<String>,
     /// The resource whose Market buy price raised V[gold] (market_bounds), if any.
     pub gold_by: Option<String>,
+    /// market_basis "sustained": {resource: (units a day the town makes, the day's orders that pay the most for them)}
+    /// behind market_sell (empty otherwise).
+    pub market_daily: IndexMap<String, (f64, Vec<i64>)>,
     /// value_basis "plan": the full plan the values were weighed on (None otherwise, or when nothing is left to plan).
     pub plan: Option<PlanInfo>,
 }
@@ -1573,6 +1586,79 @@ pub fn market_order_size(n: f64) -> Option<i64> {
     MARKET_ORDERS.iter().rev().copied().find(|q| (*q as f64) <= n)
 }
 
+/// The save's harvests a game day: NumHarvests / CurDay (None before the first day or harvest).
+pub fn harvests_per_day(town: &Town) -> Option<f64> {
+    let days = town.cur_day.as_f64().unwrap_or(0.0);
+    let n = town.raw.get("num_harvests").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    if days > 0.0 && n > 0.0 {
+        Some(n / days)
+    } else {
+        None
+    }
+}
+
+/// The most orders of a day market_sustained tries (MARKET_ORDERS sizes, the biggest first).
+pub const MARKET_DAY_ORDERS: usize = 5;
+
+/// What selling `daily` units of rt a day pays a unit at a Market of shown level lvl, day after day: the day's orders
+/// (at most MARKET_DAY_ORDERS of the MARKET_ORDERS sizes, the biggest first, at most `daily` units in all) that pay the
+/// most gold a day once MarketResources[rt] has settled (each order sells at the price before it and adds its units;
+/// every day halves them: BuildingMgr.PassDay, rounded toward 0), that gold / `daily`; and those orders. None below one
+/// unit a day. Selling more than the price can take pays less (10,000 at once drops stone to 1): the surplus over the
+/// best orders earns nothing.
+pub fn market_sustained(rt: &str, lvl: i64, daily: f64) -> Option<(f64, Vec<i64>)> {
+    if !(daily >= 1.0) {
+        return None;
+    }
+    let sizes: Vec<i64> = MARKET_ORDERS.iter().rev().copied().filter(|q| (*q as f64) <= daily).collect();
+    // the day's gold once settled: MarketResources before the first order converges (halving) to a cycle
+    let day_gold = |orders: &[i64]| -> f64 {
+        let mut m: i64 = 0;
+        let mut seen: Vec<i64> = Vec::new();
+        for _ in 0..80 {
+            if seen.contains(&m) {
+                break;
+            }
+            seen.push(m);
+            let mut x = m;
+            for q in orders {
+                x += q;
+            }
+            m = x / 2;
+        }
+        let mut g = 0.0;
+        let mut x = m;
+        for q in orders {
+            g += (market_price(rt, lvl, x as f64) * q) as f64;
+            x += q;
+        }
+        g
+    };
+    let mut best: (f64, Vec<i64>) = (0.0, Vec::new());
+    let mut cur: Vec<i64> = Vec::new();
+    fn walk(sizes: &[i64], from: usize, left: f64, cur: &mut Vec<i64>, best: &mut (f64, Vec<i64>), f: &dyn Fn(&[i64]) -> f64) {
+        if !cur.is_empty() {
+            let g = f(cur);
+            if g > best.0 {
+                *best = (g, cur.clone());
+            }
+        }
+        if cur.len() >= MARKET_DAY_ORDERS {
+            return;
+        }
+        for i in from..sizes.len() {
+            let q = sizes[i];
+            if (q as f64) <= left {
+                cur.push(q);
+                walk(sizes, i, left - q as f64, cur, best, f);
+                cur.pop();
+            }
+        }
+    }
+    walk(&sizes, 0, daily, &mut cur, &mut best, &day_gold);
+    Some((best.0 / daily, best.1))
+}
+
 /// No arbitrage at the Market (shown level lvl): gold buys a unit of r for its buy price (GetBuyCost) and a unit sells
 /// for `sell[r]` (GetSellCost x market_sell_share), so V[r] / V[gold] must lie between them. First V[gold] rises to
 /// the most any resource is worth per gold of its buy price (gold that buys a short resource is worth what it buys),
@@ -1672,7 +1758,24 @@ pub fn derive_values(gd: &GameData, town: &Town, rates: &IndexMap<String, f64>, 
     let market_lvl = market_level(town, opts).unwrap_or(None);
     let null = serde_json::Value::Null;
     let sold = town.raw.get("market_resources").unwrap_or(&null);
-    let market_sell = market_sell(market_lvl, opts, sold);
+    let mut market_sell = market_sell(market_lvl, opts, sold);
+    let mut market_daily = IndexMap::new();
+    if let (Some(lvl), "sustained") = (market_lvl, opts.market_basis.as_str()) {
+        // the income a game day: a harvest's (rows' income_h / harvests_per_hour) x the save's harvests a game day
+        // (NumHarvests / CurDay). The price recovers only when a game day passes (BuildingMgr.PassDay, VA 0x1804BAD90:
+        // MarketResources /= 2, CurDay + 1), never with real or world time, so a closed game sells nothing back; and
+        // closed, nothing is gathered without a Worker's Guild (kIdleManagement: offline idle at 50 %, not counted)
+        let hpd = harvests_per_day(town);
+        if let (Some(h), true) = (hpd, opts.harvests_per_hour > 0.0) {
+            for row in rows.iter().filter(|r| MARKET_SELLABLE.contains(&r.res.as_str())) {
+                let daily = row.income_h / opts.harvests_per_hour * h;
+                if let Some((price, orders)) = market_sustained(&row.res, lvl, daily) {
+                    market_sell.insert(row.res.clone(), price * opts.market_sell_share);
+                    market_daily.insert(row.res.clone(), (daily, orders));
+                }
+            }
+        }
+    }
     let (gold_by, raised) = market_bounds(&mut v, market_lvl, &market_sell);
     for row in rows.iter_mut() {
         row.value = v[&row.res];
@@ -1681,7 +1784,7 @@ pub fn derive_values(gd: &GameData, town: &Town, rates: &IndexMap<String, f64>, 
         v.insert(k.clone(), *x);
     }
     let goal_weight = if gk.is_empty() { 1.0 } else { opts.goal_weight };
-    (v, ValuesWhy { rows, items, run_gold_h, goal: opts.goal, goal_weight, market_lvl, market_sell, raised, gold_by, plan })
+    (v, ValuesWhy { rows, items, run_gold_h, goal: opts.goal, goal_weight, market_lvl, market_sell, raised, gold_by, market_daily, plan })
 }
 
 /// economy.site_shortfall: build first (opts site_min_bp > 0): (shortfall, sites short) of one stage's simulated
@@ -1887,6 +1990,25 @@ mod market_tests {
         assert_eq!(market_price("kStone", 3, 0.0) * 10000, 400000);
         assert_eq!(market_price("kStone", 3, 10000.0), 1);
         assert_eq!((market_price("kStone", 3, 0.0) * 2500, market_price("kStone", 3, 2500.0) * 2500), (100000, 17500));
+    }
+
+    #[test]
+    fn a_unit_sells_for_what_selling_the_daily_income_pays() {
+        // one order: MarketResources settles at the order's size (halved each day, the order added), so 1,000 stone
+        // a day at level 3 sells at GetSellCost(1,000) = 11, not the 40 of a Market nobody sold to
+        assert_eq!(market_price("kStone", 3, 1000.0), 11);
+        let (p, o) = market_sustained("kStone", 3, 1000.0).unwrap();
+        assert_eq!(o, vec![1000]);
+        assert!((p - 11.0).abs() < 1e-9, "{}", p);
+        // more a day than the price can take: the best orders pay, the rest earns nothing; never above 40, and less a
+        // unit the more there is
+        let (p40k, o40k) = market_sustained("kStone", 3, 40000.0).unwrap();
+        let (p1k5, _) = market_sustained("kStone", 3, 1500.0).unwrap();
+        assert!(o40k.iter().sum::<i64>() <= 40000 && p40k < p1k5 && p1k5 < 40.0, "{} {:?} {}", p40k, o40k, p1k5);
+        assert_eq!(market_sustained("kStone", 3, 0.5), None);
+        // a little a day sells near the full price
+        let (p1, o1) = market_sustained("kStone", 3, 1.0).unwrap();
+        assert_eq!((p1, o1), (40.0, vec![1]));
     }
 
     #[test]

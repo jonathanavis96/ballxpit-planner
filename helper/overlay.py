@@ -35,6 +35,15 @@ def countdown(left):
     return f"{s}" if s < 60 else f"{s // 60}:{s % 60:02d}"
 
 
+def next_words(plan, n, of):
+    """What comes after step n (from 1) of the plan, in words: never a step number (4 Dec 2026)."""
+    if not n:
+        return ""
+    if n >= of or n >= len(plan or ()):
+        return "Last step"
+    return f"Next: {plan[n]['text']}"
+
+
 def stays_up(j, step):
     """The panel stays on the screen through `step` although it is one it hides for: the workers' run ("harvest") at a
     fixed frame time (helper/fixeddt.py; the job's fixed_choice), where the frames the PC draws no longer change the
@@ -78,8 +87,8 @@ class Panel:
             soon = now["id"] == "launch" and not stays_up(j, "harvest")
             left = self.left(j, now["left"])
             return {"kind": "running", "step": now["id"], "title": now["text"],
-                    "line": "This panel hides while your workers run" if soon else f"Step {n} of {of}" if n else "",
-                    "note": "Please don't touch the mouse or keyboard", "frac": frac,
+                    "line": "This panel hides while your workers run" if soon else next_words(j.plan, n, of),
+                    "note": "Hands off the mouse and keyboard", "frac": frac,
                     "count": countdown(left) if left else "", "unit": "left" if left and left >= 60 else "seconds left"}
         age = self.clock() - (j.finished or 0)
         if j.status == "done" and age < DONE_SECS:

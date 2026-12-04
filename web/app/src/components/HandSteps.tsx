@@ -7,7 +7,7 @@ import type { Helper } from '../helper/client';
 import { savePositions } from '../lib/saveCheck';
 import { groupSteps, stepReasons } from '../lib/steps';
 import { overlays } from '../screens/Town';
-import { StepGuide } from './Plan';
+import { StepGuide, StepList } from './Plan';
 import { Stage } from './Stage';
 import { launchInfoOf } from './Launch';
 import { walkWarning } from '../lib/aimReach';
@@ -43,6 +43,7 @@ export function HandSteps({ map, layout, helper }: { map: MapInfo; layout: Layou
           : (
             <>
               {!seq.ok ? <p class="warn-bar" role="status">No order the game can follow was found in time: some of these moves overlap.</p> : null}
+              {groups.length ? <StepList groups={groups} steps={steps} top={3} active={active} onPick={setActive} /> : null}
               {groups.length ? <StepGuide map={map} base={map.buildings} steps={steps} groups={groups} reasons={reasons} overlays={overlays.value}
                 active={active} setActive={setActive} check={check} shortest={seq.shortest} /> : <p class="muted pad">Nothing moves.</p>}
             </>

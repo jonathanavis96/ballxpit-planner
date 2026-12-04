@@ -14,7 +14,7 @@ vi.mock('../state', async () => {
   };
 });
 const st = (await import('../state')) as unknown as Record<string, { value: unknown }>;
-const { buyState, ensureBuyNext } = await import('./buyStore');
+const { autoTry, buyAuto, buyState, ensureBuyNext } = await import('./buyStore');
 const town = () => ({ num_harvests: 0, stats: {} });
 const tick = () => vi.advanceTimersByTimeAsync(0);
 
@@ -86,5 +86,18 @@ describe('the Buy next run', () => {
     load();
     await vi.advanceTimersByTimeAsync(5000);
     expect(runs).toHaveLength(0);
+  });
+});
+
+describe('Buy by itself', () => {
+  it('is off unless the player turns it on', () => {
+    expect(buyAuto.value).toBe(false);
+  });
+  it('acts once per ranking, and again on the town a purchase reloads (same request, new town)', () => {
+    const a = town() as never, b = town() as never;
+    expect(autoTry(a, 'k')).toBe(true);
+    expect(autoTry(a, 'k')).toBe(false);
+    expect(autoTry(a, 'k2')).toBe(true);
+    expect(autoTry(b, 'k')).toBe(true);
   });
 });

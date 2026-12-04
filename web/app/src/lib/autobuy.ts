@@ -416,3 +416,22 @@ export function ownedText(r: BuyRow, buildings: { type: string }[]): string | nu
   const which = have <= 1 ? 'upgrade' : n >= have ? 'upgrade all' : `upgrade ${n}`;
   return `×${have} ${r.name} · ${which} to level ${r.level}${max ? ` of ${max}` : ''}`;
 }
+
+/** "Buy by itself" (4 Dec: Buy next should run by itself once the helper is in, with an option to apply it
+ *  automatically): what a finished ranking buys with no press. Only the top row of the ranking shown: it must pay back
+ *  (a gain above zero), be checked closely (not rough), have no skip note, and be one its Buy button can press now with
+ *  the stock paying for all of it (a group the stock pays only part of waits). Anything else buys nothing and says
+ *  why; the next ranking (after a harvest or a save) looks again. */
+export type AutoPick = { ok: true; row: BuyRow; buy: RowBuy } | { ok: false; why: string };
+export function autoPick(ranked: readonly BuyRow[], stock: Rm, ctx: BuyCtx): AutoPick {
+  const r = ranked[0];
+  if (!r) return { ok: false, why: 'nothing to buy' };
+  const name = r.label ?? r.name;
+  if (r.gain_h == null || !(r.gain_h > 0) || r.payback_h == null) return { ok: false, why: `the top purchase (${name}) does not pay back` };
+  if (r.rough) return { ok: false, why: `the top purchase (${name}) is still being checked` };
+  if (r.skip) return { ok: false, why: `the top purchase (${name}): ${r.skip}` };
+  const buy = rowBuy(r, stock, ctx);
+  if (buy.why) return { ok: false, why: `${name}: ${buy.why}` };
+  if (buy.of && buy.of.k < buy.of.n) return { ok: false, why: `${name}: your resources pay for ${buy.of.k} of the ${buy.of.n}` };
+  return { ok: true, row: r, buy };
+}

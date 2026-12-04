@@ -33,7 +33,9 @@ export interface BuyAsk { entries: BasketEntry[];
 
 const stockText = (c: Rm) => RES.map((r) => `${num(Math.floor(c[r] ?? 0))} ${RES_NAME[r]}`).join(', ');
 
-export function BuySheet({ h, control, ask: live, clash, onRemove, onStarted, onClose }: { h: Helper | null; control: BuyControl; ask: BuyAsk;
+export function BuySheet({ h, control, ask: live, clash, auto = false, onRemove, onStarted, onClose }: { h: Helper | null; control: BuyControl; ask: BuyAsk;
+  /** Buy by itself opened it: it confirms on its own once the helper's check passes (never on a refusal or a clash) */
+  auto?: boolean;
   /** why the basket cannot be bought as it is (lib/basket basketClash), or null */
   clash: string | null;
   /** take one entry out of the basket */
@@ -84,6 +86,13 @@ export function BuySheet({ h, control, ask: live, clash, onRemove, onStarted, on
   };
 
   const ok = check?.ok && !clash ? check : null;
+  // Buy by itself: the press of Yes, once, when the check passed
+  const autoSent = useRef(false);
+  useEffect(() => {
+    if (!auto || !ok || starting || jobId || error || autoSent.current) return;
+    autoSent.current = true;
+    void start();
+  }, [auto, ok, starting, jobId, error]);
   // the helper's prices per purchase (a tile built to level 3 is three checked steps of one purchase); places in words
   const priced = ok ? costsByItem(ok.steps, req.buys.length) : [];
   const shown = stepLines(req.buys, priced, map.value, ask.at);

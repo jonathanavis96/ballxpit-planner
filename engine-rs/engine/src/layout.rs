@@ -417,8 +417,19 @@ pub fn harvest_view_blds(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, base: &[Bld],
         .filter(|(i, _)| bit(&bmask, *i) && (h.bounces[*i] != 0 || h.took[*i] != 0 || h.bp[*i] != 0))
         .map(|(i, b)| json!({"id": b.id, "type": b.ty, "bounces": h.bounces[i], "took": h.took[i], "bp": h.bp[i]}))
         .collect();
-    let mut tr = json!({"buildings": traced, "collected": h.collected, "gold": h.gold, "wallBounces": h.wall_bounces,
-                        "clockStart": h.clock_start, "duration": h.duration});
+    // what every built tile of each resource held at launch, reached or not: the replay's "so far / available", so stock
+    // no worker reaches shows as missed instead of the harvest's own total (4 Dec, the maintainer); this traced harvest does
+    // not tick the town, so nothing regrows during it and the launch stock is all there is to take
+    let mut available: IndexMap<String, f64> = IndexMap::new();
+    for (i, r) in field.res.iter().enumerate() {
+        if let Some(r) = r {
+            if bit(&bmask, i) {
+                *available.entry(r.clone()).or_insert(0.0) += h.held[i].max(0) as f64;
+            }
+        }
+    }
+    let mut tr = json!({"buildings": traced, "collected": h.collected, "available": available, "gold": h.gold,
+                        "wallBounces": h.wall_bounces, "clockStart": h.clock_start, "duration": h.duration});
     if replay.is_some() {
         let tag = |s: i32| if s >= 0 { json!(l[s as usize].id) } else if s == BOTTOM { json!("bottom") } else { json!("wall") };
         let events: Vec<Value> = ev.iter().map(|&(t, w, s, k, a)| json!([t, w, tag(s), k, a])).collect();

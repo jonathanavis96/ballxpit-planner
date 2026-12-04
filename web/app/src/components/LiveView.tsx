@@ -1,7 +1,8 @@
 // The live game view: the game window as the player's helper sees it, a couple of pictures a second, only while this
 // panel is open and the page is visible (helper/live.py: nothing is captured between requests, and only the game's
 // own window, never the rest of the desktop). Pictures are kept as one object URL at a time and never stored.
-// The panel floats over every sheet: dragged by its bar, resized by its corner, its place and size kept in this browser.
+// The panel floats over every sheet: dragged by its bar, resized by its corner, its place and size kept in this browser;
+// its frame green while the game is open, red while it is closed (asked 4 Dec 2026).
 import { signal } from '@preact/signals';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { LiveInfo } from '../helper/client';
@@ -163,7 +164,7 @@ function LivePanel() {
     !visible ? 'Paused while this tab is hidden' : open === false ? 'The game is closed'
       : msg ? msg.replace(/^The helper said: /, '') : url ? 'Live' : 'Waiting for the first picture…';
   return (
-    <div class="live-panel" ref={box} role="region" aria-label="Live game window"
+    <div class={`live-panel${open == null ? '' : open ? ' is-open' : ' is-closed'}`} ref={box} role="region" aria-label="Live game window"
       style={place ? { left: `${place.x}px`, top: `${place.y}px`, width: `${place.w}px` } : { visibility: 'hidden', width: `${START_W}px` }}>
       <div class="live-head" tabIndex={0} title="Drag to move (or the arrow keys)" aria-label="Live game: drag, or press the arrow keys, to move it"
         onPointerDown={drag as never} onKeyDown={keys('move') as never}>

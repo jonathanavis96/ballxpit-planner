@@ -24,6 +24,21 @@ const kept = typeof localStorage === 'undefined' ? null : localStorage.getItem('
 export const rankBy = signal<RankBy>(kept === 'gain' ? 'gain' : 'payback');
 effect(() => { if (typeof localStorage !== 'undefined') localStorage.setItem('buyRank', rankBy.value); });
 
+/** "Buy by itself": when a ranking ends, its top purchase is bought through the helper with no press (lib/autobuy
+ *  autoPick, components/BuyNext). Off unless the player turns it on (kept in the browser). */
+export const buyAuto = signal<boolean>(typeof localStorage !== 'undefined' && localStorage.getItem('buyAuto') === '1');
+effect(() => { if (typeof localStorage !== 'undefined') localStorage.setItem('buyAuto', buyAuto.value ? '1' : '0'); });
+/** The rankings "Buy by itself" already acted on (per town as loaded, the request keys): each buys at most once,
+ *  refused or not. A purchase reloads the town (a new object), so its next ranking may buy again. */
+const tried = new WeakMap<Town, Set<string>>();
+export function autoTry(t: Town, key: string): boolean {
+  const k = tried.get(t) ?? new Set<string>();
+  tried.set(t, k);
+  if (k.has(key)) return false;
+  k.add(key);
+  return true;
+}
+
 export const STARTING: BuyNextProgress = { phase: 'base', done: 0, total: 0, what: '', elapsedMs: 0, leftMs: null, frac: 0, skipped: [], workers: 0 };
 
 /** The request for the town as the page has it now: its layout (an accepted or sent one is not in the save) and launch. */

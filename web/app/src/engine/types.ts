@@ -214,7 +214,9 @@ export interface HarvestViewResult extends RanOn {
     /** with opts.replayStock: by building id, units held at launch, capacity and resource; build points still needed */
     stock?: Record<number, { held: number; cap: number; res: string }>; need?: Record<number, number>;
     /** with opts.replayStock: each worker's speed at launch (world units / s) */
-    speed?: number[]; stockFrom?: 'model' | 'save' };
+    speed?: number[]; stockFrom?: 'model' | 'save';
+    /** by resource, what every built tile of it held at launch, reached or not (nothing regrows in this harvest) */
+    available?: Record<string, number> };
   /** the score's own harvest (its launches in the aim mode), now and with planned buildings built */
   mean: { stage1: HarvestSummary | null; stage2: HarvestSummary | null };
   /** 64 independent harvests in each aim mode: per-building bounces, hit shares, gold per harvest */

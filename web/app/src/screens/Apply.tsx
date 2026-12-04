@@ -85,15 +85,9 @@ export function Apply() {
         {!check ? <p class="muted">Checking the layout against your save…</p> : check.ok ? (
           nothing ? (
             <>
-              {proposal.value || keptFound.value ? (
-                <p>Your last search found another layout, but it is not in use yet, so there is nothing to write. {proposal.value ? 'Use it here, or look at it first.' : 'Look at it first, then use it.'}</p>
-              ) : searching.value ? (
-                <p>The search is still running. When it ends, press “Send to game and harvest” or “Put it in my save file” there.</p>
-              ) : (
-                <p>Your layout is the same as the save, so there is nothing to write yet. Find a better layout first, or move buildings yourself.</p>
-              )}
+              <p>{proposal.value || keptFound.value ? 'Your new layout is not in use yet.' : searching.value ? 'Still searching.' : 'Same as your save: nothing to write.'}</p>
               <div class="row">
-                {proposal.value ? <button type="button" class="btn btn-primary" onClick={() => acceptProposal(proposal.value!)}>Use the layout the search found</button> : null}
+                {proposal.value ? <button type="button" class="btn btn-primary" onClick={() => acceptProposal(proposal.value!)}>Use the new layout</button> : null}
                 <button type="button" class={proposal.value ? 'btn' : 'btn btn-primary'} onClick={() => go('optimise')}>{proposal.value || keptFound.value ? 'Look at it' : 'Find a better layout'}</button>
                 <button type="button" class="btn" onClick={() => go('town')}>Move buildings on the Town sheet</button>
               </div>
@@ -203,8 +197,11 @@ function HelperApply({ h, ok }: { h: Helper; ok: boolean }) {
   return (
     <section class="apply-helper" aria-labelledby="hp-h">
       <h2 id="hp-h">Send without harvesting{h.mock ? ' (simulated)' : ''}</h2>
-      <p>Save on the game PC: <code>{st.save_path}</code>, last written {when(st.save_mtime)}. The game is {st.game_running ? 'running (the helper closes it first)' : 'closed'}.
-        {' '}{st.cloud_synced == null ? 'The Steam Cloud check is turned off in the helper.' : st.cloud_synced ? 'Steam Cloud holds this file.' : 'Steam Cloud has not synced this file yet; the helper waits for it.'}</p>
+      <p class="hp-facts" title={st.save_path}>
+        <span class={st.game_running ? 'is-on' : 'is-off'}>{st.game_running ? 'Game open: closed first' : 'Game closed'}</span>
+        <span>{st.cloud_synced == null ? 'Steam Cloud check off' : st.cloud_synced ? 'Steam Cloud synced' : 'Waiting for Steam Cloud'}</span>
+        <span>Saved {when(st.save_mtime)}</span>
+      </p>
       {stale ? (
         <div class="confirm" role="alert">
           <p><b>The save on the game PC has changed since you loaded it here.</b> The helper always writes into the newest file, so the layout still applies, but scores and upgrades on these sheets describe the older save.</p>
@@ -213,9 +210,7 @@ function HelperApply({ h, ok }: { h: Helper; ok: boolean }) {
       ) : (
         <p><button type="button" class="btn btn-quiet" disabled={refreshing} onClick={refresh}>{refreshing ? 'Reading…' : 'Refresh from game'}</button></p>
       )}
-      {remote ? (remote.ok
-        ? <p class="muted">The helper checked this layout against the save on the game PC: {remote.moved?.length ?? 0} of {remote.n_buildings} buildings move.</p>
-        : <p class="error" role="alert">The helper refuses this layout for the save on the game PC: {remote.refused}</p>) : null}
+      {remote && !remote.ok ? <p class="error" role="alert">The helper refuses this layout for the save on the game PC: {remote.refused}</p> : null}
       {confirm === 'send' ? (
         <div class="confirm" role="alertdialog" aria-labelledby="cf-h" tabIndex={-1} ref={asked ? focusOnce : undefined}>
           <p id="cf-h"><b>Send this layout to the game?</b> The helper closes the game normally, waits for Steam Cloud, backs up the whole save folder, writes only the new positions, checks the file, starts the game and presses Continue.</p>

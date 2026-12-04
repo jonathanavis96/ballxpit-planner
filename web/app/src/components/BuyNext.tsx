@@ -1,17 +1,17 @@
 // Buy next: new buildings, upgrades and land in one ranked list (tools/buy_next.py, run by engine-rs in WebAssembly in its own
 // worker), the order of the next purchases, and per row the town before and after it.
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { BuyDetail, BuyNextProgress, BuyRow, BuyStep, Cell, Cost, MapInfo, Res } from '../engine';
 import type { MarketAdvice } from '../engine/engine-types';
 import { RES, RES_NAME } from '../lib/appdata';
-import { buyAll, buyCtx, ownedText, relaidMoves, rowBuy, type Rm, type RowBuy } from '../lib/autobuy';
+import { autoPick, buyAll, buyCtx, ownedText, relaidMoves, rowBuy, type Rm, type RowBuy } from '../lib/autobuy';
 import { basketClash, groupTitle, landPriced, shortTitle, stockAfter, type BasketEntry } from '../lib/basket';
 import { setDemoStock } from '../lib/autobuyDemo';
 import { nextGives } from '../lib/upgrades';
-import { buyCostText, buyPhaseText, buyTimeText, plainWhy, rankRows, requestKey, shortWhy, trapText } from '../lib/buynext';
-import { buyState, currentBuyRequest, ensureBuyNext, rankBy, stopBuyNext } from '../lib/buyStore';
+import { buyCostText, buyPhaseText, buyTimeText, holdIds, holdOrder, plainWhy, rankRows, requestKey, shortWhy, trapText } from '../lib/buynext';
+import { autoTry, buyAuto, buyState, currentBuyRequest, ensureBuyNext, rankBy, stopBuyNext } from '../lib/buyStore';
 import { costText, duration, num, num1 } from '../lib/format';
-import { helperStatus, map, readyHelper, reducedMotion, town } from '../state';
+import { helperJob, helperStatus, map, readyHelper, reducedMotion, town } from '../state';
 import { buyControl, BuySheet, type BuyAsk } from './BuyHelper';
 import { BuildingIcon, ResIcon, UIIcon } from './Icon';
 import { buyActions, rowStep, stepDetail, type BuyAction } from '../lib/buyActions';
@@ -36,6 +36,19 @@ function worthLine(vg: Record<string, number> | undefined): string | null {
   if (!vg) return null;
   const parts = RES.filter((r) => r !== 'kGold' && vg[r] != null).map((r) => `1 ${RES_NAME[r]} = ${num1(vg[r])} gold`);
   return parts.length ? parts.join(', ') : null;
+}
+
+/** "what the Market pays for what you make a day": the tooltip's numbers per resource (MarketAdvice.daily). */
+function dailyNote(m: MarketAdvice | null | undefined): string | null {
+  const d = m?.daily;
+  if (!d) return null;
+  const parts = RES.filter((r) => d[r] && d[r]!.price != null).map((r) => {
+    const x = d[r]!;
+    const sold = x.orders.reduce((a, q) => a + q, 0);
+    return `${RES_NAME[r]}: about ${num(x.units)} a day; selling ${num(sold)} a day earns the most, ${num1(x.price!)} gold a unit of what you make`;
+  });
+  const basis = m?.harvests != null && m?.days != null ? ` (${num(m.harvests)} harvests in ${num(m.days)} game days)` : '';
+  return parts.length ? `${parts.join('. ')}. A game day is a finished run${basis}. Each sale lowers the price; it recovers by half when a game day passes, not while the game is closed.` : null;
 }
 
 /** The Market: upgrade it first when that pays, then the sales that pay (MarketAdvice). Shown, never pressed. */
@@ -80,14 +93,23 @@ export function BuyNextPanel() {
   // while it runs: the ranking so far
   const out = view?.out ?? prog?.soFar;
   const skipped = view?.skipped ?? [], unchecked = view?.unchecked ?? [];
-  const rows = out ? rankRows(out.rows, rankBy.value) : [];
+  let rows = out ? rankRows(out.rows, rankBy.value) : [];
   perGold = out?.values?.kGold && out.values.kGold > 0 ? out.values.kGold : 1;
   const worth = worthLine(out?.values_gold);
+  // hand aim: the first answer stands while the rest are checked closely (out.rest), each row filled in where it is; the
+  // list is ranked again once at the end, and not while the pointer is on it (4 Dec, director: no jumping under the mouse)
+  const rest = !view && out?.rest ? out.rest : null;
+  const frozen = useRef<{ key: string; by: string; order: string[][] } | null>(null);
+  const [overList, setOverList] = useState(false);
+  if (frozen.current && (frozen.current.key !== key || frozen.current.by !== rankBy.value)) frozen.current = null;
+  if (rest && !frozen.current) frozen.current = { key, by: rankBy.value, order: rows.map((r) => holdIds(r)) };
+  if (frozen.current && !rest && !prog && !overList) frozen.current = null;
+  if (frozen.current) rows = holdOrder(rows, frozen.current.order, out?.rest?.was);
   const close = rows.filter((r) => !r.rough);
   // one ranked list (4 Dec: no "scored roughly" expander). While it runs: the closely checked rows, or while
   // there are none the best rough ones. When it is done: every row (helper aim checks every row closely; with hand aim
   // the rows only scored roughly come last, marked rough, and can be bought like the others)
-  const first = view && !prog ? rows : close.length ? close : rows.slice(0, STREAM);
+  const first = (view && !prog) || rest ? rows : close.length ? close : rows.slice(0, STREAM);
   // buying it through the helper on the game PC (lib/autobuy): each row's button, Buy all, and the sheet that asks first
   const h = readyHelper.value;
   const control = buyControl(h, helperStatus.value);
@@ -106,21 +128,30 @@ export function BuyNextPanel() {
   const priced = landPriced(basket);
   const left = stockAfter(stock, priced);
   const inBasket = new Set(basket.map((e) => e.key));
-  const fresh = () => { if (busy || info) { setBusy(false); setInfo(false); setSheet((n) => n + 1); } };
+  const fresh = () => { autoFrom.current = null; if (busy || info) { setBusy(false); setInfo(false); setSheet((n) => n + 1); } };
   const all = out && view && !prog ? buyAll(out, rows, ctx) : null;
   const allWhy = !all ? 'When the ranking is done' : all.items.length ? null : all.stop ? `${all.stop.label}: ${all.stop.why}` : 'Nothing to buy';
+  // a row as the basket holds it (a press, or Buy by itself)
+  const entryOf = (r: BuyRow, b: RowBuy): BasketEntry => ({
+    key: r.key, title: b.of ? groupTitle(r.label, b.of.k, b.of.n) : placeText(map.value, shortTitle(r.label ?? r.name)) || r.name,
+    items: b.items, moves: b.moves, cost: b.cost,
+    note: b.of && b.of.k < b.of.n ? `Your resources pay for ${b.of.k} of the ${b.of.n}; the rest wait for more.` : null,
+  });
+  // Buy by itself (lib/buyStore buyAuto): the sheet it opened confirms on its own; any press of the player's is theirs
+  const [autoGo, setAutoGo] = useState(false);
+  const [autoWhy, setAutoWhy] = useState<string | null>(null);
+  // the town Buy by itself bought on: its job's sheet stays until that town's purchase reloads the town (review of #258)
+  const autoFrom = useRef<typeof t | null>(null);
   const pressRow = (r: BuyRow, b: RowBuy) => {
+    setAutoGo(false);
     if (control !== 'ready') { setBusy(false); setInfo(true); setSheet((n) => n + 1); return; }
     fresh();
     if (inBasket.has(r.key)) { setBasket(basket.filter((e) => e.key !== r.key)); return; }
-    setBasket([...basket, {
-      key: r.key, title: b.of ? groupTitle(r.label, b.of.k, b.of.n) : placeText(map.value, shortTitle(r.label ?? r.name)) || r.name,
-      items: b.items, moves: b.moves, cost: b.cost,
-      note: b.of && b.of.k < b.of.n ? `Your resources pay for ${b.of.k} of the ${b.of.n}; the rest wait for more.` : null,
-    }]);
+    setBasket([...basket, entryOf(r, b)]);
   };
   const pressAll = () => {
     if (!all) return;
+    setAutoGo(false);
     if (control !== 'ready') { setBusy(false); setInfo(true); setSheet((n) => n + 1); return; }
     fresh();
     setBasket([{
@@ -129,14 +160,32 @@ export function BuyNextPanel() {
         all.stop ? `Stops before “${all.stop.label}”: ${all.stop.why}.` : ''].filter(Boolean).join(' ') || null,
     }]);
   };
-  const closeSheet = () => { setBasket([]); setBusy(false); setInfo(false); };
+  const closeSheet = () => { setBasket([]); setBusy(false); setInfo(false); setAutoGo(false); autoFrom.current = null; };
+  // Buy by itself: once per finished ranking (not one stopped early), with a helper that can buy, nothing else on the
+  // sheet and no helper job running: the top row, as autoPick allows it, goes into the basket and the sheet buys it
+  // after the helper's own check of the save (the same check and refusals as a press of Buy)
+  const ended = !!(s && view && !prog && !view.stopped);
+  const running = !!(helperJob.value && !helperJob.value.over);
+  useEffect(() => {
+    if (!buyAuto.value || !ended || !s || control !== 'ready' || running) return;
+    // its own finished job's sheet gives way once the town it bought on is gone (the purchase reloaded it)
+    if (busy && autoFrom.current && autoFrom.current !== s.town) { autoFrom.current = null; setBusy(false); setAutoGo(false); return; }
+    if (basket.length || busy || info) return;
+    if (!autoTry(s.town, s.key)) return;
+    const p = autoPick(rows, stock, ctx);
+    if (!p.ok) { setAutoWhy(p.why); return; }
+    setAutoWhy(null);
+    setBasket([entryOf(p.row, p.buy)]);
+    setAutoGo(true);
+    setSheet((n) => n + 1);
+  }, [buyAuto.value, ended, s?.town, s?.key, control, running, basket.length, busy, info]);
   const ask: BuyAsk = { entries: priced, relaid, at: ctx.at };
   const clash = priced.length ? basketClash(priced, stock, ctx, map.value, relaid) : null;
   const trap = out ? trapText(out, t, map.value) : null;
   const item = (r: BuyRow, i: number) => (
     <BuyItem key={r.key} r={r} i={i} open={open === r.key} onToggle={() => setOpen(open === r.key ? null : r.key)}
       detail={view?.details[r.key]} waiting={!view} mapInfo={map.value} baseCells={view?.baseCells ?? null}
-      buy={rowBuy(view && !prog && r.rough ? { ...r, rough: false } : r, left, ctx)} added={inBasket.has(r.key)} onBuy={pressRow} owned={ownedText(r, t.buildings)}
+      buy={rowBuy(view && !prog && r.rough ? { ...r, rough: false } : r, left, ctx)} added={inBasket.has(r.key)} onBuy={pressRow} owned={ownedText(r, t.buildings)} checking={!!rest && !!r.rough}
       have={r.type ? t.buildings.filter((b) => b.type === r.type).length : 0} />
   );
   return (
@@ -144,6 +193,10 @@ export function BuyNextPanel() {
       <div class="rec-head">
         <h2 id="buy-h">Buy next</h2>
         <div class="buy-head-acts">
+          <label class="buy-auto" title="When a ranking ends, its top purchase is bought through the helper on your game PC, if it pays back and you can afford it. Off by default.">
+            <input type="checkbox" role="switch" checked={buyAuto.value} onChange={(e) => { const on = (e.currentTarget as HTMLInputElement).checked; buyAuto.value = on; setAutoWhy(null); if (!on) setAutoGo(false); }} />
+            <span>Buy by itself</span>
+          </label>
           {!prog && <button type="button" class="btn btn-s" onClick={() => ensureBuyNext(true)}>{s ? 'Run again' : 'Run'}</button>}
           {out && (
             <button type="button" class="btn btn-s btn-primary buy-all" disabled={!!allWhy} title={allWhy ?? 'Buys every recommended purchase you can afford, in order, through the helper on your game PC'}
@@ -151,8 +204,8 @@ export function BuyNextPanel() {
           )}
         </div>
       </div>
-      {(basket.length > 0 || busy || (info && control !== 'ready')) && <BuySheet key={sheet} h={h} control={control} ask={ask} clash={clash}
-        onRemove={(k) => setBasket(basket.filter((e) => e.key !== k))} onStarted={() => { setBusy(true); setBasket([]); }} onClose={closeSheet} />}
+      {(basket.length > 0 || busy || (info && control !== 'ready')) && <BuySheet key={sheet} h={h} control={control} ask={ask} clash={clash} auto={autoGo && buyAuto.value}
+        onRemove={(k) => setBasket(basket.filter((e) => e.key !== k))} onStarted={() => { setBusy(true); setBasket([]); if (autoGo) autoFrom.current = s?.town ?? null; }} onClose={closeSheet} />}
       <div class="buy-by">
         <span id="buy-by-l">Rank by</span>
         <div class="seg" role="radiogroup" aria-labelledby="buy-by-l">
@@ -163,7 +216,9 @@ export function BuyNextPanel() {
           ))}
         </div>
       </div>
-      <p class="hint">{worth ? `Counted as gold by how much you still need them${out?.market ? ' and what the Market pays' : ''}: ${worth}.` : 'Wheat, wood and stone count as gold, by how much you need them.'}</p>
+      <p class="hint" title={dailyNote(out?.market_advice) ?? undefined}>{worth ? `Counted as gold by how much you still need them${out?.market_advice?.daily ? ` and what the Market pays for what you make a day (assumes ~${num1(out.market_advice.harvests_a_day ?? 0)} harvests a day)` : out?.market ? ' and what the Market pays' : ''}: ${worth}.` : 'Wheat, wood and stone count as gold, by how much you need them.'}</p>
+      {buyAuto.value && control !== 'ready' && <p class="buy-note" role="note">Buy by itself needs the helper on your game PC.</p>}
+      {buyAuto.value && control === 'ready' && autoWhy && <p class="buy-note" role="status">Buy by itself bought nothing: {autoWhy}.</p>}
       {prog && <Working key={s!.key} p={prog} onStop={stopBuyNext} />}
       {s?.error && <p class="error" role="alert">{s.error} <button type="button" class="btn btn-s" onClick={() => ensureBuyNext(true)}>Try again</button></p>}
       {s?.stoppedEmpty && <p class="buy-note" role="status">Stopped before anything was scored.</p>}
@@ -179,7 +234,8 @@ export function BuyNextPanel() {
               <div class="buy-main buy-head" aria-hidden="true">
                 <span /><span>Purchase</span><span>Cost</span><span class="buy-gain">Gain an hour, in gold</span><span class="buy-pay">Pays back in</span><span>Can you buy it?</span>
               </div>
-              <ol class="buy-rank">{first.map(item)}</ol>
+              {rest && <p class="buy-note" role="status">Checking the other {rest.total} closely: {rest.done} done. The list keeps its order until then.</p>}
+              <ol class="buy-rank" onPointerEnter={() => setOverList(true)} onPointerLeave={() => setOverList(false)}>{first.map(item)}</ol>
             </>
           ) : <p class="muted">{prog || view?.stopped ? 'Nothing worth buying found yet.' : 'Nothing you can buy would bring in more right now.'}</p>}
           {out.order.length > 0 && <Order key={out.order.map((x) => x.key).join()} steps={out.order} rows={out.rows} details={view?.details ?? null} mapInfo={map.value} baseCells={view?.baseCells ?? null} />}
@@ -248,9 +304,11 @@ function Working({ p, onStop }: { p: BuyNextProgress; onStop: () => void }) {
   );
 }
 
-function BuyItem({ r, i, open, onToggle, detail, waiting, mapInfo, baseCells, buy, added, onBuy, owned, have }: { r: BuyRow; i: number; open: boolean; onToggle: () => void; detail?: BuyDetail; owned: string | null;
+function BuyItem({ r, i, open, onToggle, detail, waiting, mapInfo, baseCells, buy, added, onBuy, owned, have, checking }: { r: BuyRow; i: number; open: boolean; onToggle: () => void; detail?: BuyDetail; owned: string | null;
   /** in the basket: the button reads Added and a press takes it out */
   added: boolean;
+  /** hand aim: the row is still being checked closely (out.rest) */
+  checking?: boolean;
   /** how many of the row's building the town has (the count on the row's left; an upgrade row's title says it) */
   have: number;
   waiting: boolean; mapInfo: MapInfo | null; baseCells: Record<number, Cell[]> | null; buy: RowBuy; onBuy: (r: BuyRow, b: RowBuy) => void }) {
@@ -277,7 +335,9 @@ function BuyItem({ r, i, open, onToggle, detail, waiting, mapInfo, baseCells, bu
         </span>
         <span class="buy-cost" title="What it costs">{buyCostText(r.cost as Cost)}</span>
         <span class="buy-gain" title="How much more your town makes an hour with it, in gold (wheat, wood and stone at the values above)"><b>{signedGain(r.gain_h ?? 0)}</b><small>/h</small>
-          {r.rough && <small class="buy-today" title="Scored roughly, on the layout as it is: with hand aim only the best purchases get the closer check">rough</small>}</span>
+          {r.rough && (checking
+            ? <small class="buy-today is-checking" title="Scored roughly for now: its closer check is running">checking…</small>
+            : <small class="buy-today" title="Scored roughly, on the layout as it is: its closer check did not finish">rough</small>)}</span>
         <span class="buy-pay" title="How long it takes to earn back its cost">{r.payback_h == null ? 'never' : r.payback_h <= 0 ? 'at once' : duration(r.payback_h)}<small class="narrow"> to pay back</small></span>
         <span class={`tag ${r.afford_now ? 'tag-afford' : 'tag-short'}`}>{affordText(r)}</span>
       </button>
@@ -335,6 +395,8 @@ function Detail({ r, d, mapInfo, baseCells }: { r: BuyRow; d: BuyDetail; mapInfo
         <Actions acts={acts} />
         <ul class="buy-facts">
           {r.gain_now_h !== undefined && <li>Without moving anything: {signedGain(r.gain_now_h)}/h</li>}
+          {/* the re-layout's own gain is never in the row's (buynext.rs relaid: the base re-laid over the same buildings) */}
+          {r.relayout_alone_h != null && r.relayout_alone_h > 0.05 && <li>Moving those buildings without buying it: {signedGain(r.relayout_alone_h)}/h, not counted in its gain</li>}
           {r.upgrade_gain_h !== undefined && <li>Upgrading the same tiles instead: {signedGain(r.upgrade_gain_h)}/h</li>}
           {r.why && <li>{placeText(mapInfo, plainWhy(r.why))}</li>}
           {r.staff && <li>Worked by <b>{r.staff}</b>{r.type === 'kGoldMine' ? `: stays home from the harvest (costs ${num1(r.staff_loss_h ?? 0)}/h, the least of the idle characters)` : ' (still harvests)'}</li>}

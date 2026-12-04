@@ -6,7 +6,7 @@ import { mockHelper, realHelper, type HelperStatus } from '../helper/client';
 import { setDemoStock } from './autobuyDemo';
 import type { BuyNextOut, BuyRow, BuyStep } from '../engine/types';
 import type { Move } from '../engine/engine-types';
-import { buyAll, buyFlags, buyHeading, dismantleText, missingText, netText, relaidMoves, requestOf, rowBuy, rowItems, type BuyCtx } from './autobuy';
+import { autoPick, buyAll, buyFlags, buyHeading, dismantleText, missingText, netText, relaidMoves, requestOf, rowBuy, rowItems, type BuyCtx } from './autobuy';
 
 const ctx: BuyCtx = {
   level: (id) => ({ 5: 1, 6: 1, 7: 2, 40: 2 } as Record<number, number>)[id],
@@ -317,5 +317,33 @@ describe('nextGives: the next level in a few words', () => {
     const { nextGives } = await import('./upgrades');
     expect(nextGives('kDenseWheat', 1)).toMatch(/^Each holds \d+ instead of \d+ and grows back every [\d.]+ min instead of [\d.]+ min$/);
     expect(nextGives('kDenseWheat', 99)).toBe('');
+  });
+});
+
+describe('autoPick: what Buy by itself buys', () => {
+  const up = (p: Partial<BuyRow>) => row({ key: 'upgrade:12', id: 12, type: 'kClinic', name: 'Clinic', label: 'Upgrade the Clinic', cost: { kGold: 500 }, gain_h: 20, payback_h: 25, ...p });
+  it('the top row when it pays back and the stock pays for it', () => {
+    const p = autoPick([up({}), up({ key: 'upgrade:13', id: 13 })], { kGold: 600 }, ctx);
+    expect(p.ok && p.row.key).toBe('upgrade:12');
+    expect(p.ok && p.buy.items).toEqual([{ kind: 'upgrade', id: 12, type: 'kClinic', cost: { kGold: 500 } }]);
+  });
+  it('never a lower row: the top one short of resources buys nothing', () => {
+    const p = autoPick([up({ cost: { kGold: 900 } }), up({ key: 'upgrade:13', id: 13, cost: { kGold: 10 } })], { kGold: 600 }, ctx);
+    expect(p.ok).toBe(false);
+    expect(!p.ok && p.why).toContain('Upgrade the Clinic');
+  });
+  it('nothing that does not pay back, is rough, or has a skip note', () => {
+    expect(autoPick([up({ gain_h: 0, payback_h: null })], { kGold: 600 }, ctx).ok).toBe(false);
+    expect(autoPick([up({ gain_h: -3 })], { kGold: 600 }, ctx).ok).toBe(false);
+    expect(autoPick([up({ rough: true })], { kGold: 600 }, ctx).ok).toBe(false);
+    expect(autoPick([up({ skip: 'upgrading the same tile brings more' })], { kGold: 600 }, ctx).ok).toBe(false);
+    expect(autoPick([], { kGold: 600 }, ctx)).toEqual({ ok: false, why: 'nothing to buy' });
+  });
+  it('a group only when the stock pays for all of it', () => {
+    const g = (stock: number) => autoPick([row({ key: 'upgrades:kWheatField:3', id: 5, ids: [5, 6, 7], count: 3, type: 'kWheatField', name: 'Wheat Field', cost: { kGold: 20 }, gain_h: 5, payback_h: 12 })], { kGold: stock }, ctx);
+    expect(g(60).ok).toBe(true);
+    const part = g(45);
+    expect(part.ok).toBe(false);
+    expect(!part.ok && part.why).toContain('2 of the 3');
   });
 });

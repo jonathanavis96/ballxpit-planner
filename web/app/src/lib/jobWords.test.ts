@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { JobStep } from '../helper/client';
-import { aboutTime, currentWords, doneSign, secondsLeft, stagesOf, stepWords } from './jobWords';
+import { aboutTime, currentWords, doneSign, handsOffFor, secondsLeft, stagesOf, stepWords } from './jobWords';
 
 const done = (...names: string[]): JobStep[] => names.map((name) => ({ name, ok: true, detail: '' }));
 describe('a helper job in words', () => {
@@ -55,6 +55,7 @@ describe('the stages of a run', () => {
     expect(secondsLeft({ kind: 'harvest', status: 'running', steps: [{ name: 'launch', ok: true, detail: '', at: 50 }] }, 60)).toBe(21);
     expect(secondsLeft(run('now'), 0)).toBe(203);
     expect([aboutTime(203), aboutTime(83), aboutTime(33), aboutTime(3)]).toEqual(['about 3 minutes', 'about 1 minute', 'about 40 seconds', 'about 5 seconds']);
+    expect([handsOffFor(44.2), handsOffFor(0), handsOffFor(89), handsOffFor(130), handsOffFor(180)]).toEqual(['~45 s', '~1 s', '~89 s', '~2 min 10 s', '~3 min']);
   });
 });
 

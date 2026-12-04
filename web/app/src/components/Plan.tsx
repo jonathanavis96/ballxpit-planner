@@ -64,11 +64,13 @@ export type SaveCheck = () => Promise<Map<number, [number, number, number]>>;
 /** One step at a time: the map lights the building and where it goes and plays the step's moves, a big Next goes on,
  *  "Step 7 of 31" and a bar show the way, and a few words say why. With the helper: "Check my game" reads the save and
  *  says which step it is at. */
-export function StepGuide({ map, base, steps, groups, reasons, overlays, active, setActive, check, shortest }: {
+export function StepGuide({ map, base, steps, groups, reasons, overlays, active, setActive, check, shortest, autoplay = true }: {
   map: MapInfo; base: BuildingView[]; steps: MoveStep[]; groups: StepGroup[]; reasons: string[]; overlays: Overlays;
   active: number; setActive: (g: number) => void; check?: SaveCheck | null;
   /** no order has fewer moves (the engine proved it) */
   shortest?: boolean;
+  /** opened at step 1, play every step in turn (off: only the first plays) */
+  autoplay?: boolean;
 }) {
   const clock = useClock(steps.length, reducedMotion.value ? 1000 : 0.85);
   const n = groups.length;
@@ -85,17 +87,42 @@ export function StepGuide({ map, base, steps, groups, reasons, overlays, active,
     clock.play(endOf(i));
   };
   const [all, setAll] = useState(false);
+  /** the step the playing clock last put up (any other is the player's pick: it stops Play all) */
+  const fromClock = useRef(-1);
   // a step chosen (Next, Back, the list): its moves play; opened, the first plays by itself
-  useEffect(() => { if (!all) show(cur); }, [cur]);
+  useEffect(() => {
+    if (all) {
+      if (cur === fromClock.current) return;
+      taken.current = true;
+      setAll(false);
+    }
+    show(cur);
+  }, [cur]);
+  // opened at the start, every step plays in turn once the guide is in view (asked 4 Dec 2026); Next, Back or the list
+  // take over at once
+  const root = useRef<HTMLDivElement>(null);
+  const taken = useRef(false);
+  const curNow = useRef(cur);
+  curNow.current = cur;
+  useEffect(() => {
+    if (!autoplay || reducedMotion.value || cur !== 0 || n < 2) return;
+    const start = () => { if (!taken.current && curNow.current === 0) playAll(); };
+    const el = root.current;
+    if (!el || typeof IntersectionObserver === 'undefined') { start(); return; }
+    // its bar (the step, Next) in view: the whole guide may be taller than the screen
+    const io = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) { io.disconnect(); start(); } }, { threshold: 0.6 });
+    io.observe(el.querySelector('.guide-bar') ?? el);
+    return () => io.disconnect();
+  }, []);
   // "Play all": the steps follow the clock
   useEffect(() => {
     if (!all) return;
     if (!clock.playing) { setAll(false); setActive(n); return; }
     const g = groupOf(groups, Math.min(Math.floor(clock.t), steps.length - 1));
-    if (g >= 0 && g !== cur) setActive(g);
+    if (g >= 0 && g !== cur) { fromClock.current = g; setActive(g); }
   }, [clock.t, clock.playing, all]);
-  const go = (i: number) => { setAll(false); setActive(Math.max(0, Math.min(n, i))); if (i === cur) show(cur); };
-  const playAll = () => { setAll(true); clock.set(groups[0]?.units[0] ?? 0); clock.play(steps.length); setActive(0); };
+  const go = (i: number) => { taken.current = true; setAll(false); setActive(Math.max(0, Math.min(n, i))); if (i === cur) show(cur); };
+  const playAll = () => { fromClock.current = 0; setAll(true); clock.set(groups[0]?.units[0] ?? 0); clock.play(steps.length); setActive(0); };
 
   const [saved, setSaved] = useState<{ busy?: boolean; text?: string; error?: string; to?: number } | null>(null);
   const runCheck = async () => {
@@ -124,7 +151,7 @@ export function StepGuide({ map, base, steps, groups, reasons, overlays, active,
   const g = groups[cur];
   const pct = n ? Math.round((Math.min(cur + (done ? 0 : 1), n) / n) * 100) : 100;
   return (
-    <div class="guide" role="group" tabIndex={0} onKeyDown={onKey as never} aria-label="Step by step. The arrow keys go a step back or forward.">
+    <div class="guide" ref={root} role="group" tabIndex={0} onKeyDown={onKey as never} aria-label="Step by step. The arrow keys go a step back or forward.">
       <div class="guide-bar">
         <div class="guide-head">
           <span class="guide-count" aria-live="polite">{done ? <b>All {n} steps done</b> : <>Step <b>{cur + 1}</b> of {n}</>}</span>
@@ -170,7 +197,9 @@ export function StepList({ groups, active, onPick, steps, top }: { groups: StepG
   /** show this many, the rest on a click (all while one past them is active) */
   top?: number }) {
   const [all, setAll] = useState(false);
-  const n = top == null || all || active >= top ? groups.length : Math.min(top, groups.length);
+  // the first `top`, and the current step under them when it is further on (playing, or picked on the map)
+  const n = top == null || all ? groups.length : Math.min(top, groups.length);
+  const extra = n < groups.length && active >= n && active < groups.length ? active : -1;
   const ref = useRef<HTMLOListElement>(null);
   useEffect(() => {
     // the current move into view inside the list, which scrolls by itself: never the page (scrollIntoView would
@@ -184,8 +213,8 @@ export function StepList({ groups, active, onPick, steps, top }: { groups: StepG
   }, [active]);
   return (
     <ol class="step-list" ref={ref}>
-      {groups.slice(0, n).map((g, i) => (
-        <li key={i} data-i={i} class={`${i === active ? 'is-active' : ''} ${i < active ? 'is-done' : ''} kind-${g.kind}`}>
+      {groups.slice(0, n).map((g, i) => [g, i] as const).concat(extra >= 0 ? [[groups[extra], extra] as const] : []).map(([g, i]) => (
+        <li key={i} data-i={i} class={`${i === active ? 'is-active' : ''} ${i < active ? 'is-done' : ''} ${i === extra && extra > n ? 'is-jump' : ''} kind-${g.kind}`}>
           <button type="button" onClick={() => onPick(i)} aria-current={i === active ? 'step' : undefined}>
             <span class="step-badge">{i + 1}</span>
             <span class="step-text">{g.text}</span>
@@ -241,6 +270,7 @@ export function BeforeAfter({ map, before, after, beforeRel, afterRel, overlays,
       <span class="compare-tag is-right" style={{ opacity: split < 0.88 ? 1 : 0 }}>{labels[1]}</span>
       <div class={`compare-handle${touched ? '' : ' is-fresh'}`} style={{ left: `${split * 100}%` }}>
         <span class="compare-grip"><UIIcon name="slider" /></span>
+        {touched ? null : <span class="compare-hint" aria-hidden="true">Drag</span>}
       </div>
       <input class="compare-range" type="range" min={0} max={100} step={1} value={Math.round(split * 100)}
         aria-label={`Wipe between ${labels[0]} (left) and ${labels[1]} (right)`}

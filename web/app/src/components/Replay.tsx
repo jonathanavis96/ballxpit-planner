@@ -84,9 +84,10 @@ export function HarvestTally({ ev, before, after, settled, action }: {
   );
 }
 
-/** What the figures under each replay count: so far / by the end of this one harvest. */
+/** What the figures under each replay count: so far / what the tiles hold at launch (wheat, wood, stone: every tile,
+ *  reached or not, so stock no worker reaches shows as missed); gold and build points: so far / by the end. */
 function CounterKey() {
-  return <p class="counter-key"><b>so far</b> / by the end</p>;
+  return <p class="counter-key"><b>so far</b> / what the tiles hold (gold, build points: by the end)</p>;
 }
 
 const RES_ORDER: [string, string][] = [['kWheat', 'wheat'], ['kWood', 'wood'], ['kStone', 'stone'], ['kGold', 'gold'], ['bp', 'build points']];
@@ -141,10 +142,15 @@ export function HarvestReplayView({ map, sides, overlays, gain, onNext }: {
                   selected={selected.value} onSelect={(id) => { selected.value = id; }} label={`${s.label}: the harvest replayed`} />
                 <dl class="counters">
                   {RES_ORDER.map(([k, label]) => {
-                    const total = k === 'kGold' ? s.rep.totals.gold : k === 'bp' ? s.rep.totals.bp : s.rep.totals.collected[k] ?? 0;
+                    const end = k === 'kGold' ? s.rep.totals.gold : k === 'bp' ? s.rep.totals.bp : s.rep.totals.collected[k] ?? 0;
+                    const avail = k === 'kGold' || k === 'bp' ? undefined : s.rep.available?.[k];
+                    const total = avail ?? end;
                     if (!total && !f.got[k]) return null;
+                    const why = avail == null
+                      ? `${num1(end)} by the end of this harvest`
+                      : `${num1(avail)} on the tiles at launch, reached or not; ${num1(end)} by the end of this harvest, ${num1(Math.max(0, avail - end))} left on them`;
                     return (
-                      <div key={k} class={f.got[k] ? 'is-live' : ''} title={`${label}: ${num1(f.got[k] ?? 0)} gathered so far, ${num1(total)} by the end of this harvest`}>
+                      <div key={k} class={f.got[k] ? 'is-live' : ''} title={`${label}: ${num1(f.got[k] ?? 0)} gathered so far, ${why}`}>
                         <dt><ResIcon res={k} size={16} /> <span class="counter-name">{label}</span></dt>
                         <dd><b>{num1(f.got[k] ?? 0)}</b><span class="of"> / {num1(total)}</span></dd>
                       </div>

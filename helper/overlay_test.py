@@ -89,9 +89,13 @@ class OverlayTests(unittest.TestCase):
         self.assertIsNone(self.state())
         self.game.current = job()
         st = self.state()
-        self.assertEqual((st["title"], st["line"]), ("Aiming", "Step 9 of 12"))
+        # what comes next, in words: never "Step 9 of 12"
+        self.assertEqual((st["title"], st["line"]), ("Aiming", "Next: Launching"))
+        self.assertNotRegex(st["line"], r"\d")
         self.assertEqual((st["count"], st["unit"]), ("36", "seconds left"))
-        self.assertIn("don't touch", st["note"])
+        self.assertIn("Hands off", st["note"])
+        self.assertEqual(overlay.next_words(steps.plan("harvest"), 12, 12), "Last step")
+        self.assertEqual(overlay.next_words([], 0, 0), "")
         self.game.current = job(now="launch", left=30)
         self.assertIn("hides", self.state()["line"])
 
