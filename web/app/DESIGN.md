@@ -66,11 +66,13 @@ grid in `src/lib/icons.ts`); none of the game's art, logo or lettering is used.
 
 The mark (favicon, the helper's .exe and tray icon) is a gold ball over the pit, off a bounce from a house on the town's
 ledge, drawn pixel for pixel at 16, 24 and 32 (`scripts/brand-art.py` writes every size; larger files are whole-number
-enlargements). The tray adds a state dot: green while the planner is connected, ember while a job runs. The share picture
-(`public/og.png`, `scripts/og-image.ts`) is the mark, the name and one line beside a tilted town of the same glyphs. The
-same script draws it in each shape the platforms ask for, every file under 300 KB: `og.png` 1200 x 630 (og:image, 1.91:1),
-`og-x.png` 1200 x 600 (twitter:image, X's 2:1 large card), `og-square.png` 1200 x 1200 (a second og:image, for the square
-crop of chat apps) and `og-512.png` 512 x 512 (a third, the mark large over the name, for small thumbnails).
+enlargements). The tray adds a state dot: green while the planner is connected, ember while a job runs. The share
+picture (`public/og.png`, `scripts/og-image.ts`) is the mark, the name and one line, centred above a tilted town of the
+same glyphs: the middle 630 x 630 holds all three, so a chat app's square crop still reads (`og-x.png` keeps them beside
+the town). The same script draws it in each shape the platforms ask for, every file under 300 KB: `og.png` 1200 x 630
+(og:image, 1.91:1), `og-x.png` 1200 x 600 (twitter:image, X's 2:1 large card), `og-square.png` 1200 x 1200 and
+`og-512.png` 512 x 512 (the mark large over the name), both served untagged for a card that asks by URL. Only `og.png`
+is an og:image: Discord shows two or more as a gallery.
 
 Dark is the identity; there is no light theme.
 

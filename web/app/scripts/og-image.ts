@@ -1,8 +1,8 @@
 // The site's share pictures (Open Graph, X, chat apps), one per shape the platforms ask for, all in web/app/public:
-//   og.png         1200 x 630   og:image (Facebook, LinkedIn, Teams, Discord, Slack: 1.91:1)
+//   og.png         1200 x 630   the one og:image (Facebook, LinkedIn, Teams, Discord, Slack: 1.91:1), centred for a square crop
 //   og-x.png       1200 x 600   twitter:image (X's summary_large_image card: 2:1)
-//   og-square.png  1200 x 1200  a second og:image (WhatsApp, iMessage, Telegram show a square crop)
-//   og-512.png     512 x 512    a third og:image for small cards (thumbnails beside the link)
+//   og-square.png  1200 x 1200  served, untagged: a square for any card that asks by URL
+//   og-512.png     512 x 512    served, untagged: the mark large over the name, for thumbnails
 //   npx tsx scripts/og-image.ts [--html DIR]      (from web/app; needs npm ci and a Playwright Chromium)
 // Our own art only: the mark from scripts/brand-art.py (public/icon-512.png) and a town drawn from the site's own pixel
 // glyphs (src/lib/icons.ts), with a ball's bounce path through it. Nothing from the game. Each file stays under 300 KB
@@ -94,7 +94,17 @@ function town(): string {
 
 type Shape = { file: string; w: number; h: number; css: string };
 const SHAPES: Shape[] = [
-  { file: 'og.png', w: 1200, h: 630, css: '' },
+  {
+    // centred: the mark and the name stay inside the middle 630 x 630, so a chat app's square crop still reads
+    file: 'og.png', w: 1200, h: 630,
+    css: `.copy { left: 0; right: 0; width: auto; top: 44px; bottom: auto; align-items: center; justify-content: flex-start; text-align: center; }
+      .mark { width: 120px; height: 120px; margin-bottom: 28px; }
+      p.line { max-width: 560px; margin-top: 20px; }
+      p.foot { position: fixed; left: 0; right: 0; bottom: 22px; margin: 0; }
+      .stage { left: 250px; right: auto; top: 388px; width: 700px; height: 300px; perspective: 1100px; }
+      .board { transform: rotateX(54deg) rotateZ(-7deg); transform-origin: 50% 0; }
+      .rim { height: 150px; background: linear-gradient(transparent, rgba(14,10,7,0.96) 75%); }`,
+  },
   {
     file: 'og-x.png', w: 1200, h: 600,
     css: '.stage { top: 26px; } .mark { width: 120px; height: 120px; margin-bottom: 32px; }',
