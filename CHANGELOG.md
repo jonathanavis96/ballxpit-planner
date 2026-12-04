@@ -1,0 +1,141 @@
+# Changelog
+
+Each helper release is a tag `vX.Y.Z` with `ballxpit-helper.exe` and its SHA-256 on the
+[Releases](https://github.com/jonathanavis96/ballxpit-planner/releases) page; the site is deployed from the same code.
+The helper updates itself, so you only ever need the latest. Newest first.
+
+## v0.2.29 (4 Dec 2026)
+
+- Harvest mode opens about 8x faster: the fixed frame time is set before the Harvest button is pressed.
+- Auto-harvest is one switch in the top bar.
+- New icon, favicon set and share image.
+
+## v0.2.28 (4 Dec 2026)
+
+- Record this harvest (opt-in): a video, the helper's memory trace and a replay check of the harvest.
+- Hand aim: the launch may stand anywhere when the save carries it.
+
+## v0.2.27 (4 Dec 2026)
+
+- Find a better layout runs on the helper's native engine when a helper is connected (WebAssembly in the browser
+  without one).
+- One-click Buy, Upgrade and Buy all, written into the save as the game writes a purchase.
+
+## v0.2.26 (4 Dec 2026)
+
+- Fast harvest: an optional fixed frame time that plays the harvest about 8x faster.
+- The result shows the harvest replay first, with a rolling counter.
+
+## v0.2.25 (4 Dec 2026)
+
+- Errors in plain words, with Report a bug on a helper job that stopped.
+
+## v0.2.24 (4 Dec 2026)
+
+- The written aim: the helper launches at exactly the planned angle.
+- The save on the site follows the game's own saves.
+- A 30-minute search; the full building list.
+- Gatherer's Hut scored on one exact run in helper aim.
+
+## v0.2.23 (4 Dec 2026)
+
+- Buy next on the site.
+
+## v0.2.22 (4 Dec 2026)
+
+- Who to play next, ranked by the engine, with run pictures.
+- Buy next faster.
+
+## v0.2.21 (4 Dec 2026)
+
+- The game's own rule for a red aim preview; a memory check before a harvest.
+
+## v0.2.20 (4 Dec 2026)
+
+- Helper aim is one exact run everywhere; re-roll advice for workstation upgrades.
+
+## v0.2.19 (4 Dec 2026)
+
+- Staffing: who works each mine, and the worker order.
+- The browser search builds the Fortress before the other sites.
+- Buy next's move order, Upgrades income, the demo forecast and the gold slider all come from the Rust engine.
+- Guild Hall re-roll advice.
+
+## v0.2.18 (4 Dec 2026)
+
+- A faster harvest job; New layout + harvest starts earlier.
+
+## v0.2.17 (4 Dec 2026)
+
+- The helper aims at exactly the planned angle.
+- One exact harvest in every helper-aim search; one number per aim mode.
+
+## v0.2.16 (4 Dec 2026)
+
+- The shortest proven move order, with a step-by-step guide on the result, Apply and Buy next.
+
+## v0.2.15 (4 Dec 2026)
+
+- Site polish; the search shows its CPU use.
+
+## v0.2.14 (4 Dec 2026)
+
+- The camera fit is only a first guess; red preview dots no longer refuse a launch; exact replay.
+
+## v0.2.13 (4 Dec 2026)
+
+- One 3D renderer; exact replay; zoned search starts; blueprint cards; a demo guide.
+
+## v0.2.12 (4 Dec 2026)
+
+- A panel on top of the game with a countdown.
+
+## v0.2.11 (4 Dec 2026)
+
+- The harvest works at any window size, shape, monitor and Windows scaling.
+
+## v0.2.10 (4 Dec 2026)
+
+- The helper runs in the background with an icon by the clock, updates while running, and carries the Rust engine.
+- The search ends on its time and Stop keeps the best layout.
+
+## v0.2.9 (4 Dec 2026)
+
+- The 3D view draws the game's own art from your install when the helper has it, labelled as such; the helper finds
+  more installs.
+
+## v0.2.8 (4 Dec 2026)
+
+- The helper `.exe` carries the harvest; Harvest buttons on the start page.
+
+## v0.2.7 (4 Dec 2026)
+
+- Harvest buttons in the top bar; Buy next ranked by the gain after a re-layout; helper safety fixes.
+
+## v0.2.6 (3 Dec 2026)
+
+- The helper updates itself; Lighthouse 95+ on the site; a smoother intro on phones.
+
+## v0.2.5 (3 Dec 2026)
+
+- The rules ported to Rust and checked against the originals; measured frame timing.
+
+## v0.2.4 (3 Dec 2026)
+
+- The site runs the Rust engine as WebAssembly; a frame-rate setting; Buy next.
+
+## v0.2.2 and v0.2.3 (3 Dec 2026)
+
+- 3D models, a live view and the Optimise screen.
+
+## v0.2.1 (3 Dec 2026)
+
+- Homepage pass and the town's value.
+
+## v0.2.0 (3 Dec 2026)
+
+- One-click helper, a demo town, character portraits and rankings, the Gatherer's Hut.
+
+## v0.1.0 (2 Dec 2026)
+
+- First release: the web app, the engine, the helper and the tools.

@@ -1,0 +1,40 @@
+name: Bug report
+description: Something on the site or in the helper did not do what it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please do not attach your save here: issues are public. If a helper job stopped, the web app's
+        **Report a bug** button sends its record privately; mention that you used it.
+  - type: dropdown
+    id: mode
+    attributes:
+      label: How you use the planner
+      options:
+        - Manual (no helper)
+        - Fully automated (with the helper)
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you pressed, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: input
+    id: helper
+    attributes:
+      label: Helper version
+      description: Shown in the web app when the helper is connected. Leave empty for Manual.
+  - type: input
+    id: browser
+    attributes:
+      label: Browser and system
+      placeholder: e.g. Chrome 131 on Windows 11, 2560x1440 at 144 Hz
+  - type: textarea
+    id: numbers
+    attributes:
+      label: Harvest numbers (if it is about a harvest)
+      description: The planner's forecast and what the game showed (gold, stone, wheat, wood), and the aim mode.

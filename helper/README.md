@@ -177,9 +177,15 @@ is aimed by the camera model when those dots agree with it within 3 sigma or the
 predicted preview is white: `check.aimed_by` says "bent fit" or "model, N dots agree"), click without moving
 the cursor,
 wait for the summary, close it, and read the launch the game recorded and the resources gathered from the save.
-Before that the job reads, from the running game's memory (read-only: nothing is written or injected), the aim the game
+Before that the job reads, from the running game's memory (read-only), the aim the game
 will launch with at that pixel and its neighbours, keeps the pixel nearest the plan, and clicks only while the game
 still holds exactly that aim (`helper/aimread.py`, on in every helper; `--no-read-aim` / `read_aim: false` turns it off).
+Two values are written to the game's memory, both on by default and both put back after the launch, and only in the
+game build the helper knows: Unity's `Time.captureDeltaTime`, a fixed frame time so the harvest plays exactly as
+simulated (`helper/fixeddt.py`), and the exact aim, `InputMgr.LastControlType` and `BasePlayer._lastAimDir` around the
+press of the game's Shoot key, so the launch is the planned angle bit for bit (`helper/aimwrite.py`; `write_aim: false`
+turns it off). When the build or an address cannot be confirmed, nothing is written and the mouse click launches.
+Nothing else is written, no code is injected and nothing in the game is called.
 When it cannot be read, for example after a game update, the camera model aims and the job says CAMERA MODEL AIM.
 `dry_run` stops before the click. Desktop steps run as one interactive task per round (`desktop_steps`), in
 game-monitor pixels, with screenshots of that monitor only. Any surprise stops the job before the click; nothing is

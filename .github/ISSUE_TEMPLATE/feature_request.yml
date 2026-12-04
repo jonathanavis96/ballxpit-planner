@@ -1,0 +1,16 @@
+name: Idea
+description: Something the planner could do for your town.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: The idea
+      description: What you would like to do, and what you do now instead.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why it would help
+      description: What it would change in your town or your time.

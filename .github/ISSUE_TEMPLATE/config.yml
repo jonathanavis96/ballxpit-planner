@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Use the planner
+    url: https://ballxpit.alldonesites.com
+    about: The site, with a demo town to try without a save.
+  - name: Report a security problem privately
+    url: https://github.com/jonathanavis96/ballxpit-planner/security/advisories/new
+    about: Please do not open a public issue for a security problem.
