@@ -317,11 +317,15 @@ export function HarvestReplayView({ map, sides, overlays, gain, onNext }: {
   const register = useMemo(() => (i: number, d: ((f: ReplayFrame, playing: boolean) => void) | null) => { drawers.current[i] = d; }, []);
   /** the picture at time t: each side's frame, its map's canvas and tiles, then the figures (`playing`: a frame of the
    *  loop, which may leave the tiles for a later frame) */
+  const tickAt = useRef(-Infinity);
   const drawAt = (t: number, playing = false) => {
     tRef.current = t;
     frames.current = cursors.current.map((c) => c.at(t));
     frames.current.forEach((f, i) => drawers.current[i]?.(f, playing));
-    tick.value++;
+    // the figures (counters, clocks, the slider) 10 times a second while it plays: each change of their text repaints
+    // and re-layers the page, and the clocks only show tenths
+    const now = performance.now();
+    if (!playing || now - tickAt.current >= 100) { tickAt.current = now; tick.value++; }
   };
   const drawRef = useRef(drawAt);
   drawRef.current = drawAt;
@@ -337,6 +341,7 @@ export function HarvestReplayView({ map, sides, overlays, gain, onNext }: {
   };
   useEffect(() => { if (!reducedMotion.value) clock.play(); }, [sides.map((s) => s.key).join('|')]);
   useEffect(() => { if (shown >= sides.length) setShown(sides.length - 1); }, [sides.length]);
+  useEffect(() => { if (!playing) tick.value++; }, [playing]);
   useEffect(() => { if (tRef.current > dur) drawAt(dur); }, [dur]);
 
   // the loop: only while playing, on screen and in a visible tab (time stands still while nobody can see it)
