@@ -1,5 +1,5 @@
-// The game controls in the top bar (asked 3 Dec 2026): Harvest now, New layout + harvest and the auto-harvest switch
-// with its status, all through the helper on the game PC. They show for everyone; without a connected helper a press
+// The game controls in the top bar (asked 3 Dec 2026): Harvest now, New layout + harvest and the Auto-harvest button
+// (its status on hover), all through the helper on the game PC. They show for everyone; without a connected helper a press
 // opens a short prompt (what the button does, the helper download, how to connect), and a control the connected helper
 // does not offer (HelperStatus.controls) says why. On the start page with no save open, Harvest now first opens the save
 // the helper finds (then asks, as on every sheet); the other two need no save here. Every real press first says what it
@@ -45,7 +45,7 @@ export const WHAT: Record<'harvest' | 'newlayout' | 'auto', { title: string; sho
 
 const hhmm = (s?: string | null) => (s && s.length >= 16 ? s.slice(11, 16) : null);
 
-/** The auto-harvest in a few words under the switch ("On · due 14:12"); the full line is autoHarvestLine. */
+/** The auto-harvest in a few words, the head of the button's hover card ("On · due 14:12"); the full line is autoHarvestLine. */
 export function autoShort(a: AutoHarvestStatus | null): string {
   if (!a) return '…';
   if (!a.supported) return 'not here';
@@ -56,6 +56,14 @@ export function autoShort(a: AutoHarvestStatus | null): string {
       : a.reason === 'you are here' ? 'you are here'
         : due ? `due ${due}` : (a.reason && a.reason !== 'on' && a.reason !== 'off' ? a.reason : 'on');
   return `On · ${short}`;
+}
+
+/** The Auto-harvest button's hover card: its state in a few words, then why (the last check, why it did not harvest). */
+export function autoTipText(state: ControlState, a: AutoHarvestStatus | null, err: string | null): { head: string; line: string } {
+  if (state === 'no-helper') return { head: 'Auto-harvest: needs the helper', line: WHAT.auto.short };
+  if (state === 'not-offered') return { head: 'Auto-harvest: not on this PC', line: a && !a.supported ? autoHarvestLine(a) : WHAT.auto.notOffered };
+  if (err && !a) return { head: 'Auto-harvest: no answer', line: err };
+  return { head: `Auto-harvest: ${autoShort(a)}`, line: err ?? (a ? autoHarvestLine(a) : 'Asking the helper…') };
 }
 
 /** The start page's connect card, in view (already there, the link would otherwise only close the prompt). */
@@ -163,6 +171,8 @@ export function GameControls() {
   const blocker = ask === 'harvest' && h && reading ? 'Opening your save from the game PC…' : ask === 'harvest' && h ? harvestBlocker({ helper: h, mode: playMode.value, plan, check, running, noSave: !original.value }) : null;
   const total = job?.status === 'running' ? jobSeconds(job) : null;
   const autoFull = autoErr ?? (auto ? autoHarvestLine(auto) : 'Asking the helper…');
+  const autoOn = cs.auto === 'ready' && !!auto?.on;
+  const autoTip = autoTipText(cs.auto, auto, autoErr);
 
   const press = (a: 'harvest' | 'newlayout' | 'auto') => {
     setError(null);
@@ -228,16 +238,16 @@ export function GameControls() {
       <button type="button" class="gc-btn" disabled={running} aria-haspopup="dialog" aria-expanded={open && (ask === 'newlayout' || info === 'newlayout')} onClick={() => press('newlayout')}>
         <UIIcon name="bolt" size={18} /><span class="gc-long">New layout + harvest</span><span class="gc-short">New layout</span>
       </button>
-      <div class="gc-auto">
-        <button type="button" class="gc-switch" role="switch" aria-checked={cs.auto === 'ready' && !!auto?.on}
-          aria-describedby={cs.auto === 'no-helper' ? undefined : 'gc-auto-line'} onClick={() => press('auto')}>
-          <span class="gc-knob" aria-hidden="true" /><span class="gc-auto-name"><span class="gc-long">Auto-harvest</span><span class="gc-short">Auto</span></span>
+      {/* Auto-harvest, one button like its neighbours: off, a thin gold bar on its left edge; on, the gold slides across
+          and fills it (asked 4 Dec 2026). Its status is the hover card under it, and aria-pressed for screen readers. */}
+      <span class="gc-auto">
+        <button type="button" class="gc-btn gc-autobtn" aria-pressed={autoOn} aria-describedby="gc-auto-tip" onClick={() => press('auto')}>
+          <span class="gc-long">Auto-harvest</span><span class="gc-short">Auto</span>
         </button>
-        {cs.auto === 'no-helper' ? null : (
-          <span id="gc-auto-line" class={`gc-auto-line${cs.auto === 'ready' && auto?.on ? ' is-on' : ''}`} title={cs.auto === 'ready' ? autoFull : undefined}>
-            {cs.auto === 'not-offered' ? 'not on this PC' : autoErr && !auto ? 'no answer' : autoShort(auto)}</span>
-        )}
-      </div>
+        <span id="gc-auto-tip" class="gc-auto-tip" role="tooltip">
+          <b>{autoTip.head}</b>{autoTip.line ? <span>{autoTip.line}</span> : null}
+        </span>
+      </span>
       {job && !open ? (
         <button type="button" class={`gc-btn gc-job is-${job.status}`} onClick={() => setOpen(true)}>
           {job.status === 'running' ? 'Show steps' : job.status === 'done' ? 'Result' : 'Stopped: why'}

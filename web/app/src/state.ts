@@ -11,7 +11,7 @@ import { staffingChanges, staffPlanKeys } from './lib/staffing';
 import { foundKeeper, storedFound, type StoredFound } from './lib/foundStore';
 import { KEEP_BEST, staffPlanOf } from './engine/types';
 import { createSaveWatch, sameBuildings, startSaveWatch, type WatchSource } from './lib/saveWatch';
-import { savePicker, type SaveHandle } from './lib/savePicker';
+import type { SaveHandle } from './lib/savePicker';
 
 export type Route = 'start' | 'town' | 'optimise' | 'apply' | 'upgrades' | 'characters' | 'harvest';
 /** The tabs: the three steps in order (numbered), then the rest after a gap. The harvest sheet has no tab of its own: the
@@ -854,39 +854,9 @@ function watchSource(): WatchSource | null {
     },
   };
 }
-/** Why Reload save could not read the save (shown under the top bar on every sheet until closed). */
-export const reloadError = signal<string | null>(null);
 /** A short line under the top bar after the save was read again by itself. */
 export const autoNote = signal<string | null>(null);
 let noteTimer: ReturnType<typeof setTimeout> | undefined;
-/** The top bar's Reload save: read the open save again from where it came from (the helper, the granted file), else from
- *  the connected helper, else the last file the browser still lets the page read. As the watch does, the editor's
- *  changes stay when the buildings stand where they stood. 'pick' when there is nowhere to read it from: the caller
- *  opens the picker (a click's own gesture). Errors land in loadError. */
-export async function reloadSave(): Promise<'read' | 'failed' | 'pick'> {
-  const s = saveSource.value, h = readyHelper.value;
-  let read: (() => Promise<Uint8Array>) | null = null, source: SaveSource | null = null, name = 'meta1.yankai';
-  if (s?.kind === 'helper' && !s.h.mock && helper.value === s.h) { read = () => s.h.save(); source = s; }
-  else if (s?.kind === 'file') { read = async () => new Uint8Array(await (await s.handle.getFile()).arrayBuffer()); source = s; name = s.handle.name; }
-  else if (h && !h.mock && !demo.value) { read = () => h.save(); source = { kind: 'helper', h }; }
-  else {
-    const last = await savePicker.last();
-    if (!last) return 'pick';
-    read = async () => new Uint8Array(await (await last.getFile()).arrayBuffer()); source = { kind: 'file', handle: last }; name = last.name;
-  }
-  let bytes: Uint8Array;
-  try { bytes = await read(); } catch (e) { loadError.value = `The save could not be read again: ${(e as Error).message}`; return 'failed'; }
-  const same = !!original.value && !!originalSha1.value && (await sha1Hex(bytes).catch(() => null)) === originalSha1.value;
-  const ok = same || await loadSave(bytes, name, { auto: !!original.value, manual: true, source });
-  if (ok) {
-    if (same) saveSource.value = source;
-    autoNote.value = same ? 'The save is the same as the one open' : 'Save reloaded';
-    clearTimeout(noteTimer);
-    noteTimer = setTimeout(() => { autoNote.value = null; }, 4000);
-    if (source?.kind === 'helper') void refreshHelper();
-  }
-  return ok ? 'read' : 'failed';
-}
 export const saveWatch = createSaveWatch({
   source: watchSource,
   // a search runs on the open save, and a job the page follows reads the save itself when it ends

@@ -1,16 +1,21 @@
-// The site's share picture (Open Graph / Twitter large card): web/app/public/og.png, 1200 x 630.
-//   npx tsx scripts/og-image.ts [--html out.html]      (from web/app; needs npm ci and a Playwright Chromium)
+// The site's share pictures (Open Graph, X, chat apps), one per shape the platforms ask for, all in web/app/public:
+//   og.png         1200 x 630   og:image (Facebook, LinkedIn, Teams, Discord, Slack: 1.91:1)
+//   og-x.png       1200 x 600   twitter:image (X's summary_large_image card: 2:1)
+//   og-square.png  1200 x 1200  a second og:image (WhatsApp, iMessage, Telegram show a square crop)
+//   og-512.png     512 x 512    a third og:image for small cards (thumbnails beside the link)
+//   npx tsx scripts/og-image.ts [--html DIR]      (from web/app; needs npm ci and a Playwright Chromium)
 // Our own art only: the mark from scripts/brand-art.py (public/icon-512.png) and a town drawn from the site's own pixel
-// glyphs (src/lib/icons.ts), with a ball's bounce path through it. Nothing from the game.
+// glyphs (src/lib/icons.ts), with a ball's bounce path through it. Nothing from the game. Each file stays under 300 KB
+// (WhatsApp drops a larger picture in practice): a PNG over that is written with fewer colours.
 import { chromium } from 'playwright-core';
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { glyph, glyphPaths } from '../src/lib/icons.ts';
 
 const app = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const out = join(app, 'public/og.png');
 const font = (pkg: string, file: string) => {
   const p = join(app, '../node_modules/@fontsource', pkg, 'files', file);
   return `data:font/woff2;base64,${readFileSync(p).toString('base64')}`;
@@ -87,16 +92,44 @@ function town(): string {
     ${s.join('')}</svg>`;
 }
 
-const html = `<!doctype html><html><head><meta charset="utf-8"><style>
+type Shape = { file: string; w: number; h: number; css: string };
+const SHAPES: Shape[] = [
+  { file: 'og.png', w: 1200, h: 630, css: '' },
+  {
+    file: 'og-x.png', w: 1200, h: 600,
+    css: '.stage { top: 26px; } .mark { width: 120px; height: 120px; margin-bottom: 32px; }',
+  },
+  {
+    file: 'og-square.png', w: 1200, h: 1200,
+    css: `.copy { left: 96px; right: 96px; width: auto; top: 104px; bottom: auto; justify-content: flex-start; }
+      .mark { width: 176px; height: 176px; margin-bottom: 44px; }
+      h1 { font-size: 92px; }
+      p.line { font-size: 44px; max-width: 1010px; margin-top: 28px; }
+      p.foot { font-size: 30px; margin-top: 34px; }
+      .stage { left: 210px; right: auto; top: 640px; width: 1080px; height: 640px; }
+      .rim { height: 220px; }`,
+  },
+  {
+    file: 'og-512.png', w: 512, h: 512,
+    css: `.copy { left: 0; right: 0; width: auto; top: 46px; bottom: auto; align-items: center; justify-content: flex-start; text-align: center; }
+      .mark { width: 256px; height: 256px; margin-bottom: 30px; }
+      h1 { font-size: 46px; }
+      p.line, p.foot { display: none; }
+      .stage { left: 60px; right: auto; top: 392px; width: 520px; height: 300px; opacity: 0.55; }
+      .rim { height: 140px; background: linear-gradient(transparent, rgba(14,10,7,0.85)); }`,
+  },
+];
+
+const page = (sh: Shape) => `<!doctype html><html><head><meta charset="utf-8"><style>
 @font-face { font-family: 'Pixelify Sans'; font-weight: 700; src: url(${font('pixelify-sans', 'pixelify-sans-latin-700-normal.woff2')}) format('woff2'); }
 @font-face { font-family: 'Barlow'; font-weight: 500; src: url(${font('barlow', 'barlow-latin-500-normal.woff2')}) format('woff2'); }
 @font-face { font-family: 'Barlow Semi Condensed'; font-weight: 600; src: url(${font('barlow-semi-condensed', 'barlow-semi-condensed-latin-600-normal.woff2')}) format('woff2'); }
 * { margin: 0; box-sizing: border-box; }
-html, body { width: 1200px; height: 630px; overflow: hidden; }
+html, body { width: ${sh.w}px; height: ${sh.h}px; overflow: hidden; }
 body {
   position: relative; color: #f1e6cc; font-family: 'Barlow', sans-serif;
   background:
-    radial-gradient(900px 420px at 30% -8%, rgba(233, 184, 75, 0.20), transparent 70%),
+    radial-gradient(${Math.round(sh.w * 0.75)}px ${Math.round((sh.h * 2) / 3)}px at 30% -8%, rgba(233, 184, 75, 0.20), transparent 70%),
     linear-gradient(#201811, #0e0a07 92%);
 }
 .copy { position: absolute; left: 76px; top: 0; bottom: 0; width: 520px; display: flex; flex-direction: column; justify-content: center; gap: 0; }
@@ -112,6 +145,7 @@ p.foot { margin-top: 30px; font: 600 21px/1.3 'Barlow Semi Condensed', sans-seri
 }
 .board svg { width: 100%; height: auto; display: block; }
 .rim { position: absolute; left: 0; right: 0; bottom: 0; height: 120px; background: linear-gradient(transparent, rgba(14,10,7,0.7)); }
+${sh.css}
 </style></head><body>
 <div class="stage"><div class="board">${town()}</div></div>
 <div class="rim"></div>
@@ -123,14 +157,34 @@ p.foot { margin-top: 30px; font: 600 21px/1.3 'Barlow Semi Condensed', sans-seri
 </div>
 </body></html>`;
 
-const htmlOut = process.argv.indexOf('--html');
-if (htmlOut > 0) writeFileSync(process.argv[htmlOut + 1], html);
+const LIMIT = 300 * 1024;
+const at = process.argv.indexOf('--html');
+const htmlDir = at > 0 ? process.argv[at + 1] : '';
+if (at > 0 && !htmlDir) throw new Error('og-image: --html needs a directory');
+if (htmlDir) mkdirSync(htmlDir, { recursive: true });
 const cache = join(homedir(), '.cache/ms-playwright');
 const exe = readdirSync(cache).filter((d) => /^chromium-\d+$/.test(d)).sort().reverse().map((d) => join(cache, d, 'chrome-linux64/chrome')).find(existsSync);
 const browser = await chromium.launch({ executablePath: exe });
-const page = await browser.newPage({ viewport: { width: 1200, height: 630 }, deviceScaleFactor: 1 });
-await page.setContent(html, { waitUntil: 'load' });
-await page.evaluate(() => document.fonts.ready);
-await page.screenshot({ path: out, type: 'png' });
-await browser.close();
-console.log(`og-image: ${out} (${Math.round(statSync(out).size / 1024)} KB)`);
+try {
+  for (const sh of SHAPES) {
+    const html = page(sh);
+    if (htmlDir) writeFileSync(join(htmlDir, sh.file.replace(/\.png$/, '.html')), html);
+    const out = join(app, 'public', sh.file);
+    const pg = await browser.newPage({ viewport: { width: sh.w, height: sh.h }, deviceScaleFactor: 1 });
+    await pg.setContent(html, { waitUntil: 'load' });
+    await pg.evaluate(() => document.fonts.ready);
+    await pg.screenshot({ path: out, type: 'png' });
+    await pg.close();
+    let note = '';
+    if (statSync(out).size > LIMIT) {
+      // too big for WhatsApp: the same picture in 256 colours (scripts/png-quantize.py, needs Pillow), then checked again
+      execFileSync('python3', [join(app, 'scripts/png-quantize.py'), out], { stdio: 'inherit' });
+      note = ', 256 colours';
+    }
+    const kb = statSync(out).size / 1024;
+    if (kb * 1024 > LIMIT) throw new Error(`og-image: ${out} is ${Math.round(kb)} KB, over the 300 KB limit`);
+    console.log(`og-image: ${out} (${sh.w} x ${sh.h}, ${Math.round(kb)} KB${note})`);
+  }
+} finally {
+  await browser.close();
+}

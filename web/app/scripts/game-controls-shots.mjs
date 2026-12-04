@@ -54,7 +54,7 @@ for (const [tag, viewport] of sizes) {
       await page.locator('.gc-panel .gc-info').waitFor();
       await snap('prompt-no-helper');
     } else {
-      await page.waitForFunction(() => /On/.test(document.querySelector('#gc-auto-line')?.textContent ?? ''), null, { timeout: 30000 });
+      await page.waitForFunction(() => document.querySelector('.gc-autobtn')?.getAttribute('aria-pressed') === 'true', null, { timeout: 30000 });
       await snap('bar-helper');
       await page.click('.game-controls .gc-primary');
       await page.waitForFunction(() => !document.querySelector('.gc-panel .confirm .btn-primary')?.hasAttribute('disabled'), null, { timeout: 60000 });

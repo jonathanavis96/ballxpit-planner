@@ -4,7 +4,7 @@
 //     [--out DIR] [--width 1440]
 // SAVE_PATH is the meta1.yankai the helper reads (python3 -m helper fake prints its folder). Prints the seconds from the
 // write to the new levels on screen and writes screenshots of Characters, Town and Buy next before and after, and of
-// the top bar's Reload save button.
+// the top bar.
 import { chromium } from 'playwright-core';
 import { copyFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -42,7 +42,6 @@ const shots = async (tag) => {
 await shots('before');
 const lv0 = await levels(), xp0 = await xp();
 console.log('before:', lv0.slice(0, 300));
-await page.locator('.reload-save').screenshot({ path: join(out, `reload-button-${width}.png`) });
 await page.screenshot({ path: join(out, `topbar-${width}.png`), clip: { x: 0, y: 0, width, height: 120 } });
 
 const chip = () => page.textContent('.save-chip');

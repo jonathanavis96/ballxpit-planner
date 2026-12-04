@@ -1,7 +1,7 @@
 // The top bar's game controls: shown to everyone, acting through a connected helper that offers them (else a prompt); the
 // auto-harvest's status line; the helper calls behind them (POST /api/newlayout, GET/POST /api/autoharvest, the video).
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { WHAT, autoShort, controlStates } from '../components/GameControls';
+import { WHAT, autoShort, autoTipText, controlStates } from '../components/GameControls';
 import { mockHelper, realHelper, type AutoHarvestStatus, type HelperStatus } from '../helper/client';
 
 const status = (controls?: HelperStatus['controls']): HelperStatus => ({
@@ -28,7 +28,26 @@ describe('controlStates', () => {
   });
 });
 
-describe('autoShort (the line under the top-bar switch; the full text is autoHarvestLine)', () => {
+describe('autoTipText (the Auto-harvest button\'s hover card: the state, then why)', () => {
+  const a = (x: Partial<AutoHarvestStatus>): AutoHarvestStatus => ({ on: true, supported: true, ...x });
+  it('without a helper says it needs one; a helper that cannot run it says why', () => {
+    expect(autoTipText('no-helper', null, null)).toEqual({ head: 'Auto-harvest: needs the helper', line: WHAT.auto.short });
+    expect(autoTipText('not-offered', a({ on: false, supported: false, why_unsupported: 'needs NumPy' }), null).line).toContain('needs NumPy');
+    expect(autoTipText('not-offered', null, null)).toEqual({ head: 'Auto-harvest: not on this PC', line: WHAT.auto.notOffered });
+  });
+  it('on or off: the short state, then the last check and why it did not harvest', () => {
+    expect(autoTipText('ready', a({ on: false, reason: 'off' }), null)).toEqual({ head: 'Auto-harvest: Off', line: 'Off. Nothing happens on its own.' });
+    const t = autoTipText('ready', a({ reason: 'not in front' }), null);
+    expect(t.head).toBe('Auto-harvest: On · not in front');
+    expect(t.line).toMatch(/not the window in front/);
+  });
+  it('no answer: says so, with the error', () => {
+    expect(autoTipText('ready', null, 'timed out')).toEqual({ head: 'Auto-harvest: no answer', line: 'timed out' });
+    expect(autoTipText('ready', null, null).line).toBe('Asking the helper…');
+  });
+});
+
+describe('autoShort (the head of the Auto-harvest button\'s hover card; the full text is autoHarvestLine)', () => {
   const on = (extra: Partial<AutoHarvestStatus> = {}): AutoHarvestStatus => ({ on: true, supported: true, away_secs: 600, ...extra });
   it('says when the next harvest is due and why it waits', () => {
     expect(autoShort(on({ reason: 'not ready', harvest_due_at: '2026-12-03T13:41:51' }))).toBe('On · due 13:41');

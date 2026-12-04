@@ -12,17 +12,16 @@
    crt-fixed-check.mjs checks this). --crt-px is one screen pixel and --crt-row one of the 500 rows in whole screen
    pixels, both in CSS px (lib/crt.ts): uneven lines are what drew squares. */
 
-.crt-toggle, .reload-save {
+.crt-toggle {
   display: inline-flex; align-items: center; gap: 6px; min-height: 44px; min-width: 44px; padding: 0 12px;
   font: 600 var(--t-s) / 1 var(--f-label); color: var(--bone-2); cursor: pointer;
   background: var(--pit-2); border: 1px solid var(--seam); border-radius: 999px;
 }
-.reload-save:disabled { cursor: progress; opacity: 0.7; }
-.crt-toggle:hover, .reload-save:hover:not(:disabled) { color: var(--bone); border-color: var(--seam-2); }
-.crt-toggle:focus-visible, .reload-save:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.crt-toggle:hover { color: var(--bone); border-color: var(--seam-2); }
+.crt-toggle:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
 .crt-toggle.is-on { color: var(--gold-ink); background: var(--gold); border-color: var(--gold); }
 .crt-state { font-weight: 500; opacity: 0.75; text-transform: uppercase; font-size: var(--t-xs); }
-@media (max-width: 560px) { .crt-state { display: none; } .crt-toggle, .reload-save { padding: 0 10px; } }
+@media (max-width: 560px) { .crt-state { display: none; } .crt-toggle { padding: 0 10px; } }
 
 /* gains above 1: colour-dodge with s draws c / (1 - s), so s = 1 - 1 / gain */
 html.crt body::before, html.crt body::after { content: ''; position: fixed; left: 0; right: 0; pointer-events: none; }

@@ -23,6 +23,9 @@ use crate::town::Launch;
 use rustc_hash::FxHashMap;
 use std::rc::Rc;
 
+/// At most this many pack builders (one per staffing and worker order) are kept; past it they are all dropped.
+const BUILDERS_MAX: usize = 16;
+
 /// A building's cells (FastScore's cell lists): grid indices in the pack grid frame, footprint order, and the sorted
 /// tile keys.
 pub struct Cells {
@@ -175,6 +178,12 @@ impl StageHarvest {
             }
             let crew = stage_crew(ctx, l, &self.bmask, launch);
             let b = PackBuilder::new(&ctx.gd, &self.field, l, &crew, self.ce, self.sm);
+            // one builder (a pack and its position memos) per staffing and worker order: the search's staffing and
+            // order moves make a new key most moves, so these grew a 13-seed search to 10 GB in 346 s (4 Dec, heaptrack);
+            // a builder is a pure function of its key, so dropping them costs only a rebuild, never a different score
+            if self.builders.len() >= BUILDERS_MAX {
+                self.builders.clear();
+            }
             self.builders.insert(key.clone(), b);
         }
         key

@@ -29,7 +29,6 @@ h3 { font: 600 var(--t-l) / 1.2 var(--f-label); }
 p { margin: 0 0 var(--s3); max-width: 72ch; }
 .muted { color: var(--bone-3); }
 .hint { color: var(--bone-3); font-size: var(--t-s); }
-@media (max-width: 380px) { .mast-tools .mast-label { display: none; } } /* the narrowest phones: Reload save's icon alone, its aria-label and title stay */
 .helper-news.is-error { color: var(--bad); }
 .helper-news { display: flex; align-items: center; justify-content: center; gap: 12px; margin: 0; padding: 6px 12px; font-size: var(--t-s); }
 .pad { padding: var(--s6); }
@@ -871,7 +870,7 @@ a.hero-install { text-decoration: none; }
   .wordmark .px-icon { width: 22px; height: 22px; }
   .wm-main { font-size: 1.0625rem; }
   .mast-tools { gap: 6px; }
-  .mast-tools .crt-label { display: none; } /* the TV icon alone; the button keeps its title (Reload save keeps its words) */
+  .mast-tools .crt-label { display: none; } /* the TV icon alone; the button keeps its title */
   .sheets { gap: 2px; }
   .sheet { flex-direction: column; gap: 4px; min-height: 52px; padding: 6px 2px; font-size: var(--t-xs); }
   .save-chip { padding: 0 12px; font-size: var(--t-xs); gap: 6px; }
@@ -1260,16 +1259,24 @@ a.hero-install { text-decoration: none; }
 .gc-clock { font-variant-numeric: tabular-nums; opacity: 0.8; }
 .gc-short { display: none; }
 .gc-job.is-done { color: var(--ok); } .gc-job.is-failed { color: var(--bad); }
-.gc-auto { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding-left: var(--s2); border-left: 1px solid var(--seam); }
-.gc-switch { display: inline-flex; align-items: center; gap: 8px; min-height: 28px; padding: 0; background: none; border: 0; color: var(--bone); cursor: pointer;
-  font: 600 var(--t-m) / 1 var(--f-label); }
-.gc-switch:disabled { opacity: 0.55; cursor: default; }
-.gc-knob { position: relative; width: 40px; height: 22px; border-radius: 999px; background: var(--pit-3); border: 1px solid var(--seam-2); flex: none; }
-.gc-knob::after { content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--bone-3); transition: left 0.15s; }
-.gc-switch[aria-checked='true'] .gc-knob { background: #4a6a33; border-color: #6c8f4c; }
-.gc-switch[aria-checked='true'] .gc-knob::after { left: 20px; background: var(--bone); }
-.gc-auto-line { font: 600 var(--t-xs) / 1.2 var(--f-label); color: var(--bone-3); max-width: 22ch; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.gc-auto-line.is-on { color: var(--ok); }
+/* Auto-harvest: one button. Off, a 5px gold bar on its left edge; on (aria-pressed), the gold slides across to fill it
+   (clip-path, 200 ms) and the words turn dark on gold. Its status is the hover card under it. */
+.gc-auto { position: relative; display: inline-flex; }
+.gc-autobtn { position: relative; isolation: isolate; overflow: hidden; transition: color 0.2s ease-out, border-color 0.2s ease-out; }
+.gc-autobtn::before { content: ''; position: absolute; inset: 0; z-index: -1; background: linear-gradient(var(--gold-2), var(--gold));
+  clip-path: inset(0 calc(100% - 5px) 0 0); transition: clip-path 0.2s ease-out; }
+.gc-autobtn[aria-pressed='true'] { color: var(--gold-ink); border-color: var(--gold); box-shadow: inset 0 -3px 0 rgba(0, 0, 0, 0.22); }
+.gc-autobtn[aria-pressed='true']::before { clip-path: inset(0 0 0 0); }
+.gc-autobtn[aria-pressed='true']:hover:not(:disabled) { color: var(--gold-ink); filter: brightness(1.06); }
+.gc-autobtn:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .gc-autobtn, .gc-autobtn::before { transition: none; } }
+.gc-auto-tip { position: absolute; top: calc(100% + 6px); right: 0; z-index: 29; /* under an open .gc-panel (30) */ display: none; flex-direction: column; gap: 4px;
+  width: max-content; max-width: min(300px, calc(100vw - 16px)); padding: 8px 10px; border-radius: var(--radius);
+  background: var(--pit-1); border: 1px solid var(--seam-2); box-shadow: var(--shadow-float);
+  font: 500 var(--t-s) / 1.35 var(--f-text); color: var(--bone-2); pointer-events: none; white-space: normal; }
+.gc-auto-tip b { font: 600 var(--t-s) / 1.2 var(--f-label); color: var(--bone); }
+@media (hover: hover) { .gc-auto:hover .gc-auto-tip { display: flex; } }
+.gc-autobtn:focus-visible + .gc-auto-tip { display: flex; }
 .gc-panel { position: absolute; top: calc(100% + 4px); right: var(--s5); z-index: 30; width: min(620px, calc(100vw - 16px)); max-height: 75vh; overflow: auto;
   padding: var(--s4); padding-top: var(--s5); background: var(--pit-1); border: 1px solid var(--seam-2); border-radius: var(--radius); box-shadow: var(--shadow-float); }
 .gc-panel .gc-close { position: absolute; top: 6px; right: 6px; }
@@ -1294,9 +1301,6 @@ a.hero-install { text-decoration: none; }
   .gc-clock { display: none; }
   .gc-btn { padding: 0 10px; font-size: var(--t-s); gap: 6px; }
   .gc-long { display: none; } .gc-short { display: inline; }
-  .gc-auto { padding-left: 6px; }
-  .gc-switch { font-size: var(--t-s); }
-  .gc-auto-line { max-width: 14ch; }
 }
 
 /* ---- the aim in degrees, the replay's gain and its counters' key ---- */
@@ -1464,10 +1468,10 @@ a.hero-install { text-decoration: none; }
 .aim-view { max-width: 760px; }
 /* a job's extra button must fit the one bar */
 @media (max-width: 1799px) {
-  .game-controls.has-job .gc-auto-line, .game-controls.has-job .gc-clock, .game-controls.has-job .gc-btn > .ui-icon { display: none; }
+  .game-controls.has-job .gc-clock, .game-controls.has-job .gc-btn > .ui-icon { display: none; }
   .game-controls.has-job .gc-btn { padding: 0 10px; }
 }
-@media (max-width: 700px) { .game-controls.has-job .gc-btn { padding: 0 7px; } .game-controls.has-job .gc-knob { width: 34px; } .game-controls.has-job .gc-switch[aria-checked='true'] .gc-knob::after { left: 14px; } }
+@media (max-width: 700px) { .game-controls.has-job .gc-btn { padding: 0 7px; } }
 @media (min-width: 1100px) {
   .search-view .map > svg { max-height: max(360px, calc(100vh - 300px - var(--demo-h, 0px))); }
   .search-view .stage-foot { padding: 6px var(--s3); }
