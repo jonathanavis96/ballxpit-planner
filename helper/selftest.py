@@ -1680,7 +1680,8 @@ class HttpTests(Base):
         code, _, r = self.req("POST", "/api/harvest", {"plan": bad, "options": {"dry_run": True}})
         self.assertEqual((code, r.get("refused")), (400, "not_acceptable"), r)
         self.assertIn("NOT ACCEPTABLE", r["error"])
-        self.assertIn("2 resource tiles breaking the rule", r["error"])
+        self.assertIn("2 resource tiles breaking the rule (this search found no spot for them)", r["error"])
+        self.assertNotIn("impossible", r["error"].lower())  # 3 Dec 16:25: a search's failure is not a proof
         self.assertFalse(any(j.kind == "harvest" for j in self.game.jobs.values()), "no harvest job was started")
         from . import harvest as hv_
         with self.assertRaises(hv_.PlanRefused):  # the command line's `helper harvest` (start_harvest) refuses too

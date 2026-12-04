@@ -359,6 +359,8 @@ def check_live(game, st):
         pr = memtrace.probe(h)
     except Exception as e:
         raise Skip("not in town", BACKOFF["not in town"], f"the town is not loaded (memory read: {e})")
+    if pr.get("town"):  # the probe answers without a town (the main menu)
+        raise Skip("not in town", BACKOFF["not in town"], f"the town is not loaded (memory read: {pr['town']})")
     if pr.get("base_state") != 0:
         raise Skip("not in town", BACKOFF["not in town"],
                    f"BaseMgr.CurState {pr.get('base_state')} (not kNormal: a menu, harvest mode or a dialog)")

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { Raycaster, Vector3 } from 'three';
-import { coverVisible, gameCamera, gameMaterial, GameModels, moverAngle, stageOf } from './scene3d';
+import { BoxGeometry, Group, Mesh, MeshBasicMaterial, Raycaster, Scene, Texture, Vector3 } from 'three';
+import { coverVisible, freeScene, gameCamera, gameMaterial, GameModels, moverAngle, stageOf } from './scene3d';
 import { DoubleSide } from 'three';
 import { Emitter, type EffectDef } from './effects';
 
@@ -122,5 +122,20 @@ describe('game models the helper could not give at first', () => {
       expect((h * Math.cos(t)) / depth).toBeLessThanOrEqual(half + 1e-9);
       expect(w / depth).toBeLessThanOrEqual(half * 1.3 + 1e-9);
     }
+  });
+});
+
+describe('a closed view', () => {
+  it("frees its scene's geometry, materials and their textures, since the renderer is kept for the next view", () => {
+    const scene = new Scene(), geo = new BoxGeometry(1, 1, 1), tex = new Texture(), mat = new MeshBasicMaterial({ map: tex });
+    const freed: string[] = [];
+    geo.addEventListener('dispose', () => freed.push('geometry'));
+    mat.addEventListener('dispose', () => freed.push('material'));
+    tex.addEventListener('dispose', () => freed.push('texture'));
+    const inner = new Group();
+    inner.add(new Mesh(geo, mat));
+    scene.add(inner);
+    freeScene(scene);
+    expect(freed.sort()).toEqual(['geometry', 'material', 'texture']);
   });
 });

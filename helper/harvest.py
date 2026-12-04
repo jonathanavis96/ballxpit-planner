@@ -226,7 +226,7 @@ def plan_refusal(plan, force=None):
             parts.append(f"{plan[k]} {what}")
     dead = len(plan.get("dead_tiles") or [])
     if dead:
-        parts.append(f"{dead} resource tiles breaking the rule")
+        parts.append(f"{dead} resource tiles breaking the rule (this search found no spot for them)")
     fort = (plan.get("fortress") or {}).get("text")
     if fort:
         parts.append(fort)

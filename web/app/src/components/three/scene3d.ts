@@ -529,8 +529,44 @@ function outlinePts(cells: Cell[], y: number): number[] {
 
 export interface ArtProgress { game: number; all: number; settled: number; ground: 'game' | 'own' | ''; done: boolean }
 
+/** The WebGL renderer of the last view that closed, for the next one: making a context is the slowest part of opening the
+ *  3D view (seconds without a graphics card), every sheet opens its own view, and a browser drops the oldest context once
+ *  about 16 are open. */
+let parked: WebGLRenderer | null = null;
+function takeRenderer(): WebGLRenderer {
+  const r = parked;
+  parked = null;
+  if (r && !r.getContext().isContextLost()) return r;
+  r?.dispose();
+  const made = new WebGLRenderer({ antialias: true, alpha: false, preserveDrawingBuffer: true });
+  // reading each shader's log waits for the graphics driver: while developing only
+  made.debug.checkShaderErrors = import.meta.env.DEV;
+  return made;
+}
+function parkRenderer(r: WebGLRenderer) {
+  r.renderLists.dispose();
+  if (parked || r.getContext().isContextLost()) { r.dispose(); r.forceContextLoss(); return; }
+  parked = r;
+}
+
+/** Free everything a closed view's scene put on the graphics card (the renderer lives on), but what every view shares:
+ *  box and the like, mats and the icon textures. Kept, they keep their compiled shaders for the next view. */
+export function freeScene(scene: Scene) {
+  const shared = new Set<unknown>([box, cone, trunk, rock, ballGeo, ...mats.values(), ...iconTex.values()]);
+  scene.traverse((o) => {
+    if (o instanceof InstancedMesh || o instanceof DirectionalLight) o.dispose();   // instance buffers; the shadow map
+    const m = o as Mesh;
+    if (m.geometry && !shared.has(m.geometry)) m.geometry.dispose();
+    for (const x of [m.userData.hiMat as Material | undefined, ...(Array.isArray(m.material) ? m.material : [m.material])]) {
+      if (!x || shared.has(x)) continue;
+      for (const v of Object.values(x)) if (v instanceof Texture && !shared.has(v)) v.dispose();
+      x.dispose();
+    }
+  });
+}
+
 export function createScene(el: HTMLElement, onSelect?: (id: number | null) => void) {
-  const renderer = new WebGLRenderer({ antialias: true, alpha: false, preserveDrawingBuffer: true });
+  const renderer = takeRenderer();
   renderer.setPixelRatio(Math.min(2, devicePixelRatio));
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = PCFShadowMap;
@@ -911,7 +947,9 @@ export function createScene(el: HTMLElement, onSelect?: (id: number | null) => v
     const px = (t: number, n: number) => Math.min(n - 1, Math.floor((t - Math.floor(t)) * n));
     return ctx.getImageData(px(h.uv.x, img.width), px(h.uv.y, img.height), 1, 1).data[3] >= 128;
   }
-  renderer.domElement.addEventListener('pointerdown', (e) => {
+  // the canvas outlives the view (its renderer is kept): every listener put on it goes when the view closes
+  const listeners = new AbortController();
+  const press = (e: PointerEvent) => {
     const r = renderer.domElement.getBoundingClientRect();
     const sx = e.clientX, sy = e.clientY;
     const up = (u: PointerEvent) => {
@@ -924,8 +962,9 @@ export function createScene(el: HTMLElement, onSelect?: (id: number | null) => v
       while (o && o.userData.id == null) o = o.parent;
       onSelect?.(o ? (o.userData.id as number) : null);
     };
-    renderer.domElement.addEventListener('pointerup', up);
-  });
+    renderer.domElement.addEventListener('pointerup', up, { signal: listeners.signal });
+  };
+  renderer.domElement.addEventListener('pointerdown', press, { signal: listeners.signal });
 
   function resize() {
     const w = el.clientWidth, h = el.clientHeight;
@@ -989,6 +1028,17 @@ export function createScene(el: HTMLElement, onSelect?: (id: number | null) => v
   resize();
   frame();
 
+  /** The view is closed and nothing reads its scene any more. */
+  function free() {
+    disposeOwn(groupA); disposeOwn(groupB); for (const c of world.children) disposeOwn(c);
+    for (const e of emitters) e.dispose();
+    for (const grp of [groupA, groupB]) grp.traverse((o) => (o.userData.emitter as Emitter | undefined)?.dispose());
+    lib?.dispose();
+    for (const old of retired) old.dispose();
+    freeScene(scene);
+    parkRenderer(renderer);
+  }
+
   /** The first draw, and the first with newly arrived models, waits for the town's shaders, compiled without holding
    *  the page (in parallel where the browser can, otherwise in short steps): drawing first compiled them all inside one
    *  long task. */
@@ -999,7 +1049,8 @@ export function createScene(el: HTMLElement, onSelect?: (id: number | null) => v
     void renderer.compileAsync(scene, camera).catch(() => undefined).then(() => {
       compiling = false;
       dirty = true;
-      if (!compiled && !disposed) compileTown();
+      if (disposed) free();
+      else if (!compiled) compileTown();
     });
   }
 
@@ -1067,19 +1118,16 @@ export function createScene(el: HTMLElement, onSelect?: (id: number | null) => v
     },
     resetView() { moved = false; if (mapRef) frameCamera(mapRef); dirty = true; },
     dispose() {
+      if (disposed) return;
       disposed = true;
-      disposeOwn(groupA); disposeOwn(groupB); for (const c of world.children) disposeOwn(c);
-      for (const e of emitters) e.dispose();
-      for (const grp of [groupA, groupB]) grp.traverse((o) => (o.userData.emitter as Emitter | undefined)?.dispose());
-      lib?.dispose();
-      for (const old of retired) old.dispose();
       cancelAnimationFrame(raf);
       ro.disconnect();
       controls.dispose();
       alphas.clear();
       el.classList.remove('game-look');
-      renderer.dispose();
+      listeners.abort();
       renderer.domElement.remove();
+      if (!compiling) free();   // a running compile still reads the scene's materials: freed when it ends
     },
   };
   return api;

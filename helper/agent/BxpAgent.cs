@@ -1342,7 +1342,23 @@ public static class BxpAgent {
   static byte[] MemProbe(Dictionary<string, object> q, Dictionary<string, object> r) {
     MemOpen(q);
     var sw = Stopwatch.StartNew();
-    long bmgr = Singleton("BaseMgr"), tmgr = Singleton("TimeMgr");
+    // the native Transform chain on each manager that exists (TimeMgr is there at the main menu, BaseMgr only in the
+    // town): checks the chain and its offsets even when no town is loaded
+    if (MemL.ContainsKey("ntf_hierarchy")) {
+      var st = new List<string>(); var s0 = new byte[64]; var p0 = new float[3];
+      foreach (var cls in new string[] { "TimeMgr", "BaseMgr", "BuildingMgr" }) {
+        string why = null;
+        try {
+          long inst = Singleton(cls);
+          long tf = NativeTransform(inst, s0, out why);
+          if (tf != 0) { WorldPos(tf, s0, p0); why = "ok, world " + Fs(p0[0]) + "," + Fs(p0[1]) + "," + Fs(p0[2]); }
+        } catch (Exception e) { why = e.Message; }
+        st.Add(cls + ": " + why);
+      }
+      r["manager_transforms"] = st;
+    }
+    long bmgr, tmgr = Singleton("TimeMgr");
+    try { bmgr = Singleton("BaseMgr"); } catch (Exception e) { r["town"] = "not loaded: " + e.Message; return null; }
     var bb = MemRead(bmgr, 0x100); var tb = MemRead(tmgr, 0x80);
     r["base_state"] = I(bb, L("BaseMgr_CurState")); r["remaining_secs"] = F(bb, L("BaseMgr_RemainingHarvestSecs"));
     r["game_time"] = F(tb, L("TimeMgr_gameTime")); r["game_dt"] = F(tb, L("TimeMgr_gameDeltaTime"));

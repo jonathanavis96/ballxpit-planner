@@ -49,7 +49,7 @@ beforeAll(async () => {
         }
         if (postStatus === 400 && refuse && !forced) {
           res.statusCode = 400;
-          res.end(JSON.stringify({ error: 'the plan is NOT ACCEPTABLE (2 resource tiles breaking the rule); nothing written. --force writes it anyway', refused: 'not_acceptable' }));
+          res.end(JSON.stringify({ error: 'the plan is NOT ACCEPTABLE (2 resource tiles breaking the rule (this search found no spot for them)); nothing written. --force writes it anyway', refused: 'not_acceptable' }));
           return;
         }
         res.statusCode = forced ? 202 : postStatus;

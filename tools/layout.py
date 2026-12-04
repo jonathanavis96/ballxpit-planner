@@ -3646,6 +3646,7 @@ def _selftest():
     ok &= selftest_pick_1741()
     ok &= selftest_gold_band()
     ok &= selftest_forecast_spec()
+    ok &= selftest_shortfall_wording()
     ok &= selftest_trap_pick()
     ok &= harvest_sim.selftest()
     ok &= selftest_fast()
@@ -4268,6 +4269,23 @@ def scripted_aim_label(engine="rust"):
     sp = aim_spec_of("scripted") if engine == "python" else forecast_spec("scripted")
     tiles = sp["x"] / harvest_sim.TILE
     return f"+-{sp['deg']:g} deg" + (f", x +-{tiles:g} tile" if tiles else "")
+
+
+def selftest_shortfall_wording():
+    """tile_shortfall never words a dead tile as impossible (3 Dec 16:25: "don't say it's impossible"): the
+    text says THIS search found no spot for N tiles, and that a longer run or another start may find one."""
+    def row(i, ok, hs, hit):
+        return {"id": i, "name": "Boulder", "res": "kStone", "x": i, "y": 3, "ok": ok, "harvesters": hs, "hit": hit}
+    rows = ([row(1, True, ["Theater #86"], 1.0), row(2, True, [], 0.95)]
+            + [row(i, False, [], 0.6) for i in (3, 4, 5)])
+    sf = tile_shortfall(rows)
+    txt = sf[0]["text"] if len(sf) == 1 else ""
+    low = txt.lower()
+    ok = (len(sf) == 1 and "this search found no spot for 3 (" in txt and "not a proof" in low
+          and not any(w in low for w in ("no such spot", "impossible", "cannot be", "would fix"))
+          and len(sf[0]["dead"]) == 3 and tile_shortfall(rows[:2]) == [])
+    print(("OK   " if ok else "FAIL ") + f"tile_shortfall wording: no claim of impossibility ({txt[:90]}...)")
+    return ok
 
 
 def selftest_forecast_spec():
@@ -5712,10 +5730,11 @@ HARVESTER_HINT = {"kStone": "a stone harvester (a Stone Mine or another Theater)
 
 def tile_shortfall(rows):
     """Per resource with tiles breaking the rule (tile_rows' rows): how many tiles it has, how many sit in a harvester's
-    range, how many pass on the bounce path, which break it, and what would fix it. The search's repair move tries
+    range, how many pass on the bounce path, which break it, and what might fix it. The search's repair move tries
     both a harvester's range and the bounce path for every such tile (fort-hub, 3 Dec), so a dead tile left here had
-    no spot this search found: when the harvesters' range is full the fix is another harvester or fewer such tiles
-    (Buy next reads `need`). [] when none breaks the rule."""
+    no spot THIS search found: that is the search failing in this run, not a proof that no layout harvests it
+    (3 Dec 16:25: his own column layout bounces every boulder). Never word it as impossible. Another
+    harvester or fewer such tiles may help (Buy next reads `need`). [] when none breaks the rule."""
     out = []
     for res in ("kStone", "kWood", "kWheat"):
         rr = [r for r in rows if r.get("res") == res]
@@ -5728,11 +5747,12 @@ def tile_shortfall(rows):
         name = dead[0]["name"] if len({r["name"] for r in dead}) == 1 else RES_WORD[res] + " tiles"
         need = HARVESTER_HINT[res]
         txt = (f"{RES_WORD[res]}: {len(rr)} tiles, {len(inr)} in range of " + (" + ".join(hs) or "no harvester")
-               + f", {len(bp)} bounced reliably, {len(dead)} with no such spot ("
+               + f", {len(bp)} bounced reliably; this search found no spot for {len(dead)} ("
                + ", ".join(f"{r['name']} #{r['id']} at ({r['x']},{r['y']}), hit in {r['hit']:.0%}" if r.get("hit")
                            is not None else f"{r['name']} #{r['id']} at ({r['x']},{r['y']})" for r in dead)
-               + f"): the search found no free cell in a harvester's range and no spot hit in enough harvests; {need} "
-               f"or fewer {name.lower()}s would fix it")
+               + f"): this run found no free cell in a harvester's range and no spot hit in enough harvests for them "
+               f"(the search's failure, not a proof: a longer run or another start may find one); {need} or fewer "
+               f"{name.lower()}s may also help")
         out.append({"res": res, "tiles": len(rr), "in_range": len(inr), "bounce_path": len(bp), "harvesters": hs,
                     "dead": [{"id": r["id"], "name": r["name"], "x": r["x"], "y": r["y"], "hit": r.get("hit")}
                              for r in dead], "need": need, "text": txt})
@@ -7332,7 +7352,7 @@ def main():
             rules[k_] = {"dead": dead_, "tiles": rows_, "fortress": fc_, "stone": st_, "free_space": fsp_,
                          "shortfall": sf_}
             for x_ in sf_:
-                print(f"tiles with no spot, {k_}: {x_['text']}", flush=True)
+                print(f"tiles this search found no spot for, {k_}: {x_['text']}", flush=True)
             print(f"stone, {k_}: {st_}", flush=True)
             print(f"{fsp_['text']} ({k_})", flush=True)
             print(f"resource tiles, {k_}: {tiles_text(rows_)}", flush=True)

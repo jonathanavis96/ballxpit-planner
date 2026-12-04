@@ -124,6 +124,23 @@ pub fn scene_walls32(tiles: &Tiles) -> Vec<(f64, f64, f64, f64)> {
         .collect()
 }
 
+/// The length of a board wall's f32 normal (Pack.exact32). b2PolygonShape::Set normalizes an edge as edge x (1 / length):
+/// for the edges of the board walls (119.25 along TopWall, 124.2 along LeftWall and RightWall) that is one ulp under 1,
+/// for every other straight face (tiles, covers, the bottom) exactly 1. A bounce off one lengthens the aim's other
+/// component by 2e-7 (m0346: every TopWall bounce).
+const BOARD_NORMAL: f64 = 0.999_999_94_f32 as f64;
+
+/// The normal of the wall face hit at coordinate face (scene_walls32), as Box2D has it in f32.
+fn wall_normal32(nx: f64, ny: f64, face: f64) -> (f64, f64) {
+    let f = face as f32;
+    let board = if nx != 0.0 {
+        f == -4.87f32 + 4.5f32 || f == 48.8f32 - 4.5f32
+    } else {
+        f == 36.4f32 - 3.375f32
+    };
+    if board { (nx * BOARD_NORMAL, ny * BOARD_NORMAL) } else { (nx, ny) }
+}
+
 /// The nearest wall box along the ray within dist: (t, nx, ny). A box that contains the origin is ignored
 /// (Physics2DSettings.m_QueriesStartInColliders = false).
 #[inline(never)]
@@ -2277,6 +2294,7 @@ pub fn run_full(
                     // ---- the scene's wall boxes (audit #3)
                     if walls && near_wall {
                         if let Some((tw, wx, wy, wf)) = wall_hit(&p.wl, x, y, dx, dy, dist) {
+                            let (wx, wy) = if p.exact32 { wall_normal32(wx, wy, wf) } else { (wx, wy) };
                             let first = if p.exact32 && hit_s != EMPTY {
                                 before32(p, x, y, dx, dy, dist, tw, wf, wx, wy, th, hkind, hface, hcirc, hnx, hny, hedge)
                             } else {
@@ -3264,12 +3282,16 @@ pub fn rot_edges(cells: &[(i64, i64)], centre: (f64, f64), rot: i64) -> Vec<((i6
     out
 }
 
+/// A speed multiplier in f32 as the game computes it from its whole percentage: bonus x 0.01f + 1f.
+fn mult32(m: f64) -> f32 {
+    ((m - 1.0) * 100.0).round() as f32 * 0.01f32 + 1.0f32
+}
+
 /// A worker's launch speed as the game computes it, in f32 (Pack.exact32): BuildingMgr.CalculateBonuses' worker speed
 /// 5 x (1 + Road Keeper bonus), then BallObj.InitWorker's (kHarvestSpeed bonus x 0.01 + 1) x that. A +40 % worker with a
 /// 30 % Road Keeper goes at 9.099999, not 9.1 (n-20261203-1620 and -1634 worker 3).
 fn launch_speed32(town_mult: f64, worker_mult: f64) -> f64 {
     // the game's own steps from the whole percentages: bonus x 0.01f + 1f, twice
-    let mult32 = |m: f64| ((m - 1.0) * 100.0).round() as f32 * 0.01f32 + 1.0f32;
     (mult32(worker_mult) * (BASE_SPEED as f32 * mult32(town_mult))) as f64
 }
 
@@ -3723,6 +3745,25 @@ mod tests {
         for (a, b) in scene_walls(&tiles).iter().zip(&w) {
             assert!((a.0 - b.0).abs() < 1e-5 && (a.1 - b.1).abs() < 1e-5 && (a.2 - b.2).abs() < 1e-5 && (a.3 - b.3).abs() < 1e-5);
         }
+    }
+
+    #[test]
+    fn board_wall_normal_matches_the_game() {
+        // m0346's bounces off TopWall (bottom face y 33.025): the aims before and after, from the trace
+        let (nx, ny) = wall_normal32(0.0, -1.0, (36.4f32 - 3.375f32) as f64);
+        for (i, o) in [
+            ((0.5404462f32, 0.84137857f32), (0.540446341f32, -0.8413785f32)),
+            ((0.140503794, 0.990080178), (0.140503824, -0.9900802)),
+            ((-0.51267767, 0.858581185), (-0.5126778, -0.8585811)),
+        ] {
+            let r = reflect32(0.0, 0.0, i.0, i.1, 1.0, i.0, i.1, 0.5, nx as f32, ny as f32);
+            assert_eq!((r.2, r.3), o);
+        }
+        // the two lengths: edge x (1 / length) in f32; a cover's is exactly 1
+        for (len, want) in [(119.25f32, 0.999_999_94f32), (124.2, 0.999_999_94), (9.0, 1.0), (6.75, 1.0), (106.6, 1.0)] {
+            assert_eq!(len * (1.0 / len), want, "{len}");
+        }
+        assert_eq!(wall_normal32(1.0, 0.0, 8.43f32 as f64), (1.0, 0.0));
     }
 
     #[test]
