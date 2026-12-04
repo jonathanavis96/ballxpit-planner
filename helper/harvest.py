@@ -2319,8 +2319,15 @@ def harvest_ratio(job):
         fps = (framerate.held() or {}).get("fps") or (framerate.load() or {}).get("fps")
     except Exception:
         fps = None
+    if not fps:   # nothing measured (a new .exe, 4 Dec 18:16): the monitor's refresh rate the game runs at (registry)
+        try:
+            fps = framerate.fps_from_settings(frame_settings(None, job, wait=False))[0]
+        except Exception:
+            fps = None
     if not fps:
-        fps = c.get("refresh_hz") or c.get("hz")
+        fps = c.get("refresh_hz")
+    if not fps:   # nothing known: the game's own target without a refresh rate (60), never the Fast harvest's 25
+        fps = framerate.NO_REFRESH_FPS
     return max(0.05, float(c["dt"]) * float(fps))
 
 

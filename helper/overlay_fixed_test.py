@@ -68,6 +68,20 @@ class FixedFramePanelTests(unittest.TestCase):
         self.assertEqual([e["from"] for e in self.j.result["harvest_eta"]], ["usual", "clock"])
         self.assertTrue(self.panel()["count"])
 
+    def test_a_new_helper_with_nothing_measured_uses_the_monitors_rate(self):
+        """4 Dec 18:16 (v0.2.30, a fresh .exe: no held or stored rate): the countdown ran at ratio 1.0, 26 s for a ~3 s
+        Fast harvest. The monitor's refresh rate from the registry is the frames the PC draws; without it, 60."""
+        harvest = _harvest()
+        self.j.fixed_choice = fixeddt.fast_choice()
+        box = {"s": {"vsync": 1, "native_num": 240, "native_den": 1}}
+        done = types.SimpleNamespace(join=lambda *a: None)
+        self.j.frame_settings = (done, box)
+        with unittest.mock.patch("helper.framerate.held", return_value=None), \
+                unittest.mock.patch("helper.framerate.load", return_value=None):
+            self.assertAlmostEqual(harvest.harvest_ratio(self.j), fixeddt.fast_choice()["dt"] * 240, places=6)
+            box["s"] = None
+            self.assertAlmostEqual(harvest.harvest_ratio(self.j), fixeddt.fast_choice()["dt"] * 60, places=6)
+
     def test_no_fixed_frame_time_keeps_the_usual_seconds(self):
         harvest = _harvest()
         self.j.doing("harvest")
