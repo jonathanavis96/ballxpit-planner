@@ -163,19 +163,17 @@ def cut(src=SOURCE, ref_dir=None):
     return cfg
 
 
-def find_buttons(png, cfg, screen, g=None):
-    """{button: {ncc, p95, centre}} of the screen's buttons (centre: a point of the canonical picture; p95: the 95th
-    percentile grey where it matched, BRIGHT_MIN or more when lit), and whether all are found (NCC >= MATCH_MIN)."""
+def find_buttons(png, cfg, screen):
+    """{button: {ncc, centre}} of the screen's buttons (centre: a point of the canonical picture), and whether all are found (NCC >= MATCH_MIN)."""
     ha = _ha()
     import numpy as np
     from PIL import Image
-    g = ha.ui_grey(png) if g is None else g
+    g = ha.ui_grey(png)
     out, ok = {}, True
     for name, b in (cfg["screens"][screen].get("buttons") or {}).items():
         t = ha.gray(np.asarray(Image.open(os.path.join(cfg["dir"], b["template"])).convert("RGB")))
         sc, (x, y) = ha.match_template(g, t, tuple(b["search"]))
-        out[name] = {"ncc": round(sc, 3), "p95": round(float(np.percentile(g[y:y + t.shape[0], x:x + t.shape[1]], 95))),
-                     "centre": list(ha.ui_point(png, (x + t.shape[1] // 2, y + t.shape[0] // 2)))}
+        out[name] = {"ncc": round(sc, 3), "centre": list(ha.ui_point(png, (x + t.shape[1] // 2, y + t.shape[0] // 2)))}
         ok &= sc >= MATCH_MIN
     return out, ok
 
@@ -185,10 +183,8 @@ def ready(path=None):
 
 
 def classify(png, cfg):
-    """('menu' | a pause screen name | None, scores). A pause screen counts when its title matches inside its search
-    box and is bright (on top), or, the title hidden (job 20261204-154913: a black box over the pause menu's title,
-    our own panel as the capture saw it), when every one of its buttons matches where it was recorded and is lit: a
-    screen dimmed under another (the pause menu behind its confirm) does not count either way."""
+    """('menu' | a pause screen name | None, scores). A pause screen counts when its template matches inside its
+    search box and is bright (on top)."""
     ha = _ha()
     import numpy as np
     from PIL import Image
@@ -203,14 +199,6 @@ def classify(png, cfg):
         bright = float(np.percentile(g[y:y + t.shape[0], x:x + t.shape[1]], 95))
         scores[name] = {"ncc": round(sc, 3), "p95": round(bright)}
         if sc >= MATCH_MIN and bright >= BRIGHT_MIN:
-            return name, scores
-    for name, s in cfg["screens"].items():  # the title hidden or dimmed: the buttons, all lit where recorded
-        if not s.get("buttons"):
-            continue
-        found, ok = find_buttons(f, cfg, name, g)
-        scores[name]["buttons"] = {k: {"ncc": v["ncc"], "p95": v["p95"]} for k, v in found.items()}
-        if ok and all(v["p95"] >= BRIGHT_MIN for v in found.values()):
-            scores[name]["by"] = "buttons"
             return name, scores
     return None, scores
 
@@ -244,21 +232,23 @@ def _wait_screen(game, want, secs, gap=0.3):
 
 
 def resume(game, job, step):
-    """The game is paused (a run that left its pause menu open): Esc closes the menu. True when it did; a screen other
-    than the pause menu gets no key."""
+    """The game is paused (the sign that a run was finished, done_signal): Esc closes the menu. True when it did; a
+    screen other than the pause menu gets no key."""
     if not ready() or missing_extras() or _screen(game)[0] != "pause":
         return False
     game.host.desktop_steps([["key", "ESCAPE", 600]])
     st = _wait_screen(game, "town", SETTLE_S)
-    job.log(f"{step}: the game was paused; Esc closed the menu, the screen reads {st!r}")
+    job.log(f"{step}: the game was paused (the sign of a finished run); Esc closed the menu, the screen reads {st!r}")
     return True
 
 
 TOWN_BRIGHT = 90   # the town sidebar's 95th-percentile grey: 125 lit, 18-48 dimmed under a menu or a screen opening
+STEADY = (3, 1.0)  # looks in a row that must read the lit town, and the seconds between them
+STEADY_WAIT = 20.0  # seconds to wait for that (a town just loaded fades in, and its notices come up)
 
 
 def can_signal(game):
-    """Whether done_signal can look and press here: through the job agent only, whose input guard (helper/agent/BxpAgent.cs)
+    """Whether done_signal can be given here: through the job agent only, whose input guard (helper/agent/BxpAgent.cs)
     refuses the key unless the game is in front and nobody has touched the mouse, keyboard or controller since."""
     return bool((getattr(getattr(game, "host", None), "agent", False) or getattr(game, "local_agent", None)) and ready()
                 and not missing_extras())
@@ -277,68 +267,44 @@ def _lit_town(game):
     return st, float(np.percentile(g[y0:y1, x0:x1], 95)) >= TOWN_BRIGHT
 
 
-RUN_CHECK_S = 0.5   # seconds between the two memory reads that tell a running game (its clock moved) from a paused one
-
-
-def _running(game, job=None):
-    """(True | False | None, what the game's memory says): BaseMgr.CurState kNormal (the town, no menu of the town's
-    own) and TimeMgr.gameTime moving between two reads RUN_CHECK_S apart (the pause menu stops the clock; it is no
-    BaseState of its own). None: no memory read here (no agent, a game build the helper does not know)."""
-    from . import memtrace
-    from .memcheck import NORMAL
-    h = game.host
-    if getattr(job, "no_memory", False):
-        return None, "no memory read in the player's auto-harvest"
-    try:
-        a = memtrace.probe(h)
-        game.sleep(RUN_CHECK_S)
-        b = memtrace.probe(h)
-    except Exception as e:
-        return None, f"no memory read ({type(e).__name__}: {e})"
-    st, t0, t1 = b.get("base_state"), a.get("game_time"), b.get("game_time")
-    if st is None or t0 is None or t1 is None:
-        return None, f"no memory read ({b.get('town') or 'no state'})"
-    what = f"BaseMgr.CurState {st}, gameTime {t0:.2f} -> {t1:.2f}"
-    return bool(st == NORMAL and t1 > t0), what
+def _auto_on(game):
+    """The auto-harvest is on here (or the dev PC's own timer is): a paused game's clock stands still, so the next
+    harvest would never come."""
+    auto = getattr(game, "auto", None)
+    st = auto.status() if auto is not None else {}
+    return bool((getattr(game, "cfg", None) or {}).get("auto_harvest") or st.get("on") or st.get("timer_active"))
 
 
 def done_signal(game, job):
-    """The end of a job: the game is left running in its town, never paused, so a player away from the PC keeps earning
-    (4 Dec 16:1x; it replaces the Esc that opened the pause menu as the sign of a finished run). When the
-    pause menu shows (a run that left it open), Esc closes it, through the agent's guard only (any input but the
-    agent's own, or another window in front, stops it); no other screen gets a key. Then the game's memory confirms
-    it: the town (BaseMgr.CurState kNormal) with its clock moving; without a memory read, the screen (the lit town).
-    result["done_signal"]: "running", or what was found. Never fails the job."""
+    """The sign that an automated run is finished (4 Dec): Esc opens the game's pause menu. Only at the very
+    end of a run, only when the game shows its lit town several looks in a row, only through the agent's guard, once, and
+    never with the auto-harvest on: an Esc anywhere else goes back, or starts a level. Never fails the job."""
     h = game.host
     guarded = False
     try:
         if not getattr(h, "agent", False) or not can_signal(game):
-            why = "not checked: it needs the screen agent"
+            why = "no Esc: it needs the screen agent"
+        elif _auto_on(game):
+            why = "no Esc: the auto-harvest is on, and a paused game would stop its clock"
         else:
-            pressed = ""
-            # armed before the look: a player who closes the menu after it gets no second Esc that would reopen it. An
-            # auto-harvest armed it for the whole job (host.guard_armed): that one holds, and it disarms it itself
-            if not getattr(h, "guard_armed", False):
-                h.call("guard", on=True)  # from here on any input but the agent's own, or another window in front, stops it
-                guarded = True
-            st = _screen(game)[0]
-            if st == "pause":
-                h.desktop_steps([["key", "ESCAPE", 60]])
-                st = _wait_screen(game, "town", SETTLE_S)
-                pressed = "the pause menu was open: Esc closed it; "
-            run, mem = _running(game, job)
-            if run is None:  # no memory here: the screen decides
+            h.call("guard", on=True)  # from here on any input but the agent's own, or another window in front, stops it
+            guarded = True
+            row, st, end = 0, None, time.monotonic() + STEADY_WAIT
+            while row < STEADY[0] and time.monotonic() < end:
                 st, lit = _lit_town(game)
-                run, mem = lit, f"{mem}; the screen reads {st!r}" + (", lit" if lit else ", not lit")
-            why = "running" if run else f"{pressed}not running as usual ({mem})"
-            if run and pressed:
-                job.log(f"done: {pressed}{mem}")
-            elif run:
-                job.log(f"done: the game runs in its town ({mem})")
+                row = row + 1 if lit else 0
+                if row < STEADY[0]:
+                    game.sleep(STEADY[1])
+            if row < STEADY[0]:
+                why = f"no Esc: the screen reads {st!r}, not the town at rest"
+            else:
+                h.desktop_steps([["key", "ESCAPE", 60]])
+                st = _wait_screen(game, "pause", SETTLE_S)
+                why = "paused" if st == "pause" else f"Esc pressed; the screen reads {st!r}"
         job.result["done_signal"] = why
         job.log(f"done signal: {why}")
     except Exception as e:  # UserActive / GameNotFront: the player is at the PC, or another window is in front
-        job.result["done_signal"] = f"not checked: {e}"
+        job.result["done_signal"] = f"no Esc: {e}"
         job.log(f"done signal not given: {type(e).__name__}: {e}")
     finally:
         if guarded:
@@ -346,41 +312,6 @@ def done_signal(game, job):
                 h.call("guard", on=False)
             except Exception as e:
                 job.log(f"input guard not disarmed: {e}")
-
-
-PLAYER_STOPS = ("UserActive", "GameNotFront", "SwitchedOff")   # a job stopped for the player (helper/aimread.py)
-
-
-def mark_start(game, job):
-    """At a job's start: the presses its host has sent so far (a host can serve several jobs: the command line, now)."""
-    if not hasattr(job, "presses0"):
-        try:
-            job.presses0 = getattr(game.host, "presses", 0)
-        except Exception:
-            pass
-
-
-def end_check(game, job, failed=None):
-    """Every job, done or failed, ends with the game running in its town (4 Dec 16:1x and 16:3x: a harvest and
-    a Buy left it paused): done_signal once a job (a job that already ran it is left alone), only while the game runs.
-    A failed job can leave the pause menu open (job 20261204-154913: Esc pressed, the menu not recognised); this closes
-    it. failed: the job's exception. A failed job that pressed nothing (refused before it touched the game) or that
-    stopped for the player (input, another window in front: an Esc then could close a pause menu they opened) is left
-    alone: not even a look. Never raises."""
-    try:
-        if "done_signal" in job.result:
-            return
-        if failed is not None:
-            said = f"{failed} {(job.steps[-1].get('detail') if getattr(job, 'steps', None) else '') or ''}"
-            if any(w in said for w in PLAYER_STOPS):
-                return
-            if getattr(game.host, "presses", 0) <= getattr(job, "presses0", 0):
-                return
-        if not game.host.game_running():
-            return
-    except Exception:
-        return
-    done_signal(game, job)
 
 
 def to_main_menu(game, job, step, keep=_keep):

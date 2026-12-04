@@ -100,8 +100,6 @@ DEFAULTS = {
     "apply_layout": False,   # also write the plan's building positions when the town differs
     "restart": False,        # the game running and nothing to write: save, quit and start it again first (the auto-harvest,
                              # a session past the frame rate's exact window: fixeddt.safe_secs); a string says why
-    "clock_read": True,      # the harvest clock read from memory just after the launch, for the countdown (_harvest_eta); off
-                             # for a player's auto-harvest (no memory reads there)
     "any_order": False,      # launch even when the game's worker order (or who works where) differs from the plan's
     "model_aim": False,      # no readable preview line: launch on the camera model alone (save mode only)
     "read_aim": True,        # read the aim the game will launch with before the click (helper/aimread.py); the camera
@@ -126,9 +124,8 @@ DEFAULTS = {
                              # 600-world-second clock; a cycle may relaunch the game just before it is due)
     "mem_trace": None,       # the read-only memory trace of the harvest (helper/memtrace.py; agent only). None: on
                              # when BXP_MEM_TRACE=1 in the environment
-    "done_escape": True,     # at the end: leave the game running in its town, never paused (helper/pause.py
-                             # done_signal: closes a pause menu left open, confirms from memory). A failed run does it
-                             # too (pause.end_check); false: only after a failure
+    "done_escape": False,    # press Esc (the pause menu) when the run is finished and the game is in its town: the
+                             # sign for the player (helper/pause.py done_signal). The website's jobs ask for it
     "fixed_frame": None,     # the fixed frame time (helper/fixeddt.py): True / False; None: config "fixed_frame" (on)
     "write_aim": None,       # the exact aim written into the game (helper/aimwrite.py): True / False; None: config
                              # "write_aim" (on). Never a launch that is not aimed as planned: see _launch
@@ -430,13 +427,8 @@ def town_fit_safe(png, root, init):
 
 
 def run(game, job, plan, o):
-    pause.mark_start(game, job)
     try:
         _run_and_finish(game, job, plan, o)
-    except Exception as e:
-        if not o.get("dry_run"):  # a failed run leaves the game running too, never in a pause menu it opened
-            pause.end_check(game, job, failed=e)
-        raise
     finally:   # last: after the frame time is restored and the trace stopped, and after the done Escape (checked too)
         if getattr(job, "mem_armed", False):
             why = memcheck.clear(game.host)
@@ -1304,8 +1296,7 @@ def _run(game, job, plan, o):
         job.rec["launch_unix_ms"] = (r.get("times") or {}).get("click_here")
     keep(job, "launched", (r.get("shots") or {}).get("launched"))
     t_launch = time.monotonic()
-    if o.get("clock_read", True):
-        _harvest_eta(game, job)   # the harvest clock read from the game: the countdown from what is left of it
+    _harvest_eta(game, job)   # the harvest clock read from the game: the countdown from what is left of it
     if tg.get("aim_read"):
         job.result["aim_read"]["launched"] = True
     job.ok("launch", f"the aim written into the game and launched with the Shoot key: {tg['read']['angle_deg']:.6f}"

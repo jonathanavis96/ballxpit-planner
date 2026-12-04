@@ -219,7 +219,7 @@ def run(game, job, o, cfg=None, clock=time.monotonic, sleep=time.sleep):
                                     "monitor: nothing pressed")
         job.ok("game window", f"running, window {ws['window']} on the game monitor")
         from . import pause
-        pause.resume(game, job, "game window")  # a pause menu left open: its clock would stand still
+        pause.resume(game, job, "game window")  # left paused by a run's done signal: its clock would stand still
     else:
         game.step_relaunch(job)
 

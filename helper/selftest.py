@@ -1568,38 +1568,6 @@ class PauseTests(Base):
         self.assertLess(max(abs(a - b) for a, b in zip(found["main_menu"]["centre"], FakeHost.PAUSE_CLICK)), 3)
         self.assertIsNone(self.pause.classify(self.fake.pause_frame(2), cfg)[0])  # not the pause menu
 
-    def test_title_under_a_black_box_is_told_by_its_buttons(self):
-        """Job 20261204-154913: the helper's own panel showed in the capture as a black box over the menu's title (NCC
-        0.29), and the step stopped. The menu is told by its three buttons, lit where recorded, and saved as usual."""
-        self.fake.pause_flow = "covered"
-        cfg = self.pause.load_config()
-        st, scores = self.pause.classify(self.fake.pause_frame(1), cfg)
-        self.assertEqual((st, scores["pause"].get("by")), ("pause", "buttons"), scores)
-        self.assertLess(scores["pause"]["ncc"], self.pause.MATCH_MIN)
-        j = self.apply()
-        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
-        self.assertIn("pause -> confirm -> menu", j["steps"][0]["detail"])
-        clicks = [e[2:4] for e in self.fake.events if isinstance(e, tuple) and e[:2] == ("step", "click")]
-        self.assertEqual(len(clicks), 2)
-        self.assertLess(max(abs(a - b) for a, b in zip(clicks[0], FakeHost.PAUSE_CLICK)), 5)
-
-    def test_the_job_frame_reads_as_the_pause_menu(self):
-        """The frame pause0 of job 20261204-154913 itself (2560x1440, JPEG): the pause menu, its title under the black
-        box, a Steam toast bottom right. Told by its buttons, Return to Main Menu where it was recorded; the dimmed menu
-        behind the confirm is still not the pause menu (its buttons are not lit)."""
-        from .config import ROOT
-        cfg = self.pause.load_config()
-        with open(os.path.join(ROOT, "data", "fixtures", "harvest", "pause-covered-1549.jpg"), "rb") as f:
-            png = f.read()
-        st, scores = self.pause.classify(png, cfg)
-        self.assertEqual((st, scores["pause"].get("by")), ("pause", "buttons"), scores)
-        found, ok = self.pause.find_buttons(png, cfg, "pause")
-        self.assertTrue(ok, found)
-        self.assertLess(max(abs(a - b) for a, b in zip(found["main_menu"]["centre"], FakeHost.PAUSE_CLICK)), 5)
-        found, _ = self.pause.find_buttons(self.fake.pause_frame(3), cfg, "pause")
-        self.assertLess(max(v["p95"] for v in found.values()), self.pause.BRIGHT_MIN, found)
-        self.assertEqual(self.pause.classify(self.fake.pause_frame(3), cfg)[0], "confirm")
-
     def test_menu_without_its_button_stops(self):
         self.fake.pause_flow = "moved"
         j = self.apply()

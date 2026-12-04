@@ -8,7 +8,7 @@ import types
 import unittest
 import unittest.mock
 
-from . import capturegate, config, overlay, pause, steps
+from . import config, overlay, pause, steps
 from .jobs import Job
 
 
@@ -111,53 +111,6 @@ class OverlayTests(unittest.TestCase):
         t0 = time.monotonic()
         self.ov.begins("aim")                       # only for the activities it hides for
         self.assertLess(time.monotonic() - t0, 0.5)
-
-    def test_off_the_screen_while_the_helper_takes_a_picture(self):
-        """Job 20261204-154913: the agent's capture showed the panel as a black box over the pause menu's title. While a
-        capture is held, and LINGER after it, the panel is off the screen; then it comes back."""
-        mono = [50.0]
-        ov = overlay.Overlay(self.game, self.cfg, backend=self.back, clock=lambda: self.now[0],
-                             gate=capturegate.Gate(clock=lambda: mono[0], sleep=lambda s: None))
-        ov.gate.gone = ov.gone
-        self.game.current = job()
-        ov.step()
-        self.assertEqual((len(self.back.shown), self.back.hidden, ov.gone.is_set()), (1, 0, False))
-        threading.Timer(0.05, ov.step).start()      # the overlay's thread takes it off while the capture waits
-        with ov.gate.hold():
-            self.assertTrue(ov.gone.is_set())
-            self.assertEqual(self.back.hidden, 1)
-            ov.step()                               # never back while the capture runs
-            self.assertEqual(len(self.back.shown), 1)
-        mono[0] += capturegate.LINGER / 2
-        ov.step()                                   # nor just after it (the next look is a few tenths away)
-        self.assertEqual(len(self.back.shown), 1)
-        mono[0] += capturegate.LINGER
-        ov.step()
-        self.assertEqual((len(self.back.shown), ov.gone.is_set()), (2, False))
-
-    def test_a_capture_never_waits_for_a_panel_that_is_not_there(self):
-        g = capturegate.Gate()
-        t0 = time.monotonic()
-        with g.hold():                              # no overlay at all
-            pass
-        g.gone = threading.Event()
-        g.gone.set()                                # an overlay with nothing on the screen
-        with g.hold():
-            pass
-        g.gone.clear()                              # a panel that never goes: HIDE_WAIT at most
-        with g.hold():
-            pass
-        self.assertLess(time.monotonic() - t0, capturegate.HIDE_WAIT + 0.5)
-
-    def test_which_agent_calls_take_a_picture(self):
-        c = capturegate.captures
-        self.assertTrue(c("shot", {}))
-        self.assertTrue(c("steps", {"steps": [["key", "ESCAPE", 60], ["shot", "pause0", "jpg"]]}))
-        self.assertFalse(c("steps", {"steps": [["key", "ESCAPE", 60], ["wait", 100]]}))
-        self.assertTrue(c("wait_cool", {}) and c("screens_wait", {}) and c("live", {}) and c("menu_continue", {}))
-        self.assertTrue(c("match", {"region": [0, 0, 9, 9]}))
-        self.assertFalse(c("match", {"region": [0, 0, 9, 9]}, b"png"))   # a picture sent with it
-        self.assertFalse(c("click", {}) or c("mem_probe", {}) or c("sha1", {}))
 
     def test_other_jobs_show_nothing(self):
         self.game.current = job(now="aim")
@@ -281,119 +234,65 @@ class OverlayTests(unittest.TestCase):
 
 
 class DoneSignalTests(unittest.TestCase):
-    """The end of a job: the game left running in its town, never paused (4 Dec 16:1x; helper/pause.py)."""
+    """Esc when a run is finished: only the town, lit and at rest, only through the guarded agent (helper/pause.py)."""
 
-    def make(self, screens, agent=True, key_error=None, mem=None):
-        """screens: what each look reads, 'town' lit, 'dim' the town dimmed behind something (the last one repeats;
-        'pause' stays until an Esc). mem: the memory reads [(base_state, game_time), ...] (the last one repeats); None:
-        no memory read."""
+    def make(self, screens, auto=None, agent=True, cfg=None, key_error=None):
+        """screens: what each look reads, 'town' lit, 'dim' the town dimmed behind something (the last one repeats)."""
         self.keys, self.guards, left = [], [], list(screens)
-        mem_left = list(mem or [])
 
         def desktop_steps(steps_):
             if key_error and any(s[0] == "key" for s in steps_):
                 raise RuntimeError(key_error)
             self.keys += [s[1] for s in steps_ if s[0] == "key"]
-            if any(s[0] == "key" for s in steps_) and len(left) > 1 and left[0] == "pause":
-                left.pop(0)                         # Esc closed the pause menu
             return {"shots": {}}
 
         def look(g):
-            s = left[0]
-            if len(left) > 1 and s != "pause":
-                left.pop(0)
+            s = left.pop(0) if len(left) > 1 else left[0]
             return ("town" if s == "dim" else s), s == "town"
-
-        def probe(h):
-            if mem is None:
-                raise RuntimeError("no memory layout for this game build")
-            st, t = mem_left.pop(0) if len(mem_left) > 1 else mem_left[0]
-            return {"base_state": st, "game_time": t}
         host = types.SimpleNamespace(desktop_steps=desktop_steps, agent=agent,
                                      call=lambda op, on: self.guards.append((op, on)))
-        game = types.SimpleNamespace(host=host, sleep=lambda s: None, cfg={})
+        game = types.SimpleNamespace(host=host, sleep=lambda s: None, auto=auto, cfg=cfg or {})
         j = types.SimpleNamespace(result={}, log=lambda m: None)
-        from . import memtrace
-        for obj, k, v in ((pause, "ready", lambda: True), (pause, "missing_extras", lambda: []), (pause, "SETTLE_S", 0),
-                          (pause, "_lit_town", look), (pause, "_screen", lambda g: (look(g)[0], b"")),
-                          (memtrace, "probe", probe)):
-            p = unittest.mock.patch.object(obj, k, v)
+        for k, v in {"ready": lambda: True, "missing_extras": lambda: [], "SETTLE_S": 0, "STEADY_WAIT": 0.05,
+                     "_lit_town": look, "_screen": lambda g: (look(g)[0], b"")}.items():
+            p = unittest.mock.patch.object(pause, k, v)
             p.start()
             self.addCleanup(p.stop)
         return game, j
 
-    def test_a_running_town_gets_no_key(self):
-        game, j = self.make(["town"], mem=[(0, 10.0), (0, 10.5)])
+    def test_in_the_town_at_rest(self):
+        game, j = self.make(["dim", "town", "town", "dim", "town", "town", "town", "pause"])
         pause.done_signal(game, j)
-        self.assertEqual((self.keys, j.result["done_signal"]), ([], "running"))
-        self.assertEqual(self.guards, [("guard", True), ("guard", False)])   # armed before the look, disarmed after
-
-    def test_a_pause_menu_left_open_is_closed(self):
-        """Job 15:27:33 ended 'done signal: paused': an AFK player's town earned nothing. Esc closes the menu (through
-        the guard), and the memory confirms the clock runs again."""
-        game, j = self.make(["pause", "town"], mem=[(0, 10.0), (0, 10.5)])
-        pause.done_signal(game, j)
-        self.assertEqual((self.keys, j.result["done_signal"]), (["ESCAPE"], "running"))
+        self.assertEqual((self.keys, j.result["done_signal"]), (["ESCAPE"], "paused"))
         self.assertEqual(self.guards, [("guard", True), ("guard", False)])
 
-    def test_a_stopped_clock_is_reported(self):
-        game, j = self.make(["town"], mem=[(0, 10.0)])         # the clock stands still: paused under something
-        pause.done_signal(game, j)
-        self.assertEqual(self.keys, [])
-        self.assertIn("not running as usual", j.result["done_signal"])
-        self.assertIn("10.00 -> 10.00", j.result["done_signal"])
-        game, j = self.make(["town"], mem=[(4, 10.0), (4, 11.0)])  # harvest mode still open
-        pause.done_signal(game, j)
-        self.assertIn("CurState 4", j.result["done_signal"])
-
     def test_no_key_on_any_other_screen(self):
-        for screen in ("dim", "harvest", "dialog", "unknown", "menu", "confirm"):
-            game, j = self.make([screen], mem=[(0, 1.0), (0, 2.0)])
+        for screen in ("dim", "harvest", "dialog", "unknown", "menu", "pause", "confirm"):
+            game, j = self.make([screen])
             pause.done_signal(game, j)
             self.assertEqual(self.keys, [], screen)
-            self.assertEqual(self.guards[-1], ("guard", False), screen)
-
-    def test_without_a_memory_read_the_screen_decides(self):
-        game, j = self.make(["town"])
-        pause.done_signal(game, j)
-        self.assertEqual(j.result["done_signal"], "running")
-        game, j = self.make(["dim"])
-        pause.done_signal(game, j)
-        self.assertIn("not lit", j.result["done_signal"])
-
-    def test_the_auto_harvests_guard_is_left_to_it(self):
-        """An auto-harvest arms the guard for its whole job (host.guard_armed) and disarms it itself: the end check
-        neither arms it again nor disarms it early."""
-        game, j = self.make(["pause", "town"], mem=[(0, 10.0), (0, 10.5)])
-        game.host.guard_armed = True
-        pause.done_signal(game, j)
-        self.assertEqual((self.keys, self.guards, j.result["done_signal"]), (["ESCAPE"], [], "running"))
-
-    def test_a_failed_job_that_pressed_nothing_is_left_alone(self):
-        game, j = self.make(["pause"], mem=[(0, 1.0)])
-        game.host.game_running = lambda: True
-        game.host.presses = 3                                  # an earlier job's presses on the same host
-        pause.mark_start(game, j)
-        pause.end_check(game, j, failed=Exception("refused"))  # refused before it touched anything: not even a look
-        self.assertNotIn("done_signal", j.result)
-        game.host.presses = 4                                  # it pressed Esc, then stopped for the player: left alone
-        pause.end_check(game, j, failed=RuntimeError("UserActive: someone used the PC 5 ms ago"))
-        self.assertNotIn("done_signal", j.result)
-        pause.end_check(game, j, failed=Exception("unknown screen"))   # it pressed Esc (job 20261204-154913), failed
-        self.assertEqual(self.keys, ["ESCAPE"])
+            self.assertIn("no Esc", j.result["done_signal"])
+            self.assertEqual(self.guards[-1], ("guard", False))
 
     def test_no_key_without_the_agent(self):
-        game, j = self.make(["pause"], agent=False, mem=[(0, 1.0), (0, 2.0)])
+        game, j = self.make(["town"], agent=False)
         self.assertFalse(pause.can_signal(game))
         pause.done_signal(game, j)
         self.assertEqual((self.keys, self.guards), ([], []))
 
     def test_no_key_when_the_player_is_there(self):
-        game, j = self.make(["pause"], key_error="UserActive: someone used the PC", mem=[(0, 1.0)])
+        game, j = self.make(["town"], key_error="UserActive: someone used the PC")
         pause.done_signal(game, j)
         self.assertEqual(self.keys, [])
         self.assertIn("UserActive", j.result["done_signal"])
         self.assertEqual(self.guards[-1], ("guard", False))
+
+    def test_not_with_the_auto_harvest_on(self):
+        for kw in ({"auto": types.SimpleNamespace(status=lambda: {"on": True})}, {"cfg": {"auto_harvest": True}},
+                   {"auto": types.SimpleNamespace(status=lambda: {"on": False, "timer_active": True})}):
+            game, j = self.make(["town"], **kw)
+            pause.done_signal(game, j)
+            self.assertEqual(self.keys, [], kw)
 
     def test_resume_only_from_the_pause_menu(self):
         game, j = self.make(["pause", "town"])

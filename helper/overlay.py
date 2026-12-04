@@ -2,9 +2,8 @@
 the player should leave the mouse and keyboard alone; green when it is done (4 Dec 2026).
 
 It can never be in the way: it takes no clicks and no focus (the helper's clicks and the game's hover go through it), and
-Windows is asked to leave it out of every screen capture (SetWindowDisplayAffinity WDA_EXCLUDEFROMCAPTURE). That did not
-hold for the job agent's capture on the game PC (a black box over the pause menu's title, job 20261204-154913), so it also
-goes off the screen while the helper takes a picture (helper/capturegate.py): what the helper reads is the game alone. Windows before 10 version 2004 cannot do that: there it is not shown. It is off the
+Windows leaves it out of every screen capture (SetWindowDisplayAffinity WDA_EXCLUDEFROMCAPTURE), so what the helper reads
+from the screen is the game alone. Windows before 10 version 2004 cannot do that: there it is not shown. It is off the
 screen while the workers run ("Harvesting"): a window on top of the game changes how its frames reach the screen, and
 the workers' path depends on the frame times.
 
@@ -17,7 +16,7 @@ import sys
 import threading
 import time
 
-from . import capturegate, steps
+from . import steps
 
 W, H = 590, 132          # at 100 % display scale
 POLL = 0.5               # s between looks for a job while none runs
@@ -84,7 +83,7 @@ class Panel:
         age = self.clock() - (j.finished or 0)
         if j.status == "done" and age < DONE_SECS:
             return {"kind": "done", "step": "done", "title": "Done", "line": "You can use the mouse and keyboard again",
-                    "note": "", "frac": 1.0}
+                    "note": "The game is paused" if j.result.get("done_signal") == "paused" else "", "frac": 1.0}
         if j.status == "failed" and age < FAILED_SECS:
             bad = next((s["name"] for s in reversed(j.steps) if not s.get("ok")), "")
             return {"kind": "failed", "step": "failed", "title": "Stopped",
@@ -297,9 +296,8 @@ def _panel(st, scale):
 class Overlay:
     """Watches the helper's jobs and shows the panel (start(): its own thread)."""
 
-    def __init__(self, game, cfg, backend=None, clock=time.time, cfg_path=None, gate=None):
+    def __init__(self, game, cfg, backend=None, clock=time.time, cfg_path=None):
         self.game, self.cfg, self.clock, self.cfg_path = game, cfg, clock, cfg_path
-        self.gate = gate or capturegate.Gate()   # start() uses the helper's own (capturegate.GATE)
         self.available = True          # False once this PC turned out unable to show it
         self.panel = Panel(game, clock)
         self.backend = backend
@@ -338,14 +336,8 @@ class Overlay:
                 self.said = self.game.current
                 self.backend.chime(st["kind"])
             self.key, self.since = key, self.clock()
-        im = draw(st, self.clock() - self.since, self.backend.scale())
-        with self.gate.lock:  # never on the screen while the helper takes a picture (helper/capturegate.py)
-            if self.gate.held():
-                self.backend.hide()
-                self.gone.set()
-                return FRAME
-            self.gone.clear()
-            self.backend.show(im)
+        self.gone.clear()
+        self.backend.show(draw(st, self.clock() - self.since, self.backend.scale()))
         return FRAME
 
     def begins(self, step):
@@ -362,9 +354,9 @@ class Overlay:
                 wait = 30
                 try:
                     self.backend.hide()
-                    self.gone.set()   # only once it is really off: a capture must not take it for gone
                 except Exception:
                     pass
+                self.gone.set()
             if self.backend.pump(wait) is False:
                 return
 
@@ -372,14 +364,9 @@ class Overlay:
         def go():
             try:
                 self.backend = self.backend or Win32Overlay()  # its window belongs to this thread
-                self.gate = capturegate.GATE   # the agent's captures wait until the panel is off the screen
-                self.gate.gone = self.gone
                 from .jobs import Job
                 Job.listener = self.begins
-                try:
-                    self.run()
-                finally:  # the thread's window ends with it: no capture waits for it again
-                    self.gone.set()
+                self.run()
             except Exception as e:
                 self.available = False
                 print(f"overlay: not on this PC ({type(e).__name__}: {e})", file=sys.stderr)

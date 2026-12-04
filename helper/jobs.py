@@ -603,12 +603,12 @@ class Game:
         j = self.jobs.get(job_id)
         return j.to_json() if j else load_job(job_id, self.jobs_dir)
 
-    def start_apply(self, plan, relaunch=True, done_escape=True):
+    def start_apply(self, plan, relaunch=True, done_escape=False):
         target, types = validate_plan(plan)  # bad plans are rejected before anything is touched
         return self.start("apply", lambda job: self.on_screen(
             job, lambda g: g.run_apply(job, plan, target, types, relaunch, done_escape=done_escape)), {"relaunch": relaunch})
 
-    def start_buy(self, buys, plan=None, relaunch=True, done_escape=True):
+    def start_buy(self, buys, plan=None, relaunch=True, done_escape=False):
         """POST /api/buy: the game saves and quits, the purchases (and the moves that make room for them, plan) are
         written into the save in one go as the game itself writes them (tools/save_buy.py), and the game is started
         again with the town as bought. Bad requests are refused before anything is touched."""
@@ -621,11 +621,11 @@ class Game:
 
     def screen_options(self, g, o):
         """The options of a harvest on on_screen's Game: a player's own PC (harvest.player_options), or remote mode's ssh
-        agent (as asked: the end check leaves the game running there too, helper/pause.py done_signal)."""
+        agent, where the site's jobs press no Esc at the end (they never could: no agent, controls.done_escape false)."""
         from . import harvest
         if g is self:
             return o
-        return harvest.player_options(o) if g.host_is_player else o
+        return harvest.player_options(o) if g.host_is_player else dict(o, done_escape=False)
 
     host_is_player = False  # on_screen's Game on a player's own PC (harvest.player_options)
 
@@ -655,33 +655,21 @@ class Game:
         helper in remote mode does the same over ssh (remote_agent), as the command line's harvests do. Any other host already is what it should be."""
         start = self.local_agent if self.host.mode == "local" else self.remote_agent if remote else None
         if getattr(self.host, "agent", False) or not start:
-            return self._ends_running(job, fn, self)
+            return fn(self)
         try:
             host = start()
         except Exception as e:
             job.log(f"the screen agent did not start ({type(e).__name__}: {e}); going on without it (it reads a "
                     "2560 x 1440 game window only)")
-            return self._ends_running(job, fn, self)
+            return fn(self)
         g2 = Game(self.cfg, host, sleep=self.sleep, jobs_dir=self.jobs_dir)
         g2.backup_dir = self.backup_dir
         g2.host_is_player = self.host.mode == "local"
-        g2.auto = getattr(self, "auto", None)  # the auto-harvest's state, for whatever asks
+        g2.auto = getattr(self, "auto", None)  # pause.done_signal asks whether the auto-harvest is on
         try:
-            return self._ends_running(job, fn, g2)
+            return fn(g2)
         finally:
             host.close()
-
-    @staticmethod
-    def _ends_running(job, fn, g):
-        """fn(g); when it fails, the game is still left running in its town (helper/pause.py end_check: a failed
-        job can leave the pause menu open). A job that ends well does it in its own last step (done_escape)."""
-        from . import pause
-        pause.mark_start(g, job)
-        try:
-            return fn(g)
-        except Exception as e:
-            pause.end_check(g, job, failed=e)
-            raise
 
     def start_restore(self, backup_id, relaunch=True):
         if not ID_RE.match(backup_id or "") or not os.path.isfile(os.path.join(self.backup_dir, backup_id,
@@ -1096,8 +1084,6 @@ class Game:
         job.ok("restore", f"restored {bid}: {len(want)} files, hashes match, stamped now so Steam uploads them")
         if relaunch:
             self.step_relaunch(job)
-            from . import pause
-            pause.end_check(self, job)   # the game running in its town, never paused (as every job)
 
 
 def fixeddt_fast_hz():

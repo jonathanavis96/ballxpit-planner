@@ -357,7 +357,6 @@ class PlayerAutoHarvest:
         out = {}
 
         def run(j):
-            j.no_memory = True   # no memory reads here (its end check, helper/pause.py, reads the screen instead)
             host = self.start_agent()
             try:
                 g2 = Game(self.game.cfg, host, sleep=self.game.sleep, jobs_dir=self.game.jobs_dir)
@@ -383,11 +382,16 @@ class PlayerAutoHarvest:
                     j.ok("auto-harvest checks", f"not now: {s.detail}")
                     return
                 plan = asis_plan(g2.read_save())
-                # no memory reads for players' auto-harvests (AGENTS.md): no session-time check (the game's _physicsTime)
-                # and no harvest-clock read for the countdown; the rate the helper picks stays exact for 8 h of session
+                why_restart = None
+                try:   # a game session past the frame rate's exact window is started again first (fixeddt.safe_secs)
+                    from . import memtrace
+                    from .autoharvest import physics_time, restart_reason
+                    why_restart = restart_reason(g2, plan, physics_time(memtrace.probe(host)))
+                except Exception:   # an older agent, no town in memory: harvested as it is
+                    why_restart = None
                 o = harvest.options({"mode": "save", "apply_layout": False, "launch_if_closed": False,
                                      "record": False, "trim": False, "downloads": False, "mem_trace": False,
-                                     "evidence": False, "clock_read": False})
+                                     "evidence": False, "restart": why_restart or False})
                 harvest.validate(plan, o)
                 j.ok("auto-harvest checks", f"away {idle.get('idle_ms', 0) / 1000:.0f} s; the town as it is, its "
                                             f"own last launch (x tile {plan['launch']['x_tile']}, "
