@@ -1,3 +1,4 @@
+# Matched on the path alone, whatever the status: scripts/helper-worker.mjs takes the year off a 404 here.
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
 /*

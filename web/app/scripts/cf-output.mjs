@@ -4,8 +4,8 @@
 //
 // Workers static assets take at most 25 MiB a file, and the helper .exe is bigger (NumPy and SciPy read the game's
 // screen). So the .exe goes up in parts, and a small Worker (scripts/helper-worker.mjs) answers /download/
-// ballxpit-helper.exe, and nothing else, by streaming the parts one after another. Every other path is served as an
-// asset without running any code. The parts and the Worker go live in one version, so they always belong together.
+// ballxpit-helper.exe by streaming the parts one after another. Every other file is served as an asset without running
+// any code; a path with no asset falls to the same Worker, which answers the 404 uncached. The parts and the Worker go live in one version, so they always belong together.
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
