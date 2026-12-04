@@ -38,9 +38,10 @@ def can_search(game):
 def capabilities(game):
     """auto_harvest: the helper's own auto-harvest (helper/autoharvest_player.py, GET/POST /api/autoharvest) can run
     here. Its unsupported() does no I/O beyond a file check, so this stays cheap for every /api/status."""
+    from . import pause
     auto = getattr(game, "auto", None)
     return {"new_layout": can_search(game), "auto_harvest": auto is not None and auto.unsupported() is None,
-            "video": True}
+            "video": True, "done_escape": pause.can_signal(game)}
 
 
 # ------------------------------------------------------------------------------------------------ new layout
@@ -52,7 +53,8 @@ def start_new_layout(game, opts=None):
     if not can_search(game):
         raise save_layout.SaveError("this helper cannot search a layout (it needs the planner's source checkout)")
     opts = opts if isinstance(opts, dict) else {}
-    o = harvest.options({"apply_layout": True, "launch_if_closed": True, "trim": True, "dry_run": bool(opts.get("dry_run"))})
+    o = harvest.options({"apply_layout": True, "launch_if_closed": True, "trim": True, "done_escape": True,
+                         "dry_run": bool(opts.get("dry_run"))})
     search = dict(now.SEARCH_DEFAULTS)
     return game.start("now", lambda j: now.run(game, j, None, o, search), dict(o, search=search))
 

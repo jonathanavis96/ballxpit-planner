@@ -78,6 +78,9 @@ class TrayApp(StatusWindow):
                          else Item("Check for updates", self.check_updates))
         if self.autostart.available:
             items.append(Item("Start with Windows", self.toggle_autostart, checked=self.autostart.is_on()))
+        if getattr(self.game, "overlay", None) and self.game.overlay.available:
+            items.append(Item("Show what it does on screen", self.toggle_overlay,
+                              checked=self.game.overlay.on))
         items += [Item("Copy the token (to connect by hand)", self.copy_token), Item(), Item("Quit", self.ask_quit)]
         return items
 
@@ -105,6 +108,9 @@ class TrayApp(StatusWindow):
         except OSError as e:
             return self.notify(f"Windows did not allow the change: {e}")
         self.notify("The helper now starts with Windows." if on else "The helper no longer starts with Windows.")
+
+    def toggle_overlay(self):
+        self.game.overlay.set(not self.game.overlay.on)
 
     def copy_token(self):
         if self.backend.copy(str(self.cfg.get("token"))):
@@ -136,9 +142,9 @@ class TrayApp(StatusWindow):
             if self.cfg_path:
                 try:
                     from . import config
-                    config.save(self.cfg, self.cfg_path)
-                except OSError:
-                    pass
+                    config.set_value("tray_hint", True, self.cfg_path)
+                except OSError as e:
+                    print(f"tray: settings not saved ({e})", file=sys.stderr)
         if last.get("at") and time.time() - last["at"] < 120:
             return f"Helper updated to v{last['to']}." + (f" {hint}" if hint else "")
         return hint

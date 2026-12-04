@@ -82,6 +82,12 @@ jobs:
           $rep = $out | ConvertFrom-Json
           if (-not $rep.ok -or $rep.engine.bxp -ne "bxp.exe") { throw "harvest-check did not run the bundled bxp.exe" }
           if ($rep.engine.preview.points -lt 2 -or -not $rep.engine.forecast.PSObject.Properties["wheat"]) { throw "bxp gave no preview or forecast" }
+      # the panel that says what a job is doing: on the screen, never in a screen capture, never in focus
+      - name: the panel on top of the game
+        shell: pwsh
+        run: |
+          . "$env:RUNNER_TEMP\run.ps1"
+          if ((Run-Exe "$PWD\dist\ballxpit-helper.exe" @("overlay-check", "$PWD\dist\panel.png")) -ne 0) { throw "overlay-check failed" }
       - name: smoke test
         shell: pwsh
         env:
@@ -179,6 +185,7 @@ jobs:
             dist/ballxpit-helper.exe*
             dist/helper.json
             dist/desktop.png
+            dist/panel.png
           retention-days: 7
       - name: release
         if: github.event_name == 'push' || inputs.publish

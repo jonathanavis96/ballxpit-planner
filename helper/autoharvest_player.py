@@ -190,9 +190,7 @@ class PlayerAutoHarvest:
             self.cfg["auto_harvest"] = bool(on)
             if self.config_path:
                 from . import config
-                stored = config.load(self.config_path)
-                stored["auto_harvest"] = bool(on)
-                config.save(stored, self.config_path)
+                config.set_value("auto_harvest", bool(on), self.config_path)
             if self.devpc():  # the the dev PC job (a subprocess) and the timer watch the kill-switch file: the
                 from . import autoharvest  # site's switch writes it, so off stops a running job before its next press
                 if on:

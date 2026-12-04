@@ -257,7 +257,7 @@ class Updater:
         from . import config
         self.cfg["auto_update"] = bool(on)
         if self.cfg_path:
-            config.save(self.cfg, self.cfg_path)
+            config.set_value("auto_update", bool(on), self.cfg_path)
         if on:
             self.wake.set()
 

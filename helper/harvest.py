@@ -102,6 +102,8 @@ DEFAULTS = {
                              # 600-world-second clock; a cycle may relaunch the game just before it is due)
     "mem_trace": None,       # the read-only memory trace of the harvest (helper/memtrace.py; agent only). None: on
                              # when BXP_MEM_TRACE=1 in the environment
+    "done_escape": False,    # press Esc (the pause menu) when the run is finished and the game is in its town: the
+                             # sign for the player (helper/pause.py done_signal). The website's jobs ask for it
     "evidence": True,        # keep this harvest as calibration evidence: a new zoom's scenery reference, the aim log,
                              # the refit (off for a player's auto-harvest: their helper's files stay as shipped)
 }
@@ -382,6 +384,8 @@ def run(game, job, plan, o):
         job.result["timings"] = [{"step": n, "secs": s, "at": a} for n, s, a in job.timings()]
         if getattr(game.host, "agent", False):
             job.result["agent_calls"] = game.host.stats()
+    if o["done_escape"] and not o["dry_run"]:  # the run succeeded and everything after it is finished
+        pause.done_signal(game, job)
 
 
 def _after_launch_keep(game, job, o):
@@ -513,6 +517,7 @@ def _run(game, job, plan, o):
             png, st, det, _ = shot(game, job, "before-save", [["move", *o["park"], PARK_MS]], "jpg")
             png, st, det = close_notices(game, job, png, st, det, o, "harvest mode")
             if st == "town":
+                job.doing("save")
                 data = pause.to_main_menu(game, job, "save through the pause menu")
                 game.step_continue(job)
                 t_save = t_loaded = time.monotonic()
@@ -525,6 +530,7 @@ def _run(game, job, plan, o):
             job.log("NOTE: the pause-menu templates are missing (helper/pause.py): the forecast starts from "
                     "the save as the game last wrote it, which can lag the town's stock")
 
+    job.doing("view")
     # 3. harvest mode (closing any known notice first: While You Were Gone, a character unlock, a harvest summary)
     png, st, det, _ = shot(game, job, "start", [["move", *o["park"], PARK_MS]], "jpg")
     # just loaded: the town fades in, its Harvest button lit last; looked at again until TOWN_FADE_S after the load
@@ -793,9 +799,11 @@ def _run(game, job, plan, o):
 
     # 6a. keys: move the launcher (only when the launch was not written)
     if o["mode"] == "keys":
+        job.doing("position")
         _keys_loop(game, job, calib, bounds, px_x, o)
 
     # 6b. aim and check
+    job.doing("aim")
     try:
         tg = ha.cursor_target(calib, px_x, px_ang, bounds, avoid=cards)
     except ValueError as e:
@@ -935,9 +943,11 @@ def _run(game, job, plan, o):
         return
 
     # 7. launch
+    job.doing("launch")
     rec = None if fast else _record_start(game, job, o)
     mem = _mem_start(game, job, o) if fast and not o["dry_run"] else None
     job.mem_on = bool(mem)
+    job.doing("harvest")  # the overlay is off the screen before the click, and while the workers run (helper/overlay.py)
     # marked launched BEFORE the click goes out: a call that fails after sending it (a timeout in the wait or the shot)
     # must keep the trace and the recording; only a click the agent did not send (mouse moved) clears it
     job.launched = {"rec_name": rec, "save_before": data}  # from here on a stop keeps the trace and the recording
@@ -967,6 +977,7 @@ def _run(game, job, plan, o):
     _keep_harvest_evidence(game, job, o, mem, fast, rec)
 
     # 9. the save after the harvest
+    job.doing("read")
     t0 = time.monotonic()
     new = None
     if fast:  # the agent watches the file on the game PC

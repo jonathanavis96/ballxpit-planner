@@ -17,6 +17,7 @@ import sys
 import threading
 import time
 
+from . import steps
 from .config import FROZEN, HOME_DIR, ROOT
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 import paths  # noqa: E402  (tools/paths.py)
@@ -55,6 +56,8 @@ def run(game, job, plan, o, search=None):
     why = engine.problem()
     if why:  # before the game is touched
         job.fail("engine", f"this helper cannot harvest: {why}; nothing touched")
+    if plan is not None:
+        job.plan = steps.plan("now", skip=("search",))
     h = game.host
     # 0. the game: if it runs, its window must be on the game monitor; save through the pause menu, then quit
     ws = h.window_state()
@@ -94,6 +97,7 @@ def run(game, job, plan, o, search=None):
                 prep["error"] = e
         t = threading.Thread(target=prepare, daemon=True)
         t.start()
+        job.doing("search")
         t0 = time.monotonic()
         cmd = [sys.executable, os.path.join(ROOT, "tools", "layout_now.py"), "--raw", raw, "--dir", d,
                "--seconds", str(s["seconds"]), "--goal", s["goal"], "--aim", s["aim"],

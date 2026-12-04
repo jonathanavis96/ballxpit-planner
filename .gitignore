@@ -18,6 +18,7 @@ data/town-map.*
 data/loc_en.json
 # the helper's settings (with its token), job logs and backups
 helper/config.json
+helper/config.json.*
 helper/config.json.tmp
 helper/jobs/
 backups/

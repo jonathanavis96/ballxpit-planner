@@ -3,6 +3,7 @@ import json
 import os
 import secrets
 import sys
+import threading
 
 from .host import MENU_DEFAULT, HostError, LocalHost, RemoteHost, is_wsl
 
@@ -39,6 +40,7 @@ DEFAULTS = {
     "menu": None,                # override parts of host.MENU_DEFAULT (row heights, thresholds, click_at)
     "auto_harvest": False,       # the auto-harvest (helper/autoharvest_player.py): OFF unless the player switches it
                                  # on in the website's Fully automated mode
+    "overlay": True,             # the panel on top of the game that says what a job is doing (helper/overlay.py)
     "auto_update": True,         # the .exe downloads a newer signed version and restarts into it between jobs
                                  # (helper/update.py); false: it only says one is available
     "update_url": None,          # null: https://ballxpit.alldonesites.com/download/helper.json
@@ -54,15 +56,30 @@ def load(path=CONFIG_PATH):
 
 
 def save(cfg, path=CONFIG_PATH):
-    tmp = path + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(cfg, f, indent=2)
-        f.write("\n")
-    try:
-        os.chmod(tmp, 0o600)
-    except OSError:
-        pass
-    os.replace(tmp, path)
+    tmp = f"{path}.{secrets.token_hex(6)}.tmp"  # its own file: two writers never share one
+    try:  # it holds the token: readable by this user only from the start, and never left behind
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+            json.dump(cfg, f, indent=2)
+            f.write("\n")
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+_set_lock = threading.Lock()
+
+
+def set_value(key, value, path=CONFIG_PATH):
+    """Change one setting in the file and nothing else: the rest stays as it is there now (a token made anew with
+    --setup --new-token while the helper runs is not put back)."""
+    with _set_lock:
+        stored = load(path)
+        stored[key] = value
+        save(stored, path)
 
 
 def menu_opts(cfg):

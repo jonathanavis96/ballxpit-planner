@@ -2076,6 +2076,7 @@ from .update_test import (ApiTests as UpdateApiTests, Ed25519Tests, ManifestTest
                           WindowLineTests as UpdateWindowLineTests)  # the self-update (helper/update.py)
 from .tray_test import (AutostartTests, ConnectTests, EngineFrameTests, EngineTests, ExeOutputTests,  # noqa: E402,F401
                         TrayTests)  # the icon by the clock, Start with Windows, the engine
+from .overlay_test import DoneSignalTests, OverlayTests, StepsTests  # noqa: E402,F401  (the panel on top of the game)
 from .gameart_test import GameArtTests  # noqa: E402,F401  (the art reader, on a Unity file built in the test)
 from .gamemodels_test import LiveTests, ModelTests, RemoteTests  # noqa: E402,F401  (building models, the game PC, the live view)
 from .gamescene_test import CoverTests, EffectTests, SceneTests  # noqa: E402,F401  (town scene, covers, effects)

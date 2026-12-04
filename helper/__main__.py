@@ -56,7 +56,7 @@ def make_parser():
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("cmd", nargs="?", default="serve",
                     choices=["serve", "selftest", "status", "backups", "fake", "harvest", "now", "agent-check",
-                             "mem-probe", "harvest-check", "newday", "save-quit"])
+                             "mem-probe", "harvest-check", "overlay-check", "newday", "save-quit"])
     ap.add_argument("plan", nargs="?", help="harvest: the plan file (launch_exact from tools/layout.py)")
     ap.add_argument("--keys", action="store_true", help="harvest: move the launcher with the arrow keys instead of "
                                                          "writing the launch into the save")
@@ -162,6 +162,9 @@ def main(argv=None):
     if args.cmd == "harvest-check":  # does this helper carry the harvest's screen reading? (plan: a frame to check)
         from . import harvest_check
         return harvest_check.main(args.plan)
+    if args.cmd == "overlay-check":  # the panel on the screen and out of screen captures (Windows; plan: a picture)
+        from . import overlay
+        return overlay.check(args.plan)
     if args.cmd == "selftest":
         from . import selftest
         return selftest.main(jobs=args.jobs)
@@ -248,6 +251,9 @@ def main(argv=None):
             if args.open:  # a double-click: the new version opens the web app, as this start would have
                 updater.restart_args = updater.restart_args + ["--open"]
 
+    if config.FROZEN and os.name == "nt" and args.window and cfg["mode"] == "local":
+        from .overlay import Overlay  # what a job is doing, on top of the game
+        game.overlay = Overlay(game, cfg, cfg_path=args.config).start()
     from .autoharvest_player import PlayerAutoHarvest  # OFF unless the player switches it on (Fully automated mode)
     game.auto = PlayerAutoHarvest(game, cfg, args.config).start()
 

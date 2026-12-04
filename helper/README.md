@@ -35,6 +35,12 @@ the planner**, **Check for updates**, **Start with Windows** (off until you tick
 Windows user, no administrator rights), **Copy the token** (to connect by hand) and **Quit**. Double-clicking the program
 while it already runs just opens the web app again. What it notes while running is in `ballxpit-helper.log` next to it.
 
+While it works on the game (writing a layout, a harvest, a restore) a small panel at the top of the game's screen says
+what it is doing, how long is left and not to touch the mouse or keyboard, and turns green when it is done. It takes no
+clicks, counts the seconds down, is never in a screen capture, and is off the screen while the workers run. **Show what it does on screen** in the
+icon's menu (or the switch on the website) turns it off. When a run from the website is finished and the game is in the
+town, the helper presses Esc, so the game's pause menu shows that it is done (not while you are using the PC, or while the auto-harvest is on).
+
 How the page gets connected without a token to copy: the helper opens
 `https://ballxpit.alldonesites.com/#pair=<one-time code>`. The code is in the link's fragment, which the browser never
 sends to any server, and the page swaps it at once for the token (`POST /api/pair` to the helper on 127.0.0.1) and
