@@ -6,7 +6,7 @@ import { bdef } from '../lib/appdata';
 import { pinRadius, placePins, renderedPxPerTile, type Pin } from '../lib/pins';
 import { fitsAt } from '../lib/placement';
 import { AIM_MAX_DEG, AIM_MIN_DEG } from '../lib/aimReach';
-import { bbox, cellsAt, centre, farPoint, key, roleColour, viewBox, type AimGuide, type Callout, type Layers, type Pose } from '../lib/scene';
+import { bbox, cellsAt, centre, farPoint, fillPath, key, labelBox, outline, roleColour, viewBox, type AimGuide, type Callout, type Layers, type Pose } from '../lib/scene';
 import { BuildingIcon } from './Icon';
 
 export interface Overlays { reach: boolean; aura: boolean; launch: boolean; covered: boolean }
@@ -27,43 +27,6 @@ export interface SceneProps {
   label: string;
   /** smaller lettering, no coordinates (side-by-side replays, phone) */
   compact?: boolean;
-}
-
-/** Outline of a set of cells as SVG path segments along edges not shared with another cell of the set. */
-function outline(cells: Cell[], X: (x: number) => number, Y: (y: number) => number): string {
-  const set = new Set(cells.map(([x, y]) => key(x, y)));
-  let d = '';
-  for (const [x, y] of cells) {
-    if (!set.has(key(x, y - 1))) d += `M${X(x)} ${Y(y)}H${X(x + 1)}`;
-    if (!set.has(key(x, y + 1))) d += `M${X(x)} ${Y(y + 1)}H${X(x + 1)}`;
-    if (!set.has(key(x - 1, y))) d += `M${X(x)} ${Y(y)}V${Y(y + 1)}`;
-    if (!set.has(key(x + 1, y))) d += `M${X(x + 1)} ${Y(y)}V${Y(y + 1)}`;
-  }
-  return d;
-}
-
-/** One filled path for a set of cells (union of unit squares). */
-function fillPath(cells: Cell[], X: (x: number) => number, Y: (y: number) => number): string {
-  return cells.map(([x, y]) => `M${X(x)} ${Y(y + 1)}h1v1h-1z`).join('');
-}
-
-/** Largest solid rectangle of a building's cells (irregular footprints): where its icon and name go. */
-function labelBox(cells: Cell[]): { cx: number; cy: number; w: number; h: number } {
-  const set = new Set(cells.map(([x, y]) => key(x, y)));
-  const [x0, y0, x1e, y1e] = bbox(cells);
-  const x1 = x1e - 1, y1 = y1e - 1;
-  let best = { cx: (x0 + x1 + 1) / 2, cy: (y0 + y1 + 1) / 2, w: 1, h: 1, score: -1 };
-  for (let ax = x0; ax <= x1; ax++) for (let ay = y0; ay <= y1; ay++) {
-    for (let bx = ax; bx <= x1; bx++) for (let by = ay; by <= y1; by++) {
-      let solid = true;
-      for (let x = ax; x <= bx && solid; x++) for (let y = ay; y <= by; y++) if (!set.has(key(x, y))) { solid = false; break; }
-      if (!solid) continue;
-      const w = bx - ax + 1, h = by - ay + 1;
-      const score = w * h * 10 + w;
-      if (score > best.score) best = { cx: (ax + bx + 1) / 2, cy: (ay + by + 1) / 2, w, h, score };
-    }
-  }
-  return best;
 }
 
 /** The name, fitted into the room left under the icon: one line, two lines, or nothing (the card has it). */

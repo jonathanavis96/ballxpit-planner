@@ -11,6 +11,8 @@ import { newEngine } from '../engine/test-engine';
 import raw from '../data/intro.json';
 import { afterLine, beforeLine, cleared, clearedLine, coverage, MARGIN, movePoses, moveShare, moveSteps, poseOf, RESOURCES, sceneAt, timeline, totals, type IntroData, type IntroLaunch } from './intro';
 import { replayFrame, toReplay } from './replay';
+import { cellAlpha, FALLBACK, fillOf, iconBox, IntroPainter, quant, standKey, STEPS } from './introPaint';
+import { viewBox } from './scene';
 
 const d = raw as unknown as IntroData;
 const eng = await newEngine();
@@ -175,5 +177,67 @@ describe('intro data', () => {
     expect(T.c).toBeLessThan(T.d);
     expect(T.total).toBe(T.d);
     expect([0, T.a - 0.01, T.a, T.b - 0.01, T.b, T.c - 0.01, T.c, T.d - 0.01].map((t) => sceneAt(T, t))).toEqual([0, 0, 1, 1, 2, 2, 3, 3]);
+  });
+});
+
+describe('intro on canvas (lib/introPaint)', () => {
+  const frame = (() => { const v = viewBox(d.map); return { x0: v.x0, y1: v.y1, vw: v.x1 - v.x0 + 0.7, vh: v.y1 - v.y0 + 1.2 }; })();
+
+  it('draws a building on the map again only when its tile or site crosses a step: a few per frame, not the town', () => {
+    for (const s of ['before', 'after'] as const) {
+      const r = rep(s);
+      const frames = Math.ceil((r.duration / 2.4) * 60); // the replay at the intro's speed, 60 frames a second
+      let last = new Map<number, string>(), redrawn = 0, worst = 0;
+      for (let i = 0; i <= frames; i++) {
+        const f = replayFrame(r, Math.min(r.duration, (i / 60) * 2.4), d[s].buildings);
+        const now = new Map(d[s].buildings.map((b) => [b.id, standKey({ b, stock: f.layers.stock?.get(b.id), built: f.layers.built?.get(b.id) })]));
+        if (i > 0) {
+          const n = [...now].filter(([id, k]) => last.get(id) !== k).length;
+          redrawn += n;
+          worst = Math.max(worst, n);
+        }
+        last = now;
+      }
+      // the SVG painted all 96 buildings on every frame a tile changed; here only the changed ones, a box each
+      expect(redrawn / frames).toBeLessThan(2);
+      expect(worst).toBeLessThan(12);
+      expect(redrawn).toBeGreaterThan(5); // and they do change while the tiles empty
+    }
+  });
+
+  it('a step is 1/STEPS; the last bit of stock still shows as not empty until it is gone', () => {
+    expect(quant(0)).toBe(0);
+    expect(quant(1)).toBe(STEPS);
+    expect(quant(0.5)).toBe(STEPS / 2);
+    const b = d.after.buildings[0];
+    expect(standKey({ b, stock: 0.5 })).not.toBe(standKey({ b, stock: 0.4 }));
+    expect(standKey({ b, stock: 0.5 })).toBe(standKey({ b, stock: 0.5 + 0.2 / STEPS }));
+    expect(standKey({ b, stock: 1 / (STEPS * 4) })).not.toBe(standKey({ b, stock: 0 })); // a crumb left is not empty yet
+    expect(cellAlpha(1)).toBe(1);
+    expect(cellAlpha(0)).toBeCloseTo(0.35, 9);
+  });
+
+  it('every building gets its map colour and an icon inside its own cells', () => {
+    for (const b of d.after.buildings) {
+      expect(fillOf(b, FALLBACK)).toMatch(/^#[0-9a-f]{6}$/);
+      const ib = iconBox(frame, b);
+      expect(ib.size).toBeGreaterThan(0.2);
+      expect(ib.size).toBeLessThanOrEqual(0.82 * 1.1 + 1e-9);
+    }
+    const fields = d.after.buildings.filter((b) => b.role === 'resource');
+    expect(new Set(fields.map((b) => fillOf(b, FALLBACK))).size).toBeGreaterThan(1); // wheat, forest and stone differ
+  });
+
+  it('letterboxes the town in any canvas like the SVG did, and draws nothing (no error) where there is no canvas', () => {
+    const P = new IntroPainter(d.map, frame, FALLBACK, 780, 1200);
+    expect(P.s).toBeCloseTo(780 / frame.vw, 9);
+    expect(P.ox).toBe(0);
+    expect(P.oy).toBeGreaterThan(0);
+    const W = new IntroPainter(d.map, frame, FALLBACK, 2000, 600);
+    expect(W.s).toBeCloseTo(600 / frame.vh, 9);
+    expect(W.ox).toBeGreaterThan(0);
+    expect(P.groundBitmap()).toBeNull(); // Node: no canvas
+    expect(P.sprite(d.after.buildings[0], 'full')).toBeNull();
+    expect(P.spriteCount).toBe(0);
   });
 });

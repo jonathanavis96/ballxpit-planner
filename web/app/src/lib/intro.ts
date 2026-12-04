@@ -89,6 +89,9 @@ export function timeline(before: Replay, after: Replay): Timeline {
   return { a, b, c, d: c + HOLD, total: c + HOLD };
 }
 
+/** Each moved building's share of the move scene: about 20 % of the town in the air at once (0.42 put 40 of 96 up
+ *  together, too many bitmaps turning each frame for a phone without a GPU canvas: 4 Dec, 50-110 ms frames at 4x). */
+export const SPAN = 0.2;
 const ease = (x: number) => (x <= 0 ? 0 : x >= 1 ? 1 : x < 0.5 ? 2 * x * x : 1 - (-2 * x + 2) ** 2 / 2);
 
 /** Every moved building slides (lifted, turning) from where it stood to where the plan puts it, a few at a time. */
@@ -99,7 +102,7 @@ export function movePoses(before: BuildingView[], after: BuildingView[], u: numb
   const order = new Map(moving.map((b, i) => [b.id, i]));
   const poses = new Map<number, Pose>();
   const n = Math.max(1, moving.length);
-  const span = 0.42; // each building's share of the move scene
+  const span = SPAN; // each building's share of the move scene
   const buildings = before.map((b) => {
     const i = order.get(b.id);
     if (i == null) return b;
@@ -128,7 +131,6 @@ export function moveSteps(before: BuildingView[], after: BuildingView[]): MoveSt
   const moving = before.filter((b) => { const a = to.get(b.id); return a && (a.x !== b.x || a.y !== b.y || a.rot !== b.rot); });
   return moving.map((b, i) => ({ id: b.id, from: b, to: to.get(b.id)!, i }));
 }
-const SPAN = 0.42;
 /** A moved building's progress at share u of the move scene: 0 before it lifts, 1 once landed (movePoses' formula). */
 export function moveShare(step: MoveStep, n: number, u: number): number {
   if (u >= 1) return 1;

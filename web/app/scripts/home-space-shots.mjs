@@ -36,11 +36,11 @@ try {
       new PerformanceObserver((l) => { for (const e of l.getEntries()) if (!e.hadRecentInput) window.__cls += e.value; }).observe({ type: 'layout-shift', buffered: true });
     });
     await page.goto(`${base}/#/start`, { waitUntil: 'networkidle' });
-    await page.waitForSelector('.intro:not(.is-loading) .map svg');
+    await page.waitForSelector('.intro:not(.is-loading) .intro-board canvas');
     await page.waitForTimeout(300);
     const m = await page.evaluate(() => {
       const r = (s) => { const e = document.querySelector(s); if (!e) return null; const b = e.getBoundingClientRect(); return { x: Math.round(b.left), y: Math.round(b.top), w: Math.round(b.width), h: Math.round(b.height), r: Math.round(b.right), b: Math.round(b.bottom) }; };
-      const copy = r('.hero-copy'), intro = r('.hero .intro'), svg = r('.hero .intro .map svg'), modes = r('.modes-h'), notes = r('.hero-notes'), lede = r('.lede'), hero = r('.hero');
+      const copy = r('.hero-copy'), intro = r('.hero .intro'), svg = r('.hero .intro .intro-board'), modes = r('.modes-h'), notes = r('.hero-notes'), lede = r('.lede'), hero = r('.hero');
       // the widest line of text in the hero copy: the copy column's used width
       let textR = 0;
       for (const el of document.querySelectorAll('.hero-copy h1, .hero-copy .lede, .hero-copy .hero-cta, .hero-copy .hero-notes li')) {
@@ -64,7 +64,7 @@ try {
       // the animation itself (not the reduced-motion still): every scene's caption and counts, sampled
       const p2 = await browser.newPage({ viewport: { width: w, height: h }, deviceScaleFactor: 1 });
       await p2.goto(`${base}/#/start`, { waitUntil: 'networkidle' });
-      await p2.waitForSelector('.intro:not(.is-loading) .map svg');
+      await p2.waitForSelector('.intro:not(.is-loading) .intro-board canvas');
       fit = await p2.evaluate(async (secs) => {
         let worst = -1e9, at = '', hMin = 1e9, hMax = 0;
         const t0 = performance.now();

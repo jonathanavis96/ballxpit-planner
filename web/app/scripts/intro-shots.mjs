@@ -33,7 +33,7 @@ for (const width of [390, 1440]) {
   page.on('pageerror', (e) => errors.push(`${width}: ${e.message}`));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(`${width} console: ${m.text()}`); });
   await page.goto(`${base}/#/start`);
-  await page.waitForSelector('.intro .map svg');
+  await page.waitForSelector('.intro .intro-board canvas');
   r.crtDefault = await page.evaluate(() => document.documentElement.classList.contains('crt'));
   const fig = page.locator('.intro');
   const step = async () => (await page.textContent('.intro-step'))?.trim();
@@ -62,7 +62,7 @@ for (const width of [390, 1440]) {
   r.crtOn = await page.evaluate(() => [document.documentElement.classList.contains('crt'), localStorage.getItem('crt')]);
   await page.screenshot({ path: join(out, `crt-on-${width}.png`) });
   await page.reload();
-  await page.waitForSelector('.intro .map svg');
+  await page.waitForSelector('.intro .intro-board canvas');
   r.crtAfterReload = await page.evaluate(() => document.documentElement.classList.contains('crt'));
   r.crtPressed = await page.getAttribute('.crt-toggle', 'aria-pressed');
   r.toggleBox = await page.locator('.crt-toggle').boundingBox();
@@ -77,7 +77,7 @@ for (const width of [390, 1440]) {
   rp.on('pageerror', (e) => errors.push(`${width} reduced: ${e.message}`));
   rp.on('console', (m) => { if (m.type() === 'error') errors.push(`${width} reduced console: ${m.text()}`); });
   await rp.goto(`${base}/#/start`);
-  await rp.waitForSelector('.intro .map svg');
+  await rp.waitForSelector('.intro .intro-board canvas');
   const a = await rp.textContent('.intro-foot');
   await rp.waitForTimeout(1200);
   r.reduced = {

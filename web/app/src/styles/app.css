@@ -429,7 +429,7 @@ tfoot th, tfoot td { font-weight: 700; border-bottom: 0; color: var(--gold-2); }
 .screen-start { padding-top: var(--s4); padding-bottom: var(--s4); }
 .hero { display: grid; grid-template-columns: minmax(0, 820px) minmax(0, 680px); justify-content: space-between; gap: var(--s6); align-items: center; }
 /* the intro no taller than the text beside it, so the hero is one block with no empty band above or below the text */
-.hero .intro .map svg { max-height: min(50vh, 420px); } /* below 1280 px; a wide window sizes the map below */
+.hero .intro-board { max-height: min(50vh, 420px); } /* below 1280 px; a wide window sizes the map below */
 .hero-copy { display: flex; flex-direction: column; }
 .hero h1 { font-size: clamp(2rem, 1.3rem + 2.2vw, 3.1rem); line-height: 1.04; margin-bottom: var(--s3); max-width: 22ch; }
 .lede { font-size: var(--t-l); color: var(--bone-2); max-width: 60ch; margin-bottom: 0; }
@@ -477,7 +477,7 @@ a.hero-install { text-decoration: none; }
   .hero .intro-stage { grid-column: 2; grid-row: 1 / -1; min-height: 0; height: var(--map-h); width: calc(var(--map-h) * var(--map-ar));
     border-left: 1px solid var(--seam); background: var(--pit-0); }
   .hero .intro.is-loading .intro-stage { aspect-ratio: auto; }
-  .hero .intro .map, .hero .intro .map svg { width: 100%; height: 100%; max-height: none; }
+  .hero .intro-board { width: 100%; height: 100%; max-height: none; aspect-ratio: auto; }
   .hero .intro-cap { position: static; grid-column: 1; grid-row: 1; max-width: none; gap: 4px; padding: var(--s4) var(--s4) var(--s3);
     background: none; border: 0; border-radius: 0; box-shadow: none; }
   .hero .intro-cap b { font-size: var(--t-l); }

@@ -1,33 +1,30 @@
 // The start page's opening animation: a real town seen from above, as the game shows it. It loops through three
-// scenes on one clock: a harvest of the town as a learning player laid it out (workers bouncing, tiles emptying), the
+// scenes on one clock: a harvest of the town as an average player laid it out (workers bouncing, tiles emptying), the
 // planner moving its buildings, and the same harvest on the new layout, each with a short caption and running counts.
-// Drawn with the site's own map (MapView) and icons; the data is src/data/intro.json (scripts/build-intro.ts).
+// Both harvests are the Rust engine's own (src/data/intro.json, scripts/build-intro.ts), played back as they ran.
 //
-// Cheap on a phone: the map's SVG is drawn once per scene (and a few times while the buildings move), never once per
-// frame. Each frame only draws the workers, their trails and the +n pops on a canvas over it (lib/introDraw), and
-// writes the few things on the map that change straight into it: a tile's stock (its fill fading), a site's build bar,
-// a moving building's slide. The running counts are their own small component. The loop runs only while the animation
-// is on screen and the tab is visible, at the display's frame rate, and not at all for a reader who asked for less
-// motion (the still before/after frame).
+// Light on a phone: everything is drawn on two canvases (lib/introPaint). BASE holds the ground and the buildings, each
+// from a bitmap made once at the screen's scale, and is drawn again only when something on it changes (a tile's stock
+// or a site's bar crosses a 1/32 step, a building lifts or lands), and then only in that building's own box. TOP holds what moves (workers, trails, +n pops, the
+// buildings in the air) and is the only thing drawn every frame. No SVG is painted while it plays. The loop runs only
+// while the animation is on screen and the tab is visible, and not at all for a reader who asked for less motion (the
+// still before/after frame).
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { BuildingView } from '../engine';
-import { afterLine, beforeLine, cleared, clearedLine, gains, INTRO_AR, MOVE, moveShare, moveSteps, movePoses, poseOf, RATE, sceneAt, timeline, totals, type IntroData } from '../lib/intro';
-import { drawMoving, fitOf, svgX, svgY, type MapFrame } from '../lib/introDraw';
+import { afterLine, beforeLine, cleared, clearedLine, gains, INTRO_AR, MOVE, moveShare, moveSteps, poseOf, RATE, sceneAt, timeline, totals, type IntroData } from '../lib/intro';
+import { drawMoving, type MapFrame } from '../lib/introDraw';
+import { IntroPainter, paletteOf, standKey, type Rect, type Stand } from '../lib/introPaint';
 import { replayFrame, toReplay, type Replay, type ReplayFrame } from '../lib/replay';
-import { bbox, centre, viewBox, type Layers } from '../lib/scene';
+import { viewBox } from '../lib/scene';
 import { RES_NAME } from '../lib/appdata';
 import { reducedMotion } from '../state';
 import { ResIcon, UIIcon } from './Icon';
-import { MapView, poseTransform } from './MapView';
 
 /** the map's width over its height, for the layout that reserves its box before the data arrives (intro.css) */
 const AR = { '--map-ar': String(INTRO_AR) };
-const OFF = { reach: false, aura: false, launch: false, covered: false };
 /** Build points in a player's words: bounces on a building under construction or being upgraded. */
 const BUILD_TIP = 'Building hits: bounces on a building under construction or being upgraded. Each one moves the work along.';
 const hits = (n: number) => (n === 1 ? 'building hit' : 'building hits');
-/** While the buildings move, the map is drawn again with the ones that landed at most this often (s). */
-const LAND_EVERY = 0.25;
 
 type CountsV = { bounces: number; bp: number; got: Record<string, number> };
 function Counts({ bounces, bp, got }: CountsV) {
@@ -51,13 +48,6 @@ function LiveCounts({ bind, init }: { bind: (set: (v: CountsV | null) => void) =
   return v ? <Counts {...v} /> : <span class="intro-counts"><span>Every move, one at a time</span></span>;
 }
 
-/** The parts of the map a frame changes, found once per drawing of the map: building groups by id. */
-function groupsOf(stage: HTMLElement | null): Map<number, SVGGElement> {
-  const m = new Map<number, SVGGElement>();
-  stage?.querySelectorAll<SVGGElement>('.map svg g.bld[data-id]').forEach((g) => m.set(Number(g.dataset.id), g));
-  return m;
-}
-
 function IntroPlayer({ d }: { d: IntroData }) {
   const reps = useMemo(() => ({ before: toReplay(d.before.harvest, null), after: toReplay(d.after.harvest, null) }), [d]);
   const T = useMemo(() => timeline(reps.before, reps.after), [reps]);
@@ -75,162 +65,125 @@ function IntroPlayer({ d }: { d: IntroData }) {
   const t0 = reducedMotion.value ? T.d - 0.01 : 0;
   const tRef = useRef(t0);
   const [scene, setScene] = useState(() => sceneAt(T, t0));
-  /** the move scene's share at the last drawing of the map (the buildings landed by then stand on their new cells) */
-  const [moveU, setMoveU] = useState(0);
+  const sceneRef = useRef(scene);
   const [playing, setPlaying] = useState(!reducedMotion.value);
-  const stageRef = useRef<HTMLDivElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const boardRef = useRef<HTMLDivElement>(null);
+  const baseRef = useRef<HTMLCanvasElement>(null);
+  const topRef = useRef<HTMLCanvasElement>(null);
+  const painter = useRef<IntroPainter | null>(null);
+  /** what BASE shows: the scene it was drawn for (-1: nothing yet), and each standing building's key and box */
+  const drawnScene = useRef(-1);
+  const drawnStands = useRef(new Map<number, { k: string; r: Rect }>());
+  /** stops the sprites being made ahead (a new painter starts again) */
+  const stopWarm = useRef<() => void>(() => undefined);
   const setCounts = useRef<(v: CountsV | null) => void>(() => undefined);
-  /** the last drawn value of each thing the frames write into the map, so only changes are written */
-  const written = useRef(new Map<string, string>());
-  const groups = useRef(new Map<number, SVGGElement>());
-  const fit = useRef({ scale: 1, ox: 0, oy: 0 });
   const family = useRef('system-ui, sans-serif');
 
-  // the map as drawn for each scene: the first frame's stock and build bars (the frames change them in place), the
-  // move scene's landed buildings, the still's last frame
-  const view = useMemo((): { buildings: BuildingView[]; layers: Layers } => {
-    if (scene === 0) return { buildings: d.before.buildings, layers: { stock: first.before.layers.stock, built: first.before.layers.built, launchX: reps.before.launchX } };
-    if (scene === 1) {
-      const m = movePoses(d.before.buildings, d.after.buildings, moveU);
-      return { buildings: m.buildings, layers: { poses: m.poses, launchX: reps.before.launchX } };
+  /** BASE as these stands: whole for a new scene (or when most of it changed), else only the changed buildings' boxes
+   *  (where each stood before and where it stands now) */
+  const updateBase = (P: IntroPainter, g: CanvasRenderingContext2D, s: number, stands: Stand[], launchX: number | null | undefined) => {
+    const now = new Map(stands.map((st) => [st.b.id, { k: standKey(st), b: st.b }]));
+    const was = drawnStands.current;
+    const keep = () => new Map([...now].map(([id, v]) => [id, { k: v.k, r: was.get(id)?.k === v.k ? was.get(id)!.r : P.rectOf(v.b) }]));
+    if (drawnScene.current !== s) {
+      P.drawBase(g, stands, launchX);
+      drawnScene.current = s;
+      drawnStands.current = new Map([...now].map(([id, v]) => [id, { k: v.k, r: P.rectOf(v.b) }]));
+      return;
     }
-    if (scene === 2) return { buildings: d.after.buildings, layers: { stock: first.after.layers.stock, built: first.after.layers.built, launchX: reps.after.launchX } };
-    const f = final.after.layers;
-    return { buildings: d.after.buildings, layers: { stock: f.stock, built: f.built, launchX: f.launchX } };
-  }, [scene, moveU, d, first, final, reps]);
+    const dirty: Rect[] = [];
+    for (const [id, v] of now) {
+      const o = was.get(id);
+      if (o?.k === v.k) continue;
+      if (o) dirty.push(o.r);
+      dirty.push(P.rectOf(v.b));
+    }
+    for (const [id, o] of was) if (!now.has(id)) dirty.push(o.r);
+    if (!dirty.length) return;
+    if (dirty.length > stands.length) P.drawBase(g, stands, launchX);
+    else P.repaint(g, dirty, stands, launchX);
+    drawnStands.current = keep();
+  };
 
-  // one frame at time t: the scene (the map drawn again only when it changes), then what moves
+  // one frame at time t: BASE where it changed, then TOP
   const draw = (t: number) => {
     const s = sceneAt(T, t);
-    if (s !== scene) {
-      setScene(s);
-      if (s === 1) setMoveU(0);
-      return; // the next frame, after the map is drawn for the new scene
-    }
-    const W = written.current;
-    const put = (k: string, v: string, apply: () => void) => { if (W.get(k) !== v) { W.set(k, v); apply(); } };
-    let L: Layers = {};
+    if (s !== sceneRef.current) { sceneRef.current = s; setScene(s); } // the caption follows; the drawing does not wait
+    const P = painter.current;
+    const bg = baseRef.current?.getContext('2d'), tg = topRef.current?.getContext('2d');
+    if (!P || !bg || !tg) return;
     let counts: CountsV | null = null;
     if (s === 0 || s === 2) {
       const rep = s === 0 ? reps.before : reps.after;
       const bs = s === 0 ? d.before.buildings : d.after.buildings;
       const f = replayFrame(rep, Math.min(rep.duration, (s === 0 ? t : t - T.b) * RATE), bs);
-      L = f.layers;
+      const stock = f.layers.stock, built = f.layers.built;
+      updateBase(P, bg, s, bs.map((b) => ({ b, stock: stock?.get(b.id), built: built?.get(b.id) })), rep.launchX);
+      drawMoving(tg, frame, f.layers, P.s, P.ox, P.oy, family.current);
       counts = countsOf(f);
-      for (const [id, v0] of f.layers.stock ?? []) {
-        const v = Math.max(0, Math.min(1, v0));
-        const g = groups.current.get(id);
-        if (!g) continue;
-        put(`s${id}`, v.toFixed(3), () => {
-          const cell = g.querySelector<SVGElement>('.cell'), tex = g.querySelector<SVGElement>('.tex');
-          if (cell) cell.style.opacity = String(0.35 + 0.65 * v);
-          if (tex) tex.style.opacity = String(0.3 + 0.7 * v);
-          g.classList.toggle('is-empty', v <= 0);
-        });
-      }
-      for (const [id, v] of f.layers.built ?? []) {
-        const g = groups.current.get(id), b = bs.find((x) => x.id === id);
-        if (!g || !b) continue;
-        put(`b${id}`, Math.min(1, v).toFixed(3), () => {
-          const [x0, , x1] = bbox(b.cells);
-          g.querySelector('.bb-fill')?.setAttribute('width', String((x1 - x0 - 0.24) * Math.min(1, v)));
-        });
-      }
     } else if (s === 1) {
+      // each moved building waits on its old cells (BASE), flies (TOP), then stands on its new cells (BASE)
       const u = (t - T.a) / MOVE;
-      let landed = 0;
-      for (const st of steps) {
-        const e = moveShare(st, steps.length, u);
-        if (e >= 1) landed++;
-        if (moveShare(st, steps.length, moveU) >= 1) continue; // drawn on its new cells already
-        const g = groups.current.get(st.id);
-        if (!g) continue;
-        const pose = poseOf(st, e);
-        const c = centre(st.from.cells);
-        const tr = poseTransform(pose, [svgX(frame, c[0]), svgY(frame, c[1])]) ?? '';
-        put(`m${st.id}`, tr, () => {
-          if (tr) g.setAttribute('transform', tr); else g.removeAttribute('transform');
-          const lifted = pose.lift > 0.01;
-          // a lifted building passes over the others, as MapView draws it (lifted ones last)
-          if (lifted && !g.classList.contains('is-lifted') && g.parentNode && g.parentNode.lastChild !== g) g.parentNode.appendChild(g);
-          g.classList.toggle('is-lifted', lifted);
-          const fl = g.getAttribute('filter');
-          if (fl) g.setAttribute('filter', lifted ? fl.replace(/lift\)$/, 'lift-hi)') : fl.replace(/lift-hi\)$/, 'lift)'));
-        });
+      const at = new Map(steps.map((st, i) => [st.id, i]));
+      const e = steps.map((st) => moveShare(st, steps.length, u));
+      const stands: Stand[] = [];
+      for (const b of d.before.buildings) {
+        const i = at.get(b.id);
+        if (i == null || e[i] <= 0) stands.push({ b });
+        else if (e[i] >= 1) stands.push({ b: steps[i].to });
       }
-      const landedThen = steps.filter((st) => moveShare(st, steps.length, moveU) >= 1).length;
-      if (landed > landedThen && (u - moveU) * MOVE >= LAND_EVERY) setMoveU(u);
+      updateBase(P, bg, s, stands, reps.before.launchX);
+      tg.setTransform(1, 0, 0, 1, 0, 0);
+      tg.clearRect(0, 0, tg.canvas.width, tg.canvas.height);
+      const air = steps.map((st, i) => ({ st, e: e[i] })).filter((q) => q.e > 0 && q.e < 1)
+        .map((q) => ({ st: q.st, pose: poseOf(q.st, q.e) })).sort((a, b) => a.pose.lift - b.pose.lift); // the highest last
+      for (const q of air) P.drawPosed(tg, q.st.from, q.pose);
     } else {
-      if (W.has('still')) return; // the still is drawn once
-      W.set('still', '1');
-      L = final.after.layers;
-    }
-    const cv = canvasRef.current, g2 = cv?.getContext('2d');
-    if (g2) {
-      const { scale, ox, oy } = fit.current;
-      drawMoving(g2, frame, L, scale, ox, oy, family.current);
+      if (drawnScene.current === 3) return; // the still is drawn once
+      const f = final.after.layers;
+      updateBase(P, bg, 3, d.after.buildings.map((b) => ({ b, stock: f.stock?.get(b.id), built: f.built?.get(b.id) })), f.launchX);
+      drawMoving(tg, frame, f, P.s, P.ox, P.oy, family.current);
     }
     setCounts.current(counts);
   };
-  // the observers and the loop below outlive a render: they call the latest draw (its scene, moveU), never a stale one
+  // the observers and the loop below outlive a render: they call the latest draw, never a stale one
   const drawRef = useRef(draw);
   drawRef.current = draw;
 
-  // after each drawing of the map, before it is painted: find its building groups, forget what the frames wrote into
-  // the old one
+  // the canvases follow the board's size (a phone turned, the window resized): a new painter at the new scale, placed
+  // and drawn before the first paint, so nothing shows at a default size and moves
   useLayoutEffect(() => {
-    groups.current = groupsOf(stageRef.current);
-    written.current.clear();
-    // a building that landed since the last drawing stands on its new cells now: take off the pose written into it
-    // (the map's own last drawing had none for it, so it would not take it off itself)
-    if (scene === 1) {
-      for (const st of steps) {
-        const g = groups.current.get(st.id);
-        if (!g || moveShare(st, steps.length, moveU) < 1) continue;
-        g.removeAttribute('transform');
-        g.classList.remove('is-lifted');
-        const fl = g.getAttribute('filter');
-        if (fl) g.setAttribute('filter', fl.replace(/lift-hi\)$/, 'lift)'));
-      }
-    }
-    draw(tRef.current);
-  }, [view]);
-
-  // the canvas follows the map's size and place (a phone turned, the window resized, a longer caption); placed before
-  // the first paint, so it never shows at a default place and moves (a layout shift: Lighthouse counted 0.038)
-  useLayoutEffect(() => {
-    const stage = stageRef.current, cv = canvasRef.current;
-    const svg = stage?.querySelector('.map svg');
-    if (!stage || !cv || !svg) return;
+    const board = boardRef.current, bc = baseRef.current, tc = topRef.current;
+    if (!board || !bc || !tc) return;
     family.current = getComputedStyle(document.documentElement).getPropertyValue('--f-label').trim() || family.current;
+    let last = '';
     const size = () => {
-      const r = svg.getBoundingClientRect(), sr = stage.getBoundingClientRect();
+      const r = board.getBoundingClientRect();
       const dpr = Math.min(2, window.devicePixelRatio || 1);
-      cv.style.left = `${r.left - sr.left}px`;
-      cv.style.top = `${r.top - sr.top}px`;
-      cv.style.width = `${r.width}px`;
-      cv.style.height = `${r.height}px`;
-      cv.width = Math.max(1, Math.round(r.width * dpr));
-      cv.height = Math.max(1, Math.round(r.height * dpr));
-      const ft = fitOf(frame, r.width, r.height);
-      fit.current = { scale: ft.s * dpr, ox: ft.ox * dpr, oy: ft.oy * dpr };
-      written.current.delete('still'); // a new canvas size cleared the canvas: the still is drawn again
+      const w = Math.max(1, Math.round(r.width * dpr)), h = Math.max(1, Math.round(r.height * dpr));
+      if (`${w}x${h}` === last) return;
+      last = `${w}x${h}`;
+      for (const c of [bc, tc]) { c.width = w; c.height = h; }
+      const P = new IntroPainter(d.map, frame, paletteOf(document.documentElement), w, h);
+      painter.current = P;
+      drawnScene.current = -1; // a new size cleared both canvases
       drawRef.current(tRef.current);
+      // the rest of the sprites (the other scene's buildings, the tiles' empty looks) while the page is idle
+      stopWarm.current();
+      stopWarm.current = P.prewarm([...d.before.buildings, ...d.after.buildings]);
     };
     size();
-    const ro = new ResizeObserver(size);
-    ro.observe(svg);
-    ro.observe(stage);
-    return () => ro.disconnect();
-  }, [frame, scene]); // each scene draws a new map (MapView key): follow its SVG
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(size) : null;
+    ro?.observe(board);
+    return () => { ro?.disconnect(); stopWarm.current(); };
+  }, [d, frame]);
 
   // the loop: only while playing, on screen and in a visible tab
   const [onScreen, setOnScreen] = useState(true);
   const [visible, setVisible] = useState(() => typeof document === 'undefined' || document.visibilityState !== 'hidden');
   useEffect(() => {
-    const el = stageRef.current;
-    // (one callback can bring several entries, oldest first: the last says where the stage is now)
+    const el = boardRef.current;
+    // (one callback can bring several entries, oldest first: the last says where the board is now)
     const io = typeof IntersectionObserver === 'function' && el
       ? new IntersectionObserver((es) => setOnScreen(es[es.length - 1].isIntersecting), { rootMargin: '40px' }) : null;
     if (io && el) io.observe(el);
@@ -251,7 +204,7 @@ function IntroPlayer({ d }: { d: IntroData }) {
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [running, T]); // not restarted by the scene's own renders (each restart would drop the time since the last tick)
+  }, [running, T]);
   // stop when the reader turns motion off; never start on its own again
   useEffect(() => { if (reducedMotion.value) { setPlaying(false); tRef.current = T.d - 0.01; drawRef.current(tRef.current); } }, [reducedMotion.value]);
 
@@ -259,7 +212,7 @@ function IntroPlayer({ d }: { d: IntroData }) {
   const CB = cleared(first.before, final.before), CA = cleared(first.after, final.after);
   let caption: string, sub: string;
   if (scene === 0) {
-    if (d.plan?.novice) { caption = "A learning player's town, one harvest"; sub = beforeLine(B); }
+    if (d.plan?.novice) { caption = "An average player's town, one harvest"; sub = beforeLine(B); }
     else { caption = 'A real town, one harvest'; sub = `${reps.before.workers.length} workers launch from the lift and bounce through the buildings.`; }
   } else if (scene === 1) {
     caption = d.plan?.novice ? `The planner's search moves ${d.moved} buildings` : `The planner moves ${d.moved} buildings`;
@@ -273,7 +226,7 @@ function IntroPlayer({ d }: { d: IntroData }) {
   }
   const up = (a: number, b: number) => (a > b ? 'up' : undefined);
 
-  const restart = () => { tRef.current = 0; setScene(0); setPlaying(true); };
+  const restart = () => { tRef.current = 0; sceneRef.current = 0; setScene(0); drawnScene.current = -1; setPlaying(true); };
   return (
     <figure class={`intro scene-${scene}`} style={AR} aria-label="Opening animation: a real town before and after the planner, from above">
       <figcaption class="intro-cap" aria-live="off">
@@ -281,9 +234,11 @@ function IntroPlayer({ d }: { d: IntroData }) {
         <b>{caption}</b>
         {sub ? <span class="intro-sub">{sub}</span> : null}
       </figcaption>
-      <div class="intro-stage" ref={stageRef}>
-        <MapView key={scene} map={d.map} buildings={view.buildings} overlays={OFF} layers={view.layers} compact label="A real town seen from above" />
-        <canvas ref={canvasRef} class="intro-canvas" aria-hidden="true" />
+      <div class="intro-stage">
+        <div class="intro-board" ref={boardRef} role="img" aria-label="A real town seen from above: workers bounce through its buildings">
+          <canvas ref={baseRef} class="intro-base" />
+          <canvas ref={topRef} class="intro-top" />
+        </div>
       </div>
       <div class="intro-foot">
         {scene === 3 ? (
