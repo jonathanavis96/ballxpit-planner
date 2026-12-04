@@ -628,6 +628,9 @@ export interface MarketAdvice {
   /** What a unit is counted as (economy.rs market_sustained): per resource, the town's income a day, the day's orders
    *  that pay the most for it, and the gold a unit of it then earns. */
   daily?: Record<string, { units: number; orders: number[]; price: number | null }>;
+  /** The save's harvests a game day (NumHarvests / CurDay) behind `daily`: the Market recovers only when a game day
+   *  passes (a finished run), never while the game is closed. */
+  harvests_a_day?: number | null; days?: number | null; harvests?: number | null;
 }
 
 /** The longest stuck stretch of the pocket check (buynext.rs TrapInfo): the worker (character type), from when and for

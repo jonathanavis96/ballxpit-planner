@@ -1586,6 +1586,17 @@ pub fn market_order_size(n: f64) -> Option<i64> {
     MARKET_ORDERS.iter().rev().copied().find(|q| (*q as f64) <= n)
 }
 
+/// The save's harvests a game day: NumHarvests / CurDay (None before the first day or harvest).
+pub fn harvests_per_day(town: &Town) -> Option<f64> {
+    let days = town.cur_day.as_f64().unwrap_or(0.0);
+    let n = town.raw.get("num_harvests").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    if days > 0.0 && n > 0.0 {
+        Some(n / days)
+    } else {
+        None
+    }
+}
+
 /// The most orders of a day market_sustained tries (MARKET_ORDERS sizes, the biggest first).
 pub const MARKET_DAY_ORDERS: usize = 5;
 
@@ -1750,13 +1761,14 @@ pub fn derive_values(gd: &GameData, town: &Town, rates: &IndexMap<String, f64>, 
     let mut market_sell = market_sell(market_lvl, opts, sold);
     let mut market_daily = IndexMap::new();
     if let (Some(lvl), "sustained") = (market_lvl, opts.market_basis.as_str()) {
-        // the income a day: an hour of play's (rows' income_h, at harvests_per_hour of play) x the hours of play a day
-        // of the game (PlayTime / CurDay: a day passes per finished run, BuildingMgr.PassDay)
-        let play_h = town.stat("PlayTime") / 3600.0;
-        let days = town.cur_day.as_f64().unwrap_or(0.0);
-        if play_h > 0.0 && days > 0.0 {
+        // the income a game day: a harvest's (rows' income_h / harvests_per_hour) x the save's harvests a game day
+        // (NumHarvests / CurDay). The price recovers only when a game day passes (BuildingMgr.PassDay, VA 0x1804BAD90:
+        // MarketResources /= 2, CurDay + 1), never with real or world time, so a closed game sells nothing back; and
+        // closed, nothing is gathered without a Worker's Guild (kIdleManagement: offline idle at 50 %, not counted)
+        let hpd = harvests_per_day(town);
+        if let (Some(h), true) = (hpd, opts.harvests_per_hour > 0.0) {
             for row in rows.iter().filter(|r| MARKET_SELLABLE.contains(&r.res.as_str())) {
-                let daily = row.income_h * play_h / days;
+                let daily = row.income_h / opts.harvests_per_hour * h;
                 if let Some((price, orders)) = market_sustained(&row.res, lvl, daily) {
                     market_sell.insert(row.res.clone(), price * opts.market_sell_share);
                     market_daily.insert(row.res.clone(), (daily, orders));

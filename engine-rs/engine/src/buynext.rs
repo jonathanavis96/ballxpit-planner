@@ -5564,6 +5564,7 @@ fn market_advice(g: &G, now: &State, town: &Town) -> Option<Value> {
                 "upgrade_first": upgrade_first, "upgrade_adds": extra,
                 "gold_by": why.gold_by, "sales": sales,
                 // what a unit is counted as (economy::market_sustained): the town's income a day and the day's orders
+                "harvests_a_day": crate::economy::harvests_per_day(town), "days": town.cur_day.clone(), "harvests": town.raw.get("num_harvests").cloned(),
                 "daily": why.market_daily.iter().map(|(r, (u, o))| (r.clone(), json!({"units": u, "orders": o, "price": why.market_sell.get(r)}))).collect::<Map<String, Value>>()}))
 }
 

@@ -44,9 +44,10 @@ function dailyNote(m: MarketAdvice | null | undefined): string | null {
   const parts = RES.filter((r) => d[r] && d[r]!.price != null).map((r) => {
     const x = d[r]!;
     const sold = x.orders.reduce((a, q) => a + q, 0);
-    return `${RES_NAME[r]}: you make about ${num(x.units)} a day; selling ${num(sold)} a day earns the most, ${num1(x.price!)} gold a unit of what you make`;
+    return `${RES_NAME[r]}: about ${num(x.units)} a day; selling ${num(sold)} a day earns the most, ${num1(x.price!)} gold a unit of what you make`;
   });
-  return parts.length ? `${parts.join('. ')}. The price drops with each sale and recovers by half each day.` : null;
+  const basis = m?.harvests != null && m?.days != null ? ` (${num(m.harvests)} harvests in ${num(m.days)} game days)` : '';
+  return parts.length ? `${parts.join('. ')}. A game day is a finished run${basis}. Each sale lowers the price; it recovers by half when a game day passes, not while the game is closed.` : null;
 }
 
 /** The Market: upgrade it first when that pays, then the sales that pay (MarketAdvice). Shown, never pressed. */
@@ -159,7 +160,7 @@ export function BuyNextPanel() {
           ))}
         </div>
       </div>
-      <p class="hint" title={dailyNote(out?.market_advice) ?? undefined}>{worth ? `Counted as gold by how much you still need them${out?.market_advice?.daily ? ' and what the Market pays for what you make a day' : out?.market ? ' and what the Market pays' : ''}: ${worth}.` : 'Wheat, wood and stone count as gold, by how much you need them.'}</p>
+      <p class="hint" title={dailyNote(out?.market_advice) ?? undefined}>{worth ? `Counted as gold by how much you still need them${out?.market_advice?.daily ? ` and what the Market pays for what you make a day (assumes ~${num1(out.market_advice.harvests_a_day ?? 0)} harvests a day)` : out?.market ? ' and what the Market pays' : ''}: ${worth}.` : 'Wheat, wood and stone count as gold, by how much you need them.'}</p>
       {prog && <Working key={s!.key} p={prog} onStop={stopBuyNext} />}
       {s?.error && <p class="error" role="alert">{s.error} <button type="button" class="btn btn-s" onClick={() => ensureBuyNext(true)}>Try again</button></p>}
       {s?.stoppedEmpty && <p class="buy-note" role="status">Stopped before anything was scored.</p>}
