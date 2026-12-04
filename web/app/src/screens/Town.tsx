@@ -2,8 +2,8 @@ import { signal } from '@preact/signals';
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { engine } from '../engine';
 import type { Evaluation, Layout, Rot } from '../engine';
-import { BuildingCard, type Overlays } from '../components/MapView';
-import { MetricTable, ScoreBlock, ScoringPanel } from '../components/Score';
+import { type Overlays } from '../components/MapView';
+import { MetricTable, ScoreBlock, ScoringPanel, FrameLine } from '../components/Score';
 import { Legend } from '../components/Legend';
 import { Delta } from '../components/Delta';
 import { LaunchPanel } from '../components/Launch';
@@ -13,9 +13,8 @@ import { UIIcon } from '../components/Icon';
 import { AimGuideSteps, GuideLegend } from '../components/Replay';
 import { aimGuide, harvestFor } from '../lib/replay';
 import { useAsync } from '../lib/useAsync';
-import {
-  aimMode, canRedo, canUndo, commit, evalError, evaluation, layout, map, planned, redo, resetToSave, scoreOpts, selected, simFps, town, undo, view,
-} from '../state';
+import { aimMode, canRedo, canUndo, commit, evalError, evaluation, layout, map, planned, redo, resetToSave, scoreOpts, selected, simFps, town, undo, view, go, playMode, proposal, readyHelper, sendAsked, tuned } from '../state';
+import { AimDial } from '../components/AimDial';
 
 export const overlays = signal<Overlays>({ reach: true, aura: true, launch: true, covered: true });
 export const wholeMap = signal(false);
@@ -45,6 +44,14 @@ export function OverlayToggles() {
       </fieldset>
     </details>
   );
+}
+
+/** The next thing to do, in the score box: search while it is the save's own layout, else put it in the game. */
+function TownNext({ moved }: { moved: number }) {
+  if (proposal.value) return <button type="button" class="btn btn-primary" onClick={() => go('optimise')}>See the new layout</button>;
+  if (!moved) return <button type="button" class="btn btn-primary" onClick={() => go('optimise')}>Find a better layout</button>;
+  const auto = playMode.value === 'auto' && !!readyHelper.value;
+  return <button type="button" class="btn btn-primary" onClick={() => { sendAsked.value = auto ? 'harvest' : null; go('apply'); }}>{auto ? 'Send to game and harvest' : 'Put it in my game'}</button>;
 }
 
 export function TownScreen() {
@@ -96,13 +103,6 @@ export function TownScreen() {
     return () => removeEventListener('keydown', k);
   });
 
-  const inRange = (id: number) => {
-    const r = ev?.relations.ranges.find((q) => q.id === id);
-    if (!r?.reach.length) return null;
-    const names = new Map<string, number>();
-    r.reach.forEach((i) => { const n = buildings.find((b) => b.id === i)?.name; if (n) names.set(n, (names.get(n) ?? 0) + 1); });
-    return [...names].map(([n, c]) => (c > 1 ? `${n} ×${c}` : n)).join(', ');
-  };
   const moved = ev?.relations.moved ?? [];
   const was = moved.map((id) => m.buildings.find((b) => b.id === id)).filter(Boolean).map((b) => ({ id: b!.id, cells: b!.cells, kind: 'was' as const }));
 
@@ -122,37 +122,39 @@ export function TownScreen() {
   );
 
   return (
-    <div class="workspace">
+    <div class="workspace town-view">
       <Stage label="Your town" tools={tools}
         foot={<><Legend />{guide ? <GuideLegend /> : null}{turnNotice ? <p class="error" role="status">{turnNotice}</p> : null}{view.value === 'map'
-          ? <p class="hint">Drag a building to move it, or select it and use the arrow keys; R turns it. A red edge means it can't go there, and dropping it there puts it back.</p>
-          : <p class="hint">The 3D model shows the same town and selection. Switch to Map to move buildings.</p>}</>}>
+          ? null : <p class="hint">Switch to Map to move buildings.</p>}</>}>
         <Scene map={m} buildings={buildings} relations={ev?.relations} overlays={overlays.value} whole={wholeMap.value}
           layers={{ ghosts: was, guide, focus: guide?.hitId != null ? [guide.hitId] : [] }} selected={selected.value} onSelect={(id) => { selected.value = id; }}
           onMove={move} layout={layout.value} onDragPreview={setDragLayout} label="Town map. Tab to a building; the arrow keys move it, R turns it." />
       </Stage>
 
       <aside class="side" aria-label="Score and details">
-        <ScoreBlock ev={ev} drag={dragEval} />
+        <ScoreBlock ev={ev} drag={dragEval} action={<TownNext moved={moved.length + planned.value.length} />} />
         {evalError.value ? <p class="error" role="alert">{evalError.value}</p> : null}
         {ev && !ev.valid ? <div class="error" role="alert"><b>This layout breaks a rule:</b><ul>{ev.relations.problems.slice(0, 5).map((p) => <li key={p}>{p}</li>)}</ul></div> : null}
-        {showGuide.value ? (
+        <FrameLine />
+        {showGuide.value && !tuned.value ? (
           <section class="panel" aria-labelledby="aimg-h">
-            <header class="panel-head"><h2 id="aimg-h">How to aim this layout</h2><span class="count">{aimMode.value === 'human' ? 'by hand' : 'helper'}</span></header>
-            {guide ? <AimGuideSteps g={guide} map={m} /> : <p class={bundle.error ? 'error' : 'muted'}>{bundle.error ?? (dragLayout ? 'Drop the building to update the aim.' : 'Working out the aim…')}</p>}
+            <header class="panel-head"><h2 id="aimg-h">Aim</h2><span class="count">{aimMode.value === 'human' ? 'by hand' : 'helper'}</span></header>
+            {guide ? (
+              <>
+                <AimDial deg={guide.angleDeg} />
+                <details class="fold-inline"><summary>How to aim it</summary><AimGuideSteps g={guide} map={m} /></details>
+              </>
+            ) : <p class={bundle.error ? 'error' : 'muted'}>{bundle.error ?? (dragLayout ? 'Drop the building to update the aim.' : 'Working out the aim…')}</p>}
           </section>
         ) : null}
-        <section class="panel" aria-labelledby="sel-h">
-          <header class="panel-head"><h2 id="sel-h">Selected</h2></header>
-          {sel ? <BuildingCard b={sel} inRange={inRange(sel.id)} /> : <p class="muted">Click a building, or Tab to it, to read its card here.</p>}
-        </section>
         <LaunchPanel ev={ev} canReset />
         <Amendments />
         <details class="panel fold">
           <summary class="panel-head"><h2>What the score counts</h2></summary>
           <MetricTable ev={ev} />
+          <ScoringPanel />
         </details>
-        <ScoringPanel />
+        <p class="town-links"><a href="#/harvest">Watch a harvest, worker order and building sites</a></p>
       </aside>
     </div>
   );

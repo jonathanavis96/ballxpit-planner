@@ -3,11 +3,15 @@ import { engine, PlanRefused } from '../engine';
 import type { Evaluation, PlanCheck } from '../engine';
 import { HARVEST_NOW, HelperError, type Backup, type CheckResult, type Helper } from '../helper/client';
 import { setDemoMode } from '../lib/demo';
-import { acceptProposal, currentPlan, demo, evaluation, fileName, go, helperJob, helperStatus, jobToFollow, keptFound, layout, loadSave, map, original, originalSha1, planned, playMode, proposal, readyHelper, searching, refreshHelper, setPlayMode, trackJob, tuned } from '../state';
+import { acceptProposal, backToResult, canGoBackToResult, currentPlan, demo, evaluation, fileName, go, helperJob, helperStatus, jobToFollow, keptFound, layout, loadSave, map, original, originalSha1, planned, playMode, proposal, readyHelper, searching, refreshHelper, sendAsked, setPlayMode, trackJob, tuned } from '../state';
+import { mapX } from '../lib/aimReach';
 import { LaunchPanel, launchInfoOf } from '../components/Launch';
 import { AutoHarvest } from '../components/AutoHarvest';
+import { OverlaySwitch } from '../components/OverlaySwitch';
 import { failureNote } from '../lib/jobOutcome';
 import { fmtSecs, harvestBlocker, harvestPlan, jobSeconds } from '../lib/harvestJob';
+import { HandsOff } from '../components/HandsOff';
+import { AimView } from '../components/AimView';
 import { HarvestJob, JobSteps } from '../components/HarvestJob';
 import { score as fmtScore, townOf, when } from '../lib/format';
 
@@ -57,7 +61,7 @@ export function Apply() {
       const t = tuned.value;
       const li = t ? launchInfoOf(t, evaluation.value) : null;
       setDone(`New save downloaded: ${r.changes.length} buildings move, nothing else changes.`
-        + (li ? ` Then harvest from tile x ${li.x_tile.toFixed(2)}, aim ${li.angle_deg.toFixed(1)}° (see Launch for this layout): the save keeps its old launch.` : ''));
+        + (li ? ` Then harvest from x ${mapX(li.x_tile).toFixed(2)} on the map, aim ${li.angle_deg.toFixed(1)}° (see Launch for this layout): the save keeps its old launch.` : ''));
     } catch (e) {
       setError(e instanceof PlanRefused ? `The save writer refused this layout: ${e.message}` : (e as Error).message);
     } finally { setBusy(false); }
@@ -67,13 +71,14 @@ export function Apply() {
     <div class="apply">
       <section class="apply-plan" aria-labelledby="plan-h">
         <h1 id="plan-h">Put the layout into your game</h1>
+        {canGoBackToResult.value ? <p><button type="button" class="btn btn-s" onClick={backToResult}>Back to the result</button></p> : null}
         {!check ? <p class="muted">Checking the layout against your save…</p> : check.ok ? (
           nothing ? (
             <>
               {proposal.value || keptFound.value ? (
                 <p>Your last search found another layout, but it is not in use yet, so there is nothing to write. {proposal.value ? 'Use it here, or look at it first.' : 'Look at it first, then use it.'}</p>
               ) : searching.value ? (
-                <p>The search is still running. When it ends, press “Use this layout” on the Optimise sheet, then come back here.</p>
+                <p>The search is still running. When it ends, press “Send to game and harvest” or “Put it in my save file” there.</p>
               ) : (
                 <p>Your layout is the same as the save, so there is nothing to write yet. Find a better layout first, or move buildings yourself.</p>
               )}
@@ -85,10 +90,10 @@ export function Apply() {
             </>
           ) : (
             <>
-              <p><b>The save writer accepts this layout.</b> {moves.length} of {m.buildings.length} buildings move. Only their positions and turns change in the file; resources, levels and everything else stay as they are.
-                {planned.value.length ? ` Planned buildings (${planned.value.length}) are not written: build them in the game.` : ''}</p>
+              <p><b>{moves.length} of {m.buildings.length} buildings move.</b>{planned.value.length ? ` Planned buildings (${planned.value.length}) are built in the game.` : ''}
+                {ev ? <> {fmtScore(townOf(ev.save))} → <b class="up">{fmtScore(townOf(ev.score))}</b> {ev.econ ? 'gold equivalents an hour' : 'points'}.</> : null}</p>
               {/* a long list of moves would push the way to write it far down the page: folded past a few */}
-              <details class="fold-inline moves-fold" open={moves.length <= 8}>
+              <details class="fold-inline moves-fold">
               <summary>Every building that moves ({moves.length}), from and to</summary>
               <table class="moves">
                 <thead><tr><th scope="col">#</th><th scope="col">Building</th><th scope="col">From</th><th scope="col">To</th></tr></thead>
@@ -103,7 +108,6 @@ export function Apply() {
                 </tbody>
               </table>
               </details>
-              {ev ? <p class="muted">The town makes {fmtScore(townOf(ev.score))} {ev.econ ? 'gold equivalents an hour' : 'points'} with this layout (the save: {fmtScore(townOf(ev.save))}).</p> : null}
             </>
           )
         ) : (
@@ -111,8 +115,7 @@ export function Apply() {
         )}
         {error ? <p class="error" role="alert">{error}</p> : null}
       </section>
-      <HarvestNow key={hp ? keyOf(hp) : 0} h={hp} check={check} ev={ev} />
-      <LaunchPanel ev={ev} />
+      {hp ? <HarvestNow key={keyOf(hp)} h={hp} check={check} ev={ev} changes={moves.length} /> : null}
 
       {hp ? <HelperApply key={keyOf(hp)} h={hp} ok={!!check?.ok && !nothing} /> : (
         <section class="apply-download" aria-labelledby="dl-h">
@@ -132,16 +135,22 @@ export function Apply() {
           <p class="hint">To undo: close the game and put the backup file back as <code>meta1.yankai</code>.</p>
         </section>
       )}
-      {hp ? null : <p class="muted">Want the game to do this for you? <a href="#/start" onClick={() => go('start')}>Connect the helper</a> on the PC with the game.</p>}
+      {hp ? <LaunchPanel ev={ev} /> : <AimView />}
+      {hp ? null : <p class="muted">Want the game to do this for you? <a href="#/start" onClick={() => go('start')}>Connect the helper</a>.</p>}
     </div>
   );
 }
+
+/** A question a result's button opened: the keyboard starts on it (not on its Yes). Once, not again at a re-render. */
+const focusOnce = (el: HTMLElement | null) => { if (el && !el.dataset.focused) { el.dataset.focused = '1'; el.focus(); } };
 
 function HelperApply({ h, ok }: { h: Helper; ok: boolean }) {
   const st = helperStatus.value!;
   const [backups, setBackups] = useState<Backup[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [confirm, setConfirm] = useState<string | null>(null);
+  // a result's "Send without harvesting" opens the question straight away
+  const [asked] = useState(() => { const a = sendAsked.peek() === 'send'; if (a) sendAsked.value = null; return a; });
+  const [confirm, setConfirm] = useState<string | null>(asked ? 'send' : null);
   const [remote, setRemote] = useState<CheckResult | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -155,9 +164,15 @@ function HelperApply({ h, ok }: { h: Helper; ok: boolean }) {
     const r = await trackJob(h, id);
     if (r) h.backups().then(setBackups).catch(() => undefined);
   };
-  const run = async (start: () => Promise<string>) => {
-    setError(null); setConfirm(null);
-    try { await follow(await start()); } catch (e) {
+  /** pressed, and the helper has not answered yet */
+  const [starting, setStarting] = useState<'apply' | 'restore' | null>(null);
+  const busy = !!starting || job?.status === 'running';
+  // neither check may have refused the layout: the helper closes the game before it finds out
+  const blocked = !ok || remote?.ok === false || busy;
+  const run = async (kind: 'apply' | 'restore', start: () => Promise<string>) => {
+    setError(null); setConfirm(null); setStarting(kind);
+    try { const id = await start(); setStarting(null); await follow(id); } catch (e) {
+      setStarting(null);
       if (e instanceof HelperError && e.code === 'busy' && e.job) { setError('The helper was already busy; showing that job.'); await follow(e.job).catch(() => undefined); }
       else setError((e as Error).message);
     }
@@ -187,7 +202,7 @@ function HelperApply({ h, ok }: { h: Helper; ok: boolean }) {
 
   return (
     <section class="apply-helper" aria-labelledby="hp-h">
-      <h2 id="hp-h">Send it with the helper{h.mock ? ' (simulated: no helper is running and nothing is written)' : ''}</h2>
+      <h2 id="hp-h">Send without harvesting{h.mock ? ' (simulated)' : ''}</h2>
       <p>Save on the game PC: <code>{st.save_path}</code>, last written {when(st.save_mtime)}. The game is {st.game_running ? 'running (the helper closes it first)' : 'closed'}.
         {' '}{st.cloud_synced == null ? 'The Steam Cloud check is turned off in the helper.' : st.cloud_synced ? 'Steam Cloud holds this file.' : 'Steam Cloud has not synced this file yet; the helper waits for it.'}</p>
       {stale ? (
@@ -202,23 +217,25 @@ function HelperApply({ h, ok }: { h: Helper; ok: boolean }) {
         ? <p class="muted">The helper checked this layout against the save on the game PC: {remote.moved?.length ?? 0} of {remote.n_buildings} buildings move.</p>
         : <p class="error" role="alert">The helper refuses this layout for the save on the game PC: {remote.refused}</p>) : null}
       {confirm === 'send' ? (
-        <div class="confirm" role="alertdialog" aria-labelledby="cf-h">
+        <div class="confirm" role="alertdialog" aria-labelledby="cf-h" tabIndex={-1} ref={asked ? focusOnce : undefined}>
           <p id="cf-h"><b>Send this layout to the game?</b> The helper closes the game normally, waits for Steam Cloud, backs up the whole save folder, writes only the new positions, checks the file, starts the game and presses Continue.</p>
           <div class="row">
-            <button type="button" class="btn btn-primary" onClick={() => run(() => h.apply(currentPlan(), true))}>Yes, send it</button>
+            <button type="button" class="btn btn-primary" disabled={blocked} onClick={() => run('apply', () => h.apply(currentPlan(), true))}>Yes, send it</button>
             <button type="button" class="btn" onClick={() => setConfirm(null)}>Not now</button>
           </div>
         </div>
       ) : (
-        <div class="row"><button type="button" class="btn" disabled={!ok || remote?.ok === false || job?.status === 'running'} onClick={() => setConfirm('send')}>Send to game</button>
+        <div class="row"><button type="button" class="btn" disabled={blocked} onClick={() => setConfirm('send')}>Send to game</button>
           <span class="hint">Writes the layout and starts the game, without harvesting.</span></div>
       )}
-      {job && job.kind === 'now' ? (
+      {starting ? <HandsOff job={null} sending={starting} mock={h.mock} /> : null}
+      {starting ? null : job && job.kind === 'now' ? (
         <HarvestJob h={h} job={job} loaded={!!tracked?.loaded} title="New layout + harvest" />
       ) : job && (job.kind === 'apply' || job.kind === 'restore') ? (
         <div class="job" aria-live="polite">
           <h3>{job.kind === 'restore' ? 'Restore' : 'Send to game'}: {job.status === 'running' ? 'working' : job.status === 'done' ? 'done' : 'stopped'}</h3>
-          <JobSteps job={job} />
+          <HandsOff job={job} mock={h.mock} />
+          {job.status === 'running' ? null : <details class="hn-steps" open={job.status === 'failed'}><summary>Every step and its time</summary><JobSteps job={job} /></details>}
           {job.status === 'failed' ? (
             <p class="error" role="alert">{failureNote(job)}</p>
           ) : null}
@@ -236,8 +253,8 @@ function HelperApply({ h, ok }: { h: Helper; ok: boolean }) {
               <tr key={b.id}>
                 <td>{b.time.replace('T', ' ')}</td><td>{b.note}{b.verified ? '' : <span class="muted"> (no checksums)</span>}</td><td>{b.files.length}</td>
                 <td>{confirm === b.id
-                  ? <span class="row"><button type="button" class="btn btn-primary" onClick={() => run(() => h.restore(b.id, true))}>Put it back</button><button type="button" class="btn" onClick={() => setConfirm(null)}>Cancel</button></span>
-                  : <button type="button" class="btn" disabled={job?.status === 'running'} onClick={() => setConfirm(b.id)}>Restore</button>}</td>
+                  ? <span class="row"><button type="button" class="btn btn-primary" disabled={busy} onClick={() => run('restore', () => h.restore(b.id, true))}>Put it back</button><button type="button" class="btn" onClick={() => setConfirm(null)}>Cancel</button></span>
+                  : <button type="button" class="btn" disabled={busy} onClick={() => setConfirm(b.id)}>Restore</button>}</td>
               </tr>
             ))}
           </tbody>
@@ -250,11 +267,16 @@ function HelperApply({ h, ok }: { h: Helper; ok: boolean }) {
 /** The one-button harvest (Fully automated): the helper's harvest job (helper/harvest.py) writes the layout, launch and
  *  worker order when the save needs them, starts the game, presses Continue, aims, launches and reads the save back.
  *  Disabled with the reason when it cannot run. A failed job shows the helper's message and is never retried here. */
-function HarvestNow({ h, check, ev }: { h: Helper | null; check: PlanCheck | null; ev: Evaluation | null }) {
+function HarvestNow({ h, check, ev, changes }: { h: Helper | null; check: PlanCheck | null; ev: Evaluation | null;
+  /** buildings the plan moves: some, and the button sends the layout too */
+  changes: number }) {
+  const send = changes > 0;
   const tracked = h && helperJob.value?.h === h ? helperJob.value : null;
   const job = tracked?.job ?? null;
   const mine = job?.kind === 'harvest' ? job : null;
-  const [confirm, setConfirm] = useState(false);
+  // a result's "Send to game and harvest" opens the question straight away
+  const [asked] = useState(() => { const a = sendAsked.peek() === 'harvest'; if (a) sendAsked.value = null; return a && !!h; });
+  const [confirm, setConfirm] = useState(asked);
   const [starting, setStarting] = useState(false);
   /** the id of the harvest this card started, so its own job never reads as "the helper is busy" */
   const [own, setOwn] = useState<string | null>(null);
@@ -311,15 +333,13 @@ function HarvestNow({ h, check, ev }: { h: Helper | null; check: PlanCheck | nul
       <div class="hn-head">
         <div>
           <p class="hn-kicker">{auto ? 'Fully automated' : 'Manual mode'}{h?.mock ? ' · simulated helper' : ''}</p>
-          <h2 id="hn-h">Harvest now</h2>
-          <p class="hn-lede">One button for the whole harvest: the helper writes this layout, its launch and worker order
-            into the save when they are not there yet (after a full backup), starts the game, presses Continue, aims,
-            launches only once its check of the aim passes, then reads the save back and compares what came in with the forecast.</p>
+          <h2 id="hn-h">{send ? 'Send to game and harvest' : 'Harvest now'}</h2>
+          <p class="hn-lede">Backs up your save, writes the layout, starts the game, aims and launches.</p>
         </div>
         <div class="hn-act">
           <button type="button" class="btn btn-primary btn-l" disabled={!!blocker || confirm}
             aria-describedby={blocker ? 'hn-why' : undefined} onClick={() => setConfirm(true)}>
-            {harvesting ? 'Harvesting…' : 'Harvest now'}
+            {harvesting ? 'Harvesting…' : send ? 'Send to game and harvest' : 'Harvest now'}
           </button>
           {total != null && mine?.status === 'running' ? <span class="hn-clock" aria-label="time so far">{fmtSecs(total)}</span> : null}
         </div>
@@ -329,12 +349,12 @@ function HarvestNow({ h, check, ev }: { h: Helper | null; check: PlanCheck | nul
           {auto && !h ? <> <a href="#/start" onClick={() => go('start')}>Connect the helper</a></> : null}</p>
       ) : null}
       {confirm && h ? (
-        <div class="confirm" role="alertdialog" aria-labelledby="hn-cf">
-          <p id="hn-cf"><b>Harvest with this layout now?</b> {h.mock
+        <div class="confirm" role="alertdialog" aria-labelledby="hn-cf" tabIndex={-1} ref={asked ? focusOnce : undefined}>
+          <p id="hn-cf"><b>{send ? `Send this layout (${changes} buildings move) and harvest now?` : 'Harvest with this layout now?'}</b> {h.mock
             ? 'This is the demo: the simulated helper plays the job through; nothing is written and no game is touched.'
             : 'The game is closed normally if it runs and the save folder is backed up before anything is written. The helper then clicks in the game window on its own: leave the mouse alone until it is done.'}</p>
           <div class="row">
-            <button type="button" class="btn btn-primary" onClick={() => start()}>Yes, harvest</button>
+            <button type="button" class="btn btn-primary" disabled={!!blocker} onClick={() => start()}>{send ? 'Yes, send and harvest' : 'Yes, harvest'}</button>
             <button type="button" class="btn" onClick={() => setConfirm(false)}>Not now</button>
           </div>
         </div>
@@ -348,12 +368,12 @@ function HarvestNow({ h, check, ev }: { h: Helper | null; check: PlanCheck | nul
           </div>
         </div>
       ) : null}
-      {starting ? <p class="muted" role="status">Handing the job to the helper…</p> : null}
+      {starting ? <HandsOff job={null} sending="harvest" mock={h?.mock} /> : null}
       {mine ? (
         <HarvestJob h={h} job={mine} loaded={!!tracked?.loaded} title="Harvest" />
       ) : null}
       {error ? <p class="error" role="alert">{error}</p> : null}
-      {auto && h ? <AutoHarvest h={h} /> : null}
+      {auto && h ? <><OverlaySwitch h={h} /><AutoHarvest h={h} /></> : null}
     </section>
   );
 }

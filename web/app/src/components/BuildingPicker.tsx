@@ -37,6 +37,13 @@ export function BuildingPicker({ top, rest, onPick, disabled, label }: {
   );
   return (
     <div class={`bpick${open ? ' is-open' : ''}`}>
+      <div class="bpick-quick">
+        {[...top, ...rest].slice(0, 3).map((p) => (
+          <button key={p.type} type="button" class="btn btn-s" disabled={disabled} title={p.why ? `${p.name}: ${p.why}` : p.name} aria-label={`Add ${p.name}`} onClick={() => onPick(p.type)}>
+            <BuildingIcon type={p.type} size={28} /><span>{p.name}</span>
+          </button>
+        ))}
+      </div>
       <input ref={input} type="text" role="combobox" aria-label={label} aria-expanded={open} aria-controls={`${id}-list`}
         aria-autocomplete="list" aria-activedescendant={open && items.length ? `${id}-${hi}` : undefined}
         placeholder="Type to find a building…" value={q} disabled={disabled} autoComplete="off"

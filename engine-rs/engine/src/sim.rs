@@ -296,6 +296,38 @@ pub fn launch_range(tiles: &Tiles) -> (f64, f64) {
     ((lo as f64 - 0.45) * TILE, (hi as f64 + 0.45) * TILE)
 }
 
+/// World x a player can walk the launcher to in harvest mode: BasePlayer.ClampPlayerPos (0x4F7900) keeps it one tile
+/// inside chunk 2 whatever land is owned: GetChunkBotLeft x (8 * 2 - 0.5) * 1.125 + 1.125 to GetChunkTopRight x
+/// (8 * 3 - 0.5) * 1.125 - 1.125 (tiles 16.5-22.5; notes/harvest-aim.md "What a player can reach"). Only moves are
+/// clamped: a launch the helper writes into the save (LastHarvestX) may stand anywhere on the bottom row.
+pub const WALK_X: (f64, f64) = (18.5625, 25.3125);
+
+/// The launch x a plan may use in the aim mode scored: by hand only where the player can walk the launcher
+/// (WALK_X), with the helper aiming the whole bottom row (launch_range). layout.aim_launch_range.
+pub fn aim_launch_range(ctx: &ScoreCtx, tiles: &Tiles) -> (f64, f64) {
+    let (lo, hi) = launch_range(tiles);
+    if ctx.aim.get() != AimMode::Human {
+        return (lo, hi);
+    }
+    let (a, b) = (lo.max(WALK_X.0), hi.min(WALK_X.1));
+    if a <= b {
+        (a, b)
+    } else {
+        (lo, hi) // a town without the lift's chunk (synthetic tests): nothing to narrow
+    }
+}
+
+/// `launch` with its x inside `xr` and its aim inside the game's 20-160 degrees (unchanged when it already is).
+pub fn reachable_launch(launch: &Launch, xr: (f64, f64)) -> Launch {
+    let a = atan2(launch.aim[1], launch.aim[0]);
+    let c = a.max(radians(AIM_MIN_DEG)).min(radians(AIM_MAX_DEG));
+    Launch {
+        x: launch.x.max(xr.0).min(xr.1),
+        aim: if c == a { launch.aim } else { [cos(c), sin(c)] },
+        order: launch.order.clone(),
+    }
+}
+
 /// The launch with the save's worker order filled in.
 pub fn full_launch(town: &Town, launch: &Launch) -> Launch {
     let order = match &launch.order {
@@ -529,11 +561,12 @@ pub fn best_launch(
         let r = ensemble_stock(&field, &crew, (ln.x, ln.aim), &model, n, 0, ce, sm, Some(score_launches(ctx, ln, Some(n))), Some(p));
         value_of(&vv.0, &r.collected, r.bp, r.gold, true)
     };
-    let cur = full_launch(&ctx.town, launch);
-    let v_given = val(&cur);
-    let xr = launch_range(tiles);
+    let xr = aim_launch_range(ctx, tiles);
+    let given = full_launch(&ctx.town, launch);
+    let v_given = val(&given); // the launch as it is: a player who does not move keeps it
+    let cur = reachable_launch(&given, xr);
     let mut best = cur.clone();
-    let mut bv = v_given;
+    let mut bv = if cur == given { v_given } else { val(&cur) };
     let mut x = xr.0;
     while x <= xr.1 {
         for k in 0..(((AIM_MAX_DEG - AIM_MIN_DEG) / step_deg).trunc() as i64 + 1) {
@@ -569,7 +602,7 @@ pub fn best_launch(
             let a0 = atan2(best.aim[1], best.aim[0]);
             for ddx in [-dx, 0.0, dx] {
                 for dda in [-dd, 0.0, dd] {
-                    let a = a0 + radians(dda);
+                    let a = (a0 + radians(dda)).max(radians(AIM_MIN_DEG)).min(radians(AIM_MAX_DEG));
                     let xx = (best.x + ddx).max(xr.0).min(xr.1);
                     let ln = Launch { x: xx, aim: [cos(a), sin(a)], order: best.order.clone() };
                     let v = val(&ln);
@@ -1141,4 +1174,23 @@ pub fn aim_report(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, bui
         format!("| mean value of one harvest | {} |", spread.iter().map(|(_, v)| py_fmt_f(*v, 0)).collect::<Vec<_>>().join(" | ")),
     ]);
     AimReport { landmark: data, text, offset_value: off, spread_value: spread, markdown: lines.join("\n") + "\n" }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reachable_launch_keeps_what_is_reachable_and_clamps_the_rest() {
+        let ok = Launch { x: 18.98130226135254, aim: [0.9053872227668762, 0.42458686232566833], order: None };
+        assert_eq!(reachable_launch(&ok, WALK_X), ok);
+        let deg = |l: &Launch| degrees(atan2(l.aim[1], l.aim[0]));
+        // the far left of the bottom row, written through the save on 2 December: not walkable
+        let l = reachable_launch(&Launch { x: 13.317, aim: [cos(radians(113.0)), sin(radians(113.0))], order: None }, WALK_X);
+        assert!(l.x == WALK_X.0 && (deg(&l) - 113.0).abs() < 1e-9);
+        for (a, want) in [(12.0, 20.0), (168.0, 160.0), (20.0, 20.0)] {
+            let l = reachable_launch(&Launch { x: 30.0, aim: [cos(radians(a)), sin(radians(a))], order: None }, WALK_X);
+            assert!(l.x == WALK_X.1 && (deg(&l) - want).abs() < 1e-9, "{a}: {}", deg(&l));
+        }
+    }
 }

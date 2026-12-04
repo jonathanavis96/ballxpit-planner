@@ -110,9 +110,7 @@ export function AutoHarvest({ h }: { h: Helper }) {
       <div class="ah-head">
         <div>
           <h3 id="ah-h">Auto-harvest while you are away</h3>
-          <p class="ah-lede">When you have not touched this PC for 10 minutes, the game is the window in front and a
-            harvest is ready, the helper harvests the town as it is, from its last launch. It moves nothing and spends
-            nothing. Any key, mouse move or controller input stops it at once. The same switch is in the top bar (Auto-harvest).</p>
+          <p class="ah-lede">Harvests your town as it is when you have been away 10 minutes with the game in front. Any key or mouse move stops it.</p>
         </div>
         <button type="button" role="switch" aria-checked={on} class={`ah-switch${on ? ' is-on' : ''}`}
           disabled={!can || saving} onClick={toggle} aria-describedby="ah-line">

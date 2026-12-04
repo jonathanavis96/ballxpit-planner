@@ -4,7 +4,7 @@ import type { AimMode, BuildingView, Evaluation, HarvestCheck, MapInfo, Relation
 import type { MoveStep } from '../lib/sequence';
 import { bdef } from '../lib/appdata';
 import { ruleCount, score, signedScore, townOf } from '../lib/format';
-import { centre, type Callout, type Layers } from '../lib/scene';
+import { centre, type AimGuide, type Callout, type Layers } from '../lib/scene';
 import { frameAt, groupOf, type StepGroup } from '../lib/steps';
 import { reducedMotion, selected, view } from '../state';
 import { ResIcon, UIIcon } from './Icon';
@@ -65,6 +65,8 @@ export function StepPlayer({ map, base, steps, groups, overlays, active, setActi
   const fr = useMemo(() => frameAt(map, base, steps, clock.t), [map, base, steps, clock.t]);
   const g = groupOf(groups, Math.min(fr.current, steps.length - 1));
   useEffect(() => { if (g >= 0 && g !== active) setActive(g); }, [g]);
+  // opened: it plays by itself (not with reduced motion, nor when the list asked for a step)
+  useEffect(() => { if (!reducedMotion.value && active <= 0) clock.play(); }, []);
   // the list asks for a step: jump to its start and play it
   const req = useRef(active);
   useEffect(() => {
@@ -138,7 +140,11 @@ export function StepPlayer({ map, base, steps, groups, overlays, active, setActi
   );
 }
 
-export function StepList({ groups, active, onPick, steps }: { groups: StepGroup[]; active: number; onPick: (i: number) => void; steps: MoveStep[] }) {
+export function StepList({ groups, active, onPick, steps, top }: { groups: StepGroup[]; active: number; onPick: (i: number) => void; steps: MoveStep[];
+  /** show this many, the rest on a click (all while one past them is active) */
+  top?: number }) {
+  const [all, setAll] = useState(false);
+  const n = top == null || all || active >= top ? groups.length : Math.min(top, groups.length);
   const ref = useRef<HTMLOListElement>(null);
   useEffect(() => {
     // the current move into view inside the list, which scrolls by itself: never the page (scrollIntoView would
@@ -152,7 +158,7 @@ export function StepList({ groups, active, onPick, steps }: { groups: StepGroup[
   }, [active]);
   return (
     <ol class="step-list" ref={ref}>
-      {groups.map((g, i) => (
+      {groups.slice(0, n).map((g, i) => (
         <li key={i} data-i={i} class={`${i === active ? 'is-active' : ''} ${i < active ? 'is-done' : ''} kind-${g.kind}`}>
           <button type="button" onClick={() => onPick(i)} aria-current={i === active ? 'step' : undefined}>
             <span class="step-badge">{i + 1}</span>
@@ -161,17 +167,20 @@ export function StepList({ groups, active, onPick, steps }: { groups: StepGroup[
           </button>
         </li>
       ))}
+      {n < groups.length ? <li class="step-more"><button type="button" onClick={() => setAll(true)} aria-expanded={false}>Show all {groups.length} steps</button></li> : null}
       {!groups.length ? <li class="muted">Nothing moves.</li> : null}
-      {steps.length > groups.length ? <li class="hint step-note">{steps.length} moves in all: a swap is three (one building waits on a parking spot).</li> : null}
+      {n === groups.length && steps.length > groups.length ? <li class="hint step-note">{steps.length} moves in all: a swap is three (one building waits on a parking spot).</li> : null}
     </ol>
   );
 }
 
 // ---------------------------------------------------------------- before / after
 
-export function BeforeAfter({ map, before, after, beforeRel, afterRel, overlays, callouts, labels }: {
+export function BeforeAfter({ map, before, after, beforeRel, afterRel, overlays, callouts, guide, labels }: {
   map: MapInfo; before: BuildingView[]; after: BuildingView[]; beforeRel?: Relations | null; afterRel?: Relations | null;
   overlays: Overlays; callouts?: Callout[]; labels: [string, string];
+  /** the aim cone on the new layout, for a player aiming by hand */
+  guide?: AimGuide | null;
 }) {
   const [split, setSplit] = useState(0.5);
   const box = useRef<HTMLDivElement>(null);
@@ -180,12 +189,13 @@ export function BeforeAfter({ map, before, after, beforeRel, afterRel, overlays,
     const r = box.current!.getBoundingClientRect();
     setSplit(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)));
   };
-  const afterLayers: Layers = { callouts };
+  const afterLayers: Layers = { callouts, guide };
+  const [touched, setTouched] = useState(false);
   const three = view.value === '3d';
   return (
     <>
     <div class={`compare${three ? ' is-3d' : ''}`} ref={box}
-      onPointerDown={(e) => { if ((e.target as HTMLElement).closest('.compare-handle, .compare-zone')) { drag.current = true; (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); fromPointer(e as unknown as PointerEvent); } }}
+      onPointerDown={(e) => { if ((e.target as HTMLElement).closest('.compare-handle, .compare-zone')) { drag.current = true; setTouched(true); (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); fromPointer(e as unknown as PointerEvent); } }}
       onPointerMove={(e) => { if (drag.current) fromPointer(e as unknown as PointerEvent); }}
       onPointerUp={() => { drag.current = false; }}>
       {three ? (
@@ -203,12 +213,12 @@ export function BeforeAfter({ map, before, after, beforeRel, afterRel, overlays,
       )}
       <span class="compare-tag is-left" style={{ opacity: split > 0.12 ? 1 : 0 }}>{labels[0]}</span>
       <span class="compare-tag is-right" style={{ opacity: split < 0.88 ? 1 : 0 }}>{labels[1]}</span>
-      <div class="compare-handle" style={{ left: `${split * 100}%` }}>
+      <div class={`compare-handle${touched ? '' : ' is-fresh'}`} style={{ left: `${split * 100}%` }}>
         <span class="compare-grip"><UIIcon name="slider" /></span>
       </div>
       <input class="compare-range" type="range" min={0} max={100} step={1} value={Math.round(split * 100)}
         aria-label={`Wipe between ${labels[0]} (left) and ${labels[1]} (right)`}
-        onInput={(e) => setSplit(Number((e.currentTarget as HTMLInputElement).value) / 100)} />
+        onInput={(e) => { setTouched(true); setSplit(Number((e.currentTarget as HTMLInputElement).value) / 100); }} />
     </div>
     {!three && callouts?.length ? <PinKey callouts={callouts} buildings={after} /> : null}
     </>
@@ -248,7 +258,7 @@ export function StatStrip({ before, after, moves, steps, aim, town }: {
         <span class="stat-pair"><span class="was">{score(tb)}</span><UIIcon name="next" size={12} /><b>{score(ta)}</b></span>
         <span class={`stat-delta ${d >= 0 ? 'is-up' : 'is-down'}`}>{signedScore(d)}{after.econ ? ' gold eq.' : ''}</span>
       </div>
-      {rb || ra ? (
+      {ra ? (
         <div class="stat" title={(after.score.rules ?? []).map((r) => r.text).join('\n') || 'Every layout rule is met'}>
           <span class="stat-label">Layout rules not met</span>
           <span class="stat-pair"><span class="was">{rb}</span><UIIcon name="next" size={12} /><b>{ra}</b></span>

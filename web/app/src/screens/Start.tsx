@@ -121,20 +121,7 @@ export function Start() {
               <span>the save you opened last time, read again from disk</span>
             </p>
           ) : null}
-          <p class="lede">
-            Load your save to see your town as it stands. The planner moves your buildings so the bouncing workers bring in
-            more each harvest. It shows every move, replays the harvest before and after, and puts the new layout back into
-            your game.
-          </p>
-          <ul class="hero-notes">
-            <li><UIIcon name="bolt" /><span><b>The helper</b> is a free Windows program on your gaming PC: it reads the save, writes the
-              new layout and harvests for you.</span></li>
-            <li class="hn-ok"><UIIcon name="check" /><span><b>Load save</b> needs no install. Nothing is uploaded: your save stays on your PC.</span></li>
-            {noDemo ? (
-              <li><UIIcon name="play" /><span><b>The demo</b> is a sample town, no file needed, played {playMode.value === 'auto'
-                ? 'Fully automated, with a simulated helper' : 'the Manual way'}. Pick a way below to switch.</span></li>
-            ) : null}
-          </ul>
+          <p class="lede">Find a better layout, put it in your game, harvest more. Nothing is uploaded.</p>
           {loadError.value ? <p class="error" role="alert">{loadError.value}</p> : null}
         </div>
         <Intro />
@@ -148,9 +135,9 @@ export function Start() {
             <div><h3 id="m2-h">Fully automated</h3><p class="mode-sub">With the helper on your gaming PC</p></div>
           </header>
           <ol class="mode-steps">
-            <li>Download the helper on the game PC and double-click it: this page opens already connected.</li>
-            <li>It reads the save, backs it up, writes the new layout and restarts the game.</li>
-            <li>It aims the harvest exactly, so plans can count on one precise shot.</li>
+            <li>Install the helper; your town opens here.</li>
+            <li>Find a better layout.</li>
+            <li>One button puts it in the game and harvests.</li>
           </ol>
           <div class="mode-act">
             {helperStatus.value ? (
@@ -222,9 +209,9 @@ export function Start() {
             <div><h3 id="m1-h">Manual</h3><p class="mode-sub">Nothing to install</p></div>
           </header>
           <ol class="mode-steps">
-            <li>Open your save; plan and optimise in the browser.</li>
-            <li>Download the new save and swap it in.</li>
-            <li>Aim by hand: the planner shows where to stand and what the aim line must touch.</li>
+            <li>Load your save.</li>
+            <li>Find a better layout.</li>
+            <li>Move the buildings and aim by hand, or swap the save file.</li>
           </ol>
           <div class="mode-act">
             <div role="button" tabIndex={0} aria-label="Open your save: drop meta1.yankai here, or choose the file"
@@ -245,18 +232,6 @@ export function Start() {
             <p class="hint">{savePicker.native ? 'First time: paste the folder into the picker\'s address bar.' : 'Paste the folder into the file window\'s address bar.'} The file is never changed.</p>
           </div>
         </article>
-      </section>
-
-      <section class="tour" aria-labelledby="tour-h">
-        <h2 id="tour-h" class="visually-hidden">What each sheet does</h2>
-        <dl class="sheet-index">
-          <div><dt><UIIcon name="map" /> Town</dt><dd>Every building at its true size and turn, on a map or in 3D, with what it reaches and a live score.</dd></div>
-          <div><dt><UIIcon name="bolt" /> Optimise</dt><dd>Searches for a better layout, then shows it before and after, step by step, and as a replayed harvest.</dd></div>
-          <div><dt><UIIcon name="harvest" /> Harvest</dt><dd>Where to stand and aim, a worker order, and a harvest that finishes buildings under construction.</dd></div>
-          <div><dt><UIIcon name="download" /> Apply</dt><dd>Download the new save with your original as a backup, or send it with the helper.</dd></div>
-          <div><dt><UIIcon name="steps" /> Buy next</dt><dd>What to buy next, and every building's upgrade path.</dd></div>
-          <div><dt><UIIcon name="info" /> Characters</dt><dd>Levels, what each house does, how to unlock the rest, and blueprints still to find.</dd></div>
-        </dl>
       </section>
     </div>
   );

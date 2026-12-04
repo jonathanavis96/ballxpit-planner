@@ -11,7 +11,7 @@ import { HARVEST_NOW, HelperError, type AutoHarvestStatus, type Helper, type Hel
 import { fmtSecs, harvestBlocker, harvestPlan, jobSeconds } from '../lib/harvestJob';
 import { HELPER_EXE_URL } from '../lib/links';
 import { setDemoMode } from '../lib/demo';
-import { currentPlan, demo, evaluation, go, helperJob, helperStatus, jobToFollow, layout, loadError, loadFromHelper, loading, map, original, planned, playMode, readyHelper, setPlayMode, trackJob, tuned } from '../state';
+import { currentPlan, demo, evaluation, go, helperJob, helperStatus, jobToFollow, layout, loadError, loadFromHelper, loading, map, original, planned, playMode, readyHelper, route, setPlayMode, trackJob, tuned } from '../state';
 import { autoHarvest, autoHarvestLine, setAutoHarvestOn, useAutoHarvestPoll } from './AutoHarvest';
 import { HarvestJob } from './HarvestJob';
 import { HelperSteps } from './HelperSteps';
@@ -29,14 +29,14 @@ export function controlStates(h: Helper | null, st: HelperStatus | null): { harv
 }
 
 /** What each control does, in a sentence, for the prompt a press opens without a helper. */
-export const WHAT: Record<'harvest' | 'newlayout' | 'auto', { title: string; does: string; notOffered: string }> = {
-  harvest: { title: 'Harvest now',
+export const WHAT: Record<'harvest' | 'newlayout' | 'auto', { title: string; short: string; does: string; notOffered: string }> = {
+  harvest: { title: 'Harvest now', short: 'The free helper on your game PC harvests for you, aimed exactly.',
     does: 'The helper on your game PC writes the layout on screen and its launch into your save (after a full backup), starts the game, aims exactly and launches the harvest, then shows what came in against the forecast.',
     notOffered: '' },
-  newlayout: { title: 'New layout + harvest',
+  newlayout: { title: 'New layout + harvest', short: 'The free helper on your game PC finds a better layout, puts it in the game and harvests.',
     does: 'The helper saves and closes the game, searches a new layout on that save, writes it, starts the game and harvests it, all in one go.',
     notOffered: 'This helper cannot search a layout itself (that needs the planner\'s source checkout on the game PC). Find one on the Optimise sheet instead, then press Harvest now.' },
-  auto: { title: 'Auto-harvest',
+  auto: { title: 'Auto-harvest', short: 'The free helper on your game PC harvests by itself while you are away.',
     does: 'Harvests by itself when nobody has touched the game PC for 10 minutes, the game is the window in front and a harvest is ready: the town as it is, from its own last launch. It moves and spends nothing, and any key, mouse move or controller input stops it. Off until you turn it on.',
     notOffered: 'This helper cannot run the auto-harvest on its PC, so there is nothing to switch.' },
 };
@@ -203,9 +203,9 @@ export function GameControls() {
   };
 
   return (
-    <div class="game-controls" role="group" aria-label="Game controls">
-      {/* on the start page without a helper, Install helper is the gold button, not this one */}
-      <button type="button" class={`gc-btn gc-harvest${h || !bare ? ' gc-primary' : ''}`} disabled={running} aria-haspopup="dialog" aria-expanded={open && (ask === 'harvest' || info === 'harvest')}
+    <div class={`game-controls${job && !open ? ' has-job' : ''}`} role="group" aria-label="Game controls">
+      {/* one gold button a page: the page's own on Start, Town, Optimise and Apply */}
+      <button type="button" class={`gc-btn gc-harvest${h && !['start', 'town', 'optimise', 'apply'].includes(route.value) ? ' gc-primary' : ''}`} disabled={running} aria-haspopup="dialog" aria-expanded={open && (ask === 'harvest' || info === 'harvest')}
         onClick={() => press('harvest')}>
         <UIIcon name="harvest" size={18} />
         <span>{!running ? 'Harvest now' : starting ? 'Starting…' : job?.kind === 'now' ? 'New layout…' : job?.kind === 'harvest' ? 'Harvesting…' : 'Helper busy…'}</span>
@@ -216,11 +216,13 @@ export function GameControls() {
       </button>
       <div class="gc-auto">
         <button type="button" class="gc-switch" role="switch" aria-checked={cs.auto === 'ready' && !!auto?.on}
-          aria-describedby="gc-auto-line" onClick={() => press('auto')}>
+          aria-describedby={cs.auto === 'no-helper' ? undefined : 'gc-auto-line'} onClick={() => press('auto')}>
           <span class="gc-knob" aria-hidden="true" /><span class="gc-auto-name"><span class="gc-long">Auto-harvest</span><span class="gc-short">Auto</span></span>
         </button>
-        <span id="gc-auto-line" class={`gc-auto-line${cs.auto === 'ready' && auto?.on ? ' is-on' : ''}`} title={cs.auto === 'ready' ? autoFull : undefined}>
-          {cs.auto === 'no-helper' ? 'needs the helper' : cs.auto === 'not-offered' ? 'not on this PC' : autoErr && !auto ? 'no answer' : autoShort(auto)}</span>
+        {cs.auto === 'no-helper' ? null : (
+          <span id="gc-auto-line" class={`gc-auto-line${cs.auto === 'ready' && auto?.on ? ' is-on' : ''}`} title={cs.auto === 'ready' ? autoFull : undefined}>
+            {cs.auto === 'not-offered' ? 'not on this PC' : autoErr && !auto ? 'no answer' : autoShort(auto)}</span>
+        )}
       </div>
       {job && !open ? (
         <button type="button" class={`gc-btn gc-job is-${job.status}`} onClick={() => setOpen(true)}>
@@ -234,13 +236,13 @@ export function GameControls() {
           {info ? (
             <div class="gc-info">
               <h3>{WHAT[info].title}</h3>
-              <p>{WHAT[info].does}</p>
+              <p>{cs[info === 'newlayout' ? 'newLayout' : info] === 'not-offered' ? WHAT[info].does : WHAT[info].short}</p>
               {cs[info === 'newlayout' ? 'newLayout' : info] === 'not-offered' ? <p class="hn-why">{info === 'auto' && auto && !auto.supported ? autoHarvestLine(auto) : WHAT[info].notOffered}</p> : (
                 <>
-                  <p>It needs the free helper on the PC you play on.</p>
                   <p><a class="btn btn-primary" href={HELPER_EXE_URL} download="ballxpit-helper.exe" onClick={() => { if (!demo.value) setPlayMode('auto'); }}>
                     <UIIcon name="download" /> Download the helper (.exe, Windows)</a></p>
-                  <HelperSteps>Already have it? Start it, or <a href="#/start" onClick={(e) => { e.preventDefault(); close(); toConnect(); }}>connect it on the start page</a>.</HelperSteps>
+                  <HelperSteps />
+                  <p class="hint">Already have it? <a href="#/start" onClick={(e) => { e.preventDefault(); close(); toConnect(); }}>Connect it</a>.</p>
                 </>
               )}
             </div>

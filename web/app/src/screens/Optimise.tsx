@@ -2,30 +2,27 @@ import { signal } from '@preact/signals';
 import { useComputed } from '@preact/signals';
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { engine } from '../engine';
-import type { Evaluation, PlayerGoal, SearchProgress } from '../engine';
+import type { Evaluation, SearchProgress } from '../engine';
 import { MetricTable } from '../components/Score';
 import { SearchLive, type Sample } from '../components/SearchLive';
 import { Legend } from '../components/Legend';
 import { BeforeAfter, gainCallouts, StatStrip, StepList, StepPlayer, Tabs, type TownByAim } from '../components/Plan';
-import { AimGuideSteps, AimPanel, AimSwitch, GuideLegend, HarvestReplayView, townByAimOf } from '../components/Replay';
+import { AimSwitch, GuideLegend, HarvestReplayView, NOW_LABEL, newLabel, townByAimOf } from '../components/Replay';
 import { Scene, SimWait, Stage } from '../components/Stage';
 import { BuildingIcon, UIIcon } from '../components/Icon';
 import { bdef } from '../lib/appdata';
-import { num, plural, ruleCount, score, signedScore, townOf, when } from '../lib/format';
+import { plural, ruleCount, signedScore, townOf, when } from '../lib/format';
 import { aimGuide, harvestFor, type HarvestBundle } from '../lib/replay';
 import { useAsync } from '../lib/useAsync';
 import type { MoveStep } from '../lib/sequence';
 import { moveOrder, type MoveOrder } from '../lib/moveOrder';
 import { forgetFound } from '../lib/foundStore';
 import { groupSteps } from '../lib/steps';
-import {
-  acceptProposal, aimMode, econ, evaluation, go, goal, keptFound, map, noReserve, proposal, proposalLaunch, reducedMotion, runSearch, saveLayout, scaffold, scoreOpts,
-  optimiseTab, scoring, searching, searchScoreOpts, selected, showKeptFound, simFps, stopSearch, town,
-} from '../state';
-import { launchInfoOf } from '../components/Launch';
+import { aimMode, econ, evaluation, keptFound, map, noReserve, proposal, proposalLaunch, reducedMotion, runSearch, saveLayout, scaffold, scoreOpts, optimiseTab, scoring, searching, searchScoreOpts, selected, showKeptFound, simFps, stopSearch, town } from '../state';
+import { LaunchPanel } from '../components/Launch';
+import { ResultActions } from '../components/ResultActions';
 import { BuildingPicker } from '../components/BuildingPicker';
 import { pickOrder } from '../lib/buildPick';
-import { helperChange } from '../components/Replay';
 import { DEMO_SECONDS, demoSearchRequest } from '../lib/demo';
 import { overlays, OverlayToggles, wholeMap } from './Town';
 
@@ -62,31 +59,6 @@ export function ScaffoldPicker() {
   );
 }
 
-const GOAL_CHOICES: { value: PlayerGoal; label: string; hint: string }[] = [
-  { value: 'build', label: 'Finish buildings and upgrades fastest',
-    hint: 'Workers bounce on every building under construction or being upgraded as often as they can, so each one finishes in as few harvests as possible.' },
-  { value: 'mixed', label: 'A bit of both',
-    hint: 'Construction and upgrades still get worker bounces every harvest, and the rest of the town is set up for gold and stone.' },
-  { value: 'resources', label: 'Most gold and stone',
-    hint: 'The layout that gathers the most; buildings under construction still get some bounces, but take more harvests to finish.' },
-];
-
-/** What the player is saving for (layout.py --goal), picked before the search; default construction first. */
-export function GoalPicker({ disabled }: { disabled: boolean }) {
-  return (
-    <fieldset class="radios goal-picker">
-      <legend class="field-label">What are you saving for?</legend>
-      {GOAL_CHOICES.map((g) => (
-        <label key={g.value} class="check">
-          <input type="radio" name="goal" checked={goal.value === g.value} disabled={disabled}
-            onChange={() => { goal.value = g.value; }} />
-          <span><b>{g.label}</b> <span class="muted">{g.hint}</span></span>
-        </label>
-      ))}
-    </fieldset>
-  );
-}
-
 function SearchForm({ running, run }: { running: boolean; run: () => void }) {
   const m = map.value!;
   const [pickTop, pickRest] = useMemo(() => pickOrder(town.value, m.plannable), [town.value, m.plannable]);
@@ -95,15 +67,33 @@ function SearchForm({ running, run }: { running: boolean; run: () => void }) {
       <div class="field">
         <span class="field-label">Who aims the harvest</span>
         <AimSwitch />
-        <span class="hint">{aimMode.value === 'human'
-          ? 'By hand: the search prefers layouts that still work when your aim is a few degrees off.'
-          : 'Helper aims: the helper sets the exact launch, so the search may rely on one precise shot.'}</span>
       </div>
       <label class="field">
-        <span class="field-label">Time to search: <b>{seconds.value} s</b></span>
+        <span class="field-label time-label">Time to search <b>{seconds.value} s</b></span>
         <input type="range" min={5} max={300} step={5} value={seconds.value} disabled={running}
           onInput={(e) => { seconds.value = Number((e.currentTarget as HTMLInputElement).value); }} />
       </label>
+      <div class="field">
+        <span class="field-label">Buildings I mean to build</span>
+        <BuildingPicker top={pickTop} rest={pickRest} disabled={running} label="Add a building to plan"
+          onPick={(t) => { plannedTypes.value = [...plannedTypes.value, t]; }} />
+        {plannedTypes.value.length ? (
+          <ul class="chips">
+            {plannedTypes.value.map((t, i) => (
+              <li key={`${t}${i}`}><BuildingIcon type={t} size={16} /> {bdef(t)?.name ?? t}
+                <button type="button" class="chip-x" aria-label={`Remove ${bdef(t)?.name ?? t}`} disabled={running}
+                  onClick={() => { plannedTypes.value = plannedTypes.value.filter((_, j) => j !== i); }}><UIIcon name="close" size={12} /></button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </div>
+      <div class="row">
+        {/* while it runs, Stop sits on the live stats above */}
+        <button type="submit" class="btn btn-primary btn-l search-go" disabled={running}><UIIcon name="bolt" /> {running ? 'Searching…' : `Search for ${seconds.value} seconds`}</button>
+      </div>
+      <details class="fold-inline">
+        <summary>More options</summary>
       <div class="row">
         <fieldset class="radios">
           <legend class="field-label">Start from</legend>
@@ -121,27 +111,8 @@ function SearchForm({ running, run }: { running: boolean; run: () => void }) {
         <input type="checkbox" checked={!noReserve.value} disabled={running} onChange={(e) => { noReserve.value = !(e.currentTarget as HTMLInputElement).checked; }} />
         <span>Keep room for house blueprints I own but haven't built</span>
       </label>
-      <div class="field">
-        <span class="field-label">Buildings I mean to build</span>
-        <BuildingPicker top={pickTop} rest={pickRest} disabled={running} label="Add a building to plan"
-          onPick={(t) => { plannedTypes.value = [...plannedTypes.value, t]; }} />
-        {plannedTypes.value.length ? (
-          <ul class="chips">
-            {plannedTypes.value.map((t, i) => (
-              <li key={`${t}${i}`}><BuildingIcon type={t} size={16} /> {bdef(t)?.name ?? t}
-                <button type="button" class="chip-x" aria-label={`Remove ${bdef(t)?.name ?? t}`} disabled={running}
-                  onClick={() => { plannedTypes.value = plannedTypes.value.filter((_, j) => j !== i); }}><UIIcon name="close" size={12} /></button>
-              </li>
-            ))}
-          </ul>
-        ) : <span class="hint">The search places these in the room left over, after the main search.</span>}
-      </div>
-      <ScaffoldPicker />
-      <GoalPicker disabled={running} />
-      <div class="row">
-        {/* while it runs, Stop sits on the live stats above */}
-        <button type="submit" class="btn btn-primary btn-l search-go" disabled={running}><UIIcon name="bolt" /> {running ? 'Searching…' : `Search for ${seconds.value} seconds`}</button>
-      </div>
+        <ScaffoldPicker />
+      </details>
     </form>
   );
 }
@@ -171,7 +142,7 @@ function LiveSearch({ running, aim }: { running: boolean; aim: typeof aimMode.va
           onClick={() => { setStopAsked(true); stopSearch(); }}>{stopping ? 'Stopping…' : 'Stop'}</button> : null}
       </header>
       <SearchLive p={p} h={hist.value} running={running} aim={aim} map={map.value!} />
-      <p class="hint">A search runs its whole time unless you stop it. Stop keeps the best layout found so far. More time usually finds a slightly better layout.</p>
+      <p class="hint">Stop uses the best layout found so far.</p>
     </section>
   );
 }
@@ -237,7 +208,7 @@ export function Optimise() {
         progress.value = q;
       });
       if (res) {
-        tab.value = 'compare';
+        tab.value = 'harvest';
         setActive(0);
         // the result's headline replaces the form, which is gone: scrolled down to the live stats or the Search button, it
         // would land above the window or under the sticky masthead, so it is brought into view below the masthead
@@ -261,13 +232,6 @@ export function Optimise() {
       }, 50);
     }
   };
-  // the layout goes to the editor with the launch, worker order and Gold Mine staff it was scored at (undoable)
-  const accept = () => {
-    if (!prop) return;
-    acceptProposal(prop);
-    go('town');
-  };
-
   // the move order the game can follow, from the save to the proposal
   const [order, setOrder] = useState<{ for: unknown; value: MoveOrder } | null>(null);
   useEffect(() => {
@@ -317,13 +281,14 @@ export function Optimise() {
     const live = <LiveSearch running={running} aim={runAim} />;
     const kept = running ? null : keptFound.value;
     return (
-      <div class="workspace">
+      <div class="workspace search-view">
         <Stage label="Your town" tools={<OverlayToggles />} foot={<Legend />}>
           <SearchScene running={running} />
         </Stage>
         <aside class="side">
           {/* a running search's live stats come first, where the Search button was: below the form they were off screen */}
           {running ? live : null}
+          {running && error ? <p class="error" role="alert">{error}</p> : null}
           {kept ? (
             <section class="panel kept-found" aria-labelledby="kept-h">
               <header class="panel-head"><h2 id="kept-h">A layout your last search found</h2></header>
@@ -337,11 +302,14 @@ export function Optimise() {
               </div>
             </section>
           ) : null}
-          <section class="panel" aria-labelledby="opt-h">
-            <header class="panel-head"><h2 id="opt-h">Search for a better layout</h2></header>
-            <SearchForm running={running} run={run} />
-            {error ? <p class="error" role="alert">{error}</p> : null}
-          </section>
+          {/* a running search's progress takes the form's place */}
+          {running ? null : (
+            <section class="panel" aria-labelledby="opt-h">
+              <header class="panel-head"><h2 id="opt-h">Find a better layout</h2></header>
+              <SearchForm running={running} run={run} />
+              {error ? <p class="error" role="alert">{error}</p> : null}
+            </section>
+          )}
           {!running && hist.value.length ? live : null}
         </aside>
       </div>
@@ -355,12 +323,7 @@ export function Optimise() {
   const gain = townOf(pe.score) - townOf(pe.save);
   const fixed = ruleCount(pe.save) - ruleCount(pe.score);
   const guide = repAfter.value ? aimGuide(repAfter.value) : null;
-  const searched = pe.sim?.aimMode;
   const propLaunch = proposalLaunch(prop);
-  const propLi = propLaunch ? launchInfoOf(propLaunch, pe) : null;
-  const aimAfter = repAfter.value?.aim ?? null;
-  const both = townByAim.value?.after ?? null;
-  const helperGain = both ? both.scripted - both.human : 0;
 
   return (
     <div class="proposal-view">
@@ -370,42 +333,20 @@ export function Optimise() {
           <h1 tabIndex={-1}>{better <= 0.05 ? 'Nothing better turned up this time'
             : gain > 0.05 ? <>A better town: <span class="up">{signedScore(gain)}</span> {pe.econ ? 'gold equivalents an hour' : 'points'}</>
             : fixed > 0 ? <>A better layout: {plural(fixed, 'layout rule problem')} fixed</> : 'A better layout'}</h1>
-          {aimAfter && both ? (
-            <>
-              <p class="aim-sum">What the proposal makes by hand: <b>{score(both.human)}</b>. With the helper aiming: <b>{score(both.scripted)}</b>
-                {' '}<span class={helperGain >= 0 ? 'up' : 'down'}>({signedScore(helperGain)})</span> {pe.econ ? 'gold equivalents an hour' : 'points'}.</p>
-              <p class="muted">{helperChange(aimAfter)}</p>
-            </>
-          ) : townByAim.error || repAfter.error || repBefore.error
-            ? <p class="error">{townByAim.error ?? repAfter.error ?? repBefore.error}</p>
-            : <p class="muted">Working out both ways of aiming…</p>}
-          <details class="search-details">
-            <summary>Search details</summary>
-            <ul>
-              <li>Compared with your save{searched ? `, searched for ${searched === 'human' ? 'aiming by hand' : 'the helper aiming'}` : ''}. Both are scored at the proposal's launch, so the save's figure here can differ from the one on the Town sheet (its own launch).</li>
-              <li>{num(prop.iters)} trial moves{prop.timing ? ` in ${(prop.timing.elapsedMs / 1000).toFixed(1)} s (asked for ${Math.round(prop.timing.budgetMs / 1000)} s)` : ''}.</li>
-              {propLi ? <li>Launch it was scored at: tile x {propLi.x_tile.toFixed(2)}, aim {propLi.angle_deg.toFixed(1)}°{propLi.order.length ? `, ${propLi.order.length} workers in a set order` : ''}.</li> : null}
-              {aimAfter?.helper ? <li>The helper's own launch: tile x {aimAfter.helper.launchInfo.x_tile.toFixed(2)}, aim {aimAfter.helper.launchExact.angle_deg.toFixed(2)}°.</li> : null}
-              <li>Using it puts the layout in the town editor with this launch; Undo there brings your layout back.</li>
-            </ul>
-          </details>
+          {townByAim.error || repAfter.error || repBefore.error ? <p class="error">{townByAim.error ?? repAfter.error ?? repBefore.error}</p> : null}
         </div>
-        <div class="row">
-          <button type="button" class="btn btn-primary btn-l" onClick={accept}><UIIcon name="check" /> Use this layout</button>
-          <button type="button" class="btn" onClick={() => { forgetFound(); proposal.value = null; }}>Discard</button>
-        </div>
+        <ResultActions prop={prop} />
       </header>
       <StatStrip before={before} after={pe} moves={pe.relations.moved.length} steps={groups.length || pe.relations.moved.length} aim={aimMode.value}
         town={townByAim.value} />
 
       <div class="workspace">
-        <Stage label="The proposal" tools={<Tabs label="How to show the proposal" value={tab.value} onChange={(v) => { tab.value = v; }}
-          items={[['compare', 'Before / after', 'slider'], ['steps', 'Step by step', 'steps'], ['aim', 'How to aim', 'target'], ['harvest', 'Harvest replay', 'harvest']]} />}
-          foot={tab.value === 'compare' ? <p class="hint">Drag the handle, or Tab to it and use the arrow keys. Pins mark the biggest gains.</p>
-            : tab.value === 'aim' && guide ? <GuideLegend /> : null}>
+        <Stage label="The new layout" tools={<Tabs label="How to show the proposal" value={tab.value} onChange={(v) => { tab.value = v; }}
+          items={[['harvest', 'Harvest replay', 'harvest'], ['compare', 'Before / after', 'slider'], ['steps', 'Step by step', 'steps'], ['aim', 'How to aim', 'target']]} />}
+          foot={tab.value === 'aim' && guide ? <GuideLegend /> : null}>
           {tab.value === 'compare' ? (
             <BeforeAfter map={m} before={m.buildings} after={pe.buildings} beforeRel={saveEval.value?.relations} afterRel={pe.relations}
-              overlays={{ ...overlays.value, reach: false, aura: false }} callouts={pins} labels={['Now', 'Proposal']} />
+              overlays={{ ...overlays.value, reach: false, aura: false }} callouts={pins} guide={aimMode.value === 'human' ? guide : null} labels={['Now (your save)', 'New layout']} />
           ) : tab.value === 'steps' ? (
             !seq.value ? <p class="muted pad">Working out an order of moves the game can follow…</p> : (
               <>
@@ -421,9 +362,9 @@ export function Optimise() {
             ) : <p class={repAfter.error ? 'error' : 'muted pad'}>{repAfter.error ?? 'Working out the aim…'}</p>
           ) : (
             repBefore.value && repAfter.value ? (
-              <HarvestReplayView map={m} overlays={overlays.value} sides={[
-                { key: 'before', label: 'Now', rep: repBefore.value.replay, buildings: m.buildings },
-                { key: 'after', label: 'Proposal', rep: repAfter.value.replay, buildings: pe.buildings },
+              <HarvestReplayView map={m} overlays={overlays.value} gain={pe} own={saveEval.value ? townOf(saveEval.value.score) : null} sides={[
+                { key: 'before', label: NOW_LABEL, rep: repBefore.value.replay, buildings: m.buildings },
+                { key: 'after', label: newLabel('search'), rep: repAfter.value.replay, buildings: pe.buildings },
               ]} />
             ) : repBefore.error || repAfter.error ? <p class="error">{repBefore.error ?? repAfter.error}</p>
               : <SimWait map={m} buildings={pe.buildings} overlays={{ ...overlays.value, reach: false, aura: false }} label="The proposal" text="Simulating both harvests…" />
@@ -436,15 +377,11 @@ export function Optimise() {
             {seq.value ? (
               <>
                 {!seq.value.ok ? <p class="warn">No order the game can follow was found; these overlap.</p> : null}
-                <StepList groups={groups} steps={steps} active={tab.value === 'steps' ? active : -1} onPick={(i) => { tab.value = 'steps'; setActive(i); }} />
+                <StepList groups={groups} steps={steps} top={3} active={tab.value === 'steps' ? active : -1} onPick={(i) => { tab.value = 'steps'; setActive(i); }} />
               </>
             ) : <p class="muted">Working out the order…</p>}
           </section>
-          <section class="panel side-tall" aria-labelledby="aim-h">
-            <header class="panel-head"><h2 id="aim-h">How to aim the proposal</h2></header>
-            {guide ? <AimGuideSteps g={guide} map={m} onShow={tab.value === 'aim' ? undefined : () => { tab.value = 'aim'; }} /> : null}
-            <AimPanel aim={repAfter.value?.aim} compare={repBefore.value?.aim} town={townByAim.value?.after} compareTown={townByAim.value?.before} />
-          </section>
+          {propLaunch ? <LaunchPanel ev={pe} launch={propLaunch} /> : null}
           <details class="panel fold">
             <summary class="panel-head"><h2>Every number, now and proposed</h2></summary>
             <MetricTable ev={ev} compare={pe} />

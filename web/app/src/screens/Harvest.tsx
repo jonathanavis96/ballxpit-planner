@@ -3,12 +3,12 @@ import { engine } from '../engine';
 import type { Evaluation } from '../engine';
 import { Delta } from '../components/Delta';
 import { Panel } from '../components/Plan';
-import { AimPanel, aimLine, HarvestReplayView, ReplayLegend, townByAimOf } from '../components/Replay';
+import { AimPanel, aimLine, HarvestReplayView, NOW_LABEL, newLabel, ReplayLegend, townByAimOf } from '../components/Replay';
 import { useAsync } from '../lib/useAsync';
 import { Scene, SimWait, Stage } from '../components/Stage';
 import { constructionLayout, wayBackFor, wayBackRecord, workerOrder, type WayBack } from '../lib/harvest';
 import { harvestFor, type HarvestBundle } from '../lib/replay';
-import { aimMode, commit, evaluation, go, layout, map, planned, saveLayout, scaffold, scoreOpts, selected, simFps, town } from '../state';
+import { aimMode, commit, evaluation, go, layout, layoutFrom, map, planned, saveLayout, scaffold, scoreOpts, selected, simFps, town } from '../state';
 import { overlays } from './Town';
 
 const WAY_BACK = 'constructionWayBack';
@@ -73,9 +73,9 @@ export function Harvest() {
       <div class="workspace">
         <Stage label="A harvest of your layout" foot={<ReplayLegend />}>
           {reps.error ? <p class="error">{reps.error}</p> : reps.now ? (
-            <HarvestReplayView map={m} overlays={overlays.value} sides={[
-              ...(reps.save ? [{ key: 'save', label: 'The save', rep: reps.save.replay, buildings: m.buildings }] : []),
-              { key: 'now', label: reps.save ? 'Your edits' : 'Your town', rep: reps.now.replay, buildings },
+            <HarvestReplayView map={m} overlays={overlays.value} gain={reps.save ? ev : null} own={townSave.value?.[aimMode.value] ?? null} sides={[
+              ...(reps.save ? [{ key: 'save', label: NOW_LABEL, rep: reps.save.replay, buildings: m.buildings }] : []),
+              { key: 'now', label: reps.save ? newLabel(layoutFrom.value) : 'Your town', rep: reps.now.replay, buildings },
             ]} />
           ) : <SimWait map={m} buildings={buildings} overlays={{ ...overlays.value, reach: false, aura: false }} label="Your town" text="Simulating a harvest…" />}
         </Stage>

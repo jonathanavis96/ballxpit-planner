@@ -33,7 +33,7 @@ function copy(s: DemoStep, auto: boolean): { title: string; body: ComponentChild
     };
     case 'compare': return {
       title: 'Before and after',
-      body: <>Drag the handle across the map to compare the town now with the proposal. Pins mark the biggest gains.</>,
+      body: <>Drag the handle across the map to compare your save with the new layout. Pins mark the biggest gains.</>,
     };
     case 'steps': return {
       title: 'The moves, step by step',
@@ -41,12 +41,12 @@ function copy(s: DemoStep, auto: boolean): { title: string; body: ComponentChild
     };
     case 'harvest': return {
       title: 'The harvest, replayed on both towns',
-      body: <>The same launch on the town now and on the proposal: watch the workers bounce through each layout and what they bring in.</>,
+      body: <>Your save and the new layout, side by side: watch the workers bounce through each and what they bring in.</>,
     };
     case 'apply': return auto ? {
       title: 'Apply: what the helper would do',
-      body: <>Press <b>Send to game</b>. The <b>simulated helper</b> shows each step it would take on your gaming PC: close the game, wait for Steam Cloud,
-        back up the save folder, write only the new positions, start the game and press Continue, check the town. No helper is running and nothing is written.</>,
+      body: <>Press <b>Send to game and harvest</b>. The <b>simulated helper</b> shows each step it would take on your gaming PC: close the game, wait for Steam Cloud,
+        back up the save folder, write only the new positions, start the game, aim and launch. No helper is running and nothing is written.</>,
     } : {
       title: 'Apply: what goes into your game',
       body: <>The save writer checks the new layout against the save and lists every building that moves; nothing else in the file changes.
@@ -120,7 +120,7 @@ export function DemoTour() {
                 <p>Look round freely: every sheet works on the sample town. The walk-through waits at step {i + 1}, {s.label}.</p>
               </div>
               <div class="demo-actions">
-                <button type="button" class="btn btn-primary" onClick={() => goDemoStep(i)}>Back to step {i + 1}: {s.label} <UIIcon name="play" /></button>
+                <button type="button" class="btn" onClick={() => goDemoStep(i)}>Back to step {i + 1}: {s.label} <UIIcon name="play" /></button>
               </div>
             </>
           ) : (

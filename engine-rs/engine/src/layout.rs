@@ -11,7 +11,7 @@ use crate::rng::Rng;
 use crate::score::{build_start, make_ctx, moved, relations, repair_info, total_score, CtxOpts, Rel, ScoreCtx, StartOpts, VArg, LABELS};
 use crate::search::{anneal, screen_set, AnnealOpts, AnnealProgress, Scorer, Screen, Tune};
 use crate::sim::{
-    aim_report, assign_staff, full_launch, harvest_check, launch_exact, launch_info, launch_move, launch_range, score_runs, sim_mode,
+    aim_report, assign_staff, aim_launch_range, full_launch, harvest_check, launch_exact, launch_info, launch_move, reachable_launch, score_runs, sim_mode,
     stage_crew, stock_model, unstaffed_mines, with_aim,
 };
 use crate::town::{Launch, Layout, Plan, Town};
@@ -635,7 +635,8 @@ pub fn search(
     let sim = sim_mode(&ctx);
     let tune_of = |l: &Launch| {
         if sim && opts.tune_launch {
-            Some(Tune { launch: full_launch(&town, l), xr: launch_range(&tiles), mv: launch_move })
+            let xr = aim_launch_range(&ctx, &tiles); // by hand: only where the player can walk the launcher
+            Some(Tune { launch: reachable_launch(&full_launch(&town, l), xr), xr, mv: launch_move })
         } else {
             None
         }

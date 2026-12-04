@@ -19,6 +19,8 @@ export interface AimLine { from: [number, number]; to: [number, number]; window?
 export interface AimGuide {
   stand: [number, number]; angleDeg: number; hit: [number, number] | null; hitId: number | null;
   window: [number, number] | null; target: string; standText: string;
+  /** the stand in world units, as the game and the save count it */
+  xWorld: number;
 }
 
 export interface Layers {

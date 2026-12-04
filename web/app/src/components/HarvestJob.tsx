@@ -6,6 +6,8 @@ import type { Helper, Job } from '../helper/client';
 import { failureNote } from '../lib/jobOutcome';
 import { fmtSecs, forecastVsActual, jobSeconds, recordingOf } from '../lib/harvestJob';
 import { helperStatus } from '../state';
+import { currentWords, stepWords } from '../lib/jobWords';
+import { HandsOff } from './HandsOff';
 
 export function JobSteps({ job }: { job: Job }) {
   const last = [...job.steps].reverse().find((s) => s.at != null)?.at ?? 0;
@@ -16,13 +18,13 @@ export function JobSteps({ job }: { job: Job }) {
       {job.steps.map((s, i) => (
         <li key={`${i}${s.name}`} class={s.ok === true ? 'is-ok' : s.ok === false ? 'is-fail' : 'is-wait'}>
           <span class="step-state">{s.ok === true ? 'Done' : s.ok === false ? 'Failed' : 'Waiting'}</span>
-          <span class="step-name">{s.name.charAt(0).toUpperCase() + s.name.slice(1)}</span>
+          <span class="step-name">{stepWords(s.name)}</span>
           {s.secs != null ? <span class="step-time" title={s.at != null ? `${fmtSecs(s.at)} from the start` : undefined}>{fmtSecs(s.secs)}</span> : null}
           {s.detail ? <span class="step-detail">{s.detail}</span> : null}
         </li>
       ))}
       {job.status === 'running' ? (
-        <li class="is-wait is-now"><span class="step-state">Working</span><span class="step-name">Next step…</span>
+        <li class="is-wait is-now"><span class="step-state">Working</span><span class="step-name">{currentWords(job)}…</span>
           {current != null ? <span class="step-time">{fmtSecs(current)}</span> : null}</li>
       ) : null}
     </ol>
@@ -70,10 +72,10 @@ export function HarvestJob({ h, job, loaded, title }: { h: Helper | null; job: J
     <div class="job hn-job" aria-live="polite">
       <h3>{title}: {job.status === 'running' ? 'working' : job.status === 'done' ? 'done' : 'stopped'}
         {job.status !== 'running' && total != null ? <span class="muted"> in {fmtSecs(total)}</span> : null}</h3>
-      {job.status === 'running' ? <JobSteps job={job} /> : null}
+      <HandsOff job={job} mock={h?.mock} />
       {failed ? (
         <div class="error hn-fail" role="alert">
-          <p><b>The helper stopped at “{failed.name}”:</b> {failed.detail}</p>
+          <p><b>The helper stopped at “{stepWords(failed.name)}”:</b> {failed.detail}</p>
           <p>{failureNote(job)}</p>
         </div>
       ) : null}

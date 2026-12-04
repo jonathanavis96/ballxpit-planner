@@ -1,3 +1,4 @@
+import type { ComponentChildren } from 'preact';
 import { useState } from 'preact/hooks';
 import type { Evaluation, Metric } from '../engine';
 import { num, score, signedScore, townOf } from '../lib/format';
@@ -14,12 +15,13 @@ const RATE_LABEL: Record<string, string> = {
   wheat_h: 'Wheat', wood_h: 'Wood', stone_h: 'Stone', gold_h: 'Gold', xp_h: 'Bonus XP', bp_h: 'Build points',
 };
 
-export function ScoreBlock({ ev, drag, label }: { ev: Evaluation | null; drag?: Evaluation | null; label?: string }) {
+export function ScoreBlock({ ev, drag, label, action }: { ev: Evaluation | null; drag?: Evaluation | null; label?: string;
+  /** the page's next step, in the box's top right */
+  action?: ComponentChildren }) {
   const now = drag ?? ev;
-  // the headline is what the town makes; the layout rules' penalties (which steer the search) are listed under it
+  // the headline is what the town makes (the layout rules' penalties steer the search and are not shown here)
   const total = now ? townOf(now.score) : undefined;
   const save = ev ? townOf(ev.save) : undefined;
-  const rules = now?.score.rules ?? [];
   const diff = total != null && save != null ? total - save : 0;
   const isEcon = !!ev?.econ;
   const rates = (now?.score.metrics ?? []).filter((m) => m.group === 'rate');
@@ -32,6 +34,7 @@ export function ScoreBlock({ ev, drag, label }: { ev: Evaluation | null; drag?: 
           <span class="sb-value">{total != null ? score(total) : '…'}</span>
           {isEcon ? <span class="sb-unit">gold equivalents</span> : null}
         </div>
+        {action ? <div class="sb-action">{action}</div> : null}
         <div class="sb-cell">
           <span class="sb-label">The save</span>
           <span class="sb-num">{save != null ? score(save) : '…'}</span>
@@ -41,13 +44,6 @@ export function ScoreBlock({ ev, drag, label }: { ev: Evaluation | null; drag?: 
           <span class="sb-num">{Math.abs(diff) >= 0.05 ? signedScore(diff) : 'none'}</span>
         </div>
       </div>
-      {rules.length ? (
-        <div class="rules-broken" role="note">
-          <span class="rules-head">Layout rules not met</span>
-          <ul>{rules.map((r) => <li key={r.key}>{r.text}</li>)}</ul>
-          <span class="rules-why">You can still use this layout. These cost it in the search's ranking, but are not taken off the value above. <a href="#/optimise">Search for a better layout</a>: it tries to fix them.</span>
-        </div>
-      ) : null}
       {rates.length ? (
         <dl class="rates" aria-label="Resources per hour of play">
           {rates.map((m) => {
@@ -166,35 +162,10 @@ export function ScoringPanel() {
     set({ values });
   };
   const derived = (k: string) => e.rows.find((r) => r.res === k);
-  const saveRate = e.opts.harvests_per_hour;
-  const rateWhy = e.opts.harvests_per_hour_from === 'lifetime' && saveRate != null
-    ? `Worked out from your save: ${e.opts.harvests_in_save} harvests in ${(e.opts.play_hours ?? 0).toFixed(1)} hours of play.`
-    : e.opts.harvests_per_hour_from === 'default' ? 'Your save has too few harvests to tell, so this starts at one harvest every two hours.' : '';
   return (
     <section class="tb-section scoring" aria-labelledby="sc-h">
       <h2 id="sc-h" class="tb-h">How the score counts</h2>
-      <div class="row">
-        <label class="field small">
-          <span>Abilities not on yet</span>
-          <select value={String(sc.lookaheadLevels)} onChange={(ev) => set({ lookaheadLevels: Number((ev.currentTarget as HTMLSelectElement).value) })}>
-            <option value="0">Count only abilities that are on</option>
-            <option value="1">Count those 1 level away, at half</option>
-            <option value="2">Count those up to 2 levels away</option>
-            <option value="3">Count those up to 3 levels away</option>
-          </select>
-        </label>
-        <label class="field small">
-          <span>Harvests per hour of play</span>
-          <input type="number" min={0} step={0.1} value={sc.harvestsPerHour ?? Number((saveRate ?? 0.5).toFixed(2))}
-            onInput={(ev) => { const v = (ev.currentTarget as HTMLInputElement).value; set({ harvestsPerHour: v === '' ? null : Number(v) }); }} />
-        </label>
-      </div>
       <FrameRate />
-      <p class="hint"><b>Abilities not on yet:</b> a house's ability counts once its character is levelled enough to turn it on; counting the ones a level or two away (at half value) keeps a good spot free for them.</p>
-      <p class="hint"><b>Harvests per hour:</b> how often you harvest, which sets how much one harvest is worth against income that ticks by the hour. {rateWhy}</p>
-      {sc.harvestsPerHour != null && saveRate != null ? (
-        <button type="button" class="btn btn-quiet" onClick={() => set({ harvestsPerHour: null })}>Use your save's rate ({saveRate.toFixed(2)})</button>
-      ) : null}
       <button type="button" class="linkish" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? 'Hide' : 'Show'} what each unit is worth</button>
       {open ? (
         <>
@@ -230,6 +201,12 @@ const FPS_FROM = {
 
 /** The game's frame rate the harvests are simulated at (state.simFps), and a way to change it: bounce paths depend on
  *  it, and it differs per PC (60, 120, 144, 165, 240 Hz screens, VSync, frame caps). */
+/** One line: the frame rate the harvests are simulated at, and where it came from. */
+export function FrameLine() {
+  const f = simFps.value;
+  return <p class="fps-line" aria-live="polite">{f ? <>Simulating at <b>{Math.round(f.fps)} fps</b>, {FPS_FROM[f.from]}</> : <>Measuring your screen's frame rate…</>}</p>;
+}
+
 export function FrameRate() {
   const f = simFps.value;
   const auto = playMode.value === 'auto';
@@ -253,7 +230,7 @@ export function FrameRate() {
       </p>
       <label class="field small">
         <span>Game frame rate (fps)</span>
-        <input type="number" min={20} max={1000} step={1} value={draft ?? f?.fps ?? ''} aria-describedby="fps-hint"
+        <input type="number" min={20} max={1000} step={1} value={draft ?? f?.fps ?? ''}
           onInput={(ev) => setDraft((ev.currentTarget as HTMLInputElement).value)}
           onKeyDown={(ev) => { if (ev.key === 'Enter') commit(); else if (ev.key === 'Escape') setDraft(null); }}
           onBlur={commit} />
@@ -263,9 +240,6 @@ export function FrameRate() {
           {auto ? "Use the game's rate" : `Use your screen's rate${screenFps.value ? ` (${screenFps.value})` : ''}`}
         </button>
       ) : null}
-      <p class="hint" id="fps-hint"><b>Frame rate:</b> the game moves the workers once per frame, so where they bounce depends
-        on your PC's frame rate (your screen's refresh rate with VSync on, or your frame cap). Set it to what the game runs at
-        if that differs from {auto ? 'what the helper reports' : 'your screen'}.</p>
     </div>
   );
 }

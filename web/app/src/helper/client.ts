@@ -17,6 +17,8 @@ export interface HelperStatus {
   /** the player's frame rate for the simulator (helper/framerate.py resolve): fps and frame-time jitter measured from
    *  the game's memory, else from its settings and the monitor; fps null: unknown. Absent: an older helper. */
   frame_rate?: HelperFrameRate | null;
+  /** the panel on top of the game is on or off (helper/overlay.py); absent: this helper has no switch for it */
+  overlay?: boolean;
   /** which game controls this helper offers (helper/control.py capabilities); absent: an older helper, Harvest now only */
   controls?: HelperControls;
   /** the helper .exe's self-update (helper/update.py Updater.status). Absent: a helper from before it. */
@@ -30,6 +32,8 @@ export interface HelperControls {
   auto_harvest: boolean;
   /** GET /api/job/<id>/video serves a harvest's recording */
   video?: boolean;
+  /** the helper presses Escape (the game's pause menu) when a run is finished */
+  done_escape?: boolean;
 }
 /** The self-update as the helper reports it. `active` false: a run from source, which never updates itself. */
 export interface HelperUpdate {
@@ -71,6 +75,9 @@ export interface Job {
     [k: string]: unknown;
   };
   created?: number; finished?: number | null; screenshot?: boolean;
+  /** the helper's own stages and where it is (helper/steps.py, v0.2.12 on; seconds); an older helper sends neither */
+  plan?: { id: string; text: string; secs: number }[];
+  now?: { id: string; text: string; since?: number; n?: number | null; of?: number; left?: number | null } | null;
 }
 export interface Backup { id: string; time: string; files: string[]; note: string; verified?: boolean }
 export interface CheckResult {
@@ -103,6 +110,8 @@ export interface Helper {
   /** Turn it on or off (POST /api/autoharvest); the helper keeps the choice. HelperError 'busy' (409) when it cannot
    *  run on that helper (its message says why). */
   setAutoHarvest(on: boolean): Promise<AutoHarvestStatus>;
+  /** Show the panel on top of the game or not (POST /api/overlay); offered only when the status carries `overlay`. */
+  setOverlay?(on: boolean): Promise<{ overlay: boolean }>;
   /** A harvest's recording as an object URL (GET /api/job/<id>/video, with the token); revoke it when done. */
   video(id: string): Promise<string>;
   backups(): Promise<Backup[]>;
@@ -247,6 +256,7 @@ export function realHelper(token: string, base = HELPER_URL): Helper {
     newLayout: async (options) => (await post<{ job: string }>('/api/newlayout', { options: { dry_run: options.dry_run === true } })).job,
     autoHarvest: () => json('/api/autoharvest'),
     setAutoHarvest: (on) => post('/api/autoharvest', { on }),
+    setOverlay: (on) => post('/api/overlay', { on }),
     video: async (id) => URL.createObjectURL(await (await req(`/api/job/${encodeURIComponent(id)}/video`)).blob()),
     backups: () => json('/api/backups'),
     restore: async (id, relaunch) => (await post<{ job: string }>('/api/restore', { id, relaunch })).job,
@@ -281,12 +291,12 @@ export function realHelper(token: string, base = HELPER_URL): Helper {
 // ---- mock: answers shaped exactly like the contract, with made-up times, clearly labelled in the UI ----
 
 const APPLY_STEPS = [
-  ['Close the game normally', 'Balls.exe closed after its own save'],
-  ['Wait for Steam Cloud to match the file on disk', 'cloud copy matches the save on disk'],
-  ['Back up the whole save folder', 'save-backups\\{ts}\\ (3 files, hashes match)'],
-  ['Write the new layout into meta1.yankai', 'only building positions changed; re-read and checked'],
-  ['Start the game and press Continue', 'game started; Continue clicked'],
-  ['Check the town loaded', 'the town shows the new layout'],
+  ['quit the game', 'Balls.exe closed after its own save'],
+  ['Steam Auto-Cloud in sync', 'cloud copy matches the save on disk'],
+  ['back up the save folder', 'save-backups\\{ts}\\ (3 files, hashes match)'],
+  ['write the save', 'only building positions changed; re-read and checked'],
+  ['main menu', 'game started; Continue clicked'],
+  ['town loaded', 'the town shows the new layout'],
 ];
 
 // the harvest job's steps as helper/harvest.py names them, with simulated times (ms): the demo runs them about 10x
@@ -388,8 +398,8 @@ export function mockHelper(bytes: () => Uint8Array | null): Helper {
     },
     screenshot: async () => { throw new HelperError('The demo helper takes no screenshots.', 'other'); },
     backups: async () => backups,
-    restore: async (bid) => start('restore', [['Close the game normally', 'Balls.exe closed'], [`Put backup ${bid} back`, '3 files copied, hashes match'],
-      ['Start the game', 'game started; Continue clicked']]),
+    restore: async (bid) => start('restore', [['quit the game', 'Balls.exe closed'], ['back up the save folder', 'the save as it was, 3 files'], ['restore', `backup ${bid}: 3 files copied, hashes match`],
+      ['main menu', 'game started; Continue clicked'], ['town loaded', 'the town shows']]),
     characterArt: async () => ({}), // the demo has no game install: the page keeps its own portraits
     assets: async () => ({ available: false, reason: 'the demo has no game install', buildings: {} }),
     model: async () => { throw new HelperError('The demo has no game models.', 'other'); },

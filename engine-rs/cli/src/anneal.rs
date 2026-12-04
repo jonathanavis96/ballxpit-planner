@@ -168,7 +168,12 @@ fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog
     let tiles: Tiles = rq["tiles"].as_array().unwrap().iter().map(|t| tkey(t[0].as_i64().unwrap(), t[1].as_i64().unwrap())).collect();
     let sim = sim_mode(&ctx);
     let tune = if sim && rq["tune_launch"].as_bool().unwrap_or(true) {
-        Some(Tune { launch: bxp_engine::sim::full_launch(town, &launch), xr: bxp_engine::sim::launch_range(&tiles), mv: bxp_engine::sim::launch_move })
+        let xr = bxp_engine::sim::aim_launch_range(&ctx, &tiles);
+        Some(Tune {
+            launch: bxp_engine::sim::reachable_launch(&bxp_engine::sim::full_launch(town, &launch), xr),
+            xr,
+            mv: bxp_engine::sim::launch_move,
+        })
     } else {
         None
     };

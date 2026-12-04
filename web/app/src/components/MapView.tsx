@@ -5,6 +5,7 @@ import type { BuildingView, Cell, Layout, MapInfo, Relations, Rot } from '../eng
 import { bdef } from '../lib/appdata';
 import { pinRadius, placePins, renderedPxPerTile, type Pin } from '../lib/pins';
 import { fitsAt } from '../lib/placement';
+import { AIM_MAX_DEG, AIM_MIN_DEG } from '../lib/aimReach';
 import { bbox, cellsAt, centre, farPoint, key, roleColour, viewBox, type AimGuide, type Callout, type Layers, type Pose } from '../lib/scene';
 import { BuildingIcon } from './Icon';
 
@@ -526,11 +527,13 @@ export function MapView(p: SceneProps) {
 
         {!L.guide && (L.launchX != null || map.launch) ? (() => {
           const lx = L.launchX ?? map.launch.x;
+          const ray = rel?.rays.find((r) => !r.alt);
+          const launchDeg = L.aim ? L.aim.angleDeg : ray ? Math.atan2(ray.to[1] - ray.from[1], ray.to[0] - ray.from[0]) * 180 / Math.PI : null;
           const y = Y(view.y0) + (p.compact ? 0.15 : 0.62);
           return (
             <g class="launcher" aria-hidden="true">
               <path d={`M${X(lx)} ${y - 0.12}l0.28 0.42h-0.56z`} />
-              {!p.compact ? <text x={X(lx)} y={y + 0.62}>launch</text> : null}
+              {!p.compact ? <text x={X(lx)} y={y + 0.62}>{launchDeg != null ? `launch, aim ${launchDeg.toFixed(1)}°` : 'launch'}</text> : null}
             </g>
           );
         })() : null}
@@ -588,6 +591,24 @@ export const roleLabel = ROLE_LABEL;
 
 const WEDGE_MAX = 15;
 
+/** The dial at the launch spot: the angle from 0° (right) round to the aim, the game's 20-160° limits, and the aim in
+ *  degrees. */
+function GuideDial({ sx, sy, deg }: { sx: number; sy: number; deg: number }) {
+  const R = 2.1;
+  const at = (d: number, r: number): [number, number] => [sx + Math.cos((d * Math.PI) / 180) * r, sy - Math.sin((d * Math.PI) / 180) * r];
+  const pt = (d: number, r: number) => `${at(d, r)[0]} ${at(d, r)[1]}`;
+  const mid = at(deg < 90 ? deg + 13 : deg - 13, R + 0.55);
+  const label = `${deg.toFixed(1)}°`, w = label.length * 0.24 + 0.3;
+  return (
+    <g class="guide-dial">
+      <path class="gd-fan" d={`M${sx} ${sy}L${pt(0, R)}A${R} ${R} 0 0 0 ${pt(deg, R)}Z`} />
+      <path class="gd-arc" d={`M${pt(AIM_MIN_DEG, R)}A${R} ${R} 0 0 0 ${pt(AIM_MAX_DEG, R)}`} />
+      {[AIM_MIN_DEG, 90, AIM_MAX_DEG].map((d) => <line key={d} class="gd-tick" x1={at(d, R - 0.12)[0]} y1={at(d, R - 0.12)[1]} x2={at(d, R + 0.12)[0]} y2={at(d, R + 0.12)[1]} />)}
+      <g class="guide-tag is-angle"><rect x={mid[0] - w / 2} y={mid[1] - 0.34} width={w} height="0.62" rx="0.08" /><text x={mid[0]} y={mid[1] + 0.12}>{label}</text></g>
+    </g>
+  );
+}
+
 /** The aiming guide on the map: where to stand, the aim line, where to put the cursor (as far along the aim as the
  *  map shows, so a hand error moves the line least), where the preview line first touches, and the faint wedge of
  *  aims that still first touch the same face. */
@@ -618,6 +639,7 @@ function GuideLayer({ g, view, X, Y, compact, target }: {
         const a = ray(w[0]), b = ray(w[1]);
         return <path class="guide-wedge" d={`M${X(sx)} ${Y(sy)}L${X(a[0])} ${Y(a[1])}L${X(b[0])} ${Y(b[1])}Z`} />;
       })() : null}
+      {!compact ? <GuideDial sx={X(sx)} sy={Y(sy)} deg={g.angleDeg} /> : null}
       {target ? <path class="guide-target-bld" d={outline(target.cells, X, Y)} /> : null}
       <line class="guide-line" x1={X(sx)} y1={Y(sy)} x2={X(cur[0])} y2={Y(cur[1])} />
       {hit ? <line class="guide-line is-lit" x1={X(sx)} y1={Y(sy)} x2={X(hit[0])} y2={Y(hit[1])} /> : null}
@@ -632,7 +654,7 @@ function GuideLayer({ g, view, X, Y, compact, target }: {
       {!compact ? lbl(cur[0], cur[1], 'cursor here', 'is-cursor', cur[1] > view.y1 - 1.5 ? 1.3 : -0.55) : null}
       {!compact ? (() => {
         // under the x axis, beside the figure on the side away from the aim: off the buildings and the tile numbers
-        const text = `stand at x ${sx.toFixed(2)}`, tw = text.length * 0.19 + 0.4;
+        const text = `stand at x ${sx.toFixed(2)}, aim ${g.angleDeg.toFixed(1)}°`, tw = text.length * 0.19 + 0.4;
         const right = Math.cos((g.angleDeg * Math.PI) / 180) < 0;
         const bx = right ? X(sx) + 0.45 : X(sx) - 0.45 - tw;
         const ty = Math.max(Y(sy) - 0.26, Y(view.y0) + 0.66);

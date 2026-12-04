@@ -5,7 +5,7 @@ use crate::fdlibm::{atan2, cos, radians, sin};
 use crate::geometry::{Bld, Tiles};
 use crate::harvest::AimMode;
 use crate::score::ScoreCtx;
-use crate::sim::{aim_set, full_launch, launch_range, score_runs, with_aim};
+use crate::sim::{aim_set, full_launch, launch_range, score_runs, with_aim, AIM_MAX_DEG, AIM_MIN_DEG};
 use crate::town::Launch;
 
 /// layout.HELPER_DX_TILES / HELPER_DEG: helper_launch's grid of x offsets (tiles) and aim offsets (degrees).
@@ -32,7 +32,11 @@ pub fn helper_launch(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, base: &[Bld], lau
     let mut bv = given;
     let xr = launch_range(tiles);
     let a0 = atan2(cur.aim[1], cur.aim[0]);
-    let at = |x: f64, a: f64| Launch { x: x.max(xr.0).min(xr.1), aim: [cos(a), sin(a)], order: cur.order.clone() };
+    // the game clamps the aim to 20-160 degrees and the save writer refuses anything outside (writer::check_launch)
+    let at = |x: f64, a: f64| {
+        let a = a.max(radians(AIM_MIN_DEG)).min(radians(AIM_MAX_DEG));
+        Launch { x: x.max(xr.0).min(xr.1), aim: [cos(a), sin(a)], order: cur.order.clone() }
+    };
     for dx in HELPER_DX_TILES {
         for dd in HELPER_DEG {
             if dx == 0.0 && dd == 0.0 {
@@ -67,7 +71,7 @@ pub fn helper_launch(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, base: &[Bld], lau
         if bv < h {
             let hs = with_aim(ctx, AimMode::Human, None, || aim_set(ctx, &cur, score_runs(ctx), Some(AimMode::Human), 0, true));
             for (x, aim) in hs {
-                let ln = Launch { x, aim, order: cur.order.clone() };
+                let ln = at(x, atan2(aim[1], aim[0]));
                 let v = val(&ln);
                 if v > bv {
                     best = ln;

@@ -30,9 +30,9 @@ export interface DemoStep { id: 'town' | 'search' | 'compare' | 'steps' | 'harve
 export const DEMO_STEPS: DemoStep[] = [
   { id: 'town', label: 'Town' },
   { id: 'search', label: 'Optimise' },
+  { id: 'harvest', label: 'Harvest replay' },
   { id: 'compare', label: 'Before / after' },
   { id: 'steps', label: 'Step by step' },
-  { id: 'harvest', label: 'Harvest replay' },
   { id: 'apply', label: 'Apply' },
 ];
 

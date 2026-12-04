@@ -465,7 +465,7 @@ pub fn zone_start(ctx: &ScoreCtx, start: &[Bld], tiles: &Tiles, launch: &Launch,
         return None;
     }
     let mut ln = crate::sim::full_launch(&ctx.town, launch);
-    let (lo, hi) = crate::sim::launch_range(tiles);
+    let (lo, hi) = crate::sim::aim_launch_range(ctx, tiles);
     ln.x = (launcher_x.unwrap_or(plan.launch_col) * TILE).max(lo).min(hi);
     ln.aim = [crate::fdlibm::cos(plan.aim_deg.to_radians()), crate::fdlibm::sin(plan.aim_deg.to_radians())];
     let _ = (x1, rx0, ry0, rx1, ry1);

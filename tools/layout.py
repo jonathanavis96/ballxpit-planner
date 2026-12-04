@@ -1441,6 +1441,30 @@ def launch_range(tiles):
     return (min(cols) - 0.45) * TILE, (max(cols) + 0.45) * TILE
 
 
+# World x a player can walk the launcher to in harvest mode (BasePlayer.ClampPlayerPos: one tile inside chunk 2,
+# whatever land is owned; notes/harvest-aim.md "What a player can reach"). A launch the helper writes into the save may
+# stand anywhere on the bottom row.
+WALK_X = (18.5625, 25.3125)
+
+
+def aim_launch_range(tiles):
+    """The launch x a plan may use in the aim mode scored: by hand only where the player can walk the launcher (WALK_X),
+    with the helper aiming the whole bottom row (launch_range)."""
+    lo, hi = launch_range(tiles)
+    if aim_mode() != "human":
+        return lo, hi
+    a, b = max(lo, WALK_X[0]), min(hi, WALK_X[1])
+    return (a, b) if a <= b else (lo, hi)
+
+
+def reachable_launch(launch, xr):
+    """`launch` (x, aim, order) with its x inside xr and its aim inside the game's 20-160 degrees."""
+    a = fdlibm.atan2(launch[1][1], launch[1][0])
+    c = min(max(a, fdlibm.radians(AIM_MIN_DEG)), fdlibm.radians(AIM_MAX_DEG))
+    aim = launch[1] if c == a else (fdlibm.cos(c), fdlibm.sin(c))
+    return (min(max(launch[0], xr[0]), xr[1]), tuple(aim), *launch[2:])
+
+
 def full_launch(launch):
     """(x, aim, order) with the save's worker order filled in."""
     order = crew_order(launch) or tuple((SAVE or {}).get("char_worker_order") or ())
@@ -1656,11 +1680,11 @@ class FirstBounce:
         return not target or (s is not None and s >= 0 and L[s].type == target)
 
 
-def first_hit_launches(fb, L, tiles, launch, step_tiles=0.25, step_deg=1.0, target=None):
+def first_hit_launches(fb, L, tiles, launch, step_tiles=0.25, step_deg=1.0, target=None, xr=None):
     """Every launch on a grid (launch x every step_tiles, aim AIM_MIN_DEG-AIM_MAX_DEG every step_deg: the game
     clamps the aim to 20-160 degrees, so nothing outside can be launched; the launch's worker order) whose first bounce
-    is a building of the target type."""
-    xr = launch_range(tiles)
+    is a building of the target type. xr: the launch x range (default: the whole bottom row)."""
+    xr = xr or launch_range(tiles)
     order = launch[2] if len(launch) > 2 else ()
     out = []
     x = xr[0]
@@ -2144,12 +2168,13 @@ def best_launch(L, tiles, launch, step_tiles=0.25, step_deg=5.0, runs=None, log=
         r = harvest_sim.ensemble_stock(field, crew, (ln[0], ln[1]), model_, runs=runs, clock_extra=ce, speed_mult=sm,
                                        launches=score_launches(ln, runs))
         return sum(V.get(k, 0.0) * u for k, u in r["collected"].items()) + V["bp"] * r["bp"] + r["gold"]
-    cur = full_launch(launch)
-    v_given = val(cur)
-    xr = launch_range(tiles)
-    best, bv = cur, v_given
+    xr = aim_launch_range(tiles)
+    given = full_launch(launch)
+    v_given = val(given)  # the launch as it is: a player who does not move keeps it
+    cur = reachable_launch(given, xr)
+    best, bv = cur, v_given if cur == given else val(cur)
     if launch_rules_on() and v_given == -math.inf:  # the given launch misses the target: start from one that hits it
-        for ln in first_hit_launches(fb, L, tiles, cur, step_tiles, min(step_deg, 1.0)):
+        for ln in first_hit_launches(fb, L, tiles, cur, step_tiles, min(step_deg, 1.0), xr=xr):
             v = val(ln)
             if v > bv:
                 best, bv = ln, v
@@ -2171,7 +2196,7 @@ def best_launch(L, tiles, launch, step_tiles=0.25, step_deg=5.0, runs=None, log=
             a0 = fdlibm.atan2(best[1][1], best[1][0])
             for ddx in (-dx_, 0, dx_):
                 for dda in (-dd, 0, dd):
-                    a = a0 + fdlibm.radians(dda)
+                    a = min(max(a0 + fdlibm.radians(dda), fdlibm.radians(AIM_MIN_DEG)), fdlibm.radians(AIM_MAX_DEG))
                     xx = min(max(best[0] + ddx, xr[0]), xr[1])
                     ln = (xx, (fdlibm.cos(a), fdlibm.sin(a)), best[2])
                     v = val(ln)
@@ -2213,6 +2238,8 @@ def helper_launch(L, tiles, base, launch, human=None):
     a0 = fdlibm.atan2(cur[1][1], cur[1][0])
 
     def at(x, a):
+        # the game clamps the aim to 20-160 degrees, and the save writer refuses anything outside
+        a = min(max(a, fdlibm.radians(AIM_MIN_DEG)), fdlibm.radians(AIM_MAX_DEG))
         return (min(max(x, xr[0]), xr[1]), (fdlibm.cos(a), fdlibm.sin(a)), cur[2])
     for dx in HELPER_DX_TILES:
         for dd in HELPER_DEG:
@@ -2237,7 +2264,7 @@ def helper_launch(L, tiles, base, launch, human=None):
         with aim_as("human"):
             hs = aim_set(cur, score_runs(), "human")
         for x, aim in hs:
-            ln = (x, tuple(aim), cur[2])
+            ln = at(x, fdlibm.atan2(aim[1], aim[0]))
             v = val(ln)
             if v > bv:
                 best, bv = ln, v
@@ -2790,9 +2817,9 @@ def search(start, tiles, base, launch, seconds=100, seed=1, t0=30.0, t1=0.3, log
         return out
 
     tune = sim_mode() and tune_launch
-    xr = launch_range(tiles)
+    xr = aim_launch_range(tiles)
     if tune:
-        launch = fs.launch = full_launch(launch)
+        launch = fs.launch = reachable_launch(full_launch(launch), xr)
     cur_s = fs.total()
     fs.accept()
     best, best_s, best_l = [b.copy() for b in cur], cur_s, launch
@@ -3056,9 +3083,9 @@ def _search_reference(start, tiles, base, launch, seconds=100, seed=1, t0=30.0, 
             occ[c] = b.id
 
     tune = sim_mode() and tune_launch
-    xr = launch_range(tiles)
+    xr = aim_launch_range(tiles)
     if tune:
-        launch = full_launch(launch)
+        launch = reachable_launch(full_launch(launch), xr)
     cur_s, r1_, _ = total_score(cur, tiles, base, launch)
     hv_cur = r1_.get("harvest")  # the accepted state's stage-0 harvest (the bounce repair)
     best, best_s, best_l = [b.copy() for b in cur], cur_s, launch

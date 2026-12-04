@@ -1,23 +1,60 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { engine } from '../engine';
-import type { AimMode, AimViewResult, BuildingView, Layout, MapInfo, PlannedBuilding, ScoreOpts } from '../engine';
+import type { AimMode, AimViewResult, BuildingView, Evaluation, Layout, MapInfo, PlannedBuilding, ScoreOpts } from '../engine';
 import { num1, score, signedScore, townOf } from '../lib/format';
 import { aimLine, replayFrame, type Replay } from '../lib/replay';
 import { farPoint, viewBox, WORKER_COLOURS, type AimGuide } from '../lib/scene';
 import { aimMode, reducedMotion, selected } from '../state';
 import { Glyph, ResIcon, UIIcon } from './Icon';
 import type { Overlays } from './MapView';
+import { aimLean, mapX, outOfReach } from '../lib/aimReach';
+import { AimDial } from './AimDial';
 import { useClock } from './Plan';
 import { Scene } from './Stage';
 
 export interface ReplaySide { key: string; label: string; rep: Replay; buildings: BuildingView[] }
+
+/** The side a replay calls new: what the search found, or what the player moved by hand (and both, once they moved
+ *  something in a layout the search found). */
+export const NOW_LABEL = 'Now (your save)';
+export const newLabel = (from: 'search' | 'search-edited' | 'edits') => (from === 'search' ? 'New layout (found by the search)'
+  : from === 'search-edited' ? 'New layout (search, with your edits)' : 'Your edits');
+
+const RATES: [string, string, string][] = [['wheat_h', 'kWheat', 'Wheat'], ['wood_h', 'kWood', 'Wood'], ['stone_h', 'kStone', 'Stone'], ['gold_h', 'kGold', 'Gold']];
+
+/** Above the two replays: what the town makes an hour now and with the new layout, and each resource's change. */
+export function ReplayGain({ ev, own }: { ev: Evaluation;
+  /** what the save makes at its own launch (the aim panel's "was"), when known */
+  own?: number | null }) {
+  const was = townOf(ev.save), now = townOf(ev.score), d = now - was;
+  const a = new Map(ev.score.metrics.map((m) => [m.key, Number(m.value)])), b = new Map(ev.save.metrics.map((m) => [m.key, Number(m.value)]));
+  return (
+    <div class="replay-gain" role="group" aria-label="What the new layout gains">
+      <p class="rg-main"><span class="stat-label">{ev.econ ? 'Town value an hour' : 'Layout score'}</span>
+        <span class="was">{score(was)}</span> <UIIcon name="next" size={14} /> <b>{score(now)}</b> <span class={d >= 0 ? 'up' : 'down'}>{signedScore(d)}{ev.econ ? ' gold eq.' : ''}</span></p>
+      {own != null && Math.abs(own - was) >= 0.5 ? <p class="muted">Both at the new layout's launch. At your save's own launch, your town makes {score(own)} now.</p> : null}
+      <ul>
+        {RATES.filter(([k]) => a.has(k)).map(([k, res, label]) => {
+          const x = b.get(k) ?? 0, y = a.get(k)!, dd = y - x;
+          return <li key={k}><ResIcon res={res} size={16} /> {label} <span class="was">{num1(x)}</span> <UIIcon name="next" size={10} /> <b>{num1(y)}</b> an hour
+            <span class={dd > 0.05 ? 'up' : dd < -0.05 ? 'down' : 'muted'}> {Math.abs(dd) < 0.05 ? 'same' : `${dd > 0 ? '+' : '−'}${num1(Math.abs(dd))}`}</span></li>;
+        })}
+      </ul>
+    </div>
+  );
+}
+
+/** What the figures under each replay count: so far / by the end of this one harvest. */
+function CounterKey() {
+  return <p class="counter-key">Under each map, for this one harvest: <b>so far</b> / total by the end. Bounces: hits on buildings. Out: workers still flying / workers sent.</p>;
+}
 
 const RES_ORDER: [string, string][] = [['kWheat', 'wheat'], ['kWood', 'wood'], ['kStone', 'stone'], ['kGold', 'gold'], ['bp', 'build points']];
 const SPEEDS = [0.5, 1, 2];
 
 /** One or two harvests on a shared clock: workers launch, bounce, speed up, empty tiles (which then let them
  *  through), fill scaffolds and mine gold, with running totals under each. */
-export function HarvestReplayView({ map, sides, overlays }: { map: MapInfo; sides: ReplaySide[]; overlays: Overlays }) {
+export function HarvestReplayView({ map, sides, overlays, gain, own }: { map: MapInfo; sides: ReplaySide[]; overlays: Overlays; gain?: Evaluation | null; own?: number | null }) {
   const dur = Math.max(...sides.map((s) => s.rep.duration), 0.1);
   const [speed, setSpeed] = useState(1);
   const clock = useClock(dur, speed);
@@ -30,6 +67,7 @@ export function HarvestReplayView({ map, sides, overlays }: { map: MapInfo; side
 
   return (
     <div class={`replay sides-${sides.length}`}>
+      {gain ? <ReplayGain ev={gain} own={own} /> : null}
       {sides.length > 1 ? (
         <div class="seg replay-pick" role="radiogroup" aria-label="Which harvest to show (narrow screens)">
           {sides.map((s, i) => (
@@ -53,20 +91,21 @@ export function HarvestReplayView({ map, sides, overlays }: { map: MapInfo; side
                   const total = k === 'kGold' ? s.rep.totals.gold : k === 'bp' ? s.rep.totals.bp : s.rep.totals.collected[k] ?? 0;
                   if (!total && !f.got[k]) return null;
                   return (
-                    <div key={k} class={f.got[k] ? 'is-live' : ''}>
-                      <dt><ResIcon res={k} size={16} /> <span class="visually-hidden">{label}</span></dt>
+                    <div key={k} class={f.got[k] ? 'is-live' : ''} title={`${label}: ${num1(f.got[k] ?? 0)} gathered so far, ${num1(total)} by the end of this harvest`}>
+                      <dt><ResIcon res={k} size={16} /> <span class="counter-name">{label}</span></dt>
                       <dd><b>{num1(f.got[k] ?? 0)}</b><span class="of"> / {num1(total)}</span></dd>
                     </div>
                   );
                 })}
-                <div><dt>Bounces</dt><dd><b>{f.bounces}</b></dd></div>
-                <div><dt>Out</dt><dd><b>{f.out}</b><span class="of"> / {s.rep.workers.length}</span></dd></div>
-                <div><dt>Speed</dt><dd><b>{f.speed ? (f.speed / 1.125).toFixed(1) : '–'}</b><span class="of"> tiles/s</span></dd></div>
+                <div title="Hits on buildings and walls so far"><dt>Bounces</dt><dd><b>{f.bounces}</b></dd></div>
+                <div title="Workers still flying / workers sent"><dt>Out</dt><dd><b>{f.out}</b><span class="of"> / {s.rep.workers.length}</span></dd></div>
+                <div title="The average worker's speed now"><dt>Speed</dt><dd><b>{f.speed ? (f.speed / 1.125).toFixed(1) : '–'}</b><span class="of"> tiles/s</span></dd></div>
               </dl>
             </figure>
           );
         })}
       </div>
+      <CounterKey />
       <div class="transport">
         <div class="transport-buttons">
           <button type="button" class="icon-btn" onClick={() => { clock.set(0); clock.play(); }} aria-label="Replay from the start"><UIIcon name="first" /></button>
@@ -118,7 +157,7 @@ export function helperChange(aim: AimViewResult): string {
   const dd = h.launchInfo.angle_deg - aim.launchInfo.angle_deg;
   const moves = Math.abs(dx) >= 0.005, turns = Math.abs(dd) >= 0.05;
   if (!moves && !turns) return 'The helper uses the same spot and angle, but hits them exactly every harvest.';
-  const parts = [moves ? `stands at tile ${h.launchInfo.x_tile.toFixed(2)} (by hand ${aim.launchInfo.x_tile.toFixed(2)})` : null,
+  const parts = [moves ? `stands at x ${mapX(h.launchInfo.x_tile).toFixed(2)} (by hand ${mapX(aim.launchInfo.x_tile).toFixed(2)})` : null,
     turns ? `aims ${h.launchInfo.angle_deg.toFixed(1)}° (by hand ${aim.launchInfo.angle_deg.toFixed(1)}°)` : null].filter(Boolean);
   return `The helper ${parts.join(' and ')}, exactly, every harvest: a shot too fine to rely on by eye.`;
 }
@@ -231,13 +270,16 @@ export function AimGuideSteps({ g, map, onShow }: { g: AimGuide; map: MapInfo; o
   const v = viewBox(map, false);
   const cur = farPoint(g.stand, g.angleDeg, { ...v, y0: Math.max(v.y0, g.stand[1]) });
   const far = Math.hypot(cur[0] - g.stand[0], cur[1] - g.stand[1]);
+  const cannot = outOfReach(g.xWorld, g.angleDeg);
   const slip = (d: number) => (Math.atan(1 / d) * 180) / Math.PI;
   return (
     <div class="guide-card">
+      <AimDial deg={g.angleDeg} />
+      {cannot ? <p class="warn" role="note">{cannot}</p> : null}
       <ol class="guide-steps">
-        <li><span class="gs-mark is-stand" aria-hidden="true" /><div><b>Stand at x {g.stand[0].toFixed(2)}</b> on the bottom edge: {g.standText}.</div></li>
-        <li><span class="gs-mark is-cursor" aria-hidden="true" /><div><b>Put the cursor on the white cross</b>, as far up the aim as the screen goes ({g.angleDeg.toFixed(1)}°).
-          {' '}The game aims from you toward the cursor: there, a slip of one tile turns the aim {slip(far).toFixed(1)}°; one tile away it would be 45°.</div></li>
+        <li><span class="gs-mark is-stand" aria-hidden="true" /><div><b>Stand at x {g.stand[0].toFixed(2)}</b> on the bottom edge: {g.standText}. In the game, the left and right arrow keys move you.</div></li>
+        <li><span class="gs-mark is-cursor" aria-hidden="true" /><div><b>Aim {g.angleDeg.toFixed(1)}°, {aimLean(g.angleDeg)}:</b> put the cursor on the white cross, as far up the aim as the screen goes.
+          {' '}The game shows no number: 0° is straight right, 90° straight up, 180° straight left. It aims from you toward the cursor: there, a slip of one tile turns the aim {slip(far).toFixed(1)}°; one tile away it would be 45°.</div></li>
         <li><span class="gs-mark is-hit" aria-hidden="true" /><div><b>Check the preview line first touches {g.target}</b> (lit on the map).</div></li>
         <li><span class="gs-mark is-wedge" aria-hidden="true" /><div><b>Room for error</b> (the faint wedge): {g.window ? windowText(g.window) : 'not reported for this launch.'}</div></li>
       </ol>

@@ -208,3 +208,50 @@ describe('setPlayMode', () => {
     expect(S.aimMode.value).toBe('human');
   });
 });
+
+describe('back to the result from Apply', () => {
+  it('only while the editor holds exactly what accepting put there', () => {
+    const before = S.layout.value;
+    S.acceptProposal(proposal);
+    expect(S.canGoBackToResult.value).toBe(true);
+    const accepted = S.layout.value;
+    S.commit({ ...accepted, 7: { x: 1, y: 1, rot: 0 } });
+    expect(S.canGoBackToResult.value).toBe(false);
+    S.commit({ ...accepted }); // moved back by hand: one undo would not give the save's town back
+    expect(S.canGoBackToResult.value).toBe(false);
+    S.undo(); S.undo();
+    expect(S.canGoBackToResult.value).toBe(true);
+    S.clearTunedLaunch(); // an edit that keeps the same layout object
+    expect(S.canGoBackToResult.value).toBe(false);
+    S.undo();
+    S.commit(S.layout.value, [...S.planned.value]); // planned buildings only
+    expect(S.canGoBackToResult.value).toBe(false);
+    S.undo();
+    S.commit(S.layout.value); // nothing changed, yet one undo would only undo this
+    expect(S.canGoBackToResult.value).toBe(false);
+    S.undo();
+    expect(S.canGoBackToResult.value).toBe(true);
+    S.backToResult();
+    expect(S.layout.value).toBe(before);
+    expect(S.proposal.value).toBe(proposal);
+    expect(S.canGoBackToResult.value).toBe(false);
+    S.proposal.value = null;
+  });
+});
+
+describe('the Done card', () => {
+  const h = {} as never;
+  const job = (id: string, status: string) => { S.helperJob.value = { h, id, job: { id, kind: 'harvest', status, steps: [], log: [] }, over: status !== 'running', loaded: false, shot: null } as never; };
+  it('shows for a run seen running, until Apply is left; never for an old job', () => {
+    job('old', 'done');
+    expect(S.freshDone.value).toBeNull();
+    job('a', 'running');
+    expect(S.freshDone.value).toBeNull();
+    S.route.value = 'apply';
+    job('a', 'done');
+    expect(S.freshDone.value).toBe('a');
+    S.route.value = 'town';
+    expect(S.freshDone.value).toBeNull();
+    S.helperJob.value = null;
+  });
+});

@@ -27,7 +27,7 @@ describe('the bare start page', () => {
     const html = renderToString(h(App, {}));
     expect(count(html, '<header class="masthead is-bare">')).toBe(1);
     for (const s of ['class="game-controls"', 'Harvest now', 'New layout + harvest', 'role="switch"', 'class="wordmark"', 'class="crt-toggle']) expect(count(html, s), s).toBe(1);
-    expect(html).toContain('needs the helper');
+    expect(html).not.toContain('needs the helper'); // the pop-up says it (SPEC-0304)
     expect(html).not.toContain('aria-label="Sheets"');
     // the helper leads: Install helper (a download) is the gold button, then Load save, then the demo; its card is first
     const at = (s: string) => { const i = html.indexOf(s); expect(i, s).toBeGreaterThan(-1); return i; };

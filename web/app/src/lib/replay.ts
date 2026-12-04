@@ -196,6 +196,6 @@ export function aimGuide(b: HarvestBundle): AimGuide | null {
     stand: [p[0][0], p[0][1]], angleDeg: b.aim.launchExact.angle_deg,
     hit: first ? [first[0], first[1]] : null, hitId,
     window: lm.window_deg ? [lm.window_deg[0], lm.window_deg[1]] : null,
-    target: strip(lm.target), standText: strip(lm.stand),
+    target: strip(lm.target), standText: strip(lm.stand), xWorld: b.aim.launchExact.x_world,
   };
 }

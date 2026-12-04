@@ -9,11 +9,12 @@ import { foundKeeper, storedFound, type StoredFound } from './lib/foundStore';
 import { KEEP_BEST } from './engine/types';
 
 export type Route = 'start' | 'town' | 'optimise' | 'apply' | 'upgrades' | 'characters' | 'harvest';
-export const ROUTES: { id: Route; label: string }[] = [
-  { id: 'town', label: 'Town' },
-  { id: 'optimise', label: 'Optimise' },
-  { id: 'harvest', label: 'Harvest' },
-  { id: 'apply', label: 'Apply' },
+/** The tabs: the three steps in order (numbered), then the rest after a gap. The harvest sheet has no tab of its own: the
+ *  result shows the replay, and Town links to it. */
+export const ROUTES: { id: Route; label: string; step?: number }[] = [
+  { id: 'town', label: 'Town', step: 1 },
+  { id: 'optimise', label: 'Optimise', step: 2 },
+  { id: 'apply', label: 'Apply', step: 3 },
   { id: 'upgrades', label: 'Buy next' },
   { id: 'characters', label: 'Characters' },
 ];
@@ -34,7 +35,7 @@ const stored = <T extends string>(key: string, ok: readonly T[], dflt: T): T => 
 /** Map (top-down plan, for editing) or 3D (an orbitable model of the same town). */
 export const view = signal<'map' | '3d'>(stored('view', ['map', '3d'] as const, 'map'));
 /** The proposal's tab on the Optimise sheet (the demo's walk-through turns it too). */
-export const optimiseTab = signal<'compare' | 'steps' | 'aim' | 'harvest'>('compare');
+export const optimiseTab = signal<'harvest' | 'compare' | 'steps' | 'aim'>('harvest');
 effect(() => { localStorage.setItem('view', view.value); });
 /** Manual (download the save, aim by hand) or Fully automated (the helper writes the save and aims). */
 export const playMode = signal<'manual' | 'auto'>(stored('playMode', ['manual', 'auto'] as const, 'manual'));
@@ -51,7 +52,13 @@ export function setPlayMode(mode: 'manual' | 'auto'): void {
 // ---- the game's frame rate: the simulated bounce paths depend on it (lib/framerate.ts) ----
 /** This browser's refresh rate (requestAnimationFrame, median over about 1 s): Manual mode's default. */
 export const screenFps = signal<number | null>(null);
-void measureRefreshRate().then((r) => { if (r) screenFps.value = r; });
+/** Measured when the page opens; a tab opened in the background cannot tell (frames are throttled), so it is measured
+ *  when the player first looks at it. */
+function measureScreen(): void {
+  void measureRefreshRate().then((r) => { if (r) screenFps.value = r; });
+}
+measureScreen();
+if (typeof document !== 'undefined') document.addEventListener?.('visibilitychange', () => { if (document.visibilityState === 'visible' && !screenFps.value) measureScreen(); });
 /** The frame rate, frame-time jitter and shares of doubled / tripled frames (a missed VSync) the helper reports for the
  *  player's game (its status; Fully automated). */
 export const helperFps = signal<{ fps: number; jitter: number | null; double: number | null; triple: number | null } | null>(null);
@@ -84,7 +91,9 @@ export const loading = signal(false);
 // ---- the layout being edited ----
 /** The launch the layout is meant to be harvested from, when it is not the save's own: the launch x, aim and worker
  *  order an accepted search proposal was found (and scored) with, and who staffs its planned Gold Mines. */
-export interface TunedLaunch { launch: WorldLaunch; launchExact?: LaunchExact; staff?: Record<number, string> }
+export interface TunedLaunch { launch: WorldLaunch; launchExact?: LaunchExact; staff?: Record<number, string>;
+  /** the layout as the search found it: what the page calls the search's and what the player moved since */
+  found?: Layout }
 interface Snap { layout: Layout; planned: PlannedBuilding[]; tuned: TunedLaunch | null }
 export const layout = signal<Layout>({});
 export const planned = signal<PlannedBuilding[]>([]);
@@ -145,11 +154,13 @@ export const noReserve = signal(false);
 // ---- how the economy model scores (ignored by the older weighted score) ----
 export interface Scoring { lookaheadLevels: number; harvestsPerHour: number | null; values: Record<string, number> }
 const savedScoring = (() => { try { return JSON.parse(localStorage.getItem('scoring') ?? 'null'); } catch { return null; } })();
-export const scoring = signal<Scoring>(savedScoring ?? { lookaheadLevels: 0, harvestsPerHour: null, values: {} });
+// the abilities and harvests-an-hour inputs are gone (worked out from the save): what an earlier visit stored for them is dropped
+export const scoring = signal<Scoring>({ lookaheadLevels: 0, harvestsPerHour: null, values: savedScoring?.values ?? {} });
 effect(() => { localStorage.setItem('scoring', JSON.stringify(scoring.value)); });
 export const econ = signal<EconInfo | null>(null);
 // ---- what the player is saving for: picked on the Optimise screen before the search (default construction first) ----
-export const goal = signal<PlayerGoal>((localStorage.getItem('goal') as PlayerGoal | null) ?? 'build');
+/** One goal for every search (the three-way choice is gone): build sites first, then the rest. */
+export const goal = signal<PlayerGoal>('build');
 effect(() => { localStorage.setItem('goal', goal.value); });
 /** Score options without the tuned launch: what a search starts from (the save's launch, as layout.py does), in the
  *  chosen aim mode. */
@@ -274,9 +285,29 @@ export async function showKeptFound(f: StoredFound): Promise<void> {
   proposal.value = { layout: f.layout, planned: f.planned, evaluation, iters: f.iters, movesPerSec: 0, launch: f.launch };
 }
 
+/** What a result's button asked the Apply sheet to open at once: its send-and-harvest or its send question. */
+export const sendAsked = signal<'harvest' | 'send' | null>(null);
+/** The result the layout in the editor came from, so Apply can go back to it. */
+const taken = signal<{ p: SearchResult; now: Snap; before: Snap } | null>(null);
+const sameSnap = (a: Snap | undefined, b: Snap) => !!a && a.layout === b.layout && a.planned === b.planned && a.tuned === b.tuned;
+/** Only while the editor holds exactly what accepting put there, on top of what was there: one undo then gives back what was
+ *  there before. A later edit, also one moved back by hand, ends it until it is undone. */
+export const canGoBackToResult = computed(() => !!taken.value && !proposal.value
+  && sameSnap({ layout: layout.value, planned: planned.value, tuned: tuned.value }, taken.value.now) && sameSnap(past.value.at(-1), taken.value.before));
+export function backToResult() {
+  const p = taken.value?.p;
+  if (!p || !canGoBackToResult.value) return;
+  undo();
+  batch(() => { proposal.value = p; taken.value = null; sendAsked.value = null; });
+  go('optimise');
+}
+
 /** Use a search proposal: its layout, planned buildings and the launch it was scored at go into the editor (undoable). */
 export function acceptProposal(p: SearchResult) {
-  commit({ ...layout.value, ...p.layout }, p.planned, proposalLaunch(p));
+  const l = { ...layout.value, ...p.layout }, t = proposalLaunch(p);
+  const before = snap();
+  commit(l, p.planned, t && { ...t, found: l });
+  taken.value = { p, now: snap(), before };
   proposal.value = null;
 }
 
@@ -305,6 +336,8 @@ export async function loadSave(bytes: Uint8Array, name = 'meta1.yankai', opts: {
       // the loaded save says what is under construction; marks made on the last save no longer apply
       scaffold.value = [];
       proposal.value = null;
+      taken.value = null;
+      sendAsked.value = null;
       selected.value = null;
       evaluation.value = null;
       layout.value = saveLayout();
@@ -326,6 +359,14 @@ export async function loadSave(bytes: Uint8Array, name = 'meta1.yankai', opts: {
 export const loadAppliedSave = (bytes: Uint8Array) => loadSave(bytes, 'meta1.yankai', { applied: true });
 
 export const movedIds = computed(() => evaluation.value?.relations.moved ?? []);
+
+/** Where the layout in the editor came from: the search, the search and then the player's own moves, or the player. */
+export const layoutFrom = computed<'search' | 'search-edited' | 'edits'>(() => {
+  const f = tuned.value?.found;
+  if (!f) return 'edits';
+  const l = layout.value, ids = new Set([...Object.keys(f), ...Object.keys(l)].map(Number));
+  return [...ids].every((i) => f[i]?.x === l[i]?.x && f[i]?.y === l[i]?.y && f[i]?.rot === l[i]?.rot) ? 'search' : 'search-edited';
+});
 
 /** The plan for the save writer: every building's final position (contract `Plan`). */
 export function currentPlan(): Plan {
@@ -577,6 +618,30 @@ export async function followJob(h: Helper, id: string, onJob: (j: Job) => void):
  *  helper in use, so a job on one helper is never shown for another. */
 export interface TrackedJob { h: Helper; id: string; job: Job | null; over: boolean; loaded: boolean; shot: string | null }
 export const helperJob = signal<TrackedJob | null>(null);
+/** The job that finished in front of the player (seen running, then done): its Done card shows until they leave Apply. */
+export const freshDone = signal<string | null>(null);
+let watched: string | null = null, plainTitle: string | null = null;
+// the tab's title says what the helper is doing, whatever sheet is open (a player watches the game, not this page)
+effect(() => {
+  const t = helperJob.value, status = t?.job?.status;
+  const was = watched;
+  if (t?.job && status === 'running') watched = t.id;
+  else if (t?.job && was === t.id && status === 'done') freshDone.value = t.id;
+  if (typeof document === 'undefined') return;
+  plainTitle ??= document.title;
+  const word = t?.job && watched === t.id ? (status === 'running' ? 'Working… ' : status === 'done' ? 'Done! ' : 'Stopped: ') : '';
+  document.title = word + plainTitle;
+});
+let lastRoute: string | null = null;
+effect(() => {
+  const r = route.value;
+  if (lastRoute != null && r !== lastRoute && helperJob.peek()?.job?.status !== 'running') {
+    if (lastRoute === 'apply') freshDone.value = null;
+    watched = null;
+    if (typeof document !== 'undefined' && plainTitle != null) document.title = plainTitle;
+  }
+  lastRoute = r;
+});
 let tracking: { h: Helper; id: string; run: Promise<TrackedJob | null> } | null = null;
 
 /** Follow job `id` on `h` from the app, whatever sheet is open (followJob), into `helperJob`. Asking for the job

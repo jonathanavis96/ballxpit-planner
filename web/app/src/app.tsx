@@ -60,8 +60,8 @@ export function App() {
         {loaded ? (
           <nav class="sheets" aria-label="Sheets">
             {ROUTES.map((x) => (
-              <a key={x.id} href={`#/${x.id}`} class={screen === x.id ? 'sheet is-current' : 'sheet'} aria-current={screen === x.id ? 'page' : undefined}>
-                <UIIcon name={ROUTE_ICON[x.id]} size={18} /><span class="sheet-label">{x.label}</span>
+              <a key={x.id} href={`#/${x.id}`} class={`sheet${x.step ? ' is-step' : ''}${screen === x.id ? ' is-current' : ''}`} aria-current={screen === x.id ? 'page' : undefined}>
+                {x.step ? <span class="sheet-no" aria-hidden="true">{x.step}</span> : <UIIcon name={ROUTE_ICON[x.id]} size={16} />}<span class="sheet-label">{x.label}</span>
               </a>
             ))}
           </nav>
@@ -69,7 +69,7 @@ export function App() {
         <div class="mast-tools">
           {t ? (
             <button type="button" class="save-chip" onClick={() => go('start')} title="Load another save, or switch between Manual and Fully automated">
-              <span>{demo.value ? 'Sample town' : 'Your town'}</span><span class="dot" /><span>Day {t.cur_day}</span><span class="dot" />
+              {demo.value ? <><span class="chip-name">Sample town</span><span class="dot chip-name" /></> : null}<span>Day {t.cur_day}</span><span class="dot" />
               <span class={helperStatus.value ? 'is-on' : ''}>{helperStatus.value ? (simHelper.value ? 'Simulated helper' : 'Helper on') : playMode.value === 'auto' ? 'Helper off' : 'Manual'}</span>
             </button>
           ) : null}
