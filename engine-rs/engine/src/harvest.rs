@@ -1204,6 +1204,19 @@ fn pos_key(gd: &GameData, b: &Bld) -> PosKey {
     (gd.tix(&b.ty).unwrap_or(usize::MAX), b.x, b.y, b.rot)
 }
 
+/// How many solid buildings cover each grid cell and how many partial circles each overlay cell (PackBuilder::ray_full /
+/// ray_moved), and each building's cells as last painted.
+#[derive(Default)]
+pub struct RayCover {
+    cnt: Vec<u16>,
+    ocnt: Vec<u16>,
+    cells: Vec<Option<std::rc::Rc<Vec<usize>>>>,
+    ovc: Vec<Option<std::rc::Rc<Vec<usize>>>>,
+    circ: Vec<bool>,
+    /// cells covered twice or more (grid and overlay together): ray_moved does the full build_ray while any
+    pub(crate) shared: usize,
+}
+
 /// harvest_sim.PackBuilder: pack(Field::new(L, ...), crew, None, clock_extra, speed_mult) for the same buildings at
 /// other positions without a new Field: the grid, circle centres, wheat boxes and lists and Iron Fortress targets are
 /// redone, everything else is shared with the first pack.
@@ -1344,6 +1357,107 @@ impl PackBuilder {
             let (cx, cy) = centre(gd, &l[i]);
             p.cx[i] = cx;
             p.cy[i] = cy;
+        }
+    }
+
+    /// build_ray kept up to date move by move (rules::FirstBounce): after a full build_ray (`ray_full`), `ray_moved`
+    /// re-paints only the buildings in `moved`, which gives exactly build_ray's grid, ov and circle centres while no
+    /// two solid buildings share a cell and no two partial circles share an overlay cell (counted per cell in `st`);
+    /// on any shared cell it does the full build_ray instead.
+    pub fn ray_full(&mut self, gd: &GameData, l: &[Bld], p: &mut Pack, st: &mut RayCover) {
+        self.build_ray(gd, l, p);
+        let cells = (self.p0.gw * self.p0.gh) as usize;
+        st.cnt.clear();
+        st.cnt.resize(cells, 0);
+        st.ocnt.clear();
+        st.ocnt.resize(cells, 0);
+        st.cells.clear();
+        st.cells.resize(l.len(), None);
+        st.ovc.clear();
+        st.ovc.resize(l.len(), None);
+        st.shared = 0;
+        for k in 0..self.solid.len() {
+            let i = self.solid[k];
+            let c = self.cells(gd, &l[i]);
+            for &q in c.iter() {
+                st.cnt[q] += 1;
+                if st.cnt[q] == 2 {
+                    st.shared += 1;
+                }
+            }
+            st.cells[i] = Some(c);
+        }
+        for k in 0..self.ovb.len() {
+            let i = self.ovb[k];
+            let c = self.overlay_of(gd, &l[i]);
+            for &q in c.iter() {
+                st.ocnt[q] += 1;
+                if st.ocnt[q] == 2 {
+                    st.shared += 1;
+                }
+            }
+            st.ovc[i] = Some(c);
+        }
+        if st.circ.len() != l.len() {
+            st.circ = vec![false; l.len()];
+            for &i in &self.circ {
+                st.circ[i] = true;
+            }
+        }
+    }
+
+    /// See ray_full: `moved` lists the buildings of l whose position changed since the last ray_full / ray_moved on
+    /// this pack (each once).
+    pub fn ray_moved(&mut self, gd: &GameData, l: &[Bld], p: &mut Pack, st: &mut RayCover, moved: &[usize]) {
+        if st.shared > 0 || st.cells.len() != l.len() {
+            return self.ray_full(gd, l, p, st);
+        }
+        // lift every moved building first (no cell is shared, so each of its cells goes back to the base grid), then
+        // put each down; a cell another building already holds means the order of painting matters: full build_ray
+        for &i in moved {
+            if let Some(c) = st.cells[i].take() {
+                for &q in c.iter() {
+                    st.cnt[q] -= 1;
+                    p.grid[q] = self.base_grid[q];
+                }
+            }
+            if let Some(c) = st.ovc[i].take() {
+                for &q in c.iter() {
+                    st.ocnt[q] -= 1;
+                    p.ov[q] = -1;
+                }
+            }
+        }
+        for &i in moved {
+            if st.circ[i] {
+                let (cx, cy) = centre(gd, &l[i]);
+                p.cx[i] = cx;
+                p.cy[i] = cy;
+            }
+        }
+        for &i in moved {
+            if self.solid.binary_search(&i).is_ok() {
+                let c = self.cells(gd, &l[i]);
+                for &q in c.iter() {
+                    st.cnt[q] += 1;
+                    if st.cnt[q] > 1 {
+                        return self.ray_full(gd, l, p, st);
+                    }
+                    p.grid[q] = i as i32;
+                }
+                st.cells[i] = Some(c);
+            }
+            if self.ovb.binary_search(&i).is_ok() {
+                let c = self.overlay_of(gd, &l[i]);
+                for &q in c.iter() {
+                    st.ocnt[q] += 1;
+                    if st.ocnt[q] > 1 {
+                        return self.ray_full(gd, l, p, st);
+                    }
+                    p.ov[q] = i as i32;
+                }
+                st.ovc[i] = Some(c);
+            }
         }
     }
 
