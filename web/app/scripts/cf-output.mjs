@@ -48,7 +48,7 @@ writeFileSync(join(worker, 'worker.config.json'), JSON.stringify({
   assets: { runWorkerFirst: [`/${EXE}`, '/api/bug-report'] },
   // BUGS: the KV namespace ballxpit-bug-reports, where the Report a bug button's reports go (scripts/bug-reports.sh reads
   // them; R2 is not enabled on the account, KV is on the free plan)
-  env: { ASSETS: { type: 'assets' }, BUGS: { type: 'kv_namespace', namespace_id: '58d32372e5724d32931049cb4cfa5fc5' } },
+  env: { ASSETS: { type: 'assets' }, BUGS: { type: 'kv', id: '58d32372e5724d32931049cb4cfa5fc5' } },
   manifest: {
     type: 'complete',
     mainModule: 'helper-worker.mjs',

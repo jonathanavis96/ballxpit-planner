@@ -11,6 +11,11 @@ export function snapRate(fps: number): number {
   return near ?? Math.round(fps);
 }
 
+/** The fast harvest's frame rate (the "Fast harvest" setting; helper/fixeddt.py FAST_HZ, engine-rs harvest::FAST_FRAME_HZ):
+ *  every frame 1/25 s of game time, so the game runs its harvest as many times faster than real time as it renders frames
+ *  over 25 a second, still exact (two physics passes of exactly 0.02 s a frame; notes/fixed-dt.md "Fast harvest"). */
+export const FAST_HZ = 25;
+
 /** The exact frame length the helper fixes a harvest at for a rate: the game's own count (round(141120000 / fps) ticks) read
  *  back as a float, as helper/fixeddt.py dt_of_count and the engine's frameDtForRate do. */
 export function fixedFrameDt(fps: number): number {

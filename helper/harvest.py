@@ -125,6 +125,7 @@ DEFAULTS = {
     "write_aim": None,       # the exact aim written into the game (helper/aimwrite.py): True / False; None: config
                              # "write_aim" (on). Never a launch that is not aimed as planned: see _launch
     "fps": None,             # the website's frame rate, which it simulates at: the fixed frame time is 1 / this
+    "fast": None,            # the fast harvest (fixeddt.FAST_HZ, 1/25 s a frame): True / False; None: config "fast_harvest"
     "quick": True,           # the quick launch when the exact aim is written (_quick_target); False: the screen's aim
                              # (camera, cursor search, preview frame) before every launch, as before 4 Dec
     "evidence": True,        # keep this harvest as calibration evidence: a new zoom's scenery reference, the aim log,
@@ -144,6 +145,7 @@ def options(opts):
         raise save_layout.SaveError(f"fixed_frame must be true or false, not {o['fixed_frame']!r}")
     try:
         o["fps"] = fixeddt.check_fps(o["fps"])
+        o["fast"] = fixeddt.check_fast(o["fast"])
     except fixeddt.FixedDtError as e:
         raise save_layout.SaveError(str(e))
     if o["mode"] not in ("save", "keys"):
@@ -2301,15 +2303,17 @@ def fixed_dt_choose(game, job, o, plan, measure_now=True):
     # the registry settings decide only without a stored measurement (fixeddt.choose, own_rate): else not waited for
     settings = frame_settings(game, job, wait=stored is None)
     try:
+        fast = o.get("fast") if o.get("fast") is not None else bool(cfg.get("fast_harvest", False))
         c = fixeddt.choose(game.host, o["fixed_dt"], plan_dt, measure_now=measure_now, site_fps=o.get("fps"),
-                           saved_fps=cfg.get("site_fps"), stored=stored, settings=settings, held=framerate.held())
+                           saved_fps=cfg.get("site_fps"), stored=stored, settings=settings, held=framerate.held(),
+                           fast=fast)
     except fixeddt.FixedDtError as e:
         return refuse(str(e))
     if c is None:
         return refuse("the frame rate this PC holds is not known (not measured, none stored, no refresh rate in the "
                       "settings): set it on the website, or give --fixed-dt SECS")
     notes = []
-    if plan_dt and c["source"] in ("override", "site") and c["count"] != fixeddt.count_for(plan_dt):
+    if plan_dt and c["source"] in ("override", "site", "fast") and c["count"] != fixeddt.count_for(plan_dt):
         notes.append(f"{c['dt']!r} s differs from the {plan_dt!r} s the plan was scored at")
     if c["source"] in ("site", "plan") and cfg.get("site_fps") and \
             abs(c["hz"] / float(cfg["site_fps"]) - 1.0) > 0.001:

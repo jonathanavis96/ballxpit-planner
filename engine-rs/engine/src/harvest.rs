@@ -399,6 +399,16 @@ pub enum Effect {
     Fort { bonus: f64, targets: Vec<usize> },
 }
 
+/// The harvest clock's add (BaseMgr.IncreaseHarvestClock: RemainingHarvestSecs += secs, f32 in the game; Pack.exact32).
+#[inline]
+fn clock_add(clock: f64, secs: f64, exact32: bool) -> f64 {
+    if exact32 {
+        ((clock as f32) + (secs as f32)) as f64
+    } else {
+        clock + secs
+    }
+}
+
 /// Unity's tick rate for Time.captureDeltaTime (TimeManager +0x178, helper/fixeddt.py RATE).
 pub const CAPTURE_RATE: f64 = 141_120_000.0;
 
@@ -412,6 +422,20 @@ pub fn fixed_frame_dt(hz: f64) -> Option<f64> {
     }
     let count = (CAPTURE_RATE / hz).round_ties_even(); // as Python's round (helper/fixeddt.py count_for_rate)
     (count >= 1.0).then(|| ((count * (1.0 / CAPTURE_RATE)) as f32) as f64)
+}
+
+/// The fast harvest (the website's "Fast harvest" setting, off by default; helper/fixeddt.py FAST_HZ): every frame
+/// 1/25 s of game time (count 5644800, exact). TimeMgr.MyUpdate runs it as two fixed updates of exactly 0.02 s (f32
+/// 0.04 / f32 1/60 = 2.4: n = 2, debt/2 is exact, so no debt is left for the next frame); the launch gap
+/// (`_physicsTime - lastShoot >= 0.3f`) falls between frame 7 (0.28 s) and 8 (0.32 s), 0.02 s from either side, so the
+/// f32 drift of `_physicsTime` in a long session cannot move a launch (at 1/240 s the margin is 1.5e-8 s). The game
+/// renders as fast as it can (~190-240 fps on the game PC), so the harvest runs 7.5-9.6x faster than real time, exactly.
+/// A frame time of 3/60 s or more would split into three passes whose debt can leave a residue: not used.
+pub const FAST_FRAME_HZ: f64 = 25.0;
+
+/// The fast harvest's frame time as the game reads it (fixed_frame_dt(FAST_FRAME_HZ)).
+pub fn fast_frame_dt() -> f64 {
+    fixed_frame_dt(FAST_FRAME_HZ).unwrap()
 }
 
 #[derive(Clone, Default)]
@@ -1924,7 +1948,8 @@ pub fn run_full(
     let mut rng: u64 = sc.roll_seed.unwrap_or(seed);
     let mut frs: u64 = sc.frame_seed.unwrap_or(seed) ^ FRAME_SALT; // frame-time stream (p.jit > 0)
     let jit = p.jit;
-    let mut clock = p.clock0;
+    // BaseMgr.RemainingHarvestSecs (+0x68) is an f32 (Pack.exact32: kept as one, add for add; clock_add)
+    let mut clock = if p.exact32 { p.clock0 as f32 as f64 } else { p.clock0 };
     let dt0 = p.dt;
     let an = (ax0 * ax0 + ay0 * ay0).sqrt();
     // f32 (Pack.exact32): the aim as given, rounded to f32 (the game does not normalise LastHarvestAim: the first ball's
@@ -2555,7 +2580,7 @@ pub fn run_full(
                                     let ml = p.w_mast[ri];
                                     if ml != 0 && !p.mini && mast_n[ri] < MASTER_MAX {
                                         mast_n[ri] += 1;
-                                        clock += MASTER_SECS * ml as f64;
+                                        clock = clock_add(clock, MASTER_SECS * ml as f64, p.exact32);
                                     }
                                     if !own_take.is_empty() {
                                         own_take[su] = fi;
@@ -2656,7 +2681,7 @@ pub fn run_full(
                                         }
                                     } else if e == 3 {
                                         if bounces[su] < el_ && !p.mini {
-                                            clock += ea_;
+                                            clock = clock_add(clock, ea_, p.exact32);
                                         }
                                     } else {
                                         let a_ = ea_.trunc() as i32;
@@ -2825,7 +2850,7 @@ pub fn run_full(
                                 let ml = p.w_mast[ri];
                                 if ml != 0 && !p.mini && mast_n[ri] < MASTER_MAX {
                                     mast_n[ri] += 1;
-                                    clock += MASTER_SECS * ml as f64;
+                                    clock = clock_add(clock, MASTER_SECS * ml as f64, p.exact32);
                                 }
                                 bflag[k] = 0;
                             }
@@ -2923,7 +2948,9 @@ pub fn run_full(
         // the game's clock starts in the frame before the first launch (four fixed-dt traces: its last frame is then the
         // trace's to the frame); on recorded launch frames it waits for that one
         if launch_frames.first().map(|&f| fi >= f).unwrap_or(true) {
-            clock -= dt;
+            // <_LaunchWorkers>d__52: RemainingHarvestSecs = max(0, RemainingHarvestSecs - TimeMgr._gameDeltaTime), in f32;
+            // at a long fixed frame (1/25 s, FAST_FRAME_HZ) a 64-bit count could end the harvest a frame off
+            clock = if p.exact32 { ((clock as f32) - (dt as f32)).max(0.0) as f64 } else { clock - dt };
         }
         if end_frame.map(|e| fi > e).unwrap_or(clock <= 0.0) {
             for q in 0..bx.len() {
@@ -4080,6 +4107,40 @@ pub fn simulate(
 #[cfg(test)]
 mod frame_dt_tests {
     use super::*;
+
+    #[test]
+    fn fast_frame_is_two_exact_passes_with_no_debt_and_a_safe_launch_gap() {
+        let dt = fast_frame_dt();
+        assert_eq!(dt, (5644800.0f64 * (1.0 / CAPTURE_RATE)) as f32 as f64);
+        assert_eq!(dt, 0.04f32 as f64);
+        // TimeMgr.MyUpdate in f32: debt 0 + dt; fixed step f32 1/60; n = floor((double)(debt / step)), at most 3
+        let (debt, step) = (dt as f32, FIXED_STEP as f32);
+        assert!(debt >= step);
+        let n = ((debt / step) as f64).floor() as i64;
+        assert_eq!(n, 2);
+        let pass = debt / n as f32;
+        assert_eq!(pass, 0.02f32);
+        assert_eq!(debt - pass - pass, 0.0, "no time debt carried to the next frame");
+        // the engine's own split (simulate_run) agrees
+        assert_eq!(((dt / FIXED_STEP).floor() as i64).min(MAX_PASSES), 2);
+        assert_eq!(dt / 2.0, 0.02f32 as f64);
+        // launch gap: frame 7 is 0.02 s short of 0.3 s, frame 8 0.02 s past it (in f32 accumulation from any start
+        // under 2^14 s of physics time, a drift of at most 16 x half an ulp, 0.008 s)
+        assert!(7.0 * dt < LAUNCH_GAP - 0.019 && 8.0 * dt > LAUNCH_GAP + 0.019);
+        let mut worst = 0.0f64;
+        for start in [0.0f32, 1.0, 100.0, 1000.0, 4000.0, 16000.0] {
+            let mut t = start;
+            let mut k = 0;
+            while t - start < 0.3f32 {
+                t += pass;
+                t += pass;
+                k += 1;
+            }
+            assert_eq!(k, 8, "launch frame from physics time {start}");
+            worst = worst.max(((t - start) as f64 - 8.0 * dt).abs());
+        }
+        assert!(worst < 0.019, "{worst}");
+    }
 
     #[test]
     fn fixed_frame_dt_is_the_games_count() {

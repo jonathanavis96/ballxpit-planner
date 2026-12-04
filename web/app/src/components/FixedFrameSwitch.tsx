@@ -2,7 +2,8 @@
 // at, so the harvest can be predicted bounce for bounce. Only a helper that reports the setting has the switch.
 import { useState } from 'preact/hooks';
 import type { Helper } from '../helper/client';
-import { helperStatus, simFps } from '../state';
+import { helperFps, helperStatus, simFps } from '../state';
+import { FAST_HZ } from '../lib/framerate';
 import { FpsMismatch } from './Score';
 import { ErrorLine } from './ErrorLine';
 
@@ -33,6 +34,38 @@ export function FixedFrameSwitch({ h }: { h: Helper }) {
       </div>
       {on ? <FpsMismatch /> : null}
       <ErrorLine message={error} />
+      {on && s.fast !== undefined ? <FastHarvestSwitch h={h} /> : null}
     </section>
+  );
+}
+
+/** "Fast harvest: on/off" (off by default): the helper runs its harvest at 1/25 s of game time a frame and the page simulates
+ *  at the same, so the harvest is as exact as before and over in a few seconds. Only a helper that has the setting. */
+function FastHarvestSwitch({ h }: { h: Helper }) {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const s = helperStatus.value?.fixed_frame;
+  if (!h.setFixedFrame || !s) return null;
+  const on = !!s.fast, own = helperFps.value?.fps;
+  const x = own && own > FAST_HZ ? Math.round(own / FAST_HZ) : null;
+  const toggle = async () => {
+    setSaving(true); setError(null);
+    try {
+      const r = await h.setFixedFrame!({ fast: !on });
+      if (helperStatus.value) helperStatus.value = { ...helperStatus.value, fixed_frame: r };
+    } catch (e) { setError((e as Error).message); } finally { setSaving(false); }
+  };
+  return (
+    <div class="ah-head">
+      <div>
+        <h3 id="fast-h">Fast harvest</h3>
+        <p class="ah-lede">{on ? <>Harvests run{x ? <> about <b>{x}x</b></> : null} faster than real time, just as exact. Plans are scored the same way.</>
+          : 'Run the harvest faster than real time, just as exact. Off: real time.'}</p>
+      </div>
+      <button type="button" role="switch" aria-checked={on} aria-labelledby="fast-h" class={`ah-switch${on ? ' is-on' : ''}`} disabled={saving} onClick={toggle}>
+        <span class="ah-knob" aria-hidden="true" /><span class="ah-state">{on ? 'On' : 'Off'}</span>
+      </button>
+      <ErrorLine message={error} />
+    </div>
   );
 }

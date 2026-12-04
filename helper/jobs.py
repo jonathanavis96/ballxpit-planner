@@ -335,10 +335,12 @@ class Game:
         """The fixed frame time (helper/fixeddt.py) for the website: whether a harvest from here can have it, the switch,
         and the frame rate the site last sent (None: none). The game's code is checked by the harvest itself."""
         can = bool(getattr(self.host, "agent", False) or self.local_agent or self.remote_agent)
-        return {"available": can, "on": bool(self.cfg.get("fixed_frame", True)), "fps": self.cfg.get("site_fps")}
+        return {"available": can, "on": bool(self.cfg.get("fixed_frame", True)), "fps": self.cfg.get("site_fps"),
+                "fast": bool(self.cfg.get("fast_harvest", False)), "fast_hz": fixeddt_fast_hz()}
 
     def set_fixed_frame(self, body):
-        """POST /api/fixedframe {"on": bool, "fps": number | null} (either): kept in the config, what is missing stays."""
+        """POST /api/fixedframe {"on": bool, "fps": number | null, "fast": bool} (any): kept in the config, what is
+        missing stays. "fast": the website's Fast harvest (config fast_harvest, fixeddt.FAST_HZ)."""
         from . import config, fixeddt
         new = {}
         if "on" in body:
@@ -350,8 +352,12 @@ class Game:
                 new["site_fps"] = fixeddt.check_fps(body["fps"])
             except fixeddt.FixedDtError as e:
                 raise save_layout.SaveError(str(e))
+        if "fast" in body:
+            if not isinstance(body["fast"], bool):
+                raise save_layout.SaveError("\"fast\" must be true or false")
+            new["fast_harvest"] = body["fast"]
         if not new:
-            raise save_layout.SaveError("body needs \"on\" or \"fps\"")
+            raise save_layout.SaveError("body needs \"on\", \"fps\" or \"fast\"")
         for k, v in new.items():
             self.cfg[k] = v
             if self.config_path:
@@ -888,3 +894,9 @@ class Game:
         job.ok("restore", f"restored {bid}: {len(want)} files, hashes match, stamped now so Steam uploads them")
         if relaunch:
             self.step_relaunch(job)
+
+
+def fixeddt_fast_hz():
+    """The fast harvest's frame rate (helper/fixeddt.FAST_HZ), for the website."""
+    from . import fixeddt
+    return fixeddt.FAST_HZ
