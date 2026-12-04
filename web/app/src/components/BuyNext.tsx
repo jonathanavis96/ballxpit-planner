@@ -7,7 +7,7 @@ import { buyCostText, buyPhaseText, buyTimeText, plainWhy, rankRows, requestKey,
 import { buyState, currentBuyRequest, ensureBuyNext, rankBy, stopBuyNext } from '../lib/buyStore';
 import { costText, duration, num, num1 } from '../lib/format';
 import { map, reducedMotion, town } from '../state';
-import { BuildingIcon, ResIcon } from './Icon';
+import { BuildingIcon, ResIcon, UIIcon } from './Icon';
 
 export { cadence } from '../lib/buynext';
 
@@ -85,7 +85,7 @@ export function BuyNextPanel() {
               <ol class="buy-rank">{rough.map((r, i) => item(r, first.length + i))}</ol>
             </details>
           )}
-          {out.order.length > 0 && <Order steps={out.order} />}
+          {out.order.length > 0 && <Order key={out.order.map((x) => x.key).join()} steps={out.order} rows={out.rows} details={view?.details ?? null} mapInfo={map.value} baseCells={view?.baseCells ?? null} />}
           {out.unvalued.length > 0 && (
             <details class="buy-more buy-unvalued">
               <summary>Help your runs, not your income ({out.unvalued.length})</summary>
@@ -254,21 +254,38 @@ function MiniMap({ m, d, baseCells }: { m: MapInfo; d: BuyDetail; baseCells: Rec
   );
 }
 
-function Order({ steps }: { steps: BuyStep[] }) {
+/** The order to buy in, one step at a time: what, when, what it costs and gains, and where on the town (the purchase's
+ *  before / after, when the run has it). Each step was scored on the town after the steps before it. */
+function Order({ steps, rows, details, mapInfo, baseCells }: { steps: BuyStep[]; rows: BuyRow[]; details: Record<string, BuyDetail> | null; mapInfo: MapInfo | null;
+  baseCells: Record<number, Cell[]> | null }) {
+  const [i, setI] = useState(0);
+  const n = steps.length;
+  const k = Math.min(i, n - 1);
+  const s = steps[k];
+  const d = details?.[s.key];
+  // the reason in a few words: what it changes an hour (the ranked row's own short line)
+  const row = rows.find((r) => r.key === s.key);
+  const why = row ? shortWhy(row) : '';
   return (
-    <details class="buy-more buy-order">
-      <summary>In what order to buy</summary>
-      <ol>
-        {steps.map((s) => (
-          <li key={s.step}>
-            <span class="step-no">{s.step}</span>
-            <div>
-              <div class="bo-when">{s.wait_h < 1e-9 ? 'Now' : `After ${s.harvests} harvest${s.harvests === 1 ? '' : 's'}`}</div>
-              <div class="bo-what"><b>{s.label}</b> · {buyCostText(s.cost as Cost)} · <b class="gain">{signedH(s.gain_h)}/h</b></div>
-            </div>
-          </li>
-        ))}
-      </ol>
-    </details>
+    <section class="buy-order" aria-labelledby="bo-h">
+      <header class="bo-head">
+        <h3 id="bo-h">In what order to buy</h3>
+        <span class="guide-count" aria-live="polite">Step <b>{k + 1}</b> of {n}</span>
+        <span class="guide-meter" role="progressbar" aria-label="Purchases" aria-valuemin={1} aria-valuemax={n} aria-valuenow={k + 1}><span style={{ width: `${((k + 1) / n) * 100}%` }} /></span>
+      </header>
+      <div class="bo-step">
+        {mapInfo && d ? <MiniMap m={mapInfo} d={d} baseCells={baseCells} /> : null}
+        <div class="bo-text">
+          <div class="bo-when">{s.wait_h < 1e-9 ? 'Now' : `After ${s.harvests} harvest${s.harvests === 1 ? '' : 's'}`}</div>
+          <p class="guide-what">{s.label}</p>
+          <p class="bo-what">{buyCostText(s.cost as Cost)} · <b class="gain">{signedH(s.gain_h)}/h</b>{s.payback_h != null ? <> · pays back in {s.payback_h <= 0 ? 'no time' : duration(s.payback_h)}</> : null}</p>
+          {why ? <p class="guide-why">{why}</p> : null}
+          <div class="guide-act">
+            <button type="button" class="btn" disabled={k === 0} onClick={() => setI(k - 1)}><UIIcon name="prev" /> Back</button>
+            <button type="button" class="btn btn-primary btn-l guide-next" disabled={k === n - 1} onClick={() => setI(k + 1)}>Next <UIIcon name="next" /></button>
+          </div>
+        </div>
+      </div>
+    </section>
   );
 }

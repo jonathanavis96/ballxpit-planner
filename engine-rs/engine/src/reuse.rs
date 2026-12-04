@@ -172,12 +172,15 @@ impl StageHarvest {
         tiles: &Tiles,
         cm: &[Rc<Cells>],
         launch: &Launch,
-        params: &[StockParam],
+        params0: &[StockParam],
         subset: Option<&[usize]>,
         peers: &[Rc<Rec>],
     ) -> Rc<Ensemble> {
+        let params1 = crate::sim::launch_params(ctx, l, params0);
+        let params: &[StockParam] = &params1;
         let gd = &*ctx.gd;
         let runs = score_runs(ctx);
+        let draw = if ctx.det() { ctx.draw.get() } else { 0 };
         debug_assert_eq!(self.draws.median, ctx.det(), "a StageHarvest is built for one aim mode");
         let sp = aim_spec_of(ctx, None);
         let bkey = self.builder_key(ctx, l, tiles, launch);
@@ -295,7 +298,7 @@ impl StageHarvest {
         self.stats.evals += 1;
         let p0_held = bld.p0.held.clone();
         for &k in &ks {
-            let held = Rc::new(self.draws.held(params, k, &p0_held));
+            let held = Rc::new(self.draws.held(params, if draw > 0 { crate::harvest::DRAW0 + draw as usize } else { k }, &p0_held));
             let mut got: Option<Rc<Entry>> = None;
             'cand: for c in &cands {
                 let e = match &c.rec.runs[k] {

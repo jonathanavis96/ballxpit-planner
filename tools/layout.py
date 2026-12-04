@@ -484,11 +484,19 @@ def aim_set(launch, runs, mode=None, seed=0, stratified=True):
     return harvest_sim.aim_launches((launch[0], launch[1]), runs, aim_spec_of(mode), seed, stratified)
 
 
+def exact_aim():
+    """Helper aim with one-run scoring and the aim written into the game (4 Dec): every score, the check, the pick,
+    staffing and benchmarks use the ONE exact run at the planned aim; several runs only for hand aim."""
+    return bool(ONE_RUN.get("on") and ONE_RUN.get("written", True))
+
+
 def score_runs():
     """Simulated harvests per evaluation of the score: harvest_runs (12) launches spread by the human aim (+-6
     degrees), scripted_runs (8) by the helper's measured error in scripted aim (engine-rs's +-0.05 degrees, x exact; it was
     ONE exact harvest until 2 Dec evening, which tuned layouts to a knife edge of a chaotic path). Inside checking():
     CHECK_RUNS in both modes."""
+    if exact_aim() and aim_mode() == "scripted":
+        return 1
     if CONF["opts"].get("check_runs"):
         return CONF["opts"]["check_runs"]
     o = economy.opts_with(CONF["opts"])
@@ -622,8 +630,9 @@ RULE_KEYS = ("fort_site_penalty", "fort_hub_weight", "inert_bounce_penalty", "fr
 # engines' parity fixtures score as before): fortress hub at the tile rule's strength (400 per site out of range,
 # the potential at its full build-point value), 1 gold equivalent per inert bounce (a staffed Gold Mine bounce mines
 # 1..bonus gold: about half of one), 30 per free cell no 2 x 2 building fits
-RULE_DEFAULTS = {"fort_site_penalty": 400.0, "fort_hub_weight": 1.0, "inert_bounce_penalty": 1.0,
-                 "frag_penalty": 30.0}
+# 0 since 4 Dec (Director's decision): the score is real income per hour; these terms stand for no loss the harvest
+# itself does not already show (an inert bounce's time is missing from production; a dead tile produces nothing)
+RULE_DEFAULTS = {"fort_site_penalty": 0.0, "fort_hub_weight": 0.0, "inert_bounce_penalty": 0.0, "frag_penalty": 0.0}
 
 
 def rule_terms(M, active, built, hv, frag, V):
@@ -824,7 +833,7 @@ def rust_total(L, tiles, base, launch):
     req = _rust_request(tiles, base, launch, 0, 0)
     for k in ("seconds", "iters", "movable", "tune_launch", "keep_bests", "keep_clean", "jobs", "progress_s", "seeds"):
         req.pop(k)
-    req["opts"].update(deterministic=False, reuse=False)
+    req["opts"].update(deterministic=exact_aim(), reuse=False)  # helper aim: the check too is the one exact run
     req["layout"] = _blds_json(L)
     if SAVE_PATH is None or SAVE is not harvest_sim.RUST["obj"]:  # an in-memory save is not the file's
         req["save"] = SAVE
@@ -2317,6 +2326,10 @@ RUIN = {"ruin_p": 0.0, "block_p": 0.0}
 # mix, big gains on most; notes/search-research-zones.md "zones2"): 3 zoned seeds on top of the usual ones, with ruin
 # and recreate on 5 % and block moves on 2 % of their trial moves. --zone-seeds 0 runs the old mix alone.
 ZONE_SEEDS_DEFAULT = 3
+# funnel starts (zones.rs funnel_start; the maintainer's idea, 4 Dec): extra seeds on top of all the others, like the zoned ones
+FUNNEL_SEEDS_DEFAULT = 2
+# top-block starts (zones.rs topfree_start; the maintainer's idea, 4 Dec): the empty cells along the top, the buildings packed below
+TOPFREE_SEEDS_DEFAULT = 2
 RUIN_DEFAULT = {"ruin_p": 0.05, "block_p": 0.02}
 # {seed: (t0, t1)}: polish seeds (director 21:4x, 3 Dec: on the 21:29 save every seed was a restart, the hub and district
 # seeds had taken every seed that started from the save, and 120 s of annealing from a restart never got back to the
@@ -2339,9 +2352,44 @@ STRATEGY_TABLE_TRIALS = 120
 FRAME = {"fps": None, "jitter": None, "source": None, "dt": None}   # dt: a fixed frame time (--frame-dt)
 
 
+# One-run scoring (--one-run, notes/deterministic-mode.md): ONE_RUN["on"]: the search and the final pick score each
+# candidate on one exact harvest (engine-rs opts deterministic: the game's f32 physics, every frame the fixed frame time,
+# the Gold Mine's paying hits at their mean), instead of 8 over the scripted aim's spread. Only in scripted aim with a
+# fixed frame time, where a harvest from a known launch is one harvest. ONE_RUN["check"]: the safety net, the final pick
+# scored by the 64-harvest check too, both printed (--no-one-run-check switches it off).
+# the coming harvest's time (--launch-secs / --offline-secs): one-run scoring with the aim written scores every layout on
+# the stock projected for it (engine-rs opts launch_secs: towntick project, equal to the game's on 122 of 122 tiles;
+# Director's decision, 4 Dec); without it, the idle model's median stock
+LAUNCH_AT = {}
+ONE_RUN = {"on": False, "check": True, "report": None, "written": True}
+ONE_RUN_DRAWS = 16       # one-run scores at the planned aim on this many other stocks (later harvests find the tiles otherwise)
+ONE_RUN_EPOCH = 500      # moves a search walks on one exact run before its best is confirmed as launched against the incumbent
+ONE_RUN_ROWS = 24        # at most this many candidates of the final pick are scored that way (the best by check)
+ONE_RUN_AUTO = True      # --one-run auto: on for scripted aim with a fixed frame time
+
+
+def set_one_run(mode, check=True, written=True):
+    """Decide one-run scoring: mode "on" or "auto" (scripted aim and a fixed frame time, --frame-dt; "on" without them is
+    refused), "off". Returns the reason printed."""
+    can = aim_mode() == "scripted" and FRAME["dt"] is not None
+    if mode == "on" and not can:
+        raise SystemExit("--one-run on needs --aim scripted and --frame-dt: any other harvest is not one exact run")
+    if can and mode != "off" and not rust_caps().get("one_run"):
+        if mode == "on":
+            raise SystemExit("--one-run on: this bxp has no one-run scoring (bxp caps one_run; rebuild it: "
+                             "tools/build_engine.sh)")
+        print("note: one-run scoring off: this bxp has none (caps one_run; rebuild it: tools/build_engine.sh)", flush=True)
+        can = False
+    on = can and mode != "off" and (mode == "on" or ONE_RUN_AUTO)
+    # the helper writes the planned aim into the game (#173, live 4 Dec 06:03: 2,160 of 2,160 bounces): then the one run at the
+    # planned aim is the harvest, and the search neither confirms on other stocks nor the pick checks on 64 runs
+    ONE_RUN.update(on=on, check=check and not written, report=None, written=written)
+    return on
+
+
 # The tile rule's settings engine-rs scored with before 3 Dec (EconOpts::default()): any other value set with
 # --dead-penalty / --dead-min-bounces keeps the search in Python unless engine-rs has the rule "tile-rule-opts".
-RUST_DEAD_DEFAULTS = {"dead_penalty": 200.0, "dead_min_bounces": 0.25}
+RUST_DEAD_DEFAULTS = {"dead_penalty": 0.0, "dead_min_bounces": 0.25}
 
 
 def _rules_needed(L=None):
@@ -2583,6 +2631,10 @@ def _rust_request(tiles, base, launch, seconds, iters, movable=None, tune_launch
     opts = {k: v for k, v in CONF["opts"].items() if k not in ("launch_stock",)}
     opts["screen_z"] = SCREEN_Z
     opts.update(rust_frame())
+    if ONE_RUN["on"]:  # engine-rs applies it to scripted-aim seeds only (a human-aim seed keeps its runs)
+        opts.update(deterministic=True, draw_every=0 if ONE_RUN["written"] else ONE_RUN_EPOCH, draw_runs=ONE_RUN_DRAWS)
+        if ONE_RUN["written"] and LAUNCH_AT and rust_caps().get("launch_stock"):
+            opts.update(launch_secs=LAUNCH_AT["secs"], offline_secs=LAUNCH_AT["offline"])
     if screen is False:
         opts["screen"] = False
     return {"save": SAVE_PATH, "opts": opts, "values": CONF["values"], "launch": _launch_json(launch),
@@ -2745,13 +2797,13 @@ def _run_searches_rust(start, tiles, base, launch, seconds, seeds, jobs, iters, 
                 else {"seed": s, "start": _blds_json(s0), "launch": _launch_json(l0)})
         if aims.get(s):
             spec["opts"] = {"aim": aims[s]}
-        if ruin and s in named and named[s] == "zone":
+        if ruin and s in named and named[s] in ("zone", "funnel", "topfree"):
             spec.setdefault("opts", {}).update(ruin)
         if s in POLISH_SEEDS and rust_caps().get("seed_temp") and not strat:
             spec.setdefault("opts", {}).update(t0=POLISH_SEEDS[s][0], t1=POLISH_SEEDS[s][1])
         req["seeds"].append(spec)
     # the zoned and polish seeds are extra seeds: a thread each on top of --jobs, so a timed search keeps its wall time
-    n = min(max(1, jobs) + sum(1 for s in seeds if named.get(s) == "zone" or s in POLISH_SEEDS or s in SAVE_EXTRA),
+    n = min(max(1, jobs) + sum(1 for s in seeds if named.get(s) in ("zone", "funnel", "topfree") or s in POLISH_SEEDS or s in SAVE_EXTRA),
             len(seeds))
     req["jobs"] = n  # bxp sizes its thread pool from the request (review, 3 Dec: the extra threads never reached it)
     budget = f"{iters} moves" if iters else f"{seconds:.0f}s"
@@ -3698,6 +3750,7 @@ def _selftest():
     ok &= selftest_forecast_spec()
     ok &= selftest_shortfall_wording()
     ok &= selftest_trap_pick()
+    ok &= selftest_one_run()
     ok &= harvest_sim.selftest()
     ok &= selftest_fast()
     ok &= selftest_reuse()
@@ -4230,7 +4283,7 @@ def selftest_engine():
                     and (o_.get("frame_jitter"), o_.get("frame_double"), o_.get("frame_triple")) == (0.0, 0.0, 0.0),
                     f"--frame-dt: bxp gets opts frame_dt with no jitter or missed vsyncs; a bxp without it is refused ({why_dt})")
         RUST_CAPS_OVERRIDE = {"protocol": RUST_PROTOCOL, "rules": []}
-        for k, v in (("dead_penalty", 0.0), ("dead_min_bounces", 1.0)):
+        for k, v in (("dead_penalty", 200.0), ("dead_min_bounces", 1.0)):
             CONF["opts"] = {**saved_opts, k: v}
             why = rust_engine_problem()
             ok &= check("--dead-penalty" in (why or ""), f"--engine rust, {k} {v}: Python until tile-rule-opts ({why})")
@@ -4313,6 +4366,74 @@ def selftest_trap_pick():
     print(("OK   " if g else "FAIL ") + f"final pick: a check lifted by a trapped worker (1000, 700 without it) loses to "
           f"900 (picked: {pick and pick['label']}); TRAP_BOUNCES {TRAP_BOUNCES}, MIN_SCORE_RUNS {MIN_SCORE_RUNS}; "
           f"cover_slots beside an unbought chunk {s1}, none once it is bought")
+    return g
+
+
+def selftest_one_run():
+    """One-run scoring: on only for scripted aim with a fixed frame time and a bxp that has it; the pick ranks by the
+    one-run score over the stocks, and the 64-harvest net speaks up only past its own noise."""
+    global RUST_CAPS_OVERRIDE
+    saved = (dict(ONE_RUN), dict(FRAME), CONF["opts"], RUST_CAPS_OVERRIDE)
+    g = True
+    try:
+        for aim, dt, cap, mode, want in (("scripted", 1 / 240, True, "on", True), ("scripted", 1 / 240, True, "off", False),
+                                         ("scripted", 1 / 240, True, "auto", ONE_RUN_AUTO), ("scripted", 1 / 240, False, "auto", False),
+                                         ("scripted", None, True, "auto", False), ("human", 1 / 240, True, "auto", False)):
+            CONF["opts"] = {**saved[2], "aim": aim}
+            FRAME["dt"] = dt
+            RUST_CAPS_OVERRIDE = {"one_run": True} if cap else {}
+            g &= set_one_run(mode) == want
+        for aim, dt in (("human", 1 / 240), ("scripted", None)):
+            CONF["opts"] = {**saved[2], "aim": aim}
+            FRAME["dt"] = dt
+            try:
+                set_one_run("on")
+                g = False
+            except SystemExit:
+                pass
+        ln0 = launch_params() if SAVE is not None else (0.0, (0.0, 1.0))
+        # the aim written into the game (the default): one run is the harvest, no confirmations, the pick by the one run
+        ONE_RUN.update(on=True, check=True, report=None, written=True)
+        o = _rust_request(set(), [], ln0, 1, 1)["opts"]
+        g &= o.get("deterministic") is True and o.get("draw_every") == 0
+        row0 = {"layout": None, "launch": None, "ok": True, "unlock_open": 0, "trapped": 0, "n_dead": 0, "sites_unreached": 0,
+                "sites_short": 0, "check": 0.0}
+        lucky = dict(row0, label="lucky", one_run=1600.0, launched=900.0)
+        steady = dict(row0, label="steady", one_run=1500.0, launched=1200.0)
+        g &= pick_final([lucky, steady], log=lambda m: None)[0] is lucky
+        # a near tie: the one that stays best on the next harvests (next_harvest_scores) wins
+        lasting = dict(row0, label="lasting", one_run=1595.0, next_mean=1500.0, tie_top=1600.0)
+        g &= pick_final([dict(lucky, next_mean=1000.0, tie_top=1600.0), lasting], log=lambda m: None)[0] is lasting
+        CONF["opts"], FRAME["dt"], RUST_CAPS_OVERRIDE = {**saved[2], "aim": "scripted"}, 1 / 240, {"one_run": True}
+        g &= set_one_run("on") and not ONE_RUN["check"]
+        # the aim clicked (--aim-not-written): confirmations, the pick by the mean over other stocks, the 64-run net
+        ONE_RUN.update(on=True, check=True, report=None, written=False)
+        o = _rust_request(set(), [], ln0, 1, 1)["opts"]
+        g &= o.get("deterministic") is True and o.get("draw_every") == ONE_RUN_EPOCH
+        g &= pick_final([lucky, steady], log=lambda m: None)[0] is steady
+        row = {"layout": None, "launch": None, "ok": True, "unlock_open": 0, "trapped": 0, "n_dead": 0, "sites_unreached": 0,
+               "sites_short": 0}
+        a = dict(row, label="one-run", check=700.0, check_se=40.0, one_run=1500.0, launched=1200.0)
+        b = dict(row, label="check", check=900.0, check_se=40.0, one_run=1000.0, launched=800.0)
+        c = dict(row, label="no one-run score", check=5000.0, ok=True, check_se=40.0)
+        pick, _ = pick_final([a, b, c], log=lambda m: None)
+        g &= pick is a
+        for ck, loud in ((900.0, True), (800.0, False), (600.0, False)):  # noise 2 x sqrt(40^2 + 40^2) = 113
+            lines = []
+            r = one_run_net(a, [a, dict(b, check=ck)], log=lines.append)
+            g &= any("DISAGREE" in x for x in lines) == loud and r["agree"] != loud
+        ONE_RUN["check"] = False
+        lines = []
+        g &= "agree" not in one_run_net(a, [a, b], log=lines.append) and not any("DISAGREE" in x for x in lines)
+    finally:
+        ONE_RUN.clear()
+        ONE_RUN.update(saved[0])
+        FRAME.clear()
+        FRAME.update(saved[1])
+        CONF["opts"], RUST_CAPS_OVERRIDE = saved[2], saved[3]
+    print(("OK   " if g else "FAIL ") + "one-run scoring: scripted aim with a fixed frame time only; the pick ranks by the one-run "
+          "score (its own run when the aim is written, else its mean over other stocks); the 64-harvest net, without a written "
+          "aim, is loud only past its noise")
     return g
 
 
@@ -5484,6 +5605,88 @@ def mixed_starts(seeds, known, start, tiles, launch, base=None, log=print):
     return out
 
 
+# Start kinds (Director, 4 Dec): every search records per kind of start its best and which kind won, and adds one line to a
+# tally kept across searches and benchmark towns (tools/start_tally.py reads it and names the kinds that never win).
+START_TALLY = os.environ.get("BXP_START_TALLY") or os.path.expanduser("~/.local/state/bxp/start-kinds.jsonl")
+START_KINDS = (("funnel", "funnel"), ("top block", "top block"), ("zoned", "zoned"), ("polished", "polish"), ("district", "district"),
+               ("Iron Fortress", "fortress"), ("harvester-pack", "pack"), ("pack", "pack"), ("earlier plan", "earlier plan"),
+               ("random", "fresh (random)"), ("strategy", "strategy"), ("the save", "current layout"))
+
+
+def start_kind(origin):
+    """The kind of a seed's start, from its origin text (mixed_starts, main's extra seeds, engine-rs's strategy starts)."""
+    o = origin or ""
+    for key, kind in START_KINDS:
+        if key in o:
+            return kind
+    return "other"
+
+
+INCOME = {}  # income_report's result, kept in the plan
+MINE_CAP = 100  # a Gold Mine pays for its first 100 hits a harvest
+
+
+def income_report(pick, rows, log=print):
+    """The pick's and the current layout's income from the one exact run (bxp rescore "one"): production per hour (gold,
+    stone, wood, wheat) and each Gold Mine's paying hits (capped at MINE_CAP) and hits. Returns {label: {...}} for the plan."""
+    out = {}
+    cur = next((r for r in rows if r.get("label", "").startswith("earlier: current (save)")), None)
+    for name, r in (("current", cur), ("pick", pick)):
+        d = (r or {}).get("one_detail") or {}
+        m, bn = d.get("metrics") or {}, d.get("bounces")
+        if not m:
+            continue
+        mines = []
+        if bn:
+            for b, n in zip(r["layout"], bn):
+                if b.type == "kGoldMine" and not b.planned:
+                    mines.append((b.id, min(n, MINE_CAP), n))
+        e = {k: m.get(k) for k in ("v_production", "gold_h", "stone_h", "wood_h", "wheat_h", "bp_h", "v_bp", "xp_h", "v_xp", "value")}
+        e["mines"] = [{"id": i, "paying": p, "hits": h} for i, p, h in mines]
+        out[name] = e
+        log(f"income ({name}, the one exact run): production {e['v_production'] or 0:,.0f}/h (gold {e['gold_h'] or 0:,.0f}, stone "
+            f"{e['stone_h'] or 0:,.0f}, wood {e['wood_h'] or 0:,.0f}, wheat {e['wheat_h'] or 0:,.0f}, build points {e['bp_h'] or 0:,.1f} "
+            f"(worth {e['v_bp'] or 0:,.0f}), XP {e['xp_h'] or 0:,.1f} (worth {e['v_xp'] or 0:,.0f}) per hour; total {e['value'] or 0:,.0f}); Gold Mines' paying "
+            f"hits (cap {MINE_CAP}): " + (", ".join(f"#{i} {p:g}" + (f" ({h:g} hits)" if h > p else "") for i, p, h in mines)
+                                         + f" = {sum(p for _, p, _ in mines):g} of {MINE_CAP * len(mines)}" if mines else "none"))
+    return out
+
+
+def start_kind_report(rows, pick, town=None, log=print):
+    """Per start kind: its best row by the final pick's rank, how close it came to the pick, and the winner's kind. Prints a
+    table and appends one line to START_TALLY. Returns {kind: best value}."""
+    best = {}
+    for r in rows:
+        k = r.get("start_kind")
+        if k is None or not r.get("ok", True):
+            continue
+        v = _pick_rank(r)
+        v = (v[0], r["one_run"]) if v[0] == 1 and r.get("one_run") is not None and ONE_RUN["written"] else v[:2]
+        if k not in best or v > best[k]:
+            best[k] = v
+    win = pick.get("start_kind") if pick else None
+    ptop = _pick_rank(pick)[:2] if pick else None
+    if ptop and ptop[0] == 1 and pick.get("one_run") is not None and ONE_RUN["written"]:
+        ptop = (1, pick["one_run"])
+    # values on the pick's own measure only (a row the one-run scoring did not reach is ranked by its check: no gap)
+    best = {k: v[1] for k, v in best.items() if ptop is None or v[0] == ptop[0]}
+    top = ptop[1] if ptop else None
+    log("start kinds (best candidate of each kind by the final pick's measure; * the pick's):")
+    for k, v in sorted(best.items(), key=lambda kv: -kv[1]):
+        gap = "" if top is None else f", {v - top:+,.1f} against the pick"
+        log(f"  {'*' if k == win else ' '} {k}: {v:,.1f}{gap}")
+    try:
+        os.makedirs(os.path.dirname(START_TALLY), exist_ok=True)
+        with open(START_TALLY, "a") as fh:
+            fh.write(json.dumps({"t": time.strftime("%Y-%m-%dT%H:%M:%S"), "town": town or (paths.rel(SAVE_PATH, ROOT) if SAVE_PATH else None),
+                                 "measure": "one_run" if ONE_RUN["on"] and ONE_RUN.get("written", True) else
+                                 "launched" if ONE_RUN["on"] else "check",
+                                 "winner": win, "pick": top, "kinds": best}) + "\n")
+    except OSError as e:
+        log(f"note: start-kind tally not written ({e})")
+    return best
+
+
 def plan_layout(start, plan, tiles):
     """The layout of an earlier plan (layout-moves.json / plan.json) on this town: start (base + planned buildings)
     with the plan's final positions. (layout, None) when the plan's built buildings are exactly this save's (same ids
@@ -5769,8 +5972,10 @@ def trap_runs(L, tiles, launch, runs=CHECK_RUNS, seed=CHECK_SEED):
     mean = sum(vals) / len(vals) if vals else 0.0
     mean_clean = sum(clean) / len(clean) if clean else mean
     hph = economy.opts_with(CONF["opts"])["harvests_per_hour"]
+    var = sum((v - mean) ** 2 for v in vals) / (len(vals) - 1) if len(vals) > 1 else 0.0
     return {"runs": len(vals), "trapped": sum(trapped), "mean": mean, "mean_clean": mean_clean,
-            "gain": max(0.0, mean - mean_clean) * hph}
+            "gain": max(0.0, mean - mean_clean) * hph,
+            "se": (var / len(vals)) ** 0.5 * hph if vals else 0.0}   # the check score's standard error, per hour
 
 
 def assess(L, tiles, base, launch):
@@ -5798,14 +6003,16 @@ def assess(L, tiles, base, launch):
             r["bp_score_runs"] = hs["bp_by"][i] if hs else 0.0
             if r["bp"] < r["left"] - 1e-6:
                 unlock_open.append(r["id"])
-    pk = pocket_check(L, tiles, launch) if sim_mode() else {"trapped": 0, "runs": 0, "text": "no simulated harvest"}
+    pk = (pocket_check(L, tiles, launch) if sim_mode() and not exact_aim() else
+          {"trapped": 0, "runs": 0, "text": "one exact run at the planned aim: no pocket runs" if exact_aim() else "no simulated harvest"})
     dead = dead_rows(L, r1)
     # a check score lifted by a trapped worker (TRAP_BOUNCES) is an outlier: the pick ranks the row without that lift
-    tr = trap_runs(L, tiles, launch) if sim_mode() else {"trapped": 0, "gain": 0.0, "mean_clean": 0.0}
+    # helper aim (4 Dec): nothing uses several runs; the one exact run is what it is (no trap lift, no pocket runs)
+    tr = trap_runs(L, tiles, launch) if sim_mode() and not exact_aim() else {"trapped": 0, "gain": 0.0, "mean_clean": 0.0, "se": 0.0}
     # and a layout that leaves a cover slot's entry open pays SLOT_PENALTY_SHARE of an hour's harvests per slot
     slots = cover_slots(L, tiles)
     # (engine-rs's check has that penalty in it already)
-    slot_pen = 0.0 if harvest_sim.RUST["bin"] and CONF["opts"].get("cover_slot_share") else len(slots) * SLOT_PENALTY_SHARE * max(0.0, tr["mean_clean"]) * \
+    slot_pen = 0.0 if harvest_sim.RUST["bin"] or not CONF["opts"].get("cover_slot_share") else len(slots) * SLOT_PENALTY_SHARE * max(0.0, tr["mean_clean"]) * \
         economy.opts_with(CONF["opts"])["harvests_per_hour"]
     return {"check": s, "sites_short": short, "sites_unreached": unreached, "unlock_open": len(unlock_open),
             "sites": sites, "trapped": pk["trapped"], "trap_cost_h": pk.get("cost_h", 0.0),
@@ -5813,8 +6020,8 @@ def assess(L, tiles, base, launch):
             "pocket": pk["text"], "trap_detail": pk.get("detail", []), "dead": dead,
             "n_dead": len(dead),
             "trap_runs": tr["trapped"], "trap_outlier": tr["gain"] > 0, "cover_slots": slots,
-            "check_pick": s - tr["gain"] - slot_pen,
-            "ok": unreached == 0 and not unlock_open and not dead}
+            "check_pick": s - tr["gain"] - slot_pen, "check_se": tr["se"],
+            "ok": unreached == 0 and not unlock_open}  # build first, unlock first: the only exclusions (4 Dec)
 
 
 def tile_rows(L, r1):
@@ -6149,12 +6356,138 @@ def _pick_check(r):
     return r.get("check_pick", r["check"])
 
 
+def _pick_rank(r):
+    """What the final pick ranks a row by (greater is better): the check (_pick_check), or with one-run scoring the mean of
+    its one-run scores on the stocks it may meet (one_run_scores; the rows without any come last, by check)."""
+    if not ONE_RUN["on"]:
+        return (0, _pick_check(r))
+    v = r.get("one_run" if ONE_RUN["written"] else "launched")
+    if v is None:
+        return (0, _pick_check(r))
+    # a near tie at the top (TIE_SHARE) is broken by the next harvests (next_harvest_scores): the pick that stays best
+    return (1, r["tie_top"], r["next_mean"]) if r.get("next_mean") is not None else (1, v, -math.inf)
+
+
+def one_run_scores(rows, tiles, base, log=print):
+    """With one-run scoring on, give every candidate row that has none (at most ONE_RUN_ROWS, the acceptable ones first and
+    then the best checks) row["one_run"] (one exact harvest at the planned aim, which the helper launches to the bit, on
+    the tiles' median stock) and row["launched"] (its mean on ONE_RUN_DRAWS other stocks: each harvest finds the tiles
+    with what they hold then, which is another path; notes/deterministic-mode.md), both by `bxp rescore`."""
+    import subprocess
+    import tempfile
+    if not ONE_RUN["on"]:
+        return
+    todo = [r for r in rows if "launched" not in r and r.get("layout")]
+    todo = sorted(todo, key=lambda r: (not r["ok"], -_pick_check(r)))[:ONE_RUN_ROWS]
+    if not todo:
+        return
+    req = _rust_request(tiles, base, todo[0]["launch"], 0, 0, jobs=max(1, os.cpu_count() or 1))
+    req.update(aim_err_deg=[], stock_draws=0 if ONE_RUN["written"] else ONE_RUN_DRAWS, items=[{"layout": _blds_json(r["layout"]), "launch": _launch_json(r["launch"])} for r in todo])
+    with tempfile.TemporaryDirectory(prefix="bxp-") as td:
+        p = os.path.join(td, "rescore.json")
+        with open(p, "w") as fh:
+            json.dump(req, fh, default=str)
+        q = subprocess.run([RUST_BIN, "rescore", "--request", p], cwd=ROOT, capture_output=True, text=True)
+    if q.returncode:
+        raise SystemExit(f"bxp rescore failed ({q.returncode}): {q.stderr[-800:]}")
+    for r, o in zip(todo, json.loads(q.stdout)["rows"]):
+        r.update(one_run=o["one_run"], launched=sum(o["stock"]) / len(o["stock"]) if o["stock"] else o["one_run"],
+                 one_detail=o.get("one"))
+    log(f"one-run scoring: {len(todo)} candidates scored on one exact harvest at the planned aim"
+        + ("" if ONE_RUN["written"] else f", and on {ONE_RUN_DRAWS} other stocks"))
+
+
+TIE_SHARE = 0.005   # candidates within 0.5 % of the best one-run score are a near tie (Director, 4 Dec)
+NEXT_HARVESTS = 3   # broken by their scores on the next 3 harvests' stock, one exact run each
+
+
+def next_harvest_scores(rows, tiles, base, log=print):
+    """Helper aim (exact_aim): the acceptable candidates within TIE_SHARE of the best one-run score get row["next_mean"], the
+    mean of their one exact run on each of the NEXT_HARVESTS harvests after the coming one (bxp rescore next_harvests: the stock
+    the harvest before leaves, projected 600 world s on), and row["tie_top"], the best score; _pick_rank then orders them by
+    next_mean ahead of the rest. So the pick is the one that stays best, not a 0.1 % winner of one harvest."""
+    import subprocess
+    import tempfile
+    for r in rows:
+        r.pop("next_mean", None)
+        r.pop("tie_top", None)
+    if not exact_aim() or not LAUNCH_AT:
+        return
+    sc = [r for r in rows if r.get("ok", True) and r.get("one_run") is not None and r.get("layout")]
+    target = first_hit_target()
+    if target or min_first_leg():  # the rows pick_final keeps (review of #182)
+        sc = [r for r in sc if FirstBounce(r["layout"], tiles).ok(r["layout"], r["launch"], target)]
+    if len(sc) < 2:
+        return
+    top = max(r["one_run"] for r in sc)
+    tied = [r for r in sc if r["one_run"] >= top - TIE_SHARE * abs(top)]
+    if len(tied) < 2:
+        return
+    req = _rust_request(tiles, base, tied[0]["launch"], 0, 0, jobs=max(1, os.cpu_count() or 1))
+    req.update(aim_err_deg=[], stock_draws=0, next_harvests=NEXT_HARVESTS,
+               items=[{"layout": _blds_json(r["layout"]), "launch": _launch_json(r["launch"])} for r in tied])
+    with tempfile.TemporaryDirectory(prefix="bxp-") as td:
+        p = os.path.join(td, "rescore.json")
+        with open(p, "w") as fh:
+            json.dump(req, fh, default=str)
+        q = subprocess.run([RUST_BIN, "rescore", "--request", p], cwd=ROOT, capture_output=True, text=True)
+    if q.returncode:
+        raise SystemExit(f"bxp rescore failed ({q.returncode}): {q.stderr[-800:]}")
+    for r, o in zip(tied, json.loads(q.stdout)["rows"]):
+        nx = o.get("next") or []
+        if nx:
+            r.update(next_mean=sum(nx) / len(nx), tie_top=top)
+    log(f"near tie: {len(tied)} candidates within {TIE_SHARE:.1%} of the best one run ({top:,.1f}); ranked by their next "
+        f"{NEXT_HARVESTS} harvests: " + ", ".join(f"{r['label'][:40]} {r['one_run']:,.1f} -> {r['next_mean']:,.1f}"
+                                                 for r in sorted(tied, key=lambda r: -(r["next_mean"] if r.get("next_mean") is not None else -math.inf))
+                                                 if r.get("next_mean") is not None))
+
+
+def one_run_net(pick, rows, log=print, tiles=None):
+    """The safety net (ONE_RUN["check"]): the pick's one-run score, its mean on other stocks and its 64-harvest check, and the
+    candidate the check would have picked. Said loudly when the two winners differ by more than the check's own noise
+    (2 standard errors of the difference of their two 64-harvest means). Returns the dict kept in the plan (one_run_check), or None."""
+    if not ONE_RUN["on"] or pick is None:
+        return None
+    out = {"one_run": pick.get("one_run"), "launched": pick.get("launched"), "check": pick["check"]}
+    ONE_RUN["report"] = out
+    if pick.get("one_run") is None:
+        log("one-run scoring: the pick has no one-run score (nothing to compare)")
+        return out
+    if not ONE_RUN["check"]:
+        log(f"one-run pick: one run at the plan's aim {pick['one_run']:.1f}, on other stocks {pick['launched']:.1f} "
+            "(64-harvest check off: --no-one-run-check)")
+        return out
+    if tiles is not None:  # only rows the pick could take: a launch the game allows
+        target = first_hit_target()
+        rows = [r for r in rows if r is pick or FirstBounce(r["layout"], tiles).ok(r["layout"], r["launch"], target)]
+    same = [r for r in rows if r["ok"] == pick["ok"] and
+            (pick["ok"] or (r["sites_unreached"], r["unlock_open"]) == (pick["sites_unreached"], pick["unlock_open"]))]
+    other = max(same or [pick], key=_pick_check)
+    log(f"one-run pick: one run at the plan's aim {pick['one_run']:.1f}, on other stocks {pick['launched']:.1f}, "
+        f"64-harvest check {_pick_check(pick):.1f}  ({pick['label']})")
+    se = (pick.get("check_se", 0.0) ** 2 + other.get("check_se", 0.0) ** 2) ** 0.5
+    d = _pick_check(other) - _pick_check(pick)
+    out.update(check_winner=other["label"], check_winner_check=other["check"], check_winner_launched=other.get("launched"),
+               check_gap=d, check_noise=2 * se, agree=other is pick or d <= 2 * se)
+    if other is pick:
+        log("  the 64-harvest check picks the same layout")
+    elif d <= 2 * se:
+        log(f"  the 64-harvest check prefers {other['label']} by {d:.1f}, within its noise ({2 * se:.1f})")
+    else:
+        bar = "!" * 100
+        log(f"{bar}\n!! ONE-RUN AND 64-HARVEST CHECK DISAGREE: the check prefers {other['label']} "
+            f"(check {_pick_check(other):.1f}, on other stocks {other.get('launched', float('nan')):.1f}) by {d:.1f}, more than its noise "
+            f"{2 * se:.1f}.\n!! The one-run pick was kept; --one-run off searches and picks on several runs.\n{bar}")
+    return out
+
+
 def write_candidates(rows, pick, out):
     """candidates.json beside the plan: every row the final pick saw (each seed's screened bests, the earlier plans),
     with its final positions, launch and assessment, so a runner-up can be scored again, compared or kept as a test
     fixture (17:41 save, 3 Dec: the seed the pick wrongly dropped was not on disk). Small: ~40 rows x ~160 buildings."""
     keys = ("label", "check", "check_pick", "score", "ok", "unlock_open", "sites_unreached", "sites_short", "n_dead",
-            "trapped", "trap_runs", "trap_cost_h", "trap_hold_h", "trap_held_s")
+            "trapped", "trap_runs", "trap_cost_h", "trap_hold_h", "trap_held_s", "one_run", "launched")
     out_rows = []
     for r in rows:
         if not r.get("layout"):
@@ -6201,18 +6534,23 @@ def pick_final(rows, tiles=None, log=print):
     acc = bool(ok)
     # ranked by the check score without the lift of a trapped worker (check_pick, assess: trap_runs), so a trap
     # outlier is never chosen for that lift (sim-trace, 3 Dec: cover slots trap a worker about 1 in 81 runs)
-    pool = sorted(ok or rows, key=lambda r: (0, 0, -_pick_check(r)) if acc else
-                  (r["sites_unreached"], r["unlock_open"], -_pick_check(r)))
-    order = ("the check score" if acc else "fewest build sites unreached (build first: a site never built excludes "
-             "the plan while another reaches every site), then character unlocks open, then the check score")
+    pool = sorted(ok or rows, key=lambda r: ((0, 0) if acc else (r["sites_unreached"], r["unlock_open"]))
+                  + tuple(-x for x in _pick_rank(r)))
+    by = ("the one exact run's score" if exact_aim() else "the one-run score over the stocks") if ONE_RUN["on"] else "the check score"
+    order = (by if acc else "fewest build sites unreached (build first: a site never built excludes "
+             "the plan while another reaches every site), then character unlocks open, then " + by)
     log(f"final pick (first line; the runners-up after it): {len(ok)} of {len(rows)} candidates acceptable (character "
         f"unlocks finish in one harvest, every build site reached, every resource tile in its harvester's range or "
-        f"bounced); ranked by {order} ({CHECK_RUNS} harvests over the {aim_mode()} aim spread, seed {CHECK_SEED}; "
+        f"bounced); ranked by {order} ({'the one exact run' if exact_aim() else f'{CHECK_RUNS} harvests over the {aim_mode()} aim spread, seed {CHECK_SEED}'}; "
         f"what trapped runs lose is in it: no trap veto):")
     for r in ([pool[0]] if pool else []) + sorted([r for r in rows if not (pool and r is pool[0])],
-                                                  key=lambda r: (not r["ok"], -r["check"]))[:8]:
+                                                  key=lambda r: (not r["ok"], *((-x for x in _pick_rank(r)) if ONE_RUN["on"] else (-r["check"],))))[:8]:
         tc = r.get("trap_cost_h")
-        log(f"  {'OK ' if r['ok'] else 'NO '} check {r['check']:8.1f}  unlocks open {r['unlock_open']}, sites "
+        log(f"  {'OK ' if r['ok'] else 'NO '} "
+            + ((f"one run {r['one_run']:8.1f} " if exact_aim() else f"one-run {r['one_run']:8.1f} (on other stocks {r.get('launched', r['one_run']):8.1f}) ")
+               + (f"(next {NEXT_HARVESTS} harvests {r['next_mean']:8.1f}) " if r.get("next_mean") is not None else "")
+               if r.get("one_run") is not None else "")
+            + f"check {r['check']:8.1f}  unlocks open {r['unlock_open']}, sites "
             f"unreached {r['sites_unreached']}, below target {r['sites_short']}, pocket runs {r['trapped']} of 12"
             + (f" ({r['trapped'] / 12:.0%}, every run held: {r.get('trap_held_s', 0):.0f} worker-s a run, worth up "
                f"to {r['trap_hold_h']:.0f}/h)" if r["trapped"] and r.get("trap_hold_h") is not None else
@@ -6997,11 +7335,15 @@ def main():
     ap.add_argument("--wheat-touch", type=float, default=0.0,
                     help="gold equivalents per hour off the score for each wheat field the simulated harvest never "
                          "touches (default 0: none; e.g. 25 asks for every field to be reached)")
+    ap.add_argument("--cover-slot-estimate", action="store_true",
+                    help="price cover slots by their measured trap rate (0.0018 trapped runs per run per cell, a whole harvest "
+                         "each); off by default since 4 Dec: the exact run counts a trapped worker's real lost harvest")
     ap.add_argument("--dead-penalty", type=float, default=None,
                     help="resource-tile rule (every goal, economy.tile_rule): gold equivalents per hour off the score "
                          "per wheat field, forest or boulder outside every harvester of its kind (when the town has "
                          "one), plus x the share of --dead-min-bounces it misses when no harvester in range drains it "
-                         "(default 200; a final layout that breaks the rule is rejected whatever this is)")
+                         "(default 0 since 4 Dec: a dead tile produces nothing, which production already counts; the rule "
+                         "no longer rejects a final layout)")
     ap.add_argument("--dead-min-bounces", type=float, default=None,
                     help="mean bounces (wheat: touches) per harvest a tile no harvester drains needs (default 0.25)")
     ap.add_argument("--fort-site-penalty", type=float, default=None,
@@ -7052,6 +7394,12 @@ def main():
     ap.add_argument("--strategy-seeds", action="store_true",
                     help="engine-rs's seed source (engine-rs/engine/src/seeds.rs) picks each seed's start and launch "
                          "(bxp caps strategy_seeds; with an older bxp a note and the usual starts)")
+    ap.add_argument("--funnel-seeds", type=int, default=FUNNEL_SEEDS_DEFAULT, metavar="N",
+                    help="N extra seeds start from a funnel (zones.rs funnel_start): a lane with the Gold Mines at its mouth and "
+                         f"the resource tiles along its walls (default {FUNNEL_SEEDS_DEFAULT}; on top of all the others)")
+    ap.add_argument("--topfree-seeds", type=int, default=TOPFREE_SEEDS_DEFAULT, metavar="N",
+                    help="N extra seeds start from a top block (zones.rs topfree_start): the empty cells gathered along the top "
+                         f"edge, the buildings packed below (default {TOPFREE_SEEDS_DEFAULT}; on top of all the others)")
     ap.add_argument("--zone-seeds", type=int, default=ZONE_SEEDS_DEFAULT, metavar="N",
                     help="N extra seeds, after the usual ones, start from a zoned start engine-rs builds from scratch "
                          "(zones.rs; caps zone_seeds): Fortress lane, harvester fields, one inert block; each gets a "
@@ -7105,6 +7453,15 @@ def main():
     ap.add_argument("--frame-dt", type=float, default=None, metavar="SECS",
                     help="a fixed frame time (Unity's Time.captureDeltaTime set for the harvest, helper/fixeddt.py): "
                          "every simulated frame exactly this long, no jitter, no missed vsyncs; wins over --fps")
+    ap.add_argument("--one-run", choices=["auto", "on", "off"], default="auto",
+                    help="score each candidate on ONE exact harvest (the game's f32 physics, the fixed frame time, the Gold "
+                         "Mine's mean): 5x the trial moves. auto (default): scripted aim with --frame-dt only; hand aim and any "
+                         "other harvest keep the several-run score. notes/deterministic-mode.md")
+    ap.add_argument("--aim-not-written", action="store_true",
+                    help="one-run scoring when the helper cannot write the planned aim into the game (an unknown game build: it "
+                         "clicks): the search confirms its bests on other stocks and the pick is checked on 64 harvests")
+    ap.add_argument("--no-one-run-check", action="store_true",
+                    help="with one-run scoring: no comparison with the 64-harvest check on the final pick")
     ap.add_argument("--frame-rate", default="", metavar="FILE",
                     help="the helper's frame rate: a saved /api/status (or `python3 -m helper status`) JSON, or its "
                          "frame_rate object ({fps, jitter, source}); fps null = unknown")
@@ -7157,7 +7514,8 @@ def main():
         ho["pocket_guard"] = a.pocket_guard and not a.no_pocket_guard
         # the search's own score (engine-rs): a trapped worker's lift left out, cover slots penalised (as the pick)
         ho["trap_bounces"] = 0 if a.no_trap_rules else TRAP_BOUNCES
-        ho["cover_slot_share"] = 0.0 if a.no_trap_rules else SLOT_PENALTY_SHARE
+        # the cover-slot estimate is off (4 Dec): one exact run shows a trapped worker itself (--cover-slot-estimate: on)
+        ho["cover_slot_share"] = SLOT_PENALTY_SHARE if a.cover_slot_estimate and not a.no_trap_rules else 0.0
         ho["min_first_leg"] = a.min_first_leg or 0.0
         for k in RULE_KEYS:
             v = getattr(a, k)
@@ -7191,6 +7549,10 @@ def main():
     ENGINE, why = pick_engine(a.engine)
     if why and a.cmd != "selftest":
         _rust_fallback(why)
+    if ENGINE == "rust" and not a.bench:  # engine-rs's; Python searches several runs
+        set_one_run(a.one_run, check=not a.no_one_run_check, written=not a.aim_not_written)
+    elif a.one_run == "on":
+        raise SystemExit("--one-run on: only engine-rs scores one exact run")
     print(f"search engine: {ENGINE}" + (f" ({why})" if why else "")
           + (f" (benchmark, {RUST_GAP_ENV}=1: without the rules {', '.join(RUST_GAP)}; not a plan to use)"
              if ENGINE == "rust" and RUST_GAP else ""), flush=True)
@@ -7203,7 +7565,9 @@ def main():
     launch = launch_params()
     stage_time("setup")
     base, start, tiles, late = build_start(a)
+    LAUNCH_AT.clear()
     if a.launch_secs is not None:
+        LAUNCH_AT.update(secs=int(a.launch_secs), offline=int(a.offline_secs))
         CONF["opts"]["launch_stock"] = harvest_sim.project_stock(base, SAVE, int(a.launch_secs), int(a.offline_secs))
     plan = bool(late) or any(b.planned for b in start if b.id >= 2000)
     if sim_mode():  # staff every Gold Mine without a worker (built or planned) first: it changes the crew
@@ -7315,6 +7679,23 @@ def main():
         elif a.zone_seeds > 0 and ENGINE == "rust" and not STRATEGY_SEEDS and not a.bench:
             print("note: --zone-seeds: this bxp has no zoned starts (caps zone_seeds); "
                   "the seeds start as before", flush=True)
+        if ENGINE == "rust" and not STRATEGY_SEEDS and not a.bench and a.funnel_seeds > 0 and rust_caps().get("funnel_seeds"):
+            nxt = max(seeds) + 1
+            for k in range(a.funnel_seeds):
+                sd = nxt + k
+                seeds.append(sd)
+                ZONE_SEEDS[sd] = "funnel"
+                mix[sd] = (start, full_launch(launch), f"funnel start {k} (engine-rs zones.rs; the save if it does not fit)")
+                starts[sd] = (mix[sd][0], mix[sd][1])
+        if ENGINE == "rust" and not STRATEGY_SEEDS and not a.bench and a.topfree_seeds > 0 and rust_caps().get("topfree_seeds"):
+            nxt = max(seeds) + 1
+            for k in range(a.topfree_seeds):
+                sd = nxt + k
+                seeds.append(sd)
+                ZONE_SEEDS[sd] = "topfree"
+                mix[sd] = (start, full_launch(launch), f"top block start {k} (engine-rs zones.rs: the empty cells along the top; "
+                                                        f"the save if it does not fit)")
+                starts[sd] = (mix[sd][0], mix[sd][1])
         POLISH_SEEDS.clear()
         if ENGINE == "rust" and not STRATEGY_SEEDS and not a.bench and a.polish_seeds > 0:
             # extra seeds after the others: the save's own layout and launch, annealed at a low temperature; every other
@@ -7343,6 +7724,14 @@ def main():
                 SAVE_EXTRA.add(sd)
                 mix[sd] = (start, full_launch(launch), f"the save (extra seed {k}: --save-starts {a.save_starts})")
                 starts[sd] = (mix[sd][0], mix[sd][1])
+        if ONE_RUN["on"]:
+            stock = (f"the stock projected for the coming harvest ({LAUNCH_AT['secs']} s after the save, {LAUNCH_AT['offline']} of "
+                     f"them closed)" if ONE_RUN["written"] and LAUNCH_AT and rust_caps().get("launch_stock") else
+                     "each tile's median stock (no --launch-secs)")
+            print(f"one-run scoring: each layout on one exact harvest at the planned aim (the game's f32 physics, "
+                  f"{FRAME['dt']!r} s frames, {stock}); "
+                  + ("the aim is written, so no confirmations: the pick ranks by that one run" if ONE_RUN["written"] else
+                     f"the final pick ranks every candidate by its exact scores on {ONE_RUN_DRAWS} stocks"), flush=True)
         a.ruin, a.block_move = min(max(a.ruin, 0.0), 0.5), min(max(a.block_move, 0.0), 0.5)  # leave normal moves
         RUIN["ruin_p"], RUIN["block_p"] = a.ruin, a.block_move
         if ZONE_SEEDS and (a.ruin or a.block_move) and not rust_caps().get("ruin"):
@@ -7400,13 +7789,15 @@ def main():
             return
         if known:
             rows = []
-            print("per seed (score = the search's own; check = 64 harvests over the aim spread, per hour; acceptable "
+            print(f"per seed (score = the search's own; check = {'the one exact run' if exact_aim() else '64 harvests over the aim spread'}, per hour; acceptable "
                   "= every build site reached, no pocket):", flush=True)
             for sd, (L, s, st) in zip(seeds, results):
-                origin = st.get("origin") or mix[sd][2]
+                origin = st.get("origin") or (mix[sd][2] if sd not in ZONE_SEEDS else
+                                              "the save (its named start does not fit this town)")  # review of #167
                 scr = st.get("screened") or []
                 for r in scr:
                     r["label"] = f"seed {sd} (from {origin}): score {r['score']:.1f}"
+                    r["start_kind"] = start_kind(origin)
                 rows += scr
                 s0 = total_score(mix[sd][0], tiles, base, mix[sd][1])[0]
                 okc = [r["check"] for r in scr if r["ok"]]
@@ -7425,7 +7816,10 @@ def main():
                 print(f"  seed {sd}: from {origin}: start {s0:.1f} -> best {s:.1f}; {len(okc)} of {len(scr)} screened "
                       f"bests acceptable" + (f", best acceptable check {max(okc):.1f}" if okc else ""), flush=True)
             for r in known:
-                rows.append({**r, "label": f"earlier: {r['path']}"})
+                rows.append({**r, "label": f"earlier: {r['path']}",
+                             "start_kind": "current layout, unsearched" if r["path"].startswith("current (save)") else "earlier plan, unsearched"})
+            one_run_scores(rows, tiles, base)
+            next_harvest_scores(rows, tiles, base)
             pick, acceptable = pick_final(rows, tiles)
             stage_time("final pick")
             if not acceptable:  # pocket repair on the best candidates that keep every rule but the pocket one
@@ -7449,9 +7843,12 @@ def main():
                                         log=lambda m: print(m, flush=True))
                     if got is not None:
                         L2, a2 = got
-                        fixed.append({**r, **a2, "layout": L2, "label": r["label"] + " + pocket repair"})
+                        fixed.append({**{k: v for k, v in r.items() if k not in ("one_run", "launched", "one_detail", "next_mean", "tie_top")}, **a2, "layout": L2,
+                                      "label": r["label"] + " + pocket repair"})
                 if fixed:
                     rows = rows + fixed
+                    one_run_scores(rows, tiles, base)
+                    next_harvest_scores(rows, tiles, base)
                     pick, acceptable = pick_final(rows, tiles)
                 stage_time("pocket repair")
             if pick is not None and acceptable and any("harv_built" in m for m in model(pick["layout"])["b"]):
@@ -7461,10 +7858,18 @@ def main():
                 print(f"site swap on the pick (up to {t_end - time.time():.0f} s):", flush=True)
                 got = site_swap(pick["layout"], tiles, base, pick["launch"], t_end, log=lambda m: print(m, flush=True))
                 if got:
-                    pick, acceptable = pick_final(rows + [{**pick, **a2, "layout": L2, "label": pick["label"] + " + site swap"}
-                                                          for L2, a2, _ in got], tiles)
+                    swapped = [{**{k: v for k, v in pick.items() if k not in ("one_run", "launched", "one_detail", "next_mean", "tie_top")}, **a2, "layout": L2,
+                                "label": pick["label"] + " + site swap"} for L2, a2, _ in got]
+                    rows = rows + swapped
+                    one_run_scores(rows, tiles, base)
+                    next_harvest_scores(rows, tiles, base)
+                    pick, acceptable = pick_final(rows, tiles)
                 stage_time("site swap")
             write_candidates(rows, pick, a.out)
+            one_run_net(pick, rows, tiles=tiles)
+            start_kind_report(rows, pick, town=os.environ.get("BXP_TOWN"))
+            INCOME.clear()
+            INCOME.update(income_report(pick, rows))
             if pick is None:
                 raise SystemExit(f"NO PLAN: every candidate, the save's own layout included, traps a worker in a pocket "
                                  f"at the {aim_mode()} aim's error ({len(rows)} candidates); nothing is written")
@@ -7577,6 +7982,7 @@ def main():
     out = {"save": paths.rel(a.save, ROOT), "score": best_s, "aim_mode": aim_mode(), "scores": scores, "helper": helper,
            "pocket": pockets, "first_hit": first_hit_target(), "sequence_error": seq_error,
            "launch_exact": launch_exact(launch_best), "aim": aim_d, "staff": CONF["opts"].get("staff") or {},
+           "one_run": ONE_RUN["report"] if ONE_RUN["on"] else None, "income": dict(INCOME) or None,   # one-run scoring's pick and its 64-harvest check
            "frame": {"fps": FRAME["fps"], "jitter": FRAME["jitter"]},  # the frame rate it was scored at (None: engine-rs's default)
            "frame_dt": FRAME["dt"],   # the fixed frame time the plan was scored at (None: the measured frame rate)
            "hut_aim": CONF["opts"].get("hut_aim") or {}, "launch_x_world": m["launch_x"],
@@ -7645,6 +8051,7 @@ def main():
 # the Rust engine does; parity_check --engines rust sets it for its Python subprocesses (buy_next.py)
 if os.environ.get("BXP_SCRIPTED_SPREAD") == "rust":
     use_rust_spread(log=lambda m: None)
+    use_rust_checks()
 
 if __name__ == "__main__":
     main()

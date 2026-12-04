@@ -1,11 +1,16 @@
 // What the optimiser is doing, live: time budget, layouts tried and harvests simulated (with rates over the last few
 // seconds), cores in use, the best score and how it climbed, and which buildings the current best has moved. Every
 // number comes from the engine's own progress reports (engine-rs search -> worker -> local.ts); none is estimated.
-import type { AimMode, MapInfo, SearchProgress } from '../engine';
+import type { AimMode, HandRate, MapInfo, SearchProgress } from '../engine';
 import { num, score } from '../lib/format';
 import { BuildingIcon } from './Icon';
 import { useEffect, useState } from 'preact/hooks';
 import { readyHelper, helperStatus } from '../state';
+
+/** The headline speed-up of one-run scoring, measured (4 Dec, the dev PC, the same search for 60 s on four towns: layouts
+ *  tried per CPU-second with the helper's one exact harvest against aiming by hand): 11.5x on the maintainer's town, 8.6x, 6.7x
+ *  and 3.9x on the others (notes/deterministic-mode.md). */
+export const ONE_RUN_BENCH = 'Measured: up to 11.5x as many layouts tried as aiming by hand in the same time (3.9x to 11.5x on four towns, 4 Dec).';
 
 export interface Sample { t: number; iters: number; harvests: number; best: number }
 
@@ -38,6 +43,13 @@ function Spark({ h, budgetMs }: { h: Sample[]; budgetMs: number }) {
       <circle cx={x(end.t)} cy={y(end.best)} r="3" class="live-spark-dot" />
     </svg>
   );
+}
+
+/** "52,340 layouts tried, 1.8x more than aiming by hand": this search's own count and the rate it was measured at. */
+export function handLine(iters: number, hand: HandRate): string {
+  const x = hand.times >= 10 ? Math.round(hand.times).toString() : hand.times.toFixed(1);
+  const what = Number(x) === 1 ? 'about as many as' : hand.times > 1 ? `${x}x more than` : `${(1 / hand.times).toFixed(1)}x fewer than`;
+  return `${num(iters)} layouts tried, ${what} the same search aiming by hand (${num(hand.byHelper)} against ${num(hand.byHand)} in ${hand.secs.toFixed(1)} s, measured on this computer)`;
 }
 
 /** This PC's CPU use from the helper while a search runs (GET /api/cpu, every 2 s). Nothing without a helper; an
@@ -89,7 +101,7 @@ export function SearchLive({ p, h, running, aim, map }: { p: SearchProgress | nu
       <div class="live-aim">
         <span class="chip">{aim === 'scripted' ? 'Helper aims' : 'Aiming by hand'}</span>
         <span class="muted">
-          {aim === 'scripted' ? 'each layout is scored on one exact harvest' : 'each layout is scored on a spread of hand-aimed harvests'}
+          {aim === 'scripted' ? p?.oneRun ? 'each layout is scored on one exact harvest at the helper\'s aim' : 'each layout is scored on the helper\'s exact launch' : 'each layout is scored on a spread of hand-aimed harvests'}
         </span>
       </div>
 
@@ -125,6 +137,8 @@ export function SearchLive({ p, h, running, aim, map }: { p: SearchProgress | nu
         <div><dt>Cores in use</dt><dd><b>{p?.searches ?? '…'}</b><span>{p?.cores ? `of ${p.cores} cores, one search each` : ''}</span></dd></div>
         <div><dt>Harvests per layout</dt><dd><b>{perLayout != null ? perLayout.toFixed(perLayout >= 10 ? 0 : 1) : '…'}</b><span>{aim === 'scripted' ? 'exact aim' : 'aim spread'}</span></dd></div>
       </dl>
+      {p?.hand ? <p class="live-hand">{handLine(p.iters, p.hand)}</p> : null}
+      {p?.oneRun ? <p class="hint">{ONE_RUN_BENCH}</p> : null}
 
       <div class="live-changed">
         <span class="stat-label">The best so far moves {p?.changed ? `${p.changed.length} building${p.changed.length === 1 ? '' : 's'}` : '…'}</span>

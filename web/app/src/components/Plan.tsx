@@ -3,9 +3,9 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { AimMode, BuildingView, Evaluation, HarvestCheck, MapInfo, Relations } from '../engine';
 import type { MoveStep } from '../engine';
 import { bdef } from '../lib/appdata';
-import { ruleCount, score, signedScore, townOf } from '../lib/format';
+import { score, signedScore, townOf } from '../lib/format';
 import { centre, type AimGuide, type Callout, type Layers } from '../lib/scene';
-import { frameAt, groupOf, type StepGroup } from '../lib/steps';
+import { frameAt, groupOf, groupsDone, saveStep, type StepGroup } from '../lib/steps';
 import { reducedMotion, selected, view } from '../state';
 import { ResIcon, UIIcon } from './Icon';
 import { MapView, PinKey, type Overlays } from './MapView';
@@ -55,87 +55,113 @@ export function useClock(max: number, rate: number): Clock {
   };
 }
 
-// ---------------------------------------------------------------- the step player
+// ---------------------------------------------------------------- the step guide
 
-export function StepPlayer({ map, base, steps, groups, overlays, active, setActive }: {
-  map: MapInfo; base: BuildingView[]; steps: MoveStep[]; groups: StepGroup[]; overlays: Overlays;
-  active: number; setActive: (g: number) => void;
+/** The save's spot of each building that is not where the layout puts it (the helper's check of the save on the game
+ *  PC); the guide works out which step that is. */
+export type SaveCheck = () => Promise<Map<number, [number, number, number]>>;
+
+/** One step at a time: the map lights the building and where it goes and plays the step's moves, a big Next goes on,
+ *  "Step 7 of 31" and a bar show the way, and a few words say why. With the helper: "Check my game" reads the save and
+ *  says which step it is at. */
+export function StepGuide({ map, base, steps, groups, reasons, overlays, active, setActive, check, shortest }: {
+  map: MapInfo; base: BuildingView[]; steps: MoveStep[]; groups: StepGroup[]; reasons: string[]; overlays: Overlays;
+  active: number; setActive: (g: number) => void; check?: SaveCheck | null;
+  /** no order has fewer moves (the engine proved it) */
+  shortest?: boolean;
 }) {
   const clock = useClock(steps.length, reducedMotion.value ? 1000 : 0.85);
+  const n = groups.length;
+  const cur = Math.max(0, Math.min(n, active));
+  const done = cur >= n;
+  // the frame: a step's moves played to just before their end, so the building stays lit where it lands
   const fr = useMemo(() => frameAt(map, base, steps, clock.t), [map, base, steps, clock.t]);
-  const g = groupOf(groups, Math.min(fr.current, steps.length - 1));
-  useEffect(() => { if (g >= 0 && g !== active) setActive(g); }, [g]);
-  // opened: it plays by itself (not with reduced motion, nor when the list asked for a step)
-  useEffect(() => { if (!reducedMotion.value && active <= 0) clock.play(); }, []);
-  // the list asks for a step: jump to its start and play it
-  const req = useRef(active);
+  const endOf = (i: number) => (groups[i] ? groups[i].units[groups[i].units.length - 1] + 0.999 : steps.length);
+  const show = (i: number) => {
+    const g = groups[i];
+    if (!g) { clock.set(steps.length); return; }
+    if (reducedMotion.value) { clock.set(endOf(i)); return; }
+    clock.set(g.units[0]);
+    clock.play(endOf(i));
+  };
+  const [all, setAll] = useState(false);
+  // a step chosen (Next, Back, the list): its moves play; opened, the first plays by itself
+  useEffect(() => { if (!all) show(cur); }, [cur]);
+  // "Play all": the steps follow the clock
   useEffect(() => {
-    if (active === req.current) return;
-    req.current = active;
-    if (active === g) return;
-    const gr = groups[active];
-    if (!gr) return;
-    clock.set(gr.units[0]);
-    if (!reducedMotion.value) clock.play(gr.units[gr.units.length - 1] + 1);
-    else clock.set(gr.units[gr.units.length - 1] + 1);
-  }, [active]);
+    if (!all) return;
+    if (!clock.playing) { setAll(false); setActive(n); return; }
+    const g = groupOf(groups, Math.min(Math.floor(clock.t), steps.length - 1));
+    if (g >= 0 && g !== cur) setActive(g);
+  }, [clock.t, clock.playing, all]);
+  const go = (i: number) => { setAll(false); setActive(Math.max(0, Math.min(n, i))); if (i === cur) show(cur); };
+  const playAll = () => { setAll(true); clock.set(groups[0]?.units[0] ?? 0); clock.play(steps.length); setActive(0); };
 
-  const playGroup = (i: number) => {
-    const gr = groups[i];
-    if (!gr) return;
-    req.current = i;
-    if (reducedMotion.value) { clock.set(gr.units[gr.units.length - 1] + 1); return; }
-    clock.set(gr.units[0]);
-    clock.play(gr.units[gr.units.length - 1] + 1);
+  const [saved, setSaved] = useState<{ busy?: boolean; text?: string; error?: string; to?: number } | null>(null);
+  const runCheck = async () => {
+    if (!check) return;
+    setSaved({ busy: true });
+    try {
+      const r = saveStep(map, base, steps, await check());
+      if (r.done === steps.length) setSaved({ text: 'Your save matches the new layout. All done.', to: n });
+      else if (r.done != null) {
+        const g = groupsDone(groups, r.done);
+        setSaved({ text: g ? `Your save has steps 1 to ${g} done.` : 'Your save is as it was: start at step 1.', to: g });
+      } else {
+        const names = r.off.map((id) => base.find((b) => b.id === id)?.name ?? `building ${id}`);
+        setSaved({ text: `Your save matches no step: ${names[0]}${names.length > 1 ? ` and ${names.length - 1} more` : ''} ${names.length > 1 ? 'are' : 'is'} somewhere else.` });
+      }
+    } catch (e) { setSaved({ error: (e as Error).message }); }
   };
-  const cur = groupOf(groups, Math.min(Math.floor(clock.t), steps.length - 1));
-  const atEnd = clock.t >= steps.length - 1e-6;
-  const next = () => playGroup(atEnd ? 0 : Math.max(0, clock.t > groups[cur]?.units[0] ? cur + 1 : cur));
-  const prev = () => {
-    const i = clock.t > (groups[cur]?.units[0] ?? 0) + 1e-6 ? cur : cur - 1;
-    const gr = groups[Math.max(0, i)];
-    req.current = Math.max(0, i);
-    clock.set(gr ? gr.units[0] : 0);
-  };
+
   const onKey = (e: KeyboardEvent) => {
     if ((e.target as HTMLElement).closest('input, select, textarea')) return;
-    if (e.key === ' ') { clock.toggle(); e.preventDefault(); }
-    if (e.key === 'ArrowRight') { next(); e.preventDefault(); }
-    if (e.key === 'ArrowLeft') { prev(); e.preventDefault(); }
-    if (e.key === 'Home') { clock.set(0); e.preventDefault(); }
-    if (e.key === 'End') { clock.set(steps.length); e.preventDefault(); }
+    if (e.key === 'ArrowRight') { go(cur + 1); e.preventDefault(); }
+    if (e.key === 'ArrowLeft') { go(cur - 1); e.preventDefault(); }
+    if (e.key === 'Home') { go(0); e.preventDefault(); }
+    if (e.key === 'End') { go(n); e.preventDefault(); }
   };
-  const shown = groups[cur];
+  const g = groups[cur];
+  const pct = n ? Math.round((Math.min(cur + (done ? 0 : 1), n) / n) * 100) : 100;
   return (
-    <div class="player" tabIndex={0} onKeyDown={onKey as never} aria-label="Step player. Space plays or pauses, the arrow keys go a step back or forward.">
-      <Scene map={map} buildings={fr.buildings} overlays={{ ...overlays, reach: false, aura: false, covered: false, launch: false }}
-        layers={fr.layers} selected={selected.value} onSelect={(id) => { selected.value = id; }} label="The proposal, move by move" />
-      <div class="transport">
-        <div class="transport-buttons">
-          <button type="button" class="icon-btn" onClick={() => clock.set(0)} aria-label="Back to the start"><UIIcon name="first" /></button>
-          <button type="button" class="icon-btn" onClick={prev} aria-label="Step back"><UIIcon name="prev" /></button>
-          <button type="button" class="icon-btn is-main" onClick={() => clock.toggle()} aria-label={clock.playing ? 'Pause' : 'Play every step'}>
-            <UIIcon name={clock.playing ? 'pause' : 'play'} />
+    <div class="guide" role="group" tabIndex={0} onKeyDown={onKey as never} aria-label="Step by step. The arrow keys go a step back or forward.">
+      <div class="guide-bar">
+        <div class="guide-head">
+          <span class="guide-count" aria-live="polite">{done ? <b>All {n} steps done</b> : <>Step <b>{cur + 1}</b> of {n}</>}</span>
+          <span class="guide-meter" role="progressbar" aria-label="Steps" aria-valuemin={0} aria-valuemax={n} aria-valuenow={done ? n : cur + 1}>
+            <span style={{ width: `${pct}%` }} />
+          </span>
+          {shortest ? <span class="guide-tag" title="No order the game can follow has fewer moves">Fewest moves possible</span> : null}
+        </div>
+        {done ? (
+          <p class="guide-what">Your town now matches the new layout.</p>
+        ) : g ? (
+          <>
+            <p class="guide-what">{g.kind === 'swap' ? <UIIcon name="swap" /> : g.kind === 'turn' ? <UIIcon name="turn" /> : null}{g.text}</p>
+            <p class="guide-why">{reasons[cur]}</p>
+          </>
+        ) : null}
+        <div class="guide-act">
+          <button type="button" class="btn guide-back" disabled={cur === 0} onClick={() => go(cur - 1)}><UIIcon name="prev" /> Back</button>
+          {done
+            ? <button type="button" class="btn btn-primary btn-l guide-next" onClick={() => go(0)}><UIIcon name="first" /> From the start</button>
+            : <button type="button" class="btn btn-primary btn-l guide-next" onClick={() => go(cur + 1)}>{cur + 1 === n ? 'Done' : 'Next'} <UIIcon name="next" /></button>}
+          <button type="button" class="btn btn-quiet" onClick={() => go(done ? n - 1 : cur)}><UIIcon name="reset" /> Show again</button>
+          <button type="button" class="btn btn-quiet guide-play" onClick={() => (all && clock.playing ? (clock.pause(), setAll(false)) : playAll())}>
+            <UIIcon name={all && clock.playing ? 'pause' : 'play'} /> {all && clock.playing ? 'Pause' : 'Play all'}
           </button>
-          <button type="button" class="icon-btn" onClick={next} aria-label="Play the next step"><UIIcon name="next" /></button>
-          <button type="button" class="icon-btn" onClick={() => clock.set(steps.length)} aria-label="Jump to the end"><UIIcon name="last" /></button>
+          {check ? <button type="button" class="btn guide-check" disabled={saved?.busy} onClick={runCheck}><UIIcon name="check" /> {saved?.busy ? 'Reading your save…' : 'Check my game'}</button> : null}
         </div>
-        <div class="scrub">
-          <input type="range" min={0} max={steps.length} step={0.01} value={clock.t} aria-label="Timeline of moves"
-            aria-valuetext={`${Math.floor(clock.t)} of ${steps.length} moves done`}
-            onInput={(e) => clock.set(Number((e.currentTarget as HTMLInputElement).value))} />
-          <div class="ticks" aria-hidden="true">
-            {groups.map((gr, i) => (
-              <span key={i} class={`tick${i === cur ? ' is-cur' : ''}${gr.units[gr.units.length - 1] < clock.t - 0.999 ? ' is-done' : ''}`}
-                style={{ left: `${(gr.units[0] / steps.length) * 100}%`, width: `${(gr.units.length / steps.length) * 100}%` }} />
-            ))}
-          </div>
-        </div>
-        <p class="transport-caption" aria-live="polite">
-          {atEnd ? <><b>Done.</b> All {groups.length} steps, {steps.length} moves.</>
-            : shown ? <><span class="step-no">Step {cur + 1} of {groups.length}</span> {shown.text}</> : null}
-        </p>
+        {saved?.text || saved?.error ? (
+          <p class={`guide-saved${saved.error ? ' error' : ''}`} role="status">
+            {saved.error ?? saved.text}
+            {saved.to != null && saved.to !== cur && saved.to < n ? <> <button type="button" class="btn btn-s" onClick={() => go(saved.to!)}>Go to step {saved.to + 1}</button></> : null}
+            {saved.error ? null : <span class="muted"> The game writes its save now and then: save from the pause menu first.</span>}
+          </p>
+        ) : null}
       </div>
+      <Scene map={map} buildings={fr.buildings} overlays={{ ...overlays, reach: false, aura: false, covered: false, launch: false }}
+        layers={done ? {} : fr.layers} selected={selected.value} onSelect={(id) => { selected.value = id; }} label="The proposal, step by step" />
     </div>
   );
 }
@@ -232,8 +258,8 @@ const RATE_ROWS: [string, string, string][] = [
   ['xp_h', 'xp', 'Bonus XP'], ['bp_h', 'bp', 'Build points'],
 ];
 
-/** What the town makes (gold equivalents an hour, no layout-rule penalties or move costs) in both aim modes, the helper
- *  at its own best launch: the same unit as the strip's headline. */
+/** What the town makes (gold equivalents an hour, no layout-rule penalties or move costs) in both aim modes, each
+ *  layout at its own launch: the same unit as the strip's headline. */
 export interface TownByAim { before: Record<AimMode, number>; after: Record<AimMode, number> }
 
 export function StatStrip({ before, after, moves, steps, aim, town }: {
@@ -246,7 +272,6 @@ export function StatStrip({ before, after, moves, steps, aim, town }: {
   // what the town makes, before and after (no layout-rule penalties: those are counted on their own below)
   const tb = townOf(before.score), ta = townOf(after.score);
   const d = ta - tb;
-  const rb = ruleCount(before.score), ra = ruleCount(after.score);
   // the other aim mode, so both are on the strip, in the headline's unit (what the town makes: the search's totals also
   // take off rule penalties and move costs, which would mix two units on one strip)
   const other: AimMode = (after.sim?.aimMode ?? aim) === 'human' ? 'scripted' : 'human';
@@ -258,13 +283,6 @@ export function StatStrip({ before, after, moves, steps, aim, town }: {
         <span class="stat-pair"><span class="was">{score(tb)}</span><UIIcon name="next" size={12} /><b>{score(ta)}</b></span>
         <span class={`stat-delta ${d >= 0 ? 'is-up' : 'is-down'}`}>{signedScore(d)}{after.econ ? ' gold eq.' : ''}</span>
       </div>
-      {ra ? (
-        <div class="stat" title={(after.score.rules ?? []).map((r) => r.text).join('\n') || 'Every layout rule is met'}>
-          <span class="stat-label">Layout rules not met</span>
-          <span class="stat-pair"><span class="was">{rb}</span><UIIcon name="next" size={12} /><b>{ra}</b></span>
-          <span class={`stat-delta ${ra <= rb ? 'is-up' : 'is-down'}`}>{ra === rb ? 'same' : ra < rb ? `${rb - ra} fixed` : `${ra - rb} more`}</span>
-        </div>
-      ) : null}
       {hb != null && ha != null ? (
         <div class="stat">
           <span class="stat-label">{other === 'human' ? 'If you aim by hand' : 'With the helper aiming'}</span>

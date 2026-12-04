@@ -26,7 +26,7 @@ export function Start() {
   const readFile = async (f: File | undefined | null) => {
     if (!f) return;
     // A save opened from any picker is Manual: hand aim, never the helper's scripted aim.
-    setPlayMode('manual');
+    setPlayMode('manual', false); // (not a choice of who aims: a helper that connects later still aims)
     await loadSave(new Uint8Array(await f.arrayBuffer()), f.name);
     if (!loadError.value) endDemo();
   };

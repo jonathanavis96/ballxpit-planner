@@ -28,6 +28,10 @@ pub trait Scorer {
     fn check(&mut self, _l: &[Bld], _base: &[Bld], _launch: Option<&Launch>) -> Option<f64> {
         None
     }
+    /// One-run scoring: score at draw k from now on (ScoreCtx.draw). false: this scorer has none.
+    fn set_draw(&mut self, _k: u32) -> bool {
+        false
+    }
     /// The search accepted the last scored state (a scorer that reuses runs keeps them).
     fn accept(&mut self) {}
     /// True when total(subset) screens on reused runs (FastScore with the run cache).
@@ -99,6 +103,13 @@ pub struct Tune {
     pub mv: LaunchMoveFn,
 }
 
+/// The epochs of a one-run search (AnnealOpts.draw_every), moves: 0 (none) when scores are means of several runs. 500: the
+/// best or near the best of 50 to 2,000 on four towns (4 Dec).
+pub fn draw_every(_ctx: &crate::score::ScoreCtx) -> u64 {
+    // helper aim (4 Dec): the one exact run at the planned aim is the harvest; no confirmations on other stocks
+    0
+}
+
 pub struct AnnealOpts {
     pub seed: u32,
     pub iters: Option<u64>,
@@ -123,11 +134,15 @@ pub struct AnnealOpts {
     /// the check-best back as one more of `bests` (noise study, 3 Dec: the search's 8-run score ranks a packed town's
     /// states differently from the 64-run check). 0: off.
     pub check_every: u64,
+    /// One-run scoring (Scorer::set_draw): walk this many moves on one draw's exact run, then score the best state found on
+    /// it and the incumbent on `draw_runs` other draws each (as launched) and keep the better as the next start. 0: off.
+    pub draw_every: u64,
+    pub draw_runs: u32,
 }
 
 impl Default for AnnealOpts {
     fn default() -> Self {
-        AnnealOpts { seed: 1, iters: None, seconds: None, t0: 30.0, t1: 0.3, movable: None, progress_ms: 250.0, abort: None, tune: None, screen: None, keep_bests: 0, repair: None, keep_clean: 0, ruin: None, check_every: 0 }
+        AnnealOpts { seed: 1, iters: None, seconds: None, t0: 30.0, t1: 0.3, movable: None, progress_ms: 250.0, abort: None, tune: None, screen: None, keep_bests: 0, repair: None, keep_clean: 0, ruin: None, check_every: 0, draw_every: 0, draw_runs: 16 }
     }
 }
 
@@ -435,8 +450,92 @@ pub fn anneal<'s>(
             }
         }
     };
+    // one-run scoring (AnnealOpts.draw_every): the incumbent state, the sum and count of its as-launched scores, the draws used
+    let epochs = opts.draw_every > 0 && scorer.set_draw(0);
+    let mut inc: (Vec<Bld>, Option<Launch>) = (cur.clone(), launch.clone());
+    let (mut inc_sum, mut inc_n, mut draw, mut ep_end) = (0.0f64, 0u32, 1u32, opts.draw_every);
+    if epochs {
+        bests.clear(); // (the start's one-run score is no as-launched score)
+    }
+    // put the walk on another state: its buildings, launch and occupancy (the scorer told of every building that moved)
+    macro_rules! go_to {
+        ($b:expr, $l:expr) => {{
+            let (b, l): (&Vec<Bld>, &Option<Launch>) = ($b, $l);
+            let ch: Vec<usize> = (0..cur.len()).filter(|&k| (cur[k].x, cur[k].y, cur[k].rot) != (b[k].x, b[k].y, b[k].rot)).collect();
+            for &k in &ch {
+                lift(&mut owner, &cm, k);
+            }
+            for &k in &ch {
+                (cur[k].x, cur[k].y, cur[k].rot) = (b[k].x, b[k].y, b[k].rot);
+                cm[k] = mask(tix[k], cur[k].x, cur[k].y, cur[k].rot);
+            }
+            for &k in &ch {
+                drop_(&mut owner, &cm, k);
+            }
+            launch = l.clone();
+            if let Some(nl) = &launch {
+                scorer.set_launch(nl);
+            }
+            scorer.update(&cur, &ch);
+        }};
+    }
+    // the end of an epoch: the epoch's best state against the incumbent, each on the same fresh draws
+    macro_rules! epoch {
+        () => {{
+            let runs = opts.draw_runs.max(1);
+            let new = best_s.is_finite() && (best.iter().zip(&inc.0).any(|(a, b)| (a.x, a.y, a.rot) != (b.x, b.y, b.rot)) || best_l.as_ref().map(|l| (l.x, l.aim, l.order.clone())) != inc.1.as_ref().map(|l| (l.x, l.aim, l.order.clone())));
+            let cand = (best.clone(), best_l.clone());
+            let mean = |sc: &mut Box<dyn Scorer + 's>, at: &[Bld], d0: u32| -> f64 {
+                let mut t = 0.0;
+                for d in d0..d0 + runs {
+                    sc.set_draw(d);
+                    t += sc.total(at, None);
+                    sc.accept();
+                }
+                t / runs as f64
+            };
+            let d0 = draw;
+            draw += runs;
+            go_to!(&inc.0.clone(), &inc.1.clone());
+            let a = mean(&mut scorer, &cur, d0);
+            inc_sum += a * runs as f64;
+            inc_n += runs;
+            if new {
+                go_to!(&cand.0, &cand.1);
+                let b = mean(&mut scorer, &cur, d0);
+                if b > a && b > inc_sum / inc_n as f64 - 1e-9 {
+                    // the walk keeps the launch rule and the guard's word for every state it called a best
+                    inc = cand;
+                    inc_sum = b * runs as f64;
+                    inc_n = runs;
+                    keep_best(&mut bests, &inc.0, b, &inc.1);
+                    keep_clean(scorer.as_ref(), &inc.0, b, &inc.1);
+                } else {
+                    go_to!(&inc.0.clone(), &inc.1.clone());
+                }
+            }
+            scorer.set_draw(draw);
+            draw += 1;
+            cur_s = scorer.total(&cur, None);
+            scorer.accept();
+            best = cur.clone();
+            best_s = cur_s;
+            best_l = launch.clone();
+        }};
+    }
+    if epochs {
+        scorer.set_draw(draw);
+        draw += 1;
+        cur_s = scorer.total(&cur, None);
+        scorer.accept();
+        best_s = cur_s;
+    }
     let mut temp = t0;
     loop {
+        if epochs && i >= ep_end {
+            epoch!();
+            ep_end = i + opts.draw_every;
+        }
         let el = now_ms() - t_start;
         let mut frac = 0.0;
         if let Some(it) = opts.iters {
@@ -458,7 +557,7 @@ pub fn anneal<'s>(
             last_report = el;
             on_progress(&AnnealProgress {
                 iters: i,
-                best: best_s,
+                best: if epochs && inc_n > 0 { inc_sum / inc_n as f64 } else { best_s },
                 current: cur_s,
                 elapsed_ms: el,
                 temperature: temp,
@@ -487,12 +586,16 @@ pub fn anneal<'s>(
                 cur_s = s;
                 cur_scr = s3;
                 scorer.accept();
-                keep_clean(scorer.as_ref(), &cur, s, &launch);
+                if !epochs {
+                    keep_clean(scorer.as_ref(), &cur, s, &launch);
+                }
                 if s > best_s && !scorer.traps(&cur, launch.as_ref()) {
                     best_s = s;
                     best = cur.clone();
                     best_l = launch.clone();
-                    keep_best(&mut bests, &best, best_s, &best_l);
+                    if !epochs {
+                        keep_best(&mut bests, &best, best_s, &best_l);
+                    }
                 }
             } else {
                 launch = Some(old_l.clone());
@@ -801,6 +904,13 @@ pub fn anneal<'s>(
             }
             scorer.update(&cur, &moved);
         }
+    }
+    if epochs {
+        epoch!();
+        best = inc.0.clone();
+        best_l = inc.1.clone();
+        best_s = inc_sum / inc_n as f64;
+        scorer.set_draw(0);
     }
     if opts.check_every > 0 && best_s != checked_s {
         check_best(&mut scorer, &best, best_s, &best_l, &mut cbest, &mut n_checks);

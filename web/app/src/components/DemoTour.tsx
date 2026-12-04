@@ -37,7 +37,7 @@ function copy(s: DemoStep, auto: boolean): { title: string; body: ComponentChild
     };
     case 'steps': return {
       title: 'The moves, step by step',
-      body: <>Each move in an order the game can follow, so no building lands on another. Play them, or pick one from the list.</>,
+      body: <>The shortest order the game can follow, one step at a time: press Next, or pick a step from the list.</>,
     };
     case 'harvest': return {
       title: 'The harvest, replayed on both towns',

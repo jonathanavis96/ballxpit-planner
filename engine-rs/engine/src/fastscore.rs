@@ -616,6 +616,10 @@ impl<'a> Scorer for FastScore<'a> {
             crate::score::total_score(self.ctx, l, self.tiles, base, &ln).0
         }))
     }
+    fn set_draw(&mut self, k: u32) -> bool {
+        self.ctx.draw.set(k);
+        self.ctx.det()
+    }
     fn update(&mut self, l: &[Bld], idxs: &[usize]) {
         self.update_impl(l, idxs);
     }

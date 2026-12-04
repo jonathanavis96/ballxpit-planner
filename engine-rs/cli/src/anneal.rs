@@ -52,10 +52,10 @@ use std::time::Instant;
 
 /// `bxp caps`: {"protocol", "rules", "multi_seed", "strategy_seeds", "frame_rate"} (layout.rust_engine_problem asks
 /// before choosing Rust). frame_rate: the request's opts fps / frame_jitter are scored with (ScoreCtx.fps); frame_dt:
-/// opts frame_dt, a fixed frame time (ScoreCtx.frame_dt).
+/// opts frame_dt, a fixed frame time (ScoreCtx.frame_dt). one_run: opts deterministic in the game's f32, and `bxp rescore`.
 pub(crate) fn cmd_caps() -> i32 {
     println!("{}", json!({"protocol": PROTOCOL, "rules": RULES, "multi_seed": true, "strategy_seeds": seed_hook::AVAILABLE, "named_seeds": seed_hook::AVAILABLE,
-        "frame_rate": true, "frame_dt": true, "sim": true, "zone_seeds": seed_hook::AVAILABLE, "ruin": true, "seed_temp": true, "preview": 1}));
+        "frame_rate": true, "frame_dt": true, "one_run": true, "sim": true, "zone_seeds": seed_hook::AVAILABLE, "funnel_seeds": seed_hook::AVAILABLE, "topfree_seeds": seed_hook::AVAILABLE, "launch_stock": true, "ruin": true, "seed_temp": true, "preview": 1}));
     0
 }
 
@@ -162,6 +162,25 @@ pub(crate) fn ctx_of(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, o: &Value
         ctx.runs_override.set(Some((n as usize, n as usize))); // simulated runs per score
     }
     ctx.deterministic = o.get("deterministic").and_then(|x| x.as_bool()).unwrap_or(false); // one exact harvest
+    if let Some(m) = o.get("launch_stock").and_then(|x| x.as_object()) {
+        // {building id: units}: the coming harvest's stock for one-run scoring (ScoreCtx.launch_stock)
+        let ls: std::collections::HashMap<i64, i32> =
+            m.iter().filter_map(|(k, v)| Some((k.parse().ok()?, v.as_f64()?.trunc() as i32))).collect();
+        ctx.launch_stock = Some(std::sync::Arc::new(ls.into_iter().collect()));
+    }
+    if let (None, Some(secs)) = (&ctx.launch_stock, o.get("launch_secs").and_then(|x| x.as_f64())) {
+        // the stock projected for the coming harvest (harvest_sim.project_stock in Rust: equal to the game's on 122 of 122
+        // tiles): `launch_secs` town seconds after the save, `offline_secs` of them with the game closed
+        let off = o.get("offline_secs").and_then(|x| x.as_f64()).unwrap_or(0.0).max(0.0) as i64;
+        let secs = secs.max(0.0) as i64;
+        let l0 = bxp_engine::geometry::town_from_save(town, &[]);
+        let stage: Vec<bool> = l0.iter().map(|b| !b.planned).collect();
+        let plan = bxp_engine::towntick::idle_plan(gd, &l0, town, Some(&stage), &std::collections::BTreeMap::new());
+        let mut st = bxp_engine::towntick::TownTimers::from_save(&plan, &l0, town);
+        bxp_engine::towntick::project(&plan, &mut st, secs, off.min(secs));
+        let ls: std::collections::HashMap<i64, i32> = plan.tiles.iter().map(|t| (l0[t.i].id, st.held[t.i])).collect();
+        ctx.launch_stock = Some(std::sync::Arc::new(ls.into_iter().collect()));
+    }
     ctx.wedge = o.get("wedge").and_then(|x| x.as_bool()).unwrap_or(false); // the wedge prototype (wedge.rs)
     ctx
 }
@@ -222,6 +241,8 @@ fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog
             t1: f("t1").filter(|t| *t > 0.0).unwrap_or(AnnealOpts::default().t1),
             // the noise study (3 Dec): re-check the best state on the 64-run check every N iterations (opts check_every)
             check_every: o.get("check_every").and_then(|x| x.as_u64()).unwrap_or(0),
+            draw_every: if ctx.det() { o.get("draw_every").and_then(|x| x.as_u64()).unwrap_or(0) } else { 0 },
+            draw_runs: o.get("draw_runs").and_then(|x| x.as_u64()).unwrap_or(16) as u32,
             ruin: {
                 // ruin-and-recreate moves (zones.rs): the request's ruin_p / block_p (a seed's own opts override)
                 let p = |k: &str| o.get(k).or_else(|| rq.get(k)).and_then(|x| x.as_f64()).unwrap_or(0.0);
@@ -352,6 +373,114 @@ fn named_specs(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, specs: &mut [Va
         }
         Err(e) => say(format!("note: named strategy seeds off: {e}; those seeds start from the request's start")),
     }
+}
+
+/// `bxp rescore --request FILE`: layouts scored the two ways (layout.py's one-run final pick and its 64-run check). The
+/// request is `bxp anneal`'s ({save, opts, values, launch, save_launch, base, tiles}) plus "items": [{"layout": [building],
+/// "launch"}], "aim_err_deg": [degree] and "jobs". Prints {"rows": [{"one_run": the one-run score (opts deterministic) at the
+/// launch, "aim": [the one-run score at the launch turned by each aim_err_deg], "check":
+/// the several-run score on the request's check_runs harvests over the aim spread (null: none asked)}]}.
+pub(crate) fn cmd_rescore(args: &[String]) -> i32 {
+    let gd = game_data();
+    let rq = read_json(opt(args, "--request").expect("--request FILE"));
+    let town = Arc::new(Town::from_value(read_json(rq["save"].as_str().unwrap())).unwrap());
+    let base = blds_of(&rq["base"]);
+    let tiles: Tiles = rq["tiles"].as_array().unwrap().iter().map(|t| tkey(t[0].as_i64().unwrap(), t[1].as_i64().unwrap())).collect();
+    let errs: Vec<f64> = rq["aim_err_deg"].as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).collect()).unwrap_or_default();
+    let ctx = |launch: &Launch, set: &[(&str, Value)]| -> ScoreCtx {
+        let mut o = rq["opts"].as_object().cloned().unwrap_or_default();
+        for (k, v) in set {
+            o.insert((*k).into(), v.clone());
+        }
+        ctx_of(&gd, &town, &rq, &Value::Object(o), launch)
+    };
+    let value = |c: &ScoreCtx, l: &[Bld], launch: &Launch| bxp_engine::score::total_score(c, l, &tiles, &base, launch).0;
+    let check_runs = rq["check_runs"].as_u64().unwrap_or(0); // 0: no check (the caller has its own)
+    let items = rq["items"].as_array().cloned().unwrap_or_default();
+    let jobs = (rq["jobs"].as_u64().unwrap_or(1) as usize).clamp(1, items.len().max(1));
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(jobs).build().unwrap();
+    let rows: Vec<Value> = pool.install(|| {
+        items
+            .par_iter()
+            .with_max_len(1)
+            .map(|it| {
+                let l = blds_of(&it["layout"]);
+                let launch = launch_of(&it["launch"]);
+                let t0 = launch.aim[1].atan2(launch.aim[0]);
+                let one = ctx(&launch, &[("deterministic", json!(true))]);
+                let aim: Vec<f64> = errs
+                    .iter()
+                    .map(|e| {
+                        let t = t0 + e.to_radians();
+                        value(&one, &l, &Launch { aim: [t.cos(), t.sin()], ..launch.clone() })
+                    })
+                    .collect();
+                let check = (check_runs > 0).then(|| {
+                    let set = [("deterministic", json!(false)), ("check_runs", json!(check_runs)), ("reuse", json!(false))];
+                    value(&ctx(&launch, &set), &l, &launch)
+                });
+                let hc = (check_runs > 0).then(|| {
+                    let c = ctx(&launch, &[("deterministic", json!(false))]);
+                    bxp_engine::sim::harvest_check(&c, &l, &tiles, &launch, false, check_runs as usize, bxp_engine::sim::CHECK_SEED, None).to_json()
+                });
+                let metrics = (check_runs > 0).then(|| {
+                    let set = [("deterministic", json!(false)), ("check_runs", json!(check_runs)), ("reuse", json!(false))];
+                    let r1 = bxp_engine::score::total_score(&ctx(&launch, &set), &l, &tiles, &base, &launch).1;
+                    Value::Object(r1.metrics.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                });
+                // the one exact run itself: its score, bounces per building (Gold Mines' paying hits) and income metrics
+                let (one_run, r_one, _) = bxp_engine::score::total_score(&one, &l, &tiles, &base, &launch);
+                let one_detail = json!({
+                    "bounces": r_one.harvest.as_ref().map(|h| h.bounces.clone()),
+                    "gold": r_one.harvest.as_ref().map(|h| h.gold),
+                    "collected": r_one.harvest.as_ref().map(|h| h.collected.clone()),
+                    "metrics": Value::Object(r_one.metrics.iter().map(|(k, v)| (k.clone(), v.clone())).collect()),
+                });
+                let mut runs: Vec<Value> = Vec::new();
+                let stock: Vec<f64> = (0..rq["stock_draws"].as_u64().unwrap_or(0) as u32)
+                    .map(|k| {
+                        one.draw.set(1_000_000 + k);
+                        let (v, r1, _) = bxp_engine::score::total_score(&one, &l, &tiles, &base, &launch);
+                        one.draw.set(0);
+                        if let Some(h) = &r1.harvest {
+                            runs.push(json!({"bounces": h.bounces, "gold": h.gold, "collected": h.collected, "bp": h.bp}));
+                        }
+                        v
+                    })
+                    .collect();
+                // the next harvests (request "next_harvests": n; one-run scoring with a launch stock only): each one exact run at
+                // the stock the one before leaves, projected 600 world s on (the harvest refresh), the town's idle tick included;
+                // the final pick breaks a near tie on them (Director, 4 Dec: the pick that stays best, not a 0.1 % winner)
+                let mut next: Vec<f64> = Vec::new();
+                let nh = rq["next_harvests"].as_u64().unwrap_or(0) as usize;
+                if let (true, Some(ls0), Some(h0)) = (nh > 0 && one.det(), one.launch_stock.clone(), r_one.harvest.clone()) {
+                    let mut c = ctx(&launch, &[("deterministic", json!(true))]);
+                    let stage: Vec<bool> = l.iter().map(|b| !b.planned).collect();
+                    let plan = bxp_engine::towntick::idle_plan(&gd, &l, &town, Some(&stage), &std::collections::BTreeMap::new());
+                    let mut cur: std::collections::HashMap<i64, i32> = ls0.iter().map(|(k, v)| (*k, *v)).collect();
+                    let mut took: Vec<f64> = h0.took.clone();
+                    for _ in 0..nh {
+                        let mut st = bxp_engine::towntick::TownTimers::from_save(&plan, &l, &town);
+                        for t in &plan.tiles {
+                            let h = cur.get(&l[t.i].id).copied().unwrap_or(st.held[t.i]);
+                            st.held[t.i] = (h - took.get(t.i).copied().unwrap_or(0.0).round() as i32).max(0);
+                        }
+                        bxp_engine::towntick::project(&plan, &mut st, 600, 0);
+                        cur = plan.tiles.iter().map(|t| (l[t.i].id, st.held[t.i])).collect();
+                        c.launch_stock = Some(std::sync::Arc::new(cur.iter().map(|(k, v)| (*k, *v)).collect()));
+                        c.clear_caches();
+                        let (v, r, _) = bxp_engine::score::total_score(&c, &l, &tiles, &base, &launch);
+                        next.push(v);
+                        let Some(h) = r.harvest.as_ref() else { break };
+                        took = h.took.clone();
+                    }
+                }
+                json!({"one_run": one_run, "one": one_detail, "next": next, "stock": stock, "stock_runs": runs, "aim": aim, "check": check, "harvest_check": hc, "metrics": metrics})
+            })
+            .collect()
+    });
+    println!("{}", json!({"rows": rows}));
+    0
 }
 
 fn panic_text(e: &(dyn std::any::Any + Send)) -> String {

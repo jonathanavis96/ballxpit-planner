@@ -4,9 +4,9 @@ import { useEffect, useMemo, useState } from 'preact/hooks';
 import { engine } from '../engine';
 import type { Evaluation, MoveOrder, MoveStep, SearchProgress } from '../engine';
 import { MetricTable } from '../components/Score';
-import { SearchLive, type Sample } from '../components/SearchLive';
+import { SearchLive, handLine, type Sample } from '../components/SearchLive';
 import { Legend } from '../components/Legend';
-import { BeforeAfter, gainCallouts, StatStrip, StepList, StepPlayer, Tabs, type TownByAim } from '../components/Plan';
+import { BeforeAfter, gainCallouts, StatStrip, StepGuide, StepList, Tabs, type TownByAim } from '../components/Plan';
 import { AimSwitch, GuideLegend, HarvestReplayView, NOW_LABEL, newLabel, townByAimOf } from '../components/Replay';
 import { Scene, SimWait, Stage } from '../components/Stage';
 import { BuildingIcon, UIIcon } from '../components/Icon';
@@ -15,8 +15,9 @@ import { signedScore, townOf, when } from '../lib/format';
 import { aimGuide, evaluateOnce, harvestFor, type HarvestBundle } from '../lib/replay';
 import { useAsync } from '../lib/useAsync';
 import { forgetFound } from '../lib/foundStore';
-import { groupSteps } from '../lib/steps';
-import { aimMode, econ, evaluation, keptFound, map, noReserve, proposal, proposalLaunch, reducedMotion, runSearch, saveLayout, scaffold, scoreOpts, optimiseTab, scoring, searching, searchScoreOpts, selected, showKeptFound, simFps, stopSearch, town } from '../state';
+import { groupSteps, stepReasons } from '../lib/steps';
+import { savePositions } from '../lib/saveCheck';
+import { aimMode, econ, evaluation, keptFound, map, noReserve, proposal, proposalLaunch, reducedMotion, runSearch, saveLayout, scaffold, scoreOpts, optimiseTab, readyHelper, scoring, searching, searchScoreOpts, selected, showKeptFound, simFps, stopSearch, town } from '../state';
 import { LaunchPanel } from '../components/Launch';
 import { ResultActions } from '../components/ResultActions';
 import { BuildingPicker } from '../components/BuildingPicker';
@@ -251,6 +252,10 @@ export function Optimise() {
   const seq = { value: order && order.for === prop ? order.value : null };
   const steps: MoveStep[] = useMemo(() => seq.value?.steps ?? [], [seq.value]);
   const groups = useMemo(() => groupSteps(m, steps), [m, steps]);
+  const reasons = useMemo(() => stepReasons(m, steps, groups), [m, steps, groups]);
+  // "Check my game": the helper reads the save on the game PC (read-only)
+  const hp = readyHelper.value;
+  const check = useMemo(() => (hp && prop ? () => savePositions(hp, m, prop.layout) : null), [hp, prop, m]);
 
   // one traced harvest each, both aim scores and the aim report. Neither depends on the aim mode (harvestFor): switching
   // "By hand" / "Helper aims" only changes which of the two is marked, so it is not in the keys
@@ -259,16 +264,16 @@ export function Optimise() {
   const repAfter = useAsync<HarvestBundle>(() => (prop ? harvestFor(prop.layout, prop.planned, { ...opts, launch: prop.launch, staff: prop.evaluation.sim?.staff }, town.value) : null), [prop, simFps.value]);
 
   const saveEval = useAsync<Evaluation>(() => (prop ? evaluateOnce(saveLayout(), [], { ...scoreOpts(), launch: undefined, staff: undefined }, town.value) : null), [prop, simFps.value]);
-  // what the town makes in both aims, now and proposed (the helper at its own best launch): the headline's unit, for the
+  // what the town makes in both aims, now and proposed (each layout at its own launch): the headline's unit, for the
   // strip's other-aim figure and the title's two aims. The aim view's scores are the search's totals, which also take
   // off layout-rule penalties and the cost of each move.
   const townByAim = useAsync<TownByAim>(() => {
     const b = repBefore.value?.aim, a = repAfter.value?.aim;
     if (!prop || !b || !a) return null;
-    // both layouts at the proposal's launch and staff, as the headline scores them (pe.save); the helper at each
-    // layout's own best launch
+    // each layout at its own launch, in both aims: the save at its saved launch, the proposal at the search's launch
+    // and staff (the headline's figures; one number per aim mode on every page)
     const o = { ...opts, launch: prop.launch, staff: prop.evaluation.sim?.staff };
-    return Promise.all([townByAimOf(b, saveLayout(), [], o, town.value), townByAimOf(a, prop.layout, prop.planned, o, town.value)])
+    return Promise.all([townByAimOf(b, saveLayout(), [], opts, town.value), townByAimOf(a, prop.layout, prop.planned, o, town.value)])
       .then(([before, after]) => ({ before, after }));
   }, [repBefore.value, repAfter.value]);
   const hb = repBefore.value?.view.check[aimMode.value], ha = repAfter.value?.view.check[aimMode.value];
@@ -340,6 +345,7 @@ export function Optimise() {
       <header class="proposal-head">
         <div class="proposal-title">
           {prop.stopped ? <p class="muted">Stopped early: the best layout found until then.</p> : null}
+          {prop.hand ? <p class="muted">{handLine(prop.iters, prop.hand)}</p> : null}
           <h1 tabIndex={-1}>{better <= 0.05 ? 'Nothing better turned up this time'
             : gain == null && !saveEval.error ? 'Comparing with your town now…'
             : gain != null && gain > 0.05 ? <>A better town: <span class="up">{signedScore(gain)}</span> {pe.econ ? 'gold equivalents an hour' : 'points'}</>
@@ -362,7 +368,8 @@ export function Optimise() {
             !seq.value ? <p class="muted pad">Working out an order of moves the game can follow…</p> : (
               <>
                 {!seq.value.ok ? <p class="warn-bar" role="status">{seq.value.error}</p> : null}
-                <StepPlayer map={m} base={m.buildings} steps={steps} groups={groups} overlays={overlays.value} active={active} setActive={setActive} />
+                {groups.length ? <StepGuide map={m} base={m.buildings} steps={steps} groups={groups} reasons={reasons} overlays={overlays.value} active={active} setActive={setActive} check={check} shortest={seq.value?.shortest} />
+                  : <p class="muted pad">Nothing moves.</p>}
               </>
             )
           ) : tab.value === 'aim' ? (

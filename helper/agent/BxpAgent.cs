@@ -292,6 +292,7 @@ public static class BxpAgent {
   }
 
   static void Cleanup() {
+    AwCleanup();   // the input device back to the mouse, when an aim write was interrupted (below)
     CapCleanup();  // first: the game's frame time back to its own (fixed frame time, below)
     try { if (Rec != null && !Rec.HasExited) { StopRec(3000); } } catch { }
     try { MemStopAndClose(); } catch { }
@@ -582,6 +583,7 @@ public static class BxpAgent {
       case "mem_trace_start": return MemTraceStart(q, r);
       case "mem_trace_stop": return MemTraceStop(q, r);
       case "capture_dt": return CaptureDt(q, r);
+      case "aim_write": return AimWrite(q, r);
       case "rec_start": return RecStart(q, r);
       case "rec_stop": {
         if (Rec == null) throw new Exception("not recording");
@@ -871,8 +873,10 @@ public static class BxpAgent {
     {"LEFT", 0x25}, {"UP", 0x26}, {"RIGHT", 0x27}, {"DOWN", 0x28}, {"A", 0x41}, {"D", 0x44}, {"E", 0x45},
     {"ESCAPE", 0x1B}, {"ENTER", 0x0D}, {"SPACE", 0x20} };
   static void Key(string k, bool up) {
-    byte c = VK[k]; byte sc = (byte)MapVirtualKey(c, 0); uint fl = 0;
-    if (k == "LEFT" || k == "UP" || k == "RIGHT" || k == "DOWN") fl = 1; if (up) fl |= 2;
+    KeyVk(VK[k], up, k == "LEFT" || k == "UP" || k == "RIGHT" || k == "DOWN");
+  }
+  static void KeyVk(byte c, bool up, bool extended) {
+    byte sc = (byte)MapVirtualKey(c, 0); uint fl = extended ? 1u : 0u; if (up) fl |= 2;
     if (up) PreUp(); else PreInput();  // a key up always follows its key down
     keybd_event(c, sc, fl, UIntPtr.Zero); PostInput();
   }
@@ -1966,5 +1970,225 @@ public static class BxpAgent {
   }
   static void CapCleanup() {
     lock (CapLock) { CapExiting = true; if (CapOrig != null) { try { CapRestore("agent exit", new Dictionary<string, object>()); } catch (Exception e) { Log("capture_dt: restore at exit failed: " + e.Message); } } }
+  }
+
+  // ---- the launch at an exact aim (helper/aimwrite.py, notes/aim-write.md): the second approved write into the game
+  // (4 Dec 05:5x; for every helper, 06:1x). Two fields, only between a Shoot key's press and its release:
+  // InputMgr.LastControlType (+0x28) = 1 (gamepad: BasePlayer.MyUpdate then leaves the aim alone) and BasePlayer._lastAimDir
+  // (+0x3C, two floats). Pressing a keyboard key after the mouse makes the game write LastControlType 0 itself (only when the
+  // last active device changes), so the order is: rehearse (write, see that it holds, the preview enabled), key down, write
+  // again, see that it holds, key up (the launch: MyUpdate calls LaunchWorkers(_lastAimDir) on Shoot's release), then
+  // LastControlType back to 0. Every object is resolved and class-checked each time, every write read back; on a failure
+  // with the key down Escape leaves harvest mode before the key goes up, so nothing is launched. Only in the exact game build the layout was made from
+  // (GameAssembly.dll's PE timestamp and image size). What cannot be confirmed before any key is AimUnconfirmed (the mouse
+  // click launches instead); a stop of another kind before any key is AimStop; after the key it is AimPressed.
+  static readonly object AwLock = new object();
+  static bool AwOn; static int AwPid; static DateTime AwStart; static byte AwDown;   // type 1 written and not put back; the key held
+  const int AwTypeOff = 0x28, AwAimOff = 0x3C;
+  static readonly List<string> AwLog = new List<string>();
+  static void AwNote(string s) { Log("aim_write: " + s); AwLog.Add(DateTime.Now.ToString("HH:mm:ss.fff") + " " + s); }
+
+  // like Singleton / Expect but without MemNames (the trace's threads may be using it)
+  static string AwClass(long obj) { return CStr(Ptr(Ptr(obj) + L("klass_name")), 64); }
+  static long AwSingleton(string cls) {
+    long klass = Ptr(MemGA + LL("slot_" + cls));
+    string n = CStr(Ptr(klass + L("klass_name")), 64);
+    if (n != cls) throw new Exception("slot_" + cls + " points at class " + n);
+    long inst = Ptr(Ptr(klass + L("klass_static")));
+    if (inst == 0) throw new Exception(cls + ".I is null");
+    n = AwClass(inst); if (n != cls) throw new Exception(cls + ".I is a " + n);
+    return inst;
+  }
+  public class AimUnconfirmed : Exception { public AimUnconfirmed(string m) : base(m) { } }
+  public class AimStop : Exception { public AimStop(string m) : base(m) { } }
+  public class AimPressed : Exception { public AimPressed(string m) : base(m) { } }
+  static void AwBuild() {  // the game's own GameAssembly.dll is the one the layout was made from
+    var b = MemRead(MemGA, 0x1000); int pe = I(b, 0x3c);
+    if (pe < 0 || pe > 0xf00 || I(b, pe) != 0x4550) throw new Exception("GameAssembly.dll has no PE header");
+    uint ts = BitConverter.ToUInt32(b, pe + 8), img = BitConverter.ToUInt32(b, pe + 80);
+    if (ts != (uint)LL("ga_timestamp") || img != (uint)LL("ga_image"))
+      throw new Exception("this game build (" + ts.ToString("X") + ", " + img.ToString("X") + ") is not the one this helper knows");
+  }
+  class AwObj { public long Mgr, Pl, Im, Bp, Tm; }
+  static AwObj AwFind() {
+    var o = new AwObj(); o.Mgr = AwSingleton("BaseMgr"); o.Tm = AwSingleton("TimeMgr"); o.Im = AwSingleton("InputMgr"); o.Bp = AwSingleton("BallPreview");
+    o.Pl = Ptr(o.Mgr + L("BaseMgr_BPlayer"));
+    if (o.Pl == 0) throw new Exception("BaseMgr.BPlayer is null");
+    string n = AwClass(o.Pl); if (n != "BasePlayer") throw new Exception("BaseMgr.BPlayer is a " + n);
+    return o;
+  }
+  static int AwI(long a) { return I(MemRead(a, 4), 0); }
+  static int AwState(AwObj o) { return AwI(o.Mgr + L("BaseMgr_CurState")); }
+  static bool AwEnabled(AwObj o) { return MemRead(o.Bp + L("BallPreview_isEnabled"), 1)[0] == 1; }
+  static int[] AwAim(AwObj o) { var b = MemRead(o.Pl + AwAimOff, 8); return new int[] { I(b, 0), I(b, 4) }; }
+  static void AwFrames(AwObj o, int n) {  // n of the game's own frames
+    int last = AwI(o.Tm + L("TimeMgr_gameTime")), seen = 0; var sw = Stopwatch.StartNew();
+    while (seen < n) {
+      int t = AwI(o.Tm + L("TimeMgr_gameTime")); if (t != last) { last = t; seen++; }
+      if (sw.ElapsedMilliseconds > 1500) throw new Exception("only " + seen + " of " + n + " game frames in 1.5 s");
+      Thread.Sleep(1);
+    }
+  }
+  // the keyboard buttons the game has on an action (InputMgr._kbBtnMapping: List<KeyboardBtn>[] by GameActionType)
+  static int[] AwKeys(AwObj o, int action) {
+    long arr = Ptr(o.Im + L("InputMgr_kbBtnMapping")); if (arr == 0) throw new Exception("no keyboard mapping");
+    int n = AwI(arr + L("arr_len")); if (n != 22) throw new Exception("the keyboard mapping has " + n + " actions, not 22");
+    long list = Ptr(arr + L("arr_items") + 8 * action); if (list == 0) return new int[0];
+    int c = AwI(list + L("list_size")); if (c < 0 || c > 16) throw new Exception("key list size " + c);
+    long items = Ptr(list + L("list_items")); var ks = new int[c];
+    for (int i = 0; i < c; i++) { ks[i] = AwI(items + L("arr_items") + 4 * i); if (ks[i] < 0 || ks[i] >= 53) throw new Exception("keyboard button " + ks[i]); }
+    return ks;
+  }
+  // a KeyboardBtn's virtual key, 0 for one this does not press (the mouse buttons among them)
+  static byte AwVk(int k) {
+    if (k >= 0 && k <= 25) return (byte)(0x41 + k);
+    if (k >= 26 && k <= 35) return (byte)(0x30 + k - 26);
+    return k == 41 ? (byte)0x20 : k == 43 ? (byte)0x0D : (byte)0;
+  }
+  static void AwWrite(IntPtr h, AwObj o, int[] aim) {
+    WriteH(h, o.Im + AwTypeOff, BitConverter.GetBytes(1));
+    AwOn = true;
+    int t = AwI(o.Im + AwTypeOff); if (t != 1) throw new Exception("LastControlType reads " + t + " after writing 1");
+    var b = new byte[8]; Array.Copy(BitConverter.GetBytes(aim[0]), 0, b, 0, 4); Array.Copy(BitConverter.GetBytes(aim[1]), 0, b, 4, 4);
+    // the game may be inside its mouse branch for the frame that saw the old type: let that frame pass, then write
+    AwFrames(o, 2);
+    if ((t = AwI(o.Im + AwTypeOff)) != 1) throw new Exception("LastControlType went back to " + t);
+    if (AwState(o) != 4) throw new AimStop("BaseMgr.CurState is " + AwState(o) + ", not kAimWorkers (4)");
+    WriteH(h, o.Pl + AwAimOff, b);
+    var a = AwAim(o); AwNote("wrote LastControlType 1 and _lastAimDir " + aim[0] + " " + aim[1] + "; read back " + a[0] + " " + a[1]);
+    AwFrames(o, 4);
+    AwHolds(o, aim);
+  }
+  static void AwHolds(AwObj o, int[] aim) {
+    var a = AwAim(o); int t = AwI(o.Im + AwTypeOff), st = AwState(o);
+    if (st != 4) throw new AimStop("BaseMgr.CurState is " + st + ", not kAimWorkers (4)");
+    if (t != 1) throw new Exception("LastControlType went back to " + t);
+    if (a[0] != aim[0] || a[1] != aim[1]) throw new Exception("_lastAimDir reads " + a[0] + " " + a[1] + ", not what was written");
+    if (!AwEnabled(o)) throw new AimStop("the game refuses a launch at this aim (BallPreview._isEnabled is false)");
+  }
+  // LastControlType back to 0 and read back: only while it reads the 1 that was written. Call with AwLock held
+  static void AwRestore(string why) {
+    if (!AwOn) return;
+    Process p = null;
+    try { p = Process.GetProcessById(AwPid); if (p.ProcessName != Game || p.StartTime != AwStart) p = null; } catch { p = null; }
+    if (p == null) { AwNote("restore (" + why + "): the game process " + AwPid + " is gone: nothing to write back"); AwOn = false; return; }
+    if (MemH == IntPtr.Zero || MemPid != AwPid) throw new Exception("restore (" + why + "): the game is not open for reading");
+    IntPtr h = OpenProcess(PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION | PROCESS_QUERY_LIMITED_INFORMATION, false, AwPid);
+    if (h == IntPtr.Zero) throw new Exception("OpenProcess failed (" + Marshal.GetLastWin32Error() + ")");
+    try {
+      long im = AwSingleton("InputMgr");   // checked again: the managers are new after a scene reload
+      int t = AwI(im + AwTypeOff);
+      if (t == 1) { WriteH(h, im + AwTypeOff, BitConverter.GetBytes(0)); int back = AwI(im + AwTypeOff); AwNote("restore (" + why + "): LastControlType 1 -> 0, read back " + back);
+        if (back != 0) throw new Exception("LastControlType reads " + back + " after the restore"); }
+      else AwNote("restore (" + why + "): LastControlType already reads " + t + " (the game's own): not written");
+      AwOn = false;
+    } finally { CloseHandle(h); }
+  }
+  // a key goes to whatever window is in front, so always checked here (NeedFront only checks on a player's own PC)
+  static void AwFront() { if (!FgIsGame(GameWin())) throw new GameNotFront("the game is not the foreground window: no key sent"); }
+  static byte[] AimWrite(Dictionary<string, object> q, Dictionary<string, object> r) {
+    string action = Str(q, "action", "get");
+    lock (AwLock) try {
+      bool pressed = false;
+      try {
+        MemOpen(q);
+        if (action == "restore") {  // only what this agent wrote: nothing is read through a layout it has not confirmed
+          r["wrote"] = AwOn;
+          if (AwOn) { AwRestore("asked"); r["restored"] = !AwOn; r["control_type"] = AwI(AwSingleton("InputMgr") + AwTypeOff); }
+          return null;
+        }
+        if (L("InputMgr_LastControlType") != AwTypeOff || L("BasePlayer_lastAimDir") != AwAimOff)
+          throw new Exception("the layout puts LastControlType / _lastAimDir elsewhere: refused");
+        AwBuild();
+        var o = AwFind();
+        var keys = AwKeys(o, 0);
+        r["shoot_keys"] = keys; r["state"] = AwState(o); r["control_type"] = AwI(o.Im + AwTypeOff); r["aim_bits"] = AwAim(o); r["preview_enabled"] = AwEnabled(o);
+        if (action == "get") return null;
+        if (action != "launch") throw new AimStop("action must be get, launch or restore");
+        var want = Ints(q["bits"]); var cur = Ints(q["cursor"]); int hold = Math.Min(2000, Math.Max(20, Int(q, "hold_ms", 80)));
+        if (want.Length != 2 || cur.Length != 2) throw new AimStop("bits and cursor are two ints each");
+        float ax = F(BitConverter.GetBytes(want[0]), 0), ay = F(BitConverter.GetBytes(want[1]), 0);
+        double len = Math.Sqrt((double)ax * ax + (double)ay * ay), deg = Math.Atan2(ay, ax) * 180 / Math.PI;
+        if (!(Math.Abs(len - 1) <= 1e-6) || !(deg > 20 && deg < 160)) throw new AimStop("the aim " + Fs(ax) + " " + Fs(ay) + " is not a direction in (20, 160) degrees: refused");
+        if (AwState(o) != 4) throw new AimStop("BaseMgr.CurState is " + AwState(o) + ", not kAimWorkers (4): the game is not in harvest mode");
+        if (AwOn) { try { AwRestore("before a new launch"); } catch (Exception e) { throw new AimStop("an earlier aim write is not put back (" + e.Message + "): refused"); } }
+        if (AwI(o.Im + AwTypeOff) != 0) throw new AimStop("LastControlType is " + AwI(o.Im + AwTypeOff) + ", not mouse and keyboard (0): refused");
+        byte vk = 0; foreach (int k in keys) if (vk == 0) vk = AwVk(k);
+        if (vk == 0) throw new Exception("no keyboard key this agent presses is on Shoot (" + string.Join(",", keys) + ")");
+        r["key"] = (int)vk;
+        var og = Origin(); POINT c; GetCursorPos(out c);
+        if (c.X - og.X != cur[0] || c.Y - og.Y != cur[1]) throw new AimStop("the cursor is at " + (c.X - og.X) + "," + (c.Y - og.Y) + ": someone moved the mouse");
+        AwFront();
+        DateTime started = Process.GetProcessById(MemPid).StartTime;
+        IntPtr h = OpenProcess(PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION | PROCESS_QUERY_LIMITED_INFORMATION, false, MemPid);
+        if (h == IntPtr.Zero) throw new Exception("OpenProcess failed (" + Marshal.GetLastWin32Error() + ")");
+        AwPid = MemPid; AwStart = started;
+        bool up = false;
+        try {
+          AwWrite(h, o, want);                       // the rehearsal: nothing pressed yet, a failure here costs nothing
+          r["rehearsed"] = true;
+          AwFront();                                 // the rehearsal took a few frames: still the game in front
+          KeyVk(vk, false, false); AwDown = vk; pressed = true; r["down_unix_ms"] = Now();
+          AwFrames(o, 4);
+          r["control_type_key_down"] = AwI(o.Im + AwTypeOff); r["state_key_down"] = AwState(o);
+          AwNote("Shoot key down: LastControlType reads " + r["control_type_key_down"] + ", CurState " + r["state_key_down"]);
+          var o2 = AwFind();                         // resolved and class-checked again: the same objects
+          if (o2.Pl != o.Pl || o2.Im != o.Im || o2.Mgr != o.Mgr || o2.Tm != o.Tm || o2.Bp != o.Bp) throw new Exception("the game's objects changed under the key");
+          AwWrite(h, o, want);                       // again: the press made the keyboard the last active device
+          Thread.Sleep(hold);
+          GetCursorPos(out c);
+          if (c.X - og.X != cur[0] || c.Y - og.Y != cur[1]) throw new Exception("someone moved the mouse");
+          AwHolds(o, want);
+          AwFront();
+          r["aim_before_up"] = AwAim(o);
+          KeyVk(vk, true, false); AwDown = 0; up = true; r["up_unix_ms"] = Now();
+          var sw = Stopwatch.StartNew(); int st = 4;
+          while (sw.ElapsedMilliseconds < 2000 && (st = AwState(o)) == 4) Thread.Sleep(1);
+          r["state_after"] = st; r["aim_after"] = AwAim(o); r["control_type_after"] = AwI(o.Im + AwTypeOff);
+          AwNote("Shoot key up: CurState " + st + " after " + sw.ElapsedMilliseconds + " ms, _lastAimDir " + string.Join(" ", AwAim(o)) + ", LastControlType " + r["control_type_after"]);
+          r["launched"] = st == 5;
+        } finally {
+          try {
+            if (AwDown != 0) {  // the key is down and must not launch: Escape leaves harvest mode, then it goes up
+              AwAbort(o);
+              try { AwNote("not launched: CurState " + AwState(o)); } catch { }
+            }
+          } finally {
+            try { AwRestore(up ? "after the launch" : "not launched"); }
+            catch (Exception e) {   // the launch itself is not a failure (the next launch and the agent's exit try again); before it, a stop:
+              AwNote("restore failed: " + e.Message);   // LastControlType may still be 1, so no click may follow
+              if (!up) throw new AimStop("LastControlType not put back: " + e.Message);
+            }
+            finally { CloseHandle(h); r["restored"] = !AwOn; }
+          }
+          try { r["control_type_end"] = AwI(AwSingleton("InputMgr") + AwTypeOff); } catch { }
+        }
+        return null;
+      } catch (Exception e) {
+        if (action != "launch") throw;
+        if (pressed) throw new AimPressed(e.Message);   // whatever it was: the key was down, so the job must ask the game
+        if (e is AimStop || e is GameNotFront || e is UserActive) throw;
+        if (AwOn) throw new AimStop("LastControlType not put back after: " + e.Message);   // never a click with it written
+        throw new AimUnconfirmed(e.Message);
+      }
+    } finally { r["log"] = AwLog.ToArray(); AwLog.Clear(); }
+  }
+  // the key is down and must not launch: Escape (only into the game, as the guard's refusal must not keep it from being
+  // left) so the game leaves harvest mode, then the key goes up
+  static void AwAbort(AwObj o) {
+    try {
+      if (AwState(o) != 4) throw new Exception("not in harvest mode (state " + AwState(o) + "): no Escape");
+      AwFront();
+      keybd_event(0x1B, (byte)MapVirtualKey(0x1B, 0), 0, UIntPtr.Zero); PostInput(); Thread.Sleep(60);
+      keybd_event(0x1B, (byte)MapVirtualKey(0x1B, 0), 2, UIntPtr.Zero); PostInput();
+    } catch (Exception e) { AwNote("escape: " + e.Message); }
+    for (int i = 0; i < 100; i++) { try { if (AwState(o) != 4) break; } catch { break; } Thread.Sleep(5); }
+    AwKeyUp();
+    Thread.Sleep(100);
+  }
+  // up without the guard: a key this agent pressed always goes up
+  static void AwKeyUp() { if (AwDown == 0) return; byte vk = AwDown; AwDown = 0; keybd_event(vk, (byte)MapVirtualKey(vk, 0), 2, UIntPtr.Zero); PostInput(); }
+  static void AwCleanup() {
+    lock (AwLock) { AwKeyUp(); if (AwOn) { try { AwRestore("agent exit"); } catch (Exception e) { Log("aim_write: restore at exit failed: " + e.Message); } } }
   }
 }

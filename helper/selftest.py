@@ -112,7 +112,8 @@ class Base(unittest.TestCase):
             need(self.save_src)
         self.fake = FakeHost(self.save_src or selftest_save(), root=os.path.join(self.tmp, "pc"), game_side_backups=self.game_side,
                              running=True)
-        self.cfg = dict(DEFAULTS, mode="fake", token="t0k3n", cloud_wait=0.3, confirm_wait=0,
+        # write_aim off: these suites test the mouse click, which is the fallback; aimwrite_test has the default on
+        self.cfg = dict(DEFAULTS, mode="fake", write_aim=False, token="t0k3n", cloud_wait=0.3, confirm_wait=0,
                         backup_dir=os.path.join(self.tmp, "backups"))
         self.game = Game(self.cfg, self.fake, sleep=lambda s: time.sleep(0.01),
                          jobs_dir=os.path.join(self.tmp, "jobs"))
@@ -2309,6 +2310,8 @@ def all_tests():
     suite.addTests(unittest.defaultTestLoader.loadTestsFromModule(selftest_agent))
     from . import fixeddt_test  # the fixed frame time (helper/fixeddt.py), its harvest path through the agent
     suite.addTests(unittest.defaultTestLoader.loadTestsFromModule(fixeddt_test))
+    from . import aimwrite_test  # the launch at an exact aim (helper/aimwrite.py), the same way
+    suite.addTests(unittest.defaultTestLoader.loadTestsFromModule(aimwrite_test))
     return list(_flat(suite))
 
 

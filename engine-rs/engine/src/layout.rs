@@ -59,6 +59,8 @@ pub struct ScoreOpts {
     pub pocket_guard: bool,
     /// --wedge (JSON wedge): the wedge prototype (ScoreCtx.wedge).
     pub wedge: bool,
+    /// (JSON oneRun) one-run scoring (ScoreCtx.deterministic), in scripted aim and with a fixed frame time (frame_dt) only.
+    pub one_run: bool,
     pub frame_double: Option<f64>,
     pub frame_triple: Option<f64>,
     /// --no-reuse: simulate every run of every trial again (benchmarks).
@@ -114,6 +116,7 @@ impl ScoreOpts {
         o.frame_dt = g("frameDt").and_then(|x| x.as_f64()).filter(|v| v.is_finite() && *v > 0.0);
         o.pocket_guard = g("pocketGuard").and_then(|x| x.as_bool()).unwrap_or(false);
         o.wedge = g("wedge").and_then(|x| x.as_bool()).unwrap_or(false);
+        o.one_run = g("oneRun").and_then(|x| x.as_bool()).unwrap_or(false);
         o.frame_double = g("frameDouble").and_then(|x| x.as_f64()).filter(|v| (0.0..1.0).contains(v));
         o.frame_triple = g("frameTriple").and_then(|x| x.as_f64()).filter(|v| (0.0..1.0).contains(v));
         if let Some(m) = g("values").and_then(|x| x.as_object()) {
@@ -192,6 +195,7 @@ pub fn ctx_for(gd: Arc<GameData>, town: Arc<Town>, o: &ScoreOpts) -> ScoreCtx {
     }
     ctx.pocket_guard = o.pocket_guard;
     ctx.wedge = o.wedge;
+    ctx.deterministic = o.one_run && o.frame_dt.is_some_and(|d| d > 0.0); // (ScoreCtx::det: scripted aim only)
     if o.px_per_tile.map(|v| v != 0.0 && !v.is_nan()).unwrap_or(false) {
         ctx.px_per_tile = o.px_per_tile;
     }
@@ -494,6 +498,10 @@ impl<'a> Scorer for FullScorer<'a> {
     }
     fn set_launch(&mut self, l: &Launch) {
         self.launch = Some(l.clone());
+    }
+    fn set_draw(&mut self, k: u32) -> bool {
+        self.ctx.draw.set(k);
+        self.ctx.det()
     }
     fn traps(&mut self, l: &[Bld], launch: Option<&Launch>) -> bool {
         crate::pocket::guard_traps(self.ctx, l, self.tiles, launch.or(self.launch.as_ref()))
@@ -807,6 +815,7 @@ pub fn search(
                 repair: Some(repair_info(&ctx, &l0)),
                 t0,
                 ruin,
+                draw_every: crate::search::draw_every(&ctx),
                 ..Default::default()
             },
             &mut |p: &AnnealProgress| {
@@ -894,6 +903,7 @@ pub fn search(
                     tune: tune_of(&launch_best),
                     screen: screen_of(&ctx, so.screen_z),
                     repair: Some(repair_info(&ctx, &best)),
+                    draw_every: crate::search::draw_every(&ctx),
                     ..Default::default()
                 },
                 &mut |p: &AnnealProgress| {
