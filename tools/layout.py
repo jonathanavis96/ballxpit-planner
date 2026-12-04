@@ -1459,6 +1459,17 @@ def frame_rate_of(path):
             fr.get("source") or "helper")
 
 
+DEFAULT_FIXED_HZ = 240.0   # engine-rs DEFAULT_FPS: the rate a scripted harvest is fixed to when nothing is known
+
+
+def fixed_dt_for_rate(hz):
+    """The frame time a harvest fixed at `hz` frames a second runs at, as the game reads it back (helper/fixeddt.py
+    dt_of_count(count_for_rate(hz)), engine-rs harvest::fixed_frame_dt): (float)(round(141120000 / hz) / 141120000)."""
+    import struct
+    count = round(141120000 / float(hz))
+    return struct.unpack("<f", struct.pack("<f", count * (1.0 / 141120000)))[0]
+
+
 def set_frame_dt(dt):
     """A fixed frame time (--frame-dt): FRAME at 1 / dt, no jitter (engine-rs takes dt itself as opts frame_dt)."""
     if not (dt > 0 and math.isfinite(dt)):
@@ -1587,6 +1598,7 @@ def _rust_request(tiles, base, launch, seconds, iters, movable=None, tune_launch
     opts = {k: v for k, v in CONF["opts"].items() if k not in ("launch_stock",)}
     opts["screen_z"] = SCREEN_Z
     opts.update(rust_frame())
+    opts["deterministic"] = bool(ONE_RUN["on"])  # said either way: engine-rs's default is one run in scripted aim
     if ONE_RUN["on"]:  # engine-rs applies it to scripted-aim seeds only (a human-aim seed keeps its runs)
         opts.update(deterministic=True, draw_every=0 if ONE_RUN["written"] else ONE_RUN_EPOCH, draw_runs=ONE_RUN_DRAWS)
         if ONE_RUN["written"] and LAUNCH_AT and rust_caps().get("launch_stock"):
@@ -5032,6 +5044,12 @@ def main():
     set_frame_rate(a.fps, a.frame_jitter, a.frame_rate)
     if a.frame_dt is not None:
         set_frame_dt(a.frame_dt)
+    elif a.aim == "scripted" and a.one_run != "off" and a.cmd != "selftest" and not a.bench:  # (--bench: as before)
+        # helper aim = ONE exact run (4 Dec): the helper fixes the frame time of every scripted harvest (on by
+        # default in every helper), so without --frame-dt it is the fixed frame time of the player's rate (else 240 Hz)
+        print("helper aim: the harvest runs at the helper's fixed frame time (--frame-dt not given: the player's rate)",
+              flush=True)
+        set_frame_dt(fixed_dt_for_rate(FRAME["fps"] or DEFAULT_FIXED_HZ))
     ho = {"harvest_model": a.harvest_model, "goal": a.goal, "site_min_bp": a.site_min_bp}
     if a.cmd == "selftest":  # the selftests pin their own configurations (balanced values, no build-first rule)
         ho.update(goal="balanced", site_min_bp=0)

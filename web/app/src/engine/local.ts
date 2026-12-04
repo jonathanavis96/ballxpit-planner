@@ -175,11 +175,12 @@ function takeSearchers(n: number): Searcher[] {
 const HAND_SAMPLE_MS = 4000;
 const HAND_MIN_ITERS = 20;
 
-/** Helper aim with a fixed frame time: every search scores each layout on one exact harvest at the planned aim (the game's
- *  f32 physics): the helper writes that aim into the game, so that run is the harvest (ONE search, 4 Dec;
- *  notes/deterministic-mode.md). Hand aim keeps its spread of harvests. */
+/** Helper aim: every search scores each layout on one exact harvest at the planned aim (the game's f32 physics, the
+ *  helper's fixed frame time: the measured one, else the engine's from the frame rate): the helper writes that aim into the
+ *  game, so that run is the harvest (ONE search; helper aim = one exact run everywhere, 4 Dec; notes/deterministic-mode.md).
+ *  Hand aim keeps its spread of harvests. */
 export function oneRunSeed(o: { aim?: string; frameDt?: number | null }, _k: number): boolean {
-  return o.aim === 'scripted' && !!o.frameDt;
+  return o.aim === 'scripted';
 }
 
 interface SearchReply extends StaffPlan {

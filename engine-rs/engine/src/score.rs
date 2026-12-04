@@ -153,6 +153,25 @@ fn frame_shares(o: &CtxOpts) -> (f64, f64) {
     if d + t < 1.0 { (d, t) } else { (DEFAULT_FRAME_DOUBLE, DEFAULT_FRAME_TRIPLE) }
 }
 
+/// The frame time a context scores at: the one asked for, else in helper (scripted) aim the fixed frame time of the
+/// player's frame rate (harvest::fixed_frame_dt; the helper fixes Unity's captureDeltaTime for every scripted harvest,
+/// on by default in every helper since 4 Dec). Hand aim: None (1 / fps with its jitter).
+pub fn frame_dt_of(o: &CtxOpts) -> Option<f64> {
+    o.frame_dt.filter(|d| d.is_finite() && *d > 0.0).or_else(|| {
+        if o.aim == Some(AimMode::Scripted) {
+            crate::harvest::fixed_frame_dt(o.fps.filter(|f| f.is_finite() && *f > 0.0).unwrap_or(DEFAULT_FPS))
+        } else {
+            None
+        }
+    })
+}
+
+/// One-run scoring by default (ScoreCtx.deterministic; det() needs the scripted aim too): helper aim = ONE exact run at
+/// the planned aim, the check included (4 Dec); 8 or 64 runs only for hand aim.
+pub fn one_run_default(o: &CtxOpts) -> bool {
+    o.aim == Some(AimMode::Scripted) && frame_dt_of(o).is_some()
+}
+
 pub fn make_ctx(gd: Arc<GameData>, town: Arc<Town>, o: &CtxOpts) -> ScoreCtx {
     let opts = EconOptsPartial {
         lookahead_levels: o.lookahead_levels,
@@ -181,7 +200,7 @@ pub fn make_ctx(gd: Arc<GameData>, town: Arc<Town>, o: &CtxOpts) -> ScoreCtx {
         staff: RefCell::new(o.staff.clone().unwrap_or_default()),
         wheat_touch: o.wheat_touch.unwrap_or(0.0),
         fps: o.fps.filter(|f| f.is_finite() && *f > 0.0).unwrap_or(DEFAULT_FPS),
-        frame_dt: o.frame_dt.filter(|d| d.is_finite() && *d > 0.0),
+        frame_dt: frame_dt_of(o),
         frame_jitter: o.frame_jitter.filter(|j| j.is_finite() && *j >= 0.0).unwrap_or(DEFAULT_FRAME_JITTER),
         frame_double: frame_shares(o).0,
         frame_triple: frame_shares(o).1,
@@ -199,7 +218,10 @@ pub fn make_ctx(gd: Arc<GameData>, town: Arc<Town>, o: &CtxOpts) -> ScoreCtx {
         hut_mode: AimMode::Human,
         hut_aim_cache: RefCell::new(FxHashMap::default()),
         check_trap: Cell::new(false),
-        deterministic: false,
+        // helper aim (4 Dec: "anything that's asking for 64 or 8 when you're using the auto is wrong"): a scripted
+        // harvest at a fixed frame time is one exact run, so every context built for one scores on it (Buy next, re-roll,
+        // staffing, the CLI's scores); a caller that must spread its runs (layout.py --one-run off) clears it
+        deterministic: one_run_default(o),
         staff_towns: Default::default(),
         draw: Cell::new(0),
         launch_stock: None,

@@ -14,10 +14,11 @@ describe('the search line', () => {
 });
 
 describe('one-run searches', () => {
-  it('are every search, with the helper aiming at a fixed frame time only', () => {
-    const on = { aim: 'scripted', frameDt: 1 / 240 };
-    expect([0, 1, 2, 3].map((k) => oneRunSeed(on, k))).toEqual([true, true, true, true]);
-    for (const o of [{ aim: 'human', frameDt: 1 / 240 }, { aim: 'scripted' }, { aim: 'scripted', frameDt: null }]) {
+  it('are every search with the helper aiming (its fixed frame time measured or not), never by hand', () => {
+    for (const on of [{ aim: 'scripted', frameDt: 1 / 240 }, { aim: 'scripted' }, { aim: 'scripted', frameDt: null }]) {
+      expect([0, 1, 2, 3].map((k) => oneRunSeed(on, k))).toEqual([true, true, true, true]);
+    }
+    for (const o of [{ aim: 'human', frameDt: 1 / 240 }, { aim: 'human' }]) {
       expect([0, 1, 2].some((k) => oneRunSeed(o, k))).toBe(false);
     }
   });

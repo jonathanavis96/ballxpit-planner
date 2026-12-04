@@ -254,7 +254,7 @@ struct Scorer<'f> {
 impl<'f> Scorer<'f> {
     /// One exact harvest per score (helper aim at a fixed frame time).
     fn one_run(f: &Fixed) -> bool {
-        f.aim == crate::harvest::AimMode::Scripted && f.opts.frame_dt.is_some_and(|d| d > 0.0)
+        crate::score::one_run_default(&f.opts)
     }
     fn new(f: &'f Fixed, base: &Arc<Town>, launch: &Launch) -> Scorer<'f> {
         let mut ctx = make_ctx(f.gd.clone(), base.clone(), &f.opts);
@@ -556,8 +556,15 @@ mod tests {
                 assert_eq!(rates, fresh.rates);
                 seen.push(v);
             }
-            // and the outcomes do score apart (the check sees the upgrades)
-            assert!(seen.iter().any(|v| *v != seen[0]), "{:?}: {:?}", aim, seen);
+            // and the check sees the upgrades: two levels of Extra Harvest Length (a longer harvest) against none score apart
+            // (the sampled outcomes may all score alike on helper aim's one exact run)
+            for hu in [IndexMap::new(), IndexMap::from([("kExtraHarvestLength".to_string(), 2.0)])] {
+                let mut t = town.as_ref().clone();
+                t.chars[ci].harvest_upgrades = hu;
+                seen.push(s.score(t).0);
+            }
+            let n = seen.len();
+            assert!(seen[n - 1] != seen[n - 2], "{:?}: {:?}", aim, seen);
         }
     }
 

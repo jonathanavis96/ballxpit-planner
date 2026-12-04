@@ -331,7 +331,8 @@ mod tests {
         let town = Arc::new(Town::from_value(serde_json::from_str(&std::fs::read_to_string(sp).unwrap()).unwrap()).unwrap());
         let a = WEDGE_DEG.to_radians();
         let launch = Launch { x: WEDGE_X, aim: [a.cos(), a.sin()], order: None, staff: None };
-        let mut o = ScoreOpts { aim: Some(AimMode::Scripted), launch: Some(launch), wedge, ..Default::default() };
+        // the scripted spread with its frame times (the prototype's runs), not helper aim's one exact run
+        let mut o = ScoreOpts { aim: Some(AimMode::Scripted), launch: Some(launch), wedge, one_run: Some(false), ..Default::default() };
         if rules {
             o.rules.set("inert_bounce_penalty", "1");
         }

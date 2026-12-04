@@ -64,7 +64,8 @@ pub struct ScoreOpts {
     /// --wedge (JSON wedge): the wedge prototype (ScoreCtx.wedge).
     pub wedge: bool,
     /// (JSON oneRun) one-run scoring (ScoreCtx.deterministic), in scripted aim and with a fixed frame time (frame_dt) only.
-    pub one_run: bool,
+    /// None: on whenever it can be (score::one_run_default: helper aim = one exact run); Some(false) spreads the runs.
+    pub one_run: Option<bool>,
     pub frame_double: Option<f64>,
     pub frame_triple: Option<f64>,
     /// --no-reuse: simulate every run of every trial again (benchmarks).
@@ -120,7 +121,7 @@ impl ScoreOpts {
         o.frame_dt = g("frameDt").and_then(|x| x.as_f64()).filter(|v| v.is_finite() && *v > 0.0);
         o.pocket_guard = g("pocketGuard").and_then(|x| x.as_bool()).unwrap_or(false);
         o.wedge = g("wedge").and_then(|x| x.as_bool()).unwrap_or(false);
-        o.one_run = g("oneRun").and_then(|x| x.as_bool()).unwrap_or(false);
+        o.one_run = g("oneRun").and_then(|x| x.as_bool());
         o.frame_double = g("frameDouble").and_then(|x| x.as_f64()).filter(|v| (0.0..1.0).contains(v));
         o.frame_triple = g("frameTriple").and_then(|x| x.as_f64()).filter(|v| (0.0..1.0).contains(v));
         if let Some(m) = g("values").and_then(|x| x.as_object()) {
@@ -207,7 +208,13 @@ pub fn ctx_for(gd: Arc<GameData>, town: Arc<Town>, o: &ScoreOpts) -> ScoreCtx {
     }
     ctx.pocket_guard = o.pocket_guard;
     ctx.wedge = o.wedge;
-    ctx.deterministic = o.one_run && o.frame_dt.is_some_and(|d| d > 0.0); // (ScoreCtx::det: scripted aim only)
+    if let Some(on) = o.one_run {
+        if !on {
+            // the spread asked for: as before one-run scoring, the frame time only when given (else 1 / fps and its jitter)
+            ctx.frame_dt = o.frame_dt.filter(|d| d.is_finite() && *d > 0.0);
+        }
+        ctx.deterministic = on && ctx.frame_dt.is_some(); // (ScoreCtx::det: scripted aim only)
+    } // else make_ctx's default: one exact run in helper aim at a fixed frame time
     if o.px_per_tile.map(|v| v != 0.0 && !v.is_nan()).unwrap_or(false) {
         ctx.px_per_tile = o.px_per_tile;
     }

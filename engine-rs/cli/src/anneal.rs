@@ -158,7 +158,12 @@ pub(crate) fn ctx_of(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, o: &Value
     if let Some(n) = o.get("scripted_runs").and_then(|x| x.as_u64()) {
         ctx.runs_override.set(Some((n as usize, n as usize))); // simulated runs per score
     }
-    ctx.deterministic = o.get("deterministic").and_then(|x| x.as_bool()).unwrap_or(false); // one exact harvest
+    if let Some(d) = o.get("deterministic").and_then(|x| x.as_bool()) {
+        ctx.deterministic = d; // one exact harvest, or (false) the spread; unsaid: make_ctx's (helper aim = one run)
+        if !d {
+            ctx.frame_dt = f("frame_dt").filter(|v| v.is_finite() && *v > 0.0); // the spread: a fixed frame time only when given
+        }
+    }
     if let Some(m) = o.get("launch_stock").and_then(|x| x.as_object()) {
         // {building id: units}: the coming harvest's stock for one-run scoring (ScoreCtx.launch_stock)
         let ls: std::collections::HashMap<i64, i32> =

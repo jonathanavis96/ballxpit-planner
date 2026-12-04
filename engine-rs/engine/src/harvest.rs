@@ -4162,7 +4162,9 @@ mod tests {
         };
         let gd = Arc::new(GameData::from_json_str(&g).unwrap());
         let town = Arc::new(Town::from_value(serde_json::from_str(&sv).unwrap()).unwrap());
-        let o = ScoreOpts { aim: Some(AimMode::Scripted), ..Default::default() };
+        // helper aim scores one exact run by default (score::one_run_default); oneRun false spreads its 8 runs
+        assert!(ctx_for(gd.clone(), town.clone(), &ScoreOpts { aim: Some(AimMode::Scripted), ..Default::default() }).det());
+        let o = ScoreOpts { aim: Some(AimMode::Scripted), one_run: Some(false), ..Default::default() };
         let mut ctx = ctx_for(gd.clone(), town.clone(), &o);
         let runs8 = score_runs(&ctx);
         ctx.deterministic = true;

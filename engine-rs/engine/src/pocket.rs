@@ -147,7 +147,20 @@ pub fn guard_traps(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: Option<&Lau
         return false;
     }
     let ln = launch.cloned().unwrap_or_else(|| ctx.launch.clone());
-    pocket_check(ctx, l, tiles, &ln, 12, None, POCKET_SECS, false, Some(GUARD_MAX_TRAPPED + 1)).trapped > GUARD_MAX_TRAPPED
+    // one-run scoring (pocket_runs 1): the one exact harvest is the harvest, so a trap in it is a trap every time
+    let max = if pocket_runs(ctx, 12, None) == 1 { 0 } else { GUARD_MAX_TRAPPED };
+    pocket_check(ctx, l, tiles, &ln, 12, None, POCKET_SECS, false, Some(max + 1)).trapped > max
+}
+
+/// The pocket check's harvests: `runs`, or the one exact run when the score is one-run (ScoreCtx::det: helper aim at a
+/// fixed frame time, the maintainer 4 Dec: 8 or 64 runs are for hand aim only; there the spread is 0, so more runs would
+/// repeat the same harvest). `mode`: the aim the check is asked in (None: the context's).
+pub fn pocket_runs(ctx: &ScoreCtx, runs: usize, mode: Option<AimMode>) -> usize {
+    if ctx.det() && mode.is_none_or(|m| m == AimMode::Scripted) {
+        runs.min(1)
+    } else {
+        runs
+    }
 }
 
 /// layout.pocket_check: `runs` simulated harvests of L's built stage (all of it with build_all) over the aim mode's
@@ -164,6 +177,7 @@ pub fn pocket_check(
     build_all: bool,
     stop_at: Option<usize>,
 ) -> PocketCheck {
+    let runs = pocket_runs(ctx, runs, mode);
     let gd = &ctx.gd;
     let bmask = mask_of(l.len(), |i| build_all || !l[i].planned);
     let stage: Vec<bool> = (0..l.len()).map(|i| bit(&bmask, i)).collect();
@@ -294,6 +308,7 @@ pub struct TrapHit {
 #[allow(clippy::too_many_arguments)]
 pub fn trap_scan(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, runs: usize, mode: Option<AimMode>, limit: i32, tail: f64) -> Vec<TrapHit> {
     use crate::harvest::PyRandom;
+    let runs = pocket_runs(ctx, runs, mode);
     let gd = &ctx.gd;
     let bmask = mask_of(l.len(), |i| !l[i].planned);
     let stage: Vec<bool> = (0..l.len()).map(|i| bit(&bmask, i)).collect();

@@ -51,6 +51,8 @@ pub const POOL: usize = 6;
 pub const RES4: [&str; 4] = ["kGold", "kWheat", "kWood", "kStone"];
 pub const POCKET_BOX: f64 = 2.0 * TILE;
 pub const POCKET_SECS: f64 = 4.0;
+/// The pocket check's harvests in hand aim (layout.pocket_check's 12); helper aim at a fixed frame time: 1 (Fixed::pocket_n).
+pub const POCKET_RUNS: usize = 12;
 pub const RELAYOUT_ITERS: u64 = 2000;
 pub const RELAYOUT_SEEDS: [u32; 4] = [1, 2, 3, 4];
 /// Re-laid with the purchase (BuyNextOpts::relaid): around each chosen purchase (the buildings within RELAID_RADIUS
@@ -976,6 +978,8 @@ pub struct Fixed {
     pocket0: i64,
     /// The base's own trapped harvests (whatever the veto): a row's why names its traps only when it has more.
     trapped0: i64,
+    /// The pocket check's harvests: POCKET_RUNS, or 1 when every score is the one exact run (helper aim, fixed frame time).
+    pocket_n: usize,
     opts: CtxOpts,
     group: bool,
     levels: bool,
@@ -1027,6 +1031,7 @@ impl Fixed {
             run_gold_h,
             pocket0: 0,
             trapped0: 0,
+            pocket_n: if crate::score::one_run_default(&ctx_opts) { 1 } else { POCKET_RUNS },
             opts: ctx_opts,
             group: opts.group,
             levels: opts.levels,
@@ -1409,7 +1414,10 @@ pub fn pocket_trapped(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch0: &Launch
     let p = pack(&f, &crew, Some(&stock), ce, sm);
     let mut trapped = 0;
     let mut sc = RunScratch::default();
-    for (k, (lx, [ax, ay])) in aim_launches((launch.x, launch.aim), runs, ctx.aim.get().spec(), 11, true).into_iter().enumerate() {
+    // helper aim at a fixed frame time: the one exact harvest at the planned aim (pocket::pocket_runs), as the score
+    let runs = crate::pocket::pocket_runs(ctx, runs, None);
+    let spec = if ctx.det() { crate::sim::aim_spec_of(ctx, None) } else { ctx.aim.get().spec() };
+    for (k, (lx, [ax, ay])) in aim_launches((launch.x, launch.aim), runs, spec, 11, true).into_iter().enumerate() {
         sc.at_log = Some(Vec::new());
         run_full(&p, lx, ax, ay, k as u64, false, None, &mut sc, None, None);
         let at = sc.at_log.take().unwrap_or_default();
@@ -1425,7 +1433,7 @@ fn pocket(g: &G, vs: &Vs, launch: &Launch) -> i64 {
         return g.trapped0; // the rough pass: no pocket check, nothing said about it
     }
     let ctx = ctx_of(g, vs);
-    pocket_trapped(ctx, &layout_of(&vs.town), &tiles_of(&vs.town), &fit_launch(&vs.town, launch), 12)
+    pocket_trapped(ctx, &layout_of(&vs.town), &tiles_of(&vs.town), &fit_launch(&vs.town, launch), POCKET_RUNS)
 }
 
 // ---------------------------------------------------------------- costs
@@ -1861,14 +1869,14 @@ fn rates4_delta(a: &IndexMap<String, f64>, b: &IndexMap<String, f64>) -> IndexMa
 /// else the town as it stands. `states`: each seed's town, its base state.
 /// Without the trap veto (`veto` false, the default) a re-layout's trapped harvests do not rule it out or rank it: the
 /// check (with the score's trap rule) decides.
-fn choose_relayout(now: &State, found: &RelayoutFound, states: Vec<State>, veto: bool) -> (State, RelayoutInfo) {
+fn choose_relayout(now: &State, found: &RelayoutFound, states: Vec<State>, veto: bool, pocket_n: usize) -> (State, RelayoutInfo) {
     let dead0 = now.sum.dead;
     let mut best: Option<(usize, State)> = None;
     let mut tried = Vec::new();
     for (fi, ((seed, _, _), st2)) in found.seeds.iter().zip(states).enumerate() {
         let dead = st2.sum.dead;
         let why = if veto && st2.trapped != 0 && st2.trapped >= now.trapped {
-            Some(format!("it traps a worker in a pocket in {} of 12 harvests ({} now)", st2.trapped, now.trapped))
+            Some(format!("it traps a worker in a pocket in {} ({} now)", of_harvests(st2.trapped, pocket_n, false), now.trapped))
         } else if dead > dead0 {
             Some(format!("it leaves {} resource tile{} dead (the tile rule; {} now)", js_num(dead), if dead != 1.0 { "s" } else { "" }, js_num(dead0)))
         } else if st2.check <= now.check {
@@ -3107,7 +3115,7 @@ fn why(g: &G, row: &BuyRow) -> String {
     if let Some(Some(t)) = row.trapped {
         // no veto (3 Dec): reported; the check's trap rule already takes a wedged worker's lift out
         if t > g.trapped0 && !g.trap_veto {
-            parts.push(format!("traps a worker in a pocket in {} of 12 harvests, {} now (ranked by the check all the same)", t, g.trapped0));
+            parts.push(format!("traps a worker in a pocket in {}, {} now (ranked by the check all the same)", of_harvests(t, g.pocket_n, false), g.trapped0));
         }
     }
     if row.kind == "bundle" {
@@ -3604,6 +3612,8 @@ pub struct BuyNextOut {
     /// the town now and re-laid).
     pub values_basis: String,
     pub plan: Option<Value>,
+    /// The pocket check's harvests (Fixed::pocket_n), for the trap lines.
+    pub pocket_runs: usize,
 }
 
 impl BuyNextOut {
@@ -5019,7 +5029,7 @@ async fn flow(ch: Rc<Chan>, f0: Arc<Fixed>, town: Arc<Town>, opts: BuyNextOpts, 
                     let starts =
                         fd.seeds.iter().map(|(_, l, ln)| (Arc::new(apply_layout(&f0.gd, &now.town, l)), ln.clone())).collect();
                     let states = base_states(ch, starts, CLIMB_ROUNDS, "base").await;
-                    let (s, i) = choose_relayout(&now, &fd, states, f0.trap_veto);
+                    let (s, i) = choose_relayout(&now, &fd, states, f0.trap_veto, f0.pocket_n);
                     (s, Some(i))
                 }
             };
@@ -5136,6 +5146,7 @@ fn assemble(
         base_result: st.result(),
         now_town: now.town.clone(),
         values_basis: g.values_basis.clone(),
+        pocket_runs: g.pocket_n,
         plan: plan_of(g).map(|p| {
             // hours: each resource's at the town's own income now, as plan_h_now (the values were weighed on the
             // derivation's income, p.income_h)
@@ -5598,6 +5609,15 @@ fn cut(s: &str, n: usize) -> String {
 }
 
 /// tools/buy_next.relayout_lines: the re-layout every purchase is weighed on, or why the town as it stands is the base.
+/// "3 of 12 (simulated) harvests", or "its one exact harvest" (helper aim, one run: the count is 0 or 1).
+fn of_harvests(trapped: i64, runs: usize, simulated: bool) -> String {
+    if runs == 1 {
+        "its one exact harvest".to_string()
+    } else {
+        format!("{} of {} {}harvests", trapped, runs, if simulated { "simulated " } else { "" })
+    }
+}
+
 pub fn trap_lines(out: &BuyNextOut) -> Vec<String> {
     let now = &out.now;
     let mut lines = Vec::new();
@@ -5607,7 +5627,7 @@ pub fn trap_lines(out: &BuyNextOut) -> Vec<String> {
             let n = rl.moves.as_ref().map(|m| m.len()).unwrap_or(0);
             lines.push(format!(
                 "Re-layout alone (no purchase): {}/h, moving {} building{} (layout search, seed {}, {} trial moves; town now {}/h, re-laid {}/h); \
-                 a worker trapped in a pocket in {} of 12 harvests ({} now). Every gain below is beyond it, on the re-laid town: make the \
+                 a worker trapped in a pocket in {} ({} now). Every gain below is beyond it, on the re-laid town: make the \
                  re-layout first (scripts/layout-now.sh).",
                 fmt_s1(rl.gain_h),
                 n,
@@ -5616,13 +5636,13 @@ pub fn trap_lines(out: &BuyNextOut) -> Vec<String> {
                 rl.iters,
                 py_fmt_f(now.value, 0),
                 py_fmt_f(rl.value.unwrap(), 0),
-                rl.trapped.unwrap(),
+                of_harvests(rl.trapped.unwrap(), out.pocket_runs, false),
                 now.trapped
             ));
             if rl.trapped.unwrap() != 0 {
                 lines.push(format!(
-                    "Note: the re-laid town still traps a worker in a pocket in {} of 12 simulated harvests ({} aim); a purchase that frees him gains that too.",
-                    rl.trapped.unwrap(),
+                    "Note: the re-laid town still traps a worker in a pocket in {} ({} aim); a purchase that frees him gains that too.",
+                    of_harvests(rl.trapped.unwrap(), out.pocket_runs, true),
                     out.aim.as_str()
                 ));
             }
@@ -5632,8 +5652,8 @@ pub fn trap_lines(out: &BuyNextOut) -> Vec<String> {
     let used = out.relayout.as_ref().map(|r| r.used).unwrap_or(false);
     if now.trapped != 0 && !used {
         lines.push(format!(
-            "Note: the town as it stands traps a worker in a pocket in {} of 12 simulated harvests ({} aim); a purchase that frees him gains that too.",
-            now.trapped,
+            "Note: the town as it stands traps a worker in a pocket in {} ({} aim); a purchase that frees him gains that too.",
+            of_harvests(now.trapped, out.pocket_runs, true),
             out.aim.as_str()
         ));
     }
@@ -5820,6 +5840,34 @@ mod tests {
     fn gd() -> Arc<GameData> {
         Arc::new(GameData::from_json_str(&repo("web/app/src/data/gamedata.json")).unwrap())
     }
+    #[test]
+    fn helper_aim_scores_one_exact_run() {
+        // 4 Dec: helper aim = ONE exact run everywhere. Buy next's contexts (the values', every candidate's)
+        // are one-run in scripted aim (at the fixed frame time asked for, else the player's frame rate's), never in hand
+        // aim; the layout ScoreOpts follow it unless oneRun says otherwise
+        let g = gd();
+        let town = fixture();
+        let dt = crate::harvest::fixed_frame_dt(240.0);
+        for (aim, frame_dt, want) in
+            [(AimMode::Scripted, dt, true), (AimMode::Scripted, None, true), (AimMode::Human, dt, false), (AimMode::Human, None, false)]
+        {
+            let opts = BuyNextOpts { aim, frame_dt, harvests_per_hour: 1.0, fast: true, ..Default::default() };
+            let f = Fixed::new(g.clone(), &town, &opts);
+            let gg = G::new(&f);
+            let vs = Vs::new(town.clone());
+            let c = ctx_of(&gg, &vs);
+            assert_eq!(c.det(), want, "{aim:?} {frame_dt:?}");
+            // the pocket check: the one exact harvest too (its trap count is 0 or 1), 12 over the spread otherwise
+            assert_eq!(crate::pocket::pocket_runs(c, POCKET_RUNS, None), if want { 1 } else { POCKET_RUNS });
+            assert_eq!(f.pocket_n, if want { 1 } else { POCKET_RUNS });
+            assert_eq!(crate::pocket::pocket_runs(c, POCKET_RUNS, Some(AimMode::Human)), POCKET_RUNS);
+            let mut so = crate::layout::ScoreOpts { aim: Some(aim), frame_dt, ..Default::default() };
+            assert_eq!(crate::layout::ctx_for(g.clone(), Arc::new(town.clone()), &so).det(), want);
+            so.one_run = Some(false);
+            assert!(!crate::layout::ctx_for(g.clone(), Arc::new(town.clone()), &so).det());
+        }
+    }
+
     #[test]
     fn house_levels_are_scored_apart_from_what_is_bought() {
         // each built house below its top tier: one "level" row, the resident's level and the house's UpgradeLvl raised
