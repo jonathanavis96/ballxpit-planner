@@ -1,6 +1,6 @@
 // Screenshots of buying from Buy next with the demo helper (?helper=demo: nothing is bought): the list with its Buy /
-// Upgrade buttons and Buy all, the confirm sheet of Buy all and of one row, and the job's steps after Yes.
-//   node scripts/autobuy-shot.mjs [baseURL] [--save PATH] [--out DIR]
+// Upgrade buttons and Buy all, the confirm sheet of Buy all, the job's steps after Yes, and the basket of two rows.
+//   node scripts/autobuy-shot.mjs [baseURL] [--save PATH] [--out DIR] [--no-job]
 import { chromium } from 'playwright-core';
 import { existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -42,21 +42,30 @@ if (!(await all.isDisabled())) {
   await all.click();
   await page.waitForSelector('.buy-sheet .btn-primary:not([disabled])', { timeout: 30000 }).catch(() => undefined);
   await page.locator('.buy-sheet').screenshot({ path: join(out, 'autobuy-confirm-all.png') });
-  await page.click('.buy-sheet .btn-primary');
-  await page.waitForSelector('.buy-sheet .job', { timeout: 30000 });
-  await page.waitForTimeout(2500);
-  await page.locator('.buy-sheet').screenshot({ path: join(out, 'autobuy-job.png') });
-  await page.click('.buy-sheet-x');
+  if (!args.includes('--no-job')) {
+    await page.click('.buy-sheet .btn-primary');
+    await page.waitForSelector('.buy-sheet .job', { timeout: 30000 });
+    await page.waitForTimeout(2500);
+    await page.locator('.buy-sheet').screenshot({ path: join(out, 'autobuy-job.png') });
+    await page.click('.buy-sheet-x');
+  } else await page.click('.buy-sheet .btn:not(.btn-primary)');
 }
-const row = page.locator('.buy-act .btn:not([disabled])').first();
-if (await row.count()) {
-  await row.click();
-  await page.waitForSelector('.buy-sheet .btn-primary:not([disabled])', { timeout: 30000 }).catch(() => undefined);
-  await page.locator('.buy-sheet').screenshot({ path: join(out, 'autobuy-confirm-row.png') });
-  await page.click('.buy-sheet-x');
+// the basket: two rows' Buy, then the one sheet that asks for both (4 Dec), at 1440 and at 390 wide
+const addable = () => page.locator('.buy-act .btn-buy:not([disabled])');
+for (let k = 0; k < 2 && (await addable().count()); k++) {
+  await addable().first().click();
+  await page.waitForTimeout(300);
 }
-await page.setViewportSize({ width: 390, height: 844 });
-await page.waitForTimeout(400);
-await page.locator('.buy-rank').first().screenshot({ path: join(out, 'autobuy-list-phone.png') });
+console.log('in the basket:', await page.locator('.btn-added').count());
+if (await page.locator('.buy-sheet').count()) {
+  await page.waitForSelector('.buy-sheet .buy-sheet-stock span, .buy-sheet .hn-why', { timeout: 30000 }).catch(() => undefined);
+  console.log('sheet:', (await page.locator('.buy-sheet').innerText()).replace(/\n+/g, ' | '));
+  await page.locator('.buy-sheet').screenshot({ path: join(out, 'autobuy-basket.png') });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(400);
+  await page.locator('.buy-sheet').screenshot({ path: join(out, 'autobuy-basket-phone.png') });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.click('.buy-sheet .btn:not(.btn-primary)');
+}
 console.log('shots in', out);
 await browser.close();

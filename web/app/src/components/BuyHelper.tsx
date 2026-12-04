@@ -6,12 +6,12 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { Move } from '../engine/engine-types';
 import { HelperError, type BuyCheck, type Helper, type HelperStatus } from '../helper/client';
-import { buyHeading, costsByItem, dismantleText, itemText, netText, requestOf, sumCost, type BuyItem, type Rm } from '../lib/autobuy';
+import { costsByItem, netText, sumCost, type Rm } from '../lib/autobuy';
+import { basketRequest, stepLines, type BasketEntry } from '../lib/basket';
 import { RES, RES_NAME } from '../lib/appdata';
 import { num } from '../lib/format';
 import { HELPER_EXE_URL } from '../lib/links';
 import { demo, helperJob, map, setPlayMode, trackJob } from '../state';
-import { placeText } from '../lib/place';
 import { toConnect } from './GameControls';
 import { HarvestJob } from './HarvestJob';
 import { HelperSteps } from './HelperSteps';
@@ -24,37 +24,45 @@ export function buyControl(h: Helper | null, st: HelperStatus | null): BuyContro
   return st.controls?.buy && h.buyCheck && h.buy ? 'ready' : 'not-offered';
 }
 
-/** What a press asks to buy: the items in order, the buildings moved to make room, a line about what is left out. */
-export interface BuyAsk { title: string; items: BuyItem[]; moves: Move[]; note: string | null;
-  /** the net price as the page counts it (refunds taken off) */
-  cost: Rm;
+/** What the sheet asks to buy: the basket's entries in order (lib/basket), the re-laid town's moves, where a building
+ *  stands (to name a take-down without the map). */
+export interface BuyAsk { entries: BasketEntry[];
   /** the re-laid town's moves Buy next measured on (lib/autobuy relaidMoves): sent first */
   relaid: Move[];
-  /** where a building stands, to name a take-down */
   at: (id: number) => [number, number] | undefined }
 
-const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
 const stockText = (c: Rm) => RES.map((r) => `${num(Math.floor(c[r] ?? 0))} ${RES_NAME[r]}`).join(', ');
 
-export function BuySheet({ h, control, ask, onClose }: { h: Helper | null; control: BuyControl; ask: BuyAsk; onClose: () => void }) {
+export function BuySheet({ h, control, ask: live, clash, onRemove, onStarted, onClose }: { h: Helper | null; control: BuyControl; ask: BuyAsk;
+  /** why the basket cannot be bought as it is (lib/basket basketClash), or null */
+  clash: string | null;
+  /** take one entry out of the basket */
+  onRemove: (key: string) => void;
+  /** the helper took the job: the basket is spent (this sheet keeps showing the job) */
+  onStarted: () => void;
+  onClose: () => void }) {
   const [check, setCheck] = useState<BuyCheck | null>(null);
   const [checkErr, setCheckErr] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [jobId, setJobId] = useState<string | null>(null);
-  const req = requestOf(ask.items, ask.relaid);
+  // the basket as it was when Yes was pressed: the job's sheet keeps it while the page empties the basket
+  const [sent, setSent] = useState<BuyAsk | null>(null);
+  const ask = sent ?? live;
+  const req = basketRequest(ask.entries, ask.relaid);
   const reqKey = JSON.stringify(req);
-  // the helper's own check of the list on the save on disk (the save can lag the game): what the sheet shows and asks
+  // the helper's own check of the whole basket, in order, on the save on disk (the save can lag the game): what the
+  // sheet shows and asks. A basket the page already knows clashes is not sent.
   useEffect(() => {
     setCheck(null); setCheckErr(null);
-    if (control !== 'ready' || !h?.buyCheck || jobId) return;
+    if (control !== 'ready' || !h?.buyCheck || jobId || clash || !req.buys.length) return;
     let live = true;
     h.buyCheck(req).then((c) => { if (live) setCheck(c); }, (e) => { if (live) setCheckErr((e as Error).message); });
     return () => { live = false; };
-  }, [h, control, reqKey]);
+  }, [h, control, reqKey, clash]);
   // in view when it opens (a press far down the list), and closed with Escape too
   const box = useRef<HTMLDivElement>(null);
-  useEffect(() => { box.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' }); }, [ask]);
+  useEffect(() => { box.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' }); }, [ask.entries.length]);
   useEffect(() => {
     const k = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
     addEventListener('keydown', k);
@@ -71,28 +79,24 @@ export function BuySheet({ h, control, ask, onClose }: { h: Helper | null; contr
       setError(e instanceof HelperError && e.code === 'busy' ? `${e.message} Nothing was bought.` : (e as Error).message);
       return;
     }
-    setStarting(false); setJobId(id);
+    setStarting(false); setSent(live); setJobId(id); onStarted();
     trackJob(h, id).catch((e) => setError(`Lost touch with the helper: ${(e as Error).message} The purchases may still be running; the top bar follows them.`));
   };
 
-  const ok = check?.ok ? check : null;
-  // places in words (lib/place): "the Boulder left of the Farm", never "#12 at (3,4)"; a grid position only without the map
-  const mi = map.value;
-  const line = (it: BuyItem | undefined, c: Rm | undefined, kind: string) => (!it ? { text: kind, cost: c ?? null, off: false }
-    : it.kind === 'dismantle' ? { text: cap(placeText(mi, dismantleText(it, mi ? undefined : ask.at(it.id), c))), cost: null, off: true }
-      : { text: placeText(mi, itemText(it)), cost: c ?? it.cost ?? null, off: false });
-  // the helper's prices per purchase (a tile built to level 3 is three checked steps of one purchase)
+  const ok = check?.ok && !clash ? check : null;
+  // the helper's prices per purchase (a tile built to level 3 is three checked steps of one purchase); places in words
   const priced = ok ? costsByItem(ok.steps, req.buys.length) : [];
-  const shown = req.buys.map((it, i) => ({ it, x: line(it, priced[i], it.kind) }))
-    .filter((s) => s.it.kind !== 'move').map((s) => s.x);
-  const total = ok ? ok.cost : Object.keys(ask.cost).length ? ask.cost : sumCost(ask.items);
-  const moved = new Set(ask.moves.map((m) => m.id)).size;
+  const shown = stepLines(req.buys, priced, map.value, ask.at);
+  const total = ok ? ok.cost : sumCost(ask.entries.map((e) => ({ cost: e.cost })));
+  const moved = new Set(ask.entries.flatMap((e) => e.moves.map((m) => m.id))).size;
+  const notes = ask.entries.map((e) => e.note).filter(Boolean);
+  const many = ask.entries.length > 1;
 
   return (
     <div ref={box} class="confirm buy-sheet" role="dialog" aria-labelledby="buy-sheet-h">
-      <button type="button" class="icon-btn buy-sheet-x" aria-label="Close" onClick={onClose}><UIIcon name="close" /></button>
       {control === 'no-helper' ? (
         <div class="gc-info">
+          <button type="button" class="icon-btn buy-sheet-x" aria-label="Close" onClick={onClose}><UIIcon name="close" /></button>
           <h3 id="buy-sheet-h">Buy it from here</h3>
           <p>The free helper on your game PC buys what this list recommends with your own resources, in the order shown, after a full backup of your save.</p>
           <p><a class="btn btn-primary" href={HELPER_EXE_URL} download="ballxpit-helper.exe" onClick={() => { if (!demo.value) setPlayMode('auto'); }}>
@@ -102,35 +106,55 @@ export function BuySheet({ h, control, ask, onClose }: { h: Helper | null; contr
         </div>
       ) : control === 'not-offered' ? (
         <div class="gc-info">
+          <button type="button" class="icon-btn buy-sheet-x" aria-label="Close" onClick={onClose}><UIIcon name="close" /></button>
           <h3 id="buy-sheet-h">Buy it from here</h3>
           <p class="hn-why">This helper cannot buy yet: it needs a newer helper. Update it from its window (or download the newest), then press again.</p>
           <p><a class="btn" href={HELPER_EXE_URL} download="ballxpit-helper.exe"><UIIcon name="download" /> Download the newest helper</a></p>
         </div>
       ) : jobId ? (
         <>
+          <button type="button" class="icon-btn buy-sheet-x" aria-label="Close" onClick={onClose}><UIIcon name="close" /></button>
           {tracked?.job ? <HarvestJob h={h} job={tracked.job} loaded={!!tracked.loaded} title="Buying" />
             : <p class="muted" role="status">Handing the purchases to the helper…</p>}
         </>
       ) : (
         <>
-          <h3 id="buy-sheet-h">{ask.title}</h3>
-          <p class="buy-sheet-lead"><b>{buyHeading(ask.items)}:</b></p>
+          {/* as the maintainer drew it (4 Dec): the title and Before / After on the left, the cost beside them, the answer on the right */}
+          <div class="buy-sheet-head">
+            <div class="buy-sheet-what">
+              {many ? (
+                <>
+                  <h3 id="buy-sheet-h" class="visually-hidden">{ask.entries.length} purchases</h3>
+                  <ul class="buy-sheet-entries">
+                    {ask.entries.map((e) => (
+                      <li key={e.key}><span>{e.title}</span>
+                        <button type="button" class="icon-btn buy-sheet-rm" aria-label={`Take “${e.title}” out`} title="Take it out" onClick={() => onRemove(e.key)}><UIIcon name="close" /></button></li>
+                    ))}
+                  </ul>
+                </>
+              ) : <h3 id="buy-sheet-h">{ask.entries[0]?.title}</h3>}
+              {ok ? (
+                <p class="buy-sheet-stock"><span>Before: {stockText(ok.stock_before)}</span><span>After: {stockText(ok.stock_after)}</span></p>
+              ) : clash ? <p class="hn-why" role="alert">{clash}</p>
+                : check && !check.ok ? <p class="hn-why" role="alert">The helper will not buy this: {check.refused}</p>
+                  : checkErr ? <p class="hn-why" role="alert">The helper could not check it: {checkErr}</p>
+                    : <p class="muted buy-sheet-stock" role="status">Checking your save…</p>}
+            </div>
+            <p class="buy-sheet-total">Costs <b>{netText(total)}</b></p>
+            <div class="buy-sheet-acts">
+              <button type="button" class="btn btn-primary" disabled={!ok || starting} onClick={start}>{starting ? 'Starting…' : shown.length === 1 ? 'Yes, buy it' : `Yes, buy all ${shown.length}`}</button>
+              <button type="button" class="btn" onClick={onClose}>Not now</button>
+            </div>
+          </div>
           <ol class="buy-sheet-list">
             {shown.map((x, i) => <li key={i} class={x.off ? 'is-down' : undefined}><span>{x.text}</span><span class="buy-cost">{x.cost ? netText(x.cost) : ''}</span></li>)}
           </ol>
-          <p class="buy-sheet-total">Costs <b>{netText(total)}</b>{moved ? <span class="muted"> · moves {moved} building{moved === 1 ? '' : 's'} to make room</span> : null}</p>
-          {ask.relaid.length ? <p class="muted">Also moves {ask.relaid.length} building{ask.relaid.length === 1 ? '' : 's'} into the layout these gains were measured on.</p> : null}
-          {ask.note ? <p class="muted">{ask.note}</p> : null}
-          {ok ? <p class="hint">Checked on your save: you have {stockText(ok.stock_before)}; after it, {stockText(ok.stock_after)}.</p>
-            : check && !check.ok ? <p class="hn-why" role="alert">The helper will not buy this: {check.refused}</p>
-              : checkErr ? <p class="hn-why" role="alert">The helper could not check it: {checkErr}</p>
-                : <p class="muted" role="status">The helper is checking your save…</p>}
-          <p class="hint">{h?.mock ? 'This is the demo: the simulated helper plays the purchases through; nothing is bought and no game is touched.'
-            : 'The helper backs up your save, then makes these purchases in this order. Leave the mouse alone until it is done.'}</p>
-          <div class="row">
-            <button type="button" class="btn btn-primary" disabled={!ok || starting} onClick={start}>{starting ? 'Starting…' : shown.length === 1 ? 'Yes, buy it' : `Yes, buy all ${shown.length}`}</button>
-            <button type="button" class="btn" onClick={onClose}>Not now</button>
-          </div>
+          {moved || ask.relaid.length || notes.length ? (
+            <p class="muted buy-sheet-notes">{[moved ? `Moves ${moved} building${moved === 1 ? '' : 's'} to make room.` : '',
+              ask.relaid.length ? `Also moves ${ask.relaid.length} building${ask.relaid.length === 1 ? '' : 's'} into the layout these gains were measured on.` : '',
+              ...notes].filter(Boolean).join(' ')}</p>
+          ) : null}
+          {h?.mock ? <p class="hint">This is the demo: the simulated helper plays the purchases through; nothing is bought and no game is touched.</p> : null}
         </>
       )}
       {error ? <p class="error" role="alert">{error}</p> : null}

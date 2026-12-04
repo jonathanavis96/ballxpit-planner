@@ -386,7 +386,8 @@ export function itemText(it: BuyItem): string {
 }
 
 
-const costWords = (c: Rm) => {
+/** "1,240 gold, 18 wood" (amounts as they are, signs dropped). */
+export const costWords = (c: Rm) => {
   const order = [...RES, ...Object.keys(c).filter((k) => !RES.includes(k as Res))];
   return order.filter((k) => Math.abs(c[k] ?? 0) > EPS).map((k) => `${num(Math.abs(c[k]))} ${NAME[k] ?? k}`).join(', ');
 };

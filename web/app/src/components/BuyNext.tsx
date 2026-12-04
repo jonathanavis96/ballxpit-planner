@@ -5,6 +5,7 @@ import type { BuyDetail, BuyNextProgress, BuyRow, BuyStep, Cell, Cost, MapInfo, 
 import type { MarketAdvice } from '../engine/engine-types';
 import { RES, RES_NAME } from '../lib/appdata';
 import { buyAll, buyCtx, ownedText, relaidMoves, rowBuy, type Rm, type RowBuy } from '../lib/autobuy';
+import { basketClash, groupTitle, landPriced, shortTitle, stockAfter, type BasketEntry } from '../lib/basket';
 import { setDemoStock } from '../lib/autobuyDemo';
 import { nextGives } from '../lib/upgrades';
 import { buyCostText, buyPhaseText, buyTimeText, plainWhy, rankRows, requestKey, shortWhy, trapText } from '../lib/buynext';
@@ -93,26 +94,49 @@ export function BuyNextPanel() {
   const ctx = useMemo(() => buyCtx(t.buildings), [t]);
   const stock = (out?.stock ?? {}) as Rm;
   useEffect(() => { if (h?.mock && out) setDemoStock(stock); }, [h, out]);
-  const [ask, setAskRaw] = useState<BuyAsk | null>(null);
-  // each press gets a fresh sheet (key), so a finished or failed job never hides the next purchase's confirmation
-  const [press, setPress] = useState(0);
-  const setAsk = (a: BuyAsk | null) => { if (a) setPress((n) => n + 1); setAskRaw(a); };
+  // the basket (lib/basket, the maintainer 4 Dec): Buy adds a row, its button then reads Added (press again to take it out),
+  // and one sheet asks for the lot. Without a helper that can buy, a press opens the sheet that says how to get one.
+  const [basket, setBasket] = useState<BasketEntry[]>([]);
+  const [info, setInfo] = useState(false);
+  // the sheet shows a job the helper took (the basket is then empty); each new sheet is a fresh one (key)
+  const [busy, setBusy] = useState(false);
+  const [sheet, setSheet] = useState(0);
+  const relaid = relaidMoves(out);
+  // each plot priced after the plots of the rows before it
+  const priced = landPriced(basket);
+  const left = stockAfter(stock, priced);
+  const inBasket = new Set(basket.map((e) => e.key));
+  const fresh = () => { if (busy || info) { setBusy(false); setInfo(false); setSheet((n) => n + 1); } };
   const all = out && view && !prog ? buyAll(out, rows, ctx) : null;
   const allWhy = !all ? 'When the ranking is done' : all.items.length ? null : all.stop ? `${all.stop.label}: ${all.stop.why}` : 'Nothing to buy';
-  const pressRow = (r: BuyRow, b: RowBuy) => setAsk({
-    title: b.of ? `Upgrade ${b.of.k} of ${b.of.n}` : placeText(map.value, r.label) || r.name, items: b.items, moves: b.moves, cost: b.cost, at: ctx.at, relaid: relaidMoves(out),
-    note: b.of && b.of.k < b.of.n ? `Your resources pay for ${b.of.k} of the ${b.of.n}; the rest wait for more.` : null,
-  });
-  const pressAll = () => all && setAsk({
-    title: 'Buy all you can afford', items: all.items, moves: all.moves, cost: all.cost, at: ctx.at, relaid: relaidMoves(out),
-    note: [all.skipped ? `${all.skipped} replacement${all.skipped === 1 ? '' : 's'} left for you to do in the game.` : '',
-      all.stop ? `Stops before “${all.stop.label}”: ${all.stop.why}.` : ''].filter(Boolean).join(' ') || null,
-  });
+  const pressRow = (r: BuyRow, b: RowBuy) => {
+    if (control !== 'ready') { setBusy(false); setInfo(true); setSheet((n) => n + 1); return; }
+    fresh();
+    if (inBasket.has(r.key)) { setBasket(basket.filter((e) => e.key !== r.key)); return; }
+    setBasket([...basket, {
+      key: r.key, title: b.of ? groupTitle(r.label, b.of.k, b.of.n) : placeText(map.value, shortTitle(r.label ?? r.name)) || r.name,
+      items: b.items, moves: b.moves, cost: b.cost,
+      note: b.of && b.of.k < b.of.n ? `Your resources pay for ${b.of.k} of the ${b.of.n}; the rest wait for more.` : null,
+    }]);
+  };
+  const pressAll = () => {
+    if (!all) return;
+    if (control !== 'ready') { setBusy(false); setInfo(true); setSheet((n) => n + 1); return; }
+    fresh();
+    setBasket([{
+      key: '*all', title: 'Buy all you can afford', items: all.items, moves: all.moves, cost: all.cost,
+      note: [all.skipped ? `${all.skipped} replacement${all.skipped === 1 ? '' : 's'} left for you to do in the game.` : '',
+        all.stop ? `Stops before “${all.stop.label}”: ${all.stop.why}.` : ''].filter(Boolean).join(' ') || null,
+    }]);
+  };
+  const closeSheet = () => { setBasket([]); setBusy(false); setInfo(false); };
+  const ask: BuyAsk = { entries: priced, relaid, at: ctx.at };
+  const clash = priced.length ? basketClash(priced, stock, ctx, map.value, relaid) : null;
   const trap = out ? trapText(out, t, map.value) : null;
   const item = (r: BuyRow, i: number) => (
     <BuyItem key={r.key} r={r} i={i} open={open === r.key} onToggle={() => setOpen(open === r.key ? null : r.key)}
       detail={view?.details[r.key]} waiting={!view} mapInfo={map.value} baseCells={view?.baseCells ?? null}
-      buy={rowBuy(view && !prog && r.rough ? { ...r, rough: false } : r, stock, ctx)} onBuy={pressRow} owned={ownedText(r, t.buildings)}
+      buy={rowBuy(view && !prog && r.rough ? { ...r, rough: false } : r, left, ctx)} added={inBasket.has(r.key)} onBuy={pressRow} owned={ownedText(r, t.buildings)}
       have={r.type ? t.buildings.filter((b) => b.type === r.type).length : 0} />
   );
   return (
@@ -127,7 +151,8 @@ export function BuyNextPanel() {
           )}
         </div>
       </div>
-      {ask && <BuySheet key={press} h={h} control={control} ask={ask} onClose={() => setAsk(null)} />}
+      {(basket.length > 0 || busy || (info && control !== 'ready')) && <BuySheet key={sheet} h={h} control={control} ask={ask} clash={clash}
+        onRemove={(k) => setBasket(basket.filter((e) => e.key !== k))} onStarted={() => { setBusy(true); setBasket([]); }} onClose={closeSheet} />}
       <div class="buy-by">
         <span id="buy-by-l">Rank by</span>
         <div class="seg" role="radiogroup" aria-labelledby="buy-by-l">
@@ -223,7 +248,9 @@ function Working({ p, onStop }: { p: BuyNextProgress; onStop: () => void }) {
   );
 }
 
-function BuyItem({ r, i, open, onToggle, detail, waiting, mapInfo, baseCells, buy, onBuy, owned, have }: { r: BuyRow; i: number; open: boolean; onToggle: () => void; detail?: BuyDetail; owned: string | null;
+function BuyItem({ r, i, open, onToggle, detail, waiting, mapInfo, baseCells, buy, added, onBuy, owned, have }: { r: BuyRow; i: number; open: boolean; onToggle: () => void; detail?: BuyDetail; owned: string | null;
+  /** in the basket: the button reads Added and a press takes it out */
+  added: boolean;
   /** how many of the row's building the town has (the count on the row's left; an upgrade row's title says it) */
   have: number;
   waiting: boolean; mapInfo: MapInfo | null; baseCells: Record<number, Cell[]> | null; buy: RowBuy; onBuy: (r: BuyRow, b: RowBuy) => void }) {
@@ -256,10 +283,15 @@ function BuyItem({ r, i, open, onToggle, detail, waiting, mapInfo, baseCells, bu
       </button>
       <div class="buy-act">
         {/* one line: a button that cannot be pressed says why on its face (the whole reason in its tooltip) */}
-        <button type="button" class={`btn btn-s${buy.why ? ' buy-no' : ' btn-buy'}`} disabled={!!buy.why} aria-haspopup="dialog"
-          aria-label={buy.why ? `${buy.label}: ${buy.why}` : undefined} title={buy.why ?? undefined} onClick={() => onBuy(r, buy)}>
-          {buy.why ? <span class="buy-act-why">{buy.why.charAt(0).toUpperCase() + buy.why.slice(1)}</span>
-            : buy.of && buy.of.k < buy.of.n ? `${buy.label} ${buy.of.k}/${buy.of.n}` : buy.label}</button>
+        {added ? (
+          <button type="button" class="btn btn-s btn-added" aria-pressed="true" title="In your basket: press to take it out" onClick={() => onBuy(r, buy)}>
+            <UIIcon name="check" /> Added</button>
+        ) : (
+          <button type="button" class={`btn btn-s${buy.why ? ' buy-no' : ' btn-buy'}`} disabled={!!buy.why}
+            aria-label={buy.why ? `${buy.label}: ${buy.why}` : undefined} title={buy.why ?? 'Add it to your basket'} onClick={() => onBuy(r, buy)}>
+            {buy.why ? <span class="buy-act-why">{buy.why.charAt(0).toUpperCase() + buy.why.slice(1)}</span>
+              : buy.of && buy.of.k < buy.of.n ? `${buy.label} ${buy.of.k}/${buy.of.n}` : buy.label}</button>
+        )}
       </div>
       {targets && (targets.chunk || targets.ids.length > 0 || targets.cells.length > 0) && <Locator m={mapInfo!} t={targets} />}
       {open && !detail && waiting && <p class="hint buy-detail">The before and after view comes when the run ends or you press Stop.</p>}

@@ -106,6 +106,21 @@ export function moveWords(m: MapInfo, id: number, name: string | undefined, from
   return `${buildingWords(m, id, name)} ${shiftWords(to[0] - from[0], to[1] - from[1])}`;
 }
 
+/** Where cells t are seen from cells ref ("left of", "above", "on"), as the map shows it (y up). */
+export function sideOf(ref: readonly Cell[], t: readonly Cell[]): string {
+  return side(boxOf(ref), boxOf(t));
+}
+
+/** "left of the Farm": cells by their nearest landmark (skip: buildings not to name them by), or ''. */
+export function nearCells(m: MapInfo, cells: readonly Cell[], skip: ReadonlySet<number> = new Set()): string {
+  return cells.length ? nearWords(m, boxOf(cells), skip) : '';
+}
+
+/** Cells between two sets of cells (0: they overlap, 1: side by side). */
+export function cellGap(a: readonly Cell[], b: readonly Cell[]): number {
+  return gap(boxOf(a), boxOf(b));
+}
+
 /** Building names, longest first (a text's name before "#id"). */
 function namesOf(m: MapInfo): string[] {
   const s = new Set<string>();
