@@ -884,6 +884,9 @@ pub struct BuyNextOpts {
     /// The share of frames lasting 2x / 3x the frame time (a missed VSync; None: the simulator's defaults).
     pub frame_double: Option<f64>,
     pub frame_triple: Option<f64>,
+    /// A fixed frame time in seconds for every simulated harvest (FieldOpts.frame_dt: no jitter, no missed vsyncs;
+    /// the website's frameDt from its measured refresh rate, harvest::fixed_frame_dt). None: fps and the shares.
+    pub frame_dt: Option<f64>,
     /// Upgrades of one building type and level are one row (tools/buy_next.py upgrade_groups; false: --no-group).
     pub group: bool,
     /// Score the chosen candidates again after a short re-layout with the purchase in it (RELAID_*; false:
@@ -937,6 +940,7 @@ impl Default for BuyNextOpts {
             frame_jitter: None,
             frame_double: None,
             frame_triple: None,
+            frame_dt: None,
             group: true,
             // off here (the reference scoring, as tools/buy_next.py --python); bxp and the site turn it on
             relaid: false,
@@ -995,6 +999,7 @@ impl Fixed {
             frame_jitter: opts.frame_jitter,
             frame_double: opts.frame_double,
             frame_triple: opts.frame_triple,
+            frame_dt: opts.frame_dt,
             ..Default::default()
         };
         ctx_opts.rules.value_basis = Some(opts.values.clone());

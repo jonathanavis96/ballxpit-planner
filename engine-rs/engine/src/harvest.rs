@@ -378,10 +378,29 @@ pub enum Effect {
     Fort { bonus: f64, targets: Vec<usize> },
 }
 
+/// Unity's tick rate for Time.captureDeltaTime (TimeManager +0x178, helper/fixeddt.py RATE).
+pub const CAPTURE_RATE: f64 = 141_120_000.0;
+
+/// The frame length a fixed frame at `hz` frames a second runs at, exactly as the game reads it: the count
+/// round(141120000 / hz) and back as a float (helper/fixeddt.py dt_of_count(count_for_rate(hz))). 240 Hz: (float)(1/240);
+/// 165 Hz: count 855273. The website passes it as frameDt for the refresh rate it measured (requestAnimationFrame),
+/// the helper for the rate the game holds. None for a rate that is not a number of frames a second (or under 1).
+pub fn fixed_frame_dt(hz: f64) -> Option<f64> {
+    if !hz.is_finite() || hz < 1.0 {
+        return None;
+    }
+    let count = (CAPTURE_RATE / hz).round_ties_even(); // as Python's round (helper/fixeddt.py count_for_rate)
+    (count >= 1.0).then(|| ((count * (1.0 / CAPTURE_RATE)) as f32) as f64)
+}
+
 #[derive(Clone, Default)]
 pub struct FieldOpts {
     pub staff: Option<std::collections::BTreeMap<i64, String>>,
     pub fps: Option<f64>,
+    /// Every frame exactly this long (seconds), in place of 1 / fps: a harvest under a fixed frame time (Unity's
+    /// Time.captureDeltaTime, helper/fixeddt.py), where each frame is the game's one f32 dt. Jitter and missed vsyncs
+    /// still apply when asked; a fixed-dt forecast asks for neither.
+    pub frame_dt: Option<f64>,
     pub frame_jitter: Option<f64>,
     /// The share of frames that last 2x and 3x the frame time (missed vsyncs).
     pub frame_double: Option<f64>,
@@ -436,6 +455,8 @@ pub struct Field {
     pub n: usize,
     pub stage: Vec<bool>,
     pub fps: f64,
+    /// FieldOpts.frame_dt: the frame time when fixed (None: 1 / fps)
+    pub frame_dt: Option<f64>,
     pub frame_jitter: f64,
     pub frame_double: f64,
     pub frame_triple: f64,
@@ -514,6 +535,7 @@ impl Field {
             n,
             stage,
             fps,
+            frame_dt: opts.frame_dt.filter(|d| d.is_finite() && *d > 0.0),
             frame_jitter,
             frame_double,
             frame_triple,
@@ -984,13 +1006,14 @@ pub fn pack(field: &Field, crew: &[Worker], stock: Option<&Stock>, clock_extra: 
             })
             .collect(),
         clock0: 0.0,
-        dt: 1.0 / field.fps,
-        jit: if field.frame_jitter != 0.0 && !field.frame_jitter.is_nan() { field.frame_jitter } else { 0.0 },
-        fdbl: field.frame_double,
+        dt: field.frame_dt.unwrap_or(1.0 / field.fps),
+        // a fixed frame time (frame_dt) has no jitter and no missed vsyncs, whatever the shares asked
+        jit: if field.frame_dt.is_none() && field.frame_jitter != 0.0 && !field.frame_jitter.is_nan() { field.frame_jitter } else { 0.0 },
+        fdbl: if field.frame_dt.is_some() { 0.0 } else { field.frame_double },
         exact32: field.exact_f32,
         wedge: field.wedge,
         expected: field.expected,
-        ftri: field.frame_triple,
+        ftri: if field.frame_dt.is_some() { 0.0 } else { field.frame_triple },
         bottom_top: field.bottom_top,
         player_y: field.player_y,
         top: field.oob_top,
@@ -3595,6 +3618,26 @@ pub fn simulate(
         held: p.held.clone(),
         need: p.need.clone(),
         speed: p.w_speed.clone(),
+    }
+}
+
+#[cfg(test)]
+mod frame_dt_tests {
+    use super::*;
+
+    #[test]
+    fn fixed_frame_dt_is_the_games_count() {
+        // the helper's values (helper/fixeddt_test.py test_count_rounding)
+        assert_eq!(fixed_frame_dt(240.0), Some((588000.0f64 * (1.0 / CAPTURE_RATE)) as f32 as f64));
+        assert_eq!(fixed_frame_dt(240.0), Some((1.0f64 / 240.0) as f32 as f64));
+        assert_eq!(fixed_frame_dt(165.0), Some((855273.0f64 * (1.0 / CAPTURE_RATE)) as f32 as f64));
+        assert_eq!(fixed_frame_dt(144.0), Some((980000.0f64 * (1.0 / CAPTURE_RATE)) as f32 as f64));
+        assert_eq!(fixed_frame_dt(60.0), Some((1.0f64 / 60.0) as f32 as f64));
+        // 141120000 / 1024 = 137812.5: half to even, as the helper's round()
+        assert_eq!(fixed_frame_dt(1024.0), Some((137812.0f64 * (1.0 / CAPTURE_RATE)) as f32 as f64));
+        for bad in [0.0, 0.5, -60.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(fixed_frame_dt(bad), None, "{bad}");
+        }
     }
 }
 

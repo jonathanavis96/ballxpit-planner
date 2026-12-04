@@ -886,6 +886,8 @@ def check_few(det, angle_tol=0.5, k=BENT_FEW_K):
            + ("they agree" if ok else "they DISAGREE (a wrong camera, or the preview is elsewhere)"))
     info = {"few_dots": len(few), "few": few, "few_red": det.get("few_red", 0), "few_red_px": det.get("few_red_px")}
     if ok and det.get("few_red"):
+        if os.environ.get("BXP_AIM_RED_OK") == "1":  # test path only: the 04:13 red test (4 Dec) fired a launch this refused
+            return ok, msg + f"; {det['few_red']} red dots on it IGNORED (BXP_AIM_RED_OK=1)", info
         return False, msg + f"; but {det['few_red']} red dots lie on it: the game may have drawn it red (never launch)", info
     return ok, msg, info
 

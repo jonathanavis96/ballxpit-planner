@@ -67,9 +67,13 @@ def run(game, job, plan, o, search=None):
                                     "monitor: nothing pressed. Put the game on the left monitor (or close it) and ask "
                                     "again")
         job.ok("game window", f"running, window {ws['window']} on the game monitor")
+        if o.get("fixed_dt"):  # the frame time the PC holds, measured while the game runs (the search scores at it)
+            harvest.fixed_dt_choose(game, job, o, plan, measure_now=True)
         game.step_quit(job, save_first=True)
     else:
         job.ok("game window", "the game is closed: no pause-menu save needed")
+    if o.get("fixed_dt") and getattr(job, "fixed_choice", None) is None:
+        harvest.fixed_dt_choose(game, job, o, plan, measure_now=False)  # the stored measurement or the refresh rate
 
     # 1. that save, copied here
     ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -103,6 +107,9 @@ def run(game, job, plan, o, search=None):
                "--seconds", str(s["seconds"]), "--goal", s["goal"], "--aim", s["aim"],
                # the forecast's clock: the launch comes about a minute after the search (pick, write, relaunch)
                "--launch-in", str(float(s["seconds"]) + 60), "--restart-at-launch", "30"] + list(s.get("extra") or [])
+        fc = getattr(job, "fixed_choice", None)
+        if fc:  # the plan is scored at the frame length it will be harvested at
+            cmd += ["--frame-dt", repr(fc["dt"])]
         with open(os.path.join(d, "now-search.txt"), "w") as out:
             r = subprocess.run(cmd, cwd=ROOT, stdout=out, stderr=subprocess.STDOUT)
         t.join()

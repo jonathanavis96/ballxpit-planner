@@ -25,6 +25,9 @@
                                 a new in-game day: start a pit run, abandon it, back to the town, a new harvest
                                 (helper/newday.py); --look: one screenshot classified, no input
   python3 -m helper save-quit   save through the pause menu, then quit the game (nothing else)
+  python3 -m helper fixed-dt [--restore]
+                                read the running game's Time.captureDeltaTime (helper/fixeddt.py); --restore writes 0
+                                back when an earlier agent could not
   python3 -m helper mem-probe [--mem-secs N]
                                 check the read-only memory trace's layout on the running game (helper/memtrace.py)
 Options may come before or after PLAN.json. In remote mode the harvest and now jobs run through one agent connection
@@ -56,7 +59,7 @@ def make_parser():
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("cmd", nargs="?", default="serve",
                     choices=["serve", "selftest", "status", "backups", "fake", "harvest", "now", "agent-check",
-                             "mem-probe", "harvest-check", "overlay-check", "newday", "save-quit"])
+                             "mem-probe", "fixed-dt", "harvest-check", "overlay-check", "newday", "save-quit"])
     ap.add_argument("plan", nargs="?", help="harvest: the plan file (launch_exact from tools/layout.py)")
     ap.add_argument("--keys", action="store_true", help="harvest: move the launcher with the arrow keys instead of "
                                                          "writing the launch into the save")
@@ -98,6 +101,17 @@ def make_parser():
     ap.add_argument("--angle-tol", type=float, help="harvest/now: the aim check's angle floor in degrees (default "
                                                     "0.5; the limit is max(this, 2.5 sigma)): for a view whose preview "
                                                     "read is known to be biased")
+    ap.add_argument("--fixed-dt", nargs="?", const="auto", metavar="SECS", help="harvest/now: a fixed frame time for "
+                    "the harvest: Unity's Time.captureDeltaTime set in the game just before the launch click and written "
+                    "back to 0 after the summary (helper/fixeddt.py; the developer's own game over ssh only). Bare: "
+                    "1 / the refresh rate this PC holds (measured; now --search scores the plan at it); SECS: that "
+                    "frame time (e.g. 0.0041625)")
+    ap.add_argument("--restore", action="store_true", help="fixed-dt: write 0 back")
+    ap.add_argument("--set", action="store_true", help="fixed-dt: a launch by hand at a fixed frame time: set it, "
+                    "trace, wait for the harvest's save (or --secs), write 0 back and read it back")
+    ap.add_argument("--hz", default="auto", help="fixed-dt --set: the rate (default auto: measured now and snapped)")
+    ap.add_argument("--secs", type=float, default=300, help="fixed-dt --set: the most seconds to wait (default 300)")
+    ap.add_argument("--out", help="fixed-dt --set: a folder for report.json and memtrace.txt")
     ap.add_argument("--mem-secs", type=float, default=0, help="mem-probe: also trace this many seconds")
     ap.add_argument("--jobs", "-j", type=int, help="selftest: worker processes (default one per CPU core, within the "
                                                    "free memory; 1 runs every test in this process)")
@@ -189,6 +203,16 @@ def main(argv=None):
             return 2
         return agent_check.main(host, environ.get("BALLXPIT_REMOTE_DIR") or cfg.get("remote_work_dir"),
                                 inline=args.inline, shot=args.shot)
+    if args.cmd == "fixed-dt":
+        from os import environ
+        from . import fixeddt
+        cfg = config.load(args.config)
+        host = environ.get("BALLXPIT_SSH_HOST") or cfg.get("ssh_host")
+        if not host:
+            print("fixed-dt needs the game PC: set BALLXPIT_SSH_HOST or ssh_host in the config", file=sys.stderr)
+            return 2
+        return fixeddt.main(host, environ.get("BALLXPIT_REMOTE_DIR") or cfg.get("remote_work_dir"), args.restore,
+                            do_set=args.set, hz=args.hz, secs=int(args.secs), out=args.out)
     if args.cmd == "mem-probe":
         from os import environ
         from . import memtrace
@@ -375,14 +399,15 @@ def run_harvest_cli(args):
         try:
             if args.cmd == "now":
                 from . import now
-                o = harvest.options(dict(opts, apply_layout=True, launch_if_closed=True, force=args.force))
+                o = harvest.with_fixed_dt(harvest.options(dict(opts, apply_layout=True, launch_if_closed=True,
+                                                                force=args.force)), args.fixed_dt)
                 if plan is not None:
                     harvest.validate(plan, o)  # refuses a NOT ACCEPTABLE plan without --force
                 search = {k: v for k, v in (("seconds", args.seconds), ("goal", args.goal), ("aim", args.aim)) if v}
                 job = game.start("now", lambda j: now.run(game, j, plan, o, search if args.search else None),
                                  dict(o, search=search if args.search else None))
             else:
-                job = game.start_harvest(plan, opts)
+                job = game.start_harvest(plan, opts, fixed_dt=args.fixed_dt)
         except save_layout.SaveError as e:  # refused before anything is touched
             print(f"refused: {e}", file=sys.stderr)
             return 2

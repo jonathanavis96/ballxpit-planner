@@ -291,6 +291,7 @@ class FakeHost(NativeFiles, Host):
         cam = hc.load_camera()
         C = self.current_camera()
         im = Image.open(io.BytesIO(data)).convert("RGB")
+        fixture = im.copy()
         if np.linalg.norm(C - cam["C_base"]) > 1e-9:
             # any other camera: the pit of this save drawn by the camera model (harvest_camera.render_pit: the rim, the
             # desert, the floor; the job's pit fit reads the rim), the UI panels of the 15:26 frame pasted on top. A
@@ -298,16 +299,16 @@ class FakeHost(NativeFiles, Host):
             with open(self.meta(), "rb") as f:
                 tiles = sorted(sl.purchased_tiles(_parsed(f.read())))
             g = hc.render_pit(tiles, C, cam, seed=1).astype(np.uint8)
-            drawn = Image.fromarray(np.stack([g, g, g], -1))
-            for box in [ha.CLOCK_BOX, *ha.UI_BOXES]:
-                drawn.paste(im.crop(box), box[:2])
-            im = drawn
+            im = Image.fromarray(np.stack([g, g, g], -1))
         d = ImageDraw.Draw(im)
         with open(self.meta(), "rb") as f:
             root = _parsed(f.read())
         fields = hc.wheat_from_save(root)
         for P in hc.field_quads(cam, C, fields, 1):
             d.polygon([tuple(p) for p in P], fill=(205, 140, 58))
+        # the UI panels last, as the game draws them over the town: zoomed in, a field can lie under the Harvest Clock
+        for box in [ha.CLOCK_BOX, *ha.UI_BOXES]:
+            im.paste(fixture.crop(box), box[:2])
         if self.zoom is not None:
             # the standard view: aim127's dots, warped from the 15:26 zoom, break up (3-px dots resampled); draw the
             # game's preview instead, from the save's launcher at aim127's angle, through the model's camera of this

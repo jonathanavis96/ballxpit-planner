@@ -197,6 +197,9 @@ fn score_opts(args: &[String], town: &Town) -> ScoreOpts {
     if let Some(v) = opt(args, "--frame-jitter").filter(|s| !s.is_empty()) {
         o.frame_jitter = Some(pf(v));
     }
+    if let Some(v) = opt(args, "--frame-dt").filter(|s| !s.is_empty()) {
+        o.frame_dt = Some(pf(v)).filter(|d| d.is_finite() && *d > 0.0);
+    }
     o.pocket_guard = has(args, "--pocket-guard"); // the search's pocket guard (layout.py's CONF opts pocket_guard)
     o.wedge = has(args, "--wedge"); // the wedge prototype (ScoreCtx.wedge, engine/src/wedge.rs)
     if let Some(v) = opt(args, "--frame-double").filter(|s| !s.is_empty()) {
@@ -761,6 +764,7 @@ fn cmd_score(args: &[String]) -> i32 {
                 frame_jitter: c.get("frame_jitter").and_then(|x| x.as_f64()),
                 frame_double: c.get("frame_double").and_then(|x| x.as_f64()),
                 frame_triple: c.get("frame_triple").and_then(|x| x.as_f64()),
+                frame_dt: c.get("frame_dt").and_then(|x| x.as_f64()).filter(|v| v.is_finite() && *v > 0.0),
                 ..Default::default()
             },
         );
@@ -1018,6 +1022,7 @@ fn cmd_harvest(args: &[String]) -> i32 {
                 frame_jitter: c.get("frame_jitter").and_then(|x| x.as_f64()),
                 frame_double: c.get("frame_double").and_then(|x| x.as_f64()),
                 frame_triple: c.get("frame_triple").and_then(|x| x.as_f64()),
+                frame_dt: c.get("frame_dt").and_then(|x| x.as_f64()).filter(|v| v.is_finite() && *v > 0.0),
                 ..Default::default()
             },
         );
@@ -1105,6 +1110,7 @@ fn cmd_reuse(args: &[String]) -> i32 {
                 frame_jitter: c.get("frame_jitter").and_then(|x| x.as_f64()),
                 frame_double: c.get("frame_double").and_then(|x| x.as_f64()),
                 frame_triple: c.get("frame_triple").and_then(|x| x.as_f64()),
+                frame_dt: c.get("frame_dt").and_then(|x| x.as_f64()).filter(|v| v.is_finite() && *v > 0.0),
                 ..Default::default()
             },
         );

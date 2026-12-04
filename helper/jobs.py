@@ -448,8 +448,9 @@ class Game:
         return self.start("apply", lambda job: self.on_screen(
             job, lambda g: g.run_apply(job, plan, target, types, relaunch, done_escape=done_escape)), {"relaunch": relaunch})
 
-    def start_harvest(self, plan, opts=None):
-        """The harvest job (helper/harvest.py). opts: see harvest.DEFAULTS."""
+    def start_harvest(self, plan, opts=None, fixed_dt=None):
+        """The harvest job (helper/harvest.py). opts: see harvest.DEFAULTS. fixed_dt: the command line's --fixed-dt
+        (helper/fixeddt.py), never from the HTTP API's options."""
         try:
             from . import harvest
         except ImportError as e:  # a helper .exe built without the harvest files (packaging/helper.spec), or a
@@ -460,7 +461,7 @@ class Game:
             raise save_layout.SaveError(
                 f"this helper cannot run the harvest: {e.name or e} is missing, which the harvest reads the screen "
                 f"with; {how}") from e
-        o = harvest.options(opts)
+        o = harvest.with_fixed_dt(harvest.options(opts), fixed_dt)
         harvest.validate(plan, o)  # a plan without a usable launch is rejected before anything is touched
         return self.start("harvest", lambda job: self.on_screen(
             job, lambda g: harvest.run(g, job, plan, harvest.player_options(o) if g is not self else o)), dict(o))

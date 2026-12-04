@@ -317,9 +317,9 @@ impl WasmEngine {
     /// buyNext(town, opts, onProgress): tools/buy_next.py (engine-rs buynext.rs) on the town, in this worker alone:
     /// {out (the ranked rows, the order, ...), results (per row key: the town, launch, value, rates and the 64-harvest
     /// check), base (the town every row is scored on)}. opts: aim, harvestsPerHour, harvestsPerHourSource, goldPerRun,
-    /// steps, goal, fps, frameJitter, frameDouble, frameTriple, group, relaid and levels (both on unless false),
-    /// values ("plan" | "next"), replace, trapVeto, deadPenalty, swaps, trapBounces. onProgress(done, total, what) after
-    /// each candidate.
+    /// steps, goal, fps, frameJitter, frameDouble, frameTriple, frameDt (a fixed frame time in seconds: frameDtForRate),
+    /// group, relaid and levels (both on unless false), values ("plan" | "next"), replace, trapVeto, deadPenalty, swaps,
+    /// trapBounces. onProgress(done, total, what) after each candidate.
     /// (The site runs the same job on several workers: buyNextStart.)
     #[wasm_bindgen(js_name = buyNext)]
     pub fn buy_next_js(&self, town_json: &str, opts_json: &str, on_progress: &js_sys::Function) -> Result<String, JsValue> {
@@ -543,6 +543,7 @@ fn buy_opts(opts_json: &str) -> Result<bxp_engine::buynext::BuyNextOpts, JsValue
         frame_jitter: g("frameJitter").and_then(|v| v.as_f64()).filter(|v| v.is_finite() && *v >= 0.0),
         frame_double: g("frameDouble").and_then(|v| v.as_f64()).filter(|v| (0.0..1.0).contains(v)),
         frame_triple: g("frameTriple").and_then(|v| v.as_f64()).filter(|v| (0.0..1.0).contains(v)),
+        frame_dt: g("frameDt").and_then(|v| v.as_f64()).filter(|v| v.is_finite() && *v > 0.0),
         group: g("group").and_then(|v| v.as_bool()).unwrap_or(d.group),
         relaid: g("relaid").and_then(|v| v.as_bool()).unwrap_or(true),
         layout: match g("layout") {

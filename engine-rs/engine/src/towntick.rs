@@ -393,6 +393,53 @@ mod tests {
         std::fs::read_to_string(format!("{}/../../{}", env!("CARGO_MANIFEST_DIR"), p)).unwrap()
     }
 
+    /// A fixed frame time (FieldOpts.frame_dt, helper/fixeddt.py): every frame exactly the game's f32 dt, so with no
+    /// jitter and no missed vsyncs the workers' paths no longer depend on the seed (only the Gold Mine rolls do), and
+    /// each frame of the log is that dt.
+    #[test]
+    fn fixed_frame_time_runs_alike() {
+        let gd = Arc::new(GameData::from_json_str(&repo("web/app/src/data/gamedata.json")).unwrap());
+        let town = Town::from_json_str(&repo("data/fixtures/harvests/n-20261203-1534/before.json")).unwrap();
+        let l = town_from_save(&town, &[]);
+        let tiles = owned_tiles(&town, &[]);
+        let dt = 0.004162500146776438; // (float)0.0041625, what count 587412 at 141120000/s reads back as
+        let fo = |fixed: bool| FieldOpts {
+            staff: Some(BTreeMap::new()),
+            frame_dt: if fixed { Some(dt) } else { None },
+            frame_jitter: Some(if fixed { 0.0 } else { 0.002 }),
+            frame_double: Some(if fixed { 0.0 } else { 0.08 }),
+            frame_triple: Some(0.0),
+            ..Default::default()
+        };
+        let order: Vec<String> = town.char_worker_order.clone();
+        let crew = hs::crew_from_save(&town, &[], Some(&order));
+        let (ce, sm) = hs::town_bonuses(&gd, &l, None);
+        let run_opts = |o: &FieldOpts, seed: u64| {
+            let field = hs::Field::new(&gd, &l, &tiles, &town, None, o);
+            let p = hs::pack(&field, &crew, None, ce, sm);
+            let mut sc = RunScratch::default();
+            let r = hs::run_full(&p, 14.772899627685547, 0.6691612601280212, 0.7431172132492065, seed, false, None, &mut sc, None, None);
+            (r.bounces, r.wb)
+        };
+        let run = |fixed: bool, seed: u64| run_opts(&fo(fixed), seed);
+        assert_eq!(hs::Field::new(&gd, &l, &tiles, &town, None, &fo(true)).frame_dt, Some(dt));
+        assert_eq!(hs::Field::new(&gd, &l, &tiles, &town, None, &fo(false)).frame_dt, None);
+        assert_eq!(run(true, 1), run(true, 7), "a fixed frame time: the same paths whatever the seed");
+        // with frame_dt the jitter and missed-vsync shares are ignored: a fixed frame never doubles
+        let noisy = FieldOpts { frame_jitter: Some(0.01), frame_double: Some(0.5), frame_triple: Some(0.1), ..fo(true) };
+        assert_eq!(run_opts(&noisy, 3), run(true, 3), "frame_dt: no jitter, no missed vsyncs");
+        assert_ne!(run(false, 1), run(false, 7), "measured frame times: the seed moves the paths");
+        // the search's scores take it too (bxp anneal opts frame_dt -> CtxOpts -> ScoreCtx -> every harvest's field)
+        let ctx = crate::score::make_ctx(
+            gd.clone(),
+            Arc::new(town.clone()),
+            &crate::score::CtxOpts { frame_dt: Some(dt), ..Default::default() },
+        );
+        assert_eq!(ctx.field_opts().frame_dt, Some(dt));
+        let none = crate::score::make_ctx(gd.clone(), Arc::new(town.clone()), &crate::score::CtxOpts::default());
+        assert_eq!(none.field_opts().frame_dt, None);
+    }
+
     /// The 3 Dec 15:34 harvest (fixture n-20261203-1534, memory trace): the plan finds the two Farms with their timers,
     /// the projection to the launch (20 town seconds, 11 of them offline) gives the stock the K lines show, and in the
     /// harvest Farm #95 (level 0 -> 1 at +1.03 s) and Farm #24 fire on the 6th and 13th tick: 2 + 29 wheat.

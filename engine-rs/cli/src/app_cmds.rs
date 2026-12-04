@@ -43,6 +43,7 @@ pub fn cmd_buy_next(args: &[String]) -> i32 {
         frame_jitter: opt(args, "--frame-jitter").filter(|s| !s.is_empty()).map(pf),
         frame_double: opt(args, "--frame-double").filter(|s| !s.is_empty()).map(pf),
         frame_triple: opt(args, "--frame-triple").filter(|s| !s.is_empty()).map(pf),
+        frame_dt: opt(args, "--frame-dt").filter(|s| !s.is_empty()).map(pf).filter(|v: &f64| v.is_finite() && *v > 0.0),
         group: !has(args, "--no-group"),
         relaid: !has(args, "--no-relayout-with"),
         levels: !has(args, "--no-levels"),

@@ -6,7 +6,7 @@
 //! "order": [char] | null, "stock": [[index, units]] | null, "launch": [x, [ax, ay]], "seeds": [u64],
 //! "frames": [seconds] (optional), "rolls": [gold] (optional), "launch_frames": [frame index per worker] (optional),
 //! "paths": bool (optional),
-//! "fps": f, "frame_jitter": f, "frame_double": f, "frame_triple": f, "grid_walls": bool, "exact_f32": bool
+//! "fps": f, "frame_dt": f (every frame exactly this long: a fixed frame time), "frame_jitter": f, "frame_double": f, "frame_triple": f, "grid_walls": bool, "exact_f32": bool
 //! (optional field options)}]}.
 //! Result: {"cases": [{"crew": [char], "clock0", "held": [units per index], "runs": [{"seed", "log": [[kind, ...]],
 //! "bounces", "took", "bp", "gold", "wall_bounces", "duration", "ends", "wb", "wt", "paths"}]}]}; log entries are
@@ -72,6 +72,7 @@ pub fn cmd_trace(args: &[String]) -> i32 {
         let fo = hs::FieldOpts {
             staff: Some(staff),
             fps: c["fps"].as_f64(),
+            frame_dt: c["frame_dt"].as_f64(),
             frame_jitter: c["frame_jitter"].as_f64(),
             frame_double: c["frame_double"].as_f64(),
             frame_triple: c["frame_triple"].as_f64(),

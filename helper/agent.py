@@ -51,6 +51,7 @@ GAME_MONITOR = (0, 0, 2560, 1509)   # game-monitor rectangle inside the virtual 
 READ_CHUNK = 8 << 20
 READY = b"BXPR"                     # the relay prints this once the agent listens
 BIND_REFUSED = b"BXPB"              # ... or this when the agent's bind was refused (try another port)
+CLOSE_WAIT = 5                      # seconds close() waits for its reader thread to end
 KEEPALIVE = 20                      # seconds: an idle connection pings the agent (its idle limit is 120 s)
 
 
@@ -172,12 +173,27 @@ class Conn:
             except Exception:
                 pass
         self.closed = True
-        for f in (self.w, self.r, getattr(self, "sock", None)):
+        sock = getattr(self, "sock", None)
+        try:
+            self.w.close()
+        except Exception:
+            pass
+        if sock is not None:
             try:
-                if f is not None:
-                    f.close()
-            except Exception:
+                sock.shutdown(socket.SHUT_RDWR)  # wakes the reader
+            except OSError:
                 pass
+        # the reader ends first (the agent's end closes on "bye"): a descriptor closed while a thread is about to read
+        # it can be reused by the next connection, whose answers that thread then takes (4 Dec: a hello never answered)
+        if threading.current_thread() is not self.reader:
+            self.reader.join(timeout=CLOSE_WAIT)
+        if not self.reader.is_alive():
+            for f in (self.r, sock):
+                try:
+                    if f is not None:
+                        f.close()
+                except Exception:
+                    pass
         if self.proc:
             try:
                 self.proc.wait(timeout=15)
@@ -409,7 +425,7 @@ class AgentHost(RemoteHost):
     def __exit__(self, *a):
         self.close()
 
-    PLAYER_REFUSED = ("rec_start", "mem_trace_start")
+    PLAYER_REFUSED = ("rec_start", "mem_trace_start", "capture_dt")
 
     def call(self, op, payload=b"", timeout=60, **args):
         if self.player and op in self.PLAYER_REFUSED:

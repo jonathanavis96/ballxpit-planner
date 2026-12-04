@@ -52,6 +52,9 @@ pub struct ScoreCtx {
     /// The player's frame rate and frame time spread: every simulated harvest steps once per frame of 1 / fps
     /// (TimeMgr.MyUpdate; notes/frame-rate.md). DEFAULT_FPS / DEFAULT_FRAME_JITTER only when nothing is known.
     pub fps: f64,
+    /// Every frame exactly this long (seconds) in place of 1 / fps: the harvest runs under a fixed frame time
+    /// (Unity's Time.captureDeltaTime, helper/fixeddt.py), so the plan is scored at the frame length it is harvested at.
+    pub frame_dt: Option<f64>,
     pub frame_jitter: f64,
     /// The share of doubled and tripled frames (missed vsyncs; helper status frame_rate.double / triple).
     pub frame_double: f64,
@@ -121,6 +124,8 @@ pub struct CtxOpts {
     /// The player's frame rate (helper status `fps`; default DEFAULT_FPS) and frame time spread (default
     /// DEFAULT_FRAME_JITTER).
     pub fps: Option<f64>,
+    /// A fixed frame time (ScoreCtx.frame_dt); with it, set frame_jitter / frame_double / frame_triple to 0.
+    pub frame_dt: Option<f64>,
     pub frame_jitter: Option<f64>,
     pub frame_double: Option<f64>,
     pub frame_triple: Option<f64>,
@@ -162,6 +167,7 @@ pub fn make_ctx(gd: Arc<GameData>, town: Arc<Town>, o: &CtxOpts) -> ScoreCtx {
         staff: RefCell::new(o.staff.clone().unwrap_or_default()),
         wheat_touch: o.wheat_touch.unwrap_or(0.0),
         fps: o.fps.filter(|f| f.is_finite() && *f > 0.0).unwrap_or(DEFAULT_FPS),
+        frame_dt: o.frame_dt.filter(|d| d.is_finite() && *d > 0.0),
         frame_jitter: o.frame_jitter.filter(|j| j.is_finite() && *j >= 0.0).unwrap_or(DEFAULT_FRAME_JITTER),
         frame_double: frame_shares(o).0,
         frame_triple: frame_shares(o).1,
@@ -194,6 +200,7 @@ impl ScoreCtx {
         FieldOpts {
             staff: Some(self.staff.borrow().clone()),
             fps: Some(self.fps),
+            frame_dt: self.frame_dt,
             frame_jitter: Some(if self.det() { 0.0 } else { self.frame_jitter }),
             frame_double: Some(if self.det() { 0.0 } else { self.frame_double }),
             frame_triple: Some(if self.det() { 0.0 } else { self.frame_triple }),

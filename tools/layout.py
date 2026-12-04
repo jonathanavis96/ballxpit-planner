@@ -2303,13 +2303,19 @@ STRATEGY_SEEDS = False
 HUB_SEEDS = {}
 # {seed: "zone"}: seeds whose start engine-rs builds from scratch, zoned (engine-rs/engine/src/zones.rs zone_start: a
 # launch lane with the Fortress as first hit and its sites round it, a field per harvester, every inert building in
-# one block; variant k for the k-th; caps zone_seeds). main() gives --zone-seeds N of the seeds that would start from
-# the save (then from a random layout) a zoned start (branch zones, 3 Dec; notes/search-research-zones.md).
+# one block; variant k for the k-th; caps zone_seeds). main() adds --zone-seeds N of them after the usual seeds (branch
+# zones2, 3 Dec: replacing the save seeds lost two towns; notes/search-research-zones.md).
 ZONE_SEEDS = {}
-# Ruin-and-recreate moves in the engine-rs search (zones.rs ruin_move / block_move; caps ruin): the share of trial
-# moves that lift every building touching a random rectangle and put them back by role, and the share that move a
-# group of inert buildings as one piece. (0, 0): the loop as before. main() sets it from --ruin / --block-move.
+# Ruin-and-recreate moves in the engine-rs search (zones.rs ruin_move / block_move; caps ruin): the share of the zoned
+# seeds' trial moves that lift every building touching a random rectangle and put them back by role, and the share
+# that move a group of inert buildings as one piece (the other seeds never: their search stays the old mix's).
+# (0, 0): no such moves. main() sets it from --ruin / --block-move.
 RUIN = {"ruin_p": 0.0, "block_p": 0.0}
+# The defaults (zones2, 3 Dec: tools/bench_towns.py --iters 2000 --jobs 6 --seed 1, every town at or above the old seed
+# mix, big gains on most; notes/search-research-zones.md "zones2"): 3 zoned seeds on top of the usual ones, with ruin
+# and recreate on 5 % and block moves on 2 % of their trial moves. --zone-seeds 0 runs the old mix alone.
+ZONE_SEEDS_DEFAULT = 3
+RUIN_DEFAULT = {"ruin_p": 0.05, "block_p": 0.02}
 # With --iters, the seed source's piece table runs this many trial moves (bxp anneal strategy_table_trials) instead of
 # its 3 s, so a seeded run gives the same starts on the dev PC and the game PC (the dev PC scores 130-280 in its 3 s).
 STRATEGY_TABLE_TRIALS = 120
@@ -2318,7 +2324,7 @@ STRATEGY_TABLE_TRIALS = 120
 # player's answer) or --frame-rate (the helper's /api/status frame_rate); every harvest of the run uses it, in
 # engine-rs (the request's opts fps / frame_jitter) and in Python (harvest_sim.DEFAULT_OPTS). fps None: unknown, each
 # engine keeps its own default (engine-rs DEFAULT_FPS), and main() says so.
-FRAME = {"fps": None, "jitter": None, "source": None}
+FRAME = {"fps": None, "jitter": None, "source": None, "dt": None}   # dt: a fixed frame time (--frame-dt)
 
 
 # The tile rule's settings engine-rs scored with before 3 Dec (EconOpts::default()): any other value set with
@@ -2395,6 +2401,17 @@ def frame_rate_of(path):
             fr.get("source") or "helper")
 
 
+def set_frame_dt(dt):
+    """A fixed frame time (--frame-dt): FRAME and harvest_sim.DEFAULT_OPTS at 1 / dt, no jitter (the Python engine
+    steps 1 / fps, the reference; engine-rs takes dt itself as opts frame_dt)."""
+    if not (dt > 0 and math.isfinite(dt)):
+        raise SystemExit(f"--frame-dt must be a positive number of seconds, not {dt!r}")
+    FRAME.update(dt=float(dt), fps=1.0 / dt, jitter=0.0, source="--frame-dt")
+    harvest_sim.DEFAULT_OPTS["fps"] = 1.0 / dt
+    harvest_sim.DEFAULT_OPTS["frame_jitter"] = 0.0
+    print(f"frame time: fixed, {dt!r} s ({1.0 / dt:.3f} fps; --frame-dt)", flush=True)
+
+
 def set_frame_rate(fps=None, jitter=None, status=""):
     """FRAME and harvest_sim.DEFAULT_OPTS from the player's answer (--fps / --frame-jitter) over the helper's
     (--frame-rate FILE); prints the frame rate the run's harvests use."""
@@ -2425,6 +2442,9 @@ def rust_engine_problem(L=None):
         return "--first-hit is Python only"
     if min_first_leg():
         return "--min-first-leg is Python only"
+    if FRAME["dt"] is not None and not rust_caps().get("frame_dt"):
+        return (f"{paths.rel(RUST_BIN, ROOT)} has no fixed frame time input (bxp caps frame_dt; rebuild it: "
+                "tools/build_engine.sh)")
     if (FRAME["fps"] is not None or FRAME["jitter"] is not None) and not rust_caps().get("frame_rate"):
         return (f"{paths.rel(RUST_BIN, ROOT)} has no frame-rate input (bxp caps frame_rate; the fps-input change, "
                 "then rebuild: tools/build_engine.sh)")
@@ -2514,6 +2534,8 @@ def _rust_request(tiles, base, launch, seconds, iters, movable=None, tune_launch
         opts["fps"] = FRAME["fps"]
     if FRAME["jitter"] is not None:
         opts["frame_jitter"] = FRAME["jitter"]
+    if FRAME["dt"] is not None:  # a fixed frame time: every frame this long, no jitter, no missed vsyncs
+        opts.update(frame_dt=FRAME["dt"], fps=1.0 / FRAME["dt"], frame_jitter=0.0, frame_double=0.0, frame_triple=0.0)
     if screen is False:
         opts["screen"] = False
     return {"save": SAVE_PATH, "opts": opts, "values": CONF["values"], "launch": _launch_json(launch),
@@ -2663,8 +2685,9 @@ def _run_searches_rust(start, tiles, base, launch, seconds, seeds, jobs, iters, 
     named = {} if strat or not rust_caps().get("named_seeds") else dict(HUB_SEEDS)
     if not strat and rust_caps().get("zone_seeds"):
         named.update(ZONE_SEEDS)
-    if (RUIN["ruin_p"] or RUIN["block_p"]) and rust_caps().get("ruin"):
-        req.update(RUIN)
+    # ruin-and-recreate on the zoned seeds only (zones2, 3 Dec: on every seed it changed the old seeds' random streams
+    # and town-1819 lost -4,360 -> -5,090); a seed's opts override the request's (anneal.rs run_seed)
+    ruin = {k: v for k, v in RUIN.items() if v} if rust_caps().get("ruin") else {}
     if named:
         req["start"] = _blds_json(start)  # a named seed whose strategy does not fit searches from the save
     if (named or strat) and iters:  # the piece table by count, not time: the same starts on any machine
@@ -2675,8 +2698,12 @@ def _run_searches_rust(start, tiles, base, launch, seconds, seeds, jobs, iters, 
                 else {"seed": s, "start": _blds_json(s0), "launch": _launch_json(l0)})
         if aims.get(s):
             spec["opts"] = {"aim": aims[s]}
+        if ruin and s in named and named[s] == "zone":
+            spec.setdefault("opts", {}).update(ruin)
         req["seeds"].append(spec)
-    n = min(max(1, jobs), len(seeds))
+    # the zoned seeds are extra seeds: a thread each on top of --jobs, so a timed search keeps its wall time
+    n = min(max(1, jobs) + sum(1 for s in seeds if named.get(s) == "zone"), len(seeds))
+    req["jobs"] = n  # bxp sizes its thread pool from the request (review, 3 Dec: the extra threads never reached it)
     budget = f"{iters} moves" if iters else f"{seconds:.0f}s"
     print(f"search: {len(seeds)} seeds ({seeds[0]}..{seeds[-1]}), {budget} each, engine-rs (bxp anneal) on {n} "
           f"threads at nice +{WORKER_NICE}", flush=True)
@@ -4136,6 +4163,18 @@ def selftest_engine():
                     and (req["opts"].get("fps"), req["opts"].get("frame_jitter")) == (144.0, 0.002),
                     f"--engine rust: a frame rate goes to bxp as opts fps / frame_jitter, Rust with any fps when bxp "
                     f"takes one (caps frame_rate), else Python ({why})")
+        saved_frame = dict(FRAME)
+        FRAME.update(dt=1 / 165, fps=165.0, jitter=0.0, source="test")
+        RUST_CAPS_OVERRIDE = {"protocol": RUST_PROTOCOL, "rules": sorted(RULE_WHY), "frame_rate": True}
+        why_dt = rust_engine_problem([])
+        RUST_CAPS_OVERRIDE = {"protocol": RUST_PROTOCOL, "rules": sorted(RULE_WHY), "frame_rate": True, "frame_dt": True}
+        req = _rust_request(set(), [], launch_params() if SAVE is not None else (0.0, (0.0, 1.0)), 1, 1)
+        FRAME.clear()
+        FRAME.update(saved_frame)
+        o_ = req["opts"]
+        ok &= check("fixed frame time" in (why_dt or "") and o_.get("frame_dt") == 1 / 165
+                    and (o_.get("frame_jitter"), o_.get("frame_double"), o_.get("frame_triple")) == (0.0, 0.0, 0.0),
+                    f"--frame-dt: bxp gets opts frame_dt with no jitter or missed vsyncs; a bxp without it is refused ({why_dt})")
         RUST_CAPS_OVERRIDE = {"protocol": RUST_PROTOCOL, "rules": []}
         for k, v in (("dead_penalty", 0.0), ("dead_min_bounces", 1.0)):
             CONF["opts"] = {**saved_opts, k: v}
@@ -6847,16 +6886,16 @@ def main():
     ap.add_argument("--strategy-seeds", action="store_true",
                     help="engine-rs's seed source (engine-rs/engine/src/seeds.rs) picks each seed's start and launch "
                          "(bxp caps strategy_seeds; with an older bxp a note and the usual starts)")
-    ap.add_argument("--zone-seeds", type=int, default=0, metavar="N",
-                    help="N seeds that would start from the save (then from a random layout) start from a zoned start "
-                         "engine-rs builds from scratch (zones.rs; caps zone_seeds): Fortress lane, harvester fields, "
-                         "one inert block")
-    ap.add_argument("--ruin", type=float, default=0.0, metavar="P",
-                    help="share of the search's trial moves that ruin a rectangle and recreate it by role (zones.rs "
-                         "ruin_move; caps ruin; default 0)")
-    ap.add_argument("--block-move", type=float, default=0.0, metavar="P",
-                    help="share of the search's trial moves that move a group of inert buildings as one piece "
-                         "(zones.rs block_move; caps ruin; default 0)")
+    ap.add_argument("--zone-seeds", type=int, default=ZONE_SEEDS_DEFAULT, metavar="N",
+                    help="N extra seeds, after the usual ones, start from a zoned start engine-rs builds from scratch "
+                         "(zones.rs; caps zone_seeds): Fortress lane, harvester fields, one inert block; each gets a "
+                         f"search thread on top of --jobs (default {ZONE_SEEDS_DEFAULT}; 0: the old seed mix only)")
+    ap.add_argument("--ruin", type=float, default=RUIN_DEFAULT["ruin_p"], metavar="P",
+                    help="share of the zoned seeds' trial moves that ruin a rectangle and recreate it by role "
+                         f"(zones.rs ruin_move; caps ruin; the other seeds never; default {RUIN_DEFAULT['ruin_p']:g})")
+    ap.add_argument("--block-move", type=float, default=RUIN_DEFAULT["block_p"], metavar="P",
+                    help="share of the zoned seeds' trial moves that move a group of inert buildings as one piece "
+                         f"(zones.rs block_move; caps ruin; default {RUIN_DEFAULT['block_p']:g})")
     ap.add_argument("--no-trap-rules", action="store_true",
                     help="the search's score without the trap check and cover slots (engine-rs opts trap_bounces, "
                          "cover_slot_share; the final pick keeps both)")
@@ -6880,6 +6919,9 @@ def main():
     ap.add_argument("--frame-jitter", type=float, default=None,
                     help="frame time spread, each frame (1 / fps) x (1 + this x u), u in [-1, 1) (default: --frame-rate's, "
                          "else each engine's own)")
+    ap.add_argument("--frame-dt", type=float, default=None, metavar="SECS",
+                    help="a fixed frame time (Unity's Time.captureDeltaTime set for the harvest, helper/fixeddt.py): "
+                         "every simulated frame exactly this long, no jitter, no missed vsyncs; wins over --fps")
     ap.add_argument("--frame-rate", default="", metavar="FILE",
                     help="the helper's frame rate: a saved /api/status (or `python3 -m helper status`) JSON, or its "
                          "frame_rate object ({fps, jitter, source}); fps null = unknown")
@@ -6900,6 +6942,8 @@ def main():
         os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     load_save(a.save)
     set_frame_rate(a.fps, a.frame_jitter, a.frame_rate)
+    if a.frame_dt is not None:
+        set_frame_dt(a.frame_dt)
     ho = {"harvest_model": a.harvest_model, "goal": a.goal, "site_min_bp": a.site_min_bp}
     if a.cmd == "selftest":  # the selftests pin their own configurations (balanced values, no build-first rule)
         ho.update(goal="balanced", site_min_bp=0)
@@ -7012,7 +7056,7 @@ def main():
         json.dump({"save": paths.rel(a.save, ROOT), "aim_mode": aim_mode(), "as_saved": launch_info(launch),
                    "best": launch_info(bl), "launch_exact": launch_exact(bl),
                    "value_per_harvest": {"as_saved": v0, "best": bv}, "check_as_saved": hc0, "check_best": hc1,
-                   "aim": aim_d}, open(a.out, "w"), indent=1, default=str)
+                   "aim": aim_d, "frame_dt": FRAME["dt"]}, open(a.out, "w"), indent=1, default=str)
         print("wrote", a.out)
         return
     best, best_s = None, -1e18
@@ -7058,23 +7102,24 @@ def main():
                     mix[sd] = r_
                     starts[sd] = (r_[0], r_[1])
         ZONE_SEEDS.clear()
-        if ENGINE == "rust" and not STRATEGY_SEEDS and a.zone_seeds > 0 and rust_caps().get("zone_seeds"):
-            def _origin(sd):
-                return mix.get(sd, (0, 0, "the save"))[2]
-            free = [sd for sd in seeds if sd not in aims and sd not in HUB_SEEDS]
-            pick = ([sd for sd in free if _origin(sd) == "the save"]
-                    + [sd for sd in free if _origin(sd).startswith("random layout")])[:a.zone_seeds]
-            for sd in sorted(pick):
+        if ENGINE == "rust" and not STRATEGY_SEEDS and not a.bench and a.zone_seeds > 0 and rust_caps().get("zone_seeds"):
+            # extra seeds after the old mix's (zones2, 3 Dec): replacing the save seeds lost town-1741-reference and
+            # pickbest; added on top, every old seed searches exactly as before, so the final pick (a best over all
+            # rows) never has fewer candidates than the old mix had
+            nxt = max(seeds) + 1
+            for k in range(a.zone_seeds):
+                sd = nxt + k
+                seeds.append(sd)
                 ZONE_SEEDS[sd] = "zone"
                 mix[sd] = (start, full_launch(launch),
-                           f"zoned start {len(ZONE_SEEDS) - 1} (engine-rs zones.rs; the save if it does not fit)")
-                starts[sd] = (mix[sd][0], mix[sd][1])  # not the replaced seed's random layout (review, 3 Dec)
-        elif a.zone_seeds > 0:
-            print("note: --zone-seeds: this bxp has no zoned starts (caps zone_seeds) or the search is not engine-rs; "
+                           f"zoned start {k} (engine-rs zones.rs; the save if it does not fit)")
+                starts[sd] = (mix[sd][0], mix[sd][1])
+        elif a.zone_seeds > 0 and ENGINE == "rust" and not STRATEGY_SEEDS and not a.bench:
+            print("note: --zone-seeds: this bxp has no zoned starts (caps zone_seeds); "
                   "the seeds start as before", flush=True)
         a.ruin, a.block_move = min(max(a.ruin, 0.0), 0.5), min(max(a.block_move, 0.0), 0.5)  # leave normal moves
         RUIN["ruin_p"], RUIN["block_p"] = a.ruin, a.block_move
-        if (a.ruin or a.block_move) and not rust_caps().get("ruin"):
+        if ZONE_SEEDS and (a.ruin or a.block_move) and not rust_caps().get("ruin"):
             print("note: --ruin / --block-move: this bxp has no ruin-and-recreate moves (caps ruin); the search runs "
                   "without them", flush=True)
         for sd, (L, ln, origin) in mix.items():
@@ -7299,6 +7344,7 @@ def main():
     out = {"save": paths.rel(a.save, ROOT), "score": best_s, "aim_mode": aim_mode(), "scores": scores, "helper": helper,
            "pocket": pockets, "first_hit": first_hit_target(), "sequence_error": seq_error,
            "launch_exact": launch_exact(launch_best), "aim": aim_d, "staff": CONF["opts"].get("staff") or {},
+           "frame_dt": FRAME["dt"],   # the fixed frame time the plan was scored at (None: the measured frame rate)
            "hut_aim": CONF["opts"].get("hut_aim") or {}, "launch_x_world": m["launch_x"],
            "launch_aim": list(launch[1]), "launch": launch_info(launch_best),
            "rotation_note": "r_presses = clockwise R presses from the building's rotation at that step "

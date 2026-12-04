@@ -34,6 +34,12 @@ class FakeAgent(threading.Thread):
         self.view, self.windowed = None, False
         self.at = (137, 91)  # where that window is on the pretend desktop
         self.hook = None  # tests: called with each op before it is served (someone at the PC, a switch flipped)
+        # Time.captureDeltaTime (op capture_dt, helper/fixeddt.py): the TimeManager's count and rate, what the agent
+        # keeps to put back, and the knobs the tests turn (signature matches, timeScale, a restore that fails)
+        self.cap = {"count": 0, "num": 0, "den": 0}
+        self.cap_orig, self.cap_matches, self.cap_scale, self.cap_restore_fails = None, 1, 1.0, False
+        self.cap_events = []
+        self.measure_trace = None  # the text a short trace (fixeddt.measure) returns while the capture is off
         self.start()
 
     def conn(self):
@@ -64,6 +70,7 @@ class FakeAgent(threading.Thread):
                 if op == "bye":
                     return
         finally:
+            self._cap_restore("agent exit")  # the agent's Cleanup, on every way out
             self.wout.close()
 
     def canonical(self, op, x, y):
@@ -122,6 +129,8 @@ class FakeAgent(threading.Thread):
             self.guard, self.touched, self.guarded_ops = bool(q.get("on", True)), False, 0
             r.update(guard=self.guard, idle_ms=self.idle_ms)
             return None
+        if op == "capture_dt":
+            return self._capture_dt(q, r)
         if op == "mem_probe":
             if self.base_state is None:
                 raise RuntimeError("BaseMgr: no instance")
@@ -274,6 +283,10 @@ class FakeAgent(threading.Thread):
             r.update(buildings=99, t0_unix_ms=0)
         elif op == "mem_trace_stop":
             f.events.append("mem_trace_stop")
+            if self.measure_trace is not None and self.cap["count"] == 0 and "measured" not in f.events:
+                f.events.append("measured")  # the first trace of the job: the frame-rate measurement
+                r.update(samples=1, torn=0, error=None, t0_unix_ms=0, stop_unix_ms=1200)
+                return self.measure_trace.encode("utf-8")
             r.update(samples=2, torn=0, error=None, t0_unix_ms=0, stop_unix_ms=1000)
             return (b"# fake trace\nF,0,0.0,0.0166,0.02,1,30,2\nF,16,0.0166,0.0166,0.02,1,29.98,2\n")
         elif op == "rec_stop":
@@ -282,6 +295,68 @@ class FakeAgent(threading.Thread):
                      size=0, log="")
         else:
             raise ValueError(f"unknown op {op}")
+        return None
+
+
+    def _cap_state(self, r, prefix=""):
+        c = self.cap
+        r.update({prefix + "count": c["count"], prefix + "num": c["num"], prefix + "den": c["den"],
+                  prefix + "value": 0.0 if not c["num"] else c["count"] * c["den"] / c["num"]})
+
+    def _cap_restore(self, why, r=None):
+        r = {} if r is None else r
+        if self.cap_orig is None:
+            r.update(restored=False, note="nothing set by this agent")
+            return
+        self.cap = dict(self.cap_orig, count=0)
+        self.cap_orig = None
+        self.cap_events.append(("restore", why))
+        self._cap_state(r, "after_")
+        r.update(restored=True, log=[f"restore ({why}): wrote count 0", f"read back count {self.cap['count']}"])
+
+    def _capture_dt(self, q, r):
+        """BxpAgent.CaptureDt's checks and writes on a pretend TimeManager."""
+        from . import fixeddt
+        for k, v in fixeddt.LAYOUT.items():
+            if q.get(k) != v:
+                raise RuntimeError(f"layout {k} differs")
+        action = q.get("action")
+        if action == "restore" and not q.get("force"):
+            if self.cap_restore_fails:
+                raise RuntimeError("write failed at 0x1234 (5)")
+            self._cap_restore("asked", r)
+            return None
+        r.update(set_matches=self.cap_matches, get_matches=self.cap_matches, time_scale=self.cap_scale)
+        if self.cap_matches != 1:
+            raise RuntimeError(f"signature: {self.cap_matches} setter and {self.cap_matches} getter matches in "
+                               "UnityPlayer.dll (want 1 and 1: a game update?)")
+        if self.cap_scale != 1.0:
+            raise RuntimeError(f"Time.timeScale is {self.cap_scale}, not 1: refused")
+        r.update(set_rva="0xb7e00", get_rva="0xb7db0", global_rva="0x1f23ab8")
+        self._cap_state(r)
+        if action == "get":
+            return None
+        if action == "restore":  # force
+            if self.cap["count"] == 0:
+                r.update(restored=False, note="already 0")
+                return None
+            self.cap_orig = dict(self.cap)
+            self._cap_restore("asked (force)", r)
+            return None
+        if self.cap_orig is not None:
+            raise RuntimeError("already set by this agent: restore first")
+        if self.cap["count"] != 0:
+            raise RuntimeError(f"captureDeltaTime is not 0 (count {self.cap['count']}): refused")
+        count = int(q["count"])
+        if not 0 < count <= q["rate"] // 10:
+            raise RuntimeError(f"count must be in [1, {q['rate'] // 10}] (up to 0.1 s), not {count}")
+        self.cap_orig = dict(self.cap)
+        self.cap = {"count": count, "num": q["rate"], "den": 1}
+        self.cap_events.append(("set", count))
+        self.fake.events.append("capture_dt set")
+        self._cap_state(r, "after_")
+        r.update(set_count=count, hold_secs=q.get("hold_secs"),
+                 log=[f"wrote count {count} at TimeManager+0x170", f"read back count {count}"])
         return None
 
 

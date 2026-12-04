@@ -292,6 +292,7 @@ public static class BxpAgent {
   }
 
   static void Cleanup() {
+    CapCleanup();  // first: the game's frame time back to its own (fixed frame time, below)
     try { if (Rec != null && !Rec.HasExited) { StopRec(3000); } } catch { }
     try { MemStopAndClose(); } catch { }
     if (!string.IsNullOrEmpty(TaskName)) try {  // no task when the helper started the agent itself (local mode)
@@ -580,6 +581,7 @@ public static class BxpAgent {
       case "mem_aim": return MemAim(q, r);
       case "mem_trace_start": return MemTraceStart(q, r);
       case "mem_trace_stop": return MemTraceStop(q, r);
+      case "capture_dt": return CaptureDt(q, r);
       case "rec_start": return RecStart(q, r);
       case "rec_stop": {
         if (Rec == null) throw new Exception("not recording");
@@ -1741,5 +1743,214 @@ public static class BxpAgent {
     string s = MemText(run);
     if (!run.Alive()) { run.Rec = null; run.DRec = null; }   // the buffers (~38 MB at 180 s, up to ~92 MB) once both threads ended
     return Encoding.UTF8.GetBytes(s);
+  }
+
+  // ------------------------------------------------------------------------------------------- fixed frame time
+  // The one write into the game that is approved (3 Dec 22:1x), for his own game only: Unity's native
+  // Time.captureDeltaTime, set just before a scripted harvest's launch and written back to 0 after (helper/fixeddt.py,
+  // notes/fixed-dt.md). The setter UnityEngine.Time::set_captureDeltaTime (UnityPlayer.dll) stores a RationalTime in
+  // the TimeManager and nothing else: count (int64) = trunc((double)value x 141120000), then the rate 141120000 / 1
+  // (two uint32). The agent finds the setter by its bytes (the signature comes with the request; exactly one match in
+  // the module's .text), takes the TimeManager global from its own instruction, checks the rate constant, that the
+  // getter reads the same global, and that timeScale is 1; anything else is refused. Never in local mode (the public
+  // helper's agent). The previous 16 bytes are kept and written back by "restore", by the hold timer, and in Cleanup()
+  // on every way out (bye, connection closed, idle, max lifetime, fatal).
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool WriteProcessMemory(IntPtr h, IntPtr addr, byte[] buf, IntPtr size, out IntPtr written);
+  const uint PROCESS_VM_OPERATION = 0x0008, PROCESS_VM_WRITE = 0x0020;
+  static readonly object CapLock = new object();
+  static byte[] CapOrig; static long CapAddr; static int CapPid; static long CapCount; static int CapGen;
+  static DateTime CapStart; static bool CapExiting;  // the game process's start (a reused pid is not ours); set after Cleanup
+  // the field offsets, fixed here and checked against the live setter's own instructions (never from the request)
+  const int CapCountOff = 0x170, CapScaleOff = 0x1ac, CapCountDisp = 111, CapRateDisp = 123;
+  // the signatures and displacement offsets (helper/fixeddt.py LAYOUT): the agent's own, the request must match them
+  const string CapSetSig = "0f57c9c744241000526908f30f5ac8c7442414010000000f57c0660f2fc80f28d1f20f5915????????7621f20f1005????????660f2fc27607f2480f2cc2eb2548b8ffffffffffffff7feb19660f2f15????????f2480f2cc2770a48b80000000000000080488b0d????????48898170010000488b44241048898178010000c3";
+  const string CapGetSig = "488b0d????????0f57c983b97801000000741d8b817c0100000f57c0f2480f2ac88b8178010000f2480f2ac0f20f5ec80f57c0f2480f2a8170010000f20f59c1660f5ac0c3";
+  const int SetConstDisp = 37, SetConstEnd = 41, SetGlobDisp = 104, SetGlobEnd = 108, GetGlobDisp = 3, GetGlobEnd = 7;
+  const double CapRate = 141120000.0;
+  static readonly List<string> CapLog = new List<string>();
+
+  static void CapNote(string s) { Log("capture_dt: " + s); lock (CapLog) CapLog.Add(DateTime.Now.ToString("HH:mm:ss.fff") + " " + s); }
+
+  static byte[] Hex(string h) {  // a signature in hex, "??" for a wildcard byte (Mask says which bytes count)
+    var b = new byte[h.Length / 2];
+    for (int i = 0; i < b.Length; i++) b[i] = h.Substring(2 * i, 2) == "??" ? (byte)0 : Convert.ToByte(h.Substring(2 * i, 2), 16);
+    return b;
+  }
+  static bool[] Mask(string h) { var m = new bool[h.Length / 2]; for (int i = 0; i < m.Length; i++) m[i] = h.Substring(2 * i, 2) != "??"; return m; }
+
+  // every match of the signature in [start, start + len) of the process h (read in 1 MB pieces with overlap)
+  static List<long> SigScan(IntPtr h, long start, long len, string sig) {
+    var pat = Hex(sig); var mask = Mask(sig); var hits = new List<long>();
+    const int Chunk = 1 << 20;
+    var buf = new byte[Chunk + pat.Length];
+    for (long off = 0; off < len; off += Chunk) {
+      int n = (int)Math.Min(Chunk + pat.Length - 1, len - off);
+      IntPtr got;
+      if (!ReadProcessMemory(h, new IntPtr(start + off), buf, new IntPtr(n), out got)) continue;  // an unreadable page
+      int m = (int)got.ToInt64();
+      for (int i = 0; i + pat.Length <= m && i < Chunk; i++) {
+        if (mask[0] && buf[i] != pat[0]) continue;
+        int k = 1; while (k < pat.Length && (!mask[k] || buf[i + k] == pat[k])) k++;
+        if (k == pat.Length) hits.Add(start + off + i);
+      }
+    }
+    return hits;
+  }
+  static byte[] ReadH(IntPtr h, long addr, int n) {
+    var b = new byte[n]; IntPtr got;
+    if (addr <= 0x10000 || !ReadProcessMemory(h, new IntPtr(addr), b, new IntPtr(n), out got) || got.ToInt64() != n)
+      throw new Exception("read failed at 0x" + addr.ToString("X") + " (" + Marshal.GetLastWin32Error() + ")");
+    return b;
+  }
+  static void WriteH(IntPtr h, long addr, byte[] b) {
+    IntPtr put;
+    if (!WriteProcessMemory(h, new IntPtr(addr), b, new IntPtr(b.Length), out put) || put.ToInt64() != b.Length)
+      throw new Exception("write failed at 0x" + addr.ToString("X") + " (" + Marshal.GetLastWin32Error() + ")");
+  }
+  static long RipTarget(IntPtr h, long insnEnd, long dispAt) { return insnEnd + BitConverter.ToInt32(ReadH(h, dispAt, 4), 0); }
+
+  // the TimeManager's capture field address (count at +0, rate at +8), found and checked as described above
+  static long CapFind(IntPtr h, Process p, Dictionary<string, object> q, Dictionary<string, object> r) {
+    string modName = Str(q, "module", "UnityPlayer.dll");
+    long mbase = 0;
+    foreach (ProcessModule m in p.Modules)
+      if (string.Equals(m.ModuleName, modName, StringComparison.OrdinalIgnoreCase)) mbase = m.BaseAddress.ToInt64();
+    if (mbase == 0) throw new Exception(modName + " not loaded in " + Game);
+    var hdr = ReadH(h, mbase, 0x1000);  // the PE headers: the .text section's place and size
+    int pe = BitConverter.ToInt32(hdr, 0x3c), nsec = BitConverter.ToUInt16(hdr, pe + 6), opt = BitConverter.ToUInt16(hdr, pe + 20);
+    long tRva = 0, tSize = 0;
+    for (int i = 0; i < nsec; i++) {
+      int sh = pe + 24 + opt + 40 * i;
+      if (Encoding.ASCII.GetString(hdr, sh, 8) == ".text\0\0\0") { tSize = BitConverter.ToUInt32(hdr, sh + 8); tRva = BitConverter.ToUInt32(hdr, sh + 12); }
+    }
+    if (tRva == 0) throw new Exception(modName + ": no .text section");
+    if (Str(q, "set_sig", "") != CapSetSig || Str(q, "get_sig", "") != CapGetSig || Int(q, "set_const_disp", 0) != SetConstDisp
+        || Int(q, "set_const_end", 0) != SetConstEnd || Int(q, "set_glob_disp", 0) != SetGlobDisp || Int(q, "set_glob_end", 0) != SetGlobEnd
+        || Int(q, "get_glob_disp", 0) != GetGlobDisp || Int(q, "get_glob_end", 0) != GetGlobEnd || Dbl(q, "rate", 0) != CapRate)
+      throw new Exception("the request's layout is not this agent's: refused");
+    var set = SigScan(h, mbase + tRva, tSize, CapSetSig);
+    var get = SigScan(h, mbase + tRva, tSize, CapGetSig);
+    r["set_matches"] = set.Count; r["get_matches"] = get.Count;
+    if (set.Count != 1 || get.Count != 1)
+      throw new Exception("signature: " + set.Count + " setter and " + get.Count + " getter matches in " + modName + " (want 1 and 1: a game update?)");
+    long s0 = set[0], g0 = get[0];
+    r["set_rva"] = "0x" + (s0 - mbase).ToString("x"); r["get_rva"] = "0x" + (g0 - mbase).ToString("x");
+    long glob = RipTarget(h, s0 + SetGlobEnd, s0 + SetGlobDisp);
+    long glob2 = RipTarget(h, g0 + GetGlobEnd, g0 + GetGlobDisp);
+    if (glob != glob2) throw new Exception("the setter and the getter read different globals (0x" + glob.ToString("X") + ", 0x" + glob2.ToString("X") + ")");
+    long konst = RipTarget(h, s0 + SetConstEnd, s0 + SetConstDisp);
+    double k = BitConverter.ToDouble(ReadH(h, konst, 8), 0);
+    if (k != CapRate) throw new Exception("the setter's rate constant is " + k + ", not " + CapRate);
+    r["global_rva"] = "0x" + (glob - mbase).ToString("x");
+    // the setter's mov [rcx+disp32], rax for the count and for the rate: the offsets it stores at, from its own bytes
+    int cOff = BitConverter.ToInt32(ReadH(h, s0 + CapCountDisp, 4), 0), rOff = BitConverter.ToInt32(ReadH(h, s0 + CapRateDisp, 4), 0);
+    if (cOff != CapCountOff || rOff != CapCountOff + 8 || Int(q, "count_off", 0) != CapCountOff || Int(q, "scale_off", 0) != CapScaleOff)
+      throw new Exception("the setter stores at +0x" + cOff.ToString("x") + " / +0x" + rOff.ToString("x") + ", not +0x170 / +0x178: refused");
+    long tm = BitConverter.ToInt64(ReadH(h, glob, 8), 0);
+    if (tm == 0) throw new Exception("the TimeManager pointer is null");
+    float scale = BitConverter.ToSingle(ReadH(h, tm + CapScaleOff, 4), 0);
+    r["time_scale"] = (double)scale;
+    if (scale != 1.0f) throw new Exception("Time.timeScale is " + scale + ", not 1: refused");
+    return tm + CapCountOff;
+  }
+  static void CapState(IntPtr h, long a, Dictionary<string, object> r, string prefix) {
+    var b = ReadH(h, a, 16);
+    long c = BitConverter.ToInt64(b, 0); uint num = BitConverter.ToUInt32(b, 8), den = BitConverter.ToUInt32(b, 12);
+    r[prefix + "count"] = c; r[prefix + "num"] = (long)num; r[prefix + "den"] = (long)den;
+    r[prefix + "value"] = num == 0 ? 0.0 : (double)(float)((double)c * ((double)den / (double)num));  // as the getter
+  }
+  static byte[] CaptureDt(Dictionary<string, object> q, Dictionary<string, object> r) {
+    if (string.IsNullOrEmpty(TaskName)) throw new Exception("refused: the fixed frame time is for the developer's own game only (not in local mode)");
+    string action = Str(q, "action", "get");
+    lock (CapLock) try {
+      bool force = action == "restore" && Bool(q, "force", false);
+      if (action == "restore" && !force) { CapRestore("asked", r); return null; }
+      var ps = Process.GetProcessesByName(Game);
+      if (ps.Length == 0) throw new Exception(Game + " is not running");
+      var p = ps[0];
+      uint acc = PROCESS_VM_READ | PROCESS_QUERY_LIMITED_INFORMATION | (action != "get" ? PROCESS_VM_WRITE | PROCESS_VM_OPERATION : 0);
+      IntPtr h = OpenProcess(acc, false, p.Id);
+      if (h == IntPtr.Zero) throw new Exception("OpenProcess failed (" + Marshal.GetLastWin32Error() + ")");
+      try {
+        long a = CapFind(h, p, q, r);
+        CapState(h, a, r, "");
+        if (action == "get") return null;
+        if (force) {  // a value an earlier agent set and could not put back (killed): count 0 at the setter's rate only
+          if (CapOrig == null) {
+            if (Convert.ToInt64(r["count"]) == 0) { r["restored"] = false; r["note"] = "already 0"; return null; }
+            if (Convert.ToInt64(r["num"]) != Convert.ToInt64(q["rate"]) || Convert.ToInt64(r["den"]) != 1)
+              throw new Exception("the rate is " + r["num"] + "/" + r["den"] + ", not the setter's: not written");
+            CapOrig = ReadH(h, a, 16); CapAddr = a; CapPid = p.Id; CapStart = p.StartTime; CapCount = Convert.ToInt64(r["count"]);
+          }
+          CapRestore("asked (force)", r); return null;
+        }
+        if (action != "set") throw new Exception("action must be get, set or restore");
+        if (CapOrig != null) throw new Exception("already set by this agent: restore first");
+        if (CapExiting) throw new Exception("the agent is exiting: not set");
+        if (Convert.ToInt64(r["count"]) != 0) throw new Exception("captureDeltaTime is not 0 (count " + r["count"] + "): refused");
+        // the count comes with the request (helper/fixeddt.py: round(dt x rate), dt = 1 / the refresh rate the PC
+        // holds, or a value asked for): the 16 bytes are then what set_captureDeltaTimeRational stores
+        uint num = (uint)Convert.ToInt64(q["rate"]);
+        long count = Convert.ToInt64(q["count"]);
+        if (count <= 0 || count > num / 10) throw new Exception("count must be in [1, " + (num / 10) + "] (up to 0.1 s), not " + count);
+        double secs = (double)count / num;
+        var orig = ReadH(h, a, 16);
+        var rate = new byte[8]; Array.Copy(BitConverter.GetBytes(num), 0, rate, 0, 4); Array.Copy(BitConverter.GetBytes(1u), 0, rate, 4, 4);
+        CapOrig = orig; CapAddr = a; CapPid = p.Id; CapStart = p.StartTime; CapCount = count; CapGen++;
+        bool rateSame = true; for (int i = 0; i < 8; i++) if (orig[8 + i] != rate[i]) rateSame = false;
+        if (!rateSame) { WriteH(h, a + 8, rate); CapNote("wrote rate " + num + "/1 at TimeManager+0x178 (was " + BitConverter.ToString(orig, 8, 8) + ")"); }
+        WriteH(h, a, BitConverter.GetBytes(count));
+        CapNote("wrote count " + count + " (" + secs.ToString("R", System.Globalization.CultureInfo.InvariantCulture) + " s) at TimeManager+0x170, pid " + p.Id);
+        CapState(h, a, r, "after_");
+        CapNote("read back count " + r["after_count"] + " rate " + r["after_num"] + "/" + r["after_den"] + " = " + r["after_value"] + " s");
+        if (Convert.ToInt64(r["after_count"]) != count || Convert.ToInt64(r["after_num"]) != num || Convert.ToInt64(r["after_den"]) != 1) {
+          var rr = new Dictionary<string, object>(); CapRestore("read-back mismatch", rr);
+          throw new Exception("read back " + r["after_count"] + " " + r["after_num"] + "/" + r["after_den"] + ", not what was written: restored");
+        }
+        r["set_count"] = count;
+        int gen = CapGen, hold = Math.Max(10, Math.Min(1800, Int(q, "hold_secs", 600)));
+        r["hold_secs"] = hold;
+        var t = new Thread(delegate() {
+          Thread.Sleep(hold * 1000);
+          lock (CapLock) { if (CapOrig != null && CapGen == gen) { try { CapRestore("hold timer (" + hold + " s)", new Dictionary<string, object>()); } catch (Exception e) { Log("capture_dt: hold restore failed: " + e.Message); } } }
+        });
+        t.IsBackground = true; t.Start();
+        return null;
+      } finally { CloseHandle(h); }
+    } finally {  // every write and read-back since the last answer (a hold-timer restore included) goes to the job log
+      lock (CapLog) { r["log"] = CapLog.ToArray(); CapLog.Clear(); }
+    }
+  }
+  // writes the kept 16 bytes back (count first, so the capture is off at once, then the rate), reads back, clears the
+  // keep only when the count reads 0; call with CapLock held
+  static void CapRestore(string why, Dictionary<string, object> r) {
+    {
+      if (CapOrig == null) { r["restored"] = false; r["note"] = "nothing set by this agent"; return; }
+      Process p = null;
+      try { p = Process.GetProcessById(CapPid); if (p.ProcessName != Game || p.StartTime != CapStart) p = null; } catch { p = null; }
+      if (p == null) { CapNote("restore (" + why + "): the game process " + CapPid + " is gone (or a new one): nothing to write back"); CapOrig = null; r["restored"] = false; r["note"] = "game gone"; return; }
+      IntPtr h = OpenProcess(PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION | PROCESS_QUERY_LIMITED_INFORMATION, false, CapPid);
+      if (h == IntPtr.Zero) throw new Exception("OpenProcess failed (" + Marshal.GetLastWin32Error() + ")");
+      try {
+        var curB = ReadH(h, CapAddr, 16);
+        long cur = BitConverter.ToInt64(curB, 0);
+        if (cur != CapCount) {  // someone else changed it: write 0 only while the rate still reads the setter's own
+          if (BitConverter.ToUInt32(curB, 8) != 141120000u || BitConverter.ToUInt32(curB, 12) != 1u)
+            throw new Exception("restore (" + why + "): count " + cur + " and rate " + BitConverter.ToString(curB, 8, 8) + " are not what was written: not touched");
+          CapNote("restore (" + why + "): count was " + cur + ", not the " + CapCount + " written: writing 0 anyway");
+        }
+        WriteH(h, CapAddr, new byte[8]);
+        var rate = new byte[8]; Array.Copy(CapOrig, 8, rate, 0, 8);
+        WriteH(h, CapAddr + 8, rate);
+        CapNote("restore (" + why + "): wrote count 0 and rate " + BitConverter.ToString(rate));
+        CapState(h, CapAddr, r, "after_");
+        CapNote("read back count " + r["after_count"] + " rate " + r["after_num"] + "/" + r["after_den"] + " = " + r["after_value"] + " s");
+        if (Convert.ToInt64(r["after_count"]) != 0) throw new Exception("read back count " + r["after_count"] + " after the restore");
+        CapOrig = null; r["restored"] = true;
+      } finally { CloseHandle(h); }
+    }
+  }
+  static void CapCleanup() {
+    lock (CapLock) { CapExiting = true; if (CapOrig != null) { try { CapRestore("agent exit", new Dictionary<string, object>()); } catch (Exception e) { Log("capture_dt: restore at exit failed: " + e.Message); } } }
   }
 }

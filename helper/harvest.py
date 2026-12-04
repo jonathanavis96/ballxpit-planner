@@ -123,6 +123,7 @@ HARVEST_WAIT_MAX = 900  # seconds: the harvest clock is 600 world seconds, so a 
 def options(opts):
     o = dict(DEFAULTS)
     o.update({k: v for k, v in (opts or {}).items() if k in DEFAULTS})
+    o["fixed_dt"] = None  # never from the options a caller passes (the HTTP API): only with_fixed_dt() sets it
     if o["mode"] not in ("save", "keys"):
         raise save_layout.SaveError(f"mode must be 'save' or 'keys', not {o['mode']!r}")
     try:  # refused here, before anything is touched (the HTTP API passes options as they come)
@@ -135,10 +136,25 @@ def options(opts):
     return o
 
 
+def with_fixed_dt(o, secs):
+    """o with a fixed frame time for the harvest (helper/fixeddt.py; the command line's --fixed-dt only, never the
+    HTTP API). secs None: off; "auto": the rate the PC holds (fixeddt.choose); a number of seconds: that."""
+    if secs is None:
+        return o
+    from . import fixeddt
+    try:
+        v = fixeddt.check_value(secs)
+    except fixeddt.FixedDtError as e:
+        raise save_layout.SaveError(str(e))
+    if o.get("mode") == "keys" or o.get("dry_run"):
+        raise save_layout.SaveError("--fixed-dt is for a scripted launch (not --keys, not --dry-run)")
+    return dict(o, fixed_dt=v)
+
+
 def player_options(o):
     """The options of a harvest on a player's own PC (jobs.Game.on_screen): never a recording of their screen, a memory
     trace or evidence files, as before the agent was used there (it can do all three) and as the auto-harvest runs."""
-    return dict(o, record=False, trim=False, downloads=False, mem_trace=False, evidence=False)
+    return dict(o, record=False, trim=False, downloads=False, mem_trace=False, evidence=False, fixed_dt=None)
 
 
 def plan_launch(plan):
@@ -362,6 +378,8 @@ def run(game, job, plan, o):
     try:
         _run(game, job, plan, o)
     finally:
+        if getattr(job, "fixed_dt_on", False):  # a failure between the set and the summary: put it back first
+            _fixed_dt_restore(game, job)
         if getattr(job, "preview", None):
             job.preview.close()
         _after_launch_keep(game, job, o)
@@ -997,8 +1015,12 @@ def _run(game, job, plan, o):
     # 7. launch
     job.doing("launch")
     rec = None if fast else _record_start(game, job, o)
+    if o.get("fixed_dt") and getattr(job, "fixed_choice", None) is None:  # measured now, before the trace starts
+        fixed_dt_choose(game, job, o, plan, measure_now=fast)
     mem = _mem_start(game, job, o) if fast and not o["dry_run"] else None
     job.mem_on = bool(mem)
+    if o.get("fixed_dt"):  # the fixed frame time, just before the click; refused -> not launched
+        _fixed_dt_set(game, job, o, fast)
     job.doing("harvest")  # the overlay is off the screen before the click, and while the workers run (helper/overlay.py)
     # marked launched BEFORE the click goes out: a call that fails after sending it (a timeout in the wait or the shot)
     # must keep the trace and the recording; only a click the agent did not send (mouse moved) clears it
@@ -1024,7 +1046,11 @@ def _run(game, job, plan, o):
     # the harvest ran: a failure from here on (a dialog the job does not know, a notice that will not close) still
     # keeps the memory trace and the recording, the evidence of what the game did
     try:
-        png, st, det = _summary(game, job, h, o, fast, t_launch)
+        try:
+            png, st, det = _summary(game, job, h, o, fast, t_launch)
+        finally:  # the harvest is over (or the job stops): the game's own frame time back before anything else
+            if getattr(job, "fixed_dt_on", False):
+                _fixed_dt_restore(game, job)
     except Exception:
         job.log("the summary step failed: keeping the memory trace and the recording anyway")
         try:
@@ -1600,6 +1626,7 @@ def _forecast(job, data, launch, order, secs, offline=0.0, timing="", off_range=
                "order": list(order) or None, "secs": float(max(0.0, secs)), "offline": float(offline),
                "offline_range": off_range, "save_after": after, "offline_known": off_known, "runs": 64,
                "seed": 1, **_frame_opts(job)}
+        req.update(forecast_frames(job))
         res = engine.forecast(req, d)
         keys = res["keys"]
         fc = {k: {q: v["total"][q] for q in ("median", "p10", "p90", "mean")} for k, v in keys.items()}
@@ -1616,6 +1643,17 @@ def _forecast(job, data, launch, order, secs, offline=0.0, timing="", off_range=
         err = (err.decode(errors="replace") if isinstance(err, bytes) else err or "").strip()[-300:]
         job.log(f"forecast not made: {type(e).__name__}: {e}" + (f" ({err})" if err else ""))
         return None
+
+
+def forecast_frames(job):
+    """The forecast's frame options: under a fixed frame time the job's dt exactly (fixeddt.engine_frames: no jitter,
+    no missed vsyncs; the runs then differ only in the Gold Mine rolls and the clock's phase), else {} (the measured
+    frame rate above)."""
+    fx = (job.result.get("fixed_dt") or {}).get("dt") or (getattr(job, "fixed_choice", None) or {}).get("dt")
+    if not fx:
+        return {}
+    from . import fixeddt
+    return fixeddt.engine_frames(fx)
 
 
 def _frame_opts(job):
@@ -1642,6 +1680,78 @@ def _fmt_split(k, v):
     if g and g["p90"] > 0:
         parts.append(f"{_fmt_range(g)} regrew during the harvest")
     return txt + (f" ({', '.join(parts)})" if parts else "")
+
+
+def fixed_dt_choose(game, job, o, plan, measure_now=True):
+    """The job's fixed frame time (helper/fixeddt.choose: --fixed-dt SECS, else the plan's frame_dt, else the rate
+    the PC holds, measured now when the game runs, else the stored measurement or the monitor's refresh), kept in
+    job.fixed_choice and job.result["fixed_dt_choice"]. Nothing known: the job stops (not launched)."""
+    from . import fixeddt
+    why = fixeddt.allowed(game.host)
+    if why:  # refused here, before any look or step, not after the aim
+        job.fail("fixed frame time", why)
+    plan_dt = (plan or {}).get("frame_dt")
+    try:
+        c = fixeddt.choose(game.host, o["fixed_dt"], plan_dt, measure_now=measure_now)
+    except fixeddt.FixedDtError as e:
+        job.fail("fixed frame time", str(e))
+    if c is None:
+        job.fail("fixed frame time", "the frame rate this PC holds is not known (not measured, none stored, no "
+                                     "refresh rate in the settings): give --fixed-dt SECS")
+    if plan_dt and c["source"] == "override" and c["count"] != fixeddt.count_for(plan_dt):
+        job.log(f"fixed frame time: --fixed-dt {c['dt']!r} s differs from the {plan_dt!r} s the plan was scored at")
+    job.fixed_choice = c
+    job.result["fixed_dt_choice"] = c
+    job.ok("frame time chosen", f"{c['dt']!r} s ({c['hz']:g} Hz, count {c['count']}): {c['source']}, {c['why']}")
+    return c
+
+
+def _fixed_dt_set(game, job, o, fast):
+    """Set Time.captureDeltaTime in the game (helper/fixeddt.py) just before the launch click, to the job's chosen
+    frame time. The value must read 0 first; any refusal stops the job before the click (run()'s finally stops the
+    trace and the recording)."""
+    from . import fixeddt
+    if not fast:
+        job.fail("fixed frame time", "--fixed-dt needs the job agent")
+    c = job.fixed_choice
+    job.fixed_dt_on = True  # from the request on: a set that went through but whose answer was lost is put back too
+    try:
+        r = fixeddt.engage(game.host, c["count"], o["summary_timeout"] + 120)
+    except Exception as e:
+        job.fail("fixed frame time", f"not set, not launched: {e}")
+    for ln in r.get("log") or []:
+        job.log(f"fixed frame time: agent: {ln}")
+    job.result["fixed_dt"] = {"asked": o["fixed_dt"], "count": r.get("set_count"), "rate": fixeddt.RATE,
+                              "dt": c["dt"], "hz": c["hz"], "source": c["source"], "before": fixeddt.state(r),
+                              "after_set": fixeddt.state(r, "after_"), "set_rva": r.get("set_rva"),
+                              "hold_secs": r.get("hold_secs")}
+    job.ok("fixed frame time", f"Time.captureDeltaTime set to {c['dt']!r} s ({c['hz']:g} Hz, count "
+                               f"{r.get('set_count')} at {fixeddt.RATE}/s; read 0 before, read back "
+                               f"{r.get('after_count')}); restored after the summary")
+
+
+def _fixed_dt_restore(game, job):
+    """Write the game's own value back (count 0) and read it back. Never raises: a failure is logged loudly (the agent
+    still restores it on its hold timer and when it exits)."""
+    from . import fixeddt
+    try:
+        r = fixeddt.restore(game.host)
+        for ln in r.get("log") or []:
+            job.log(f"fixed frame time: agent: {ln}")
+        job.fixed_dt_on = False
+        res = job.result.setdefault("fixed_dt", {})
+        res["restored"] = bool(r.get("restored"))
+        res["after_restore"] = fixeddt.state(r, "after_")
+        job.log(f"fixed frame time restored: read back count {r.get('after_count')}"
+                + ("" if r.get("restored") else f" ({r.get('note')})"))
+    except Exception as e:
+        job.result.setdefault("fixed_dt", {})["restored"] = False
+        with job.lock:  # a failed step that does not stop the job: the harvest itself went on (once: run()'s retry)
+            if not any(s["name"] == "fixed frame time restored" for s in job.steps):
+                job.steps.append({"name": "fixed frame time restored", "ok": False, "at": None, "secs": None,
+                                  "detail": f"{type(e).__name__}: {e}"})
+        job.log(f"FIXED FRAME TIME NOT RESTORED by the job ({type(e).__name__}: {e}); the agent restores it when it "
+                "exits or on its hold timer")
 
 
 def _mem_start(game, job, o):
@@ -1672,9 +1782,15 @@ def _mem_finish(game, job):
         parsed = memtrace.parse(text)
         sm = memtrace.summary(parsed)
         job.result["mem_trace"] = dict(info, **sm, file="memtrace.csv")
+        if job.result.get("fixed_dt"):  # every frame's dt should be the one fixed value
+            from . import fixeddt
+            hist = fixeddt.dt_histogram(memtrace.frame_dts(parsed))
+            job.result["fixed_dt"]["trace_dt_histogram"] = [[d, n] for d, n in hist]
+            job.log("frame times in the trace (fixed frame time): " + ", ".join(f"{d!r} s x {n}" for d, n in hist))
         from . import framerate
-        try:
-            fr = framerate.record(memtrace.frame_dts(parsed), f"harvest job {job.id}")
+        try:  # a fixed frame time's trace is that dt, not this PC's frame rate: never stored as one
+            fr = None if job.result.get("fixed_dt") else framerate.record(memtrace.frame_dts(parsed),
+                                                                            f"harvest job {job.id}")
         except Exception as e:
             fr = None
             job.log(f"frame rate not recorded: {e}")

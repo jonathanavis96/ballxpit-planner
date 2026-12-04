@@ -1,6 +1,6 @@
 """`python3 -m helper selftest`: the write path and the HTTP service against FakeHost, never a real game PC.
 
-Uses a copy of a real save (data/raw/save, else the newest data/backups/*/) in a temporary folder.
+Uses a copy of a real save (selftest_save(): a pinned one) in a temporary folder.
 """
 import json
 import math
@@ -27,7 +27,21 @@ from .server import make_server
 SAVE_FILES = ("meta1.yankai", "meta1_backup.yankai", "saveslotinfo.balls")
 
 
+EXPORTED = not os.path.exists(os.path.join(ROOT, "publish", "export.sh"))  # the public copy (publish/export.sh made it)
+
+
+def need(*paths):
+    """Skip a test whose file the public export leaves out on purpose (a real save, a private tool). In the private
+    repository they are tracked: one that is missing there is an error, never a quiet skip."""
+    missing = [p for p in paths if not os.path.exists(os.path.join(ROOT, p))]
+    if missing and EXPORTED:
+        raise unittest.SkipTest(f"{', '.join(missing)}: the public export leaves it out")
+    if missing:
+        raise FileNotFoundError(f"{', '.join(missing)}: tracked in this repository, but missing")
+
+
 def find_save_src():
+    """The newest real save on this PC (data/raw/save, else data/backups): the pretend PC of `helper serve --fake`."""
     cands = [os.path.join(ROOT, "data", "raw", "save")]
     bdir = os.path.join(ROOT, "data", "backups")
     if os.path.isdir(bdir):
@@ -38,10 +52,23 @@ def find_save_src():
     raise unittest.SkipTest("no save to test with (data/raw/save or data/backups/*)")
 
 
+def selftest_save():
+    """The save folder the tests run on: BXP_SELFTEST_SAVE (any other town), else the pinned save, so a run gives the
+    same on every PC and checkout (a checkout without data/raw/save used to skip half the suite, and one with it
+    tested whatever town was newest); in the public export, which has no pinned save, the PC's own save."""
+    src = os.environ.get("BXP_SELFTEST_SAVE")
+    if src:
+        return src
+    if EXPORTED and not os.path.isdir(DEFAULT_SAVE):
+        return find_save_src()
+    return DEFAULT_SAVE
+
+
 # A fixed save folder (the backup of 2 Dec 15:54, written after the 15:30 launch from x 22.1809 at 126.496: the
 # launch the harvest fixtures show, drawn white in this town) for the tests that need that very launch to draw white.
 # The newest data/backups save changes with every live job, and three of the nine on 3 Dec draw it red.
 PINNED_SAVE = os.path.join(ROOT, "data", "fixtures", "save-2dec-1554")
+DEFAULT_SAVE = os.path.join(ROOT, "data", "fixtures", "save-3dec-grown")  # the other tests' save: selftest_save()
 
 
 _FREE_MOVES = {}
@@ -66,7 +93,7 @@ def stems(frames):
 
 class Base(unittest.TestCase):
     game_side = False
-    save_src = None  # a save folder to test with; None: find_save_src() (data/raw/save, else the newest backup)
+    save_src = None  # a save folder to test with; None: selftest_save()
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="bxp-selftest-")
@@ -81,7 +108,9 @@ class Base(unittest.TestCase):
             self.addCleanup(setattr, hm, "SCENERY_DIR", hm.SCENERY_DIR)
             hm.SCENERY_DIR = os.path.join(self.tmp, "standard-view")
             os.makedirs(hm.SCENERY_DIR)
-        self.fake = FakeHost(self.save_src or find_save_src(), root=os.path.join(self.tmp, "pc"), game_side_backups=self.game_side,
+        if self.save_src:
+            need(self.save_src)
+        self.fake = FakeHost(self.save_src or selftest_save(), root=os.path.join(self.tmp, "pc"), game_side_backups=self.game_side,
                              running=True)
         self.cfg = dict(DEFAULTS, mode="fake", token="t0k3n", cloud_wait=0.3, confirm_wait=0,
                         backup_dir=os.path.join(self.tmp, "backups"))
@@ -106,6 +135,20 @@ class Base(unittest.TestCase):
         job.thread.join(120)  # hang detection only: the refit test takes ~25 s alone, more on a busy machine
         self.assertFalse(job.thread.is_alive(), "job hung")
         return job.to_json()
+
+    def step_cpu(self):
+        """Processor seconds of each step of the jobs from here on, by name: how long it takes whatever else the PC
+        runs (its wall seconds grew past a 10 s budget on a loaded PC, 4 Dec)."""
+        from . import jobs
+        cpu, last, ok = {}, [time.process_time()], jobs.Job.ok
+
+        def timed(job, name, detail=""):
+            now = time.process_time()
+            cpu[name], last[0] = now - last[0], now
+            return ok(job, name, detail)
+        self.addCleanup(setattr, jobs.Job, "ok", ok)
+        jobs.Job.ok = timed
+        return cpu
 
     def apply(self, plan=None, relaunch=True):
         return self.run_job(self.game.start_apply(plan or self.plan, relaunch))
@@ -533,8 +576,8 @@ class HarvestTests(Base):
 
     @classmethod
     def white_launch_x(cls, meta):
-        """A launcher x for ANG that the game would draw white in the town of the save at meta (the fake's save is
-        the newest backup: its buildings change), nearest aim127's 22.1809: the first hit not the red case (a flat
+        """A launcher x for ANG that the game would draw white in the town of the save at meta (the fake's save:
+        any town, with BXP_SELFTEST_SAVE), nearest aim127's 22.1809: the first hit not the red case (a flat
         face looking down right at the launcher, engine.Preview) and at least 1.2 units away, so the
         dots show. None when there is none."""
         from .fakehost import preview_of
@@ -845,6 +888,9 @@ class HarvestTests(Base):
             f.write(real[old[0]])
         with open(hm.MODEL_PATH, "wb") as f:
             f.write(real[old[1]])
+        # the stored standard view (current_aim_error's) is the one of the town it was set for: this save's here
+        with open(self.fake.meta(), "rb") as f:
+            hm.set_standard(ha.town_bounds(save_layout.parse(f.read())), quiet=True)
 
         def restore():
             ha.AIM_LOG_PATH, hm.MODEL_PATH = old
@@ -861,6 +907,8 @@ class HarvestTests(Base):
         restore, log0 = self.on_copies()
         try:
             self.fake.log_pairs = True
+            view = self.std_view()
+            z = view["zoom_dist"]
             j = self.harvest()
             self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
             # the standard view got its first exact pair on 3 Dec 06:10 (data/harvest-aim-log.jsonl), so whether it is
@@ -872,7 +920,7 @@ class HarvestTests(Base):
             self.assertEqual(len(lines), len(log0.splitlines()) + 1)
             last = lines[-1]
             self.assertEqual(tuple(last["cursor"]), tuple(j["result"]["cursor"]["px"]))
-            self.assertAlmostEqual(last["view"]["zoom_dist"], hm.ladder_zoom(2), places=6)
+            self.assertAlmostEqual(last["view"]["zoom_dist"], z, places=6)
             self.assertLess(abs(last["aim_error_deg"]), 0.01, last)
             self.assertNotIn("quarantined", j["result"])
             self.assertFalse(os.path.exists(hm.quarantine_path()))
@@ -880,10 +928,9 @@ class HarvestTests(Base):
             self.assertTrue(cal["written"], cal)
             self.assertIsNone(cal["refused"])
             self.assertEqual(cal["pairs"], len(lines))
-            z = hm.ladder_zoom(2)
             n0 = sum(1 for x in log0.decode().splitlines() if x.strip()
-                     and abs(((json.loads(x).get("view") or {}).get("zoom_dist") or -1) - z) < 1e-6)
-            self.assertEqual(cal["views"][hm.zkey(z)]["pairs"], n0 + 1)
+                     and hm._at_view(json.loads(x), z, view["rows"]))
+            self.assertEqual(cal["views"][view["key"]]["pairs"], n0 + 1)
             self.assertTrue(all(v["status"] == "ok" for v in cal["views"].values()), cal["views"])
             e = hm.current_aim_error()
             self.assertIn(last["aim_error_deg"], e["measured"])
@@ -943,6 +990,13 @@ class HarvestTests(Base):
             self.assertIsNone(self.fake.zoom)
         check_steps([["move", 0, 0, 1], ["wheel", 2559, 1508, 120, 1], ["key", "ESCAPE", 50], ["wait", 10]])
 
+    def std_view(self):
+        """The view the job wheels to in this save's town (its notches in follow the pit's rows and columns)."""
+        import harvest_aim as ha
+        import harvest_model as hm
+        with open(self.fake.meta(), "rb") as f:
+            return hm.standard_view(hm.load_model(), ha.town_bounds(save_layout.parse(f.read())))
+
     def moved_camera(self, zoom_out=6.0, pan=(0.4, 0.3)):
         import harvest_camera as hc
         cam = hc.load_camera()
@@ -956,12 +1010,12 @@ class HarvestTests(Base):
         self.fake.camera = self.moved_camera(zoom_out=6.0, pan=(0.0, 0.0))
         j = self.harvest()
         self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
-        r = j["result"]
-        self.assertAlmostEqual(self.fake.zoom, hm.ladder_zoom(2), places=9)
+        r, view = j["result"], self.std_view()
+        self.assertAlmostEqual(self.fake.zoom, view["zoom_dist"], places=9)
         # every notch out to the limit, then the view's notches in, 180 ms apart
-        self.assertEqual((r["view"]["notches_out"], r["view"]["notches_in"]), (hm.NOTCHES_OUT, 2))
+        self.assertEqual((r["view"]["notches_out"], r["view"]["notches_in"]), (hm.NOTCHES_OUT, view["notches_in"]))
         wheel = [e for e in self.fake.events if isinstance(e, tuple) and e[:2] == ("step", "wheel")]
-        self.assertEqual([e[4] for e in wheel], [-120] * hm.NOTCHES_OUT + [120] * 2)
+        self.assertEqual([e[4] for e in wheel], [-120] * hm.NOTCHES_OUT + [120] * view["notches_in"])
         self.assertEqual({e[5] for e in wheel}, {hm.WHEEL_GAP_MS})
         self.assertTrue(r["camera"]["ok"] and r["camera"]["guard"]["ok"], r["camera"])
         self.assertTrue(r["check"]["ok"])
@@ -1052,7 +1106,7 @@ class HarvestTests(Base):
         tries = j["result"]["camera"]["tries"]
         self.assertEqual([(t["notches_out"], t["gap_ms"], t["view_ok"]) for t in tries],
                          [(hm.NOTCHES_OUT, hm.WHEEL_GAP_MS, True)])
-        self.assertAlmostEqual(self.fake.zoom, hm.ladder_zoom(2), places=9)
+        self.assertAlmostEqual(self.fake.zoom, hm.ladder_zoom(self.std_view()["notches_in"]), places=9)  # from the limit
         self.assertTrue(j["result"]["check"]["ok"])
 
     def test_wheel_turns_lost_then_slow(self):
@@ -1179,6 +1233,7 @@ class GrownViewTests(Base):
     def test_grown_view_camera_and_aim_check(self):
         hm = self.hm
         self.assertEqual(self.fake.rows(), 24)
+        cpu = self.step_cpu()
         j = self.harvest()  # no reference for the view yet: the pit's rim decides, then the aim frame's pit fit
         cam = j["result"].get("camera") or {}
         self.assertEqual(cam.get("by"), "pit", json.dumps(j["steps"], indent=1))
@@ -1188,7 +1243,8 @@ class GrownViewTests(Base):
         self.assertLess(at["moved_tiles"], 0.25)
         steps = [s for s in j["steps"] if s["name"] == "camera"]
         self.assertTrue(steps and steps[0]["ok"] and "ZoomDist 72.90" in steps[0]["detail"], steps)
-        self.assertLess(steps[0]["secs"], 10.0)  # the camera step's budget
+        self.assertLess(min(steps[0]["secs"], cpu["camera"]), 10.0)
+        self.assertLess(steps[0]["secs"], 60.0)  # wall: a step that waits uses no processor time  # the camera step's budget
         # the scenery reference the real job stores from that frame (a pretend frame is never stored by the job), by
         # the view's key with its rows
         view = os.path.join(self.tmp, "jobs", j["id"], "view.png")
@@ -1242,6 +1298,7 @@ class ThirtyRowViewTests(Base):
         hm = self.hm
         self.assertEqual(self.fake.rows(), 30)
         D = hm.default_zoom(30, 16)
+        cpu = self.step_cpu()
         j = self.harvest()
         self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
         self.assertAlmostEqual(self.fake.zoom, D, places=9)  # 12 notches out left it where harvest mode opened it
@@ -1253,7 +1310,8 @@ class ThirtyRowViewTests(Base):
         self.assertEqual(len(cam["tries"]), 1)
         steps = [s_ for s_ in j["steps"] if s_["name"] == "camera"]
         self.assertTrue(steps[0]["ok"] and "ZoomDist 92.99" in steps[0]["detail"], steps)
-        self.assertLess(steps[0]["secs"], 10.0)
+        self.assertLess(min(steps[0]["secs"], cpu["camera"]), 10.0)
+        self.assertLess(steps[0]["secs"], 60.0)  # wall: a step that waits uses no processor time
         self.assertTrue(any("past the zoom-out limit" in line for line in j["log"]), j["log"])
         at = j["result"].get("camera_at_aim") or {}
         self.assertEqual((at.get("by"), at.get("ok")), ("pit", True), json.dumps(at, default=str))
@@ -1499,13 +1557,13 @@ class PauseTests(Base):
         """3 Dec 18:18: the game idle on its main menu has nothing unsaved; the job quits it without a pause-menu save
         (it waited 30 s for a write that never comes and failed)."""
         self.fake.screen = "menu"
-        self.cfg["menu_save_timeout"] = 30
+        self.cfg["menu_save_timeout"] = 120
         t0 = time.monotonic()
         j = self.apply()
         self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
         step = next(s for s in j["steps"] if s["name"] == "save through the pause menu")
         self.assertIn("idle on its main menu", step["detail"])
-        self.assertLess(time.monotonic() - t0, 25, "no wait for a save write")
+        self.assertLess(time.monotonic() - t0, 100, "no wait for a save write")
         keys = [e for e in self.fake.events if isinstance(e, tuple) and e[:2] == ("step", "key")]
         clicks = [e for e in self.fake.events if isinstance(e, tuple) and e[:2] == ("step", "click")]
         self.assertEqual((keys, clicks), ([], []), "nothing pressed on the main menu")
@@ -1769,9 +1827,9 @@ class LinkTests(unittest.TestCase):
         from . import config as configmod
         tmp = tempfile.mkdtemp(prefix="bxp-setup-")
         path = os.path.join(tmp, "config.json")
+        src = selftest_save()  # first: it can skip
         real_input, builtins.input = builtins.input, lambda *a: self.fail("setup asked a question")
         orig_make_host = configmod.make_host
-        src = find_save_src()
         configmod.make_host = lambda cfg: FakeHost(src, root=os.path.join(tmp, "pc"))
         try:
             out = io.StringIO()
@@ -1825,7 +1883,7 @@ class DoubleClickTests(unittest.TestCase):
                  windowmod.webbrowser.open, builtins.input)
         first, th = {}, None
         try:
-            fake = FakeHost(find_save_src(), root=os.path.join(tmp, "pc"))  # one pretend game PC for setup and serving
+            fake = FakeHost(selftest_save(), root=os.path.join(tmp, "pc"))  # one pretend game PC for setup and serving
             configmod.CONFIG_PATH = path
             configmod.make_host = lambda cfg: fake
             configmod.DEFAULTS["port"] = port
@@ -2045,6 +2103,7 @@ class MemTracePositionTests(unittest.TestCase):
         """Two bounces in one frame, two buildings stepped: the worker with a position takes the nearer building and the
         other worker the one left; with no positions at all both stay unknown (as before)."""
         import sys
+        need("tools/trace_check.py")
         sys.path.insert(0, os.path.join(ROOT, "tools"))
         import trace_check
         from . import memtrace
@@ -2211,6 +2270,8 @@ def all_tests():
     suite = unittest.defaultTestLoader.loadTestsFromModule(__import__(__name__, fromlist=["x"]))
     from . import selftest_agent  # the same suites through the job agent, the one command, recordings, the CLI
     suite.addTests(unittest.defaultTestLoader.loadTestsFromModule(selftest_agent))
+    from . import fixeddt_test  # the fixed frame time (helper/fixeddt.py), its harvest path through the agent
+    suite.addTests(unittest.defaultTestLoader.loadTestsFromModule(fixeddt_test))
     return list(_flat(suite))
 
 

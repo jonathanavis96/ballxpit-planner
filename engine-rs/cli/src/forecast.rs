@@ -12,7 +12,8 @@
 //! split came from the game's Earning line: the fit is then only reported, as "offline_fit"),
 //! "aim_deg": the launch's angle error (uniform ±, degrees; 0 at a recorded launch, the measured error of the scripted
 //! aim before one), "runs": 64, "seed": 1, "fps", "frame_double", "frame_triple", "frame_jitter" (the measured frame
-//! times; defaults harvest.rs DEFAULT_*), "town_tick": true (false: the stock frozen at the launch, as before 3 Dec),
+//! times; defaults harvest.rs DEFAULT_*), "frame_dt" (every frame exactly this long: a fixed frame time,
+//! helper/fixeddt.py; with jitter, double and triple 0 the runs then differ only in the Gold Mine rolls and the clock), "town_tick": true (false: the stock frozen at the launch, as before 3 Dec),
 //! "gold_game_spread": the band added to gold's p10/p90 (default 0.10, GOLD_GAME_SPREAD), "raw": true adds every run's totals}.
 //!
 //! Result: {"runs", "ticks_before_launch", "keys": {gold|wheat|wood|stone|completed: {"total": q, "harvesters": q,
@@ -119,6 +120,7 @@ pub fn cmd_forecast(args: &[String]) -> i32 {
     let fo = hs::FieldOpts {
         staff: Some(staff.clone()),
         fps: req["fps"].as_f64(),
+        frame_dt: req["frame_dt"].as_f64(),
         frame_jitter: req["frame_jitter"].as_f64(),
         frame_double: req["frame_double"].as_f64(),
         frame_triple: req["frame_triple"].as_f64(),

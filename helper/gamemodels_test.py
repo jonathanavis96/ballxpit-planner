@@ -526,7 +526,7 @@ class RemoteTests(unittest.TestCase):
     def setUp(self):
         from . import selftest as st
         from .fakeagent import FakeAgent
-        src = st.find_save_src()
+        src = st.selftest_save()
         if not src:
             self.skipTest("no save to build the pretend game PC with")
         self.local = ModelTests("test_manifest")

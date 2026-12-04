@@ -52,6 +52,14 @@ fn layout_json(l: &Layout) -> Value {
     Value::Object(l.iter().map(|(id, (x, y, r))| (id.to_string(), json!({"x": x, "y": y, "rot": r}))).collect())
 }
 
+/// The frame length a fixed frame at `hz` frames a second runs at, exactly as the game reads it back (count
+/// round(141120000 / hz) as a float): the frameDt to send with ScoreOpts / Buy next options for a measured refresh
+/// rate. undefined for a rate under 1 or not a number.
+#[wasm_bindgen(js_name = frameDtForRate)]
+pub fn frame_dt_for_rate(hz: f64) -> Option<f64> {
+    bxp_engine::harvest::fixed_frame_dt(hz)
+}
+
 /// The engine with one game-data bundle loaded (web/app/src/data/gamedata.json).
 #[wasm_bindgen]
 pub struct WasmEngine {

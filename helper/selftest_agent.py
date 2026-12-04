@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -239,7 +240,7 @@ for _n in [n for n in dir(st.HarvestTests) if n.startswith("test_")]:
 
 class NowTests(AgentBase, st.Base):
     """The one command (helper/now.py) with a given plan, the game open or closed. The town is pinned
-    (st.PINNED_SAVE): the plan launches from aim127's x and angle, which the newest backup's town may draw red."""
+    (st.PINNED_SAVE): the plan launches from aim127's x and angle, which another town may draw red."""
     X, ANG = st.HarvestTests.X, st.HarvestTests.ANG
     save_src = st.PINNED_SAVE
 
@@ -375,7 +376,7 @@ class WireTests(unittest.TestCase):
         self.assertIsNone(read_msg(f))
 
     def test_wrong_token_refused(self):
-        fake = st.FakeHost(st.find_save_src(), running=False)
+        fake = st.FakeHost(st.selftest_save(), running=False)
         try:
             srv = FakeAgent(fake, token="right")
             with self.assertRaises(HostError):
@@ -384,7 +385,7 @@ class WireTests(unittest.TestCase):
             shutil.rmtree(fake.root, ignore_errors=True)
 
     def test_writes_outside_the_profile_refused_before_sending(self):
-        fake = st.FakeHost(st.find_save_src(), running=False)
+        fake = st.FakeHost(st.selftest_save(), running=False)
         try:
             h = FakeAgentHost(fake)
             n = len(h.server.ops)
@@ -399,7 +400,7 @@ class WireTests(unittest.TestCase):
 
     def test_large_file_in_chunks(self):
         from . import agent
-        fake = st.FakeHost(st.find_save_src(), running=False)
+        fake = st.FakeHost(st.selftest_save(), running=False)
         old = agent.READ_CHUNK
         agent.READ_CHUNK = 1000
         try:
@@ -420,6 +421,35 @@ class WireTests(unittest.TestCase):
         with self.assertRaises(HostError):
             c.call("now", timeout=5)
         os.close(r1)
+
+
+    def test_close_waits_for_the_reader(self):
+        """close() does not close the descriptor its reader thread may be about to read: its number is reused by the
+        next connection's pipe, and that thread took the new connection's hello answer (4 Dec, a busy PC)."""
+        class Slow:  # the end of the stream comes 0.3 s after "bye"
+            def __init__(self):
+                self.end, self.reading, self.closed_mid_read = threading.Event(), False, False
+
+            def read(self, n):
+                self.reading = True
+                self.end.wait(10)
+                self.reading = False
+                return b""
+
+            def close(self):
+                self.closed_mid_read |= self.reading
+
+        class Bye(io.BytesIO):
+            def write(self, b):
+                threading.Timer(0.3, r.end.set).start()
+                return super().write(b)
+        r = Slow()
+        c = Conn(r, Bye())
+        while not r.reading:
+            time.sleep(0.01)
+        c.close()
+        self.assertFalse(r.closed_mid_read)
+        self.assertFalse(c.reader.is_alive())
 
 
 class RecordingTests(unittest.TestCase):
@@ -789,6 +819,7 @@ class AutoHarvestUnitTests(unittest.TestCase):
 
     def test_gated_plan_today(self):
         from unittest import mock
+        st.need("tools/cycle_gate.py")
         import datetime
         now_dir = os.path.join(self.tmp, "now")
         today = datetime.date.today().strftime("%Y%m%d")

@@ -52,6 +52,8 @@ pub struct ScoreOpts {
     /// --fps / --frame-jitter / --frame-double / --frame-triple (JSON fps, frameJitter, frameDouble, frameTriple): the
     /// player's frame rate, frame time spread and share of 2x / 3x frames.
     pub fps: Option<f64>,
+    /// --frame-dt (JSON frameDt): a fixed frame time in seconds (ScoreCtx.frame_dt)
+    pub frame_dt: Option<f64>,
     pub frame_jitter: Option<f64>,
     /// --pocket-guard (JSON pocketGuard): the search's pocket guard (ScoreCtx.pocket_guard; layout.py's CONF opts).
     pub pocket_guard: bool,
@@ -109,6 +111,7 @@ impl ScoreOpts {
         o.strategy_table_ms = g("strategyTableMs").and_then(|x| x.as_f64());
         o.fps = g("fps").and_then(|x| x.as_f64()).filter(|v| v.is_finite() && *v > 0.0);
         o.frame_jitter = g("frameJitter").and_then(|x| x.as_f64()).filter(|v| v.is_finite() && *v >= 0.0);
+        o.frame_dt = g("frameDt").and_then(|x| x.as_f64()).filter(|v| v.is_finite() && *v > 0.0);
         o.pocket_guard = g("pocketGuard").and_then(|x| x.as_bool()).unwrap_or(false);
         o.wedge = g("wedge").and_then(|x| x.as_bool()).unwrap_or(false);
         o.frame_double = g("frameDouble").and_then(|x| x.as_f64()).filter(|v| (0.0..1.0).contains(v));
@@ -175,6 +178,7 @@ pub fn ctx_for(gd: Arc<GameData>, town: Arc<Town>, o: &ScoreOpts) -> ScoreCtx {
             wheat_touch: o.wheat_touch,
             rules: o.rules.clone(),
             fps: o.fps,
+            frame_dt: o.frame_dt,
             frame_jitter: o.frame_jitter,
             frame_double: o.frame_double,
             frame_triple: o.frame_triple,

@@ -51,10 +51,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 /// `bxp caps`: {"protocol", "rules", "multi_seed", "strategy_seeds", "frame_rate"} (layout.rust_engine_problem asks
-/// before choosing Rust). frame_rate: the request's opts fps / frame_jitter are scored with (ScoreCtx.fps).
+/// before choosing Rust). frame_rate: the request's opts fps / frame_jitter are scored with (ScoreCtx.fps); frame_dt:
+/// opts frame_dt, a fixed frame time (ScoreCtx.frame_dt).
 pub(crate) fn cmd_caps() -> i32 {
     println!("{}", json!({"protocol": PROTOCOL, "rules": RULES, "multi_seed": true, "strategy_seeds": seed_hook::AVAILABLE, "named_seeds": seed_hook::AVAILABLE,
-        "frame_rate": true, "zone_seeds": seed_hook::AVAILABLE, "ruin": true, "preview": 1}));
+        "frame_rate": true, "frame_dt": true, "zone_seeds": seed_hook::AVAILABLE, "ruin": true, "preview": 1}));
     0
 }
 
@@ -127,6 +128,7 @@ fn ctx_of(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, o: &Value, launch: &
             staff: Some(staff.unwrap_or_default()),
             wheat_touch: f("wheat_touch"),
             fps: f("fps"), // the player's frame rate (layout.py FRAME); engine-rs's default only when unknown
+            frame_dt: f("frame_dt"), // a fixed frame time (helper/fixeddt.py): every frame exactly this long
             frame_jitter: f("frame_jitter"),
             frame_double: f("frame_double"),
             frame_triple: f("frame_triple"),
