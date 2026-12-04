@@ -131,7 +131,7 @@ export function HarvestReplayView({ map, sides, overlays, gain }: { map: MapInfo
 
 const MODE_TEXT: Record<AimMode, [string, string, string]> = {
   human: ['By hand', '±6° and half a tile', 'hand'],
-  scripted: ['Helper aims', 'exact, ±0.5°', 'target'],
+  scripted: ['Helper aims', 'the exact planned angle', 'target'],
 };
 
 export function AimSwitch() {

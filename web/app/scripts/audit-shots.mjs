@@ -60,6 +60,7 @@ await step('search', async () => {
   const tabs = await page.$$eval('[role=tab]', (ts) => ts.map((t) => `${t.textContent.trim()}${t.getAttribute('aria-selected') === 'true' ? ' (selected)' : ''}`));
   note('2 result tabs, in order', tabs);
   note('result headline', await page.$eval('.proposal-title h1', (h) => h.textContent));
+  note('result strip', await page.$eval('.stat-strip', (e) => e.innerText.replace(/\s+/g, ' ').slice(0, 200)));
   const counters = () => page.evaluate(() => [...document.querySelectorAll('.replay-stats, .replay dl, dl')].map((d) => d.innerText.replace(/\s+/g, ' ')).join(' | ').slice(0, 300));
   const c1 = await counters();
   await page.waitForTimeout(3000);
@@ -114,6 +115,7 @@ await step('automated-run', async () => {
   }
   await page.waitForTimeout(3000);
   await shot('apply-question');
+  note('apply figures (after the switch to Fully automated)', (await text()).match(/\d+ of \d+ buildings move[^\n]*/)?.[0] ?? 'absent');
   const yes = page.locator('main').getByRole('button', { name: /^Yes, send and harvest|^Yes, harvest/ }).first();
   note('6 question button', await yes.textContent());
   await yes.click({ timeout: 8000 });

@@ -540,7 +540,9 @@ class FakeHost(NativeFiles, Host):
                     self.screen = "town-done"
                     data = open(self.meta(), "rb").read()
                     x, _ = sl.current_launch(_parsed(data))
-                    new, _ = sl.build(data, {}, None, (x, self.launched_aim))
+                    # a launch at the plan's exact aim is the one already in the save: the real game's clocks still change
+                    # the file, so the nudge (fakeagent._aim_write) stands for them
+                    new, _ = sl.build(data, {}, None, (x + getattr(self, "save_nudge", 0.0), self.launched_aim))
                     with open(self.meta(), "wb") as f:
                         f.write(new)
             elif op == "aim_is":

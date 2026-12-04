@@ -47,7 +47,7 @@ export interface ScoreOpts {
   values?: Record<string, number>;
   // ---- simulated harvest (engine-rs harvest.rs; ignored by the Python adapter) ----
   /** Which aim the score assumes: 'human' (default: a player aiming by eye, +-6 degrees, +-half a tile) or
-   *  'scripted' (the helper aims exactly: +-0.5 degrees). Both scores are always reported (Evaluation.sim.scores). */
+   *  'scripted' (the helper launches at the exact planned angle). Both scores are always reported (Evaluation.sim.scores). */
   aim?: AimMode;
   /** The launch to score, in WORLD units (x_world, aim vector, optional worker order); default the save's last launch.
    *  Pass a search result's `sim.launch` to score a proposal at the launch it was found with. */
@@ -205,7 +205,7 @@ export interface AimViewResult {
   launchExact: LaunchExact;
   launchInfo: LaunchInfo;
   aim: AimReport;
-  /** The helper's own best launch near this one (layout.helper_launch): the helper aims exactly, so it need not use the
+  /** The helper's own best launch near this one (layout.helper_launch): the helper launches at the exact planned angle, so it need not use the
    *  launch tuned for aiming by hand. score: the total in scripted aim there (never below scores.human); given: at
    *  this launch (scores.scripted). Absent from engines that do not report it. */
   helper?: { launch: WorldLaunch; launchExact: LaunchExact; launchInfo: LaunchInfo; score: number; given: number };

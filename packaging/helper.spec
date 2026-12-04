@@ -77,7 +77,7 @@ a = Analysis(
       + harvest_datas,
     hiddenimports=["helper", "helper.harvest_check", "helper.config", "helper.host", "helper.jobs", "helper.server", "helper.fakehost", "helper.window", "helper.tray", "helper.autostart", "helper.engine", "helper.overlay", "helper.steps", "helper.agent", "helper.autoharvest", "helper.autoharvest_player", "helper.gameart", "helper.gamemodels", "helper.gamescene", "helper.gameeffects", "helper.live", "helper.update", "helper.ed25519",
                    "save_layout", "decode_save", "odin", "enums"]
-                  + (["helper.harvest", "helper.aimread", "helper.memtrace", "helper.agent", "helper.now", "helper.pause", "helper.recording"] + HARVEST_TOOLS
+                  + (["helper.harvest", "helper.aimread", "helper.aimwrite", "helper.memtrace", "helper.agent", "helper.now", "helper.pause", "helper.recording"] + HARVEST_TOOLS
                      if harvest else []),
     excludes=["tkinter", "matplotlib", "pytest", "IPython"] + PYTHON_ENGINE
              + ((SCIPY_UNUSED + TEST_PACKAGES if not os.environ.get("BXP_HELPER_NOTRIM") else [])  # NOTRIM: to measure
