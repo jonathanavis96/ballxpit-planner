@@ -3,10 +3,11 @@
 // map's SVG never has to be painted again while the workers move.
 import type { Layers } from './scene';
 
-/** MapView's compact frame for a view box: map units -> the SVG's own units (MapView: X, Y with M = 0.35). */
-export interface MapFrame { x0: number; y1: number; vw: number; vh: number }
+/** MapView's frame for a view box: map units -> the SVG's own units (MapView: X, Y with M = 0.35 compact, 1.05 not;
+ *  `m` and `ballR` left out: the compact map's). */
+export interface MapFrame { x0: number; y1: number; vw: number; vh: number; m?: number; ballR?: number }
 export const COMPACT_M = 0.35;
-export const svgX = (f: MapFrame, x: number) => x - f.x0 + COMPACT_M;
+export const svgX = (f: MapFrame, x: number) => x - f.x0 + (f.m ?? COMPACT_M);
 export const svgY = (f: MapFrame, y: number) => f.y1 - y + 0.3;
 
 /** Where the SVG's view box lands in its element (preserveAspectRatio xMidYMid meet), in CSS pixels. */
@@ -42,7 +43,7 @@ export function drawMoving(g: CanvasRenderingContext2D, f: MapFrame, L: Layers, 
   for (const b of L.balls ?? []) {
     g.fillStyle = b.c;
     g.beginPath();
-    g.arc(svgX(f, b.x), svgY(f, b.y), b.r ?? BALL_R, 0, Math.PI * 2);
+    g.arc(svgX(f, b.x), svgY(f, b.y), b.r ?? f.ballR ?? BALL_R, 0, Math.PI * 2);
     g.fill();
     g.stroke();
   }

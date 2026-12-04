@@ -1,16 +1,17 @@
 import type { ComponentChildren } from 'preact';
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useSignal, type Signal } from '@preact/signals';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { AimMode, AimViewResult, BuildingView, Evaluation, Layout, MapInfo, PlannedBuilding, ScoreOpts, Town } from '../engine';
 import { num1, score, signedScore, townOf } from '../lib/format';
-import { aimLine, evaluateOnce, replayFrame, type Replay } from '../lib/replay';
+import { aimLine, evaluateOnce, ReplayCursor, type Replay, type ReplayFrame } from '../lib/replay';
 import { TALLY_RATES, tallyShare } from '../lib/tally';
-import { farPoint, viewBox, WORKER_COLOURS, type AimGuide } from '../lib/scene';
-import { aimMode, launchWritten, chooseAim, reducedMotion, selected } from '../state';
+import { bbox, farPoint, viewBox, WORKER_COLOURS, type AimGuide, type Layers } from '../lib/scene';
+import { drawMoving, fitOf, type MapFrame } from '../lib/introDraw';
+import { aimMode, launchWritten, chooseAim, reducedMotion, selected, view } from '../state';
 import { Glyph, ResIcon, UIIcon } from './Icon';
 import type { Overlays } from './MapView';
 import { aimLean, outOfReach, pastWalk } from '../lib/aimReach';
 import { AimDial } from './AimDial';
-import { useClock } from './Plan';
 import { Scene } from './Stage';
 
 export interface ReplaySide { key: string; label: string; rep: Replay; buildings: BuildingView[] }
@@ -93,8 +94,202 @@ function CounterKey() {
 const RES_ORDER: [string, string][] = [['kWheat', 'wheat'], ['kWood', 'wood'], ['kStone', 'stone'], ['kGold', 'gold'], ['bp', 'build points']];
 const SPEEDS = [0.5, 1, 2];
 
+/** What the replay's live parts read: the shared clock's time and each side's frame at it. `tick` changes after every
+ *  drawing, so a component that reads it is drawn again with the new figures; the maps never read it. */
+interface Live { t: { current: number }; frames: { current: ReplayFrame[] }; tick: Signal<number> }
+
+/** One side's map: the town drawn once (the buildings, the ground), and over it a canvas with what moves (trails,
+ *  workers, the +n pops), drawn by the replay's one loop. Each frame writes only what changed into the map: a tile's
+ *  stock (its fill fades as it empties) and a scaffold's build bar. The 3D view takes each frame's layers instead. */
+function ReplayMap({ map, side, overlays, compact, forceMap, live, index, register }: {
+  map: MapInfo; side: ReplaySide; overlays: Overlays; compact: boolean; forceMap: boolean; live: Live; index: number;
+  register: (i: number, draw: ((f: ReplayFrame, playing: boolean) => void) | null) => void;
+}) {
+  const threeD = view.value === '3d' && !forceMap;
+  const host = useRef<HTMLDivElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const fit = useRef({ scale: 1, ox: 0, oy: 0, w: 0 });
+  const family = useRef('system-ui, sans-serif');
+  const groups = useRef(new Map<number, SVGGElement>());
+  /** the last value written into the map for each tile and scaffold, so a frame writes only what changed */
+  const written = useRef(new Map<string, string>());
+  const last = useRef<ReplayFrame | null>(null);
+  /** when the tiles were last written: while it plays, 10 times a second (each write repaints the map under the
+   *  canvas; the stock fades in steps of 0.1 s instead of every frame, which nobody sees) */
+  const wroteAt = useRef(-Infinity);
+  const layers3d = useSignal<Layers | undefined>(undefined);
+  const bs = useMemo(() => new Map(side.buildings.map((b) => [b.id, b])), [side.buildings]);
+  // MapView's frame for this map (its X and Y, the view box, the ball's size)
+  const frame = useMemo<MapFrame>(() => {
+    const v = viewBox(map), M = compact ? 0.35 : 1.05;
+    return { x0: v.x0, y1: v.y1, vw: v.x1 - v.x0 + M + 0.35, vh: v.y1 - v.y0 + 0.3 + (compact ? 0.9 : 1.25), m: M, ballR: compact ? 0.2 : 0.17 };
+  }, [map, compact]);
+  // the map is drawn with the stock and build bars of the moment it is drawn; the frames change them in place after
+  const still = useMemo<Layers>(() => {
+    const f = live.frames.current[index];
+    return { stock: f?.layers.stock, built: f?.layers.built, launchX: side.rep.launchX };
+  }, [side.rep, side.buildings, threeD]);
+
+  const draw = (f: ReplayFrame, playing = false) => {
+    last.current = f;
+    if (threeD) { layers3d.value = f.layers; return; }
+    const cv = canvas.current, g2 = cv?.getContext('2d');
+    if (g2 && fit.current.w > 0) drawMoving(g2, frame, f.layers, fit.current.scale, fit.current.ox, fit.current.oy, family.current);
+    const now = performance.now();
+    if (playing && now - wroteAt.current < 100) return;
+    wroteAt.current = now;
+    const W = written.current;
+    const put = (k: string, v: string, apply: () => void) => { if (W.get(k) !== v) { W.set(k, v); apply(); } };
+    for (const [id, v0] of f.layers.stock ?? []) {
+      const g = groups.current.get(id);
+      if (!g) continue;
+      const v = Math.max(0, Math.min(1, v0));
+      put(`s${id}`, v.toFixed(3), () => {
+        const cell = g.querySelector<SVGElement>('.cell'), tex = g.querySelector<SVGElement>('.tex');
+        if (cell) cell.style.opacity = String(0.35 + 0.65 * v);
+        if (tex) tex.style.opacity = String(0.3 + 0.7 * v);
+        g.classList.toggle('is-empty', v <= 0);
+      });
+    }
+    for (const [id, v] of f.layers.built ?? []) {
+      const g = groups.current.get(id), b = bs.get(id);
+      if (!g || !b) continue;
+      put(`b${id}`, Math.min(1, v).toFixed(3), () => {
+        const [x0, , x1] = bbox(b.cells);
+        g.querySelector('.bb-fill')?.setAttribute('width', String((x1 - x0 - 0.24) * Math.min(1, v)));
+      });
+    }
+  };
+  const drawRef = useRef(draw);
+  drawRef.current = draw;
+  useEffect(() => {
+    register(index, (f, playing) => drawRef.current(f, playing));
+    return () => register(index, null);
+  }, [index]);
+
+  // after every drawing of the map (another side, the selection, a resize of the page), before it is painted: find
+  // its building groups again, forget what the frames wrote into the old ones, and draw the moment again
+  useLayoutEffect(() => {
+    groups.current = new Map();
+    host.current?.querySelectorAll<SVGGElement>('.map > svg g.bld[data-id]').forEach((g) => groups.current.set(Number(g.dataset.id), g));
+    written.current.clear();
+    const f = live.frames.current[index] ?? last.current;
+    if (f) draw(f);
+  });
+
+  // the canvas follows the map's size and place
+  useLayoutEffect(() => {
+    const el = host.current, cv = canvas.current;
+    const svg = el?.querySelector('.map > svg');
+    if (!el || !cv || !svg) return;
+    family.current = getComputedStyle(document.documentElement).getPropertyValue('--f-label').trim() || family.current;
+    const size = () => {
+      const r = svg.getBoundingClientRect(), hr = el.getBoundingClientRect();
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      cv.style.left = `${r.left - hr.left}px`;
+      cv.style.top = `${r.top - hr.top}px`;
+      cv.style.width = `${r.width}px`;
+      cv.style.height = `${r.height}px`;
+      cv.width = Math.max(1, Math.round(r.width * dpr));
+      cv.height = Math.max(1, Math.round(r.height * dpr));
+      const ft = fitOf(frame, r.width, r.height);
+      fit.current = { scale: ft.s * dpr, ox: ft.ox * dpr, oy: ft.oy * dpr, w: r.width };
+      const f = live.frames.current[index] ?? last.current;
+      if (f) drawRef.current(f);
+    };
+    size();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(size);
+    ro.observe(svg);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [frame, threeD]);
+
+  const label = `${side.label}: the harvest replayed`;
+  const props = { map, buildings: side.buildings, overlays, compact, forceMap, selected: selected.value, label,
+    onSelect: (id: number | null) => { selected.value = id; } };
+  if (threeD) return <div class="replay-map" ref={host}><Scene {...props} layers={layers3d.value ?? live.frames.current[index]?.layers} /></div>;
+  return (
+    <div class="replay-map" ref={host}>
+      <Scene {...props} layers={still} />
+      <canvas ref={canvas} class="replay-canvas" aria-hidden="true" />
+    </div>
+  );
+}
+
+/** A side's time left, from the replay's live frame. */
+function SideClock({ live, index }: { live: Live; index: number }) {
+  void live.tick.value;
+  const f = live.frames.current[index];
+  return <span class="replay-clock" aria-label="Harvest time left"><b>{(f?.left ?? 0).toFixed(1)}</b> s left</span>;
+}
+
+/** The running totals under a side's map. */
+function SideCounters({ live, index, rep }: { live: Live; index: number; rep: Replay }) {
+  void live.tick.value;
+  const f = live.frames.current[index];
+  if (!f) return null;
+  return (
+    <dl class="counters">
+      {RES_ORDER.map(([k, label]) => {
+        const end = k === 'kGold' ? rep.totals.gold : k === 'bp' ? rep.totals.bp : rep.totals.collected[k] ?? 0;
+        const avail = k === 'kGold' || k === 'bp' ? undefined : rep.available?.[k];
+        const total = avail ?? end;
+        if (!total && !f.got[k]) return null;
+        const why = avail == null
+          ? `${num1(end)} by the end of this harvest`
+          : `${num1(avail)} on the tiles at launch, reached or not; ${num1(end)} by the end of this harvest, ${num1(Math.max(0, avail - end))} left on them`;
+        return (
+          <div key={k} class={f.got[k] ? 'is-live' : ''} title={`${label}: ${num1(f.got[k] ?? 0)} gathered so far, ${why}`}>
+            <dt><ResIcon res={k} size={16} /> <span class="counter-name">{label}</span></dt>
+            <dd><b>{num1(f.got[k] ?? 0)}</b><span class="of"> / {num1(total)}</span></dd>
+          </div>
+        );
+      })}
+      <div title="How many times a worker has bounced off a building or a wall so far this harvest"><dt>Worker hits</dt><dd><b>{f.bounces}</b></dd></div>
+      <div title="Workers still flying / workers sent"><dt>Out</dt><dd><b>{f.out}</b><span class="of"> / {rep.workers.length}</span></dd></div>
+      <div title="The average worker's speed now"><dt>Speed</dt><dd><b>{f.speed ? (f.speed / 1.125).toFixed(1) : '–'}</b><span class="of"> tiles/s</span></dd></div>
+    </dl>
+  );
+}
+
+/** The counter above the maps, rolling with the replay. */
+function LiveTally({ live, sides, gain, settled, action }: { live: Live; sides: ReplaySide[]; gain: Evaluation; settled: boolean; action: ComponentChildren }) {
+  void live.tick.value;
+  const t = live.t.current, fs = live.frames.current;
+  const a = fs[0], b = fs[sides.length - 1];
+  if (!a || !b) return null;
+  return (
+    <HarvestTally ev={gain} settled={settled && t === 0} action={action}
+      before={{ rep: sides[0].rep, got: a.got, t }} after={{ rep: sides[sides.length - 1].rep, got: b.got, t }} />
+  );
+}
+
+/** The time slider and the time under it. */
+function Scrub({ live, dur, set }: { live: Live; dur: number; set: (t: number) => void }) {
+  void live.tick.value;
+  const t = live.t.current;
+  return (
+    <div class="scrub">
+      <input type="range" min={0} max={dur} step={0.01} value={t} aria-label="Harvest time" aria-valuetext={`${t.toFixed(1)} of ${dur.toFixed(1)} seconds`}
+        onInput={(e) => set(Number((e.currentTarget as HTMLInputElement).value))} />
+    </div>
+  );
+}
+function ClockText({ live }: { live: Live }) {
+  void live.tick.value;
+  return <span class="step-no">{live.t.current.toFixed(1)} s</span>;
+}
+/** The button to the next view, once the harvest is over (when no counter above carries it). */
+function OverButton({ live, dur, children }: { live: Live; dur: number; children: ComponentChildren }) {
+  void live.tick.value;
+  return live.t.current >= dur - 1e-6 ? <div class="replay-over">{children}</div> : null;
+}
+
 /** One or two harvests on a shared clock: workers launch, bounce, speed up, empty tiles (which then let them
- *  through), fill scaffolds and mine gold, with running totals under each. */
+ *  through), fill scaffolds and mine gold, with running totals under each. One requestAnimationFrame loop draws both
+ *  maps, only while playing, on screen and in a visible tab; the maps themselves are drawn once, and only the canvas
+ *  over each, the tiles that changed and the small figures are drawn each frame. */
 export function HarvestReplayView({ map, sides, overlays, gain, onNext }: {
   map: MapInfo; sides: ReplaySide[]; overlays: Overlays; gain?: Evaluation | null;
   /** what to look at once the harvest is over (the result's before / after): a button at the end of the replay */
@@ -102,25 +297,85 @@ export function HarvestReplayView({ map, sides, overlays, gain, onNext }: {
 }) {
   const dur = Math.max(...sides.map((s) => s.rep.duration), 0.1);
   const [speed, setSpeed] = useState(1);
-  const clock = useClock(dur, speed);
+  const [playing, setPlaying] = useState(false);
   const [shown, setShown] = useState(sides.length - 1);
+  const tRef = useRef(0);
+  const stop = useRef(dur);
+  const tick = useSignal(0);
+  const frames = useRef<ReplayFrame[]>([]);
+  const live = useMemo<Live>(() => ({ t: tRef, frames, tick }), []);
+  // one cursor per side, kept while its harvest and buildings are the same (the parent passes a new array each render)
+  const cursors = useRef<ReplayCursor[]>([]);
+  if (cursors.current.length !== sides.length || sides.some((s, i) => cursors.current[i].rep !== s.rep || cursors.current[i].buildings !== s.buildings)) {
+    cursors.current = sides.map((s) => new ReplayCursor(s.rep, s.buildings));
+    if (tRef.current > dur) tRef.current = dur;
+    frames.current = cursors.current.map((c) => c.at(tRef.current));
+  }
+  const drawers = useRef<(((f: ReplayFrame, playing: boolean) => void) | null)[]>([]);
+  const register = useMemo(() => (i: number, d: ((f: ReplayFrame, playing: boolean) => void) | null) => { drawers.current[i] = d; }, []);
+  /** the picture at time t: each side's frame, its map's canvas and tiles, then the figures (`playing`: a frame of the
+   *  loop, which may leave the tiles for a later frame) */
+  const drawAt = (t: number, playing = false) => {
+    tRef.current = t;
+    frames.current = cursors.current.map((c) => c.at(t));
+    frames.current.forEach((f, i) => drawers.current[i]?.(f, playing));
+    tick.value++;
+  };
+  const drawRef = useRef(drawAt);
+  drawRef.current = drawAt;
+
+  const clock = {
+    set: (v: number) => { setPlaying(false); drawAt(Math.max(0, Math.min(dur, v))); },
+    play: (to?: number) => {
+      drawAt(tRef.current >= dur - 1e-6 && to == null ? 0 : tRef.current);
+      stop.current = Math.min(dur, to ?? dur);
+      setPlaying(true);
+    },
+    toggle: () => { if (playing) setPlaying(false); else clock.play(); },
+  };
   useEffect(() => { if (!reducedMotion.value) clock.play(); }, [sides.map((s) => s.key).join('|')]);
   useEffect(() => { if (shown >= sides.length) setShown(sides.length - 1); }, [sides.length]);
-  const frames = useMemo(() => sides.map((s) => replayFrame(s.rep, clock.t, s.buildings)), [sides, clock.t]);
-  const ov = { ...overlays, reach: false, aura: false, covered: false, launch: false };
+  useEffect(() => { if (tRef.current > dur) drawAt(dur); }, [dur]);
+
+  // the loop: only while playing, on screen and in a visible tab (time stands still while nobody can see it)
+  const root = useRef<HTMLDivElement>(null);
+  const [onScreen, setOnScreen] = useState(true);
+  const [visible, setVisible] = useState(() => typeof document === 'undefined' || document.visibilityState !== 'hidden');
+  useEffect(() => {
+    const el = root.current;
+    const io = typeof IntersectionObserver === 'function' && el
+      ? new IntersectionObserver((es) => setOnScreen(es[es.length - 1].isIntersecting), { rootMargin: '40px' }) : null;
+    if (io && el) io.observe(el);
+    const vis = () => setVisible(document.visibilityState !== 'hidden');
+    document.addEventListener('visibilitychange', vis);
+    return () => { io?.disconnect(); document.removeEventListener('visibilitychange', vis); };
+  }, []);
+  const running = playing && onScreen && visible;
+  useEffect(() => {
+    if (!running) return;
+    let raf = 0, last = performance.now();
+    const step = (now: number) => {
+      const dt = Math.min(0.1, (now - last) / 1000);
+      last = now;
+      let nt = tRef.current + dt * speed;
+      const end = nt >= stop.current;
+      if (end) nt = stop.current;
+      drawRef.current(nt, !end);
+      if (end) setPlaying(false); else raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [running, speed]);
+
+  const ov = useMemo(() => ({ ...overlays, reach: false, aura: false, covered: false, launch: false }), [overlays]);
   const narrow = typeof matchMedia !== 'undefined' && matchMedia('(max-width: 900px)').matches;
-  const over = clock.t >= dur - 1e-6;
   const nextBtn = onNext ? (
     <button type="button" class="btn btn-primary replay-next" onClick={onNext.go}><UIIcon name={onNext.icon} /> {onNext.label} <UIIcon name="next" size={14} /></button>
   ) : null;
 
   return (
-    <div class={`replay sides-${sides.length}`}>
-      {gain ? (
-        <HarvestTally ev={gain} settled={reducedMotion.value && !clock.playing && clock.t === 0}
-          before={{ rep: sides[0].rep, got: frames[0].got, t: clock.t }}
-          after={{ rep: sides[sides.length - 1].rep, got: frames[sides.length - 1].got, t: clock.t }} action={nextBtn} />
-      ) : null}
+    <div class={`replay sides-${sides.length}`} ref={root}>
+      {gain ? <LiveTally live={live} sides={sides} gain={gain} settled={reducedMotion.value && !playing} action={nextBtn} /> : null}
       {sides.length > 1 ? (
         <div class="seg replay-pick" role="radiogroup" aria-label="Which harvest to show (narrow screens)">
           {sides.map((s, i) => (
@@ -130,57 +385,31 @@ export function HarvestReplayView({ map, sides, overlays, gain, onNext }: {
       ) : null}
       <div class="replay-stage">
         <div class="replay-grid">
-          {sides.map((s, i) => {
-            const f = frames[i];
-            return (
-              <figure key={s.key} class={`replay-side${i === shown ? ' is-shown' : ''}`}>
-                <figcaption class="replay-head">
-                  <span class="replay-title">{s.label}</span>
-                  <span class="replay-clock" aria-label="Harvest time left"><b>{f.left.toFixed(1)}</b> s left</span>
-                </figcaption>
-                <Scene map={map} buildings={s.buildings} overlays={ov} layers={f.layers} compact={sides.length > 1} forceMap={sides.length > 1 && narrow}
-                  selected={selected.value} onSelect={(id) => { selected.value = id; }} label={`${s.label}: the harvest replayed`} />
-                <dl class="counters">
-                  {RES_ORDER.map(([k, label]) => {
-                    const end = k === 'kGold' ? s.rep.totals.gold : k === 'bp' ? s.rep.totals.bp : s.rep.totals.collected[k] ?? 0;
-                    const avail = k === 'kGold' || k === 'bp' ? undefined : s.rep.available?.[k];
-                    const total = avail ?? end;
-                    if (!total && !f.got[k]) return null;
-                    const why = avail == null
-                      ? `${num1(end)} by the end of this harvest`
-                      : `${num1(avail)} on the tiles at launch, reached or not; ${num1(end)} by the end of this harvest, ${num1(Math.max(0, avail - end))} left on them`;
-                    return (
-                      <div key={k} class={f.got[k] ? 'is-live' : ''} title={`${label}: ${num1(f.got[k] ?? 0)} gathered so far, ${why}`}>
-                        <dt><ResIcon res={k} size={16} /> <span class="counter-name">{label}</span></dt>
-                        <dd><b>{num1(f.got[k] ?? 0)}</b><span class="of"> / {num1(total)}</span></dd>
-                      </div>
-                    );
-                  })}
-                  <div title="How many times a worker has bounced off a building or a wall so far this harvest"><dt>Worker hits</dt><dd><b>{f.bounces}</b></dd></div>
-                  <div title="Workers still flying / workers sent"><dt>Out</dt><dd><b>{f.out}</b><span class="of"> / {s.rep.workers.length}</span></dd></div>
-                  <div title="The average worker's speed now"><dt>Speed</dt><dd><b>{f.speed ? (f.speed / 1.125).toFixed(1) : '–'}</b><span class="of"> tiles/s</span></dd></div>
-                </dl>
-              </figure>
-            );
-          })}
+          {sides.map((s, i) => (
+            <figure key={s.key} class={`replay-side${i === shown ? ' is-shown' : ''}`}>
+              <figcaption class="replay-head">
+                <span class="replay-title">{s.label}</span>
+                <SideClock live={live} index={i} />
+              </figcaption>
+              <ReplayMap map={map} side={s} overlays={ov} compact={sides.length > 1} forceMap={sides.length > 1 && narrow} live={live} index={i} register={register} />
+              <SideCounters live={live} index={i} rep={s.rep} />
+            </figure>
+          ))}
         </div>
-        {nextBtn && over && !gain ? <div class="replay-over">{nextBtn}</div> : null}
+        {nextBtn && !gain ? <OverButton live={live} dur={dur}>{nextBtn}</OverButton> : null}
       </div>
       <CounterKey />
       <div class="transport">
         <div class="transport-buttons">
-          <button type="button" class="icon-btn" onClick={() => { clock.set(0); clock.play(); }} aria-label="Replay from the start"><UIIcon name="first" /></button>
-          <button type="button" class="icon-btn is-main" onClick={() => clock.toggle()} aria-label={clock.playing ? 'Pause' : 'Play the harvest'}><UIIcon name={clock.playing ? 'pause' : 'play'} /></button>
+          <button type="button" class="icon-btn" onClick={() => { drawAt(0); clock.play(); }} aria-label="Replay from the start"><UIIcon name="first" /></button>
+          <button type="button" class="icon-btn is-main" onClick={() => clock.toggle()} aria-label={playing ? 'Pause' : 'Play the harvest'}><UIIcon name={playing ? 'pause' : 'play'} /></button>
           <div class="seg seg-s" role="radiogroup" aria-label="Replay speed">
             {SPEEDS.map((v) => <button key={v} type="button" role="radio" aria-checked={speed === v} class={speed === v ? 'is-on' : ''} onClick={() => setSpeed(v)}>{v}×</button>)}
           </div>
         </div>
-        <div class="scrub">
-          <input type="range" min={0} max={dur} step={0.01} value={clock.t} aria-label="Harvest time" aria-valuetext={`${clock.t.toFixed(1)} of ${dur.toFixed(1)} seconds`}
-            onInput={(e) => clock.set(Number((e.currentTarget as HTMLInputElement).value))} />
-        </div>
+        <Scrub live={live} dur={dur} set={clock.set} />
         <p class="transport-caption">
-          <span class="step-no">{clock.t.toFixed(1)} s</span>
+          <ClockText live={live} />
           {sides[0].rep.stockFrom === 'model' ? ' (modelled stock)' : ''}{' '}
           {sides[sides.length - 1].rep.workers.map((w, i) => (
             <span key={w.char} class="worker-chip"><i style={{ background: WORKER_COLOURS[i % WORKER_COLOURS.length] }} />{w.name}</span>

@@ -160,6 +160,109 @@ export function replayFrame(rep: Replay, t: number, buildings: BuildingView[], t
   };
 }
 
+/** replayFrame for a replay that plays forward: the same frame at each t, but each call only walks the path points and
+ *  events since the last one (a 20,000-hit harvest walked every one of them from the start, for each map, every frame).
+ *  A t before the last one starts again from the beginning. */
+export class ReplayCursor {
+  private t = -Infinity;
+  private idx: number[] = [];
+  private bounces: number[] = [];
+  private ev = 0;
+  private held = new Map<number, number>();
+  private added = new Map<number, number>();
+  private got: Record<string, number> = {};
+  private readonly bc: Map<number, [number, number]>;
+
+  constructor(readonly rep: Replay, readonly buildings: BuildingView[], readonly trailLen = 40) {
+    this.bc = new Map(buildings.map((b) => [b.id, centre(b.cells)]));
+    this.reset();
+  }
+
+  private reset() {
+    this.t = -Infinity;
+    this.idx = this.rep.workers.map(() => 0);
+    this.bounces = this.rep.workers.map(() => 0);
+    this.ev = 0;
+    this.held = new Map(Object.entries(this.rep.stock).map(([id, v]) => [Number(id), v.held]));
+    this.added = new Map();
+    this.got = {};
+  }
+
+  at(t: number): ReplayFrame {
+    const rep = this.rep;
+    if (t < this.t) this.reset();
+    this.t = t;
+    const balls: Ball[] = [];
+    const trails: Trail[] = [];
+    let bounces = 0, speedSum = 0, out = 0;
+    rep.workers.forEach((w, k) => {
+      const pts = w.path;
+      if (!pts.length || t < pts[0][2]) return;
+      const c = WORKER_COLOURS[k % WORKER_COLOURS.length];
+      let i = this.idx[k], nb = this.bounces[k];
+      while (i + 1 < pts.length && pts[i + 1][2] <= t) { i++; if (pts[i][3] != null) nb++; }
+      this.idx[k] = i;
+      this.bounces[k] = nb;
+      bounces += nb;
+      const ended = i >= pts.length - 1;
+      let x: number, y: number;
+      if (ended) {
+        if (w.end === 'returned') return;
+        [x, y] = [pts[pts.length - 1][0], pts[pts.length - 1][1]];
+      } else {
+        const a = pts[i], b = pts[i + 1];
+        const f = b[2] > a[2] ? (t - a[2]) / (b[2] - a[2]) : 1;
+        x = a[0] + (b[0] - a[0]) * f;
+        y = a[1] + (b[1] - a[1]) * f;
+      }
+      out++;
+      let sp = w.speed;
+      for (let j = i; j >= 1; j--) if (pts[j][4] != null) { sp = pts[j][4]!; break; }
+      speedSum += sp;
+      balls.push({ x, y, c });
+      const tr: [number, number][] = [];
+      for (let j = Math.max(0, i - this.trailLen + 1); j <= i; j++) tr.push([pts[j][0], pts[j][1]]);
+      tr.push([x, y]);
+      trails.push({ pts: tr, c });
+    });
+
+    const evs = rep.events;
+    for (; this.ev < evs.length && evs[this.ev][0] <= t; this.ev++) {
+      const [, , id, kind, amt] = evs[this.ev];
+      if (kind === 'take') {
+        this.held.set(id, Math.max(0, (this.held.get(id) ?? 0) - amt));
+        const r = rep.stock[id]?.res ?? 'kStone';
+        this.got[r] = (this.got[r] ?? 0) + amt;
+      } else if (kind === 'bp') {
+        this.added.set(id, (this.added.get(id) ?? 0) + amt);
+        this.got.bp = (this.got.bp ?? 0) + amt;
+      } else {
+        this.got.kGold = (this.got.kGold ?? 0) + amt;
+      }
+    }
+    // the +n pops: the events of the last 1.1 s, oldest first
+    const pops: Pop[] = [];
+    let j = this.ev - 1;
+    while (j >= 0 && (t - evs[j][0]) / 1.1 < 1) j--;
+    for (j++; j < this.ev; j++) {
+      const [te, , id, kind, amt] = evs[j];
+      const c = this.bc.get(id);
+      if (c) pops.push({ x: c[0], y: c[1] + 0.3, text: `+${amt}`, age: (t - te) / 1.1, c: kind === 'gold' ? '#ffd54f' : kind === 'bp' ? '#ffdca0' : '#f1e6cc' });
+    }
+    const stock = new Map<number, number>();
+    for (const [id, h] of this.held) {
+      const s = rep.stock[id];
+      stock.set(id, h / Math.max(1, s?.cap ?? h, s?.held ?? 0));
+    }
+    const built = new Map<number, number>();
+    for (const [id, need] of Object.entries(rep.need)) built.set(Number(id), (this.added.get(Number(id)) ?? 0) / Math.max(1, need));
+    return {
+      layers: { balls, trails, stock, built, pops, launchX: rep.launchX },
+      got: { ...this.got }, bounces, speed: out ? speedSum / out : 0, left: Math.max(0, rep.duration - t), out,
+    };
+  }
+}
+
 /** The game's aim preview for the exact launch: from the launch spot to the first thing the first worker hits, and
  *  the angle window that still first touches the same face. */
 export function aimLine(rep: Replay, aim: AimViewResult | null) {

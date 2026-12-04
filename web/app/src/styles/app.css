@@ -595,7 +595,9 @@ a.hero-install { text-decoration: none; }
 .guide-count b { font: 700 var(--t-xl) / 1 var(--f-display); color: var(--ember-2); }
 .guide-meter { flex: 1; height: 8px; background: var(--pit-0); border: 1px solid var(--seam); overflow: hidden; }
 .guide-meter span { display: block; height: 100%; background: linear-gradient(90deg, var(--ember), var(--gold)); transition: width 0.3s ease; }
-.guide-tag { font: 600 var(--t-xs) / 1 var(--f-label); color: var(--gold-2); border: 1px solid var(--gold); padding: 3px 6px; text-transform: uppercase; letter-spacing: 0.05em; white-space: nowrap; }
+/* the HTML chip only: the map's SVG labels share the class name (MapView guide-tag), and this letter-spacing, taken at
+   the chip's 12 px, spread their letters 0.6 tiles apart */
+span.guide-tag { font: 600 var(--t-xs) / 1 var(--f-label); color: var(--gold-2); border: 1px solid var(--gold); padding: 3px 6px; text-transform: uppercase; letter-spacing: 0.05em; white-space: nowrap; }
 .guide-what { margin: 0; max-width: none; display: flex; gap: 8px; align-items: center; font: 600 var(--t-xl) / 1.25 var(--f-text); color: var(--bone); }
 .guide-why { margin: 0; max-width: none; font-size: var(--t-m); color: var(--gold-2); }
 .guide-act { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; margin-top: var(--s1, 4px); }
@@ -1572,6 +1574,9 @@ a.hero-install { text-decoration: none; }
 .tally-res .was { color: var(--bone-3); min-width: 3.2ch; text-align: right; }
 .tally-res b { color: var(--bone); min-width: 3.2ch; }
 .replay-stage { position: relative; }
+/* what moves in a replay (workers, trails, the +n pops): a canvas over the map, placed on its SVG by Replay.tsx */
+.replay-map { position: relative; }
+.replay-canvas { position: absolute; left: 0; top: 0; width: 0; height: 0; pointer-events: none; will-change: transform; }
 .tally-action { margin-left: auto; align-self: center; animation: replay-next-in 0.4s var(--ease-out) both; }
 .replay-over { position: absolute; left: 0; right: 0; top: var(--s5); display: flex; justify-content: center; z-index: 3; pointer-events: none; }
 .replay-over .btn { pointer-events: auto; box-shadow: var(--shadow-float); animation: replay-next-in 0.4s var(--ease-out) both; }
