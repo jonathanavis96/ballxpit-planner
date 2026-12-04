@@ -474,6 +474,7 @@ pub fn partial_circle(gd: &GameData, ty: &str) -> bool {
 }
 
 /// Static geometry and per-building rules of one stage of a layout (harvest_sim.Field).
+#[derive(Debug)]
 pub struct Field {
     pub n: usize,
     pub stage: Vec<bool>,

@@ -16,7 +16,7 @@ use crate::economy::{StockParam, Values};
 use crate::fdlibm::{atan2, cos, degrees, radians, sin};
 use crate::gamedata::GameData;
 use crate::geometry::{centre, Bld};
-use crate::harvest::{aim_launches, hu_bonus, pack, run, AimMode, AimSpec, Dist, Effect, Ensemble, Field, Pack, StockDraws, Worker, PICKUP};
+use crate::harvest::{aim_launches, hu_bonus, pack, run, run_with, AimMode, RunScratch, AimSpec, Dist, Effect, Ensemble, Field, Pack, StockDraws, Worker, PICKUP};
 use crate::py::py_sum;
 use crate::score::ScoreCtx;
 use crate::town::{js_str, truthy, Town};
@@ -165,6 +165,13 @@ pub struct HutRuns {
 #[allow(clippy::too_many_arguments)]
 pub fn hut_runs(gd: &GameData, field: &Field, l: &[Bld], hi: usize, w: &Worker, deg: f64, sp: &[StockParam], runs: usize, mode: AimMode, speed_mult: f64, b0: &[i32], seed: i64) -> HutRuns {
     let p = mini_pack(gd, field, l, hi, w, speed_mult, b0);
+    hut_runs_p(gd, field, l, hi, &p, deg, sp, runs, mode, seed, &mut RunScratch::default())
+}
+
+/// hut_runs on the hut's mini pack made once (mini_pack: the same for every direction and pass), its runs on one
+/// scratch (as an ensemble's): the same result.
+#[allow(clippy::too_many_arguments)]
+pub fn hut_runs_p(gd: &GameData, field: &Field, l: &[Bld], hi: usize, p: &Pack, deg: f64, sp: &[StockParam], runs: usize, mode: AimMode, seed: i64, sc: &mut RunScratch) -> HutRuns {
     let base = p.held.clone();
     let mut draws = StockDraws::new(seed);
     draws.median = field.expected;
@@ -175,7 +182,7 @@ pub fn hut_runs(gd: &GameData, field: &Field, l: &[Bld], hi: usize, w: &Worker, 
     let dirs = aim_launches((0.0, aim_vec(deg)), runs, hut_spec(mode), seed, true);
     for (k, &(_, [ax, ay])) in dirs.iter().enumerate() {
         let held = if sp.is_empty() { base.clone() } else { draws.held(sp, k, &base) };
-        let r = run(&p, cx, ax, ay, (seed * 1000 + k as i64) as u64, false, Some(&held));
+        let r = run_with(p, cx, ax, ay, (seed * 1000 + k as i64) as u64, false, Some(&held), sc);
         for i in 0..n {
             took[i] += r.took[i] as f64;
             bnc[i] += (r.bounces[i] - p.b0[i]) as f64;
@@ -240,9 +247,11 @@ pub struct Proxy {
 pub fn hut_proxy(gd: &GameData, field: &Field, l: &[Bld], hi: usize, w: &Worker, deg: f64, sp: &[StockParam], mode: AimMode, speed_mult: f64) -> Proxy {
     let rph = 3600.0 / hut_timing(gd, l[hi].lvl).0;
     let b0 = limits_b0(field);
-    let r1 = hut_runs(gd, field, l, hi, w, deg, sp, PROXY_RUNS, mode, speed_mult, &b0, 0);
+    let p = mini_pack(gd, field, l, hi, w, speed_mult, &b0);
+    let mut sc = RunScratch::default();
+    let r1 = hut_runs_p(gd, field, l, hi, &p, deg, sp, PROXY_RUNS, mode, 0, &mut sc);
     let sp2 = drained_params(sp, &r1, rph);
-    let r2 = hut_runs(gd, field, l, hi, w, deg, &sp2, PROXY_RUNS, mode, speed_mult, &b0, 1);
+    let r2 = hut_runs_p(gd, field, l, hi, &p, deg, &sp2, PROXY_RUNS, mode, 1, &mut sc);
     Proxy { rph, pass2: r2, sp: sp2 }
 }
 
@@ -343,29 +352,58 @@ pub fn best_aim(ctx: &ScoreCtx, field: &Field, l: &[Bld], hi: usize, w: &Worker,
     if let Some(r) = ctx.hut_aim_cache.borrow().get(&key) {
         return *r;
     }
+    // every scoring context of the process shares the answers (Buy next scores one town in many contexts: each spot,
+    // its re-evaluation, every launch of its re-tune, its check), keyed by everything the hut's runs read
+    let shared = shared_key(&key, field, l, w, &(gd as *const GameData as usize));
+    if let Some(r) = shared_get(shared) {
+        ctx.hut_aim_cache.borrow_mut().insert(key, r);
+        return r;
+    }
     let rph = 3600.0 / hut_timing(gd, l[hi].lvl).0;
     let b0 = limits_b0(field);
     let mode = ctx.hut_mode;
-    let val = |d: f64| {
+    let p = mini_pack(gd, field, l, hi, w, speed_mult, &b0);
+    let val = |d: f64, sc: &mut RunScratch| {
         // both passes: a first pass alone sees full tiles at every run and overrates a direction that empties them
-        let r1 = hut_runs(gd, field, l, hi, w, d, sp, SCREEN_RUNS, mode, speed_mult, &b0, 0);
-        let r2 = hut_runs(gd, field, l, hi, w, d, &drained_params(sp, &r1, rph), SCREEN_RUNS, mode, speed_mult, &b0, 1);
+        let r1 = hut_runs_p(gd, field, l, hi, &p, d, sp, SCREEN_RUNS, mode, 0, sc);
+        let r2 = hut_runs_p(gd, field, l, hi, &p, d, &drained_params(sp, &r1, rph), SCREEN_RUNS, mode, 1, sc);
         screen_value(v, field, &r2, rph, sp, hph)
+    };
+    // each direction's value alone (on rayon's threads when there are: the same values), folded in grid order below
+    let vals = |ds: &[f64]| -> Vec<f64> {
+        #[cfg(feature = "parallel")]
+        {
+            use rayon::prelude::*;
+            if ds.len() > 1 && threads() {
+                return ds.par_iter().map_init(RunScratch::default, |sc, &d| val(d, sc)).collect();
+            }
+        }
+        let mut sc = RunScratch::default();
+        ds.iter().map(|&d| val(d, &mut sc)).collect()
     };
     // max over (value, degrees) tuples: a tie goes to the larger direction, as Python's max
     let (mut best_v, mut best_d) = (f64::NEG_INFINITY, f64::NAN);
-    for d in aim_grid(2.0, AIM_MIN, AIM_MAX) {
-        let x = val(d);
+    let grid = aim_grid(2.0, AIM_MIN, AIM_MAX);
+    for (&d, x) in grid.iter().zip(vals(&grid)) {
         if best_d.is_nan() || x > best_v || (x == best_v && d > best_d) {
             best_v = x;
             best_d = d;
         }
     }
-    // Python's `(best_d + o for o in ...)` is a generator: each offset is taken from the best so far
-    for o in [-1.5, -1.0, -0.5, 0.5, 1.0, 1.5] {
+    // Python's `(best_d + o for o in ...)` is a generator: each offset is taken from the best so far (the offsets
+    // around the grid's best are valued at once; a point the walk moves to after a better one is valued then)
+    const OFFS: [f64; 6] = [-1.5, -1.0, -0.5, 0.5, 1.0, 1.5];
+    let d0 = best_d;
+    let first: Vec<f64> = if threads() { OFFS.iter().map(|o| d0 + o).filter(|d| (AIM_MIN..=AIM_MAX).contains(d)).collect() } else { Vec::new() };
+    let fv = vals(&first);
+    let mut sc = RunScratch::default();
+    for o in OFFS {
         let d = best_d + o;
         if (AIM_MIN..=AIM_MAX).contains(&d) {
-            let x = val(d);
+            let x = match first.iter().position(|f| f.to_bits() == d.to_bits()) {
+                Some(i) => fv[i],
+                None => val(d, &mut sc),
+            };
             if x > best_v {
                 best_v = x;
                 best_d = d;
@@ -377,7 +415,51 @@ pub fn best_aim(ctx: &ScoreCtx, field: &Field, l: &[Bld], hi: usize, w: &Worker,
         c.clear();
     }
     c.insert(key, (best_d, best_v));
+    shared_put(shared, (best_d, best_v));
     (best_d, best_v)
+}
+
+/// Whether rayon has several threads here (best_aim values its directions on them).
+fn threads() -> bool {
+    #[cfg(feature = "parallel")]
+    {
+        rayon::current_num_threads() > 1
+    }
+    #[cfg(not(feature = "parallel"))]
+    {
+        false
+    }
+}
+
+/// best_aim's answers across scoring contexts (and threads): a 128-bit hash of its inputs (the context's own key, the
+/// whole field, the layout, the worker and the game data) to (degrees, value/h). best_aim is a pure function of these.
+static SHARED_AIM: std::sync::OnceLock<std::sync::Mutex<rustc_hash::FxHashMap<u128, (f64, f64)>>> = std::sync::OnceLock::new();
+const SHARED_AIM_MAX: usize = 50_000;
+
+fn shared_key(key: &[u8], field: &Field, l: &[Bld], w: &Worker, gd: &usize) -> u128 {
+    use std::hash::{Hash, Hasher};
+    let text = format!("{:?}|{:?}|{:?}|{}", field, l, w, gd);
+    let h = |salt: u8| {
+        let mut s = std::collections::hash_map::DefaultHasher::new();
+        salt.hash(&mut s);
+        key.hash(&mut s);
+        text.hash(&mut s);
+        s.finish()
+    };
+    ((h(1) as u128) << 64) | h(2) as u128
+}
+
+fn shared_get(k: u128) -> Option<(f64, f64)> {
+    SHARED_AIM.get_or_init(Default::default).lock().ok()?.get(&k).copied()
+}
+
+fn shared_put(k: u128, v: (f64, f64)) {
+    if let Ok(mut m) = SHARED_AIM.get_or_init(Default::default).lock() {
+        if m.len() >= SHARED_AIM_MAX {
+            m.clear();
+        }
+        m.insert(k, v);
+    }
 }
 
 /// The huts' part of harvest_fn's callback (wrap_harvest): each staffed hut's proxy, in layout order, each seeing the
