@@ -1097,6 +1097,27 @@ pub fn seed_starts(ctx: &ScoreCtx, start: &[Bld], tiles: &Tiles, base: &[Bld], l
     out
 }
 
+/// One strategy's start at a given variant, as named_starts gives the variant-th seed naming it (the website's search,
+/// layout.rs: each search builds only its own start): (layout, launch, origin) or None when it does not fit. The piece
+/// table (non-zoned strategies) is measured for `table_ms` with `seed`.
+#[allow(clippy::too_many_arguments)]
+pub fn named_start(ctx: &ScoreCtx, start: &[Bld], tiles: &Tiles, base: &[Bld], launch: &Launch, s: Strategy, variant: usize, seed: u32, table_ms: f64) -> Option<(Vec<Bld>, Launch, String)> {
+    match s {
+        Strategy::Zone | Strategy::Funnel | Strategy::TopFree => {
+            let z = match s {
+                Strategy::Zone => crate::zones::zone_start(ctx, start, tiles, launch, variant),
+                Strategy::Funnel => crate::zones::funnel_start(ctx, start, tiles, launch, variant),
+                _ => crate::zones::topfree_start(ctx, start, tiles, launch, variant),
+            };
+            z.map(|(l, ln, what)| (l, ln, format!("strategy {}", what)))
+        }
+        _ => {
+            let tab = piece_table(ctx, start, tiles, base, launch, table_ms, 0, seed, 2);
+            strategy_start(ctx, s, start, tiles, base, launch, &tab, variant).map(|(l, o)| (l, launch.clone(), o))
+        }
+    }
+}
+
 /// The strategy a request names for one seed (bxp anneal's per-seed `"strategy"`): hub, pocket, stone, table.
 pub fn strategy_named(name: &str) -> Option<Strategy> {
     match name {

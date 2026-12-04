@@ -1,7 +1,7 @@
 // What to do with a layout the search found, beside its gain. With the helper: send it and harvest (Apply opens its
 // question at once), or send it without harvesting. Without: write it into the save file, or follow the moves by hand.
 // A result already in use (the way back from Apply) goes on without being put into the editor again.
-import type { SearchResult } from '../engine';
+import { leavesLine, type SearchResult } from '../engine';
 import { acceptProposal, discardResult, go, optimiseTab, playMode, readyHelper, resultInUse, searchAgain, sendAsked } from '../state';
 import { UIIcon } from './Icon';
 
@@ -10,8 +10,11 @@ export function ResultActions({ prop }: { prop: SearchResult }) {
   const inUse = resultInUse(prop);
   const use = () => { if (!inUse) acceptProposal(prop); };
   const apply = (ask: 'harvest' | 'send' | null) => { use(); sendAsked.value = ask; go('apply'); };
+  // build first: a layout whose check leaves build or unlock sites unreached says so beside its buttons (never blocked)
+  const leaves = leavesLine(prop.leaves);
   return (
     <div class="result-actions">
+      {leaves ? <p class="warn" role="note">{leaves}</p> : null}
       {helper ? (
         <button type="button" class="btn btn-primary btn-l" onClick={() => apply('harvest')}><UIIcon name="harvest" /> Send to game and harvest</button>
       ) : (

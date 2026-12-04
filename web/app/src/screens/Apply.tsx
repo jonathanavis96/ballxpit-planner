@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'preact/hooks';
-import { engine, PlanRefused } from '../engine';
+import { engine, leavesLine, PlanRefused } from '../engine';
 import type { Evaluation, PlanCheck } from '../engine';
 import { HelperError, type Backup, type CheckResult, type Helper } from '../helper/client';
 import { setDemoMode } from '../lib/demo';
-import { acceptProposal, backToResult, canGoBackToResult, currentPlan, demo, evaluation, fileName, go, harvestOptions, helperJob, helperStatus, jobToFollow, keptFound, layout, loadSave, map, original, originalSha1, planned, playMode, proposal, readyHelper, searching, refreshHelper, sendAsked, setPlayMode, trackJob, tuned, workerChanges, launchChanged } from '../state';
+import { acceptProposal, backToResult, canGoBackToResult, currentPlan, demo, evaluation, fileName, go, harvestOptions, helperJob, helperStatus, jobToFollow, keptFound, layout, loadSave, map, original, originalSha1, planned, playMode, proposal, readyHelper, searching, refreshHelper, sendAsked, setPlayMode, trackJob, tuned, workerChanges, launchChanged, layoutLeaves } from '../state';
 import { mapX, pastWalk } from '../lib/aimReach';
 import { LaunchPanel, launchInfoOf } from '../components/Launch';
 import { AutoHarvest } from '../components/AutoHarvest';
@@ -101,6 +101,7 @@ export function Apply() {
         ) : (
           <p class="error" role="alert"><b>The save writer refuses this layout:</b> {check.refused}. Fix it on the <a href="#/town">Town</a> sheet.</p>
         )}
+        {leavesLine(layoutLeaves.value) ? <p class="warn" role="note">{leavesLine(layoutLeaves.value)}</p> : null}
         {error ? <p class="error" role="alert">{error}</p> : null}
       </section>
       {hp ? <HarvestNow key={keyOf(hp)} h={hp} check={check} ev={ev} changes={moves.length} workers={workers} /> : null}

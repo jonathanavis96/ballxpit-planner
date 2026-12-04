@@ -449,6 +449,22 @@ export interface SearchResult extends StaffPlan {
   hand?: HandRate;
   /** where the searches ran (SearchProgress.where) */
   where?: SearchWhere;
+  /** what the layout leaves unbuilt by its check (engine-rs keep.rs): build sites never reached, character unlocks not
+   *  finished in one harvest; the result and Apply say so in one line (leavesLine) */
+  leaves?: Leaves;
+}
+
+/** Build sites a layout's check leaves unreached and character unlocks it leaves unfinished, by building name. */
+export interface Leaves { sites: string[]; unlocks: string[] }
+
+/** One plain line for what a layout leaves unbuilt ("Leaves 2 sites unbuilt: University, Diplomacy Hall"), or null. */
+export function leavesLine(l: Leaves | null | undefined): string | null {
+  if (!l) return null;
+  const parts: string[] = [];
+  if (l.sites.length) parts.push(`Leaves ${l.sites.length} ${l.sites.length === 1 ? 'site' : 'sites'} unbuilt: ${l.sites.join(', ')}`);
+  const open = l.unlocks.filter((n) => !l.sites.includes(n));
+  if (open.length) parts.push(`${open.join(', ')} not finished in one harvest`);
+  return parts.length ? parts.join('; ') : null;
 }
 
 export interface Change { id: number; type: string; from: [number, number, number]; to: [number, number, number] }

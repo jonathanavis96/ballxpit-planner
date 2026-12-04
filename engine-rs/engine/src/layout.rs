@@ -569,9 +569,12 @@ pub struct SearchOpts {
     pub wall_seconds: Option<f64>,
     /// The same end for the planned-building search after it (wall_seconds is then the main search's).
     pub plan_wall_seconds: Option<f64>,
-    /// This search's place among the ones run side by side (0, 1, ...): what it starts from and which moves it makes
-    /// (mix_of). None: the save's layout and the usual moves, as before.
+    /// This search's place among the ones run side by side (0, 1, ...): the one search's k-th seed (onesearch.rs seeds:
+    /// what it starts from, which moves it makes, its aim). None: the save's layout and the usual moves, as before.
     pub mix: Option<usize>,
+    /// The searches of that run (the page's cores; layout.py --jobs): onesearch.rs seeds(n) is cut there. None:
+    /// as many as make `mix` the last seed.
+    pub mix_base: Option<usize>,
     pub tune_launch: bool,
     pub aim_report: bool,
     pub abort: Option<Arc<std::sync::atomic::AtomicBool>>,
@@ -587,67 +590,10 @@ pub fn anneal_seconds(left: f64, check: f64) -> f64 {
     (left - check * WALL_CHECK_SLACK).max(left * WALL_MIN_SEARCH).max(0.05)
 }
 
-/// What the k-th of the searches run side by side does (SearchOpts.mix): the variety layout.py's own searches have.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mix {
-    /// the current layout, the usual moves
-    Save,
-    /// the current layout, with ruin-and-recreate and block moves too
-    SaveRuin,
-    /// the current layout at a low temperature: local moves that polish it
-    Polish,
-    /// a zoned layout built from scratch (zones.rs, variant v), with ruin-and-recreate and block moves
-    Zone(usize),
-    /// the Iron Fortress hub (seeds.rs swap_hub, variant v): build sites in the Fortress's range
-    Hub(usize),
-    /// built from scratch by the piece table (seeds.rs)
-    Table,
-    Pocket,
-    Stone,
-    /// a random layout
-    Random,
-}
-
-/// Ruin-and-recreate / block moves' shares of the trial moves (layout.py --ruin / --block-move of #117), and the polish
-/// search's start temperature (#120).
+/// Ruin-and-recreate / block moves' shares of the trial moves on the zoned, funnel and top-block seeds (layout.py
+/// RUIN_DEFAULT: --ruin / --block-move), and the polish seeds' start temperature (layout.py POLISH_TEMP).
 pub const MIX_RUIN: (f64, f64) = (0.05, 0.02);
 pub const POLISH_T0: f64 = 5.0;
-
-/// The first searches cover every kind, so a PC with few cores has the variety too; a strategy that does not fit the
-/// town (no active Fortress, say) starts from the current layout instead.
-pub fn mix_of(k: usize) -> Mix {
-    const M: [Mix; 16] = [
-        Mix::Save,
-        Mix::Polish,
-        Mix::Zone(0),
-        Mix::Hub(0),
-        Mix::Table,
-        Mix::Zone(1),
-        Mix::SaveRuin,
-        Mix::Random,
-        Mix::Save,
-        Mix::Zone(2),
-        Mix::Hub(1),
-        Mix::Polish,
-        Mix::Pocket,
-        Mix::Zone(3),
-        Mix::Stone,
-        Mix::Random,
-    ];
-    if k < M.len() {
-        return M[k];
-    }
-    // past the list: zoned variants, polish, random and plain searches in turn
-    match (k - M.len()) % 4 {
-        0 => Mix::Zone(4 + (k - M.len()) / 4),
-        1 => Mix::Polish,
-        2 => Mix::Random,
-        _ => Mix::Save,
-    }
-}
-
-/// Swaps of a random start (layout.shuffled).
-const RANDOM_SWAPS: usize = 400;
 
 /// layout.search's harvest counters: simulated runs asked for / reused over the main search's evaluations.
 #[derive(Clone, Copy, Debug, Default)]
@@ -672,6 +618,8 @@ pub struct SearchProgress {
     pub found: Option<Found>,
     /// how the current layout ranks (keep.rs Assess::rank), with wall_seconds only (it is checked before the search)
     pub current_rank: Option<(usize, usize, f64)>,
+    /// and what it leaves unbuilt, by name (sites never reached, unlocks not finished): the start report only
+    pub current_leaves: Option<(Vec<String>, Vec<String>)>,
     /// the current layout itself, in the one report (no search numbers yet) sent before the search when it is checked
     pub start: Option<Found>,
 }
@@ -752,32 +700,39 @@ pub fn search(
     // every Gold Mine without a worker, built or planned: chosen on the current layout, before a mixed start replaces it, so
     // every search of the mix scores with the same workers
     staff_planned(&ctx, &l0, &tiles, so, &launch, log);
-    // the mix of starts: this search's own, when it fits the town and is a valid layout
-    let mix = opts.mix.map(mix_of).unwrap_or(Mix::Save);
-    if opts.mix.is_some() {
-        use crate::seeds::{shuffled, swap_hub};
-        let named = |what: &str, log: &mut dyn FnMut(String)| {
+    // the one search's seed (onesearch.rs, as layout.py builds its seeds): this search's start, moves and aim
+    use crate::onesearch::Kind;
+    let scripted = ctx.aim.get() == crate::harvest::AimMode::Scripted;
+    let one = opts.mix.map(|k| {
+        // the run's searches (the page's cores); without it, at least this one's place
+        let n = opts.mix_base.unwrap_or(k + 1).max(k + 1);
+        crate::onesearch::seeds(n, scripted)[k]
+    });
+    let kind = one.as_ref().map(|s| s.kind);
+    let hand = one.as_ref().map(|s| s.hand).unwrap_or(false);
+    if let Some(seed) = one {
+        let named = |what: crate::seeds::Strategy, variant: usize| {
             let table_ms = opts.wall_seconds.map(|w| (w * 100.0).clamp(300.0, crate::seed_hook::TABLE_MS)).unwrap_or(crate::seed_hook::TABLE_MS);
-            crate::seed_hook::named_starts(&ctx, &l0, &tiles, &base, &launch, &[(opts.seed, what.to_string())], table_ms, 0, log)
-                .ok()
-                .and_then(|mut v| if v.is_empty() { None } else { v.swap_remove(0) })
-                .map(|s| (s.layout, s.launch, s.origin))
+            crate::seeds::named_start(&ctx, &l0, &tiles, &base, &launch, what, variant, opts.seed, table_ms)
         };
-        let s = match mix {
-            Mix::Save | Mix::SaveRuin | Mix::Polish => None,
-            Mix::Zone(v) => crate::zones::zone_start(&ctx, &l0, &tiles, &launch, v),
-            Mix::Hub(v) => swap_hub(&ctx, &l0, &tiles, &launch, v).map(|(l, o)| (l, launch.clone(), o)),
-            Mix::Table => named("table", log),
-            Mix::Pocket => named("pocket", log),
-            Mix::Stone => named("stone", log),
-            Mix::Random => Some((shuffled(&gd, &l0, &tiles, opts.seed, RANDOM_SWAPS), launch.clone(), "a random layout".to_string())),
+        let s: Option<crate::clusters::Start> = match seed.kind {
+            Kind::Pack(v) => crate::clusters::PackSeq::new(&ctx, &l0, &tiles, &base, &launch).pack(v, &mut |_| {}),
+            Kind::Cluster(v) => crate::clusters::fortress_start(&ctx, &l0, &tiles, &base, &launch, v, &mut |_| {}),
+            Kind::Save | Kind::Polish(_) => None,
+            Kind::Random => {
+                let (l, o) = crate::clusters::random_start(&gd, &l0, &tiles, opts.seed as u64);
+                Some((l, launch.clone(), o))
+            }
+            Kind::Hub(v) => named(crate::seeds::Strategy::Hub, v),
+            Kind::Zone(v) => named(crate::seeds::Strategy::Zone, v),
+            Kind::Funnel(v) => named(crate::seeds::Strategy::Funnel, v),
+            Kind::TopFree(v) => named(crate::seeds::Strategy::TopFree, v),
         };
-        let what = match mix {
-            Mix::Polish => "the current layout, polished at a low temperature",
-            Mix::SaveRuin => "the current layout, with ruin-and-recreate",
-            _ => "the current layout",
+        let what = match seed.kind {
+            Kind::Polish(v) => format!("the save, polished (local moves at temperature {} down to 0.3; polish seed {})", POLISH_T0, v),
+            _ => "the save".to_string(),
         };
-        seed_origin = Some(match s {
+        let mut origin = match s {
             Some((l, ln, o)) if is_valid(&gd, &l, &tiles) => {
                 l0 = l;
                 if opts.tune_launch {
@@ -785,23 +740,36 @@ pub fn search(
                 }
                 o
             }
-            _ => what.to_string(),
-        });
+            _ => what,
+        };
+        if seed.hand {
+            origin += ", searched in human aim";
+        }
+        seed_origin = Some(origin);
     }
-    // ruin and recreate: on the zoned searches and one from the current layout, never on the plain ones (#117)
-    let ruin = match mix {
-        Mix::Zone(_) | Mix::SaveRuin => Some(crate::zones::RuinOpts::new(&ctx, &l0, &tiles, MIX_RUIN.0, MIX_RUIN.1)),
+    // ruin and recreate: on the zoned, funnel and top-block seeds only (layout.py: on every seed it changed the old seeds'
+    // random streams and town-1819 lost)
+    let ruin = match kind {
+        Some(k) if crate::onesearch::ruins(k) => Some(crate::zones::RuinOpts::new(&ctx, &l0, &tiles, MIX_RUIN.0, MIX_RUIN.1)),
         _ => None,
     };
-    let t0 = if mix == Mix::Polish { POLISH_T0 } else { AnnealOpts::default().t0 };
+    let t0 = if matches!(kind, Some(Kind::Polish(_))) { POLISH_T0 } else { AnnealOpts::default().t0 };
+    // the hand-aim seed (layout.py: the last base seed in scripted aim) anneals on a hand-aim context; what it finds is
+    // judged in the run's own aim below (the keep, the rank, the score)
+    let hctx = hand.then(|| {
+        let h = ctx_for(gd.clone(), town.clone(), &ScoreOpts { aim: Some(crate::harvest::AimMode::Human), ..so.clone() });
+        *h.staff.borrow_mut() = ctx.staff.borrow().clone();
+        h
+    });
+    let sctx: &ScoreCtx = hctx.as_ref().unwrap_or(&ctx);
     let plan = !late.is_empty() || l0.iter().any(|b| b.planned && b.id >= 2000);
     let sim = sim_mode(&ctx);
     // staff: staffing moves too (the main search; stage 2 places planned buildings only, after the staffing guard)
-    let tune_of = |l: &Launch, staff: bool| {
+    let tune_of = |c: &ScoreCtx, l: &Launch, staff: bool| {
         if sim && opts.tune_launch {
-            let xr = aim_launch_range(&ctx, &tiles); // by hand: only where the player can walk the launcher
-            let sr = crate::sim::start_launch_range(&ctx, &tiles); // hand aim starts where a walked search starts
-            Some(Tune { launch: reachable_launch(&full_launch(&town, l), sr), xr, mv: launch_move, staff: if so.staff_moves && staff { crate::staffing::StaffMoves::new(&ctx, &l0) } else { None } })
+            let xr = aim_launch_range(c, &tiles); // by hand: only where the player can walk the launcher
+            let sr = crate::sim::start_launch_range(c, &tiles); // hand aim starts where a walked search starts
+            Some(Tune { launch: reachable_launch(&full_launch(&town, l), sr), xr, mv: launch_move, staff: if so.staff_moves && staff { crate::staffing::StaffMoves::new(c, &l0) } else { None } })
         } else {
             None
         }
@@ -815,7 +783,7 @@ pub fn search(
     let mut screened: Option<u64> = None;
     let mut cur_assess: Option<crate::keep::Assess> = None;
     let mut score_s = 0.0;
-    let mut last = SearchProgress { iters: 0, best: f64::NAN, current: f64::NAN, elapsed_ms: 0.0, phase: 1, harvests: 0, changed: vec![], found: None, current_rank: None, start: None };
+    let mut last = SearchProgress { iters: 0, best: f64::NAN, current: f64::NAN, elapsed_ms: 0.0, phase: 1, harvests: 0, changed: vec![], found: None, current_rank: None, current_leaves: None, start: None };
     if opts.iters.unwrap_or(0) == 0 && opts.seconds.unwrap_or(0.0).partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
         best = l0.clone();
     } else {
@@ -834,7 +802,12 @@ pub fn search(
             // with planned buildings to place, the score comes after their own search
             let check_s = if plan { (ts - t) / 1000.0 } else { (now - t) / 1000.0 };
             let c = found_of(&Some((current.clone(), Some(ctx.launch.clone()))), &launch);
-            on_progress(&SearchProgress { start: c, current_rank: cur_assess.as_ref().map(|a| a.rank()), ..last.clone() });
+            on_progress(&SearchProgress {
+                start: c,
+                current_rank: cur_assess.as_ref().map(|a| a.rank()),
+                current_leaves: cur_assess.as_ref().map(|a| (a.unreached_names.clone(), a.unlock_names.clone())),
+                ..last.clone()
+            });
             seconds = Some(anneal_seconds(wall - elapsed_s(), check_s));
         }
         let res = anneal(
@@ -842,21 +815,21 @@ pub fn search(
             &l0,
             &tiles,
             &base,
-            &mut |l| make_scorer(&ctx, &tiles, &base, l),
+            &mut |l| make_scorer(sctx, &tiles, &base, l),
             AnnealOpts {
                 seed: opts.seed,
                 iters: opts.iters.filter(|x| *x > 0),
                 seconds: if opts.iters.unwrap_or(0) > 0 { None } else { seconds },
                 abort: opts.abort.clone(),
-                tune: tune_of(&launch, true),
-                screen: screen_of(&ctx, so.screen_z),
-                repair: Some(repair_info(&ctx, &l0)),
-                launch_rule: if sim { Some(crate::rules::launch_rule(&ctx, &l0, &tiles, Some(launch.clone()))) } else { None },
+                tune: tune_of(sctx, &launch, true),
+                screen: screen_of(sctx, so.screen_z),
+                repair: Some(repair_info(sctx, &l0)),
+                launch_rule: if sim { Some(crate::rules::launch_rule(sctx, &l0, &tiles, Some(launch.clone()))) } else { None },
                 t0,
                 ruin,
                 // FORTRESS TO THE SITES (search.rs FortMove): the browser search gets the same move as layout.py's
-                fort: crate::search::FortMove::new(&ctx, &l0, crate::search::FORT_P, crate::search::FORT_START_SPOTS),
-                draw_every: crate::search::draw_every(&ctx),
+                fort: crate::search::FortMove::new(sctx, &l0, crate::search::FORT_P, crate::search::FORT_START_SPOTS),
+                draw_every: crate::search::draw_every(sctx),
                 ..Default::default()
             },
             &mut |p: &AnnealProgress| {
@@ -870,6 +843,7 @@ pub fn search(
                     changed: p.changed.clone(),
                     found: found_of(&p.found, &launch),
                     current_rank: cur_assess.as_ref().map(|a| a.rank()),
+                    current_leaves: None,
                     start: None,
                 };
                 on_progress(&last);
@@ -885,7 +859,7 @@ pub fn search(
         launch_best = res.launch.unwrap_or(launch.clone());
         iters = res.iters;
         ms = res.elapsed_ms;
-        main_score = res.score;
+        main_score = if hand { total_score(&ctx, &best, &tiles, &base, &launch_best).0 } else { res.score };
     }
     let (main_iters, main_ms) = (iters, ms);
     // the current layout is always a candidate (keep.rs): a search never walks away from a layout that passes
@@ -975,7 +949,7 @@ pub fn search(
                         Some(opts.plan_seconds.unwrap_or(30.0))
                     },
                     abort: opts.abort.clone(),
-                    tune: tune_of(&launch_best, false),
+                    tune: tune_of(&ctx, &launch_best, false),
                     screen: screen_of(&ctx, so.screen_z),
                     repair: Some(repair_info(&ctx, &best)),
                     draw_every: crate::search::draw_every(&ctx),
@@ -993,6 +967,7 @@ pub fn search(
                         changed: p.changed.clone(),
                         found: found_of(&p.found, &launch_best),
                         current_rank: None,
+                        current_leaves: None,
                         start: None,
                     })
                 },
@@ -1054,6 +1029,9 @@ pub fn search(
         let k = crate::keep::keep_current(ca, ba);
         out.insert("keptCurrent".into(), json!(k));
         out.insert("assess".into(), json!({"current": ca.text(), "currentOk": ca.ok(), "best": ba.text(), "bestOk": ba.ok()}));
+        // what the layout offered leaves unbuilt: build sites not reached, character unlocks not finished in one harvest
+        let pick = if k { ca } else { ba };
+        out.insert("leaves".into(), json!({"sites": pick.unreached_names, "unlocks": pick.unlock_names}));
     }
     Ok(SearchRun { result: Value::Object(out), buildings: best, main_iters, main_elapsed_ms: main_ms, main_score, harvest, screened })
 }
@@ -1132,16 +1110,8 @@ pub fn fastcheck(ctx: &ScoreCtx, l: &mut [Bld], tiles: &Tiles, base: &[Bld], mov
 mod mix_tests {
     use super::*;
 
-    #[test]
-    fn the_first_searches_cover_every_kind() {
-        let m: Vec<Mix> = (0..6).map(mix_of).collect();
-        assert_eq!(m[0], Mix::Save); // what Stop compares with starts from the current layout
-        assert!(m.contains(&Mix::Polish) && m.contains(&Mix::Zone(0)) && m.contains(&Mix::Hub(0)) && m.contains(&Mix::Table));
-        assert!((0..8).map(mix_of).any(|x| x == Mix::SaveRuin) && (0..8).map(mix_of).any(|x| x == Mix::Random));
-        assert!(mix_of(1000) != Mix::Table); // any number of searches has a kind
-    }
-
-    /// Every kind searches from a valid start on the demo town, ends on a valid layout and says what it started from.
+    /// Every seed of the one search (4 base searches and the extra ones) searches from a valid start on the demo town, ends
+    /// on a valid layout and says what it started from.
     #[test]
     fn every_kind_searches() {
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -1154,17 +1124,19 @@ mod mix_tests {
         let (town, launch) = crate::decode::read_save_with_launch(&std::fs::read(sp).unwrap(), &gd, "demo").unwrap();
         let town = Arc::new(Town::from_value(town).unwrap());
         let tiles = crate::geometry::owned_tiles(&town, &[]);
-        for k in 0..16 {
+        let n = 23; // the one search's first 23 seeds (onesearch.rs seeds): every kind but random (no wins)
+        for k in 0..n {
             let o = SearchOpts {
                 score: ScoreOpts { launch: launch.clone(), save_launch: launch.clone(), ..Default::default() },
                 seed: 1 + k as u32,
                 iters: Some(40),
                 tune_launch: true,
                 mix: Some(k),
+                mix_base: Some(n),
                 ..Default::default()
             };
             let r = search(gd.clone(), town.clone(), None, &o, &mut |_| {}, &mut |_| {}).unwrap();
-            assert!(is_valid(&gd, &r.buildings, &tiles), "search {k} ({:?}) ended on an invalid layout", mix_of(k));
+            assert!(is_valid(&gd, &r.buildings, &tiles), "search {k} ended on an invalid layout ({:?})", r.result["seedOrigin"]);
             assert!(r.result["seedOrigin"].as_str().map(|s| !s.is_empty()).unwrap_or(false));
             assert!(r.result["rank"].as_array().map(|a| a.len() == 3).unwrap_or(false));
         }

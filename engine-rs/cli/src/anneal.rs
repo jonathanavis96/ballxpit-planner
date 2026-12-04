@@ -312,7 +312,7 @@ fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog
     }
     if r.fort.iter().any(|&n| n > 0) {
         extra += &format!("; Fortress to the sites: {}{} tried, {} accepted{}", if r.fort[0] > 0 { "moved at the start, " } else { "" },
-                          r.fort[1], r.fort[2], if r.fort[3] > 0 { format!(", {} draws found no spot covering every site", r.fort[3]) } else { String::new() });
+                          r.fort[1], r.fort[2], if r.fort[3] > 0 { format!(", {} draws found no spot covering more sites than it does", r.fort[3]) } else { String::new() });
     }
     if r.checks.0 > 0 {
         extra += &format!("; {} checks on {} harvests, check-best {}", r.checks.0, bxp_engine::sim::CHECK_RUNS,

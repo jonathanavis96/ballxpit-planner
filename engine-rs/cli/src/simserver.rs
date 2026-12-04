@@ -163,6 +163,75 @@ fn score_call(ctx: &bxp_engine::score::ScoreCtx, q: &Value, l: &[Bld], tiles: &T
             let (d, v) = bxp_engine::gatherer::best_aim(ctx, &field, l, hi, &w, &sp, sm, &score::values(ctx).0);
             json!({"deg": d, "value": v})
         }
+        // layout.py mixed_starts' "pack" seeds (clusters.rs PackSeq: harvester packs on Iron Fortress clusters, a cluster
+        // as their fallback): "n" starts in turn, each {"pos": [[x, y, rot] per building of the layout], "launch", "origin"}
+        // or null (the seed starts from the save), with the log lines
+        "pack_starts" => {
+            let mut lines: Vec<String> = Vec::new();
+            let mut seq = bxp_engine::clusters::PackSeq::new(ctx, l, tiles, base, launch);
+            if q["no_fort"].as_bool().unwrap_or(false) {
+                seq.fort_ok = false;
+            }
+            let n = q["n"].as_u64().unwrap_or(0) as usize;
+            let starts: Vec<Value> = (0..n)
+                .map(|_| match seq.next(&mut |m| lines.push(m)) {
+                    Some((sl, sln, origin)) => json!({"pos": sl.iter().map(|b| json!([b.x, b.y, b.rot])).collect::<Vec<_>>(), "launch": ln(&sln), "origin": origin}),
+                    None => Value::Null,
+                })
+                .collect();
+            json!({"starts": starts, "log": lines})
+        }
+        // layout.pack_layout (clusters.rs): {"pos", "moved", "left"}, pos null when nothing fits
+        "pack_layout" => {
+            let fixed: Vec<usize> = q["fixed"].as_array().map(|a| a.iter().filter_map(|x| x.as_u64().map(|v| v as usize)).collect()).unwrap_or_default();
+            match bxp_engine::clusters::pack_layout(ctx, l, tiles, q["mode"].as_str().unwrap_or("all"), q["order"].as_str().unwrap_or("near"), &fixed) {
+                Some((pl, moved, left)) => json!({"pos": pl.iter().map(|b| json!([b.x, b.y, b.rot])).collect::<Vec<_>>(), "moved": moved, "left": left}),
+                None => json!({"pos": null}),
+            }
+        }
+        // the one search's seeds (onesearch.rs): {"seeds": [{"kind", "variant", "hand"}]} for "n" searches
+        "one_search_seeds" => {
+            use bxp_engine::onesearch::Kind::*;
+            let n = q["n"].as_u64().unwrap_or(1) as usize;
+            let scripted = q["scripted"].as_bool().unwrap_or(true);
+            let seeds: Vec<Value> = bxp_engine::onesearch::seeds(n, scripted)
+                .iter()
+                .map(|s| {
+                    let (k, v) = match s.kind {
+                        Pack(v) => ("pack", v),
+                        Cluster(v) => ("cluster", v),
+                        Save => ("save", 0),
+                        Random => ("random", 0),
+                        Hub(v) => ("hub", v),
+                        Zone(v) => ("zone", v),
+                        Funnel(v) => ("funnel", v),
+                        TopFree(v) => ("topfree", v),
+                        Polish(v) => ("polish", v),
+                    };
+                    json!({"kind": k, "variant": v, "hand": s.hand})
+                })
+                .collect();
+            json!({"seeds": seeds})
+        }
+        // one harvester-pack recipe (clusters.rs PackSeq::pack): {"start": {"pos", "launch", "origin"} or null}
+        "pack_start" => {
+            let mut lines: Vec<String> = Vec::new();
+            let v = q["variant"].as_u64().unwrap_or(0) as usize;
+            let r = bxp_engine::clusters::PackSeq::new(ctx, l, tiles, base, launch).pack(v, &mut |m| lines.push(m));
+            json!({"start": r.map(|(sl, sln, origin)| json!({"pos": sl.iter().map(|b| json!([b.x, b.y, b.rot])).collect::<Vec<_>>(), "launch": ln(&sln), "origin": origin})), "log": lines})
+        }
+        // layout.mixed_starts' "random" seed (clusters.rs random_start): {"pos", "origin"}
+        "random_start" => {
+            let (rl, origin) = bxp_engine::clusters::random_start(&ctx.gd, l, tiles, q["seed"].as_u64().unwrap_or(1));
+            json!({"pos": rl.iter().map(|b| json!([b.x, b.y, b.rot])).collect::<Vec<_>>(), "origin": origin})
+        }
+        // layout.fortress_start (clusters.rs): {"pos", "launch", "origin"} or null
+        "fortress_start" => {
+            let mut lines: Vec<String> = Vec::new();
+            let v = q["variant"].as_u64().unwrap_or(0) as usize;
+            let r = bxp_engine::clusters::fortress_start(ctx, l, tiles, base, launch, v, &mut |m| lines.push(m));
+            json!({"start": r.map(|(sl, sln, origin)| json!({"pos": sl.iter().map(|b| json!([b.x, b.y, b.rot])).collect::<Vec<_>>(), "launch": ln(&sln), "origin": origin})), "log": lines})
+        }
         w => json!({"error": format!("unknown score request {w}")}),
     }
 }

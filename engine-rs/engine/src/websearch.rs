@@ -19,6 +19,7 @@ pub fn search_opts(ov: &Value, abort: Arc<AtomicBool>) -> Result<SearchOpts, Str
         wall_seconds: ov.get("wallSeconds").and_then(|v| v.as_f64()),
         plan_wall_seconds: ov.get("planWallSeconds").and_then(|v| v.as_f64()),
         mix: ov.get("mix").and_then(|v| v.as_u64()).map(|k| k as usize),
+        mix_base: ov.get("mixBase").and_then(|v| v.as_u64()).map(|k| k as usize),
         tune_launch: ov.get("tuneLaunch").and_then(|v| v.as_bool()).unwrap_or(true),
         aim_report: ov.get("aimReport").and_then(|v| v.as_bool()).unwrap_or(true),
         abort: Some(abort),
@@ -31,6 +32,9 @@ pub fn progress_json(p: &SearchProgress) -> Value {
                          "harvests": p.harvests, "changed": p.changed});
     if let Some(r) = p.current_rank {
         msg["currentRank"] = json!([r.0, r.1, r.2]);
+    }
+    if let Some((sites, unlocks)) = &p.current_leaves {
+        msg["currentLeaves"] = json!({"sites": sites, "unlocks": unlocks});
     }
     for (key, f) in [("found", &p.found), ("start", &p.start)] {
         let Some(f) = f else { continue };

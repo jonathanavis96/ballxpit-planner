@@ -57,7 +57,7 @@ function answer(m: Msg): unknown {
     case 'search': return { layout: { 1: { x: 2, y: 3, rot: 0 } }, planned: [], total: 10, iters: 5, movesPerSec: 1, aborted: false };
     case 'evaluate': return { score: { total: 10, metrics: [] } };
     // ranked by where the layout puts its building (the check score of a real one)
-    case 'assess': return FakeWorker.rank(m.args[0] as Record<string, { x: number }>);
+    case 'assess': return { rank: FakeWorker.rank(m.args[0] as Record<string, { x: number }>) };
     default: return true;
   }
 }

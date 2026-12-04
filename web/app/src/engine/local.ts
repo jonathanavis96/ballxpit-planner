@@ -10,7 +10,7 @@
 //   - writeSave / checkPlan / upgrades run on the page (fast, no scoring; the writer loads the engine on first use)
 // Numbers are layout.py's: it asks the same engine.
 
-import { staffPlanOf, type StaffPlan } from './types';
+import { staffPlanOf, type Leaves, type StaffPlan } from './types';
 import { searchReplyOf } from './searchReply';
 import type { Engine } from '@ballxpit/engine-wasm';
 import type {
@@ -180,8 +180,16 @@ const HAND_MIN_ITERS = 20;
  *  helper's fixed frame time: the measured one, else the engine's from the frame rate): the helper writes that aim into the
  *  game, so that run is the harvest (ONE search; helper aim = one exact run everywhere, 4 Dec; notes/deterministic-mode.md).
  *  Hand aim keeps its spread of harvests. */
-export function oneRunSeed(o: { aim?: string; frameDt?: number | null }, _k: number): boolean {
-  return o.aim === 'scripted';
+export function oneRunSeed(o: { aim?: string; frameDt?: number | null }, k: number, base = Infinity): boolean {
+  return o.aim === 'scripted' && !handSeed(o, k, base);
+}
+// (base given: whether seed k searches on the one run, for the count shown; the request's oneRun leaves base out)
+
+/** In helper aim one seed searches by hand (engine-rs onesearch.rs: the second "current layout" seed, the 16th, so only
+ *  with 16 searches or more): its best is judged in helper aim with the rest. */
+export const HAND_SEED = 15;
+export function handSeed(o: { aim?: string }, k: number, n: number): boolean {
+  return o.aim === 'scripted' && Number.isFinite(n) && k === HAND_SEED && n > HAND_SEED;
 }
 
 /** The helper's native search on this PC (helper/search.py, `bxp web-search`): the same request and answer as a search
@@ -202,7 +210,7 @@ const NATIVE_POLL_MISSES = 5;
 interface SearchReply extends StaffPlan {
   layout: Layout; planned: PlannedBuilding[]; total: number; iters: number; movesPerSec: number;
   launch?: SearchResult['launch']; launchExact?: SearchResult['launchExact']; aim?: SearchResult['aim'];
-  staff?: Record<number, string>; rank?: [number, number, number]; origin?: string; aborted: boolean;
+  staff?: Record<number, string>; rank?: [number, number, number]; origin?: string; leaves?: Leaves; aborted: boolean;
 }
 
 /** The searches of one Find a better layout on the helper (NativeSearch): each seed's request made by the service worker
@@ -292,7 +300,10 @@ export const engine: AppEngine = {
     // with a helper that offers it, the searches run natively there, one per core (this page needs none of them); the Web
     // Workers only without one, one per core but the page's own
     const nat = native;
+    // the one search (Director, 4 Dec 23:5x): its first `jobs` seeds, one per core (engine-rs onesearch.rs: seeds given to the
+    // kinds of start in proportion to their win rates)
     const jobs = Math.max(1, opts.jobs ?? (nat ? Math.min(MAX_JOBS, (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 2) : defaultJobs()));
+    const base = jobs;
     const seconds = Math.max(5, Math.min(3600, opts.seconds ?? 30));
     const plan = (opts.planned ?? []).length > 0;
     const planMs = plan ? Math.max(5, Math.round(seconds / 3)) * 1000 : 0;
@@ -308,7 +319,7 @@ export const engine: AppEngine = {
     const where = nat ? 'helper' as const : 'browser' as const;
     let natId: string | null = null;
     const used = nat ? [] : takeSearchers(jobs);
-    type P = { iters: number; elapsedMs?: number; best: number; current: number; phase?: number; harvests?: number; changed?: number[]; found?: Omit<FoundLayout, 'total'>; currentRank?: [number, number, number]; start?: Omit<FoundLayout, 'total'> };
+    type P = { iters: number; elapsedMs?: number; best: number; current: number; phase?: number; harvests?: number; changed?: number[]; found?: Omit<FoundLayout, 'total'>; currentRank?: [number, number, number]; currentLeaves?: Leaves; start?: Omit<FoundLayout, 'total'> };
     // per seed: the latest report, plus what phase 1 ended on (phase 2 counts from zero again)
     const prog = new Map<number, P & { off: { iters: number; harvests: number } }>();
     // per seed: the best layout it has reported so far (a later phase's replaces an earlier one's)
@@ -319,6 +330,8 @@ export const engine: AppEngine = {
     let startFound: FoundLayout | null = null;
     /** how it ranks, once a search has checked it (each does before it starts) */
     let startRank: [number, number, number] | null = null;
+    /** what it leaves unbuilt, by name (the same check) */
+    let startLeaves: Leaves | null = null;
     /** The layouts found so far, best first: each finished search's result, else the last layout it reported. */
     const foundList = (): (FoundLayout & { phase: number })[] => {
       const c: (FoundLayout & { phase: number })[] = [...found.entries()].filter(([sd]) => !results.has(sd)).map(([, f]) => f);
@@ -351,39 +364,24 @@ export const engine: AppEngine = {
       });
     };
     const ticker = setInterval(report, 250);
-    // Helper aim: the same search aiming by hand (the first one's start, seed and cooling) beside it for its first
-    // seconds, on a worker of its own, so the page can say how many more layouts this search tries. Counted at the moment
-    // the sample ends, from both searches' own reports; a sample that fails leaves the comparison out.
-    const oneRun = Array.from({ length: jobs }, (_, k) => k).filter((k) => oneRunSeed(opts, k)).length;
-    let hand: HandRate | undefined, handWorker: Searcher | null = null;
+    // Helper aim: the one search's hand-aim seed runs beside the others on the same cores, so the
+    // page can say how many more layouts a helper-aim search tries: its rate against theirs once it has searched a few
+    // seconds, from the searches' own reports (none: the comparison is left out).
+    const oneRun = Array.from({ length: jobs }, (_, k) => k).filter((k) => oneRunSeed(opts, k, base)).length;
+    let hand: HandRate | undefined;
     const sampleMs = Math.min(HAND_SAMPLE_MS, (seconds * 1000) / 4);
-    const compare = !nat && opts.aim === 'scripted' && !(opts.iters && opts.iters > 0) && seconds * 1000 >= 2 * HAND_SAMPLE_MS && jobs > 1
-      // a core of its own: never one the search's workers use (review of #184)
-      && jobs < (typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 0 : 0);
-    const sampleByHand = async () => {
-      let s: Searcher | null = null;
-      let last: { iters: number; elapsedMs: number } | null = null;
-      try {
-        s = handWorker = newSearcher();
-        await s.ready;
-        const run = s.w.call<SearchReply>('search', [{ start, planned, opts: { ...opts, aim: 'human', seed: opts.seed, seconds }, mix: 0, endAt, planEndAt }], (p) => {
-          const q = p as P & { elapsedMs?: number };
-          if (!q.start && (q.phase ?? 1) === 1 && q.elapsedMs) last = { iters: q.iters, elapsedMs: q.elapsedMs };
-        }).done;
-        run.catch(() => undefined);
-        await Promise.race([run, new Promise((r) => setTimeout(r, sampleMs))]);
-        const h = last as { iters: number; elapsedMs: number } | null;
-        const mine = [...prog.values()].filter((p) => (p.phase ?? 1) === 1 && p.elapsedMs);
-        if (stale() || !h || !mine.length || h.iters < HAND_MIN_ITERS) return;
-        // this run's searches each on a core: their mean rate against the hand-aim one's, over the time the latter has searched
-        const ms = h.elapsedMs;
-        const byHand = h.iters, byHelper = (mine.reduce((n, p) => n + p.iters, 0) / mine.reduce((n, p) => n + p.elapsedMs!, 0)) * ms;
-        if (byHand > 0 && byHelper > 0) hand = { times: byHelper / byHand, byHand: Math.round(byHand), byHelper: Math.round(byHelper), secs: ms / 1000 };
-      } catch { /* no comparison */ } finally { s?.w.terminate(); handWorker = null; }
+    const compare = opts.aim === 'scripted' && !(opts.iters && opts.iters > 0) && seconds * 1000 >= 2 * HAND_SAMPLE_MS && jobs > HAND_SEED;
+    const sampleByHand = () => {
+      const h = prog.get(opts.seed + HAND_SEED);
+      const mine = [...prog.entries()].filter(([sd, p]) => sd !== opts.seed + HAND_SEED && (p.phase ?? 1) === 1 && p.elapsedMs).map(([, p]) => p);
+      if (stale() || !h || (h.phase ?? 1) !== 1 || !h.elapsedMs || !mine.length || h.iters < HAND_MIN_ITERS) return;
+      // the same time for both: the hand seed's own, each search's rate over it
+      const ms = h.elapsedMs;
+      const byHand = h.iters, byHelper = (mine.reduce((n, p) => n + p.iters, 0) / mine.reduce((n, p) => n + p.elapsedMs!, 0)) * ms;
+      if (byHand > 0 && byHelper > 0) hand = { times: byHelper / byHand, byHand: Math.round(byHand), byHelper: Math.round(byHelper), secs: ms / 1000 };
     };
     const endWorkers = () => {
       for (const s of used) s.w.terminate();
-      handWorker?.w.terminate();
       if (nat && natId) void nat.stop(natId).catch(() => undefined);
     };
     const keep = () => signal.aborted && signal.reason === KEEP_BEST;
@@ -417,67 +415,70 @@ export const engine: AppEngine = {
       const s0 = startFound;
       // while the planned buildings are placed, the layout under them has had the full search's checks already (and
       // they are what the player asked for): nothing to check
-      if (list[0].phase === 2) return { f: list[0], ...(await scored(list[0])) };
+      if (list[0].phase === 2) return { f: list[0], leaves: undefined as Leaves | undefined, ...(await scored(list[0])) };
       const above = (a: number[], b: number[]) => { const i = a.findIndex((v, k) => v !== b[k]); return i >= 0 && a[i] < b[i]; };
       const checker = newSearcher();
       try {
         const rank = async (f: FoundLayout) => {
           await checker.ready;
-          return checker.w.call<[number, number, number]>('assess', [{ ...start, ...f.layout }, f.planned,
+          return checker.w.call<{ rank: [number, number, number]; leaves?: Leaves }>('assess', [{ ...start, ...f.layout }, f.planned,
             { ...opts, launch: f.launch ?? opts.launch, staff: f.staff ?? opts.staff, staffing: f.staffing ?? opts.staffing }]).done;
         };
         const t = performance.now();
         // each search reports how its start ranks before it finds anything; without that there is nothing to compare with
         const r0 = s0 ? startRank : null;
-        if (!r0) return { f: list[0], ...(await scored(list[0])) };
+        if (!r0) return { f: list[0], leaves: undefined, ...(await scored(list[0])) };
         // The best-ranked of the layouts checked in the time (build first, unlock first, the check score), not the first
         // that ranks above the start: on 4 Dec 17:39 his start left 4 build sites unreached, the best-scoring layout found
         // so far left the same 4, ranked above the start on its score, and was offered while other searches had layouts
         // reaching every site. A layout with no build or unlock problem that ranks above the start ends the checks.
-        let best: { f: FoundLayout & { phase: number }; r: [number, number, number]; ev: ReturnType<typeof scored> } | null = null;
+        let best: { f: FoundLayout & { phase: number }; r: [number, number, number]; leaves?: Leaves; ev: ReturnType<typeof scored> } | null = null;
         for (const f of list) {
           const ev = scored(f);
           ev.catch(() => undefined);
           // a check that fails, or takes far too long, loses nothing: with nothing checked, the layout is offered as it is
           let timer: ReturnType<typeof setTimeout> | undefined;
-          const r = await Promise.race([rank(f), new Promise<null>((res) => { timer = setTimeout(() => res(null), CHECK_MAX_MS); })])
+          const a = await Promise.race([rank(f), new Promise<null>((res) => { timer = setTimeout(() => res(null), CHECK_MAX_MS); })])
             .catch((e: unknown) => { console.warn('The check of the layout found failed:', (e as Error).message); return null; })
             .finally(() => clearTimeout(timer));
+          const r = a?.rank ?? null;
           if (!r) {
-            if (!best) return { f, ...(await ev) };
+            if (!best) return { f, leaves: undefined, ...(await ev) };
           } else if (!best || above(r, best.r)) {
-            best = { f, r, ev };
+            best = { f, r, leaves: a?.leaves, ev };
           }
           // (only once it also ranks above the start: the list is by the search's score, the rank by the check's)
           if (best && best.r[0] === 0 && best.r[1] === 0 && above(best.r, r0)) break;
           if (performance.now() - t > ASSESS_MS) break;
         }
-        if (best && above(best.r, r0)) return { f: best.f, ...(await best.ev) };
+        if (best && above(best.r, r0)) return { f: best.f, leaves: best.leaves, ...(await best.ev) };
         const f = s0 ?? list[0];
-        return { f, ...(await scored(f)) };
+        return { f, leaves: s0 ? startLeaves ?? undefined : undefined, ...(await scored(f)) };
       } finally { checker.w.terminate(); }
     };
     const itersNow = () => [...prog.values()].reduce((n, p) => n + p.off.iters + p.iters, 0);
     /** The result of a search that did not run to its end: the best layout found so far, scored. */
     const early = async (wasStopped: boolean): Promise<SearchResult> => {
       const at = performance.now() - t0;
-      const { f, plannedOut, evaluation } = await offered(foundList());
+      const { f, plannedOut, evaluation, leaves } = await offered(foundList());
       if (gen !== loadGen || (signal.aborted && !keep())) throw stopped();
       const elapsedMs = performance.now() - t0;
       const iters = itersNow();
       return {
         layout: f.layout, planned: plannedOut, evaluation, iters, movesPerSec: iters ? Math.round(iters / (elapsedMs / 1000)) : 0,
         launch: f.launch, ...staffPlanOf(f), searches: [...prog.entries()].map(([seed, p]) => ({ seed, best: p.best, iters: p.off.iters + p.iters, engine: 'rust' as const })),
-        timing: { budgetMs, elapsedMs, startupMs, searchMs: at, finishMs: elapsedMs - at }, stopped: wasStopped, hand, where,
+        timing: { budgetMs, elapsedMs, startupMs, searchMs: at, finishMs: elapsedMs - at }, stopped: wasStopped, hand, where, leaves,
       };
     };
     try {
       let ready = 0;
-      const argsOf = (k: number) => ({ start, planned, opts: { ...opts, seed: opts.seed + k, seconds, oneRun: oneRunSeed(opts, k) }, mix: k, endAt, planEndAt });
+      // (oneRun for every helper-aim seed, the hand-aim one too: it anneals by hand inside the engine, and its best is judged
+      // on the same one exact run as the others', so the ranks compare)
+      const argsOf = (k: number) => ({ start, planned, opts: { ...opts, seed: opts.seed + k, seconds, oneRun: oneRunSeed(opts, k) }, mix: k, mixBase: base, endAt, planEndAt });
       const onReport = (seed: number, p: unknown) => {
         const q = p as P, was = prog.get(seed);
         // the current layout and how it ranks: every search reports the same, before it starts
-        if (q.start) { startFound = { ...q.start, total: NaN }; startRank = q.currentRank ?? null; return; }
+        if (q.start) { startFound = { ...q.start, total: NaN }; startRank = q.currentRank ?? null; startLeaves = q.currentLeaves ?? null; return; }
         let off = was?.off ?? { iters: 0, harvests: 0 };
         if (was && (was.phase ?? 1) !== 2 && q.phase === 2) off = { iters: was.iters, harvests: was.harvests ?? 0 };
         if (q.found) found.set(seed, { ...q.found, total: q.best, phase: q.phase === 2 ? 2 : 1 });
@@ -497,7 +498,7 @@ export const engine: AppEngine = {
           return settled(seed, await res);
         }));
       all.catch(() => undefined);
-      if (compare) void sampleByHand();
+      if (compare) setTimeout(sampleByHand, sampleMs);
       const runs = await Promise.race([all, aborted, late]);
       if (runs === 'late') {
         // a search worker did not come back on its time (a PC far too slow or asleep for the checks): end them all
@@ -527,7 +528,7 @@ export const engine: AppEngine = {
         layout: r.layout, planned: plannedOut, evaluation, iters, movesPerSec: iters ? Math.round(iters / secs) : 0,
         launch: r.launch, launchExact: r.launchExact, aim: r.aim, ...staffPlanOf(r),
         searches: runs.map((x) => ({ seed: x.seed, best: x.r.total, iters: x.r.iters, engine: 'rust' as const, origin: x.r.origin })),
-        timing: { budgetMs, elapsedMs, startupMs, searchMs, finishMs: elapsedMs - searchMs }, hand, where,
+        timing: { budgetMs, elapsedMs, startupMs, searchMs, finishMs: elapsedMs - searchMs }, hand, where, leaves: r.leaves,
       } satisfies SearchResult;
     } catch (e) {
       // Stop, or a worker that failed on its own: the best layout found until then is kept all the same
@@ -537,7 +538,6 @@ export const engine: AppEngine = {
       return await early(keep());
     } finally {
       clearInterval(ticker);
-      (handWorker as Searcher | null)?.w.terminate(); // (set inside sampleByHand: TS cannot see it here)
       clearTimeout(overdue);
       signal.removeEventListener('abort', onAbort);
       // workers that ran to the end are idle and still hold this save: keep them for the next search, unless Stop came

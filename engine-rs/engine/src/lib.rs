@@ -9,6 +9,7 @@
 pub mod bits;
 pub mod cadence;
 pub mod calib;
+pub mod clusters;
 pub mod caps;
 pub mod decode;
 pub mod economy;
@@ -23,6 +24,7 @@ pub mod helper;
 pub mod layout;
 pub mod buynext;
 pub mod odin;
+pub mod onesearch;
 pub mod order;
 pub mod pocket;
 pub mod polypieces;

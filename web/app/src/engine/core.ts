@@ -5,7 +5,7 @@
 // labels what the engine returns. Added on top (only here): the simulated harvest (Evaluation.sim, harvestView,
 // aimView, bestLaunch).
 
-import { staffPlanOf, type StaffPlan } from './types';
+import { staffPlanOf, type Leaves, type StaffPlan } from './types';
 import type { Engine } from '@ballxpit/engine-wasm';
 import type {
   Bld, BuyNextOut, BuyResult, GameData, HarvestCadence, HarvestCheck as EngineCheck, HarvestSummary as EngineHarvestSummary,
@@ -336,9 +336,10 @@ export function evaluate(S: Loaded, layout: Layout, planned: PlannedBuilding[], 
 
 /** How the final pick ranks a layout (engine-rs keep.rs): [build sites never reached, character unlocks left open, minus
  *  the check score]; compared in order, lower is better. */
-export function assess(S: Loaded, layout: Layout, planned: PlannedBuilding[], o: ScoreOpts): [number, number, number] {
+export function assess(S: Loaded, layout: Layout, planned: PlannedBuilding[], o: ScoreOpts): { rank: [number, number, number]; leaves?: Leaves } {
   const { base, L } = buildLayout(S, layout, planned, o.scaffold ?? []);
-  return S.eng.appAssess('', L, base, engineOpts(S, o)).rank;
+  const a = S.eng.appAssess('', L, base, engineOpts(S, o));
+  return { rank: a.rank, leaves: a.leaves };
 }
 
 /** The order of moves from the save to `layout` (engine-rs order.rs), found within `budgetMs`. */
@@ -441,10 +442,13 @@ export interface SearchArgs {
   /** iters: a fixed budget of trial moves instead of seconds (phase 2, the planned buildings, gets a third of it); the
    *  same seed then gives the same result on every machine (scripts/engine-check.mjs). */
   opts: ScoreOpts & { seed: number; seconds: number; iters?: number; startFromEdits?: boolean };
-  /** This search's place among the ones run side by side: what it starts from and which moves it makes (engine-rs
-   *  layout.rs mix_of: the current layout, a low-temperature polish of it, zoned layouts built from scratch, Fortress
-   *  hubs, the piece table, random layouts, ruin-and-recreate). Left out: the current layout, the usual moves. */
+  /** This search's place among the ones run side by side: the one search's k-th seed (engine-rs onesearch.rs, as layout.py
+   *  builds its seeds: harvester packs and Iron Fortress clusters, Fortress hubs, random layouts, the current layout, zoned,
+   *  funnel and top-block starts with ruin-and-recreate, polish seeds, one base seed by hand in helper aim). Left out: the
+   *  current layout, the usual moves. */
   mix?: number;
+  /** The base searches of the run (layout.py --jobs): which seed `mix` is depends on it. */
+  mixBase?: number;
   /** Wall-clock ends (Date.now() ms) set by the page: the main search, and the planned-building search after it. The
    *  search stops on them, so worker start-up and set-up come out of the budget instead of adding to it. */
   endAt?: number;
@@ -465,7 +469,7 @@ export function searchOptions(S: Loaded, a: SearchArgs) {
   const budget = o.iters && o.iters > 0
     ? { iters: Math.round(o.iters), planIters: Math.max(1, Math.round(o.iters / 3)) }
     : { seconds: secs, planSeconds: Math.max(5, Math.round(secs / 3)) };
-  return { ...engineOpts(S, o), staffMoves: true, seed: o.seed, ...budget, planned: plan, noReserve: !!o.noReserve, startFrom, mix: a.mix };
+  return { ...engineOpts(S, o), staffMoves: true, seed: o.seed, ...budget, planned: plan, noReserve: !!o.noReserve, startFrom, mix: a.mix, mixBase: a.mixBase };
 }
 
 /** What engine-rs's search reports: `found` (the best layout so far) only when it changed since the last report with it. */

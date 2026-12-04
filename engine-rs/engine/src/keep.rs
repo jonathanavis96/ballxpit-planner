@@ -27,6 +27,10 @@ pub struct Assess {
     pub unreached: usize,
     pub unlock_open: usize,
     pub trapped: usize,
+    /// The names of the build sites not reached and of the character unlocks not finished in one harvest, in layout
+    /// order (the result and Apply name them: "Leaves 2 sites unbuilt: University, Diplomacy Hall").
+    pub unreached_names: Vec<String>,
+    pub unlock_names: Vec<String>,
 }
 
 impl Assess {
@@ -58,7 +62,9 @@ pub fn assess(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, base: &[Bld], launch: &L
     let sb = |id: i64| ctx.town.buildings.iter().find(|b| b.id == id);
     let site_on = r1.model.opts.site_min_bp != 0.0 && !r1.model.opts.site_min_bp.is_nan();
     let hv = r1.harvest.clone();
+    let name = |b: &Bld| gd.def(&b.ty).name.clone().unwrap_or_else(|| b.ty.clone());
     let mut unreached = 0;
+    let mut unreached_names = Vec::new();
     for (i, b) in l.iter().enumerate() {
         if b.planned || !needs_bp(&b.state) || !site_on {
             continue;
@@ -66,9 +72,11 @@ pub fn assess(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, base: &[Bld], launch: &L
         let got = hv.as_ref().map(|h| h.bp_by[i]).unwrap_or(0.0);
         if got < SITE_REACH_BP.min(bp_left(gd, b, sb(b.id))) - 1e-9 {
             unreached += 1;
+            unreached_names.push(name(b));
         }
     }
     let mut unlock_open = 0;
+    let mut unlock_names = Vec::new();
     if l.iter().any(|b| !b.planned && needs_bp(&b.state) && unlocks_char(gd, b)) {
         let (_, rs, _) = total_score(ctx, l, tiles, base, launch);
         for (i, b) in l.iter().enumerate() {
@@ -76,12 +84,13 @@ pub fn assess(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, base: &[Bld], launch: &L
                 let got = rs.harvest.as_ref().map(|h| h.bp_by[i]).unwrap_or(0.0);
                 if got < bp_left(gd, b, sb(b.id)) - 1e-6 {
                     unlock_open += 1;
+                    unlock_names.push(name(b));
                 }
             }
         }
     }
     let trapped = if sim_mode(ctx) { pocket_check(ctx, l, tiles, launch, 12, None, POCKET_SECS, false, None).trapped } else { 0 };
-    Assess { check, pick, dead, unreached, unlock_open, trapped }
+    Assess { check, pick, dead, unreached, unlock_open, trapped, unreached_names, unlock_names }
 }
 
 /// Keep the current layout instead of the search's best? When the best does not rank above it (Assess::rank; a tie
@@ -95,7 +104,7 @@ mod tests {
     use super::*;
 
     fn a(check: f64, dead: usize, trapped: usize) -> Assess {
-        Assess { check, pick: check, dead, unreached: 0, unlock_open: 0, trapped }
+        Assess { check, pick: check, dead, unreached: 0, unlock_open: 0, trapped, unreached_names: vec![], unlock_names: vec![] }
     }
 
     /// The best check score wins, whatever rules either breaks, except that a layout leaving a build site unreached or
@@ -118,6 +127,11 @@ mod tests {
         assert!(keep_current(&a(500.0, 0, 0), &open));
         assert!(!keep_current(&unbuilt, &a(500.0, 0, 0)));
         assert!(!keep_current(&unbuilt, &open));
+        // never a layout reaching fewer build sites than the current one, however much better its check (fortstart, 4 Dec)
+        let two = Assess { unreached: 2, ..a(500.0, 0, 0) };
+        let three = Assess { unreached: 3, ..a(90000.0, 0, 0) };
+        assert!(keep_current(&two, &three));
+        assert!(!keep_current(&three, &two));
         // a best whose check a trapped worker lifts is ranked without the lift (layout.assess check_pick)
         let lifted = Assess { pick: 450.0, ..a(520.0, 0, 0) };
         assert!(keep_current(&a(500.0, 0, 0), &lifted));

@@ -117,9 +117,10 @@ pub struct Tune {
 /// 4 build sites; moved into the free block next to them the 64-run check rose by +2,694, and the search's own score
 /// agreed, but a random single move almost never draws "the Fortress into that block"). `fort`: the active Iron
 /// Fortress's index (seeds::fortress_of); `p`: the share of trial moves that put it on a random free spot whose range
-/// covers every open build site (drawn only while some site is out of its range, so a town where it already covers
-/// them searches exactly as before); `start`: at the start, the best of up to this many such spots (nearest the sites
-/// first) replaces the start's when it scores higher.
+/// covers every open build site, or when no spot can (sites spread wider than its range: his six upgrades of 4 Dec
+/// 18:1x spanned 17 tiles), as many as any spot covers, and more than it covers now (drawn only while some site is out
+/// of its range, so a town where it already covers them searches exactly as before); `start`: at the start, the best
+/// of up to this many such spots (nearest the sites first) replaces the start's when it scores higher.
 #[derive(Clone, Debug)]
 pub struct FortMove {
     pub fort: usize,
@@ -626,8 +627,10 @@ pub fn anneal<'s>(
         }
     };
     keep_clean(scorer.as_ref(), &cur, cur_s, &launch);
-    // FORTRESS TO THE SITES (FortMove): the open build sites, whether the Fortress covers them all, and the free spots
-    // (every cell a tile and empty, or its own) where it would cover them all
+    // FORTRESS TO THE SITES (FortMove): the open build sites, how many the Fortress covers, and the free spots (every
+    // cell a tile and empty, or its own) where it would cover the most of them: all when some spot can, else as many
+    // as any spot can (4 Dec 18:1x: his six upgrades spanned x 0..17, no spot covered all six, and the move never
+    // fired at all)
     let fort = opts.fort.clone().filter(|fm| fm.fort < cur.len() && mov_t[fm.fort]);
     let fsites: Vec<usize> = if fort.is_some() {
         // (an upgrading Fortress is not its own site: it cannot bounce build points into itself; layout.py's
@@ -637,13 +640,16 @@ pub fn anneal<'s>(
     } else {
         Vec::new()
     };
-    let covers = |cur: &[Bld], f: usize| fsites.iter().all(|&s| in_range(gd, &cur[f], &cur[s]));
+    let covered = |cur: &[Bld], fb: &Bld| fsites.iter().filter(|&&s| in_range(gd, fb, &cur[s])).count();
+    let covers = |cur: &[Bld], f: usize| covered(cur, &cur[f]) == fsites.len();
+    // the spots covering more open sites than the Fortress covers now, keeping only those that cover the most
     let fort_spots = |cur: &[Bld],
                       owner: &[i32],
                       mask: &mut dyn FnMut(usize, i64, i64, i64) -> Option<Rc<Vec<usize>>>,
                       f: usize|
      -> Vec<(i64, i64, i64)> {
         let mut out = Vec::new();
+        let mut most = covered(cur, &cur[f]) + 1;
         let mut fb = cur[f].clone();
         for &k in &tl {
             let (x, y) = (tx(k), ty(k));
@@ -658,7 +664,12 @@ pub fn anneal<'s>(
                 fb.x = x;
                 fb.y = y;
                 fb.rot = r;
-                if fsites.iter().all(|&s| in_range(gd, &fb, &cur[s])) {
+                let c = covered(cur, &fb);
+                if c > most {
+                    most = c;
+                    out.clear();
+                }
+                if c == most {
                     out.push((x, y, r));
                 }
             }
@@ -960,7 +971,8 @@ pub fn anneal<'s>(
         // one piece; drawn only when ruin is on, so the loop without it is unchanged
         let mut rr: Option<Vec<(usize, i64, i64, i64)>> = None;
         let mut rr_kind = 0usize;
-        // FortMove: the Fortress onto a free spot covering every open site (drawn only while one is out of its range)
+        // FortMove: the Fortress onto a free spot covering the most open sites, all when a spot can and more than it covers
+        // now (drawn only while one is out of its range)
         let mut fmv: Option<Vec<(usize, i64, i64, i64)>> = None;
         // (its own random stream, and a draw with no such spot falls through to the usual move: where it never finds a
         // spot the search runs exactly as without it)

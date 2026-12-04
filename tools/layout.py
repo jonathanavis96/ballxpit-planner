@@ -914,24 +914,6 @@ class FirstBounce:
 
 
 
-def first_hit_launches(fb, L, tiles, launch, step_tiles=0.25, step_deg=1.0, target=None, xr=None):
-    """Every launch on a grid (launch x every step_tiles, aim AIM_MIN_DEG-AIM_MAX_DEG every step_deg: the game
-    clamps the aim to 20-160 degrees, so nothing outside can be launched; the launch's worker order) whose first bounce
-    is a building of the target type. xr: the launch x range (default: the whole bottom row)."""
-    xr = xr or launch_range(tiles)
-    order = launch[2] if len(launch) > 2 else ()
-    out = []
-    x = xr[0]
-    while x <= xr[1] + 1e-9:
-        for k in range(int((AIM_MAX_DEG - AIM_MIN_DEG) / step_deg + 1e-9) + 1):
-            a = fdlibm.radians(AIM_MIN_DEG + k * step_deg)
-            ln = (x, (fdlibm.cos(a), fdlibm.sin(a)), order)
-            if fb.hits(L, ln) == target:
-                out.append(ln)
-        x += step_tiles * TILE
-    return out
-
-
 def fortress_of(L, bmask=None):
     """Index of the Iron Fortress (kBrickHouse) built in this stage whose ability is active (its resident at the
     housing level that turns it on), else None."""
@@ -3137,71 +3119,6 @@ def summary_md(base, best, tiles, launch, steps, launch_best=None, aim_md=""):
 KNOWN_AUTO = ("data/now/*/plan*.json", "data/layout-moves*.json")
 
 
-def scrambled(start, tiles, seed, tries=50):
-    """A random valid layout of start's buildings (each at a random free spot and rotation, in random order), for a
-    search that starts fresh away from both the save and the earlier plans; None if the town is too packed."""
-    rnd = random.Random(seed)
-    tl = sorted(tiles)
-    for _ in range(tries):
-        new = [b.copy() for b in start]
-        occ = set()
-        ok = True
-        for b in rnd.sample(new, len(new)):
-            for _ in range(400):
-                b.x, b.y = rnd.choice(tl)
-                b.rot = rnd.choice(distinct_rots(b.type))
-                cs = b.cells()
-                if all(c in tiles and c not in occ for c in cs):
-                    occ.update(cs)
-                    break
-            else:
-                ok = False
-                break
-        if ok and not validate(new, tiles):
-            return new
-    return None
-
-
-def shuffled(start, tiles, seed, swaps=3000):
-    """A random valid layout reached from start by `swaps` random tries to swap two buildings' places (each in any
-    rotation that fits) or move one to a random free spot: for a town too packed for scrambled()."""
-    rnd = random.Random(seed)
-    L = [b.copy() for b in start]
-    tl = sorted(tiles)
-    occ = {c: b.id for b in L for c in b.cells()}
-    for _ in range(swaps):
-        a = rnd.choice(L)
-        if rnd.random() < 0.3:
-            x, y = rnd.choice(tl)
-            old = (a.x, a.y, a.rot)
-            for c in a.cells():
-                del occ[c]
-            a.x, a.y, a.rot = x, y, rnd.choice(distinct_rots(a.type))
-            if not all(c in tiles and c not in occ for c in a.cells()):
-                a.x, a.y, a.rot = old
-            for c in a.cells():
-                occ[c] = a.id
-            continue
-        b = rnd.choice(L)
-        if a is b:
-            continue
-        pa, pb = (a.x, a.y, a.rot), (b.x, b.y, b.rot)
-        for c in a.cells() + b.cells():
-            del occ[c]
-        a.x, a.y, a.rot = pb[0], pb[1], rnd.choice(distinct_rots(a.type))
-        b.x, b.y, b.rot = pa[0], pa[1], rnd.choice(distinct_rots(b.type))
-        ca, cb = a.cells(), b.cells()
-        if not (all(c in tiles and c not in occ for c in ca) and all(c in tiles and c not in occ for c in cb)
-                and not set(ca) & set(cb)):
-            a.x, a.y, a.rot = pa
-            b.x, b.y, b.rot = pb
-        for c in a.cells():
-            occ[c] = a.id
-        for c in b.cells():
-            occ[c] = b.id
-    return L if not validate(L, tiles) else None
-
-
 START_ROTATION = ("pack", "plan", "pack", "random", "save", "pack")  # mixed_starts' kinds, seed k -> [k % 6]
 
 
@@ -3218,38 +3135,22 @@ def mixed_starts(seeds, known, start, tiles, launch, base=None, log=print):
     save_check = next((r["check"] for r in known if r["path"] == "current (save)"), -math.inf)
     plans = [r for r in known if not r["path"].startswith("current (save)") and r["check"] > save_check]
     out = {}
-    forts = {}
-    fort_ok = base is not None and fortress_of(start) is not None and any(needs_bp(b) and not b.planned
-                                                                          for b in start)
-    np_ = nplan = 0
-    tried = set()
+    nplan = 0
+    # the pack seeds' starts, all from engine-rs at once (clusters.rs PackSeq; base None: no Fortress cluster, as before)
+    n_pack = sum(1 for k in range(len(seeds)) if START_ROTATION[k % len(START_ROTATION)] == "pack")
+    packs = iter(pack_starts(start, tiles, base if base is not None else start, launch, n_pack, no_fort=base is None, log=log))
     for k, sd in enumerate(seeds):
         kind = START_ROTATION[k % len(START_ROTATION)]
         if kind == "pack":
-            r = None
-            while r is None and np_ < 2 * len(PACK_RECIPES):
-                v = np_ % len(PACK_RECIPES)
-                np_ += 1
-                if v in tried or (PACK_RECIPES[v][0] != "save" and not fort_ok):
-                    continue
-                tried.add(v)
-                r = pack_start(start, tiles, base, launch, variant=v, forts=forts, log=log)
-            if r is None and fort_ok:
-                v = len(forts) % 2
-                if v not in forts:
-                    forts[v] = fortress_start(start, tiles, base, launch, variant=v, log=log)
-                r = forts[v]
+            r = next(packs)
             out[sd] = r if r is not None else (start, cur, "the save")
         elif kind == "plan" and plans:
             r = plans[nplan % len(plans)]
             nplan += 1
             out[sd] = (r["layout"], r["launch"], f"earlier plan {r['path']}")
         elif kind == "random":
-            L = scrambled(start, tiles, 7919 * sd, tries=10)
-            what = "random layout"
-            if L is None:
-                L, what = shuffled(start, tiles, 7919 * sd), "random layout (3000 random swaps of the save)"
-            out[sd] = (L, cur, what) if L else (start, cur, "the save (no room for a random layout)")
+            L, what = random_start(start, tiles, base if base is not None else start, launch, sd)
+            out[sd] = (L, cur, what)
         else:
             out[sd] = (start, cur, "the save")
     return out
@@ -4299,63 +4200,6 @@ def _free_spots(b, tiles, occ, ok=None):
     return out
 
 
-def _place_in_range(L, occ, s, members, tiles, fixed, displaced, key=None):
-    """Bring every building of `members` (layout indices, in that order) into range of L[s] (_fortress_arrange,
-    pack_start): one already in range stays; another goes to the free spot in range with the smallest key(Bld there)
-    (default: nearest L[s]'s centre), or, when none is free, to the spot in range whose cells hold the fewest
-    buildings outside `fixed` (those are displaced: added to `displaced`, their cells freed). occ (cell -> index),
-    fixed and displaced are updated in place; each member placed joins `fixed`. Returns False, with the failing
-    member back where it was (or still displaced), when a member has no spot in range."""
-    src = L[s]
-    fx, fy = src.centre()
-
-    def near(b):
-        cx, cy = b.centre()
-        return (cx - fx) ** 2 + (cy - fy) ** 2
-
-    key = key or near
-    for i in members:
-        b = L[i]
-        if i not in displaced and in_range(src, b):
-            fixed.add(i)
-            continue
-        was = i in displaced
-        if not was:
-            for c in b.cells():
-                occ.pop(c, None)
-        else:
-            displaced.remove(i)
-        spots = _free_spots(b, tiles, occ, lambda q: in_range(src, q))
-        if spots:
-            best = min(spots, key=lambda p_: (key(Bld(0, b.type, *p_)), p_))
-            hit = []
-        else:   # displace others: the spot in range whose cells hold the fewest movable buildings
-            best, hit = None, None
-            free_of_fixed = {c: j for c, j in occ.items() if j in fixed}
-            for p_ in _free_spots(b, tiles, free_of_fixed, lambda q: in_range(src, q)):
-                q = Bld(0, b.type, *p_)
-                hs = sorted({occ[c] for c in q.cells() if c in occ})
-                k_ = (len(hs), key(q), p_)
-                if hit is None or k_ < (len(hit), key(Bld(0, b.type, *best)), best):
-                    best, hit = p_, hs
-            if best is None:
-                if was:
-                    displaced.append(i)
-                else:
-                    for c in b.cells():
-                        occ[c] = i
-                return False
-        for j in hit:
-            for c in L[j].cells():
-                occ.pop(c, None)
-            displaced.append(j)
-        b.x, b.y, b.rot = best
-        for c in b.cells():
-            occ[c] = i
-        fixed.add(i)
-    return True
-
-
 def _replace_displaced(L, occ, displaced, tiles):
     """Every displaced building (largest first) to the free spot nearest where it was; False when one does not fit."""
     for j in sorted(displaced, key=lambda k: -len(L[k].cells())):
@@ -4370,37 +4214,6 @@ def _replace_displaced(L, occ, displaced, tiles):
             occ[c] = j
     displaced.clear()
     return True
-
-
-def _fortress_arrange(L, f, pos, sites, tiles):
-    """L with the Iron Fortress L[f] at pos and every build site in `sites` inside its range: a site already in range
-    stays; another goes to the free spot in range nearest the Fortress, or, when none is free, to the spot in range
-    that displaces the fewest other buildings (never the Fortress or a placed site). Displaced buildings then go to
-    the free spot nearest where they were. Returns (layout, sites in range) or None when something does not fit."""
-    L = [b.copy() for b in L]
-    fort = L[f]
-    occ = {c: i for i, b in enumerate(L) for c in b.cells()}
-    for c in fort.cells():
-        del occ[c]
-    fort.x, fort.y, fort.rot = pos
-    if not all(c in tiles for c in fort.cells()):
-        return None
-    fixed = {f}
-    displaced = []
-    for c in fort.cells():
-        j = occ.get(c)
-        if j is not None and j not in displaced:
-            displaced.append(j)
-    for j in displaced:
-        for c in L[j].cells():
-            occ.pop(c, None)
-    for c in fort.cells():
-        occ[c] = f
-    if not _place_in_range(L, occ, f, sorted(sites, key=lambda k: -len(L[k].cells())), tiles, fixed, displaced):
-        return None
-    if not _replace_displaced(L, occ, displaced, tiles) or validate(L, tiles):
-        return None
-    return L, sum(1 for i in sites if in_range(fort, L[i]))
 
 
 DISTRICT_CORNERS = ("br", "right", "tr", "bl")  # district_arrange's corners: bottom right, right side, top right, ...
@@ -4582,7 +4395,7 @@ def district_start(start, tiles, base, launch, variant=0, log=print):
     """A district start for the seed rotation (the maintainer's variant, 3 Dec): the district group (district_group) in one
     block at DISTRICT_CORNERS[variant], then the Iron Fortress hub (when its ability is active and the town has build
     sites: the Fortress where it stands or at the fortress_start spot, every build site that fits in its range,
-    _fortress_arrange), the resource tiles that broke the range rule packed round their harvesters (pack_layout
+    hub_arrange), the resource tiles that broke the range rule packed round their harvesters (pack_layout
     "broken"), and the launch re-tuned (best_launch). Returns (layout, launch, origin text) or None."""
     corner = DISTRICT_CORNERS[variant % len(DISTRICT_CORNERS)]
     group = district_group(start)
@@ -4610,168 +4423,69 @@ def district_start(start, tiles, base, launch, variant=0, log=print):
     return L, start_launch(ln, tiles), what
 
 
-def harvesters_by_res(L):
-    """{resource: [layout index, ...]}: the harvesters of each resource built in this stage (repair_pairs' rule), the
-    biggest draw (units x weight per second) first, then by index."""
-    bm = model(L)["b"]
-    out = {}
-    for i, b in enumerate(L):
-        h = bm[i].get("harv")
-        if not b.planned and "harvest" in roles(b.type) and h and h[3] > 0 and h[2]:
-            out.setdefault(h[0], []).append(i)
-    for res, hs in out.items():
-        hs.sort(key=lambda i: (-bm[i]["harv"][1] * bm[i]["harv"][3] / bm[i]["harv"][2], i))
-    return out
+# ---------------------------------------------------------------- the Iron Fortress cluster and harvester-pack starts (engine-rs)
+# engine-rs/engine/src/clusters.rs builds them (4 Dec, fortstart: the website's search runs the same code, so both searches
+# start from the same layouts); these ask it through `bxp sim`.
+
+def _start_of(start, a):
+    """A clusters.rs answer {"pos", "launch", "origin"} as (layout, launch, origin), or None."""
+    if not a:
+        return None
+    L = []
+    for b, (x, y, rot) in zip(start, a["pos"]):
+        q = b.copy()
+        q.x, q.y, q.rot = x, y, rot
+        L.append(q)
+    return L, _launch_of(a["launch"]), a["origin"]
 
 
-PACK_RECIPES = (  # (base, mode, spot order) per pack_start variant; mixed_starts skips one whose base is missing
-    ("fort0", "all", "near"), ("fort1", "broken", "rows"), ("save", "all", "rows"),
-    ("fort0", "broken", "rows"), ("save", "broken", "near"), ("fort1", "all", "near"))
+def pack_starts(start, tiles, base, launch, n, no_fort=False, log=print):
+    """The n "pack" seeds' starts in turn (clusters.rs PackSeq, as mixed_starts' pack branch: the next harvester-pack recipe
+    whose base exists, else an Iron Fortress cluster; no_fort: no Fortress cluster at all): [(layout, launch, origin) or
+    None (the save)]."""
+    if n <= 0:
+        return []
+    a = _score_ask("pack_starts", start, tiles, base, launch, n=n, no_fort=no_fort)
+    for line in a.get("log") or []:
+        log(line)
+    return [_start_of(start, r) for r in a["starts"]]
+
+
+def one_search_seeds(n, scripted):
+    """The one search's first n seeds (engine-rs onesearch.rs, the website's too): [{"kind", "variant", "hand"}]."""
+    return _score_ask("one_search_seeds", [], [], [], launch_params(), n=n, scripted=scripted)["seeds"]
+
+
+def pack_start(start, tiles, base, launch, variant, log=print):
+    """Harvester-pack recipe `variant` (clusters.rs PackSeq::pack): (layout, launch, origin) or None."""
+    a = _score_ask("pack_start", start, tiles, base, launch, variant=variant)
+    for line in a.get("log") or []:
+        log(line)
+    return _start_of(start, a["start"])
+
+
+def random_start(start, tiles, base, launch, sd):
+    """mixed_starts' "random" seed sd (clusters.rs random_start: scrambled, else 3000 random swaps of the save, Python's
+    random.Random(7919 x sd) draw for draw): (layout, origin)."""
+    a = _score_ask("random_start", start, tiles, base, launch, seed=sd)
+    return _start_of(start, {"pos": a["pos"], "launch": None, "origin": a["origin"]})[0], a["origin"]
+
+
+def fortress_start(start, tiles, base, launch, variant=0, log=print):
+    """The variant-th Iron Fortress cluster start (clusters.rs fortress_start): (layout, launch, origin) or None."""
+    a = _score_ask("fortress_start", start, tiles, base, launch, variant=variant)
+    for line in a.get("log") or []:
+        log(line)
+    return _start_of(start, a["start"])
 
 
 def pack_layout(L0, tiles, mode="all", order="near", fixed=()):
-    """L0 with its resource tiles packed round their harvesters (3 Dec: "farms having all the things around
-    the farm you can fit, at least eight", "you can put them in a row so the harvest catches it"). Harvesters and
-    `fixed` stay put. mode "broken": only the tiles out of every harvester's range move, each into range of its
-    resource's main harvester (the biggest draw), else of another; "all": every tile not in its main harvester's
-    range moves there while room can be made, the rest as "broken". Spot order "near": nearest the harvester's centre;
-    "rows": the harvester's own rows first (|dy|, then |dx|), so the tiles line up along the bounce path. A spot is
-    free cells first, else the one displacing the fewest other buildings, which then go to the free spot nearest
-    where they were. Returns (layout, tiles moved, tiles still out of range) or None when nothing fits."""
-    L = [b.copy() for b in L0]
-    occ = {c: i for i, b in enumerate(L) for c in b.cells()}
-    hb = harvesters_by_res(L)
-    fixed = set(fixed) | {h for hs in hb.values() for h in hs}
-    displaced = []
-
-    def keyf(h):
-        hx, hy = L[h].centre()
-        if order == "rows":
-            return lambda q: (abs(q.centre()[1] - hy), abs(q.centre()[0] - hx))
-        return lambda q: (q.centre()[0] - hx) ** 2 + (q.centre()[1] - hy) ** 2
-
-    moved = 0
-    for res in sorted(hb):
-        hs = hb[res]
-        ts = [t for t, b in enumerate(L) if not b.planned and roles(b.type).get("resource") == res and t not in fixed]
-        if mode == "all":
-            for t in ts:
-                if in_range(L[hs[0]], L[t]):
-                    fixed.add(t)
-            for t in ts:
-                if t in fixed:
-                    continue
-                before = L[t].pos()
-                if _place_in_range(L, occ, hs[0], [t], tiles, fixed, displaced, keyf(hs[0])):
-                    moved += L[t].pos() != before
-        for t in ts:
-            if t in fixed and t not in displaced:
-                continue
-            if any(in_range(L[h], L[t]) for h in hs) and t not in displaced:
-                fixed.add(t)
-                continue
-            before = L[t].pos()
-            for h in hs:
-                if _place_in_range(L, occ, h, [t], tiles, fixed, displaced, keyf(h)):
-                    moved += L[t].pos() != before
-                    break
-    if not _replace_displaced(L, occ, displaced, tiles) or validate(L, tiles):
+    """L0 with its resource tiles packed round their harvesters (clusters.rs pack_layout): (layout, tiles moved, tiles still
+    out of range) or None."""
+    a = _score_ask("pack_layout", L0, tiles, L0, launch_params(), mode=mode, order=order, fixed=sorted(fixed))
+    if not a.get("pos"):
         return None
-    left = [t for t, hs in repair_pairs(L) if not any(in_range(L[h], L[t]) for h in hs)]
-    return L, moved, left
-
-
-def pack_start(start, tiles, base, launch, variant=0, forts=None, log=print):
-    """The variant-th harvester-pack start (PACK_RECIPES): its base layout (an Iron Fortress cluster from
-    fortress_start, `forts` caches them by variant, or the save) with pack_layout applied (the Fortress and the build
-    sites in its range stay). Returns (layout, launch, origin text) or None when the recipe's base is missing or
-    nothing fits."""
-    if not repair_pairs(start):
-        return None
-    forts = {} if forts is None else forts
-    bname, mode, order = PACK_RECIPES[variant % len(PACK_RECIPES)]
-    if bname == "save":
-        L0, ln, what = start, start_launch(launch, tiles), "the save"
-        fixed = ()
-    else:
-        v = int(bname[-1])
-        if v not in forts:
-            forts[v] = fortress_start(start, tiles, base, launch, variant=v, log=log)
-        if forts[v] is None:
-            return None
-        L0, ln, what = forts[v]
-        f = fortress_of(L0)
-        fixed = {f} | {i for i, b in enumerate(L0) if needs_bp(b) and not b.planned and in_range(L0[f], b)}
-    r = pack_layout(L0, tiles, mode, order, fixed)
-    if r is None:
-        log(f"pack start {variant}: no room to pack the resource tiles round their harvesters on {what}")
-        return None
-    L, moved, left = r
-    log(f"pack start {variant}: {what}, {moved} resource tiles packed round their harvesters ({mode}, {order})"
-        + ("; still out of range: " + ", ".join(f"{L[t].name} #{L[t].id}" for t in left) if left else
-           "; every tile in a harvester's range"))
-    return L, start_launch(ln, tiles), f"harvester pack {variant} ({mode}, {order}) on {what}"
-
-
-def fortress_start(start, tiles, base, launch, variant=0, top=6, log=print):
-    """A structured start for the seed rotation when the Iron Fortress's ability is active and the town has build
-    sites (2 Dec, harvest 9: the Fortress bounced ~18 times a harvest with only the Shoemaker in range):
-    the Fortress near the launch lane (its spots in the bottom six rows, nearest the saved launch x first), every build
-    site placed inside its range (_fortress_arrange), and the launch that first hits the Fortress (first_hit_launches on a 0.5-tile, 2-degree grid) scoring best; the search does the rest. Of the `top`
-    nearest spots that work, the variant-th best by the search's score (variant 0, 1, ... for different seeds).
-    Returns (layout, launch, origin text) or None."""
-    f = fortress_of(start)
-    sites = [i for i, b in enumerate(start) if not b.planned and needs_bp(b) and i != f]
-    if f is None or not sites:
-        return None
-    launch = full_launch(launch)
-    fb = FirstBounce(start, tiles)
-    fort = start[f]
-    lcol = launch[0] / TILE
-    ys = sorted({y for _, y in tiles})[:6]
-    cands = []
-    for rot in distinct_rots(fort.type):
-        for y in ys:
-            for x in sorted({x for x, _ in tiles}):
-                q = Bld(0, fort.type, x, y, rot)
-                if all(c in tiles for c in q.cells()):
-                    cx, cy = q.centre()
-                    cands.append((abs(cx / TILE - lcol) + 0.5 * cy / TILE, (x, y, rot)))
-    cands.sort()
-    found = []
-    for _, pos in cands:
-        r = _fortress_arrange(start, f, pos, sites, tiles)
-        if r is None or r[1] < len(sites):
-            continue
-        L = r[0]
-        lns = first_hit_launches(fb, L, tiles, launch, step_tiles=0.5, step_deg=2.0, target=fort.type)
-        if not lns:
-            continue
-        found.append((pos, L, lns))
-        if len(found) >= top:
-            break
-    if not found:
-        log("fortress start: no spot near the launch lane takes every build site into range with a launch that "
-            "first hits the Fortress")
-        return None
-    scored = []
-    for pos, L, lns in found:
-        if len(lns) > 40:
-            lns = [lns[round(k * (len(lns) - 1) / 39)] for k in range(40)]
-        best, bs = None, -math.inf
-        for ln in lns:
-            s_ = _score_ask("score", L, tiles, base, ln)["score"]
-            if s_ > bs:
-                best, bs = ln, s_
-        scored.append((bs, pos, L, best))
-    if not scored:
-        return None
-    scored.sort(key=lambda r: -r[0])
-    bs, pos, L, ln = scored[variant % len(scored)]
-    log(f"fortress start {variant}: Iron Fortress #{fort.id} at {pos}, all {len(sites)} build sites in its range, launch "
-        f"x {ln[0]:.2f}, {fdlibm.degrees(fdlibm.atan2(ln[1][1], ln[1][0])):.1f} deg first hits it (score {bs:.1f}; "
-        f"{len(scored)} spots tried)")
-    return L, start_launch(ln, tiles), f"Iron Fortress cluster {variant} (Fortress at {pos[0]},{pos[1]})"
+    return _start_of(L0, {"pos": a["pos"], "launch": None, "origin": ""})[0], a["moved"], a["left"]
 
 
 def default_jobs():
@@ -4972,33 +4686,21 @@ def main():
     ap.add_argument("--screen-z", type=float, default=None, help="screen margin in RMS screen errors (default 2)")
     ap.add_argument("--px-per-tile", type=float, default=None,
                     help="screen pixels per tile in the harvest view, for the aim report's cursor error (default 78)")
-    ap.add_argument("--district-seeds", type=int, default=0, metavar="N",
-                    help="start N of the seeds that would start from the save from a district start instead (the "
-                         "inert buildings in one block at a corner, the Iron Fortress hub, tiles packed, launch "
-                         "re-tuned: district_start; corners br, right, tr, bl). Default 0 until tools/bench_towns.py "
-                         "shows no town worse")
+    ap.add_argument("--district-seeds", type=int, default=None, metavar="N",
+                    help="retired (4 Dec): the one search's seed list decides every seed's start (engine-rs onesearch.rs, notes/start-order.md); accepted and ignored")
     ap.add_argument("--strategy-seeds", action="store_true",
                     help="engine-rs's seed source (engine-rs/engine/src/seeds.rs) picks each seed's start and launch "
                          "(bxp caps strategy_seeds; with an older bxp a note and the usual starts)")
-    ap.add_argument("--funnel-seeds", type=int, default=FUNNEL_SEEDS_DEFAULT, metavar="N",
-                    help="N extra seeds start from a funnel (zones.rs funnel_start): a lane with the Gold Mines at its mouth and "
-                         f"the resource tiles along its walls (default {FUNNEL_SEEDS_DEFAULT}; on top of all the others)")
-    ap.add_argument("--topfree-seeds", type=int, default=TOPFREE_SEEDS_DEFAULT, metavar="N",
-                    help="N extra seeds start from a top block (zones.rs topfree_start): the empty cells gathered along the top "
-                         f"edge, the buildings packed below (default {TOPFREE_SEEDS_DEFAULT}; on top of all the others)")
-    ap.add_argument("--zone-seeds", type=int, default=ZONE_SEEDS_DEFAULT, metavar="N",
-                    help="N extra seeds, after the usual ones, start from a zoned start engine-rs builds from scratch "
-                         "(zones.rs; caps zone_seeds): Fortress lane, harvester fields, one inert block; each gets a "
-                         f"search thread on top of --jobs (default {ZONE_SEEDS_DEFAULT}; 0: the old seed mix only)")
-    ap.add_argument("--polish-seeds", type=int, default=POLISH_SEEDS_DEFAULT, metavar="N",
-                    help="N extra seeds that start from the save's own layout and launch and anneal at a low temperature "
-                         f"(local moves; bxp caps seed_temp), a search thread each on top of --jobs (with --jobs "
-                         f"at every core, as layout-now.sh on the game PC, the zoned and polish seeds' threads share the "
-                         f"cores and each timed seed makes fewer moves; default {POLISH_SEEDS_DEFAULT}; 0: none)")
-    ap.add_argument("--save-starts", type=int, default=SAVE_STARTS_MIN, metavar="N",
-                    help=f"at least N seeds search from the save's own layout, polish seeds included, whatever the "
-                         f"Fortress hub and district seeds take; extra seeds are added when the mix holds fewer "
-                         f"(engine-rs; default {SAVE_STARTS_MIN})")
+    ap.add_argument("--funnel-seeds", type=int, default=None, metavar="N",
+                    help="retired (4 Dec): the one search's seed list decides every seed's start (engine-rs onesearch.rs, notes/start-order.md); accepted and ignored")
+    ap.add_argument("--topfree-seeds", type=int, default=None, metavar="N",
+                    help="retired (4 Dec): the one search's seed list decides every seed's start (engine-rs onesearch.rs, notes/start-order.md); accepted and ignored")
+    ap.add_argument("--zone-seeds", type=int, default=None, metavar="N",
+                    help="retired (4 Dec): the one search's seed list decides every seed's start (engine-rs onesearch.rs, notes/start-order.md); accepted and ignored")
+    ap.add_argument("--polish-seeds", type=int, default=None, metavar="N",
+                    help="retired (4 Dec): the one search's seed list decides every seed's start (engine-rs onesearch.rs, notes/start-order.md); accepted and ignored")
+    ap.add_argument("--save-starts", type=int, default=None, metavar="N",
+                    help="retired (4 Dec): the one search's seed list decides every seed's start (engine-rs onesearch.rs, notes/start-order.md); accepted and ignored")
     ap.add_argument("--scripted-runs", type=int, default=None, metavar="N",
                     help="simulated harvests per evaluation of the search's score in scripted aim (economy opts "
                          "scripted_runs, default 8; the noise study, 3 Dec)")
@@ -5229,104 +4931,48 @@ def main():
     else:
         runs = a.restarts if a.restarts > 1 or a.jobs <= 1 else a.jobs
         seeds = [a.seed + k for k in range(runs)]
-        mix = mixed_starts(seeds, known, start, tiles, launch, base) if known else {}
-        starts = {sd: (L, ln) for sd, (L, ln, _) in mix.items()}
-        # 3 Dec: the script can do anything a player can and aim precisely, so a scripted plan is never
-        # below the human-aim one: in scripted aim the last seed searches in human aim, and its bests are assessed
-        # (and picked from) in scripted aim with the rest
+        # ONE seed list for this search and the website's (Director, 4 Dec 21:5x; engine-rs onesearch.rs): the kinds of start
+        # in the order of their wins, cut at --jobs searches, each starting and moving as onesearch.rs says
         aims = {}
-        if aim_mode() == "scripted" and not a.bench:
-            if len(seeds) < 2:
-                seeds.append(seeds[-1] + 1)
-                if known:
-                    mix = mixed_starts(seeds, known, start, tiles, launch, base)
-                    starts = {sd: (L, ln) for sd, (L, ln, _) in mix.items()}
-            aims[seeds[-1]] = "human"
-        # at least SAVE_STARTS_MIN seeds search from the player's own layout (director 21:5x, 3 Dec: on the 21:29 save
-        # the hub seeds took 2 save starts and --district-seeds 4 the other 3, so none did): the polish seeds count
-        # (they are extra, so nothing takes them); without them the last save starts stay with the save
-        polish_n = a.polish_seeds if not STRATEGY_SEEDS and not a.bench else 0
-        save_sd = [sd for sd in seeds if sd not in aims and mix.get(sd, (0, 0, ""))[2] == "the save"]
-        takeable = save_sd[:max(0, len(save_sd) - max(0, a.save_starts - max(polish_n, 0)))]
+        mix, starts = {}, {}
         HUB_SEEDS.clear()
-        if (not STRATEGY_SEEDS and fortress_of(start) is not None
-                and any(needs_bp(b) and not b.planned for b in start) and rust_caps().get("named_seeds")):
-            for sd in takeable[:2]:
-                HUB_SEEDS[sd] = "hub"
-                mix[sd] = (start, mix[sd][1], f"Iron Fortress hub {len(HUB_SEEDS) - 1} (engine-rs seeds.rs; the save if it "
-                                              "does not fit)")
-        if a.district_seeds and known:  # district starts (the maintainer's variant, 3 Dec) on seeds that start from the save
-            dist_sd = [sd for sd in takeable if sd not in HUB_SEEDS][:a.district_seeds]
-            if len(dist_sd) < a.district_seeds:
-                print(f"note: --district-seeds {a.district_seeds}: only {len(dist_sd)} seeds start from districts: "
-                      f"{len(save_sd)} seeds would start from the save, the Fortress hub took {len(HUB_SEEDS)} and "
-                      f"--save-starts kept {len(save_sd) - len(takeable)} with the save", flush=True)
-            for k, sd in enumerate(dist_sd):
-                r_ = district_start(start, tiles, base, launch, variant=k, log=lambda m: print(m, flush=True))
-                if r_ is not None:
-                    mix[sd] = r_
-                    starts[sd] = (r_[0], r_[1])
         ZONE_SEEDS.clear()
-        if not STRATEGY_SEEDS and not a.bench and a.zone_seeds > 0 and rust_caps().get("zone_seeds"):
-            # extra seeds after the old mix's (zones2, 3 Dec): replacing the save seeds lost town-1741-reference and
-            # pickbest; added on top, every old seed searches exactly as before, so the final pick (a best over all
-            # rows) never has fewer candidates than the old mix had
-            nxt = max(seeds) + 1
-            for k in range(a.zone_seeds):
-                sd = nxt + k
-                seeds.append(sd)
-                ZONE_SEEDS[sd] = "zone"
-                mix[sd] = (start, start_launch(launch, tiles),
-                           f"zoned start {k} (engine-rs zones.rs; the save if it does not fit)")
-                starts[sd] = (mix[sd][0], mix[sd][1])
-        elif a.zone_seeds > 0 and not STRATEGY_SEEDS and not a.bench:
-            print("note: --zone-seeds: this bxp has no zoned starts (caps zone_seeds); "
-                  "the seeds start as before", flush=True)
-        if not STRATEGY_SEEDS and not a.bench and a.funnel_seeds > 0 and rust_caps().get("funnel_seeds"):
-            nxt = max(seeds) + 1
-            for k in range(a.funnel_seeds):
-                sd = nxt + k
-                seeds.append(sd)
-                ZONE_SEEDS[sd] = "funnel"
-                mix[sd] = (start, start_launch(launch, tiles), f"funnel start {k} (engine-rs zones.rs; the save if it does not fit)")
-                starts[sd] = (mix[sd][0], mix[sd][1])
-        if not STRATEGY_SEEDS and not a.bench and a.topfree_seeds > 0 and rust_caps().get("topfree_seeds"):
-            nxt = max(seeds) + 1
-            for k in range(a.topfree_seeds):
-                sd = nxt + k
-                seeds.append(sd)
-                ZONE_SEEDS[sd] = "topfree"
-                mix[sd] = (start, start_launch(launch, tiles), f"top block start {k} (engine-rs zones.rs: the empty cells along the top; "
-                                                        f"the save if it does not fit)")
-                starts[sd] = (mix[sd][0], mix[sd][1])
         POLISH_SEEDS.clear()
-        if not STRATEGY_SEEDS and not a.bench and a.polish_seeds > 0:
-            # extra seeds after the others: the save's own layout and launch, annealed at a low temperature; every other
-            # seed searches exactly as before (the final pick ranks a superset)
-            t0 = max(a.polish_temp, POLISH_TEMP[1])
-            nxt = max(seeds) + 1
-            for k in range(a.polish_seeds):
-                sd = nxt + k
-                seeds.append(sd)
-                POLISH_SEEDS[sd] = (t0, POLISH_TEMP[1])
-                mix[sd] = (start, start_launch(launch, tiles), f"the save, polished (local moves at temperature {t0:g} down to "
-                                                        f"{POLISH_TEMP[1]:g}; polish seed {k})")
-                starts[sd] = (mix[sd][0], mix[sd][1])
-            if not rust_caps().get("seed_temp"):
-                print("note: --polish-seeds: this bxp has no per-seed temperature (caps seed_temp; rebuild it: "
-                      "tools/build_engine.sh); the polish seeds search from the save at the usual temperature", flush=True)
         SAVE_EXTRA.clear()
-        if not STRATEGY_SEEDS and not a.bench:
-            # the floor keeps save starts but the mix can hold fewer than it asks (earlier plans fill the first slots,
-            # few jobs, --polish-seeds 0; review of #120): add extra seeds from the save, each with its own thread
-            have = sum(1 for sd in seeds if sd not in aims and mix.get(sd, (0, 0, ""))[2].startswith("the save"))
-            nxt = max(seeds) + 1
-            for k in range(max(0, a.save_starts - have)):
-                sd = nxt + k
-                seeds.append(sd)
-                SAVE_EXTRA.add(sd)
-                mix[sd] = (start, start_launch(launch, tiles), f"the save (extra seed {k}: --save-starts {a.save_starts})")
+        cur = start_launch(launch, tiles)
+        # --bench measures the search's speed: every seed from the save, as before (no named, polish or hand-aim seeds)
+        plan = (one_search_seeds(len(seeds), aim_mode() == "scripted") if not a.bench
+                else [{"kind": "save", "variant": 0, "hand": False}] * len(seeds))
+        named = {"hub": HUB_SEEDS, "zone": ZONE_SEEDS, "funnel": ZONE_SEEDS, "topfree": ZONE_SEEDS}
+        packs = {}
+        for sd, q in zip(seeds, plan):
+            kind, v = q["kind"], q["variant"]
+            if q["hand"]:
+                aims[sd] = "human"
+            if kind in named and not STRATEGY_SEEDS:
+                named[kind][sd] = kind
+                mix[sd] = (start, cur, f"{kind} {v} (engine-rs; the save if it does not fit)")
+            elif kind == "polish" and not STRATEGY_SEEDS:
+                t0 = max(a.polish_temp, POLISH_TEMP[1])
+                POLISH_SEEDS[sd] = (t0, POLISH_TEMP[1])
+                mix[sd] = (start, cur, f"the save, polished (local moves at temperature {t0:g} down to {POLISH_TEMP[1]:g}; "
+                                       f"polish seed {v})")
+            elif kind == "pack" and base is not None:
+                r_ = pack_start(start, tiles, base, launch, v, log=lambda m: print(m, flush=True))
+                mix[sd] = r_ if r_ is not None else (start, cur, "the save")
+            elif kind == "cluster" and base is not None:
+                if v not in packs:
+                    packs[v] = fortress_start(start, tiles, base, launch, variant=v, log=lambda m: print(m, flush=True))
+                mix[sd] = packs[v] if packs[v] is not None else (start, cur, "the save")
+            elif kind == "random":
+                L_, what = random_start(start, tiles, base if base is not None else start, launch, sd)
+                mix[sd] = (L_, cur, what)
+            else:
+                mix[sd] = (start, cur, "the save")
+            if kind not in named or STRATEGY_SEEDS:
                 starts[sd] = (mix[sd][0], mix[sd][1])
+        if HUB_SEEDS and not rust_caps().get("named_seeds"):
+            raise SystemExit("NO PLAN: this bxp has no named seeds (caps named_seeds): rebuild it (tools/build_engine.sh)")
         if ONE_RUN["on"]:
             stock = (f"the stock projected for the coming harvest ({LAUNCH_AT['secs']} s after the save, {LAUNCH_AT['offline']} of "
                      f"them closed)" if ONE_RUN["written"] and LAUNCH_AT and rust_caps().get("launch_stock") else
@@ -5348,8 +4994,7 @@ def main():
             print(f"seed {sd} starts from {mix[sd][2]}", flush=True)
         if not STRATEGY_SEEDS:  # (with strategy seeds every start comes from bxp's seed source)
             n_save = sum(1 for sd in seeds if sd not in aims and mix.get(sd, (0, 0, ""))[2].startswith("the save"))
-            print(f"seeds from the save's own layout: {n_save}, not counting human-aim seeds (at least {a.save_starts} "
-                  f"wanted)", flush=True)
+            print(f"seeds from the save's own layout: {n_save}, not counting human-aim seeds", flush=True)
         if os.environ.get("LAYOUT_STARTS_ONLY"):  # scripts/test-save-starts.sh: the seeds' starts, no search
             return
         stage_time("search starts")

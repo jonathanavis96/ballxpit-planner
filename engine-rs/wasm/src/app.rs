@@ -243,7 +243,7 @@ impl WasmEngine {
         let base = blds_of(base_json)?;
         let a = bxp_engine::keep::assess(&c.ctx, &l, &c.tiles, &base, &c.ctx.launch);
         let r = a.rank();
-        Ok(json!({"rank": [r.0, r.1, r.2], "text": a.text()}).to_string())
+        Ok(json!({"rank": [r.0, r.1, r.2], "text": a.text(), "leaves": {"sites": a.unreached_names, "unlocks": a.unlock_names}}).to_string())
     }
 
     /// moveOrder(town, blds, base, budgetMs): the order of moves the game can follow from base to blds (order.rs), found

@@ -37,7 +37,10 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NAMES = {"run_py", "run_c", "PackBuilder", "StockDraws", "StageHarvest", "FastScore", "mini_harvest", "harvest_core", "hs_run",
-         "_search_reference", "_search_job", "search_relayout", "simulate_harvest", "py_harvest", "harvest_py"}
+         "_search_reference", "_search_job", "search_relayout", "simulate_harvest", "py_harvest", "harvest_py",
+         # the search's starts, engine-rs clusters.rs since 4 Dec (fortstart): layout.py asks for them
+         "_fortress_arrange", "_place_in_range", "first_hit_launches", "scrambled", "_py_pack_layout", "_py_pack_start",
+         "_py_fortress_start"}
 MODULES = {"harvest_core", "bench_engines", "replace_study", "replace_study2", "wood_study3"}
 SCORERS = {"evaluate", "derive_values", "rates_per_hour", "raw_score", "rule_terms", "site_penalty", "wheat_penalty", "dead_penalty",
            "site_job_penalty", "structure_value", "harvest_fn", "hut_runs", "hut_proxy", "score_upgrade", "score_build",

@@ -375,6 +375,13 @@ export function backToResult() {
 
 /** The editor holds exactly what using this result put there: Optimise's actions then only go on to Apply or the Town,
  *  without putting it into the editor again (an extra undo step over the same layout). */
+/** What the layout in the editor leaves unbuilt by the check of the search that found it (SearchResult.leaves): the
+ *  result shown, else the one in use while the editor still holds it; null for a layout from anywhere else. */
+export const layoutLeaves = computed(() => {
+  const p = proposal.value ?? (taken.value && resultInUse(taken.value.p) ? taken.value.p : null);
+  return p?.leaves ?? null;
+});
+
 export function resultInUse(p: SearchResult | null): boolean {
   return !!p && !proposal.value && taken.value?.p === p && sameSnap({ layout: layout.value, planned: planned.value, tuned: tuned.value }, taken.value.now);
 }

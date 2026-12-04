@@ -867,8 +867,9 @@ fn search_opts(args: &[String], o: ScoreOpts, seed: u32) -> SearchOpts {
         plan_iters: opt(args, "--plan-iters").map(|v| pi(v) as u64),
         wall_seconds: None,
         plan_wall_seconds: None,
-        // --mix: the variety of starts and moves the website's searches have (layout.rs mix_of), one per --jobs search
+        // --mix: the one search's seeds as the website runs them (onesearch.rs), --jobs base searches and the extra seeds
         mix: if has(args, "--mix") { Some((seed - pi(opt_or(args, "--seed", "1")) as u32) as usize) } else { None },
+        mix_base: opt(args, "--jobs").map(|j| pi(j).max(1) as usize),
         tune_launch: true,
         aim_report: true,
         abort: None,
@@ -910,14 +911,16 @@ fn cmd_search(args: &[String]) -> i32 {
         )
         .unwrap()
     };
-    // --jobs N: N searches (seeds seed..seed+N-1) on N threads, like layout.py --jobs; the best one is reported
-    let runs: Vec<lay::SearchRun> = if jobs > 1 {
+    // --jobs N: N searches (seeds seed..seed+N-1) on N threads, like layout.py --jobs; the best one is reported. With --mix
+    // the one search's first N seeds (onesearch.rs), a thread each
+    let n = jobs;
+    let runs: Vec<lay::SearchRun> = if n > 1 {
         use rayon::prelude::*;
         rayon::ThreadPoolBuilder::new()
-            .num_threads(jobs)
+            .num_threads(n)
             .build()
             .unwrap()
-            .install(|| (0..jobs as u32).into_par_iter().map(|k| run(seed + k)).collect())
+            .install(|| (0..n as u32).into_par_iter().map(|k| run(seed + k)).collect())
     } else {
         vec![run(seed)]
     };
@@ -1374,6 +1377,7 @@ fn cmd_bench(args: &[String]) -> i32 {
         wall_seconds: None,
         plan_wall_seconds: None,
         mix: None,
+        mix_base: None,
         tune_launch: true,
         aim_report: false,
         abort: None,

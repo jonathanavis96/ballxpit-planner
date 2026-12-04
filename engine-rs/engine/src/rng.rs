@@ -156,6 +156,35 @@ impl Rng {
         a + (b - a) * self.random()
     }
 
+    /// Python's sample(range(n), n): a permutation of 0..n as CPython draws it (the pool method while n fits its set
+    /// size, 21 + 4 ** ceil(log(3n, 4)) for n > 5, else the selected-set method).
+    pub fn sample_all(&mut self, n: usize) -> Vec<usize> {
+        let mut setsize = 21usize;
+        if n > 5 {
+            setsize += 4usize.pow((((n * 3) as f64).ln() / 4f64.ln()).ceil() as u32);
+        }
+        let mut out = Vec::with_capacity(n);
+        if n <= setsize {
+            let mut pool: Vec<usize> = (0..n).collect();
+            for i in 0..n {
+                let j = self.index(n - i);
+                out.push(pool[j]);
+                pool[j] = pool[n - i - 1];
+            }
+        } else {
+            let mut seen = vec![false; n];
+            for _ in 0..n {
+                let mut j = self.index(n);
+                while seen[j] {
+                    j = self.index(n);
+                }
+                seen[j] = true;
+                out.push(j);
+            }
+        }
+        out
+    }
+
     /// Python's sample(range(n), 2): two distinct indices as CPython draws them (pool method up to n = 21).
     pub fn sample2(&mut self, n: usize) -> (usize, usize) {
         assert!(n >= 2, "sample larger than population");

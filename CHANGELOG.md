@@ -4,6 +4,14 @@ Each helper release is a tag `vX.Y.Z` with `ballxpit-helper.exe` and its SHA-256
 [Releases](https://github.com/jonathanavis96/ballxpit-planner/releases) page; the site is deployed from the same code.
 The helper updates itself, so you only ever need the latest. Newest first.
 
+## v0.2.35 (5 Dec 2026)
+
+- Find a better layout runs the same search as the planner: one search per core, each starting from a kind of layout in
+  proportion to how often that kind has won, including the Iron Fortress cluster and harvester-pack starts.
+- When no spot for the Iron Fortress covers every open site, the search tries the spots that cover the most.
+- The result and Apply say in one line which sites a layout leaves unbuilt, with their names. A layout that builds
+  fewer sites than yours is never offered.
+
 ## v0.2.33 (4 Dec 2026)
 
 - Buy next: the Market's price for stone, wheat and wood is what selling a game day's income pays, day after day.

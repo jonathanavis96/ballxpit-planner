@@ -27,7 +27,7 @@ declare module '@ballxpit/engine-wasm' {
     appEvaluate(town: unknown, L: unknown, base: unknown, opts: unknown): J;
     moveOrder(town: unknown, L: unknown, base: unknown, budgetMs: number): { ok: boolean; steps: J[]; error: string | null; shortest?: boolean };
     stepOrder(before: unknown, after: unknown, budgetMs: number): { ok: boolean; steps: J[]; error: string | null; shortest?: boolean };
-    appAssess(town: unknown, L: unknown, base: unknown, opts: unknown): { rank: [number, number, number]; text: string };
+    appAssess(town: unknown, L: unknown, base: unknown, opts: unknown): { rank: [number, number, number]; text: string; leaves?: { sites: string[]; unlocks: string[] } };
     validateBlds(town: unknown, L: unknown): string[];
     appEcon(town: unknown, opts: unknown): J;
     appHarvestView(town: unknown, L: unknown, base: unknown, opts: unknown, buildAll?: boolean, replay?: string | null): J;
