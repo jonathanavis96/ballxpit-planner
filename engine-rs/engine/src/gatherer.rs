@@ -167,6 +167,7 @@ pub fn hut_runs(gd: &GameData, field: &Field, l: &[Bld], hi: usize, w: &Worker, 
     let p = mini_pack(gd, field, l, hi, w, speed_mult, b0);
     let base = p.held.clone();
     let mut draws = StockDraws::new(seed);
+    draws.median = field.expected;
     let cx = centre(gd, &l[hi]).0;
     let n = field.n;
     let (mut took, mut bnc, mut bpb, mut hit) = (vec![0.0; n], vec![0.0; n], vec![0.0; n], vec![0.0; n]);

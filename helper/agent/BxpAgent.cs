@@ -577,6 +577,7 @@ public static class BxpAgent {
         return null;
       }
       case "mem_probe": return MemProbe(q, r);
+      case "mem_aim": return MemAim(q, r);
       case "mem_trace_start": return MemTraceStart(q, r);
       case "mem_trace_stop": return MemTraceStop(q, r);
       case "rec_start": return RecStart(q, r);
@@ -919,6 +920,10 @@ public static class BxpAgent {
         SetCursorPos(m0.Left + I(1), m0.Top + I(2)); Thread.Sleep(I(3)); PressOk(m0.Left + I(1), m0.Top + I(2), m0);
         mouse_event(2, 0, 0, 0, UIntPtr.Zero); Thread.Sleep(40); mouse_event(4, 0, 0, 0, UIntPtr.Zero); times["tap"] = Now();
       }
+      else if (op == "aim_is") {  // aim_is XBITS YBITS: the game still aims with exactly these float bits, or stop here
+        string why = AimIs(I(1), I(2));
+        if (why != null) { stopped = "aim-changed " + why; break; }
+      }
       else if (op == "click_here") {
         POINT p; GetCursorPos(out p);
         if (p.X != m0.Left + I(1) || p.Y != m0.Top + I(2)) { stopped = "cursor-moved " + (p.X - m0.Left) + " " + (p.Y - m0.Top); break; }
@@ -1221,7 +1226,7 @@ public static class BxpAgent {
       if (run.T != null) run.T.Join(3000);
       if (run.FT != null) run.FT.Join(3000);
     }
-    if (MemH != IntPtr.Zero) { CloseHandle(MemH); MemH = IntPtr.Zero; }
+    if (MemH != IntPtr.Zero) { CloseHandle(MemH); MemH = IntPtr.Zero; AimPl = 0; }
   }
   static long[] ListItems(long list, string itemCls) {  // a List<T>'s items (checked by class name when itemCls)
     int n = BitConverter.ToInt32(MemRead(list + L("list_size"), 4), 0);
@@ -1378,6 +1383,75 @@ public static class BxpAgent {
     }
     r["classes"] = new string[] { "BaseMgr", "BuildingMgr", "TimeMgr", "BuildingInst" };
     return null;
+  }
+
+  // ---- the aim the game will launch with (helper/aimread.py): read-only like the trace, in every helper (4 Dec).
+  // BaseMgr.I.BPlayer (checked to be a BasePlayer) -> _lastAimDir, what LaunchWorkers launches with and writes into
+  // LastHarvestAim, and _mousePos, the cursor's world position that aim was made from: in kMouseKeyboard
+  // BasePlayer.MyUpdate sets both every frame of kAimWorkers (4). Waits until `frames` of the game's own frames in a row
+  // since the call began showed the same aim, so what it returns is settled; answers the raw float bits.
+  static long AimMgr, AimPl;   // BaseMgr and its BasePlayer, as the last mem_aim checked them
+  static byte[] MemAim(Dictionary<string, object> q, Dictionary<string, object> r) {
+    AimMgr = AimPl = 0;
+    MemOpen(q);
+    long bmgr = Singleton("BaseMgr"), tmgr = Singleton("TimeMgr");
+    long pl = Ptr(bmgr + L("BaseMgr_BPlayer"));
+    if (pl == 0) throw new Exception("BaseMgr.BPlayer is null (the town not loaded?)");
+    Expect(pl, "BasePlayer");
+    int oMouse = L("BasePlayer_mousePos"), oAim = L("BasePlayer_lastAimDir"), oTime = L("TimeMgr_gameTime"), oState = L("BaseMgr_CurState");
+    int want = Math.Min(60, Math.Max(1, Int(q, "frames", 3))), tmo = Math.Min(5000, Math.Max(50, Int(q, "timeout_ms", 1500)));
+    byte[] t = new byte[4], m = new byte[12], a = new byte[8], pm = null, pa = null;
+    MemReadInto(tmgr + oTime, t, 4); int last = I(t, 0), seen = 0, same = 0;
+    var sw = Stopwatch.StartNew();
+    while (true) {
+      MemReadInto(tmgr + oTime, t, 4);
+      if (I(t, 0) != last) {   // a new game frame since the last look
+        last = I(t, 0); seen++;
+        int st = I(MemRead(bmgr + oState, 4), 0);
+        if (st != 4) throw new Exception("BaseMgr.CurState is " + st + ", not kAimWorkers (4): the game is not in harvest mode");
+        MemReadInto(pl + oMouse, m, 12); MemReadInto(pl + oAim, a, 8);
+        bool eq = pa != null && I(a, 0) == I(pa, 0) && I(a, 4) == I(pa, 4) && I(m, 0) == I(pm, 0) && I(m, 4) == I(pm, 4) && I(m, 8) == I(pm, 8);
+        same = eq ? same + 1 : 1;
+        pa = (byte[])a.Clone(); pm = (byte[])m.Clone();
+        if (same >= want) break;
+      }
+      if (sw.ElapsedMilliseconds > tmo)
+        throw new Exception("the game's aim did not settle in " + tmo + " ms (" + seen + " frames seen, the same aim in the last " + same + " of " + want + ")");
+      Thread.Sleep(1);
+    }
+    if (Ptr(bmgr + L("BaseMgr_BPlayer")) != pl) throw new Exception("BaseMgr.BPlayer changed while it was read");
+    float ax = F(pa, 0), ay = F(pa, 4);
+    double len = Math.Sqrt((double)ax * ax + (double)ay * ay);
+    if (!(Math.Abs(len - 1) <= 1e-3)) throw new Exception("_lastAimDir (" + Fs(ax) + ", " + Fs(ay) + ") is not a direction: the layout does not fit this game");
+    r["aim_bits"] = new int[] { I(pa, 0), I(pa, 4) };
+    r["aim"] = Fs(ax) + "," + Fs(ay);
+    r["angle_deg"] = Math.Atan2(ay, ax) * 180 / Math.PI;
+    r["mouse_bits"] = new int[] { I(pm, 0), I(pm, 4), I(pm, 8) };
+    // the launcher's world position (BasePlayer's Transform), from which the game aims; absent when it cannot be read
+    if (MemL.ContainsKey("ntf_hierarchy")) {
+      var s = new byte[64]; var xyz = new float[3]; string why = null;
+      try { if (WorldPos(NativeTransform(pl, s, out why), s, xyz)) r["launcher"] = new double[] { xyz[0], xyz[1], xyz[2] }; }
+      catch (Exception e) { why = e.Message; }
+      if (why != null) r["launcher_why"] = why;
+    }
+    var og = Origin(); POINT c; GetCursorPos(out c);
+    r["cursor"] = new int[] { c.X - og.X, c.Y - og.Y };   // as the steps' answer gives it: window pixels in client mode
+    r["frames"] = seen; r["waited_ms"] = sw.Elapsed.TotalMilliseconds; r["game_time"] = F(t, 0);
+    AimMgr = bmgr; AimPl = pl;
+    return null;
+  }
+  // null when the game (as the last mem_aim found it) still aims with these bits in harvest mode, else why not. Reads
+  // only addresses mem_aim checked, and no class names: the trace's threads may be using those.
+  static string AimIs(int bx, int by) {
+    try {
+      if (MemH == IntPtr.Zero || AimPl == 0) return "the aim was not read before";
+      int st = I(MemRead(AimMgr + L("BaseMgr_CurState"), 4), 0);
+      if (st != 4) return "the game left harvest mode (state " + st + ")";
+      if (Ptr(AimMgr + L("BaseMgr_BPlayer")) != AimPl) return "another BasePlayer";
+      var a = MemRead(AimPl + L("BasePlayer_lastAimDir"), 8);
+      if (I(a, 0) != bx || I(a, 4) != by) return "to " + Fs(F(a, 0)) + " " + Fs(F(a, 4));
+      return null;
+    } catch (Exception e) { return "unreadable: " + e.Message; }
   }
 
   static byte[] MemTraceStart(Dictionary<string, object> q, Dictionary<string, object> r) {

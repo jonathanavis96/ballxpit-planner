@@ -114,7 +114,11 @@ impl StageHarvest {
             ce,
             sm,
             builders: FxHashMap::default(),
-            draws: StockDraws::new(0),
+            draws: {
+                let mut d = StockDraws::new(0);
+                d.median = ctx.det();
+                d
+            },
             wheat_all,
             bp_any,
             launch_cache: FxHashMap::default(),
@@ -174,6 +178,7 @@ impl StageHarvest {
     ) -> Rc<Ensemble> {
         let gd = &*ctx.gd;
         let runs = score_runs(ctx);
+        debug_assert_eq!(self.draws.median, ctx.det(), "a StageHarvest is built for one aim mode");
         let sp = aim_spec_of(ctx, None);
         let bkey = self.builder_key(ctx, l, tiles, launch);
         let mut key: Vec<u8> = Vec::with_capacity(256);

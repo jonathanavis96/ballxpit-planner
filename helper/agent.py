@@ -652,6 +652,7 @@ class AgentHost(RemoteHost):
         if v is not None and cursor:
             cursor = list(v.from_native(*cursor))
         return {"log": h.get("log"), "stopped": h.get("stopped"), "cursor": cursor, "shots": shots,
+                "cursor_px": h.get("cursor"),  # in the window's own pixels (helper/aimread.py)
                 "times": h.get("times") or {}}
 
     # --- waits that run on the game PC

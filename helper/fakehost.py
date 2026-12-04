@@ -13,7 +13,7 @@ import struct
 import tempfile
 import zlib
 
-from . import APP_ID
+from . import APP_ID, aimread
 from .host import DEFAULT_WORK_DIR, TMP_SUFFIX, Host, NativeFiles, sha1_bytes
 
 ACCOUNT = "106871801"
@@ -423,11 +423,36 @@ class FakeHost(NativeFiles, Host):
             return png
         return data
 
+    def game_aim(self):
+        """(aim, the cursor's world position, the launcher's) in the pretend game: from its launcher (LastHarvestX of the
+        save) towards the cursor through the harvest calibration, turned by launch_bias_deg (a camera model that is
+        off), the aim as float32 numbers."""
+        import sys
+        from .config import ROOT
+        sys.path.insert(0, os.path.join(ROOT, "tools"))
+        import harvest_aim as ha
+        import harvest_camera as hc
+        import harvest_model as hm
+        import save_layout as sl
+        x, _ = sl.current_launch(_parsed(open(self.meta(), "rb").read()))
+        cal = ha.load_calib()
+        if self.zoom is not None:  # the model's camera of that view (the pan is the job's guard's)
+            cal = hm.view_calib(hm.load_model(), self.zoom, self.rows())
+        elif self.camera is not None:
+            cal = hc.frame_calib(hc.load_camera(), self.camera, cal)
+        g = ha.to_grid(cal, [self.cursor])[0]
+        dx, dy = g[0] - ha.world_to_gx(x), g[1] - ha.LAUNCH_GY
+        n = math.hypot(dx, dy)
+        b = math.radians(self.launch_bias_deg)
+        aim = tuple(aimread.f32(aimread.bits_of(v)) for v in ((dx * math.cos(b) - dy * math.sin(b)) / n,
+                                                              (dx * math.sin(b) + dy * math.cos(b)) / n))
+        y0 = (ha.LAUNCH_GY - 0.5) * ha.TILE
+        return aim, (x + aim[0] * n * ha.TILE, y0 + aim[1] * n * ha.TILE, 0.0), (x, y0, 0.0)
+
     def desktop_steps(self, steps, timeout=300):
         """Harvest-job steps against a pretend screen (self.screen). The pretend game aims from its launcher
         (LastHarvestX of the save) towards the cursor through the harvest calibration, launches on click_here,
         shows the summary after two screenshots, and writes the launch into the save when the summary is closed."""
-        import math
         import sys
         from .config import ROOT
         sys.path.insert(0, os.path.join(ROOT, "tools"))
@@ -507,6 +532,11 @@ class FakeHost(NativeFiles, Host):
                     new, _ = sl.build(data, {}, None, (x, self.launched_aim))
                     with open(self.meta(), "wb") as f:
                         f.write(new)
+            elif op == "aim_is":
+                now = self.game_aim()[0]
+                if [aimread.bits_of(v) for v in now] != [int(st[1]), int(st[2])]:
+                    out["stopped"] = "aim-changed to " + " ".join(f"{v:.9g}" for v in now)
+                    break
             elif op == "click_here":
                 if self.move_before_click:
                     self.cursor = (self.cursor[0] + 3, self.cursor[1])
@@ -514,21 +544,7 @@ class FakeHost(NativeFiles, Host):
                     out["stopped"] = f"cursor-moved {self.cursor[0]} {self.cursor[1]}"
                     break
                 if self.screen == "harvest":
-                    data = open(self.meta(), "rb").read()
-                    x, _ = sl.current_launch(_parsed(data))
-                    import harvest_camera as hc
-                    import harvest_model as hm
-                    cal = ha.load_calib()
-                    if self.zoom is not None:  # the model's camera of that view (the pan is the job's guard's)
-                        cal = hm.view_calib(hm.load_model(), self.zoom, self.rows())
-                    elif self.camera is not None:
-                        cal = hc.frame_calib(hc.load_camera(), self.camera, cal)
-                    g = ha.to_grid(cal, [self.cursor])[0]
-                    dx, dy = g[0] - ha.world_to_gx(x), g[1] - ha.LAUNCH_GY
-                    n = math.hypot(dx, dy)
-                    b = math.radians(self.launch_bias_deg)
-                    self.launched_aim = ((dx * math.cos(b) - dy * math.sin(b)) / n,
-                                         (dx * math.sin(b) + dy * math.cos(b)) / n)
+                    self.launched_aim = self.game_aim()[0]
                     self.screen = "running"
                     self.running_shots = 0
             out["log"].append(" ".join(str(v) for v in st))

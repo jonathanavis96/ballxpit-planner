@@ -176,6 +176,10 @@ is aimed by the camera model when those dots agree with it within 3 sigma or the
 is white and no red dot lies on it: `check.aimed_by` says "bent fit" or "model, N dots agree"), click without moving
 the cursor,
 wait for the summary, close it, and read the launch the game recorded and the resources gathered from the save.
+Before that the job reads, from the running game's memory (read-only: nothing is written or injected), the aim the game
+will launch with at that pixel and its neighbours, keeps the pixel nearest the plan, and clicks only while the game
+still holds exactly that aim (`helper/aimread.py`, on in every helper; `--no-read-aim` / `read_aim: false` turns it off).
+When it cannot be read, for example after a game update, the camera model aims and the job says CAMERA MODEL AIM.
 `dry_run` stops before the click. Desktop steps run as one interactive task per round (`desktop_steps`), in
 game-monitor pixels, with screenshots of that monitor only. Any surprise stops the job before the click; nothing is
 retried in a loop. Details and accuracy: `notes/harvest-aim.md`.

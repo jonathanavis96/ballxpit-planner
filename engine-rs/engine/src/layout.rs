@@ -797,6 +797,7 @@ pub fn search(
                 tune: tune_of(&launch),
                 screen: screen_of(&ctx, so.screen_z),
                 repair: Some(repair_info(&ctx, &l0)),
+                launch_rule: if sim { Some(crate::rules::launch_rule(&ctx, &l0, &tiles, Some(launch.clone()))) } else { None },
                 t0,
                 ruin,
                 ..Default::default()
@@ -886,6 +887,7 @@ pub fn search(
                     tune: tune_of(&launch_best),
                     screen: screen_of(&ctx, so.screen_z),
                     repair: Some(repair_info(&ctx, &best)),
+                    launch_rule: if sim { Some(crate::rules::launch_rule(&ctx, &best, &tiles, Some(launch_best.clone()))) } else { None },
                     ..Default::default()
                 },
                 &mut |p: &AnnealProgress| {

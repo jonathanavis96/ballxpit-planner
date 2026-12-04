@@ -87,8 +87,11 @@ def main(frame=None, out=sys.stdout):
         ha.load_calib()
         missing = missing_files(ref, (ha.CALIB_PATH, ha.BASE_CALIB_PATH, harvest_camera.CAMERA_PATH,
                                       harvest_model.MODEL_PATH))
+        from . import memtrace
         from .agent import AGENT_DIR, AGENT_FILES  # the screen agent the job starts on the player's PC
         missing += [f"helper/agent/{f}" for f in AGENT_FILES if not os.path.exists(os.path.join(AGENT_DIR, f))]
+        # where it reads the game's aim before the click (helper/aimread.py)
+        missing += [] if os.path.exists(memtrace.LAYOUT_PATH) else ["helper/mem_layout.json"]
         if missing:
             rep["missing"] = missing
         rep["windows"] = window_check(ha)

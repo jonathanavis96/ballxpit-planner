@@ -354,6 +354,37 @@ def _cursor_target(calib, x_world, angle_deg, bounds=None, step=0.05, avoid=None
             "free_candidates": len(free) if avoid else None, "alternates": alts}
 
 
+def neighbour_targets(calib, x_world, px, radius, bounds=None, avoid=None):
+    """The pixels within radius of px that the cursor may be put on (as cursor_target's: safe screen, pit floor, off the
+    cells of avoid when px's own cell is), each as a target dict with the angle the model gives it. For the aim read
+    from the game (helper/aimread.py), which hovers the ones whose corrected angle is nearest the plan."""
+    gx0, gy0 = world_to_gx(x_world), LAUNCH_GY
+    bx0, _, bx1, by1 = bounds or (0.0, 0.0, 40.0, 30.0)
+    exp = (calib.get("expected_error_deg") or {}).get("loo_rms")
+    view, safe, panels = gv.current(), safe_box(), ui_boxes()
+
+    def in_pit(g):
+        return bx0 + 0.1 <= g[0] <= bx1 - 0.1 and g[1] <= by1 - 0.1
+
+    g0 = to_grid(calib, [px])[0]
+    home, pit = _on_card(g0, avoid), in_pit(g0)   # a target past the pit's walls (cursor_target, WIDER_FROM) may stay there
+    cx, cy = view.to_native(*px)
+    out = []
+    for i in range(-radius, radius + 1):
+        for j in range(-radius, radius + 1):
+            p = view.from_native(cx + i, cy + j)   # the window's own pixels (whole numbers at 2560 x 1440)
+            if (i == 0 and j == 0) or not _in_box(p, safe) or any(_in_box(p, b) for b in panels):
+                continue
+            g = to_grid(calib, [p])[0]
+            card = _on_card(g, avoid)
+            if (pit and not in_pit(g)) or (card and not home):
+                continue
+            out.append({"px": p, "grid": (float(g[0]), float(g[1])), "on_card": card, "expected_error_deg": exp,
+                        "dist_tiles": float(np.hypot(g[0] - gx0, g[1] - gy0)), "alternates": [],
+                        "angle_at_pixel": math.degrees(math.atan2(g[1] - gy0, g[0] - gx0))})
+    return out
+
+
 def town_bounds(root):
     """Grid bounds (gx0, gy0, gx1, gy1) of the purchased chunks of a parsed save (tools/save_layout.parse)."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

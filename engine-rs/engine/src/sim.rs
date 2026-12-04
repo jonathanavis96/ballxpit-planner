@@ -26,6 +26,9 @@ pub fn sim_mode(ctx: &ScoreCtx) -> bool {
 pub fn aim_spec_of(ctx: &ScoreCtx, mode: Option<AimMode>) -> AimSpec {
     let m = mode.unwrap_or(ctx.aim.get());
     let mut sp = m.spec();
+    if ctx.deterministic && m == AimMode::Scripted {
+        (sp.deg, sp.x) = (0.0, 0.0); // the exact aim
+    }
     if m == AimMode::Human {
         if let Some(d) = ctx.aim_deg.get() {
             sp.deg = d;
@@ -47,6 +50,9 @@ pub fn aim_set(ctx: &ScoreCtx, launch: &Launch, runs: usize, mode: Option<AimMod
 /// layout.score_runs: simulated harvests per evaluation: harvest_runs in human aim, scripted_runs (8) in scripted aim
 /// (save-written launches: x exact, +-0.05 degrees; harvest::SCRIPTED_AIM_DEG).
 pub fn score_runs(ctx: &ScoreCtx) -> usize {
+    if ctx.det() {
+        return 1; // the check too: there is one harvest to check
+    }
     if let Some(c) = ctx.check_runs.get().filter(|c| *c > 0) {
         return c;
     }
@@ -679,7 +685,9 @@ fn lab(ctx: &ScoreCtx, b: &Bld) -> String {
 pub fn harvest_check(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, build_all: bool, runs: usize, seed: i64, mode: Option<AimMode>) -> HarvestCheck {
     let bmask = stage_mask(l, build_all);
     let stage = stage_of(l, &bmask);
-    let field = field_for(ctx, l, tiles, &stage);
+    // the field of the mode checked (deterministic scoring is scripted aim only)
+    let field = with_aim(ctx, mode.unwrap_or(ctx.aim.get()), None, || field_for(ctx, l, tiles, &stage));
+    let runs = if field.expected { 1 } else { runs }; // deterministic scoring: the one harvest the score is
     let crew = stage_crew(ctx, l, &bmask, launch);
     let (ce, sm) = town_bonuses(&ctx.gd, l, Some(&stage));
     let model = stock_model(ctx, l, tiles, build_all);
@@ -703,7 +711,7 @@ pub fn harvest_check(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, 
     let rf = runs as f64;
     for (k, &(lx, [ax, ay])) in launches.iter().enumerate() {
         let mut rr = PyRandom::from_i64(seed * 1000 + k as i64 + 1);
-        let stock = sample_stock(&model, Some(&mut rr));
+        let stock = sample_stock(&model, if field.expected { None } else { Some(&mut rr) });
         for i in 0..n {
             held[i] = match stock.get(&i) {
                 Some(v) => {

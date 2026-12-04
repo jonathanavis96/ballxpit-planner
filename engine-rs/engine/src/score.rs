@@ -86,6 +86,10 @@ pub struct ScoreCtx {
     /// The trap check (EconOpts trap_bounces) applies to the check's harvests too (keep::assess's pick score, as
     /// layout.assess's check_pick: the check without a trapped worker's lift). Default false.
     pub check_trap: Cell<bool>,
+    /// Deterministic scoring (opt-in): one harvest per score and per check, at the exact aim, every frame 1 / fps long,
+    /// each tile's stock at its median, gold by its expected value. Only in scripted aim (det()); human aim is spread
+    /// over its launches as ever. For a harvest launched with a fixed frame time and the aim read before the click.
+    pub deterministic: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -175,18 +179,25 @@ pub fn make_ctx(gd: Arc<GameData>, town: Arc<Town>, o: &CtxOpts) -> ScoreCtx {
         hut_mode: AimMode::Human,
         hut_aim_cache: RefCell::new(FxHashMap::default()),
         check_trap: Cell::new(false),
+        deterministic: false,
     }
 }
 
 impl ScoreCtx {
+    /// Deterministic scoring is on and the aim is scripted.
+    pub fn det(&self) -> bool {
+        self.deterministic && self.aim.get() == AimMode::Scripted
+    }
+
     /// The harvest field options every score and search harvest uses: the staff, the frame rate and its spread.
     pub fn field_opts(&self) -> FieldOpts {
         FieldOpts {
             staff: Some(self.staff.borrow().clone()),
             fps: Some(self.fps),
-            frame_jitter: Some(self.frame_jitter),
-            frame_double: Some(self.frame_double),
-            frame_triple: Some(self.frame_triple),
+            frame_jitter: Some(if self.det() { 0.0 } else { self.frame_jitter }),
+            frame_double: Some(if self.det() { 0.0 } else { self.frame_double }),
+            frame_triple: Some(if self.det() { 0.0 } else { self.frame_triple }),
+            expected: self.det(),
             exact_f32: self.wedge,
             wedge: self.wedge,
             ..Default::default()

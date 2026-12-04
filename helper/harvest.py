@@ -38,6 +38,12 @@ Steps (each one is a job step; any failure stops the job before the launch click
      held to the save's within the camera's error, so a short first leg does not trade x for the angle; the bounce
      line turns with the aim. A read that fails for want of dots gets one more look from the next pixel on the ray
      (aim-retry.png). Without a simulator town it reads the first straight segment only (detect / check);
+  6c. the game's own aim (helper/aimread.py; on in every helper): before the preview is checked, the pixel and some
+     neighbours are hovered and the aim the game would launch with is read from its memory (read-only); the pixel whose
+     read aim is nearest the plan is kept, its exact float aim recorded (result.aim_read), the plan re-forecast at it
+     (clearly worse than the plan's: other neighbours, else refused), and the click goes out only while the game still
+     holds those float bits. When it cannot be read (a game update moved the layout, no agent, --no-read-aim) the
+     camera model aims, and the aim step says CAMERA MODEL AIM and why (result.aim_by);
   7. (--dry-run stops here) launch: start the recording (remote mode), click without moving the cursor (the click is
      skipped if the cursor moved since the check);
   8. summary: wait for the dialog, keep the "A Bountiful Harvest" summary, close it and any unlock notices;
@@ -56,7 +62,7 @@ import sys
 import threading
 import time
 
-from . import engine, pause
+from . import aimread, engine, pause
 from .config import FROZEN, HOME_DIR, ROOT
 from .host import HostError, sha1_bytes
 
@@ -84,6 +90,8 @@ DEFAULTS = {
     "apply_layout": False,   # also write the plan's building positions when the town differs
     "any_order": False,      # launch even when the game's worker order differs from the plan's
     "model_aim": False,      # no readable preview line: launch on the camera model alone (save mode only)
+    "read_aim": True,        # read the aim the game will launch with before the click (helper/aimread.py); the camera
+                             # model aims when it is off or the read fails
     "dry_run": False,        # aim and check, never click to launch
     "force": False,          # run a plan its own search marked not acceptable (plan_refusal; refused without it): True
                              # passes the tile rule only; "build-first" / "unlock-first" (comma-separated) must be named
@@ -804,8 +812,12 @@ def _run(game, job, plan, o):
 
     # 6b. aim and check
     job.doing("aim")
+
+    def target(a):
+        return ha.cursor_target(calib, px_x, a, bounds, avoid=cards)
+
     try:
-        tg = ha.cursor_target(calib, px_x, px_ang, bounds, avoid=cards)
+        tg = target(px_ang)
     except ValueError as e:
         job.fail("aim", f"{e} in this view ({ha._fit_text(fit_r)}): zoomed in too far. Zoom out with the mouse wheel "
                         "until the town's bottom rows and the launcher are in view, then run again")
@@ -813,6 +825,30 @@ def _run(game, job, plan, o):
     if tg.get("on_card"):
         job.log(f"NOTE: no cursor pixel on the aim ray off a building or resource tile; the cursor at {tg['px']} shows "
                 "a hover card")
+
+    # 6c. the aim the game will launch with, read at the pixel and its neighbours
+    _aim_reader(game, job, o, px_x)
+    scorer = _AimScorer(job, data, px_x, px_aim, s0, t_save, reload_at, predict)
+
+    def neighbours(px):
+        return ha.neighbour_targets(calib, px_x, px, aimread.SPIRAL_R, bounds, avoid=cards)
+
+    def read_aim(tg, retarget):
+        """tg moved to the pixel near it whose aim, as the game has it, is nearest the plan and scores like it; tg as the
+        camera model has it when the game's aim cannot be read."""
+        if job.aim_reader is None:
+            return tg
+        try:
+            return _read_aim(job, job.aim_reader, scorer, tg, px_ang, retarget, neighbours, o["angle_tol"])
+        except aimread.AimUnavailable as e:
+            _aim_by_model(job, str(e), strict=isinstance(e, aimread.AimNotCursor))
+            return tg
+
+    tg = read_aim(tg, target)
+
+    def aim_of(tg):
+        """The angle the preview must show: the one read from the game, else the plan's."""
+        return tg["read"]["angle_deg"] if tg.get("read") else px_ang
 
     def aim_check(tg, name):
         """Move the cursor to tg, take frame NAME and check the preview: (png, st, det, read, ok, message, details,
@@ -839,15 +875,17 @@ def _run(game, job, plan, o):
             try:
                 # the launcher x is the save's in mode "save" (held within the camera's error); keys moved it there only
                 # within the x tolerance, so it is free then
-                d = ha.read_bent(png, calib, predict, px_x, px_ang, x_prior=o["mode"] == "save")
-                ok, msg, info = ha.check_bent(d, px_x, px_ang, o["x_tol_tiles"], o["angle_tol"])
+                d = ha.read_bent(png, calib, predict, px_x, aim_of(tg), x_prior=o["mode"] == "save")
+                ok, msg, info = ha.check_bent(d, px_x, aim_of(tg), o["x_tol_tiles"], o["angle_tol"])
             except Exception as e:  # a reader bug must not decide the launch: the straight check instead, said loudly
                 job.log(f"NOTE: the bent-preview reader failed ({type(e).__name__}: {e}); checking the first straight "
                         "segment only")
                 d = None
         if d is None:  # no simulator town (or the reader failed): the first straight segment only
             d = ha.detect(png, calib, expect_x=px_x)
-            ok, msg, info = ha.check(d, px_x, px_ang, o["x_tol_tiles"], o["angle_tol"])
+            ok, msg, info = ha.check(d, px_x, aim_of(tg), o["x_tol_tiles"], o["angle_tol"])
+        if ok and job.aim_strict and (d.get("method") != "bent" or info.get("weak")):
+            ok, msg = False, "the game's aim was read and is not this cursor's: only a full preview fit may launch"
         return png, st, det, d, ok, msg, info, moved
 
     def check_result(d, ok, msg, info):
@@ -856,7 +894,10 @@ def _run(game, job, plan, o):
                                          "dots_per_leg", "plan_preview", "fit_preview", "dots_px", "secs")}}
 
     def few_agree(d):
-        """A preview too short (or too hidden) to fit: the camera model aims (_few_dots_agree)."""
+        """A preview too short (or too hidden) to fit: the camera model aims (_few_dots_agree). Not when the game's aim
+        was read and is not this cursor's: then only a full fit of the preview may launch."""
+        if job.aim_strict:
+            return False, "the game's aim was read and is not this cursor's: only a full preview fit may launch", {}
         r = _few_dots_agree(d, o)
         if r[1]:
             job.result["check"]["few_dots"] = {"ok": r[0], "message": r[1], **r[2]}
@@ -873,6 +914,7 @@ def _run(game, job, plan, o):
         # more, which the model aims at once)
         alt = {**tg["alternates"][0], "candidates": tg["candidates"], "expected_error_deg": tg["expected_error_deg"],
                "retry_of": tg["px"]}
+        alt = read_aim(alt, None)
         job.log(f"too few preview dots from the cursor at {tg['px']} ({msg}); once more from {alt['px']} "
                 f"({alt['dist_tiles']:.1f} tiles along the aim, {alt['angle_error']:+.4f} from the plan)")
         job.result["cursor_first"], job.result["check_first"] = tg, job.result["check"]
@@ -913,16 +955,22 @@ def _run(game, job, plan, o):
         # plan in every recorded harvest; the launcher x is the save's (3 Dec: a tight first leg is never a
         # reason to refuse a launch)
         n = few_info["few_dots"]
-        job.result["check"]["aimed_by"] = f"model, {n} dot{'s' if n > 1 else ''} agree"
-        job.ok("aim", f"MODEL AIM ({job.result['check']['aimed_by']}): {few_msg}; launching on the camera model, "
-                      "launcher x written into the save")
-        msg, ok = f"aimed by the camera model: {few_msg}", True
-    if (not ok and not few_msg and o.get("model_aim") and o["mode"] == "save"  # checked dots (few_msg) decide
+        src = "read aim" if tg.get("read") else "model"
+        job.result["check"]["aimed_by"] = f"{src}, {n} dot{'s' if n > 1 else ''} agree"
+        if tg.get("read"):
+            job.ok("aim", f"READ AIM ({job.result['check']['aimed_by']}): {few_msg}; launching on the aim read from the game")
+        else:
+            job.ok("aim", f"MODEL AIM ({job.result['check']['aimed_by']}): {few_msg}; launching on the camera model, "
+                          "launcher x written into the save")
+        msg, ok = f"aimed by the {'aim read from the game' if tg.get('read') else 'camera model'}: {few_msg}", True
+    if (not ok and not few_msg and not job.aim_strict and o.get("model_aim") and o["mode"] == "save"  # checked dots (few_msg) decide
             and _no_preview_line(d, lambda: ha.detect(png, calib, expect_x=px_x))):
         job.result["check"]["model_aim"] = True
-        job.result["check"]["aimed_by"] = "model, no preview line (--model-aim)"
-        job.ok("aim", f"MODEL AIM: no readable preview line ({msg}); launching on the camera model alone, launcher x "
-                      "written into the save (--model-aim)")
+        src = "read aim" if tg.get("read") else "model"
+        job.result["check"]["aimed_by"] = f"{src}, no preview line (--model-aim)"
+        job.ok("aim", f"{src.upper()}{'' if tg.get('read') else ' AIM'}: no readable preview line ({msg}); launching on the "
+                      f"{'aim read from the game' if tg.get('read') else 'camera model alone'}, launcher x written into the "
+                      "save (--model-aim)")
         ok = True
     if not ok:
         job.fail("aim", f"cursor at {tg['px']}: {msg}" + (f"; {few_msg}" if few_msg else "")
@@ -935,9 +983,13 @@ def _run(game, job, plan, o):
                   f"unchanged at the aim frame within {moved:.3f} tile): the calibration says this "
                   f"pixel aims {tg['angle_at_pixel']:.3f} ({tg['angle_error']:+.3f} from the plan"
                   + (f", expected error {exp:.3f} degrees" if exp is not None else ", expected error UNKNOWN")
-                  + f"); preview check: {msg}"
+                  + (f"); the game's own aim there, read before the click: {_aim_text(tg, px_ang)}" if tg.get("read")
+                     else f"); {job.result['aim_by']}")
+                  + f"; preview check: {msg}"
                   + ("; NOTE: the preview check is weak (angle limit over 1 degree)" if info.get("weak") else "")
                   + ("; the preview was read from 1-px dots (far zoom)" if d.get("sparse") else ""))
+    if tg.get("aim_read"):
+        job.result["aim_read"] = dict(tg["aim_read"], launched=False)   # the pixel the click is for
     if o["dry_run"]:
         job.ok("dry run", "aimed and checked; not launched. Move the mouse to cancel, or click to launch by hand")
         return
@@ -951,14 +1003,20 @@ def _run(game, job, plan, o):
     # marked launched BEFORE the click goes out: a call that fails after sending it (a timeout in the wait or the shot)
     # must keep the trace and the recording; only a click the agent did not send (mouse moved) clears it
     job.launched = {"rec_name": rec, "save_before": data}  # from here on a stop keeps the trace and the recording
-    r = h.desktop_steps([["click_here", *tg["px"], 1500], ["shot", "launched"]])
+    # the click only while the game still holds the aim that was read, bit for bit
+    hold = [["aim_is", *tg["read"]["bits"]]] if tg.get("read") else []
+    r = h.desktop_steps(hold + [["click_here", *tg["px"], 1500], ["shot", "launched"]])
     if r.get("stopped"):
         job.launched = None
-        job.fail("launch", f"not launched: {r['stopped']} (someone moved the mouse after the check)")
+        job.fail("launch", f"not launched: {r['stopped']} " + (
+            f"(the game's aim is no longer the one read, {tg['read']['angle_deg']:.6f})"
+            if str(r["stopped"]).startswith("aim-changed") else "(someone moved the mouse after the check)"))
     if getattr(job, "rec", None):
         job.rec["launch_unix_ms"] = (r.get("times") or {}).get("click_here")
     keep(job, "launched", (r.get("shots") or {}).get("launched"))
     t_launch = time.monotonic()
+    if tg.get("aim_read"):
+        job.result["aim_read"]["launched"] = True
     job.ok("launch", f"clicked at {tg['px']}")
     data_before, secs_before = data, t_launch - t_save
 
@@ -998,6 +1056,7 @@ def _run(game, job, plan, o):
     job.result["recorded_launch"] = {"x_world": s1["x"], "aim": list(s1["aim"]), "angle_deg": s1["angle"],
                                      "dx_tiles": dx, "dangle": da}
     job.result["gathered"] = gathered
+    match = _aim_match(job, tg, px_ang, s1["aim"])
     secs, offline, timing = forecast_secs(s0["root"], s1["root"], secs_before, reload_at,
                                           job.result.get("load_earning_secs"))
     fc = _forecast(job, data_before, (s1["x"], tuple(s1["aim"])), s0["order"], secs, offline, timing,
@@ -1007,7 +1066,7 @@ def _run(game, job, plan, o):
                                      f"degrees ({da:+.3f} from the plan; the cursor pixel was to aim "
                                      f"{tg['angle_at_pixel']:.3f}); resources gathered (save before and after): "
                                      f"{gathered}" + (f"; forecast from the save before at the recorded launch: {fc}"
-                                                      if fc else ""))
+                                                      if fc else "") + (f"; {match}" if match else ""))
     # 10. the exact pair (cursor pixel -> recorded launch) goes into the log, and the calibration is refitted on it
     if FROZEN and not getattr(h, "log_pairs", False):  # ballxpit-helper.exe: data/ is its unpacked bundle, deleted
         # when it exits; its calibration is the one it was built with (packaging/helper.spec)
@@ -1019,6 +1078,179 @@ def _run(game, job, plan, o):
     elif o["evidence"] and (game.host.mode in ("local", "remote") or getattr(h, "log_pairs", False)):  # selftest: own files
         _log_evidence(job, d, s1, tg, ha.AIM_LOG_PATH, calib.get("camera"), job.result.get("view"), model)
         _refit(job)
+
+
+def _aim_reader(game, job, o, x_world):
+    """job.aim_reader: the reader of the game's aim (through the job agent), or None and the reason
+    in the job (the camera model aims)."""
+    job.aim_reader, job.aim_strict = None, False
+    if not o["read_aim"]:
+        return _aim_by_model(job, "--no-read-aim")
+    if not getattr(game.host, "agent", False):
+        return _aim_by_model(job, "no job agent")
+    job.aim_reader = aimread.Reader(game.host, (x_world, (ha.LAUNCH_GY - 0.5) * ha.TILE), game.sleep)
+    job.result["aim_reads"] = job.aim_reader.reads   # every hovered pixel with the aim the game had there
+    job.result["aim_by"] = "read from the game"
+
+
+def _aim_by_model(job, why, strict=False):
+    """The camera model aims from here on (the game's aim is not, or cannot be, read): said in the log, the aim step and
+    the result. strict: what was read is not this cursor's aim, so only a full fit of the preview may launch."""
+    job.aim_strict = strict
+    job.aim_reader = None
+    job.result["aim_by"] = f"CAMERA MODEL AIM (the game's aim is not read: {why})"
+    job.log(job.result["aim_by"])
+
+
+def _aim_text(tg, plan_deg):
+    r = tg["read"]
+    return (f"{r['angle_deg']:.6f} degrees ({r['angle_deg'] - plan_deg:+.6f} from the plan; floats {r['aim'][0]:.9g}, "
+            f"{r['aim'][1]:.9g})")
+
+
+def _read_aim(job, reader, scorer, tg, plan_deg, retarget, neighbours, angle_tol):
+    """Step 6c: the target among tg's pixel and its neighbours whose aim, read from the game, is nearest the plan and
+    does not score clearly worse. Raises AimUnavailable when nothing could be read; a read that fails after others
+    worked, a moved mouse or camera, or no usable aim stops the job."""
+    reader.last = None   # the preview look moved the cursor since the last read
+    n0, t0 = len(reader.reads), time.monotonic()
+    try:
+        found = aimread.search(reader, tg, plan_deg, retarget, neighbours)
+        near = found[0]
+        tried = [near]
+        if scorer.score(near)["rate"] != "good":
+            job.log(f"the aim nearest the plan ({near['read']['angle_deg']:.4f}): {scorer.score(near)['why']}; trying "
+                    "neighbours")
+            scorer.needed = True   # an aim that cannot be scored is no way out of a poor score
+            found = aimread.search(reader, tg, plan_deg, None, neighbours, more=True, found=found)
+            for t in found:
+                if t is near or abs(t["read_error"]) > aimread.NEAR_DEG:
+                    continue
+                tried.append(t)
+                if scorer.score(t)["rate"] == "good":
+                    break
+    except aimread.AimError as e:
+        if isinstance(e, aimread.AimUnavailable) and not reader.reads:
+            raise   # the camera model instead (run's read_aim)
+        job.fail("aim", f"the aim must not be used: {e}. Not launched")
+        raise  # not reached: job.fail raises
+    best = next((t for t in tried if scorer.score(t)["rate"] == "good"), None)
+    if best is None:   # no good one within reach: the best of the weak ones
+        weak = [t for t in tried if scorer.score(t)["rate"] == "weak"]
+        best = max(weak, key=lambda t: scorer.score(t)["index"].get("plan spread") or 0.0, default=None)
+    if best is None:
+        job.fail("aim", f"every aim the cursor can reach near the plan's {plan_deg:.4f} scores clearly worse than the "
+                        "plan's: " + "; ".join(f"{t['read']['angle_deg']:.4f} {scorer.score(t)['why']}" for t in tried)
+                        + ". Not launched; make the plan again")
+    sc = scorer.score(best)
+    far = abs(best["read_error"])
+    if far > angle_tol or (far > aimread.NEAR_DEG and not sc["scored"]):
+        job.fail("aim", f"the nearest aim the cursor reaches is {best['read_error']:+.4f} degrees from the plan, more than "
+                        + (f"the {angle_tol} allowed" if far > angle_tol else
+                           f"the {aimread.NEAR_DEG} it was scored over, and it is not scored ({sc['why']})")
+                        + ". Not launched")
+    rec = {"px": list(best["px"]), "plan_deg": plan_deg, "angle_deg": best["read"]["angle_deg"],
+           "error_deg": best["read_error"], "aim": list(best["read"]["aim"]), "bits": best["read"]["bits"],
+           "mouse": list(best["read"]["mouse"]), "launcher": best["read"]["launcher"], "pixels": len(reader.reads) - n0,
+           "model_error_deg": best["read"]["angle_deg"] - best["angle_at_pixel"], "score": sc,
+           "secs": round(time.monotonic() - t0, 2)}
+    job.ok("aim read", f"cursor {tuple(best['px'])}: the game aims {_aim_text(best, plan_deg)}; the camera model said "
+                       f"{best['angle_at_pixel']:.4f}; {len(reader.reads) - n0} pixels hovered in "
+                       f"{time.monotonic() - t0:.1f} s; {sc['why']}")
+    # a retry's next pixels: the first target's, those a tile nearer the launcher than this pixel
+    alts = [a for a in tg.get("alternates") or [] if a["dist_tiles"] <= best["dist_tiles"] - 1.0]
+    return {**best, "candidates": tg.get("candidates", len(found)), "alternates": alts, "aim_read": rec,
+            "angle_error": best["angle_at_pixel"] - plan_deg,
+            **({"retry_of": tg["retry_of"]} if "retry_of" in tg else {})}
+
+
+class _AimScorer:
+    """The plan forecast at a read aim against the plan's own: `bxp forecast` of this harvest from the save the game
+    loaded, at the plan's exact angle, at the plan over the spread it was scored with, and at the read aim. Without a
+    forecast (the engine not built, a failure) an aim is kept unscored, and said so; a red preview is always bad."""
+
+    def __init__(self, job, data, x, plan_aim, s0, t_save, reload_at, predict):
+        self.job, self.data, self.x, self.plan_aim = job, data, x, tuple(plan_aim)
+        self.order, self.predict = s0["order"], predict
+        wall = max(0.0, time.monotonic() - t_save) + 3.0
+        _, offline, _ = forecast_secs(s0["root"], {}, 86400, reload_at, job.result.get("load_earning_secs"))
+        self.secs, self.offline = wall + offline, offline
+        self.base, self.memo, self.why, self.d, self.n, self.needed = None, {}, None, None, 0, False
+
+    def _one(self, launch_aim, aim_deg=0.0):
+        self.n += 1
+        res = engine.forecast({"save": os.path.join(self.d, "save.json"), "launch": [self.x, list(launch_aim)],
+                               "order": list(self.order) or None, "secs": self.secs, "offline": self.offline,
+                               "runs": aimread.SCORE_RUNS, "seed": 1, "aim_deg": aim_deg, **_frame_opts(self.job)},
+                              self.d, timeout=aimread.SCORE_SECS, name=f"aim-{self.n}")
+        return {k: v["total"]["mean"] for k, v in res["keys"].items()}
+
+    def _bases(self):
+        if self.base is None and self.why is None:
+            try:
+                self.d = os.path.join(self.job.dir, "save-aim-score")
+                os.makedirs(self.d, exist_ok=True)
+                with open(os.path.join(self.d, "meta1.yankai"), "wb") as f:
+                    f.write(self.data)
+                decode_to_json(os.path.join(self.d, "meta1.yankai"), os.path.join(self.d, "save.json"))
+                self.base = {"plan": self._one(self.plan_aim),
+                             "plan spread": self._one(self.plan_aim, aimread.NEAR_DEG)}
+            except Exception as e:
+                self.why = f"{type(e).__name__}: {e}"
+                self.job.log(f"NOTE: the read aim is not scored ({self.why})")
+        return self.base
+
+    def score(self, tg):
+        """{"rate" (aimread.rate; unscored: good), "scored", "why", "forecast", "index"} of one read target (kept per aim)."""
+        key = tuple(tg["read"]["bits"])
+        if key not in self.memo:
+            self.memo[key] = self._score(tg)
+        return self.memo[key]
+
+    def _score(self, tg):
+        if self.predict is not None:
+            try:
+                red = bool(self.predict(self.x, tg["read"]["angle_deg"]).get("red"))
+            except Exception:  # the preview check after this says what the reader could not
+                red = False
+            if red:
+                return {"rate": "bad", "scored": True, "index": {}, "why": "would draw a red preview (the launch is disabled)"}
+        bases = self._bases()
+        if not bases:
+            return {"rate": "bad" if self.needed else "good", "scored": False, "index": {}, "why": f"not scored ({self.why})"}
+        try:
+            fc = self._one(tg["read"]["aim"])
+        except Exception as e:
+            self.base, self.why = None, f"{type(e).__name__}: {e}"   # no more forecasts in this job
+            return {"rate": "bad" if self.needed else "good", "scored": False, "index": {}, "why": f"not scored ({self.why})"}
+        rate, ix = aimread.rate(fc, bases)
+        txt = ", ".join(f"{v:.2f} of the {n}'s" for n, v in ix.items() if v is not None) or "nothing to compare"
+        return {"rate": rate, "scored": True, "index": ix, "forecast": fc, "base": bases,
+                "why": {"good": "forecast at that exact aim: ", "weak": "forecasts weak: ",
+                         "bad": "forecasts clearly worse: "}[rate] + txt}
+
+
+def _aim_match(job, tg, plan_deg, recorded):
+    """After the harvest: the aim read before the click against the one the game recorded (LastHarvestAim) and, with a
+    memory trace, the first worker's launch aim: all the same float32 bits. "" when no aim was read."""
+    rd = tg.get("read")
+    if not rd:
+        return ""
+    rec = [aimread.bits_of(v) for v in recorded]
+    tr = (job.result.get("mem_trace") or {}).get("launch_aim")
+    trb = [aimread.bits_of(v) for v in tr] if tr else None
+    m = {"plan_deg": plan_deg, "read_deg": rd["angle_deg"], "read_aim": list(rd["aim"]), "read_bits": rd["bits"],
+         "recorded_deg": aimread.angle(recorded), "recorded_aim": list(recorded), "recorded_bits": rec,
+         "trace_deg": aimread.angle(tr) if tr else None, "trace_aim": list(tr) if tr else None, "trace_bits": trb,
+         "recorded_equal": rec == rd["bits"], "trace_equal": None if trb is None else trb == rd["bits"]}
+    job.result["aim_match"] = m
+    ok = m["recorded_equal"] and m["trace_equal"] is not False
+    txt = (f"aim read before the click {rd['angle_deg']:.6f}, recorded {m['recorded_deg']:.6f}"
+           + (f", first worker in the trace {m['trace_deg']:.6f}" if tr else ", no trace")
+           + (": the same float bits" if ok else ": NOT THE SAME FLOAT BITS"))
+    if not ok:
+        job.log(f"AIM MISMATCH: {txt} (read {rd['bits']}, recorded {rec}, trace {trb})")
+    return txt
 
 
 def _summary(game, job, h, o, fast, t_launch):
@@ -1364,13 +1596,10 @@ def _forecast(job, data, launch, order, secs, offline=0.0, timing="", off_range=
                 after = os.path.join(da, "save.json")
             except Exception as e:  # optional: the forecast goes on with the estimated split
                 job.log(f"forecast: the save after was not decoded ({type(e).__name__}: {e}); offline split estimated")
-        from . import framerate
-        fr = job.result.get("frame_rate") or framerate.load() or {}
         req = {"save": os.path.join(d, "save.json"), "launch": [launch[0], list(launch[1])],
                "order": list(order) or None, "secs": float(max(0.0, secs)), "offline": float(offline),
                "offline_range": off_range, "save_after": after, "offline_known": off_known, "runs": 64,
-               "seed": 1, "fps": fr.get("fps"), "frame_double": fr.get("double"), "frame_triple": fr.get("triple"),
-               "frame_jitter": fr.get("jitter")}
+               "seed": 1, **_frame_opts(job)}
         res = engine.forecast(req, d)
         keys = res["keys"]
         fc = {k: {q: v["total"][q] for q in ("median", "p10", "p90", "mean")} for k, v in keys.items()}
@@ -1387,6 +1616,14 @@ def _forecast(job, data, launch, order, secs, offline=0.0, timing="", off_range=
         err = (err.decode(errors="replace") if isinstance(err, bytes) else err or "").strip()[-300:]
         job.log(f"forecast not made: {type(e).__name__}: {e}" + (f" ({err})" if err else ""))
         return None
+
+
+def _frame_opts(job):
+    """The forecast's frame times: this harvest's own (its trace), else the PC's stored ones."""
+    from . import framerate
+    fr = job.result.get("frame_rate") or framerate.load() or {}
+    return {"fps": fr.get("fps"), "frame_double": fr.get("double"), "frame_triple": fr.get("triple"),
+            "frame_jitter": fr.get("jitter")}
 
 
 def _fmt_range(q):

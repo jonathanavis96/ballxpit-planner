@@ -5,6 +5,7 @@ import os
 import sys
 import threading
 
+from . import aimread
 from .agent import AgentHost, Conn, pack, read_msg
 from .config import ROOT
 
@@ -26,6 +27,8 @@ class FakeAgent(threading.Thread):
         self.guarded_ops = 0
         self.pads_connected = 0
         self.pads_moving = False  # pads_watch: a controller in use
+        # mem_aim: an error, an aim that does not follow the mouse (and what it holds), a test's change to the answer
+        self.aim_error, self.aim_stuck, self.aim_held, self.aim_hook = None, False, None, None
         # the pretend game's window (tools/game_view.View): None the old 2560 x 1509 monitor; a view: the agent's client
         # mode, frames drawn as that window shows them (tools/game_view_check.synth), points in its own pixels
         self.view, self.windowed = None, False
@@ -251,6 +254,21 @@ class FakeAgent(threading.Thread):
             open(q["out"], "wb").close()
             f.events.append("rec_start")
             r.update(spawn_unix_ms=1000.0, start_unix_ms=1500.0, out=q["out"])
+        elif op == "mem_aim":   # the aim the game would launch with (helper/aimread.py): read-only
+            if self.aim_error:
+                raise RuntimeError(self.aim_error)
+            if f.screen != "harvest":
+                raise RuntimeError("BaseMgr.CurState is 0, not kAimWorkers (4): the game is not in harvest mode")
+            aim, mouse, launcher = f.game_aim()
+            if self.aim_stuck:   # a gamepad used last: the aim and the cursor position do not follow the mouse
+                self.aim_held = self.aim_held or (aim, mouse)
+                aim, mouse = self.aim_held
+            r.update(aim_bits=[aimread.bits_of(v) for v in aim], angle_deg=aimread.angle(aim),
+                     mouse_bits=[aimread.bits_of(v) for v in mouse], launcher=list(launcher),
+                     cursor=list(self.view.to_native(*f.cursor) if self.windowed else f.cursor),
+                     frames=3, waited_ms=12.0, game_time=1.0)
+            if self.aim_hook:
+                self.aim_hook(r)
         elif op == "mem_trace_start":  # the read-only memory trace: a pretend one of two frames
             f.events.append("mem_trace_start")
             r.update(buildings=99, t0_unix_ms=0)

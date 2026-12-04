@@ -2332,7 +2332,7 @@ def _rules_needed(L=None):
     o = CONF["opts"]
     need = ["economy-3dec", "tile-rule-3dec"]  # always: economy.DEFAULT_OPTS and tile_rule as of 3 Dec
     if sim_mode():
-        need.append("red-preview")
+        need += ["red-preview", "red-preview-search"]  # the search too never keeps a red launch (not only the pick)
     if o.get("site_job_penalty"):
         need.append("site-jobs")
     if o.get("fort_site_penalty") or o.get("fort_hub_weight"):
@@ -2355,7 +2355,7 @@ def _rules_needed(L=None):
 
 
 RULE_WHY = {"economy-3dec": "the economy of 3 Dec", "tile-rule-3dec": "the bounce-path tile rule",
-            "red-preview": "red-preview launches", "site-jobs": "sites for their job", "fortress-hub": "fortress hub",
+            "red-preview": "red-preview launches", "red-preview-search": "no red-preview launch inside the search", "site-jobs": "sites for their job", "fortress-hub": "fortress hub",
             "walls-earn": "walls that earn", "compact": "compact", "pocket-guard": "the pocket guard",
             "tile-rule-opts": "--dead-penalty / --dead-min-bounces", "market-floor": "the Market value floor",
             "cover-traps": "the trap check and cover slots in the search's score",

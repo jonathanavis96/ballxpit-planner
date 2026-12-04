@@ -150,8 +150,10 @@ pub fn preview_red(hit_y: f64, nx: f64, ny: f64) -> bool {
 pub struct FirstBounce {
     pb: PackBuilder,
     alive: Vec<u8>,
-    /// The pack of the last layout looked at, by its positions (best_launch asks for many launches on one layout).
-    last: Option<(Vec<(i64, i64, i64)>, crate::harvest::Pack)>,
+    /// The ray pack (PackBuilder::build_ray) and the positions it was last refreshed for (best_launch and the
+    /// search's re-aim ask for many launches on one layout).
+    ray: crate::harvest::Pack,
+    last: Option<Vec<(i64, i64, i64)>>,
     /// Tiles from the launcher to the first collision at the last launch looked at (inf: none).
     pub last_leg: f64,
     /// The last launch looked at is disabled by the game (red preview).
@@ -168,16 +170,18 @@ impl FirstBounce {
         let field = Field::new(&ctx.gd, l, tiles, &ctx.town, Some(stage), &FieldOpts { staff: Some(ctx.staff.borrow().clone()), ..Default::default() });
         let pb = PackBuilder::new(&ctx.gd, &field, l, &[], 0.0, 1.0);
         let alive = alive_of(&pb.p0);
-        FirstBounce { pb, alive, last: None, last_leg: f64::INFINITY, last_red: false }
+        let ray = pb.p0.clone();
+        FirstBounce { pb, alive, ray, last: None, last_leg: f64::INFINITY, last_red: false }
     }
 
     /// The first thing hit at the exact launch on layout l: layout index, harvest WALL / BOTTOM, or None.
     pub fn of(&mut self, gd: &crate::GameData, l: &[Bld], launch: &Launch) -> Option<i32> {
-        let pos: Vec<(i64, i64, i64)> = l.iter().map(|b| (b.x, b.y, b.rot)).collect();
-        if self.last.as_ref().map(|(q, _)| *q != pos).unwrap_or(true) {
-            self.last = Some((pos, self.pb.build(gd, l)));
+        let same = self.last.as_ref().is_some_and(|q| q.len() == l.len() && q.iter().zip(l).all(|(a, b)| *a == (b.x, b.y, b.rot)));
+        if !same {
+            self.pb.build_ray(gd, l, &mut self.ray);
+            self.last = Some(l.iter().map(|b| (b.x, b.y, b.rot)).collect());
         }
-        let p = &self.last.as_ref().unwrap().1;
+        let p = &self.ray;
         let (ax, ay) = (launch.aim[0], launch.aim[1]);
         let an = (ax * ax + ay * ay).sqrt();
         let h = raycast_pack(p, &self.alive, launch.x, p.player_y, ax / an, ay / an, 1e9);
@@ -197,6 +201,15 @@ impl FirstBounce {
     }
 }
 
+/// The game's launch rule for the layout search (search::AnnealOpts launch_rule): FirstBounce.ok on layouts of l's
+/// buildings (the ones not planned: the same check as layout.pick_final's), so the search never keeps a state whose
+/// launch the game disables (a red aim preview). layout.py's search rows were dropped by the pick for it (town-1819,
+/// 3 Dec: 63 of 93 and 66 of 145 candidates, the best rows among them).
+pub fn launch_rule(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, fixed: Option<Launch>) -> crate::search::LaunchRule {
+    let mut fb = FirstBounce::new(ctx, l, tiles, None);
+    crate::search::LaunchRule { ok: Box::new(move |gd, l, ln| fb.ok(gd, l, ln)), fixed }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,6 +221,43 @@ mod tests {
         assert!(!preview_red(-0.4, 0.0, -1.0));
         assert!(!preview_red(-0.6, 0.2, -0.98));
         assert!(!preview_red(-0.6, 0.0, 1.0));
+    }
+
+    /// PackBuilder::build_ray (FirstBounce's ray pack) leaves what raycast_pack reads (grid, ov, the circles'
+    /// centres) exactly as build() does, after buildings swap places (the pre-harvest-5 town, each pair swapped in
+    /// turn), so FirstBounce's answers are unchanged by it.
+    #[test]
+    fn build_ray_matches_build() {
+        use crate::geometry::{owned_tiles, town_from_save};
+        use crate::town::Town;
+        use crate::GameData;
+        let repo = |p: &str| std::fs::read_to_string(format!("{}/../../{}", env!("CARGO_MANIFEST_DIR"), p)).unwrap();
+        let gd = GameData::from_json_str(&repo("web/app/src/data/gamedata.json")).unwrap();
+        let town = Town::from_json_str(&repo("data/fixtures/save-2dec-pre-harvest5.json")).unwrap();
+        let tiles = owned_tiles(&town, &[]);
+        let l = town_from_save(&town, &[]);
+        let field = Field::new(&gd, &l, &tiles, &town, None, &FieldOpts::default());
+        let mut pb = PackBuilder::new(&gd, &field, &l, &[], 0.0, 1.0);
+        let mut ray = pb.p0.clone();
+        let n = l.len();
+        let mut checked = 0;
+        for k in 0..n.min(12) {
+            let mut l2 = l.clone();
+            let j = (k * 7 + 3) % n;
+            let (a, b) = ((l2[k].x, l2[k].y), (l2[j].x, l2[j].y));
+            l2[k].x = b.0;
+            l2[k].y = b.1;
+            l2[j].x = a.0;
+            l2[j].y = a.1;
+            let full = pb.build(&gd, &l2);
+            pb.build_ray(&gd, &l2, &mut ray);
+            assert_eq!(full.grid, ray.grid, "grid after swapping {k} and {j}");
+            assert_eq!(full.ov, ray.ov, "ov after swapping {k} and {j}");
+            assert_eq!(full.cx, ray.cx);
+            assert_eq!(full.cy, ray.cy);
+            checked += 1;
+        }
+        assert!(checked > 0);
     }
 
     #[test]

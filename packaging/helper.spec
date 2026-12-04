@@ -71,12 +71,13 @@ a = Analysis(
         (os.path.join(root, "tools", "decode_save.py"), "tools"),
         (os.path.join(root, "tools", "odin.py"), "tools"),
         (os.path.join(root, "tools", "enums.py"), "tools"),
+        (os.path.join(root, "helper", "mem_layout.json"), "helper"),  # where the agent reads the game's aim (helper/aimread.py)
     ] + [(os.path.join(root, "helper", "agent", f), os.path.join("helper", "agent"))  # helper/agent.py AGENT_DIR: the
          for f in ("BxpAgent.cs", "agent.ps1", "relay.ps1")]                          # screen agent a local job starts
       + harvest_datas,
     hiddenimports=["helper", "helper.harvest_check", "helper.config", "helper.host", "helper.jobs", "helper.server", "helper.fakehost", "helper.window", "helper.tray", "helper.autostart", "helper.engine", "helper.overlay", "helper.steps", "helper.agent", "helper.autoharvest", "helper.autoharvest_player", "helper.gameart", "helper.gamemodels", "helper.gamescene", "helper.gameeffects", "helper.live", "helper.update", "helper.ed25519",
                    "save_layout", "decode_save", "odin", "enums"]
-                  + (["helper.harvest", "helper.now", "helper.pause", "helper.recording"] + HARVEST_TOOLS
+                  + (["helper.harvest", "helper.aimread", "helper.memtrace", "helper.agent", "helper.now", "helper.pause", "helper.recording"] + HARVEST_TOOLS
                      if harvest else []),
     excludes=["tkinter", "matplotlib", "pytest", "IPython"] + PYTHON_ENGINE
              + ((SCIPY_UNUSED + TEST_PACKAGES if not os.environ.get("BXP_HELPER_NOTRIM") else [])  # NOTRIM: to measure

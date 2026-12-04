@@ -17,13 +17,22 @@ import unittest
 
 from . import selftest as st
 from .agent import AgentHost, Conn, pack, read_msg
+from . import aimread
 from .fakeagent import FakeAgent, FakeAgentHost
 from .host import HostError
 
 
 class AgentBase:
+    """The tests through the pretend agent. The read aim is not scored: the plan's launch is arbitrary in these towns, at
+    its exact angle a dud in some (the scoring's own tests: AimReadHarvestTests)."""
+    score_aim = False
+
     def setUp(self):
         super().setUp()
+        if not self.score_aim:
+            from . import harvest as hv
+            self.addCleanup(setattr, hv._AimScorer, "_bases", hv._AimScorer._bases)
+            hv._AimScorer._bases = lambda self_: None
         self.game.host = FakeAgentHost(self.fake)
 
     def tearDown(self):
@@ -1072,3 +1081,201 @@ class PlayerAutoHarvestTests(AgentBase, st.Base):
         self.assertIn("my-plan-auto", left)
         self.assertIn("20261203-120000", left)
         self.assertEqual(len(left), 22)
+
+
+class AimReadHarvestTests(AgentBase, st.Base):
+    """The harvest job reading the pretend game's aim (its camera model launch_bias_deg off)."""
+    save_src, score_aim = st.PINNED_SAVE, True
+    X, ANG, hplan = st.HarvestTests.X, st.HarvestTests.ANG, st.HarvestTests.hplan
+
+    def setUp(self):
+        super().setUp()
+        self.X = st.HarvestTests.white_launch_x(self.fake.meta())
+        if self.X is None:
+            self.skipTest("no white launch at aim127's angle in this town")
+        self.agent = self.game.host.server
+
+    def harvest(self, **opts):
+        opts.setdefault("record", False)
+        return self.run_job(self.game.start_harvest(self.hplan(), opts))
+
+    def steps_of(self, *ops):
+        return [e for e in self.fake.events if isinstance(e, tuple) and e[0] == "step" and e[1] in ops]
+
+    def not_launched(self, j, at, text):
+        self.assertEqual((j["status"], st.HarvestTests.failed_at(self, j)), ("failed", at),
+                         json.dumps(j["steps"], indent=1))
+        self.assertIn(text, j["steps"][-1]["detail"])
+        self.assertEqual(self.steps_of("click_here"), [])
+        self.assertIsNone(self.fake.launched_aim)
+
+    def test_launch_is_the_read_aim_to_the_bit(self):
+        self.fake.launch_bias_deg = 0.037
+        j = self.harvest(mem_trace=True)
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        r = j["result"]
+        ar, m = r["aim_read"], r["aim_match"]
+        self.assertLessEqual(abs(ar["error_deg"]), 0.01)            # the model's 0.037 is gone
+        self.assertAlmostEqual(ar["model_error_deg"], 0.037, places=3)
+        self.assertEqual(ar["bits"], m["recorded_bits"])
+        self.assertTrue(m["recorded_equal"])
+        self.assertEqual([aimread.bits_of(v) for v in self.fake.launched_aim], ar["bits"])
+        self.assertGreaterEqual(len(r["aim_reads"]), 2)
+        self.assertLess(self.agent.ops.index("mem_aim"), self.agent.ops.index("mem_trace_start"))
+        hold = self.steps_of("aim_is", "click_here")
+        self.assertEqual([e[1] for e in hold], ["aim_is", "click_here"])
+        self.assertEqual([int(v) for v in hold[0][2:4]], ar["bits"])
+        self.assertIn("aim read", [s["name"] for s in j["steps"]])
+
+    def model_aimed(self, j, why):
+        """Launched on the camera model, loudly."""
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        detail = next(s["detail"] for s in j["steps"] if s["name"] == "aim")
+        self.assertIn("CAMERA MODEL AIM (the game's aim is not read:", detail)
+        self.assertIn(why, detail)
+        self.assertIn(why, j["result"]["aim_by"])
+        self.assertTrue(any("CAMERA MODEL AIM" in ln for ln in j["log"]))
+        self.assertNotIn("aim_read", j["result"])
+        self.assertNotIn("aim_match", j["result"])
+        self.assertEqual(self.steps_of("aim_is"), [])
+        self.assertEqual(len(self.steps_of("click_here")), 1)
+
+    def test_off_is_labelled(self):
+        self.model_aimed(self.harvest(read_aim=False), "--no-read-aim")
+        self.assertNotIn("mem_aim", self.agent.ops)
+
+    def test_unreadable_falls_back_to_the_model(self):
+        self.agent.aim_error = "Exception: slot_BaseMgr points at class Foo"
+        self.model_aimed(self.harvest(), "points at class Foo")
+
+    def test_aim_not_following_the_mouse_falls_back(self):
+        self.agent.aim_stuck = True
+        self.model_aimed(self.harvest(), "did not follow the mouse")
+
+    def test_wrong_fields_fall_back(self):
+        def other(r):
+            r["aim_bits"] = [aimread.bits_of(math.cos(1.0)), aimread.bits_of(math.sin(1.0))]
+        self.agent.aim_hook = other
+        self.model_aimed(self.harvest(), "not the direction to the game's cursor position")
+
+    def test_a_wrong_aim_needs_the_full_preview_fit(self):
+        """Read but not this cursor's aim (a gamepad?): the few-dots launch and --model-aim are off."""
+        from . import harvest as hv
+        self.agent.aim_stuck = True
+        real = hv.ha.check_bent
+
+        def few(d, *a, **k):
+            d.update(few=True)
+            return False, "only 2 preview dots", {}
+        try:
+            hv.ha.check_bent = few
+            self.not_launched(self.harvest(model_aim=True), "aim", "only a full preview fit may launch")
+        finally:
+            hv.ha.check_bent = real
+
+    def test_a_wrong_aim_needs_the_bent_fit(self):
+        """No engine town: the straight check alone does not launch an aim known not to be this cursor's."""
+        from . import harvest as hv
+        self.agent.aim_stuck = True
+        real = hv._preview_predictor
+        self.addCleanup(setattr, hv, "_preview_predictor", real)
+        hv._preview_predictor = lambda job, data: (None, real(job, data)[1])
+        real_check = hv.ha.check
+        self.addCleanup(setattr, hv.ha, "check", real_check)
+        hv.ha.check = lambda *a: (True, "straight", {})
+        self.not_launched(self.harvest(), "aim", "only a full preview fit may launch")
+
+    def test_unscored_is_no_way_out_of_a_poor_score(self):
+        from . import harvest as hv
+        real = hv._AimScorer._one
+        self.addCleanup(setattr, hv._AimScorer, "_one", real)
+        n = [0]
+
+        def one(self_, aim, deg=0.0):   # the plan, its spread, the first aim (poor), then no forecast answers
+            n[0] += 1
+            if n[0] > 3:
+                raise RuntimeError("slow PC")
+            return {"gold": 10.0 if n[0] == 3 else 100.0}
+        hv._AimScorer._one = one
+        self.not_launched(self.harvest(), "aim", "scores clearly worse than the plan's")
+
+    def test_unsettled_aim_is_not_launched(self):
+        self.agent.aim_error = "Exception: the game's aim did not settle in 1500 ms (360 frames seen, the same aim in ...)"
+        self.not_launched(self.harvest(), "aim", "the mouse or the camera is moving")
+
+    def test_a_read_failing_after_others_worked_is_not_launched(self):
+        n = [0]
+
+        def later(r):
+            n[0] += 1
+            if n[0] >= 3:
+                raise RuntimeError("Exception: read failed at 0x10")
+        self.fake.launch_bias_deg = 0.037   # a second pixel is hovered
+        self.agent.aim_hook = later
+        self.not_launched(self.harvest(), "aim", "read failed")
+
+    def test_far_and_unscored_is_not_launched(self):
+        from . import harvest as hv
+        real, hv.aimread.NEAR_DEG = hv.aimread.NEAR_DEG, 1e-9
+        score, hv._AimScorer._bases = hv._AimScorer._bases, lambda self: None
+        try:
+            self.not_launched(self.harvest(), "aim", "it is not scored")
+        finally:
+            hv.aimread.NEAR_DEG, hv._AimScorer._bases = real, score
+
+    def test_moved_mouse_is_not_launched(self):
+        def moved(r):
+            r["cursor"] = [r["cursor"][0] + 1, r["cursor"][1]]
+        self.agent.aim_hook = moved
+        self.not_launched(self.harvest(), "aim", "someone moved the mouse")
+
+    def test_options(self):
+        from . import harvest as hv
+        self.assertTrue(hv.options({})["read_aim"])   # on in every helper
+
+    def test_aim_changed_at_the_click_is_not_launched(self):
+        """The camera moves between the read and the click: the game holds other floats, so no click."""
+        def op(name):
+            if name == "mem_trace_start":   # after the preview check, just before the click
+                self.fake.launch_bias_deg = 0.02
+        self.agent.hook = op
+        self.not_launched(self.harvest(mem_trace=True), "launch", "no longer the one read")
+
+    def test_worse_scores_are_refused_or_a_neighbour_taken(self):
+        from . import harvest as hv
+        real = hv._AimScorer._score
+        calls = []
+
+        def first_bad(self_, tg):
+            calls.append(tg["px"])
+            return {"rate": "bad" if len(calls) == 1 else "good", "scored": True, "index": {}, "why": "clearly worse"}
+
+        def all_bad(self_, tg):
+            return {"rate": "bad", "scored": True, "index": {}, "why": "forecasts clearly worse: 0.50 of the plan's"}
+
+        def weak(self_, tg):   # the last one tried the best
+            calls.append(tuple(tg["px"]))
+            return {"rate": "weak", "scored": True, "index": {"plan spread": 0.1 + 0.01 * len(calls)}, "why": "weak"}
+        try:
+            hv._AimScorer._score = first_bad
+            j = self.harvest(dry_run=True)
+            self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+            self.assertNotEqual(tuple(j["result"]["aim_read"]["px"]), tuple(calls[0]))
+            self.assertLessEqual(abs(j["result"]["aim_read"]["error_deg"]), aimread.NEAR_DEG)
+            hv._AimScorer._score = weak
+            calls.clear()
+            self.fake.screen = "town"
+            j = self.harvest(dry_run=True)
+            self.assertEqual(tuple(j["result"]["aim_read"]["px"]), calls[-1])
+            hv._AimScorer._score = all_bad
+            self.fake.screen = "town"
+            self.not_launched(self.harvest(), "aim", "scores clearly worse than the plan's")
+        finally:
+            hv._AimScorer._score = real
+
+    def test_scored_at_the_read_aim(self):
+        j = self.harvest(dry_run=True)
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        sc = j["result"]["aim_read"]["score"]
+        self.assertTrue(sc["scored"], sc)
+        self.assertEqual(set(sc["base"]), {"plan", "plan spread"})

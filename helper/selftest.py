@@ -567,7 +567,7 @@ class HarvestTests(Base):
     def test_harvest_happy_path(self):
         j = self.harvest()
         self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
-        names = [s["name"] for s in j["steps"]]
+        names = [s["name"] for s in j["steps"] if s["name"] != "aim read"]  # the agent reads the game's aim first
         self.assertEqual(names[:3], ["read the save", "save through the pause menu", "quit the game"])  # the launch
         # was written through the save, after the game's own save through the pause menu
         self.assertEqual(names[-7:], ["harvest mode", "camera", "worker order", "aim", "launch", "summary",
@@ -698,9 +698,10 @@ class HarvestTests(Base):
         r = j["result"]
         self.assertEqual(j["status"], "done", json.dumps(j["steps"][-1:], indent=1) + json.dumps(r.get("check")))
         self.assertIn("aim-retry.png", r["frames"])  # a long predicted preview: looked once more first
-        self.assertEqual(r["check"]["aimed_by"], "model, 2 dots agree")
+        src = "read aim" if getattr(self.game.host, "agent", False) else "model"  # the agent reads the game's aim
+        self.assertEqual(r["check"]["aimed_by"], f"{src}, 2 dots agree")
         self.assertTrue(r["check"]["few_dots"]["ok"])
-        self.assertIn("MODEL AIM (model, 2 dots agree)", json.dumps(j["steps"]))
+        self.assertIn(f"{src.upper().replace('MODEL', 'MODEL AIM')} ({src}, 2 dots agree)", json.dumps(j["steps"]))
         self.assertLess(abs(r["recorded_launch"]["dangle"]), 0.05)
 
     def test_too_few_dots_that_disagree_are_not_launched(self):
@@ -2081,6 +2082,8 @@ from .gameart_test import GameArtTests  # noqa: E402,F401  (the art reader, on a
 from .gamemodels_test import LiveTests, ModelTests, RemoteTests  # noqa: E402,F401  (building models, the game PC, the live view)
 from .gamescene_test import CoverTests, EffectTests, SceneTests  # noqa: E402,F401  (town scene, covers, effects)
 from .control_test import CapabilityTests, ControlRecordingTests, ControlServerTests, SharedLockTests  # noqa: E402,F401  (site controls)
+from .aimread_test import ReadTests as AimReadTests, ScoreTests as AimScoreTests, SearchTests as AimSearchTests  # noqa: E402,F401
+from .aimread_test import TraceAimTests  # noqa: E402,F401  (the aim read from the game before the click)
 from .harvest_check_test import FrozenPathsTests, HarvestCheckTests, ToolScriptTests  # noqa: E402,F401  (what a helper .exe build carries for the harvest)
 
 

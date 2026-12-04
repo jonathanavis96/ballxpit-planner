@@ -64,6 +64,8 @@ def make_parser():
     ap.add_argument("--apply-layout", action="store_true", help="harvest: also write the plan's positions")
     ap.add_argument("--any-order", action="store_true", help="harvest: launch even if the worker order differs")
     ap.add_argument("--model-aim", action="store_true", help="harvest: when the preview line is too short to read, launch on the camera model alone (launcher x is written into the save)")
+    ap.add_argument("--no-read-aim", action="store_true", help="harvest/now: do not read the game's aim before the click "
+                    "(helper/aimread.py); aim by the camera model")
     ap.add_argument("--harvest-wait", type=float, default=0, help="harvest/now: the town shows the Harvest button "
                     "dimmed: look again until it lights, up to this many seconds (the game's clock brings the harvest "
                     "back; default 0: stop at once)")
@@ -365,7 +367,8 @@ def run_harvest_cli(args):
         game = Game(cfg, host)
         opts = {"mode": "keys" if args.keys else "save", "dry_run": args.dry_run, "apply_layout": args.apply_layout,
                 "any_order": args.any_order, "model_aim": args.model_aim, "record": not args.no_record, "trim": not args.no_trim,
-                "downloads": not args.no_downloads, "mem_trace": args.mem_trace or None, "force": args.force,
+                "downloads": not args.no_downloads, "mem_trace": args.mem_trace or None,
+                "read_aim": not args.no_read_aim, "force": args.force,
                 "harvest_wait": max(0.0, args.harvest_wait)}
         if args.angle_tol is not None:
             opts["angle_tol"] = args.angle_tol

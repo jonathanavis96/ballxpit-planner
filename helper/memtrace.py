@@ -147,6 +147,13 @@ def to_tile(m, pos):
     return (m["x"][0] * x + m["x"][1] * y + m["x"][2], m["y"][0] * x + m["y"][1] * y + m["y"][2])
 
 
+def launch_aim(p):
+    """The first worker's aim as it was launched (its first line, before any bounce), or None: what the game launched
+    with, bit for bit LastHarvestAim (38 of 38 traced harvests)."""
+    first = min((evs[0] for evs in p["balls"].values() if evs), key=lambda e: e["t"], default=None)
+    return tuple(first["aim"]) if first and first["bounces"] == 0 else None
+
+
 def frame_dts(p):
     """Every frame's dt that either reader saw: the frame reader's D lines and the samples' F lines, by game time (each
     misses a frame now and then; n-20261203-0740: D 45, F 22, both together 22)."""
@@ -232,7 +239,7 @@ def summary(p):
             "worker_lines_with_position": with_pos,
             "building_hits": hits, "torn": p["torn"], "bounce_lines": bl["bounce_lines"], "wedge_bounces": bl["wedge_bounces"],
             "wedges": bl["wedges"], "bounce_extra_share": bl["extra_share"], "bounce_lines_lost": bl["lost"],
-            "gathered": counters(p)}
+            "gathered": counters(p), "launch_aim": launch_aim(p)}
 
 
 def main(ssh_host, work, secs=0):

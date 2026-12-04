@@ -359,6 +359,8 @@ pub struct FieldOpts {
     pub exact_f32: bool,
     /// Count each building's hits inside wedges (RunResult.wedge, Ensemble.wedge; wedge.rs): the --wedge prototype.
     pub wedge: bool,
+    /// Deterministic scoring (ScoreCtx.deterministic): gold by its expected value, each tile's stock at its median.
+    pub expected: bool,
 }
 
 /// harvest_sim.circle_overlay_cells: cells outside b's footprint its circle collider reaches into (the Guild Hall's and
@@ -437,6 +439,8 @@ pub struct Field {
     pub rk1: Vec<f64>,
     pub bp_need: Vec<f64>,
     pub bp_state: Vec<i32>,
+    /// FieldOpts.expected
+    pub expected: bool,
 }
 
 impl Field {
@@ -479,6 +483,7 @@ impl Field {
             frame_triple,
             exact_f32: opts.exact_f32,
             wedge: opts.wedge,
+            expected: opts.expected,
             minx,
             maxx,
             miny,
@@ -795,6 +800,8 @@ pub struct Pack {
     pub exact32: bool,
     /// FieldOpts.wedge
     pub wedge: bool,
+    /// FieldOpts.expected: a Gold Mine's paying hit counts its mean, not a roll.
+    pub expected: bool,
     pub bottom_top: f64,
     pub player_y: f64,
     pub top: f64,
@@ -940,6 +947,7 @@ pub fn pack(field: &Field, crew: &[Worker], stock: Option<&Stock>, clock_extra: 
         fdbl: field.frame_double,
         exact32: field.exact_f32,
         wedge: field.wedge,
+        expected: field.expected,
         ftri: field.frame_triple,
         bottom_top: field.bottom_top,
         player_y: field.player_y,
@@ -1179,6 +1187,37 @@ impl PackBuilder {
         self.wreg_memo.entry(key).or_insert_with(|| std::rc::Rc::new(wheat_region(wheat_box(gd, b), p0.gx0, p0.gy0, p0.gw, p0.gh))).clone()
     }
 
+    /// The part of build() raycast_pack reads (grid, ov, the circles' centres), refreshed in place on `p` (a pack
+    /// cloned from p0 once): rules::FirstBounce asks for one ray per layout, and a whole build() per trial (the pack
+    /// clone, wheat lists, Fortress ranges) cost the layout search half its trial moves.
+    pub fn build_ray(&mut self, gd: &GameData, l: &[Bld], p: &mut Pack) {
+        p.grid.clear();
+        p.grid.extend_from_slice(&self.base_grid);
+        for k in 0..self.solid.len() {
+            let i = self.solid[k];
+            for &c in self.cells(gd, &l[i]).iter() {
+                p.grid[c] = i as i32;
+            }
+        }
+        if !self.ovb.is_empty() {
+            p.ov.clear();
+            p.ov.resize((self.p0.gw * self.p0.gh) as usize, -1);
+            for k in 0..self.ovb.len() {
+                let i = self.ovb[k];
+                for &q in self.overlay_of(gd, &l[i]).iter() {
+                    if p.ov[q] < 0 {
+                        p.ov[q] = i as i32;
+                    }
+                }
+            }
+        }
+        for &i in &self.circ {
+            let (cx, cy) = centre(gd, &l[i]);
+            p.cx[i] = cx;
+            p.cy[i] = cy;
+        }
+    }
+
     pub fn build(&mut self, gd: &GameData, l: &[Bld]) -> Pack {
         let mut p = self.p0.clone();
         let mut grid = self.base_grid.clone();
@@ -1255,21 +1294,24 @@ impl PackBuilder {
 #[derive(Default)]
 pub struct StockDraws {
     pub seed: i64,
+    /// FieldOpts.expected: every draw 0.5, as sample_stock without a generator.
+    pub median: bool,
     u: FxHashMap<usize, Vec<f64>>,
 }
 
 impl StockDraws {
     pub fn new(seed: i64) -> Self {
-        StockDraws { seed, u: FxHashMap::default() }
+        StockDraws { seed, median: false, u: FxHashMap::default() }
     }
 
     pub fn held(&mut self, params: &[StockParam], k: usize, base: &[i32]) -> Vec<i32> {
         let need = params.len();
         let seed = self.seed;
+        let median = self.median;
         let u = self.u.entry(k).or_default();
         if u.len() < need || u.is_empty() {
             let mut rnd = PyRandom::from_i64(seed * 1000 + k as i64 + 1);
-            *u = (0..need.max(64)).map(|_| rnd.random()).collect();
+            *u = (0..need.max(64)).map(|_| if median { 0.5 } else { rnd.random() }).collect();
         }
         let mut out = base.to_vec();
         let mut j = 0;
@@ -1722,6 +1764,7 @@ pub fn run_full(
     let mut took = vec![0i32; n];
     let mut bp = vec![0i32; n];
     let mut gold: i64 = 0;
+    let mut gold_half: i64 = 0; // Pack.expected: twice the expected gold (a roll of 1..=m averages (m + 1) / 2)
     let mut wallb: i64 = 0;
     let mut rng: u64 = sc.roll_seed.unwrap_or(seed);
     let mut frs: u64 = sc.frame_seed.unwrap_or(seed) ^ FRAME_SALT; // frame-time stream (p.jit > 0)
@@ -2303,6 +2346,10 @@ pub fn run_full(
                                                 // trace records each result instead)
                                                 roll_i += 1;
                                                 rolls[roll_i - 1]
+                                            } else if p.expected {
+                                                let m = ea_.trunc() as i64;
+                                                gold_half += m + 1 + 2 * ex_ as i64;
+                                                0
                                             } else {
                                                 let z = splitmix(&mut rng);
                                                 let m = ea_.trunc() as i64 as u64;
@@ -2587,6 +2634,7 @@ pub fn run_full(
         }
     }
     sc.at_log = at_log;
+    gold += (gold_half + 1) / 2;
     for w in 0..w_len.len() {
         wedge_flush(&mut wedge, &mut slow, &w_hit[w], w_len[w], w_wall[w]);
     }
@@ -2913,7 +2961,7 @@ pub fn ensemble_stock_trap(
     let mut results: Vec<RunCore> = Vec::with_capacity(ls.len());
     for (k, &(lx, [ax, ay])) in ls.iter().enumerate() {
         let mut r = PyRandom::from_i64(seed * 1000 + k as i64 + 1);
-        let stock = sample_stock(stock_params, Some(&mut r));
+        let stock = sample_stock(stock_params, if field.expected { None } else { Some(&mut r) });
         for i in 0..n {
             held[i] = match stock.get(&i) {
                 Some(v) => i32_of(v.trunc().max(0.0)),
@@ -3668,5 +3716,53 @@ mod tests {
         for v in [0.0, -0.0, 0.5, -0.5, 1.0, -1.0, -1.0000001, 41.999999999, 1e15, -1e15, 1e300, -1e300, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             assert_eq!(ifloor(v), v.floor() as i64, "{v}");
         }
+    }
+
+    /// Deterministic scoring (ScoreCtx.deterministic): scripted aim is one harvest at the exact aim, on score and check
+    /// alike, the same whatever the run seed; a Gold Mine's hits count their mean (the sampled gold averages to it);
+    /// human aim keeps its runs and spread.
+    #[test]
+    fn deterministic_scoring() {
+        use crate::layout::{ctx_for, ScoreOpts};
+        use crate::score::build_start;
+        use crate::sim::{aim_spec_of, score_runs, with_aim, with_runs};
+        use std::path::PathBuf;
+        use std::sync::Arc;
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let (Ok(g), Ok(sv)) = (
+            std::fs::read_to_string(repo.join("web/app/src/data/gamedata.json")),
+            std::fs::read_to_string(repo.join("data/fixtures/bench/town-1819.json")),
+        ) else {
+            return;
+        };
+        let gd = Arc::new(GameData::from_json_str(&g).unwrap());
+        let town = Arc::new(Town::from_value(serde_json::from_str(&sv).unwrap()).unwrap());
+        let o = ScoreOpts { aim: Some(AimMode::Scripted), ..Default::default() };
+        let mut ctx = ctx_for(gd.clone(), town.clone(), &o);
+        let runs8 = score_runs(&ctx);
+        ctx.deterministic = true;
+        assert!(runs8 > 1 && score_runs(&ctx) == 1);
+        assert_eq!(with_runs(&ctx, Some(64), None, || score_runs(&ctx)), 1);
+        assert_eq!((aim_spec_of(&ctx, None).deg, aim_spec_of(&ctx, None).x), (0.0, 0.0));
+        with_aim(&ctx, AimMode::Human, None, || {
+            assert!(score_runs(&ctx) > 1 && aim_spec_of(&ctx, None).deg == HUMAN_AIM_DEG && !ctx.det());
+            assert_eq!(ctx.field_opts().frame_jitter, Some(ctx.frame_jitter));
+        });
+        let st = build_start(&ctx, &o.start_opts()).unwrap();
+        let l = &st.start;
+        let crew = crew_from_save(&town, &[], None);
+        let (ce, sm) = town_bonuses(&gd, l, None);
+        let mut p = pack(&Field::new(&gd, l, &st.tiles, &town, None, &ctx.field_opts()), &crew, None, ce, sm);
+        assert!(p.expected && p.jit == 0.0 && p.fdbl == 0.0 && p.ftri == 0.0);
+        let (x, t) = (ctx.launch.x, ctx.launch.aim);
+        let a = run(&p, x, t[0], t[1], 1, false, None);
+        let b = run(&p, x, t[0], t[1], 99, false, None);
+        assert_eq!(format!("{a:?}"), format!("{b:?}"));
+        // the dice move no worker: the same harvest with rolls differs in gold only, and averages to the expected gold
+        p.expected = false;
+        let rolls: Vec<RunResult> = (0..400).map(|s| run(&p, x, t[0], t[1], s, false, None)).collect();
+        assert!(a.gold > 0 && rolls.iter().all(|r| r.bounces == a.bounces && r.took == a.took && r.bp == a.bp));
+        let mean = rolls.iter().map(|r| r.gold as f64).sum::<f64>() / rolls.len() as f64;
+        assert!((mean - a.gold as f64).abs() < 0.02 * a.gold as f64, "expected {} rolled {mean}", a.gold);
     }
 }

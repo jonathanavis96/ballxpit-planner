@@ -180,12 +180,12 @@ def check(save=None):
     return rep
 
 
-def forecast(req, folder):
+def forecast(req, folder, timeout=300, name="forecast"):
     """`bxp forecast` on a request; the request and the result are kept in `folder` (forecast-request.json,
-    forecast.json)."""
-    rq, out = os.path.join(folder, "forecast-request.json"), os.path.join(folder, "forecast.json")
+    forecast.json; or another name)."""
+    rq, out = os.path.join(folder, f"{name}-request.json"), os.path.join(folder, f"{name}.json")
     with open(rq, "w", encoding="utf-8") as f:
         json.dump(req, f)
-    run(["forecast", "--request", rq, "--out", out], timeout=300)
+    run(["forecast", "--request", rq, "--out", out], timeout=timeout)
     with open(out, encoding="utf-8") as f:
         return json.load(f)

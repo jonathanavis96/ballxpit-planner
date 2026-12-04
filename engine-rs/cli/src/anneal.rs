@@ -10,7 +10,8 @@
 //! `save_launch`, `base`, `tiles`, `seconds`, `iters` (0: run on `seconds`), `movable`, `tune_launch`, `keep_bests`,
 //! `progress_s` (default 10), `jobs`, `keep_clean` (default 20); opts `fps` / `frame_jitter` / `frame_double` /
 //! `frame_triple`: the player's frame rate (ScoreCtx.fps), `harvest_cycle_s`, `pocket_guard`, `wedge` (wedge.rs prototype) and the rules' settings
-//! (economy::RuleOpts keys); and `seeds`: [{`seed`, `start` (default the common `start`), `launch` (default
+//! (economy::RuleOpts keys); `deterministic` (notes/deterministic-mode.md), `scripted_runs` (simulated runs per score) and `check_runs`
+//! (every score is the check's, with that many runs; measurements only, with `reuse` false); and `seeds`: [{`seed`, `start` (default the common `start`), `launch` (default
 //! the common one), `opts` (merged over the common opts, e.g. {"aim": "human"} for a seed searched in another aim
 //! mode)}]; `strategy_seeds` true: the seed source (seed_hook.rs) gives each seed without a `start` its start, launch
 //! and `origin` (`strategy_table_ms`, default seed_hook::TABLE_MS; `strategy_table_trials` N > 0: exactly N trial moves instead, the
@@ -146,6 +147,13 @@ fn ctx_of(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, o: &Value, launch: &
     ctx.pocket_guard = o.get("pocket_guard").and_then(|x| x.as_bool()).unwrap_or(false);
     // Gatherer's Huts (gatherer.rs): layout.py's CONF opts hut_aim {building id: degrees} and hut_aim_mode
     bxp_engine::gatherer::set_opts(&mut ctx, o);
+    if let Some(n) = o.get("check_runs").and_then(|x| x.as_u64()) {
+        ctx.check_runs.set(Some(n as usize)); // score every layout by the independent check (no run reuse: opts reuse false)
+    }
+    if let Some(n) = o.get("scripted_runs").and_then(|x| x.as_u64()) {
+        ctx.runs_override.set(Some((n as usize, n as usize))); // simulated runs per score
+    }
+    ctx.deterministic = o.get("deterministic").and_then(|x| x.as_bool()).unwrap_or(false); // one exact harvest
     ctx.wedge = o.get("wedge").and_then(|x| x.as_bool()).unwrap_or(false); // the wedge prototype (wedge.rs)
     ctx
 }
@@ -200,6 +208,8 @@ fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog
             keep_bests: rq["keep_bests"].as_u64().unwrap_or(40) as usize,
             keep_clean: rq["keep_clean"].as_u64().unwrap_or(20) as usize,
             repair: Some(bxp_engine::score::repair_info(&ctx, &start)),
+            // the game's launch rule inside the search (no red aim preview), the same check as the final pick's
+            launch_rule: if sim { Some(bxp_engine::rules::launch_rule(&ctx, &start, &tiles, Some(launch.clone()))) } else { None },
             ruin: {
                 // ruin-and-recreate moves (zones.rs): the request's ruin_p / block_p (a seed's own opts override)
                 let p = |k: &str| o.get(k).or_else(|| rq.get(k)).and_then(|x| x.as_f64()).unwrap_or(0.0);
@@ -239,6 +249,12 @@ fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog
             extra += &format!("; screen rejected {} of {} scored trials", r.screened, r.screened + r.full_evals);
         }
     }
+    if r.start_reaimed || r.red_rejected > 0 {
+        extra += &format!("; red-preview launch rule: {} trials met a red launch (re-aimed or rejected){}", r.red_rejected, if r.start_reaimed { ", start launch re-aimed" } else { "" });
+    }
+    if r.launch_rule_off {
+        extra += "; red-preview launch rule OFF (the start's launch is red and no legal launch was found)";
+    }
     if r.ruin[0] + r.ruin[2] > 0 {
         extra += &format!("; ruin-and-recreate {} tried, {} accepted; block moves {} tried, {} accepted", r.ruin[0], r.ruin[1], r.ruin[2], r.ruin[3]);
     }
@@ -256,6 +272,7 @@ fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog
         "layout": pos_json(&r.layout), "score": r.score, "launch": launch_json(&r.launch), "iters": r.iters, "seconds": secs,
         "harvest": {"runs": hs.runs, "reused": hs.reused, "evals": hs.evals}, "screened": r.screened, "full_evals": r.full_evals,
         "clean": r.clean,
+        "red_rejected": r.red_rejected, "start_reaimed": r.start_reaimed, "launch_rule_off": r.launch_rule_off,
         "ruin": r.ruin,
         "bests": r.bests.iter().map(|(l, s, ln)| json!({"pos": pos_json(l), "score": s, "launch": launch_json(ln)})).collect::<Vec<_>>(),
         "staff": ctx.staff.borrow().iter().map(|(k, v)| (k.to_string(), Value::from(v.clone()))).collect::<Map<String, Value>>(),

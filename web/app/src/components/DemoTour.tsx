@@ -132,9 +132,10 @@ export function DemoTour() {
               <div class="demo-actions">
                 {/* no Back on the first step: a greyed button there leads nowhere */}
                 {i > 0 ? <button type="button" class="btn" onClick={() => goDemoStep(i - 1)}>Back</button> : null}
+                {/* plain, not gold: the sheet under it has the page's one gold button */}
                 {last
-                  ? <button type="button" class="btn btn-primary" onClick={leaveDemo}>Done: open my own save</button>
-                  : <button type="button" class="btn btn-primary" disabled={blocked} onClick={() => goDemoStep(i + 1)}>
+                  ? <button type="button" class="btn" onClick={leaveDemo}>Done: open my own save</button>
+                  : <button type="button" class="btn" disabled={blocked} onClick={() => goDemoStep(i + 1)}>
                       {blocked ? 'Searching…' : <>Next: {next.label} <UIIcon name="play" /></>}
                     </button>}
               </div>
