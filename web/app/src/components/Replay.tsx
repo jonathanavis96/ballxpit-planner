@@ -1,9 +1,7 @@
-import type { ComponentChildren } from 'preact';
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import type { AimMode, AimViewResult, BuildingView, Evaluation, Layout, MapInfo, PlannedBuilding, ScoreOpts, Town } from '../engine';
 import { num1, score, signedScore, townOf } from '../lib/format';
 import { aimLine, evaluateOnce, replayFrame, type Replay } from '../lib/replay';
-import { TALLY_RATES, tallyShare } from '../lib/tally';
 import { farPoint, viewBox, WORKER_COLOURS, type AimGuide } from '../lib/scene';
 import { aimMode, chooseAim, reducedMotion, selected } from '../state';
 import { Glyph, ResIcon, UIIcon } from './Icon';
@@ -21,65 +19,24 @@ export const NOW_LABEL = 'Now (your save)';
 export const newLabel = (from: 'search' | 'search-edited' | 'edits') => (from === 'search' ? 'New layout (found by the search)'
   : from === 'search-edited' ? 'New layout (search, with your edits)' : 'Your edits');
 
-interface TallySide { rep: Replay; got: Record<string, number>; t: number }
+const RATES: [string, string, string][] = [['wheat_h', 'kWheat', 'Wheat'], ['wood_h', 'kWood', 'Wood'], ['stone_h', 'kStone', 'Stone'], ['gold_h', 'kGold', 'Gold']];
 
-/** Above the two replays: what the town makes an hour now and with the new layout, rolling up from 0 as each harvest
- *  plays and standing at the engine's own figures once it is over (`ev.save`: now, at the town's own launch, the Town
- *  sheet's figure; `ev.score`: the new layout). The first side's replay paces "now", the last side's "new". */
-export function HarvestTally({ ev, before, after, settled, action }: {
-  ev: Evaluation;
-  /** shown at the end of the row once both harvests are over (the result's next view) */
-  action?: ComponentChildren;
-  before: TallySide;
-  after: TallySide;
-  /** show the whole figures (reduced motion, before anything plays) */
-  settled?: boolean;
-}) {
-  const share = (s: TallySide, res?: string) => (settled ? 1 : tallyShare(s.rep, s.got, s.t, res));
-  const was = townOf(ev.save), will = townOf(ev.score), d = will - was;
-  const fn = share(before), fx = share(after);
-  const done = fn >= 1 && fx >= 1;
+/** Above the two replays: what the town makes an hour now and with the new layout, and each resource's change. */
+/** `ev.save` is what the town makes now, at its own launch (the Town sheet's figure). */
+export function ReplayGain({ ev }: { ev: Evaluation }) {
+  const was = townOf(ev.save), now = townOf(ev.score), d = now - was;
   const a = new Map(ev.score.metrics.map((m) => [m.key, Number(m.value)])), b = new Map(ev.save.metrics.map((m) => [m.key, Number(m.value)]));
-  const unit = ev.econ ? 'gold eq. an hour' : 'points';
-  const rows = TALLY_RATES.filter(([k]) => a.has(k) && (Math.abs(a.get(k)!) >= 0.05 || Math.abs(b.get(k) ?? 0) >= 0.05));
-  // the figure at a share: the engine's number itself once whole, so the end reads exactly as every other sheet
-  const at = (v: number, f: number, fmt: (x: number) => string) => fmt(f >= 1 ? v : v * f);
   return (
-    <div class={`tally${done ? ' is-done' : ''}`} role="group" aria-label="What the town makes an hour, now and with the new layout">
-      <p class="visually-hidden">{`Now ${score(was)}, with the new layout ${score(will)} ${unit} (${signedScore(d)}).`}</p>
-      <div class="tally-main" aria-hidden="true">
-        <span class="tally-cap">{ev.econ ? 'Town value an hour' : 'Layout score'}</span>
-        <div class="tally-side is-now">
-          <span class="tally-tag">Now</span>
-          <b class="tally-num">{at(was, fn, score)}</b>
-          <i class="tally-bar" style={{ '--f': fn }} />
-        </div>
-        <UIIcon name="next" size={18} />
-        <div class="tally-side is-new">
-          <span class="tally-tag">New layout</span>
-          <b class="tally-num">{at(will, fx, score)}</b>
-          <i class="tally-bar" style={{ '--f': fx }} />
-        </div>
-        <span class={`tally-delta ${d >= 0 ? 'is-up' : 'is-down'}`}>{signedScore(d)}<small> {ev.econ ? 'gold eq.' : ''}</small></span>
-      </div>
-      {action && done ? <div class="tally-action">{action}</div> : null}
-      {rows.length ? (
-        <ul class="tally-res" aria-label="Each resource an hour, now and with the new layout">
-          {rows.map(([k, res, label]) => {
-            const x = b.get(k) ?? 0, y = a.get(k)!, dd = y - x;
-            const fa = share(before, res), fb = share(after, res);
-            return (
-              <li key={k} title={`${label} an hour: ${num1(x)} now, ${num1(y)} with the new layout`}>
-                <ResIcon res={res} size={16} /><span class="visually-hidden">{label}</span>
-                <span class="was" aria-hidden="true">{at(x, fa, num1)}</span><UIIcon name="next" size={10} />
-                <b aria-hidden="true">{at(y, fb, num1)}</b>
-                <span class="visually-hidden">{`${num1(x)} now, ${num1(y)} new`}</span>
-                {fa >= 1 && fb >= 1 ? <span class={dd > 0.05 ? 'up' : dd < -0.05 ? 'down' : 'muted'}>{Math.abs(dd) < 0.05 ? 'same' : `${dd > 0 ? '+' : '−'}${num1(Math.abs(dd))}`}</span> : null}
-              </li>
-            );
-          })}
-        </ul>
-      ) : null}
+    <div class="replay-gain" role="group" aria-label="What the new layout gains">
+      <p class="rg-main"><span class="stat-label">{ev.econ ? 'Town value an hour' : 'Layout score'}</span>
+        <span class="was">{score(was)}</span> <UIIcon name="next" size={14} /> <b>{score(now)}</b> <span class={d >= 0 ? 'up' : 'down'}>{signedScore(d)}{ev.econ ? ' gold eq.' : ''}</span></p>
+      <ul>
+        {RATES.filter(([k]) => a.has(k)).map(([k, res, label]) => {
+          const x = b.get(k) ?? 0, y = a.get(k)!, dd = y - x;
+          return <li key={k}><ResIcon res={res} size={16} /> {label} <span class="was">{num1(x)}</span> <UIIcon name="next" size={10} /> <b>{num1(y)}</b> an hour
+            <span class={dd > 0.05 ? 'up' : dd < -0.05 ? 'down' : 'muted'}> {Math.abs(dd) < 0.05 ? 'same' : `${dd > 0 ? '+' : '−'}${num1(Math.abs(dd))}`}</span></li>;
+        })}
+      </ul>
     </div>
   );
 }
@@ -94,11 +51,7 @@ const SPEEDS = [0.5, 1, 2];
 
 /** One or two harvests on a shared clock: workers launch, bounce, speed up, empty tiles (which then let them
  *  through), fill scaffolds and mine gold, with running totals under each. */
-export function HarvestReplayView({ map, sides, overlays, gain, onNext }: {
-  map: MapInfo; sides: ReplaySide[]; overlays: Overlays; gain?: Evaluation | null;
-  /** what to look at once the harvest is over (the result's before / after): a button at the end of the replay */
-  onNext?: { label: string; icon: string; go: () => void };
-}) {
+export function HarvestReplayView({ map, sides, overlays, gain }: { map: MapInfo; sides: ReplaySide[]; overlays: Overlays; gain?: Evaluation | null }) {
   const dur = Math.max(...sides.map((s) => s.rep.duration), 0.1);
   const [speed, setSpeed] = useState(1);
   const clock = useClock(dur, speed);
@@ -108,18 +61,10 @@ export function HarvestReplayView({ map, sides, overlays, gain, onNext }: {
   const frames = useMemo(() => sides.map((s) => replayFrame(s.rep, clock.t, s.buildings)), [sides, clock.t]);
   const ov = { ...overlays, reach: false, aura: false, covered: false, launch: false };
   const narrow = typeof matchMedia !== 'undefined' && matchMedia('(max-width: 900px)').matches;
-  const over = clock.t >= dur - 1e-6;
-  const nextBtn = onNext ? (
-    <button type="button" class="btn btn-primary replay-next" onClick={onNext.go}><UIIcon name={onNext.icon} /> {onNext.label} <UIIcon name="next" size={14} /></button>
-  ) : null;
 
   return (
     <div class={`replay sides-${sides.length}`}>
-      {gain ? (
-        <HarvestTally ev={gain} settled={reducedMotion.value && !clock.playing && clock.t === 0}
-          before={{ rep: sides[0].rep, got: frames[0].got, t: clock.t }}
-          after={{ rep: sides[sides.length - 1].rep, got: frames[sides.length - 1].got, t: clock.t }} action={nextBtn} />
-      ) : null}
+      {gain ? <ReplayGain ev={gain} /> : null}
       {sides.length > 1 ? (
         <div class="seg replay-pick" role="radiogroup" aria-label="Which harvest to show (narrow screens)">
           {sides.map((s, i) => (
@@ -127,38 +72,35 @@ export function HarvestReplayView({ map, sides, overlays, gain, onNext }: {
           ))}
         </div>
       ) : null}
-      <div class="replay-stage">
-        <div class="replay-grid">
-          {sides.map((s, i) => {
-            const f = frames[i];
-            return (
-              <figure key={s.key} class={`replay-side${i === shown ? ' is-shown' : ''}`}>
-                <figcaption class="replay-head">
-                  <span class="replay-title">{s.label}</span>
-                  <span class="replay-clock" aria-label="Harvest time left"><b>{f.left.toFixed(1)}</b> s left</span>
-                </figcaption>
-                <Scene map={map} buildings={s.buildings} overlays={ov} layers={f.layers} compact={sides.length > 1} forceMap={sides.length > 1 && narrow}
-                  selected={selected.value} onSelect={(id) => { selected.value = id; }} label={`${s.label}: the harvest replayed`} />
-                <dl class="counters">
-                  {RES_ORDER.map(([k, label]) => {
-                    const total = k === 'kGold' ? s.rep.totals.gold : k === 'bp' ? s.rep.totals.bp : s.rep.totals.collected[k] ?? 0;
-                    if (!total && !f.got[k]) return null;
-                    return (
-                      <div key={k} class={f.got[k] ? 'is-live' : ''} title={`${label}: ${num1(f.got[k] ?? 0)} gathered so far, ${num1(total)} by the end of this harvest`}>
-                        <dt><ResIcon res={k} size={16} /> <span class="counter-name">{label}</span></dt>
-                        <dd><b>{num1(f.got[k] ?? 0)}</b><span class="of"> / {num1(total)}</span></dd>
-                      </div>
-                    );
-                  })}
-                  <div title="Hits on buildings and walls so far"><dt>Bounces</dt><dd><b>{f.bounces}</b></dd></div>
-                  <div title="Workers still flying / workers sent"><dt>Out</dt><dd><b>{f.out}</b><span class="of"> / {s.rep.workers.length}</span></dd></div>
-                  <div title="The average worker's speed now"><dt>Speed</dt><dd><b>{f.speed ? (f.speed / 1.125).toFixed(1) : '–'}</b><span class="of"> tiles/s</span></dd></div>
-                </dl>
-              </figure>
-            );
-          })}
-        </div>
-        {nextBtn && over && !gain ? <div class="replay-over">{nextBtn}</div> : null}
+      <div class="replay-grid">
+        {sides.map((s, i) => {
+          const f = frames[i];
+          return (
+            <figure key={s.key} class={`replay-side${i === shown ? ' is-shown' : ''}`}>
+              <figcaption class="replay-head">
+                <span class="replay-title">{s.label}</span>
+                <span class="replay-clock" aria-label="Harvest time left"><b>{f.left.toFixed(1)}</b> s left</span>
+              </figcaption>
+              <Scene map={map} buildings={s.buildings} overlays={ov} layers={f.layers} compact={sides.length > 1} forceMap={sides.length > 1 && narrow}
+                selected={selected.value} onSelect={(id) => { selected.value = id; }} label={`${s.label}: the harvest replayed`} />
+              <dl class="counters">
+                {RES_ORDER.map(([k, label]) => {
+                  const total = k === 'kGold' ? s.rep.totals.gold : k === 'bp' ? s.rep.totals.bp : s.rep.totals.collected[k] ?? 0;
+                  if (!total && !f.got[k]) return null;
+                  return (
+                    <div key={k} class={f.got[k] ? 'is-live' : ''} title={`${label}: ${num1(f.got[k] ?? 0)} gathered so far, ${num1(total)} by the end of this harvest`}>
+                      <dt><ResIcon res={k} size={16} /> <span class="counter-name">{label}</span></dt>
+                      <dd><b>{num1(f.got[k] ?? 0)}</b><span class="of"> / {num1(total)}</span></dd>
+                    </div>
+                  );
+                })}
+                <div title="Hits on buildings and walls so far"><dt>Bounces</dt><dd><b>{f.bounces}</b></dd></div>
+                <div title="Workers still flying / workers sent"><dt>Out</dt><dd><b>{f.out}</b><span class="of"> / {s.rep.workers.length}</span></dd></div>
+                <div title="The average worker's speed now"><dt>Speed</dt><dd><b>{f.speed ? (f.speed / 1.125).toFixed(1) : '–'}</b><span class="of"> tiles/s</span></dd></div>
+              </dl>
+            </figure>
+          );
+        })}
       </div>
       <CounterKey />
       <div class="transport">

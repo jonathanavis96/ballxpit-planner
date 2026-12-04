@@ -368,9 +368,7 @@ export function Optimise() {
       <div class="workspace">
         <Stage label="The new layout" tools={<Tabs label="How to show the proposal" value={tab.value} onChange={(v) => { tab.value = v; }}
           items={[['harvest', 'Harvest replay', 'harvest'], ['compare', 'Before / after', 'slider'], ['steps', 'Step by step', 'steps'], ['aim', 'How to aim', 'target']]} />}
-          foot={tab.value === 'aim' && guide ? <GuideLegend />
-            : tab.value === 'compare' ? <button type="button" class="btn btn-primary btn-s replay-next" onClick={() => { tab.value = 'steps'; setActive(0); }}><UIIcon name="steps" /> Step by step <UIIcon name="next" size={12} /></button>
-            : null}>
+          foot={tab.value === 'aim' && guide ? <GuideLegend /> : null}>
           {tab.value === 'compare' ? (
             <BeforeAfter map={m} before={m.buildings} after={pe.buildings} beforeRel={saveEval.value?.relations} afterRel={pe.relations}
               overlays={{ ...overlays.value, reach: false, aura: false }} callouts={pins} guide={aimMode.value === 'human' ? guide : null} labels={['Now (your save)', 'New layout']} />
@@ -393,7 +391,7 @@ export function Optimise() {
               <HarvestReplayView map={m} overlays={overlays.value} gain={saveEval.value ? pe : null} sides={[
                 { key: 'before', label: NOW_LABEL, rep: repBefore.value.replay, buildings: m.buildings },
                 { key: 'after', label: newLabel('search'), rep: repAfter.value.replay, buildings: pe.buildings },
-              ]} onNext={{ label: 'Before / after', icon: 'slider', go: () => { tab.value = 'compare'; } }} />
+              ]} />
             ) : repBefore.error || repAfter.error ? <p class="error">{repBefore.error ?? repAfter.error}</p>
               : <SimWait map={m} buildings={pe.buildings} overlays={{ ...overlays.value, reach: false, aura: false }} label="The proposal" text="Simulating both harvests…" />
           )}

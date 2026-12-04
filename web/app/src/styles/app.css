@@ -1273,6 +1273,13 @@ a.hero-install { text-decoration: none; }
 .gd-tick { stroke: var(--bone); stroke-width: 0.05; }
 .guide-tag.is-angle rect { stroke: var(--gold-2); }
 .guide-tag.is-angle text { font-size: 0.42px; font-weight: 700; fill: var(--gold-2); }
+.replay-gain { display: flex; flex-wrap: wrap; align-items: center; gap: 6px var(--s5); padding: 10px 12px; border-bottom: 1px solid var(--seam); background: var(--pit-2); }
+.replay-gain p, .replay-gain ul { margin: 0; padding: 0; }
+.replay-gain ul { display: flex; flex-wrap: wrap; gap: 4px var(--s4); list-style: none; font-size: var(--t-s); color: var(--bone-2); }
+.replay-gain li { display: flex; align-items: center; gap: 4px; }
+.replay-gain .was { color: var(--bone-3); text-decoration: line-through; }
+.rg-main { display: flex; align-items: center; gap: 8px; }
+.rg-main b { font: 700 var(--t-xl) / 1 var(--f-label); color: var(--gold-2); }
 .counter-key { margin: 0; padding: 8px 12px; font-size: var(--t-s); color: var(--bone-2); border-top: 1px solid var(--seam); }
 .counter-name { text-transform: capitalize; }
 
@@ -1445,53 +1452,3 @@ a.hero-install { text-decoration: none; }
 .char-row .rank-no { align-self: center; font: 700 var(--t-xl) / 1 var(--f-display); color: var(--gold-2); text-align: center; }
 .char-row.is-top { border-color: var(--gold); box-shadow: inset 0 0 0 1px rgba(255, 211, 107, 0.25); }
 .char-main .char-gain { margin-left: auto; font: 700 var(--t-s) / 1 var(--f-label); color: var(--ok); font-variant-numeric: tabular-nums; }
-
-/* ---- the result's counter: what the town makes an hour, now and new, rolling up as the harvests play ---- */
-.tally { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s5); padding: var(--s3) var(--s4);
-  border-bottom: 1px solid var(--seam); background: linear-gradient(180deg, var(--pit-3), var(--pit-2)); }
-.tally-main { display: grid; grid-template-columns: auto auto auto auto auto; align-items: end; gap: 2px var(--s3); }
-.tally-main > .ui-icon { align-self: center; color: var(--bone-3); margin-top: 14px; }
-.tally-cap { grid-column: 1 / -1; font: 600 var(--t-xs) / 1 var(--f-label); letter-spacing: 0.08em; text-transform: uppercase; color: var(--bone-3); }
-.tally-side { display: flex; flex-direction: column; gap: 3px; min-width: 6.2ch; }
-.tally-tag { font: 600 var(--t-xs) / 1 var(--f-label); color: var(--bone-2); }
-.tally-side.is-new .tally-tag { color: var(--gold); }
-.tally-num { font: 700 var(--t-3xl) / 0.95 var(--f-label); font-variant-numeric: tabular-nums; color: var(--bone-2); min-width: 4.6ch; }
-.tally-side.is-new .tally-num { color: var(--gold-2); text-shadow: 0 0 18px rgba(255, 211, 107, 0.28); }
-.tally-bar { display: block; height: 4px; background: var(--pit-0); box-shadow: inset 0 0 0 1px var(--seam); position: relative; overflow: hidden; }
-.tally-bar::after { content: ''; position: absolute; inset: 0; transform-origin: left; transform: scaleX(var(--f, 0)); background: var(--bone-3); }
-.tally-side.is-new .tally-bar::after { background: linear-gradient(90deg, var(--gold), var(--gold-2)); }
-.tally-delta { align-self: center; margin-top: 14px; padding: 4px 10px; font: 700 var(--t-xl) / 1 var(--f-label); font-variant-numeric: tabular-nums;
-  border: 2px solid currentColor; clip-path: polygon(var(--notch) 0, calc(100% - var(--notch)) 0, 100% var(--notch), 100% calc(100% - var(--notch)), calc(100% - var(--notch)) 100%, var(--notch) 100%, 0 calc(100% - var(--notch)), 0 var(--notch));
-  opacity: 0; transform: scale(0.6); transition: opacity 0.25s var(--ease-out), transform 0.45s var(--ease-out); }
-.tally-delta small { font: 600 var(--t-xs) / 1 var(--f-label); }
-.tally-delta.is-up { color: var(--ok); background: rgba(149, 212, 127, 0.1); }
-.tally-delta.is-down { color: var(--bad); background: rgba(255, 111, 94, 0.1); }
-.tally.is-done .tally-delta { opacity: 1; transform: none; }
-.tally-res { flex: 1 0 100%; display: flex; flex-wrap: wrap; gap: 4px var(--s4); margin: 0; padding: 0; list-style: none; font-size: var(--t-s); color: var(--bone-2); }
-.tally-res li { display: flex; align-items: center; gap: 4px; font-variant-numeric: tabular-nums; }
-.tally-res .was { color: var(--bone-3); min-width: 3.2ch; text-align: right; }
-.tally-res b { color: var(--bone); min-width: 3.2ch; }
-.replay-stage { position: relative; }
-.tally-action { margin-left: auto; align-self: center; animation: replay-next-in 0.4s var(--ease-out) both; }
-.replay-over { position: absolute; left: 0; right: 0; top: var(--s5); display: flex; justify-content: center; z-index: 3; pointer-events: none; }
-.replay-over .btn { pointer-events: auto; box-shadow: var(--shadow-float); animation: replay-next-in 0.4s var(--ease-out) both; }
-@keyframes replay-next-in { from { opacity: 0; transform: translateY(8px); } }
-.stage-foot > .replay-next { align-self: flex-end; }
-@media (max-width: 560px) {
-  .tally { padding: var(--s2) var(--s3); gap: var(--s2); }
-  .tally-main { gap: 2px var(--s2); }
-  .tally-num { font-size: var(--t-2xl); }
-  .tally-delta { font-size: var(--t-l); padding: 3px 7px; }
-  .tally-res { gap: 2px var(--s3); font-size: var(--t-xs); }
-  .tally-action { order: 3; flex: 1 0 100%; }
-  .tally-action .btn { width: 100%; justify-content: center; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .tally-delta, .tally-action, .replay-over .btn { transition: none; animation: none; }
-}
-/* on a laptop or phone the result opens on the replay and its counter (4 Dec): the strip, whose figures the
-   counter already rolls up, comes after it */
-@media (max-width: 1100px) {
-  .proposal-view > .stat-strip { order: 2; }
-  .proposal-view > .workspace { order: 1; }
-}

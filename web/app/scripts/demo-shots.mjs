@@ -2,8 +2,8 @@
 //   python3 -m http.server 8792 --bind 127.0.0.1 --directory web/app/dist
 //   node web/app/scripts/demo-shots.mjs [http://127.0.0.1:8792] [--width 1440] [--out docs/site-demo]
 //   [--mode manual|auto]
-// Start -> Try the demo -> Town -> Optimise (live search, then the proposal) -> Harvest replay -> Before/after ->
-// Step by step -> Apply. Manual: what the save writer would write. Fully automated (the mode card picked before
+// Start -> Try the demo -> Town -> Optimise (live search, then the proposal) -> Before/after -> Step by step ->
+// Harvest replay -> Apply. Manual: what the save writer would write. Fully automated (the mode card picked before
 // Try the demo): Apply with the simulated helper, Send to game, each step it shows.
 // Prints JSON timings; exits 1 on a page error, a console error, or a request that is not a file of the site.
 import { chromium } from 'playwright-core';
@@ -47,7 +47,7 @@ const shot = async (name) => {
   await page.waitForTimeout(400);
   await page.screenshot({ path: join(out, `demo-${name}-${mode}-${width}.png`), fullPage: !mobile || name === 'start' });
 };
-const next = async () => { await page.click('.demo-actions button'); };
+const next = async () => { await page.click('.demo-actions .btn-primary'); };
 const overflow = async (name) => {
   const w = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   if (w > 0) (res.sidewaysScroll ??= []).push(`${name}: ${w}px`);
@@ -80,18 +80,18 @@ res.proposal = (await page.textContent('.proposal-title h1'))?.replace(/\s+/g, '
 await overflow('proposal');
 await shot('2-optimise-done');
 
-await next(); // harvest replay, with its counter
-await page.waitForFunction(() => !/Simulating both harvests/.test(document.querySelector('.stage')?.textContent ?? ''), null, { timeout: 120000 });
-await page.waitForTimeout(2500);
-await overflow('harvest');
-await shot('3-harvest');
 await next(); // before / after
 await page.waitForTimeout(800);
-await shot('4-compare');
+await shot('3-compare');
 await next(); // step by step
 await page.waitForTimeout(1500);
 await overflow('steps');
-await shot('5-steps');
+await shot('4-steps');
+await next(); // harvest replay
+await page.waitForFunction(() => !/Simulating both harvests/.test(document.querySelector('.stage')?.textContent ?? ''), null, { timeout: 120000 });
+await page.waitForTimeout(2500);
+await overflow('harvest');
+await shot('5-harvest');
 await next(); // apply
 await page.waitForURL(/#\/apply/);
 await page.waitForSelector('.apply-plan table', { timeout: 60000, state: 'attached' });
