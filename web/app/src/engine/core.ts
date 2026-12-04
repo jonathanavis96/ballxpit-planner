@@ -259,7 +259,7 @@ interface RustRel { metrics: Record<string, unknown>; reach: [number, number[]][
 /** appEvaluate (engine-rs/wasm/src/app.rs): the scores, ranges, rays, problems and launch of a layout. */
 interface AppEval {
   s: number; r1: RustRel; r2: RustRel | null; s0: number; b1: RustRel; sim: boolean; aim: 'human' | 'scripted';
-  problems: string[]; moved: number[]; V: Record<string, number>;
+  problems: string[]; moved: number[]; V: Record<string, number>; hourly: Record<string, number>;
   ranges: { id: number; kind: RangeBox['kind']; sub: string | null; centre: [number, number]; r: number }[];
   rays: { from: [number, number]; to: [number, number]; hit: number | 'edge' | null; path: [number, number][]; alt?: boolean }[];
   so?: number; so0?: number; harvest?: { stage1?: EngineHarvestSummary | null; stage2?: EngineHarvestSummary | null } | null;
@@ -313,7 +313,7 @@ export function evaluate(S: Loaded, layout: Layout, planned: PlannedBuilding[], 
   const info = INFO.map(([k, label]) => ({ key: k, label, now: plain(r1.metrics[k]), save: plain(b1.metrics[k]) }));
   const ev: Evaluation = {
     score: pick(r1.metrics, s, e.moved.length), save: pick(b1.metrics, s0, 0), info, valid: !e.problems.length,
-    buildings: L.map((b) => bldView(S, b)), econ: true,
+    buildings: L.map((b) => bldView(S, b)), econ: true, hourly: e.hourly,
     relations: { ranges, rays: e.rays.map(toRay), uncovered: [], moved: e.moved, problems: e.problems },
   };
   const reached = new Set<number>();
@@ -380,10 +380,10 @@ const worldLaunch = (l: Launch & { order?: string[] }): WorldLaunch => ({ x: l.x
 // ---------------------------------------------------------------- econ (adapter.econ_info)
 
 export function econ(S: Loaded, o: ScoreOpts): EconInfo {
-  const { values, rows } = S.eng.appEcon('', engineOpts(S, o));
+  const { values, rows, gold_range } = S.eng.appEcon('', engineOpts(S, o));
   return {
-    values, rows,
-    opts: { lookahead_levels: 0, harvests_per_hour: S.cadence.rate, harvests_per_hour_from: S.cadence.from,
+    values, rows, gold_range,
+    opts: { lookahead_levels: 0, harvests_per_hour: S.cadence.rate, harvests_per_hour_from: S.cadence.from, harvests_per_hour_source: S.cadence.source,
       harvests_in_save: Number(S.town.num_harvests) || 0, play_hours: (Number((S.town.stats ?? {}).PlayTime) || 0) / 3600 },
   };
 }

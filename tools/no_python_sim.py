@@ -14,6 +14,18 @@ Patterns, over every .py file git tracks (or would track) except this one:
   anneal    a comparison of `.random()` with an `exp(...)`: simulated annealing's acceptance rule
   score     a def named like the deleted scorers (SCORERS) in any module
   switch    a string that switches a tool to a Python engine: "--engine python", HARVEST_PY, TRACE_ENGINE, --python in buy_next
+
+The website too (4 Dec: "live, Rust-only website"): every simulation, score, search, forecast or Buy next number
+on it comes from engine-rs's WebAssembly build. Over every .ts, .tsx, .js and .mjs file under web/ (tests left out where
+said):
+  web-engine  any file under web/engine/ (the TypeScript engine deleted on 3 Dec)
+  ts-names    a function, class or const named like a simulator or scorer (WEB_NAMES: incomePerHour, simulateHarvest, ...)
+  ts-bounce   `v - 2 * d * n` or `v -= 2 * d * n`: a velocity mirrored at a wall
+  ts-anneal   Math.exp(...) and a random() on one line: simulated annealing's acceptance rule
+  ts-income   units per hour worked out from the game data's task times (taskSecs[...] and `* 3600) / secs`): an income
+              model of regrowth against harvesters' draws
+  ts-made-up  a forecast or harvest written as numbers (`median: 412`, `p10: 380`, `kGold: 425`) outside tests and test
+              fixtures: forecasts are bxp's (tools/demo_forecast.py)
 """
 import ast
 import os
@@ -28,6 +40,14 @@ MODULES = {"harvest_core", "bench_engines", "replace_study", "replace_study2", "
 SCORERS = {"evaluate", "derive_values", "rates_per_hour", "raw_score", "rule_terms", "site_penalty", "wheat_penalty", "dead_penalty",
            "site_job_penalty", "structure_value", "harvest_fn", "hut_runs", "hut_proxy", "score_upgrade", "score_build",
            "score_replace", "score_bundle"}
+WEB_NAMES = {"incomePerHour", "simulateHarvest", "harvestSim", "runHarvest", "FastScore", "StageHarvest", "ensembleStock",
+             "annealSearch", "simulate", "rollGold", "stockModel", "ratesPerHour", "deriveValues"}
+WEB_EXT = (".ts", ".tsx", ".js", ".mjs", ".cjs")
+_WEB_DEF = re.compile(r"\b(?:function\s*\*?\s*|class\s+|(?:const|let|var)\s+)(" + "|".join(sorted(WEB_NAMES)) + r")\b")
+_WEB_BOUNCE = re.compile(r"[\w.\]]+\s*(?:-=|-)\s*2(?:\.0)?\s*\*\s*[\w.]+\s*\*\s*[\w.\[\]]+")
+_WEB_ANNEAL = re.compile(r"Math\.exp\(.*random\(\)|random\(\).*Math\.exp\(")
+_WEB_MADE_UP = re.compile(r"\b(?:median|p10|p90|kGold|kWheat|kWood|kStone):\s*-?(?!0[xX])\d")
+_COMMENT = re.compile(r"(?:^|\s)//")
 SWITCHES = re.compile(r"--engine[ =]python|HARVEST_PY\b|TRACE_ENGINE\b|BXP_SCRIPTED_SPREAD\b")
 
 
@@ -91,6 +111,31 @@ def findings(path, src):
     return sorted(set(out))
 
 
+def web_findings(path, src):
+    """[(line, pattern, text)] in one web file (TypeScript or JavaScript)."""
+    out = []
+    test = ".test." in path or "/tests/" in path or os.path.basename(path).startswith(("test-", "fixture-"))
+    lines = src.split("\n")
+    for i, line in enumerate(lines, 1):
+        code = _COMMENT.split(line, 1)[0]  # a comment, not a URL's //
+        if code.lstrip().startswith(("*", "/*")):  # a block comment's line
+            continue
+        m = _WEB_DEF.search(code)
+        if m:
+            out.append((i, "ts-names", m.group(1)))
+        if _WEB_BOUNCE.search(code):
+            out.append((i, "ts-bounce", code.strip()[:80]))
+        if _WEB_ANNEAL.search(code):
+            out.append((i, "ts-anneal", code.strip()[:80]))
+        if not test and _WEB_MADE_UP.search(code):
+            out.append((i, "ts-made-up", code.strip()[:80]))
+    if re.search(r"taskSecs\[", src):  # the game data's task times turned into units per hour
+        for i, line in enumerate(lines, 1):
+            if re.search(r"3600\s*\)?\s*/|/\s*\(?\s*\w*[sS]ecs\b.*3600", line.split("//")[0]):
+                out.append((i, "ts-income", line.strip()[:80]))
+    return out
+
+
 def files():
     """Every file git tracks or would track, as paths from the root (without git: every file, build folders left out)."""
     try:
@@ -107,6 +152,11 @@ def check():
         base = os.path.basename(f)
         if base.startswith("harvest_core") and base.endswith((".c", ".cc", ".cpp", ".h")):
             out.append(f"{f}: FILES: a compiled harvest core")
+        if f.startswith("web/engine/"):
+            out.append(f"{f}: web-engine: a file of the deleted TypeScript engine")
+        elif f.startswith("web/") and f.endswith(WEB_EXT) and "/node_modules/" not in f:
+            with open(os.path.join(ROOT, f), encoding="utf-8", errors="replace") as fh:
+                out += [f"{f}:{ln}: {p}: {text}" for ln, p, text in web_findings(f, fh.read())]
         if f.endswith(".py") and f != "tools/no_python_sim.py":
             with open(os.path.join(ROOT, f), encoding="utf-8") as fh:
                 out += [f"{f}:{ln}: {p}: {text}" for ln, p, text in findings(f, fh.read())]
@@ -122,6 +172,15 @@ BAD = {  # pattern -> code it must catch
     "score": "def evaluate(M, active):\n    return 0\n",
     "switch": "cmd = ['layout.py', '--engine python']\n",
 }
+WEB_BAD = {
+    "ts-names": "export function incomePerHour(town: Town) { return 0; }\n",
+    "ts-bounce": "for (const h of hits) { vx = vx - 2 * dot * nx; }\n",
+    "ts-bounce-aug": "while (t < end) { vy -= 2 * d * ny; }\n",
+    "ts-anneal": "if (s > cur || rng.random() < Math.exp((s - cur) / T)) cur = s;\n",
+    "ts-income": "const secs = d.taskSecs[lvl];\ndraws.push([b.id, (str * 3600) / secs]);\n",
+    "ts-made-up": "const DEMO = { gold: { median: 412, p10: 380, p90: 446 } };\n",
+    "ts-made-up-gathered": "const DEMO_GATHERED = { kGold: 425, kStone: 91 };\n",
+}
 
 
 def selftest():
@@ -131,12 +190,22 @@ def selftest():
         want = want.split("-")[0]
         print(("OK   " if want in got else "FAIL ") + f"no_python_sim: the {want} pattern catches its sample")
         ok &= want in got
+    for want, src in WEB_BAD.items():
+        got = {p for _, p, _ in web_findings("web/app/src/x.ts", src)}
+        want = want.removesuffix("-aug").removesuffix("-gathered")
+        print(("OK   " if want in got else "FAIL ") + f"no_python_sim: the {want} pattern catches its sample")
+        ok &= want in got
+    web_clean = web_findings("web/app/src/x.ts", "const w = a - 2 * n;\nconst t = x.test(median);\n// vx - 2 * d * nx\n"
+                             "const COLOUR = { kWheat: 0xcfa53d };\n/** e.g. { kStone: 20 } */\n") + \
+        web_findings("web/app/src/x.test.ts", "expect(f()).toEqual({ median: 400 });\n")
+    print(("OK   " if not web_clean else "FAIL ") + f"no_python_sim: plain TypeScript and test data pass {web_clean or ''}")
+    ok &= not web_clean
     clean = findings("x.py", "def f(a, n):\n    d = a - 2 * n\n    for x in a:\n        d = x - 2 * n\n    return d\n")
     print(("OK   " if not clean else "FAIL ") + f"no_python_sim: plain arithmetic passes {clean or ''}")
     found = check()
     for x in found:
         print("FAIL " + x)
-    print(("OK   " if not found else "FAIL ") + "no_python_sim: no Python module simulates a harvest, scores a layout or searches one")
+    print(("OK   " if not found else "FAIL ") + "no_python_sim: no Python module or website file simulates a harvest, scores a layout or searches one")
     return ok and not clean and not found
 
 

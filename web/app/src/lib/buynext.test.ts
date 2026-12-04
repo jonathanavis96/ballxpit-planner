@@ -16,9 +16,12 @@ describe('buy next request', () => {
     const b = requestKey(buyNextRequest(t, { aim: 'human', harvestsPerHour: 2, goldPerRun: 600 }));
     expect(a).not.toBe(b);
   });
-  it('keeps the harvests per hour rule (Town sheet setting, else the save average)', () => {
+  it('keeps the harvests per hour rule (Town sheet setting, else engine-rs\'s estimate from the save)', () => {
     expect(buyNextRequest(t, { aim: 'scripted', harvestsPerHour: 3, goldPerRun: null })).toMatchObject({ aim: 'scripted', harvestsPerHour: 3 });
-    expect(buyNextRequest(t, { aim: 'human', harvestsPerHour: null, goldPerRun: null }).harvestsPerHour).toBe(4);
+    const eng = { lookahead_levels: 0, harvests_per_hour: 4, harvests_per_hour_source: 'your average: 40 harvests in 10 h of play' };
+    expect(buyNextRequest(t, { aim: 'human', harvestsPerHour: null, goldPerRun: null, cadence: eng })).toMatchObject(
+      { harvestsPerHour: 4, harvestsPerHourSource: 'your average: 40 harvests in 10 h of play' });
+    expect(buyNextRequest(t, { aim: 'human', harvestsPerHour: null, goldPerRun: null }).harvestsPerHour).toBe(0.5);
   });
 });
 
@@ -81,13 +84,9 @@ describe('what you can upgrade', () => {
 });
 
 describe('gold a run: a slider over what his Gold Mines can give', () => {
-  const mine = (id: number, upgrade_lvl: number, state = 'kNormal') => ({ id, type: 'kGoldMine', upgrade_lvl, state });
-  const town = (b: unknown[], at: number[]) => ({ buildings: b, chars: at.map((id) => ({ unlocked: true, worker_building_id: id })) }) as never;
-  it('from the runs alone to every paying hit at its best roll, the average inside', () => {
-    // level 1 pays 1-2 a hit: 150 on average over 100 hits, 200 at best; only mines with a worker count
-    expect(goldRange(town([mine(1, 0), mine(2, 0)], [1]), 364)).toEqual({ min: 214, max: 414, mines: 1 });
-    expect(goldRange(town([mine(1, 2), mine(2, 2)], [1, 2]), 100)).toEqual({ min: 0, max: 800, mines: 2 });
-    expect(goldRange(town([], []), 364)).toEqual({ min: 0, max: 728, mines: 0 });
+  it('is engine-rs\'s when the economy info has it, else 0 to twice the average', () => {
+    expect(goldRange({ gold_range: { average: 364, min: 214, max: 414, mines: 1 } }, 364)).toEqual({ min: 214, max: 414, mines: 1 });
+    expect(goldRange(null, 364)).toEqual({ min: 0, max: 728, mines: 0 });
   });
   it('the average sits in the middle, and nothing outside the range can be set', () => {
     const r = { min: 214, max: 414 };

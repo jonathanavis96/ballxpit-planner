@@ -1876,3 +1876,34 @@ mod market_tests {
         assert!(market_sell(None, &o, &serde_json::Value::Null).is_empty());
     }
 }
+
+/// The Upgrades sheet's "Gold per run to plan with" slider (web/app/src/lib/buynext.ts goldRange until 4 Dec): the
+/// save's average gold per run (total gold ever / battles, rounded), and the gold a run can bring with the Gold Mines that
+/// have a worker, from none of their gold (min) to every paying hit at its best roll (max). A hit pays 1 to the mine's
+/// bonus (notes/harvest-model.md), at most the mine's bounce limit (harvest.rs Effect::Mine, 100 when unset).
+/// Returns (average, min, max, mines).
+pub fn gold_range(gd: &GameData, town: &Town) -> (f64, f64, f64, usize) {
+    let js_round = |x: f64| (x + 0.5).floor();
+    let runs = town.stats.get("NumBattlesPlayed").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let total = town.total_resources_ever.get("kGold").copied().unwrap_or(0.0);
+    let average = if runs > 0.0 { js_round(total / runs) } else { 0.0 };
+    let staffed: std::collections::HashSet<i64> =
+        town.chars.iter().filter(|c| truthy(&c.unlocked)).filter_map(|c| c.worker_building_id).collect();
+    let (mut mean, mut best, mut mines) = (0.0, 0.0, 0usize);
+    for b in &town.buildings {
+        if b.ty != "kGoldMine" || b.state != "kNormal" || !staffed.contains(&b.id) {
+            continue;
+        }
+        let d = gd.def(&b.ty);
+        let bonus = at(&d.bonus_amt, b.upgrade_lvl).unwrap_or(0.0);
+        let hits = at(&d.bounce_limit, b.upgrade_lvl).filter(|x| *x != 0.0 && !x.is_nan()).unwrap_or(100.0);
+        mean += hits * (1.0 + bonus) / 2.0;
+        best += hits * bonus;
+        mines += 1;
+    }
+    if mines == 0 {
+        return (average, 0.0, (2.0 * average).max(1.0), 0);
+    }
+    let min = js_round((average - mean).max(0.0));
+    (average, min, js_round(min + best).max(average + 1.0), mines)
+}

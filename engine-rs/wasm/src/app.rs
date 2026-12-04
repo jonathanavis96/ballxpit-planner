@@ -206,6 +206,8 @@ impl WasmEngine {
             "s": s, "r1": rel_json(&r1), "r2": r2.as_ref().map(rel_json), "s0": s0, "b1": rel_json(&b1), "sim": sim,
             "aim": ctx.aim.get().as_str(), "problems": problems, "moved": mv, "ranges": ranges(&c, &l), "rays": rays,
             "V": Value::Object(vv.0.iter().map(|(k, v)| (k.clone(), json!(v))).collect()),
+            // what the built buildings with a worker make per hour between harvests (economy.rs evaluate: hourly)
+            "hourly": Value::Object(bxp_engine::economy::RES.iter().zip(r1.economy.hourly.iter()).map(|(k, v)| (k.to_string(), json!(v))).collect()),
         });
         if sim {
             let other = if ctx.aim.get() == AimMode::Human { AimMode::Scripted } else { AimMode::Human };
@@ -261,7 +263,9 @@ impl WasmEngine {
             .map(|r| json!({"res": r.res, "need": r.need, "have": r.have, "short": r.short, "share": r.share,
                             "income_h": r.income_h, "value": r.value}))
             .collect();
-        Ok(json!({"values": Value::Object(vv.0.iter().map(|(k, v)| (k.clone(), json!(v))).collect()), "rows": rows}).to_string())
+        let (average, min, max, mines) = bxp_engine::economy::gold_range(&c.ctx.gd, &c.ctx.town);
+        Ok(json!({"values": Value::Object(vv.0.iter().map(|(k, v)| (k.clone(), json!(v))).collect()), "rows": rows,
+                  "gold_range": {"average": average, "min": min, "max": max, "mines": mines}}).to_string())
     }
 
     /// appHarvestView(town, blds, base, opts, buildAll, replay): the traced harvest at the exact launch, the score's

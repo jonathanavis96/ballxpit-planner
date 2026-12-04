@@ -9,7 +9,7 @@ vi.mock('../engine', () => ({
 vi.mock('../state', async () => {
   const { signal } = await import('@preact/signals');
   return {
-    aimMode: signal('human'), demo: signal(false), evaluation: signal<unknown>(null), goldPerRun: signal<number | null>(null), layout: signal({}), map: signal<unknown>(null),
+    aimMode: signal('human'), demo: signal(false), econ: signal<unknown>(null), evaluation: signal<unknown>(null), goldPerRun: signal<number | null>(null), layout: signal({}), map: signal<unknown>(null),
     route: signal('town'), saveLayout: () => ({}), scoring: signal({ harvestsPerHour: 2 }), searching: signal(false), simFps: signal(null), town: signal<unknown>(null), tuned: signal(null),
   };
 });

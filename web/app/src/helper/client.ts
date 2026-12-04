@@ -4,6 +4,11 @@
 
 import type { Plan } from '../engine/types';
 import { engine } from '../engine';
+import demoForecast from '../data/demo-forecast.json';
+
+// the demo town's own launch (its save's LastHarvestX / LastHarvestAim, as the helper prints it: x, atan2 of the aim)
+const DEMO_LAUNCH = { x: demoForecast.launch[0] as number,
+  deg: (Math.atan2((demoForecast.launch[1] as number[])[1], (demoForecast.launch[1] as number[])[0]) * 180) / Math.PI };
 
 // Shapes as the helper returns them (docs/contracts.md section 2 and its additions, helper/README.md).
 export interface HelperStatus {
@@ -339,7 +344,7 @@ const APPLY_STEPS = [
 // the harvest job's steps as helper/harvest.py names them, with simulated times (ms): the demo runs them about 10x
 // faster than the game does
 const HARVEST_STEPS: [string, string, number][] = [
-  ['read the save', 'launch in the save: x 9.0000, 90.000 degrees; {n} plan positions, {moved} differ from the town', 500],
+  ['read the save', `launch in the save: x ${DEMO_LAUNCH.x.toFixed(4)}, ${DEMO_LAUNCH.deg.toFixed(3)} degrees; {n} plan positions, {moved} differ from the town`, 500],
   ['quit the game', 'Balls.exe closed after its own save', 1100],
   ['Steam Auto-Cloud in sync', 'meta1.yankai = cloud cache', 700],
   ['back up the save folder', 'save-backups\\{ts}\\ (3 files, hashes match)', 600],
@@ -350,15 +355,15 @@ const HARVEST_STEPS: [string, string, number][] = [
   ['harvest mode', 'Harvest button clicked; harvest mode open', 600],
   ['camera', 'standard view, fitted from the wheat fields', 700],
   ['worker order', 'the game loaded the plan\'s worker order', 400],
-  ['aim', 'preview read back: launcher x within 0.02 tile, angle within 0.11 degrees', 800],
+  ['aim', 'preview read back: the launcher and the angle where the plan has them', 800],
   ['launch', 'clicked without moving the cursor', 300],
   ['summary', 'A Bountiful Harvest: closed', 2400],
-  ['save after the harvest', 'the game recorded the plan\'s launch (+0.004 tile, +0.08 degrees)', 900],
+  ['save after the harvest', 'the game recorded the plan\'s launch', 900],
 ];
-// what the demo's harvest "gathers": a forecast and an actual near it (made up, labelled simulated on the page)
-const DEMO_FORECAST = { gold: { median: 412, p10: 380, p90: 446 }, stone: { median: 96, p10: 84, p90: 109 },
-  wheat: { median: 233, p10: 211, p90: 252 }, wood: { median: 151, p10: 137, p90: 166 } };
-const DEMO_GATHERED = { kGold: 425, kStone: 91, kWheat: 238, kWood: 148 };
+// what the demo's harvest "gathers": engine-rs's forecast of the demo town at its launch and one of the same runs
+// (data/demo-forecast.json, tools/demo_forecast.py: bxp forecast; never made up)
+const DEMO_FORECAST = demoForecast.forecast;
+const DEMO_GATHERED = demoForecast.gathered;
 // New layout + harvest (helper/now.py with a search): the steps before the harvest's own
 const NEW_LAYOUT_STEPS: [string, string, number][] = [
   ['game window', 'running, window on the game monitor', 300],

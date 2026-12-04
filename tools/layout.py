@@ -1990,6 +1990,12 @@ def _selftest():
             ok &= g
     import no_python_sim
     ok &= no_python_sim.selftest()
+    # the demo's harvest forecast on the website is bxp's forecast of the demo town, as engine-rs gives it now
+    import subprocess
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "demo_forecast.py"), "--check"], capture_output=True, text=True,
+                       env={**os.environ, "BXP": RUST_BIN})
+    print((r.stdout or r.stderr).strip().splitlines()[-1] if (r.stdout or r.stderr).strip() else f"FAIL demo_forecast exit {r.returncode}")
+    ok &= r.returncode == 0
     ok &= selftest_rust_loop() & selftest_rust_checks()
     ok &= selftest_pick_build_first()
     ok &= selftest_pick_1741()

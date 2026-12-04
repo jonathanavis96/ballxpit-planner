@@ -229,9 +229,14 @@ export interface BestLaunchResult {
 export interface EconInfo {
   values: Record<string, number>;
   rows: { res: string; need: number; have: number; short: number; share: number; income_h: number; value: number }[];
+  /** the Upgrades sheet's Gold per run slider: the save's average and what a run can bring with the staffed Gold Mines
+   *  (engine-rs economy.rs gold_range) */
+  gold_range?: { average: number; min: number; max: number; mines: number };
   /** harvests_per_hour: the default rate, estimated from the save (layout.harvest_cadence: its lifetime average) or 0.5;
    *  harvests_per_hour_from says which, with the save's harvests and hours of play it came from */
   opts: { lookahead_levels: number | null; harvests_per_hour: number | null; harvests_per_hour_from?: 'history' | 'lifetime' | 'default';
+    /** engine-rs's words for where the rate came from (harvest_cadence's source) */
+    harvests_per_hour_source?: string;
     harvests_in_save?: number; play_hours?: number };
 }
 
@@ -331,6 +336,8 @@ export interface Evaluation extends RanOn {
   valid: boolean;
   /** true when the score is the economy model's value per hour */
   econ: boolean;
+  /** engine-rs's income per hour between harvests (buildings with a worker, on their own), per resource */
+  hourly?: Record<string, number>;
   /** the simulated harvest: both aim scores, the launch, per-building bounces and gold (in-browser engine only) */
   sim?: SimInfo;
 }

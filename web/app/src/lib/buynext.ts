@@ -1,19 +1,17 @@
 // The request the Buy next panel sends to the engine (tools/buy_next.py in the worker), from the app's settings:
 // harvests per hour (the Town sheet's, else the save's average), the aim mode, and the Upgrades sheet's "Gold per run"
 // (null: the save's average, total gold ever / battles), which sets the gold income behind affordability and order.
-import type { AimMode, BuyNextProgress, BuyNextRequest } from '../engine/types';
+import type { AimMode, BuyNextProgress, BuyNextRequest, EconInfo } from '../engine/types';
 import type { BuyRow, Cost, Layout, Res, Town, UpgradeRow, WorldLaunch } from '../engine/types';
 import { bdef, RES_NAME } from './appdata';
 import { costText, num1 } from './format';
 
-/** Harvests per hour: the Town sheet's setting, else the save's lifetime average (tools/layout.harvest_cadence's
- *  fallback; the Python tool also reads the save history, which the browser does not have). */
-export function cadence(t: { num_harvests: unknown; stats: Record<string, unknown> }, set: number | null): [number, string] {
+/** Harvests per hour: the Town sheet's setting, else engine-rs's estimate from the save (harvest_cadence, sent with the
+ *  economy info at load: EconInfo.opts), else the engine's default 0.5 while the town is still loading. */
+export function cadence(set: number | null, eng?: EconInfo['opts'] | null): [number, string] {
   if (set) return [set, 'set on the Town sheet'];
-  const n = Number(t.num_harvests ?? 0);
-  const h = Number(t.stats.PlayTime ?? 0) / 3600;
-  if (n >= 3 && h > 0) return [n / h, `your average: ${n} harvests in ${num1(h)} h of play`];
-  return [0.5, 'default (too few harvests to estimate)'];
+  if (eng?.harvests_per_hour) return [eng.harvests_per_hour, eng.harvests_per_hour_source ?? 'estimated from your save'];
+  return [0.5, 'default (the town is still loading)'];
 }
 
 /** Where each building stands in the page's layout ([id, x, y, rotation]), or null when that is where the save has it. */
@@ -63,19 +61,12 @@ export function rankRows(rows: BuyRow[], by: RankBy): BuyRow[] {
     || (by === 'gain' ? cmp(gain(b), gain(a)) : cmp(pay(a), pay(b)) || cmp(gain(b), gain(a))) || (a.key < b.key ? -1 : 1));
 }
 
-/** Hits that pay in one harvest, per Gold Mine with a worker in it (engine-rs harvest.rs bounce_limit). */
-const MINE_HITS = 100;
-
-/** The gold a run can bring with the Gold Mines that have a worker: from none of their gold (min) to every paying hit at
- *  its best roll (max). A hit pays 1 to the mine's bonus (notes/harvest-model.md); the rest of the average is the run's. */
-export function goldRange(t: Pick<Town, 'buildings' | 'chars'>, average: number): { min: number; max: number; mines: number } {
-  const staffed = new Set(t.chars.filter((c) => c.unlocked && c.worker_building_id != null).map((c) => c.worker_building_id));
-  const mines = t.buildings.filter((b) => b.type === 'kGoldMine' && b.state === 'kNormal' && staffed.has(b.id));
-  let mean = 0, best = 0;
-  for (const b of mines) { const bonus = bdef(b.type)?.bonusAmt[b.upgrade_lvl] ?? 0; mean += MINE_HITS * (1 + bonus) / 2; best += MINE_HITS * bonus; }
-  if (!mines.length) return { min: 0, max: Math.max(2 * average, 1), mines: 0 };
-  const min = Math.round(Math.max(0, average - mean));
-  return { min, max: Math.max(Math.round(min + best), average + 1), mines: mines.length };
+/** The gold a run can bring with the Gold Mines that have a worker, from none of their gold (min) to every paying hit at
+ *  its best roll (max): engine-rs's (economy.rs gold_range, sent with the economy info). Until it arrives, 0 to twice
+ *  the average. */
+export function goldRange(e: Pick<EconInfo, 'gold_range'> | null | undefined, average: number): { min: number; max: number; mines: number } {
+  const g = e?.gold_range;
+  return g ? { min: g.min, max: g.max, mines: g.mines } : { min: 0, max: Math.max(2 * average, 1), mines: 0 };
 }
 
 /** The slider: 0..100 with the average in the middle, each half its own straight scale. */
@@ -151,10 +142,12 @@ export function buyTimeText(p: Pick<BuyNextProgress, 'elapsedMs' | 'leftMs'>): s
 
 export interface BuyNextSettings { aim: AimMode; harvestsPerHour: number | null; goldPerRun: number | null; fps?: number | null; frameJitter?: number | null;
   frameDouble?: number | null; frameTriple?: number | null; frameDt?: number | null;
-  layout?: [number, number, number, number][] | null; launch?: WorldLaunch | null }
+  layout?: [number, number, number, number][] | null; launch?: WorldLaunch | null;
+  /** engine-rs's harvest rate from the save (econ.opts) */
+  cadence?: EconInfo['opts'] | null }
 
-export function buyNextRequest(t: { num_harvests: unknown; stats: Record<string, unknown> }, s: BuyNextSettings): BuyNextRequest {
-  const [hph, src] = cadence(t, s.harvestsPerHour);
+export function buyNextRequest(_t: { num_harvests: unknown; stats: Record<string, unknown> }, s: BuyNextSettings): BuyNextRequest {
+  const [hph, src] = cadence(s.harvestsPerHour, s.cadence);
   return { aim: s.aim, harvestsPerHour: hph, harvestsPerHourSource: src, goldPerRun: s.goldPerRun, steps: 4, ...(s.fps ? { fps: s.fps } : {}),
     ...(s.frameJitter != null ? { frameJitter: s.frameJitter } : {}), ...(s.frameDouble != null ? { frameDouble: s.frameDouble } : {}),
     ...(s.frameTriple != null ? { frameTriple: s.frameTriple } : {}), ...(s.frameDt ? { frameDt: s.frameDt } : {}),

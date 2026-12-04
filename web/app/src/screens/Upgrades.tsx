@@ -1,12 +1,11 @@
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { engine } from '../engine';
 import type { UpgradeRow } from '../engine';
 import { RES } from '../lib/appdata';
-import { incomePerHour } from '../lib/economy';
 import { BuyNextPanel } from '../components/BuyNext';
 import { costText, num, num1, resName } from '../lib/format';
 import { goldAt, goldPos, goldRange, noIncomeWhy, runGold, upgradeLines } from '../lib/buynext';
-import { evaluation, goldPerRun, selected, town, go } from '../state';
+import { econ, evaluation, goldPerRun, selected, town, go } from '../state';
 import { bdef } from '../lib/appdata';
 import { BuildingIcon } from '../components/Icon';
 
@@ -24,12 +23,12 @@ export function Upgrades() {
 
   const gold = runGold(t, goldPerRun.value);
   const stonePerHarvest = t.num_harvests ? t.total_resources_ever.kStone / t.num_harvests : 0;
-  const income = useMemo(() => incomePerHour(t, ev).total, [t, ev]);
+  const income = { kWheat: ev?.hourly?.kWheat ?? 0, kWood: ev?.hourly?.kWood ?? 0 }; // engine-rs's (appEvaluate)
   const whyNone = (r: 'kWheat' | 'kWood') => noIncomeWhy(t, r);
 
   // Buy next starts again only when the slider is let go
   const [drag, setDrag] = useState<number | null>(null);
-  const range = goldRange(t, gold.average);
+  const range = goldRange(econ.value, gold.average);
   const shown = drag ?? gold.used;
   const pos = goldPos(shown, range, gold.average);
   const setGold = (v: number) => { setDrag(null); goldPerRun.value = v === gold.average ? null : v; };

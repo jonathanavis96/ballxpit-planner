@@ -1,0 +1,48 @@
+{
+ "about": "bxp forecast of the demo town at its last launch (tools/demo_forecast.py); gathered: run 0 of the same",
+ "launch": [
+  20.968828201293945,
+  [
+   0.9101918339729309,
+   0.41418689489364624
+  ]
+ ],
+ "request": {
+  "order": null,
+  "secs": 600.0,
+  "offline": 0.0,
+  "runs": 64,
+  "seed": 1,
+  "aim_deg": 0.0,
+  "raw": true
+ },
+ "runs": 64,
+ "forecast": {
+  "gold": {
+   "median": 323.5,
+   "p10": 261.3,
+   "p90": 430.5
+  },
+  "stone": {
+   "median": 35.0,
+   "p10": 32.0,
+   "p90": 35.0
+  },
+  "wheat": {
+   "median": 4.0,
+   "p10": 3.0,
+   "p90": 4.0
+  },
+  "wood": {
+   "median": 9.0,
+   "p10": 9.0,
+   "p90": 9.0
+  }
+ },
+ "gathered": {
+  "kGold": 352,
+  "kStone": 32,
+  "kWheat": 3,
+  "kWood": 9
+ }
+}

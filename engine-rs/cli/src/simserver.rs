@@ -117,7 +117,9 @@ fn score_call(ctx: &bxp_engine::score::ScoreCtx, q: &Value, l: &[Bld], tiles: &T
             let v = score::values(ctx);
             let rows: Vec<Value> = v.1.rows.iter().map(|r| json!({"res": r.res, "need": r.need, "have": r.have, "short": r.short,
                 "share": r.share, "income_h": r.income_h, "value": r.value})).collect();
-            json!({"values": v.0, "why": {"rows": rows, "items": v.1.items, "run_gold_h": v.1.run_gold_h}})
+            let (average, min, max, mines) = bxp_engine::economy::gold_range(&ctx.gd, &ctx.town);
+            json!({"values": v.0, "why": {"rows": rows, "items": v.1.items, "run_gold_h": v.1.run_gold_h,
+                   "gold_range": {"average": average, "min": min, "max": max, "mines": mines}}})
         }
         "pick_staff" => {
             let taken: Vec<String> =
