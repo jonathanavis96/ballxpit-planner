@@ -164,16 +164,16 @@ def cut(src=SOURCE, ref_dir=None):
 
 
 def find_buttons(png, cfg, screen):
-    """{button: {ncc, p95, centre}} of the screen's buttons, and whether all are found (NCC >= MATCH_MIN)."""
+    """{button: {ncc, centre}} of the screen's buttons (centre: a point of the canonical picture), and whether all are found (NCC >= MATCH_MIN)."""
     ha = _ha()
     import numpy as np
     from PIL import Image
-    g = ha.gray(ha.load_rgb(png))
+    g = ha.ui_grey(png)
     out, ok = {}, True
     for name, b in (cfg["screens"][screen].get("buttons") or {}).items():
         t = ha.gray(np.asarray(Image.open(os.path.join(cfg["dir"], b["template"])).convert("RGB")))
         sc, (x, y) = ha.match_template(g, t, tuple(b["search"]))
-        out[name] = {"ncc": round(sc, 3), "centre": [x + t.shape[1] // 2, y + t.shape[0] // 2]}
+        out[name] = {"ncc": round(sc, 3), "centre": list(ha.ui_point(png, (x + t.shape[1] // 2, y + t.shape[0] // 2)))}
         ok &= sc >= MATCH_MIN
     return out, ok
 
@@ -188,10 +188,10 @@ def classify(png, cfg):
     ha = _ha()
     import numpy as np
     from PIL import Image
-    a = ha.load_rgb(png)
-    if ha.menu_check(a)[0]:
+    f = png if isinstance(png, np.ndarray) else ha.frame(png)
+    if ha.menu_check(f)[0]:
         return "menu", {}
-    g = ha.gray(a)
+    g = ha.ui_grey(f)
     scores = {}
     for name, s in cfg["screens"].items():
         t = ha.gray(np.asarray(Image.open(os.path.join(cfg["dir"], s["template"])).convert("RGB")))
@@ -319,7 +319,7 @@ def to_main_menu(game, job, step, keep=_keep):
         if i == MAX_SCREENS:
             job.fail(step, f"still not at the main menu after {seen}; stopped")
         sc = cfg["screens"][str(st)]
-        x, y = sc["click"]
+        x, y = ha.ui_point(png, sc["click"])
         if sc.get("buttons"):
             found, all_ok = find_buttons(png, cfg, str(st))
             if not all_ok:

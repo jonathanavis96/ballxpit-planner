@@ -144,6 +144,90 @@ class AgentHarvestTests(AgentBase, st.HarvestTests):
         self.assertFalse(os.path.exists(self.game.host.server.recording), "the stray recording is deleted")
 
 
+class AnyWindowTests(AgentBase, st.HarvestTests):
+    """The harvest on a window that is not 2560 x 1440, at an offset on the desktop (helper/fakeagent.py client mode): the
+    pretend game's frames are drawn as that window shows them (its picture scaled by height, its panels at their own
+    whole scale and anchors), and every click must land on them. The launch it records must be the plan's."""
+
+    def run_window(self, w, h, render_h=None):
+        gv = __import__("game_view")
+        gv.set_current(None)
+        gv._UI_HEIGHT.clear()
+        self.addCleanup(gv.set_current, None)
+        self.game.host.close()
+        self.game.host = FakeAgentHost(self.fake, view=gv.View(w, h, render_h))
+        self.fake.preview_follows_cursor = True
+        j = self.harvest()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        rec = j["result"]["recorded_launch"]
+        self.assertLess(abs(rec["dangle"]), 0.05, f"{w} x {h}: launched {rec['dangle']:+.4f} off the plan")
+        self.assertLess(abs(rec["dx_tiles"]), 0.01)
+        kinds = [n["kind"] for n in j["result"]["notices"]]
+        self.assertIn("summary", kinds)
+        return j
+
+    def test_window_1920x1080(self):
+        self.run_window(1920, 1080)
+
+    def test_window_2560x1080(self):
+        self.run_window(2560, 1080)
+
+    def test_window_1920x1200(self):
+        self.run_window(1920, 1200)
+
+    def test_window_1600x900(self):
+        self.run_window(1600, 900)
+
+    def test_window_3840x2160(self):
+        self.run_window(3840, 2160)
+
+    def test_steps_off_the_window_refused(self):
+        gv = __import__("game_view")
+        self.game.host.close()
+        self.game.host = h = FakeAgentHost(self.fake, view=gv.View(1920, 1080))
+        for x, y in ((-5, 700), (2600, 700), (1280, 40), (1280, 1520)):
+            with self.assertRaises(HostError) as e:
+                h.desktop_steps([["move", 1280, 700, 0], ["click", x, y, 0]])
+            self.assertIn("outside the game window 1920 x 1080", str(e.exception))
+        self.assertFalse([ev for ev in self.fake.events if isinstance(ev, tuple) and ev[:2] == ("step", "click")])
+
+    def test_local_harvest_never_records(self):
+        """A player's own PC (local mode): the job runs through its own agent, without recording, trace or evidence,
+        whatever the options asked; the agent host refuses both."""
+        gv = __import__("game_view")
+        self.game.host.close()
+        self.fake.preview_follows_cursor = True
+        h = FakeAgentHost(self.fake, view=gv.View(1920, 1080))
+        h.player = True
+        for op in ("rec_start", "mem_trace_start"):
+            with self.assertRaises(HostError):
+                h.call(op)
+        self.game.host = self.fake
+        self.fake.mode, was = "local", self.fake.mode
+        self.addCleanup(setattr, self.fake, "mode", was)
+        self.game.local_agent = lambda: h
+        j = self.harvest(record=True, mem_trace=True, evidence=True)
+        self.game.host = h  # closed by the job; tearDown closes it again (nothing to do)
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertNotIn("rec_start", self.fake.events)
+        self.assertNotIn("mem_trace_start", self.fake.events)
+        self.assertNotIn("recording", j["result"])
+        self.assertTrue(h.conn.closed, "the job's agent ends with it")
+
+    def test_window_too_small_refused(self):
+        gv = __import__("game_view")
+        self.game.host.close()
+        self.game.host = h = FakeAgentHost(self.fake, view=gv.View(640, 480))
+        with self.assertRaises(HostError) as e:
+            h.desktop_steps([["shot", "x"]])
+        self.assertIn("smaller than", str(e.exception))
+
+
+# the base class's own tests run once, in AgentHarvestTests
+for _n in [n for n in dir(st.HarvestTests) if n.startswith("test_")]:
+    setattr(AnyWindowTests, _n, None)
+
+
 class NowTests(AgentBase, st.Base):
     """The one command (helper/now.py) with a given plan, the game open or closed. The town is pinned
     (st.PINNED_SAVE): the plan launches from aim127's x and angle, which the newest backup's town may draw red."""
@@ -952,12 +1036,16 @@ class PlayerAutoHarvestTests(AgentBase, st.Base):
         ev.assert_not_called()
         rf.assert_not_called()
 
-    def test_small_screen_starts_no_agent(self):
+    def test_small_screen_is_supported(self):
+        """Any screen size starts the agent now (it was refused below 2560 x 1509); its own checks come next: here the
+        agent sees input a second ago, so nothing is pressed."""
         self.auto.set(True)
         self.probe["screen"] = [1920, 1080]
-        self.assertEqual(self.auto.tick(), "unsupported screen")
-        self.assertIn("1920 x 1080", self.auto.status()["detail"])
-        self.assertEqual(self.agents, [])
+        self.knobs = {"idle_ms": 1000}
+        with self.plan_patch():
+            self.assertEqual(self.auto.tick(), "you are here")
+        self.assertEqual(len(self.agents), 1)
+        self.assertEqual(self.pressed(), [])
 
     def test_devpc_status_says_the_timer_still_runs(self):
         from unittest import mock

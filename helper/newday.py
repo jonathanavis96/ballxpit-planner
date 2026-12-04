@@ -208,7 +208,10 @@ def run(game, job, o, cfg=None, clock=time.monotonic, sleep=time.sleep):
     job.ok("read the save", f"day {s0['day']}, harvested today: {s0['harvested']}, harvests {s0['harvests']}, "
                             f"battles {s0['battles']}")
 
-    # 1. the game: running with its window on the game monitor, or started
+    # 1. the game: running with its window on the game monitor, or started. This walk's boxes are the old 2560 x 1509
+    # game monitor's (helper/agent.py: every other job reads the game window, any size)
+    if hasattr(h, "set_client"):
+        h.set_client(False)
     ws = h.window_state()
     if ws.get("running"):
         if not ws.get("window") or not ws.get("on_game_monitor"):
@@ -525,6 +528,8 @@ def look_only(game, job, o, cfg=None):
     """--look: one screenshot, classified and kept; no input (the cursor is not even moved)."""
     cfg = cfg or load_config() or {"screens": {}, "order": []}
     cfg.setdefault("dir", os.path.dirname(CONFIG))
+    if hasattr(game.host, "set_client"):  # the game monitor, as the walk reads it (and cut() cuts from)
+        game.host.set_client(False)
     r = game.host.desktop_steps([["shot", "look"]])
     png = r["shots"].get("look")
     keep(job, "look", png)

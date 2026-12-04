@@ -11,6 +11,11 @@ Usage:
     python3 tools/harvest_aim.py refit [--write]          # re-fit the correction on the frames and the exact pairs
     python3 tools/harvest_aim.py make-fixtures [--shots DIR] [--only NAME ...]      # rebuild the fixtures
 
+Any window size: everything here is in canonical pixels (2560 x 1509, the 2560 x 1440 game window from y 69). A frame of
+another window says so in its own bytes and is brought here by tools/game_view.py: load_rgb gives its picture (scaled
+by height about the centre), ui_grey its panels (they scale by whole steps and hang on the window's edges), and the
+points given out are canonical points of the picture, which the host turns back into the window's pixels.
+
 Geometry (notes/harvest-aim.md). Screenshots are the game monitor, 2560 x 1509 (scripts/act.ps1 `shot`). The
 harvest camera is a perspective view; a homography maps tile-corner grid coordinates (x right, y up, a tile is 1 x 1,
 world x = (gx - 0.5) * 1.125) to pixels; the game aims from the launcher (grid y -0.25) towards where the cursor
@@ -54,6 +59,7 @@ from scipy import ndimage
 from scipy.signal import fftconvolve
 
 import paths  # tools/paths.py
+import game_view as gv  # tools/game_view.py: a window of any size as the canonical frame below
 
 # packaged in the helper .exe (packaging/helper.spec) the data folder is in the unpacked bundle, not beside this file
 ROOT = getattr(sys, "_MEIPASS", None) or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -115,6 +121,18 @@ COOL_ROW_TOL = 8
 DIALOG_TITLE_MIN = 0.8      # NCC of the title (known titles score 1.00, every other frame of the day 0.27 at most)
 DIALOG_BRIGHT_MIN = 160     # 95th percentile grey of a title / Cool on top (about 200-245; dimmed underneath: 78-104)
 DIALOG_KEEP = (980, 340, 1790, 720)          # the title band, kept in the sparse fixtures
+
+
+def safe_box():
+    """SAFE for the window of the last frame read (game_view.current): itself at 2560 x 1440."""
+    return gv.current().safe_box(SAFE)
+
+
+def ui_boxes():
+    """UI_BOXES (the panels the cursor keeps off and the camera fits leave out) for the window of the last frame read:
+    where its panels are in the canonical picture."""
+    v = gv.current()
+    return UI_BOXES if v.reference else [v.ui_box(b) for b in UI_BOXES]
 
 
 # ------------------------------------------------------------------------------------------------ calibration
@@ -225,7 +243,37 @@ def _on_card(g, avoid, margin=CARD_MARGIN):
                for dx in (-margin, 0.0, margin) for dy in (-margin, 0.0, margin))
 
 
+WIDER_FROM = 0.05    # degrees: a window of another size whose nearest pixel in the pit is farther off than this ...
+WIDER_TILES = 8.0    # ... looks this far past the pit too (the aim is the ray's, wherever it meets the ground plane)
+
+
 def cursor_target(calib, x_world, angle_deg, bounds=None, step=0.05, avoid=None):
+    """_cursor_target, and at a window other than 2560 x 1440 (fewer rows: coarser pixels) one that looks past the
+    pit's walls when no pixel over the pit aims within WIDER_FROM of the plan (a launcher at a side wall aiming at it:
+    the ray leaves the pit within a tile or two). The game aims at where the cursor's ray meets the ground plane, which
+    has no edge (CamMgr.GetWorldPos); the preview check after it decides as always."""
+    if gv.current().reference:
+        return _cursor_target(calib, x_world, angle_deg, bounds, step, avoid)
+    try:
+        tg, err = _cursor_target(calib, x_world, angle_deg, bounds, step, avoid), None
+    except ValueError as e:
+        tg, err = None, e
+    if tg is not None and abs(tg["angle_error"]) <= WIDER_FROM:
+        return tg
+    b = bounds or (0.0, 0.0, 40.0, 30.0)
+    try:
+        wide = _cursor_target(calib, x_world, angle_deg, (b[0] - WIDER_TILES, b[1], b[2] + WIDER_TILES,
+                                                          b[3] + WIDER_TILES), step, avoid)
+    except ValueError:
+        wide = None
+    if wide is not None and (tg is None or abs(wide["angle_error"]) < abs(tg["angle_error"])):
+        return {**wide, "past_the_pit": True}
+    if tg is None:
+        raise err  # type: ignore[misc]
+    return tg
+
+
+def _cursor_target(calib, x_world, angle_deg, bounds=None, step=0.05, avoid=None):
     """The cursor pixel for a launch from x_world at angle_deg: the farthest point of the aim ray that is on the pit
     floor (bounds = (gx0, gy0, gx1, gy1) in grid coords, the purchased area) and on a safe part of the screen, so a
     pixel of error turns the aim as little as possible. avoid: cells (card_cells) the cursor should not be over, as
@@ -240,6 +288,7 @@ def cursor_target(calib, x_world, angle_deg, bounds=None, step=0.05, avoid=None)
     gx0, gy0 = world_to_gx(x_world), LAUNCH_GY
     d = (math.cos(math.radians(angle_deg)), math.sin(math.radians(angle_deg)))
     bx0, _, bx1, by1 = bounds or (0.0, 0.0, 40.0, 30.0)
+    view, safe, panels = gv.current(), safe_box(), ui_boxes()
     best = None
     t = 1.0
     while t < 80:
@@ -247,7 +296,7 @@ def cursor_target(calib, x_world, angle_deg, bounds=None, step=0.05, avoid=None)
         if not (bx0 + 0.1 <= gx <= bx1 - 0.1 and gy <= by1 - 0.1):
             break
         px = to_px(calib, gx, gy)
-        if _in_box(px, SAFE) and not any(_in_box(px, b) for b in UI_BOXES):
+        if _in_box(px, safe) and not any(_in_box(px, b) for b in panels):
             best = (t, gx, gy, px)
         elif best is not None:
             break  # the first stretch that leaves the safe screen ends the search: never jump past a UI panel
@@ -266,8 +315,8 @@ def cursor_target(calib, x_world, angle_deg, bounds=None, step=0.05, avoid=None)
         if not avoid and t < 0.7 * t_far and any(abs(c[0]) <= PIXEL_TOL for c in cands.values()):
             break  # the far 30 % had a pixel within PIXEL_TOL; only otherwise look down to half the ray
         px = to_px(calib, gx0 + t * d[0], gy0 + t * d[1])
-        for pix in {(math.floor(px[0]) + i, math.floor(px[1]) + j) for i in (0, 1) for j in (0, 1)}:
-            if pix in cands or not _in_box(pix, SAFE) or any(_in_box(pix, b) for b in UI_BOXES):
+        for pix in view.neighbours(px[0], px[1]):  # the window's own pixels (whole numbers at 2560 x 1440)
+            if pix in cands or not _in_box(pix, safe) or any(_in_box(pix, b) for b in panels):
                 continue
             g = to_grid(calib, [pix])[0]
             if not (bx0 + 0.1 <= g[0] <= bx1 - 0.1 and g[1] <= by1 - 0.1):
@@ -317,30 +366,45 @@ def town_bounds(root):
 
 # ------------------------------------------------------------------------------------------------ the preview line
 
-_DECODED = {}  # the last few screenshots decoded (bytes -> uint8 RGB): a job looks at each frame several times
+_DECODED: dict = {}  # the last few screenshots decoded (bytes -> game_view.Frame): a job looks at each several times
 
 
-def load_rgb(path_or_bytes):
-    """An image (file path, encoded bytes or an array) as an int16 RGB array, always a new array the caller may
-    change. Encoded bytes are decoded once (the last 4 kept): the same frame is read by screen_state, find_cool,
-    the dot finder and the pause menu's classify."""
-    if isinstance(path_or_bytes, bytes):
-        a = _DECODED.get(path_or_bytes)
-        if a is None:
-            import io
-            a = np.asarray(Image.open(io.BytesIO(path_or_bytes)).convert("RGB"))
+def frame(img):
+    """A frame (file path, encoded bytes, a game_view.Frame, or an array: a canonical capture) as a game_view.Frame.
+    Encoded bytes are decoded once (the last 4 kept): the same frame is read by screen_state, find_cool, the dot finder
+    and the pause menu's classify. The frame's view becomes the current one (game_view.current)."""
+    if isinstance(img, gv.Frame):
+        return img
+    if isinstance(img, np.ndarray):
+        return gv.Frame(img)
+    if isinstance(img, (bytes, bytearray)):
+        img = bytes(img)
+        f = _DECODED.get(img)
+        if f is None:
+            f = gv.decode(img)
+            for old in list(_DECODED.values()):  # only the newest frame keeps its layers (up to 130 MB a frame)
+                old.drop_layers()
             if len(_DECODED) >= 4:
                 _DECODED.pop(next(iter(_DECODED), None), None)
-            _DECODED[path_or_bytes] = a
-        return a.astype(np.int16)
-    if isinstance(path_or_bytes, bytearray):
-        import io
-        im = Image.open(io.BytesIO(path_or_bytes))
-    elif isinstance(path_or_bytes, np.ndarray):
-        return path_or_bytes
-    else:
-        im = Image.open(path_or_bytes)
-    return np.asarray(im.convert("RGB")).astype(np.int16)
+            _DECODED[img] = f
+        gv.set_current(f.view)
+        return f
+    return gv.decode(img)
+
+
+def load_rgb(img):
+    """The picture of a frame (file path, encoded bytes, Frame or array) as a canonical int16 RGB array: always a new
+    array the caller may change, but for an array, which is returned as it is."""
+    if isinstance(img, np.ndarray):
+        return img
+    return np.array(frame(img).world, dtype=np.int16)
+
+
+def ui_grey(img, layer="ui"):
+    """The panels of a frame (layer "ui" or "menu") in grey, canonical; a 2-d array is already that."""
+    if isinstance(img, np.ndarray):
+        return gray(img)
+    return frame(img).grey(layer)
 
 
 def find_dots(a, rgb=DOT_RGB, tol=30, region=None, min_size=2):
@@ -639,6 +703,8 @@ def read_bent(img, calib, predict, x_world, angle_deg, corridor=BENT_CORRIDOR, x
     G = preview_to_grid(calib, P)
     g1 = to_grid(calib, [l0, l0 + [1, 0]])
     px_scale = float(np.hypot(*(g1[1] - g1[0])))  # grid units per pixel at the launcher
+    P_err = P_err * max(1.0, gv.current().s if not isinstance(img, np.ndarray) else 1.0)  # a window with fewer rows:
+    # a dot's centre is as many of ITS pixels off (game_view: s canonical pixels each)
     W = 1.0 / (P_err * px_scale)  # each dot's weight: 1 / its centre error in grid units
     d0, _ = poly_dist(G, Q0)
     sel = d0 < corridor
@@ -875,7 +941,7 @@ def crop(g, box):
 def camera_check(img):
     """Compare the static scenery with data/ref/harvest_cam_*.png (hv1). ok when every box is aligned (shift 0) and
     similar (NCC above its floor). A moved or zoomed camera fails it."""
-    g = gray(load_rgb(img))
+    g = img if isinstance(img, np.ndarray) and img.ndim == 2 else gray(load_rgb(img))
     out, ok = {}, True
     for k, box in CAM_BOXES.items():
         r = ref_image(f"harvest_cam_{k}.png")
@@ -908,11 +974,34 @@ def match_template(g, tpl, region):
 
 
 def find_cool(img):
-    """A "Cool" dialog button (harvest summary, unlocked character, completed building): (score, click (x, y))."""
-    g = gray(load_rgb(img))
+    """A "Cool" dialog button (harvest summary, unlocked character, completed building): (score, click (x, y), a point
+    of the canonical picture)."""
+    g = ui_grey(img)
     tpl = ref_image("harvest_cool.png")
     s, (x, y) = match_template(g, tpl, DIALOG_SEARCH)
-    return s, (x + COOL_CENTRE_IN_TEMPLATE[0], y + COOL_CENTRE_IN_TEMPLATE[1])
+    return s, ui_point(img, (x + COOL_CENTRE_IN_TEMPLATE[0], y + COOL_CENTRE_IN_TEMPLATE[1]))
+
+
+def ui_point(img, p):
+    """A point read off a frame's panels (its ui layer) as a point of the canonical picture, for the job's steps."""
+    v = None if isinstance(img, np.ndarray) else frame(img).view
+    return p if v is None or v.reference else v.ui_point(*p)
+
+
+def harvest_button(img):
+    """Where to click the Harvest (scythe) button of a town frame (a point of the canonical picture)."""
+    return ui_point(img, HARVEST_BUTTON)
+
+
+UI_SLACK = 8   # px: another window's panels may sit a pixel of theirs off (rounding): looked for this far around
+
+
+def _box_ncc(g, box, ref, slack=0):
+    """NCC of ref against box of g, or its best within slack pixels around."""
+    if not slack:
+        return ncc(crop(g, box), ref)
+    x0, y0, x1, y1 = box
+    return match_template(g, ref, (max(0, x0 - slack), max(0, y0 - slack), x1 + slack, y1 + slack))[0]
 
 
 def dialog_kind(img):
@@ -920,7 +1009,7 @@ def dialog_kind(img):
     that notice's Cool button and info["how"] says how it was told: "title" (its title is on top) or "button" (the
     summary only: its title hidden, e.g. under a building's hover card, but its Cool button bright where the summary
     has it). None: a dialog the job does not know; it stops there."""
-    g = gray(load_rgb(img))
+    g = ui_grey(img)
     tpl = ref_image("harvest_cool.png")
     info: dict = {"scores": {}}
     cools = {}
@@ -937,21 +1026,25 @@ def dialog_kind(img):
         info["scores"][name] = {"title": round(s, 3), "title_p95": round(bright), "cool": round(cs, 3),
                                 "cool_p95": round(cb)}
         if s >= DIALOG_TITLE_MIN and bright >= DIALOG_BRIGHT_MIN and cools[name][0]:
-            info.update(click=cools[name][1], how="title", layout=name)
+            info.update(click=ui_point(img, cools[name][1]), how="title", layout=name)
             return kind, info
     cs, (cx, cy) = match_template(g, tpl, COOL_COLUMN)
     cb = float(np.percentile(g[cy:cy + tpl.shape[0], cx:cx + tpl.shape[1]], 95))
     info["scores"]["cool_column"] = {"cool": round(cs, 3), "cool_p95": round(cb), "top": cy}
     if cs >= 0.9 and cb >= DIALOG_BRIGHT_MIN and \
             all(abs(cy - row) > COOL_ROW_TOL for row in NOT_SUMMARY_COOL_TOPS.values()):
-        info.update(click=(cx + COOL_CENTRE_IN_TEMPLATE[0], cy + COOL_CENTRE_IN_TEMPLATE[1]), how="button")
+        info.update(click=ui_point(img, (cx + COOL_CENTRE_IN_TEMPLATE[0], cy + COOL_CENTRE_IN_TEMPLATE[1])),
+                    how="button")
         return "summary", info
     return None, info
 
 
 def menu_check(a, opts=None):
     """helper/host.py's IsMenu in Python: the six pale rows of the main menu at fixed heights of the game window, and
-    dark gaps between them (MENU_DEFAULT). Returns (is_menu, row fractions, gap fractions)."""
+    dark gaps between them (MENU_DEFAULT). a: a frame (bytes, path, Frame) or a canonical RGB array. Returns
+    (is_menu, row fractions, gap fractions)."""
+    if not isinstance(a, np.ndarray):
+        a = frame(a).menu
     sys.path.insert(0, ROOT)
     from helper.host import MENU_DEFAULT
     m = dict(MENU_DEFAULT, **(opts or {}))
@@ -971,28 +1064,70 @@ def screen_state(img):
     """'harvest' (harvest mode, camera as calibrated), 'harvest-moved' (harvest mode, camera moved), 'dialog' (a
     Cool button), 'town' (town view with the sidebar), 'menu' (the main menu), or 'unknown'. Returns
     (state, details)."""
-    a = load_rgb(img)
-    g = gray(a)  # passed on as is: find_cool, dialog_kind and camera_check read only the grey frame
-    det = {}
-    s_cool, at = find_cool(g)
+    f = frame(img)  # decoded once; find_cool and dialog_kind read its panels, camera_check its picture
+    if f.view is not None:
+        own = gv.View(f.view.w, f.view.h)
+        if (f.view.render_h != f.view.h and LOGGED_UI_SCALE["scale"]
+                and LOGGED_UI_SCALE["scale"] != gv.ui_scale(f.view.render_h)):
+            # the game's log has another scale than the stretched resolution found earlier: that is gone
+            gv.forget_render_h(own.w, own.h)
+            f.view, f._layers = own, {}
+            gv.set_current(own)
+        for v in _other_ui_scales(f.view):  # a lower resolution stretched over the window: its panels' own size (the
+            # game's log says the window's own is not it, so these are tried first)
+            g2 = f.with_view(v)
+            st2, det2 = _screen_state(g2)
+            if st2 != "unknown":
+                gv.remember_render_h(v)
+                gv.set_current(v)
+                f.view, f._layers = v, g2._layers  # this frame reads the same from now on
+                return st2, det2
+    st, det = _screen_state(f)
+    if st == "unknown" and f.view is not None and f.view.render_h != f.view.h:
+        g2 = f.with_view(own)  # remembered as stretched, and nothing reads: the window's own resolution
+        st2, det2 = _screen_state(g2)
+        if st2 != "unknown":
+            gv.forget_render_h(own.w, own.h)
+            f.view, f._layers = own, g2._layers
+            gv.set_current(own)
+            return st2, det2
+    return st, det
+
+
+LOGGED_UI_SCALE: dict = {"scale": None}  # the game's own "UI Scale" (Player.log), when the host has read it
+
+
+def _other_ui_scales(view):
+    if view.render_h != view.h:  # found already (game_view.remember_render_h)
+        return []
+    return [gv.View(view.w, view.h, r) for r in gv.ui_heights(view.w, view.h, LOGGED_UI_SCALE["scale"])]
+
+
+def _screen_state(f):
+    det: dict = {}
+    g = f.grey("ui")
+    slack = 0 if f.view is None or f.view.reference else UI_SLACK
+    s_cool, at = find_cool(f)
     det["cool"] = {"score": round(s_cool, 3), "at": at}
     if s_cool >= 0.8:
-        kind, info = dialog_kind(g)
+        kind, info = dialog_kind(f)
         det["dialog"] = kind
         det["dialog_click"] = info.get("click")
         det["dialog_how"] = info.get("how")
         return "dialog", det
-    clock_img, clock_ref = crop(g, CLOCK_BOX), ref_image("harvest_clock.png")
-    clock = ncc(clock_img, clock_ref)
+    clock_ref = ref_image("harvest_clock.png")
+    clock = _box_ncc(g, CLOCK_BOX, clock_ref, slack)
     if clock < 0.8:  # a stray tooltip (seen 2 Dec: "Collapse the menu") can cover part of the label: either half will do
         h = clock_ref.shape[1] // 2
-        clock = max(clock, ncc(clock_img[:, :h], clock_ref[:, :h]), ncc(clock_img[:, h:], clock_ref[:, h:]))
+        x0, y0, x1, y1 = CLOCK_BOX
+        clock = max(clock, _box_ncc(g, (x0, y0, x0 + h, y1), clock_ref[:, :h], slack),
+                    _box_ncc(g, (x0 + h, y0, x1, y1), clock_ref[:, h:], slack))
     det["clock_ncc"] = round(clock, 3)
     if clock >= 0.8:
-        ok, cam = camera_check(g)
+        ok, cam = camera_check(f.grey("world"))
         det["camera"] = cam
         return ("harvest" if ok else "harvest-moved"), det
-    side = ncc(crop(g, SIDEBAR_BOX), ref_image("town_sidebar_rearrange.png"))
+    side = _box_ncc(g, SIDEBAR_BOX, ref_image("town_sidebar_rearrange.png"), slack)
     det["sidebar_ncc"] = round(side, 3)
     if side >= 0.8:
         # the scythe is drawn bright when a harvest is available and dimmed when not (95th percentile of the button
@@ -1001,7 +1136,7 @@ def screen_state(img):
         det["harvest_button_p95"] = round(p95, 1)
         det["harvest_available"] = p95 > 90
         return "town", det
-    if menu_check(a)[0]:
+    if menu_check(f)[0]:
         return "menu", det
     return "unknown", det
 

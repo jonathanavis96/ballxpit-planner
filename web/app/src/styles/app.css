@@ -332,6 +332,10 @@ svg.is-dragging, svg.is-dragging .bld { cursor: grabbing; }
 .town3d-tools .art-chip { display: inline-flex; align-items: center; gap: 6px; color: var(--bone-2); max-width: 60ch; }
 .town3d-tools .art-chip.is-game { color: var(--gold-2); }
 .town3d-tools .art-chip.is-warn { color: var(--bone); }
+/* the game's vignette (its Village post-processing profile: intensity 0.454), a little softer so the edges stay readable */
+.town3d-host { position: relative; }
+.town3d-host.game-look::after { content: ''; position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(ellipse 100% 100%, transparent 0 25%, rgb(5 3 8 / 0.1) 50%, rgb(5 3 8 / 0.3) 72%, rgb(5 3 8 / 0.62) 100%); }
 .town3d-veil { z-index: 1; background: var(--pit-0); align-content: center; gap: var(--s2); text-align: center; padding: var(--s3); }
 .town3d-count { font-variant-numeric: tabular-nums; min-height: 1.4em; }
 

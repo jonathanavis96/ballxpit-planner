@@ -18,8 +18,10 @@ Not stdin: Windows OpenSSH runs every command under its default shell, here Powe
 swallows whatever arrives on stdin once it is up (3 Dec: a bootstrap written at once got through, later bytes never).
 
 The agent exits (and deletes its task again) when the pipe closes, on "bye", after max_secs (2 h), or when nobody
-connects within 60 s. It writes only in %USERPROFILE% (the save folder and <work>), and captures only the game
-monitor (the left 2560 x 1509 of the desktop).
+connects within 60 s. It writes only in %USERPROFILE% (the save folder and <work>), and captures and clicks only inside
+the game window's client area, whatever its size and monitor (in remote mode also only inside GAME_MONITOR: the rest of
+the maintainer's desktop is his work). The host gives and takes canonical points (tools/game_view.py): it maps every step to
+the window's pixels and stamps every frame with its window, so the screen reading works at any size.
 
 Messages both ways: [4-byte big-endian length][UTF-8 JSON][4-byte big-endian length][bytes]; requests
 {"id", "op", ...}, answers {"id", "ok", "error"?, "t_unix_ms", ...}.
@@ -40,7 +42,7 @@ import threading
 import time
 
 from . import APP_ID
-from .host import SAVE_SUBDIR, HostError, RemoteHost, check_steps
+from .host import POINTER_OPS, SAVE_SUBDIR, HostError, RemoteHost, check_steps
 
 AGENT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "agent")
 AGENT_FILES = ("BxpAgent.cs", "agent.ps1")
@@ -360,13 +362,17 @@ def connect_local(work_dir, max_secs=7200, idle_secs=120, ready_timeout=60):
 class AgentHost(RemoteHost):
     """RemoteHost over the job agent: the same interface (helper/jobs.py and helper/harvest.py use it unchanged), one
     connection, plus waits that run on the game PC (wait_dialog, wait_file_change, wait_text) and the recorder.
-    conn: an open Conn (tests: helper/fakeagent.py); otherwise the agent is started over `ssh ssh_host`."""
+    conn: an open Conn (tests: helper/fakeagent.py); otherwise the agent is started over `ssh ssh_host`.
+    monitor: the part of the desktop (x, y, w, h) the game window must be in; None: anywhere on it (a player's own PC).
+    client: the game window's client area, any size (above); False: the old 2560 x 1509 game monitor (the new-day walk,
+    helper/newday.py, whose boxes are made for it)."""
 
     mode = "remote"
     agent = True
+    player = False      # a player's own PC (local_agent_host): no screen recording, no memory trace
 
     def __init__(self, ssh_host=None, work_dir_name="ballxpit-helper", conn=None, token=None, max_secs=7200,
-                 monitor=GAME_MONITOR, inline=False, connect_timeout=90):
+                 monitor=GAME_MONITOR, inline=False, connect_timeout=90, client=True):
         if not work_dir_name or any(c in work_dir_name for c in "\\/:'\"%$`"):
             raise HostError(f"remote_work_dir must be a plain folder name, not {work_dir_name!r}")
         self.ssh_host = ssh_host
@@ -379,7 +385,7 @@ class AgentHost(RemoteHost):
             conn, token = connect_ssh(ssh_host, work_dir_name, max_secs=max_secs, inline=inline)
         self.conn = conn
         try:
-            h, _ = self.conn.call("hello", token=token, monitor=list(monitor) if monitor else None,
+            h, _ = self.conn.call("hello", token=token, monitor=list(monitor) if monitor else None, client=bool(client),
                                   timeout=connect_timeout)
         except Exception:
             self.conn.close(bye=False)
@@ -389,7 +395,10 @@ class AgentHost(RemoteHost):
         self._profile = h["profile"]
         self.path = ntpath if h.get("sep", "\\") == "\\" else posixpath
         self.monitor = h.get("monitor")
-        self._cool_set = False
+        self._hello = {"token": token, "monitor": list(monitor) if monitor else None}
+        self.client = bool(h.get("client"))  # an agent that does not know "client" keeps the old game monitor
+        self._cool_set = None
+        self._log_read = False
 
     def close(self):
         self.conn.close()
@@ -400,13 +409,84 @@ class AgentHost(RemoteHost):
     def __exit__(self, *a):
         self.close()
 
+    PLAYER_REFUSED = ("rec_start", "mem_trace_start")
+
     def call(self, op, payload=b"", timeout=60, **args):
+        if self.player and op in self.PLAYER_REFUSED:
+            raise HostError(f"{op} is never run on a player's own PC")
         return self.conn.call(op, payload, timeout=timeout, **args)
 
     def stats(self):
         """{op: {calls, secs, mb}} of this connection, for the job report."""
         return {k: {"calls": v[0], "secs": round(v[1], 3), "mb": round(v[2] / 1e6, 2)} for k, v in
                 sorted(self.conn.stats.items(), key=lambda kv: -kv[1][1])}
+
+    # --- the game window as the canonical frame (tools/game_view.py)
+    def set_client(self, on):
+        """Switch between the game window (any size) and the old 2560 x 1509 game monitor."""
+        if bool(on) != self.client:
+            h, _ = self.call("hello", client=bool(on), **self._hello)
+            self.client = bool(h.get("client"))
+            self._cool_set = None
+
+    def view(self):
+        """The game window's game_view.View now, or None when there is no window to read (or in the old mode)."""
+        if not self.client:
+            return None
+        h, _ = self.call("window")
+        w = h.get("window")
+        if not w:
+            return None
+        if h.get("on_game_monitor") is False:
+            raise HostError(f"the game window {w} is not wholly on the part of the desktop the helper may use "
+                            f"({self.monitor}): move it there (no part of it off a screen's edge)")
+        gv = _gv()
+        self._read_ui_scale()
+        v = gv.make_view(w[2], w[3])
+        why = v.refuse()
+        if why:
+            raise HostError(why)
+        return v
+
+    def _read_ui_scale(self):
+        """The game's own "UI Scale" from its Player.log, once a connection: the panels' size when the game renders a
+        lower resolution than its window shows (game_view.ui_heights). Never needed at the window's own resolution."""
+        if self._log_read:
+            return
+        self._log_read = True
+        try:
+            d = self.find_save_dir()
+            p = self.join(d, "Player.log") if d else None
+            if p and self.exists(p):
+                import harvest_aim as ha
+                ha.LOGGED_UI_SCALE["scale"] = _gv().logged_ui_scale(self.read_file(p).decode("utf-8", "replace"))
+        except Exception:  # only a hint
+            pass
+
+    def _need_view(self):
+        v = self.view()
+        if v is None:
+            raise HostError("the game window is closed, minimised or still starting")
+        return v
+
+    @staticmethod
+    def _native_steps(steps, v):
+        """The steps with every pointer point (canonical) as a pixel of the game window; a point outside it refuses the
+        whole list."""
+        out = []
+        for i, st in enumerate(steps):
+            if st and st[0] in POINTER_OPS:
+                try:
+                    X, Y = float(st[1]), float(st[2])
+                except (IndexError, TypeError, ValueError):
+                    raise HostError(f"step {i} {list(st)}: no point; refused, nothing run")
+                x, y = v.to_native(X, Y)
+                if not v.inside(x, y):
+                    raise HostError(f"step {i} {list(st)}: ({x}, {y}) is outside the game window {v.w} x {v.h}; "
+                                    "refused, nothing run")
+                st = [st[0], x, y, *st[3:]]
+            out.append(list(st))
+        return out
 
     # the agent never needs a separate PowerShell; any leftover RemoteHost path would open one
     def profile(self):
@@ -516,46 +596,94 @@ class AgentHost(RemoteHost):
     def menu_continue(self, opts):
         o = dict(opts)
         o.setdefault("poll_ms", 150)
+        if self.client:  # the menu's rows hang from the top at whole canvas units: the agent finds them at any size
+            o["menu"] = dict(o["menu"], anchored=True)
         h, png = self.call("menu_continue", timeout=o["menu_timeout"] + o["gone_timeout"] + 60, **o)
         res = {k: h.get(k) for k in ("menu_after", "clicked", "gone_after", "window", "click", "click_unix_ms",
                                      "off_monitor", "log_count", "splash_clicks", "splash_armed_after",
-                                     "splash_skipped_click", "splash_gates", "splash_window_seen")}
+                                     "splash_skipped_click", "splash_gates", "splash_window_seen", "menu_units")}
+        self._log_read = False  # the game may have been started since: its log's UI Scale is read again
+        if self.client and res.get("menu_units") and res.get("window"):
+            self._note_units(res["window"], float(res["menu_units"]))
         if png:
-            res["screenshot"] = png
+            w = res.get("window")
+            res["screenshot"] = _gv().stamp(png, _gv().make_view(w[2], w[3])) if self.client and w else png
         return res
 
+    @staticmethod
+    def _note_units(window, units):
+        """The canvas height the main menu was found at: when it is not the window's own, the game renders a lower
+        resolution, stretched; remembered for this window size."""
+        gv = _gv()
+        w, h = window[2], window[3]
+        if abs(h / gv.ui_scale(h) - units) < 1:  # its own resolution (again): an earlier stretched one is forgotten
+            gv.forget_render_h(w, h)
+            return
+        for r in sorted(gv.COMMON_HEIGHTS, reverse=True):
+            if abs(r / gv.ui_scale(r) - units) < 0.5:
+                gv.remember_render_h(gv.View(w, h, r))
+                return
+
     def screenshot(self):
-        return self.call("shot")[1]
+        h, png = self.call("shot")
+        return self._stamp(h, png)
+
+    def _stamp(self, h, png):
+        c = h.get("client")
+        return _gv().stamp(png, _gv().make_view(c[2], c[3])) if c and png else png
 
     def click(self, x, y):
         return self.call("click", x=int(x), y=int(y))[0].get("out")
 
     def desktop_steps(self, steps, timeout=300):
-        check_steps(steps)  # the agent checks again against its own monitor
-        h, data = self.call("steps", steps=[[str(v) for v in st] for st in steps], timeout=timeout)
+        v, extra, cursor = None, {}, None
+        if self.client and any(st and st[0] in POINTER_OPS + ("shot",) for st in steps):
+            v = self._need_view()
+            steps, extra = self._native_steps(steps, v), {"client": [v.w, v.h]}
+        elif not self.client:
+            check_steps(steps)
+        # the agent checks again against its own window
+        h, data = self.call("steps", steps=[[str(x) for x in st] for st in steps], timeout=timeout, **extra)
         shots, off = {}, 0
         for name, n in zip(h.get("shots") or [], h.get("sizes") or []):
-            shots[name] = data[off:off + n]
+            shots[name] = _gv().stamp(data[off:off + n], v) if v is not None else data[off:off + n]
             off += n
-        return {"log": h.get("log"), "stopped": h.get("stopped"), "cursor": h.get("cursor"), "shots": shots,
+        cursor = h.get("cursor")
+        if v is not None and cursor:
+            cursor = list(v.from_native(*cursor))
+        return {"log": h.get("log"), "stopped": h.get("stopped"), "cursor": cursor, "shots": shots,
                 "times": h.get("times") or {}}
 
     # --- waits that run on the game PC
     def wait_dialog(self, region, timeout, park=None, min_score=0.8, every_ms=200):
         """Poll the screen on the game PC for the "Cool" button (data/ref/harvest_cool.png, grey NCC, coarse to fine)
         inside region; return (answer, PNG of the game monitor when found or at the timeout)."""
-        if not self._cool_set:
+        v = self._need_view() if self.client else None
+        unit = v.unit if v is not None else 4.0
+        if self._cool_set != unit:
             import numpy as np
             from .config import ROOT
             import sys
             sys.path.insert(0, os.path.join(ROOT, "tools"))
             import harvest_aim as ha
             t = ha.ref_image("harvest_cool.png").astype(np.float32)
+            if unit != 4.0:  # the button as this window draws it
+                from PIL import Image
+                size = (max(8, round(t.shape[1] * unit / 4)), max(8, round(t.shape[0] * unit / 4)))
+                t = np.asarray(Image.fromarray(t).resize(size, Image.Resampling.BICUBIC), np.float32)
+            t = np.ascontiguousarray(t)
             self.call("set_template", t.tobytes(), w=int(t.shape[1]), h=int(t.shape[0]))
-            self._cool_set = True
+            self._cool_set = unit
+        extra = {}
+        if v is not None:
+            region, extra = v.ui_native_box(region), {"client": [v.w, v.h]}
+            if park:
+                park = v.to_native(*park)
         h, png = self.call("wait_cool", region=list(region), min=min_score, timeout_ms=int(timeout * 1000),
-                           every_ms=int(every_ms), park=list(park) if park else None, timeout=timeout + 60)
-        return h, png
+                           every_ms=int(every_ms), park=list(park) if park else None, timeout=timeout + 60, **extra)
+        if v is not None and png and h.get("client"):  # the window's size when the frame was taken
+            return h, self._stamp(h, png)
+        return h, _gv().stamp(png, v) if v is not None and png else png
 
     def wait_file_change(self, p, sha1, timeout):
         h, _ = self.call("wait_change", path=p, sha1=sha1 or "", timeout_ms=int(timeout * 1000), timeout=timeout + 30)
@@ -582,6 +710,25 @@ class AgentHost(RemoteHost):
         with open(local, "wb") as f:
             f.write(data)
         return len(data)
+
+
+def _gv():
+    """tools/game_view.py (imported late: the helper starts without the screen reading's packages)."""
+    import sys
+    from .config import ROOT
+    d = os.path.join(ROOT, "tools")
+    if d not in sys.path:
+        sys.path.insert(0, d)
+    import game_view
+    return game_view
+
+
+def local_agent_host():
+    """An AgentHost for the game on THIS PC (local mode on Windows): the game window wherever it is on the desktop."""
+    conn, token = connect_local(os.path.join(os.path.expanduser("~"), "ballxpit-helper"))
+    h = AgentHost(None, "ballxpit-helper", conn=conn, token=token, monitor=None)
+    h.player = True
+    return h
 
 
 def make_agent_host(cfg):

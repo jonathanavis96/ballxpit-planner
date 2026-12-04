@@ -7,9 +7,12 @@
 // A request header is {"id", "op", ...}; the answer is {"id", "ok", "error"?, "t_unix_ms", ...} with any bytes
 // (a file, PNG frames back to back) as the payload.
 //
-// The screen: only the game monitor (Mon, the left 2560 x 1509 of the virtual desktop by default) is ever captured;
-// a capture rectangle outside it is refused. Coordinates in requests are game-monitor pixels, as scripts/act.ps1 and
-// helper/host.py's PS_STEPS use. Writes go only under %USERPROFILE%.
+// The screen: hello {"client": true} (helper/agent.py since v0.2.9) makes the game window's client area the only thing
+// ever captured or clicked: any size, any monitor, fullscreen or windowed, physical pixels (per-monitor DPI aware).
+// Coordinates are then pixels of that client area, and it must lie inside Area (the desktop, or the rectangle hello's
+// "monitor" names). Without "client" it is the old game monitor (Mon, the left 2560 x 1509 of the virtual desktop by
+// default), as scripts/act.ps1 and helper/host.py's PS_STEPS use. A capture rectangle outside Area is refused. Writes
+// go only under %USERPROFILE%.
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -31,10 +34,21 @@ public static class BxpAgent {
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
   [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+  // per-monitor DPI awareness (Windows 10 1607 / 1703): without it a window on a monitor whose scaling differs from the
+  // main one's is reported, captured and clicked in scaled pixels
+  [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr v);
+  [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr v);
+  [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h, ref POINT p);
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
+  [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] static extern bool AttachThreadInput(uint a, uint b, bool on);
+  [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
   [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
   [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT p);
@@ -46,11 +60,26 @@ public static class BxpAgent {
   [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LASTINPUTINFO p);
   [DllImport("kernel32.dll")] static extern uint GetTickCount();
 
-  public const string Version = "1";
+  public const string Version = "2";
   const string Game = "Balls";
   static readonly JavaScriptSerializer J = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
   static string Profile, LogPath, TaskName;
-  static Rectangle Virt, Mon;
+  static Rectangle Virt, MonRect, Area;
+  static bool ClientMode, Local;
+  // what is captured and what coordinates count from: the game window's client area, or the old game monitor
+  static Rectangle Mon {
+    get {
+      if (!ClientMode) return MonRect;
+      var w = GameWin();
+      if (w == null) throw new Exception("no game window (closed, minimised or still starting)");
+      if (!Area.Contains(w.Item2)) throw new Exception("the game window " + w.Item2 + " is not wholly inside " + Area + ": refused");
+      return w.Item2;
+    }
+  }
+  static Point Origin() {  // where coordinates count from, also while there is no window
+    if (!ClientMode) return MonRect.Location;
+    var w = GameWin(); return w == null ? Area.Location : w.Item2.Location;
+  }
   static float[] Tpl; static int TplW, TplH; static float[] TplD; static int TplDW, TplDH;
   const int DS = 4;  // the coarse template search runs at 1/DS resolution
   static Process Rec; static readonly StringBuilder RecErr = new StringBuilder(); static string RecOut;
@@ -136,6 +165,41 @@ public static class BxpAgent {
     PreInput(); SetForegroundWindow(w.Item1); PostInput();
   }
 
+  // a player's own PC: the window's rectangle is the game's only while the game is in front; another window over it is
+  // never captured, clicked or typed into
+  static void NeedFront() {
+    if (Local && ClientMode && !FgIsGame(GameWin())) throw new GameNotFront("the game window is not in front: click on it, then try again");
+  }
+  // for a job the player started (the auto-harvest never does): the game restored and brought to the front. Windows lets a
+  // background program do that only with its input attached to the window in front; when it still will not, the player
+  // has waitMs to click on the game. Never repeated by Steps on one connection: a player who leaves the game stops the job
+  static bool Raised;
+  static void RaiseOnce() { if (!Raised) { Raised = true; EnsureFront(15000); } }  // the connection's first steps or shot
+  static void EnsureFront(int waitMs) {
+    if (!Local || !ClientMode || GuardOn) return;
+    var w = GameWin(); if (FgIsGame(w)) return;
+    IntPtr h = w != null ? w.Item1 : IntPtr.Zero;
+    if (h == IntPtr.Zero) foreach (var p in Process.GetProcessesByName(Game)) if (p.MainWindowHandle != IntPtr.Zero) { h = p.MainWindowHandle; break; }
+    if (h == IntPtr.Zero) return;
+    Log("bringing the game to the front");
+    if (IsIconic(h)) ShowWindow(h, 9);  // SW_RESTORE
+    uint pid, me = GetCurrentThreadId(), fg = GetWindowThreadProcessId(GetForegroundWindow(), out pid);
+    bool tied = fg != 0 && fg != me && AttachThreadInput(me, fg, true);
+    try { BringWindowToTop(h); SetForegroundWindow(h); } finally { if (tied) AttachThreadInput(me, fg, false); }
+    var sw = Stopwatch.StartNew();
+    do { Thread.Sleep(150); if (FgIsGame(GameWin())) { Thread.Sleep(300); return; } } while (sw.ElapsedMilliseconds < waitMs);
+  }
+  // right before a press or wheel: the window still where it was (r0, when given) with the point in it, and (a player's
+  // PC) the game the window under the point
+  static void PressOk(int x, int y, Rectangle? r0) {
+    if (!ClientMode) return;
+    var w = GameWin();
+    if (w == null || !w.Item2.Contains(x, y) || (r0.HasValue && w.Item2 != r0.Value)) throw new Exception("the game window moved or closed before the click: not clicked");
+    if (!Local) return;
+    var h = WindowFromPoint(new POINT { X = x, Y = y });
+    if (h == IntPtr.Zero || GetAncestor(h, 2) != w.Item1) throw new GameNotFront("another window is over the game: not clicked");
+  }
+
   static void Log(string s) {
     try { File.AppendAllText(LogPath, DateTime.Now.ToString("HH:mm:ss.fff") + " " + s + "\r\n"); } catch { }
   }
@@ -146,9 +210,17 @@ public static class BxpAgent {
   public static int Run(int port, string token, string logPath, string taskName, int maxSecs, int idleSecs, string readyPath) {
     LogPath = logPath; TaskName = taskName;
     Profile = Path.GetFullPath(Environment.GetEnvironmentVariable("USERPROFILE")).TrimEnd('\\');
-    SetProcessDPIAware();
+    Local = string.IsNullOrEmpty(taskName);  // the helper on this PC started it (agent.py connect_local): a player's PC
+    if (Local) {  // per monitor (v2): a window on a monitor of another scaling is reported in its own pixels
+      bool pm = false;
+      try { pm = SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch (EntryPointNotFoundException) { }
+      if (!pm) SetProcessDPIAware();
+      try { if (SetThreadDpiAwarenessContext(new IntPtr(-4)) == IntPtr.Zero) SetThreadDpiAwarenessContext(new IntPtr(-3)); }
+      catch (EntryPointNotFoundException) { }  // this thread serves every op (the process may be fixed already)
+    } else SetProcessDPIAware();  // a remote agent as ever: its game monitor (hello "monitor") counts from Virt in these pixels
     Virt = SystemInformation.VirtualScreen;
-    Mon = new Rectangle(Virt.Left, Virt.Top, Math.Min(2560, Virt.Width), Math.Min(1509, Virt.Height));
+    MonRect = new Rectangle(Virt.Left, Virt.Top, Math.Min(2560, Virt.Width), Math.Min(1509, Virt.Height));
+    Area = MonRect;
     Log("start pid " + Process.GetCurrentProcess().Id + " session " + Process.GetCurrentProcess().SessionId +
         " port " + port + " virtual " + Virt);
     var watchdog = new Thread(delegate() {
@@ -282,12 +354,15 @@ public static class BxpAgent {
           var m = Ints(q["monitor"]);
           var want = new Rectangle(Virt.Left + m[0], Virt.Top + m[1], m[2], m[3]);
           if (!Virt.Contains(want)) throw new Exception("monitor " + want + " is outside the desktop " + Virt);
-          Mon = want;
+          MonRect = want;
         }
+        ClientMode = Bool(q, "client", false);
+        Area = ClientMode && (!q.ContainsKey("monitor") || q["monitor"] == null) ? Virt : MonRect;
+        r["client"] = ClientMode;
         r["version"] = Version; r["pid"] = Process.GetCurrentProcess().Id;
         r["session"] = Process.GetCurrentProcess().SessionId; r["profile"] = Profile; r["sep"] = "\\";
         r["virtual"] = new int[] { Virt.Left, Virt.Top, Virt.Width, Virt.Height };
-        r["monitor"] = new int[] { Mon.Left - Virt.Left, Mon.Top - Virt.Top, Mon.Width, Mon.Height };
+        r["monitor"] = new int[] { Area.Left - Virt.Left, Area.Top - Virt.Top, Area.Width, Area.Height };
         r["steam"] = SteamPath();
         return null;
       }
@@ -309,9 +384,9 @@ public static class BxpAgent {
         IntPtr fg = GetForegroundWindow(); RECT fr;
         if (fg != IntPtr.Zero && GetWindowRect(fg, out fr)) {
           var c = new Point((fr.L + fr.R) / 2, (fr.T + fr.B) / 2);
-          r["fg_on_game_monitor"] = Mon.Contains(c);  // where the foreground window is, never what it shows
+          r["fg_on_game_monitor"] = Area.Contains(c);  // where the foreground window is, never what it shows
         }
-        if (w != null) r["game_on_game_monitor"] = Mon.Contains(w.Item2);
+        if (w != null) r["game_on_game_monitor"] = Area.Contains(w.Item2);
         return null;
       }
       case "pads_watch": {  // watch the controllers for ms (50 ms samples): changed when two samples in a row differ
@@ -340,9 +415,10 @@ public static class BxpAgent {
         if (w != null) {
           var rc = w.Item2;
           r["window"] = new int[] { rc.Left, rc.Top, rc.Width, rc.Height };  // desktop coordinates, as host.py reports them
-          r["on_game_monitor"] = Mon.Contains(rc);
+          r["on_game_monitor"] = Area.Contains(rc);
         }
-        POINT p; GetCursorPos(out p); r["cursor"] = new int[] { p.X - Mon.Left, p.Y - Mon.Top };
+        var og = Origin();
+        POINT p; GetCursorPos(out p); r["cursor"] = new int[] { p.X - og.X, p.Y - og.Y };
         return null;
       }
       // files
@@ -457,16 +533,16 @@ public static class BxpAgent {
         return null;
       }
       case "menu_continue": return MenuContinue(q, r);
-      case "shot": { var b = Grab(Mon); try { return Png(b); } finally { b.Dispose(); } }
+      case "shot": { RaiseOnce(); var ms = Mon; if (ClientMode) r["client"] = new int[] { ms.Left, ms.Top, ms.Width, ms.Height }; var b = Grab(ms); try { return Png(b); } finally { b.Dispose(); } }
       case "live": return Live(q, r);
       case "steps": return Steps(q, r);
       case "click": {  // a click inside the game window (host.click): window pixels
         var w = GameWin(); if (w == null) { r["out"] = "no-window"; return null; }
         int cx = w.Item2.Left + Int(q, "x", 0), cy = w.Item2.Top + Int(q, "y", 0);
-        if (!Mon.Contains(cx, cy) || !w.Item2.Contains(cx, cy))  // never input off the game monitor or the window
-          throw new Exception("click " + cx + "," + cy + " is outside the game window " + w.Item2 + " or monitor " + Mon + ": refused");
+        if (!Area.Contains(cx, cy) || !w.Item2.Contains(cx, cy))  // never input off the game monitor or the window
+          throw new Exception("click " + cx + "," + cy + " is outside the game window " + w.Item2 + " or monitor " + Area + ": refused");
         Focus(w); Thread.Sleep(200);
-        Click(cx, cy); r["out"] = "clicked"; return null;
+        Click(cx, cy, null); r["out"] = "clicked"; return null;
       }
       case "set_template": {  // a grey template (float32, row-major) for wait_cool
         TplW = Int(q, "w", 0); TplH = Int(q, "h", 0);
@@ -485,6 +561,7 @@ public static class BxpAgent {
           t.T = new float[t.W * t.H]; Buffer.BlockCopy(payload, off * 4, t.T, 0, t.W * t.H * 4);
           t.TD = Down(t.T, t.W, t.H, out t.DW, out t.DH); t.Search = Ints(d["search"]);
           var sb = t.Search;
+          if (ClientMode) throw new Exception("screens_set reads the old game monitor: hello without client first");
           if (sb.Length != 4 || sb[0] < 0 || sb[1] < 0 || sb[2] > Mon.Width || sb[3] > Mon.Height)
             throw new Exception("search box " + string.Join(",", sb) + " is not inside the game monitor " + Mon.Width + "x" + Mon.Height + ": refused");
           if (sb[2] - sb[0] < t.W || sb[3] - sb[1] < t.H) throw new Exception("search box smaller than its template");
@@ -541,13 +618,19 @@ public static class BxpAgent {
   static Tuple<IntPtr, Rectangle> GameWin() {
     foreach (var p in Process.GetProcessesByName(Game)) {
       IntPtr h = p.MainWindowHandle; if (h == IntPtr.Zero) continue;
+      if (ClientMode) {  // the drawn area, without a window's title bar and borders, on whatever monitor it is
+        RECT c; POINT o = new POINT();
+        if (IsIconic(h) || !GetClientRect(h, out c) || c.R < 16 || c.B < 16 || !ClientToScreen(h, ref o)) continue;
+        return Tuple.Create(h, new Rectangle(o.X, o.Y, c.R, c.B));
+      }
       RECT r; if (!GetWindowRect(h, out r) || r.R <= r.L || r.B <= r.T) continue;
       return Tuple.Create(h, new Rectangle(r.L, r.T, r.R - r.L, r.B - r.T));
     }
     return null;
   }
   static Bitmap Grab(Rectangle r) {
-    if (!Mon.Contains(r)) throw new Exception("capture " + r + " is outside the game monitor " + Mon + ": refused");
+    if (!Area.Contains(r)) throw new Exception("capture " + r + " is outside the game monitor " + Area + ": refused");
+    NeedFront();
     var b = new Bitmap(r.Width, r.Height, PixelFormat.Format32bppArgb);
     using (var g = Graphics.FromImage(b)) g.CopyFromScreen(r.Left, r.Top, 0, 0, r.Size);
     return b;
@@ -564,10 +647,11 @@ public static class BxpAgent {
   }
   static byte[] Encode(Bitmap b, string fmt) { return fmt == "jpg" ? Jpg(b, 92) : Png(b); }
   // a point of the monitor shot (0 .. Mon.Width-1, 0 .. Mon.Height-1) as a desktop point; anything else is refused
-  static Point OnMon(int x, int y) {
-    if (x < 0 || y < 0 || x >= Mon.Width || y >= Mon.Height)
-      throw new Exception("point " + x + "," + y + " is outside the game monitor " + Mon.Width + "x" + Mon.Height + ": refused, nothing run");
-    return new Point(Mon.Left + x, Mon.Top + y);
+  static Point OnMon(int x, int y) { return OnMon(Mon, x, y); }
+  static Point OnMon(Rectangle m, int x, int y) {
+    if (x < 0 || y < 0 || x >= m.Width || y >= m.Height)
+      throw new Exception("point " + x + "," + y + " is outside the game " + (ClientMode ? "window " : "monitor ") + m.Width + "x" + m.Height + ": refused, nothing run");
+    return new Point(m.Left + x, m.Top + y);
   }
 
   // The live view (helper/live.py): the game window only, cut to the game monitor, scaled to at most max_w wide, as
@@ -579,9 +663,9 @@ public static class BxpAgent {
     if (w == null) { r["window"] = null; return null; }
     if (IsIconic(w.Item1)) { r["window"] = null; r["note"] = "the game is minimised"; return null; }
     if (GetForegroundWindow() != w.Item1) { r["note"] = "the game is behind another window"; r["window"] = null; return null; }
-    var rc = Rectangle.Intersect(w.Item2, Mon);
-    r["window"] = new int[] { w.Item2.Left - Mon.Left, w.Item2.Top - Mon.Top, w.Item2.Width, w.Item2.Height };
-    r["on_game_monitor"] = Mon.Contains(w.Item2);
+    var rc = Rectangle.Intersect(w.Item2, Area);
+    r["window"] = new int[] { w.Item2.Left - Area.Left, w.Item2.Top - Area.Top, w.Item2.Width, w.Item2.Height };
+    r["on_game_monitor"] = Area.Contains(w.Item2);
     if (rc.Width < 16 || rc.Height < 16) { r["window"] = null; return null; }
     int maxW = Math.Max(160, Math.Min(1920, Int(q, "max_w", 960)));
     double s = Math.Min(1.0, (double)maxW / rc.Width);
@@ -618,9 +702,9 @@ public static class BxpAgent {
   // the game window unchanged and still the window under the point. Returns null when clicked, else why not.
   static string SplashClick(Tuple<IntPtr, Rectangle> w, double[] f) {
     var pt = SkipPt(w, f);
-    if (!Mon.Contains(pt) || !w.Item2.Contains(pt)) return "point off the game window";
+    if (!Area.Contains(pt) || !w.Item2.Contains(pt)) return "point off the game window";
     POINT c; GetCursorPos(out c);
-    if (!Mon.Contains(new Point(c.X, c.Y))) return "cursor off the game monitor";
+    if (!Area.Contains(new Point(c.X, c.Y))) return "cursor off the game monitor";
     PreInput(); SetCursorPos(pt.X, pt.Y); PostInput(); Thread.Sleep(100);
     GetCursorPos(out c); var w2 = GameWin();
     if (c.X != pt.X || c.Y != pt.Y) return "cursor moved";
@@ -631,11 +715,11 @@ public static class BxpAgent {
     PreUp(); mouse_event(4, 0, 0, 0, UIntPtr.Zero); PostInput();
     return null;
   }
-  static void Click(int x, int y) {
-    PreInput(); SetCursorPos(x, y); PostInput(); Thread.Sleep(300);
+  static void Click(int x, int y, Rectangle? r0) {
+    PressOk(x, y, r0); PreInput(); SetCursorPos(x, y); PostInput(); Thread.Sleep(300);
     POINT p; GetCursorPos(out p);  // the click lands where the cursor is: refused if someone moved it meanwhile
     if (GuardOn && (p.X != x || p.Y != y)) { Touched = true; TouchedTick = GetTickCount(); throw new UserActive("the cursor moved from " + x + "," + y + " to " + p.X + "," + p.Y + " before the click: not clicked"); }
-    PreInput(); mouse_event(2, 0, 0, 0, UIntPtr.Zero); PostInput(); Thread.Sleep(80);
+    PressOk(x, y, r0); PreInput(); mouse_event(2, 0, 0, 0, UIntPtr.Zero); PostInput(); Thread.Sleep(80);
     PreUp(); mouse_event(4, 0, 0, 0, UIntPtr.Zero); PostInput();
   }
 
@@ -655,19 +739,58 @@ public static class BxpAgent {
       return t == 0 ? 0 : (double)n / t;
     } finally { b.UnlockBits(d); }
   }
-  static bool IsMenu(Bitmap b, Dictionary<string, object> m) {
-    var rows = Dbls(m["rows"]); var xs = Dbls(m["x"]);
-    double rh = Dbl(m, "row_half", 0.012), gh = Dbl(m, "gap_half", 0.006), rmin = Dbl(m, "row_min", 0.03), gmax = Dbl(m, "gap_max", 0.005);
-    for (int i = 0; i < rows.Length; i++) if (Frac(b, xs[0], rows[i] - rh, xs[1], rows[i] + rh) < rmin) return false;
-    for (int i = 0; i + 1 < rows.Length; i++) { double mm = (rows[i] + rows[i + 1]) / 2; if (Frac(b, xs[0], mm - gh, xs[1], mm + gh) > gmax) return false; }
+  static bool IsMenu(Bitmap b, Dictionary<string, object> m) { return IsMenuAt(b, m, 0); }
+  // the menu's rows on a window whose canvas is `units` units high (0: the fractions as given, a 2560 x 1440 window, 360
+  // units). The rows hang from the top at whole canvas units (tools/game_view.py), so on another canvas they are at
+  // 360 / units of those fractions, and their width goes by the units too
+  static double[] MenuX(Dictionary<string, object> m, Bitmap b, double units) {
+    var xs = Dbls(m["x"]); if (units <= 0) return xs;
+    double k = 640.0 / (units * b.Width / b.Height);
+    return new double[] { 0.5 + (xs[0] - 0.5) * k, 0.5 + (xs[1] - 0.5) * k };
+  }
+  static bool IsMenuAt(Bitmap b, Dictionary<string, object> m, double units) {
+    var rows = Dbls(m["rows"]); var xs = MenuX(m, b, units); double f = units <= 0 ? 1.0 : 360.0 / units;
+    double rh = f * Dbl(m, "row_half", 0.012), gh = f * Dbl(m, "gap_half", 0.006), rmin = Dbl(m, "row_min", 0.03), gmax = Dbl(m, "gap_max", 0.005);
+    for (int i = 0; i < rows.Length; i++) if (Frac(b, xs[0], f * rows[i] - rh, xs[1], f * rows[i] + rh) < rmin) return false;
+    for (int i = 0; i + 1 < rows.Length; i++) { double mm = f * (rows[i] + rows[i + 1]) / 2; if (Frac(b, xs[0], mm - gh, xs[1], mm + gh) > gmax) return false; }
     return true;
   }
+  static double MenuUnits;  // the canvas height the menu was last seen at (0: the given fractions)
+  static string MenuLog = ""; static Stopwatch LogClock; static int LogScale;  // Player.log's own "UI Scale = N"
+  static readonly int[] RenderRows = { 2160, 1800, 1600, 1440, 1200, 1152, 1080, 1050, 1024, 960, 900, 864, 800, 768, 720 };  // game_view.COMMON_HEIGHTS
+  static int LoggedScale() {
+    if (LogClock != null && LogClock.ElapsedMilliseconds < 2000) return LogScale;
+    LogClock = Stopwatch.StartNew(); LogScale = 0;
+    try {
+      if (MenuLog != "" && File.Exists(MenuLog)) {
+        var all = Regex.Matches(ReadText(MenuLog), @"(?m)^UI Scale = (\d+)/");
+        if (all.Count > 0) LogScale = int.Parse(all[all.Count - 1].Groups[1].Value);
+      }
+    } catch (IOException) { }
+    return LogScale;
+  }
   static bool MenuNow(Dictionary<string, object> m, out Tuple<IntPtr, Rectangle> w) {
-    w = GameWin(); if (w == null || !Mon.Contains(w.Item2)) return false;
-    var b = Grab(w.Item2); try { return IsMenu(b, m); } finally { b.Dispose(); }
+    w = GameWin(); if (w == null || !Area.Contains(w.Item2)) return false;
+    if (Local && ClientMode && !FgIsGame(w)) return false;
+    var b = Grab(w.Item2);
+    try {
+      if (!ClientMode || !Bool(m, "anchored", false)) { MenuUnits = 0; return IsMenu(b, m); }
+      int scale = Math.Max(1, b.Height / 360); double own = (double)b.Height / scale;  // sUIScale = floor(Screen.height / 360)
+      if (IsMenuAt(b, m, own)) { MenuUnits = own; return true; }
+      int logged = LoggedScale();  // another resolution: one whose rows give the UI scale the game's log has (known, and
+      // never on a 1440-row window that has its own scale: the reference is read as it always was)
+      if (logged == 0 || (logged == scale && b.Height == 1440)) return false;
+      foreach (var rows in RenderRows) {
+        if (rows == b.Height || Math.Max(1, rows / 360) != logged) continue;
+        double u = (double)rows / logged;
+        if (Math.Abs(u - own) > 1 && IsMenuAt(b, m, u)) { MenuUnits = u; return true; }
+      }
+      return false;
+    } finally { b.Dispose(); }
   }
   static byte[] MenuContinue(Dictionary<string, object> q, Dictionary<string, object> r) {
     var m = (Dictionary<string, object>)q["menu"]; int poll = Int(q, "poll_ms", 150);
+    MenuLog = Str(q, "log_path", ""); LogClock = null; int raised = 0; var lastRaise = Stopwatch.StartNew();
     r["menu_after"] = null; r["clicked"] = false; r["gone_after"] = null; r["window"] = null; r["click"] = null;
     var sw = Stopwatch.StartNew(); Tuple<IntPtr, Rectangle> w;
     // skip_splash [fx, fy]: the game's splash (logo, health notice) ends at any button release (MainMenuUI.MyUpdate:
@@ -681,11 +804,15 @@ public static class BxpAgent {
     bool armed = false; int skips = 0; var lastSkip = Stopwatch.StartNew();
     while (sw.ElapsedMilliseconds < Int(q, "menu_timeout", 180) * 1000L) {
       if (MenuNow(m, out w)) { r["menu_after"] = Math.Round(sw.ElapsedMilliseconds / 1000.0, 2); break; }
-      if (w != null && !Mon.Contains(w.Item2)) { r["off_monitor"] = true; break; }
+      if (w != null && !Area.Contains(w.Item2)) { r["off_monitor"] = true; break; }
+      if (w != null && Local && ClientMode && !FgIsGame(w)) {  // a game this job started that opened behind another window
+        if (raised < 3 && lastRaise.ElapsedMilliseconds >= 5000) { EnsureFront(0); raised++; lastRaise.Restart(); }
+        Thread.Sleep(poll); continue;
+      }
       // at most 8 clicks (~4 s from the black screen: the splash only; live 11:08 the menu showed 3 s after arming),
       // so a screen that is not the expected menu (a modal, another layout) never gets a run of blind clicks
       if (skip != null && armed && skips >= 8) { }
-      else if (skip != null && w != null && !(Mon.Contains(w.Item2) && w.Item2.Contains(SkipPt(w, skip)))) {
+      else if (skip != null && w != null && !(Area.Contains(w.Item2) && w.Item2.Contains(SkipPt(w, skip)))) {
         Gate(r, "click point not in the game window on the game monitor");
         r["splash_window_seen"] = new int[] { w.Item2.Left, w.Item2.Top, w.Item2.Width, w.Item2.Height };
       }
@@ -709,25 +836,30 @@ public static class BxpAgent {
     }
     r["splash_clicks"] = skips;
     if (r["menu_after"] != null && Bool(q, "click", true)) {
-      Thread.Sleep(Int(q, "settle_ms", 1000));
-      if (MenuNow(m, out w)) {
+      double units1 = MenuUnits; Thread.Sleep(Int(q, "settle_ms", 1000));
+      if (MenuNow(m, out w) && MenuUnits == units1) {
         string lp = Str(q, "log_path", "");  // Player.log's loads just before the click: the next is this Continue's
         if (lp != "") r["log_count"] = File.Exists(lp) ? Count(ReadText(lp), Str(q, "log_text", "OnSaveLoaded")) : 0;
         Focus(w); Thread.Sleep(300);
         var ca = Dbls(m["click_at"]);
+        if (MenuUnits > 0) {
+          r["menu_units"] = MenuUnits;
+          ca = new double[] { 0.5 + (ca[0] - 0.5) * 640.0 / (MenuUnits * w.Item2.Width / w.Item2.Height), ca[1] * 360.0 / MenuUnits };
+        }
         int cx = w.Item2.Left + (int)(ca[0] * w.Item2.Width), cy = w.Item2.Top + (int)(ca[1] * w.Item2.Height);
-        Click(cx, cy); r["clicked"] = true; r["click"] = new int[] { cx, cy }; r["click_unix_ms"] = Now();
+        Click(cx, cy, w.Item2); r["clicked"] = true; r["click"] = new int[] { cx, cy }; r["click_unix_ms"] = Now();
         var s1 = Stopwatch.StartNew(); int gone = 0;
         while (s1.ElapsedMilliseconds < Int(q, "gone_timeout", 90) * 1000L) {
           Thread.Sleep(poll);
-          if (!MenuNow(m, out w) && w != null) { gone++; if (gone >= 3) { r["gone_after"] = Math.Round(s1.ElapsedMilliseconds / 1000.0, 2); break; } } else gone = 0;
+          if (!MenuNow(m, out w) && w != null && (!Local || !ClientMode || FgIsGame(w))) { gone++; if (gone >= 3) { r["gone_after"] = Math.Round(s1.ElapsedMilliseconds / 1000.0, 2); break; } } else gone = 0;
         }
         if (r["gone_after"] != null) Thread.Sleep(Int(q, "after_ms", 0));
       }
     }
     w = GameWin();
-    Rectangle shot = Mon;
-    if (w != null && Mon.Contains(w.Item2)) { r["window"] = new int[] { w.Item2.Left, w.Item2.Top, w.Item2.Width, w.Item2.Height }; shot = w.Item2; }
+    if (ClientMode && (w == null || !Area.Contains(w.Item2) || (Local && !FgIsGame(w)))) return null;  // no game window to capture
+    Rectangle shot = ClientMode ? w.Item2 : MonRect;
+    if (w != null && Area.Contains(w.Item2)) { r["window"] = new int[] { w.Item2.Left, w.Item2.Top, w.Item2.Width, w.Item2.Height }; shot = w.Item2; }
     var bb = Grab(shot); try { return Encode(bb, Str(q, "shot_fmt", "png")); } finally { bb.Dispose(); }
   }
 
@@ -744,34 +876,60 @@ public static class BxpAgent {
   static byte[] Steps(Dictionary<string, object> q, Dictionary<string, object> r) {
     var log = new List<string>(); var shots = new List<string>(); var sizes = new List<int>(); var times = new Dictionary<string, object>();
     var data = new MemoryStream(); string stopped = null;
-    // every pointer step on the game monitor before any runs: the right monitor is his work desktop, never input there
+    // every pointer step on the game window (or the old game monitor) before any runs: never input anywhere else. The
+    // rectangle is fixed for the list; in client mode it must be the size the caller mapped its points for ("client"),
+    // and a window that moves or changes size meanwhile stops the list before the next pointer step or shot
+    Rectangle m0 = Rectangle.Empty; bool pointed = false, pressedHere = false;
+    RaiseOnce();
+    foreach (var o in (ArrayList)q["steps"]) {
+      string op = Convert.ToString(((ArrayList)o)[0]);
+      if (op == "move" || op == "click" || op == "click_here" || op == "wheel" || op == "tap" || op == "shot") pointed = true;
+    }
+    if (pointed) m0 = Mon;
+    if (pointed && ClientMode && q.ContainsKey("client") && q["client"] != null) {
+      var cs = Ints(q["client"]);
+      if (cs[0] != m0.Width || cs[1] != m0.Height) throw new Exception("the game window is " + m0.Width + "x" + m0.Height + ", not the " + cs[0] + "x" + cs[1] + " the steps were made for: refused, nothing run");
+    }
     foreach (var o in (ArrayList)q["steps"]) {
       var s = (ArrayList)o; string op = Convert.ToString(s[0]);
-      if (op == "move" || op == "click" || op == "click_here" || op == "wheel" || op == "tap") OnMon(Convert.ToInt32(s[1]), Convert.ToInt32(s[2]));
+      if (op == "move" || op == "click" || op == "click_here" || op == "wheel" || op == "tap") OnMon(m0, Convert.ToInt32(s[1]), Convert.ToInt32(s[2]));
     }
     foreach (var o in (ArrayList)q["steps"]) {
       var s = (ArrayList)o; string op = Convert.ToString(s[0]);
       Func<int, int> I = delegate(int i) { return Convert.ToInt32(s[i]); };
-      if (op == "move") { PreInput(); SetCursorPos(Mon.Left + I(1), Mon.Top + I(2)); PostInput(); Thread.Sleep(I(3)); }
+      if (ClientMode && pointed && (op == "move" || op == "click" || op == "click_here" || op == "wheel" || op == "tap" || op == "shot")) {
+        if (!(op == "shot" && pressedHere)) {
+          var m1 = Mon; if (m1 != m0) throw new Exception("the game window moved from " + m0 + " to " + m1 + ": stopped");
+        }
+      }
+      if (op == "move") { PreInput(); SetCursorPos(m0.Left + I(1), m0.Top + I(2)); PostInput(); Thread.Sleep(I(3)); }
       else if (op == "shot") {  // shot NAME [png|jpg]
-        var b = Grab(Mon); byte[] png; try { png = Encode(b, s.Count > 2 ? Convert.ToString(s[2]) : "png"); } finally { b.Dispose(); }
+        byte[] png;
+        try {
+          if (pressedHere && ClientMode) { var m1 = Mon; if (m1.Size != m0.Size) throw new Exception("the game window is " + m1.Size + " now"); m0 = m1; }
+          var b = Grab(m0); try { png = Encode(b, s.Count > 2 ? Convert.ToString(s[2]) : "png"); } finally { b.Dispose(); }
+        } catch (Exception e) {  // the launch went out: a frame that cannot be had is left out, never a failed list
+          if (!pressedHere || !ClientMode) throw;
+          Log("shot left out: " + e.Message); continue;
+        }
         data.Write(png, 0, png.Length); shots.Add(Convert.ToString(s[1])); sizes.Add(png.Length);
       }
-      else if (op == "click") { Click(Mon.Left + I(1), Mon.Top + I(2)); times["click"] = Now(); Thread.Sleep(I(3)); }
+      else if (op == "click") { Click(m0.Left + I(1), m0.Top + I(2), m0); times["click"] = Now(); Thread.Sleep(I(3)); }
       else if (op == "tap") {  // tap X Y HOVER_MS: a quick click (the new-day walker): the cursor there, HOVER_MS, press 40 ms
-        SetCursorPos(Mon.Left + I(1), Mon.Top + I(2)); Thread.Sleep(I(3));
+        SetCursorPos(m0.Left + I(1), m0.Top + I(2)); Thread.Sleep(I(3)); PressOk(m0.Left + I(1), m0.Top + I(2), m0);
         mouse_event(2, 0, 0, 0, UIntPtr.Zero); Thread.Sleep(40); mouse_event(4, 0, 0, 0, UIntPtr.Zero); times["tap"] = Now();
       }
       else if (op == "click_here") {
         POINT p; GetCursorPos(out p);
-        if (p.X != Mon.Left + I(1) || p.Y != Mon.Top + I(2)) { stopped = "cursor-moved " + (p.X - Mon.Left) + " " + (p.Y - Mon.Top); break; }
+        if (p.X != m0.Left + I(1) || p.Y != m0.Top + I(2)) { stopped = "cursor-moved " + (p.X - m0.Left) + " " + (p.Y - m0.Top); break; }
+        PressOk(p.X, p.Y, m0); pressedHere = true;
         PreInput(); mouse_event(2, 0, 0, 0, UIntPtr.Zero); PostInput(); times["click_here"] = Now(); Thread.Sleep(80); PreUp(); mouse_event(4, 0, 0, 0, UIntPtr.Zero); PostInput();
         Thread.Sleep(I(3));
       }
-      else if (op == "key") { string k = Convert.ToString(s[1]); Key(k, false); Thread.Sleep(I(2)); Key(k, true); Thread.Sleep(80); }
+      else if (op == "key") { string k = Convert.ToString(s[1]); NeedFront(); Key(k, false); Thread.Sleep(I(2)); Key(k, true); Thread.Sleep(80); }
       else if (op == "wheel") {  // wheel X Y DELTA MS: one wheel event at the point (120 = one notch up = zoom in)
-        var wp = OnMon(I(1), I(2)); PreInput(); SetCursorPos(wp.X, wp.Y); PostInput(); Thread.Sleep(30);
-        PreInput(); mouse_event(0x800, 0, 0, unchecked((uint)I(3)), UIntPtr.Zero); PostInput(); Thread.Sleep(I(4));
+        var wp = OnMon(m0, I(1), I(2)); PreInput(); SetCursorPos(wp.X, wp.Y); PostInput(); Thread.Sleep(30);
+        PressOk(wp.X, wp.Y, m0); PreInput(); mouse_event(0x800, 0, 0, unchecked((uint)I(3)), UIntPtr.Zero); PostInput(); Thread.Sleep(I(4));
       }
       else if (op == "wait") Thread.Sleep(I(1));
       else if (op == "focus") { var w = GameWin(); if (w != null) { Focus(w); Thread.Sleep(300); } }
@@ -780,7 +938,9 @@ public static class BxpAgent {
     }
     POINT c; GetCursorPos(out c);
     r["log"] = log; r["shots"] = shots; r["sizes"] = sizes; r["stopped"] = stopped; r["times"] = times;
-    r["cursor"] = new int[] { c.X - Mon.Left, c.Y - Mon.Top };
+    var og = pointed ? m0.Location : Origin();
+    r["cursor"] = new int[] { c.X - og.X, c.Y - og.Y };
+    if (pointed && ClientMode) r["client"] = new int[] { m0.Left, m0.Top, m0.Width, m0.Height };
     return data.ToArray();
   }
 
@@ -889,19 +1049,34 @@ public static class BxpAgent {
 
   static byte[] WaitCool(Dictionary<string, object> q, Dictionary<string, object> r) {
     var reg = Ints(q["region"]); double min = Dbl(q, "min", 0.8); int every = Int(q, "every_ms", 200);
-    if (q.ContainsKey("park") && q["park"] != null) { var pk = Ints(q["park"]); var pp = OnMon(pk[0], pk[1]); PreInput(); SetCursorPos(pp.X, pp.Y); PostInput(); }
+    var m0 = Mon;
+    if (ClientMode && q.ContainsKey("client") && q["client"] != null) {  // before anything moves
+      var cs = Ints(q["client"]);
+      if (cs[0] != m0.Width || cs[1] != m0.Height) throw new Exception("the game window is " + m0.Width + "x" + m0.Height + ", not the " + cs[0] + "x" + cs[1] + " this look was made for");
+    }
+    if (q.ContainsKey("park") && q["park"] != null) { var pk = Ints(q["park"]); var pp = OnMon(m0, pk[0], pk[1]); PreInput(); SetCursorPos(pp.X, pp.Y); PostInput(); }
     var sw = Stopwatch.StartNew(); double[] m = new double[] { -1, 0, 0 }; int looks = 0;
-    var area = new Rectangle(Mon.Left + reg[0], Mon.Top + reg[1], reg[2] - reg[0], reg[3] - reg[1]);
     while (true) {
-      var b = Grab(area);
-      try { m = Match(Gray(b, 0, 0, b.Width, b.Height), b.Width, b.Height); } finally { b.Dispose(); }
-      looks++;
+      // each look where the window is now (moved: followed; another size, closed, minimised or behind another window: not
+      // looked at), never at what stands where it was
+      var w = ClientMode ? GameWin() : null;
+      bool see = !ClientMode || (w != null && Area.Contains(w.Item2) && w.Item2.Size == m0.Size && (!Local || FgIsGame(w)));
+      if (see) {
+        var ma = ClientMode ? w.Item2 : MonRect;
+        var b = Grab(new Rectangle(ma.Left + reg[0], ma.Top + reg[1], reg[2] - reg[0], reg[3] - reg[1]));
+        try { m = Match(Gray(b, 0, 0, b.Width, b.Height), b.Width, b.Height); } finally { b.Dispose(); }
+        looks++;
+      }
       if (m[0] >= min || sw.ElapsedMilliseconds >= Int(q, "timeout_ms", 150000)) break;
       Thread.Sleep(every);
     }
     r["found"] = m[0] >= min; r["score"] = Math.Round(m[0], 4); r["at"] = new int[] { reg[0] + (int)m[1], reg[1] + (int)m[2] };
     r["waited_ms"] = sw.ElapsedMilliseconds; r["looks"] = looks; r["seen_unix_ms"] = Now();
-    var full = Grab(Mon); try { return Png(full); } finally { full.Dispose(); }
+    if (!ClientMode) { var fm = Grab(MonRect); try { return Png(fm); } finally { fm.Dispose(); } }
+    var wf = GameWin();  // nothing to show of a window that is gone or behind another one
+    if (wf == null || !Area.Contains(wf.Item2) || (Local && !FgIsGame(wf))) return null;
+    r["client"] = new int[] { wf.Item2.Left, wf.Item2.Top, wf.Item2.Width, wf.Item2.Height };
+    var full = Grab(wf.Item2); try { return Png(full); } finally { full.Dispose(); }
   }
 
   // recording: ffmpeg gdigrab of the game monitor (scripts/rec.ps1), started and stopped from here
@@ -915,9 +1090,11 @@ public static class BxpAgent {
     if (Rec != null && !Rec.HasExited) throw new Exception("already recording");
     string ff = FindExe("ffmpeg.exe"); if (ff == null) throw new Exception("ffmpeg.exe not on PATH");
     RecOut = Writable(Str(q, "out", "")); RecErr.Clear();
-    int h = Mon.Height / 2 * 2, w = Mon.Width / 2 * 2;
+    // the whole game monitor when hello named one (the maintainer's: tools/trace_check.py reads its 2560 x 1508 videos), else
+    // only the game window
+    var mr = Area != Virt ? Area : Mon; int h = mr.Height / 2 * 2, w = mr.Width / 2 * 2;
     var psi = new ProcessStartInfo(ff, string.Format("-y -f gdigrab -framerate {0} -offset_x {1} -offset_y {2} -video_size {3}x{4} -draw_mouse 1 -i desktop -t {5} -c:v libx264 -preset ultrafast -crf 23 -g 15 -pix_fmt yuv420p \"{6}\"",
-      Int(q, "framerate", 30), Mon.Left, Mon.Top, w, h, Int(q, "secs", 180), RecOut));
+      Int(q, "framerate", 30), mr.Left, mr.Top, w, h, Int(q, "secs", 180), RecOut));
     psi.UseShellExecute = false; psi.CreateNoWindow = true; psi.RedirectStandardInput = true; psi.RedirectStandardError = true; psi.RedirectStandardOutput = true;
     Rec = new Process(); Rec.StartInfo = psi;
     Rec.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e) { if (e.Data != null) lock (RecErr) { if (RecErr.Length < 200000) RecErr.AppendLine(e.Data); } };

@@ -37,6 +37,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "bxp does not run" }
       - name: harvest packages (packaging/helper.spec fails without them)
         run: python -m pip install numpy scipy pillow
+      # the agent against a real window on this runner's desktop: its client area captured to the pixel, clicks on the
+      # pixel asked for, nothing outside it (helper/agent_window_test.py)
+      - name: the agent reads and clicks a window
+        shell: pwsh
+        run: python -m helper.agent_window_test
       - name: build
         env:
           TAG: ${{ github.event.inputs.tag || github.ref_name }}

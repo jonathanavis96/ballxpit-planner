@@ -443,9 +443,9 @@ class FakeHost(NativeFiles, Host):
             op = st[0]
             self.events.append(("step", *st))
             if op == "move":
-                self.cursor = (int(st[1]), int(st[2]))
+                self.cursor = (_pt(st[1]), _pt(st[2]))
             elif op == "wheel":
-                self.cursor = (int(st[1]), int(st[2]))
+                self.cursor = (_pt(st[1]), _pt(st[2]))
                 if self.screen == "harvest" and not lost:
                     self.wheel(int(st[3]))
             elif op == "key" and st[1] == "ESCAPE" and self.screen == "harvest":
@@ -474,7 +474,7 @@ class FakeHost(NativeFiles, Host):
                         and (len(st) < 3 or st[2] != "jpg")):
                     self.camera, self.camera_after_fit, self.zoom = self.camera_after_fit, None, None
             elif op == "click":
-                self.cursor = (int(st[1]), int(st[2]))
+                self.cursor = (_pt(st[1]), _pt(st[2]))
                 cool = self.COOLS.get(self.screen)
                 on_cool = cool and abs(self.cursor[0] - cool[0]) < 50 and abs(self.cursor[1] - cool[1]) < 25
                 if self.screen == "pause" and abs(self.cursor[0] - self.PAUSE_CLICK[0]) < 40 \
@@ -510,7 +510,7 @@ class FakeHost(NativeFiles, Host):
             elif op == "click_here":
                 if self.move_before_click:
                     self.cursor = (self.cursor[0] + 3, self.cursor[1])
-                if self.cursor != (int(st[1]), int(st[2])):
+                if self.cursor != (_pt(st[1]), _pt(st[2])):
                     out["stopped"] = f"cursor-moved {self.cursor[0]} {self.cursor[1]}"
                     break
                 if self.screen == "harvest":
@@ -543,6 +543,12 @@ class FakeHost(NativeFiles, Host):
         rect = getattr(self, "window_rect", None) or [0, 0, 2560, 1440]  # a test may put it on the other monitor
         return {"running": self.running, "window": rect if self.running else None,
                 "on_game_monitor": rect[0] >= 0 and rect[0] + rect[2] <= 2560, "cursor": list(self.cursor)}
+
+
+def _pt(v):
+    """A step's coordinate: a whole canonical pixel, or (a window of another size, helper/fakeagent.py) a share of one."""
+    f = float(v)
+    return int(f) if f == int(f) else f
 
 
 _FRAMES = {}  # the pretend screens that never change, drawn once per process (pause_frame, frame("unknown"))

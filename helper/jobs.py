@@ -227,6 +227,11 @@ def validate_plan(plan):
     return save_layout.load_plan(plan)
 
 
+def _local_agent():
+    from .agent import local_agent_host
+    return local_agent_host()
+
+
 class Game:
     def __init__(self, cfg, host, sleep=time.sleep, jobs_dir=JOBS_DIR):
         self.cfg = cfg
@@ -237,6 +242,7 @@ class Game:
         self._save_dir = cfg.get("save_dir")
         self._userdata = cfg.get("steam_userdata")
         self.game_lock = threading.Lock()
+        self.local_agent = _local_agent if os.name == "nt" else None  # on_screen's agent (tests set their own)
         self.jobs = {}
         self.current = None
 
@@ -413,8 +419,8 @@ class Game:
 
     def start_apply(self, plan, relaunch=True):
         target, types = validate_plan(plan)  # bad plans are rejected before anything is touched
-        return self.start("apply", lambda job: self.run_apply(job, plan, target, types, relaunch),
-                          {"relaunch": relaunch})
+        return self.start("apply", lambda job: self.on_screen(
+            job, lambda g: g.run_apply(job, plan, target, types, relaunch)), {"relaunch": relaunch})
 
     def start_harvest(self, plan, opts=None):
         """The harvest job (helper/harvest.py). opts: see harvest.DEFAULTS."""
@@ -430,13 +436,34 @@ class Game:
                 f"with; {how}") from e
         o = harvest.options(opts)
         harvest.validate(plan, o)  # a plan without a usable launch is rejected before anything is touched
-        return self.start("harvest", lambda job: harvest.run(self, job, plan, o), dict(o))
+        return self.start("harvest", lambda job: self.on_screen(
+            job, lambda g: harvest.run(g, job, plan, harvest.player_options(o) if g is not self else o)), dict(o))
+
+    def on_screen(self, job, fn):
+        """fn(game) with the game's screen read and clicked through the job agent (helper/agent.py): any window size,
+        any monitor, any scaling. In local mode on Windows (a player's own PC) the host is plain PowerShell, whose
+        captures are the maintainer's 2560 x 1509 game monitor, so a job that looks at the screen starts the agent for itself;
+        when it cannot start, the job goes on as before and says so. Any other host already is what it should be."""
+        if self.host.mode != "local" or getattr(self.host, "agent", False) or not self.local_agent:
+            return fn(self)
+        try:
+            host = self.local_agent()
+        except Exception as e:
+            job.log(f"the screen agent did not start ({type(e).__name__}: {e}); going on without it (it reads a "
+                    "2560 x 1440 game window only)")
+            return fn(self)
+        g2 = Game(self.cfg, host, sleep=self.sleep, jobs_dir=self.jobs_dir)
+        g2.backup_dir = self.backup_dir
+        try:
+            return fn(g2)
+        finally:
+            host.close()
 
     def start_restore(self, backup_id, relaunch=True):
         if not ID_RE.match(backup_id or "") or not os.path.isfile(os.path.join(self.backup_dir, backup_id,
                                                                                  "meta1.yankai")):
             raise save_layout.SaveError(f"no backup {backup_id!r}")
-        return self.start("restore", lambda job: self.run_restore(job, backup_id, relaunch),
+        return self.start("restore", lambda job: self.on_screen(job, lambda g: g.run_restore(job, backup_id, relaunch)),
                           {"id": backup_id, "relaunch": relaunch})
 
     # steps shared by apply and restore

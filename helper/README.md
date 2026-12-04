@@ -174,11 +174,18 @@ wait for the summary, close it, and read the launch the game recorded and the re
 game-monitor pixels, with screenshots of that monitor only. Any surprise stops the job before the click; nothing is
 retried in a loop. Details and accuracy: `notes/harvest-aim.md`.
 
+Any window: the harvest, apply and restore jobs read and click the game window's own client area, whatever its size
+(from 800 x 600), shape (4:3 to 32:9), monitor, place and Windows scaling, fullscreen or windowed. On a player's own PC
+(local mode) the job starts the job agent below for itself. How a window of any size becomes the one 2560 x 1440 frame
+the templates and calibrations were made for: `tools/game_view.py`, `notes/harvest-aim.md` ("Any window size").
+Checked offline by `python3 tools/game_view_check.py selftest` and, against a real window on the release's Windows
+runner, by `python -m helper.agent_window_test`.
+
 From the command line in remote mode the job runs through the **job agent** (`helper/agent.py`, `--no-agent` for the
 old path): one scp of the agent's files and one ssh session for the whole job. The ssh session starts a small C#
 program (`helper/agent/BxpAgent.cs`, compiled by PowerShell's Add-Type, nothing installed) in the player's desktop
 session as a one-off scheduled task, which listens on 127.0.0.1 only and is reached through that session's port
-forward. It does the screen and file work on the game PC: captures of the game monitor only, input, the main menu,
+forward. It does the screen and file work on the game PC: captures of the game window only, input, the main menu,
 the summary's Cool button and the save watched there, the recorder (ffmpeg). Only results, the PNGs the analysis needs
 and files cross the wire. It exits with the job, after 120 s without a message, or after 2 hours, and deletes its
 task. Each step's time is in the job's `timings`; `notes/harvest-speed.md` has the before and after.

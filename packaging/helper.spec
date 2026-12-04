@@ -8,7 +8,7 @@
 # data/characters.json; they are bundled and unpacked next to the program when it starts (helper/config.py ROOT).
 #
 # The harvest job (helper/harvest.py: aim, camera, dialogs, pause menu, forecast) reads the screen with NumPy, SciPy and
-# Pillow and needs tools/harvest_{aim,camera,model}.py with their calibrations and screen templates (data/harvest-*.json,
+# Pillow and needs tools/game_view.py and harvest_{aim,camera,model}.py with their calibrations and screen templates (data/harvest-*.json,
 # data/ref/): they and the three packages are bundled. A tree without one of them fails the build (v0.2.6 and v0.2.7 went
 # out unable to harvest because the export left them out and the build said nothing); BXP_HELPER_SMALL=1 builds the small
 # helper without the harvest on purpose. SciPy subpackages the harvest
@@ -18,7 +18,7 @@ import importlib.util
 import os
 
 root = os.path.abspath(os.path.join(SPECPATH, ".."))
-HARVEST_TOOLS = ["harvest_aim", "harvest_camera", "harvest_model"]
+HARVEST_TOOLS = ["game_view", "harvest_aim", "harvest_camera", "harvest_model"]
 HARVEST_DATA = ["harvest-calib.json", "harvest-calib-1526.json", "harvest-camera.json", "harvest-model.json"]
 harvest = not os.environ.get("BXP_HELPER_SMALL")
 harvest_datas = []
@@ -71,8 +71,10 @@ a = Analysis(
         (os.path.join(root, "tools", "decode_save.py"), "tools"),
         (os.path.join(root, "tools", "odin.py"), "tools"),
         (os.path.join(root, "tools", "enums.py"), "tools"),
-    ] + harvest_datas,
-    hiddenimports=["helper", "helper.harvest_check", "helper.config", "helper.host", "helper.jobs", "helper.server", "helper.fakehost", "helper.window", "helper.tray", "helper.autostart", "helper.engine", "helper.gameart", "helper.gamemodels", "helper.gamescene", "helper.gameeffects", "helper.live", "helper.update", "helper.ed25519",
+    ] + [(os.path.join(root, "helper", "agent", f), os.path.join("helper", "agent"))  # helper/agent.py AGENT_DIR: the
+         for f in ("BxpAgent.cs", "agent.ps1", "relay.ps1")]                          # screen agent a local job starts
+      + harvest_datas,
+    hiddenimports=["helper", "helper.harvest_check", "helper.config", "helper.host", "helper.jobs", "helper.server", "helper.fakehost", "helper.window", "helper.tray", "helper.autostart", "helper.engine", "helper.agent", "helper.autoharvest", "helper.autoharvest_player", "helper.gameart", "helper.gamemodels", "helper.gamescene", "helper.gameeffects", "helper.live", "helper.update", "helper.ed25519",
                    "save_layout", "decode_save", "odin", "enums"]
                   + (["helper.harvest", "helper.now", "helper.pause", "helper.recording"] + HARVEST_TOOLS
                      if harvest else []),

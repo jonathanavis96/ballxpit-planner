@@ -48,6 +48,23 @@ def missing_files(ref, calibrations):
     return missing
 
 
+def window_check(ha):
+    """A blank frame of other windows read as one (tools/game_view.py): the decoder, the stamp and the resampling work
+    in this build. "unknown" is the right answer; an exception fails the check."""
+    import io
+    import game_view as gv
+    from PIL import Image
+    out = {}
+    for w, h in ((1920, 1080), (2560, 1080), (1920, 1200), (3840, 2160)):
+        b = io.BytesIO()
+        Image.new("RGB", (w, h)).save(b, "PNG")
+        out[f"{w}x{h}"] = ha.screen_state(gv.stamp(b.getvalue(), gv.View(w, h)))[0]
+    gv.set_current(None)
+    if any(v != "unknown" for v in out.values()):
+        raise RuntimeError(f"a blank frame reads {out}")
+    return out
+
+
 def main(frame=None, out=sys.stdout):
     t0 = time.perf_counter()
     rep: dict = {"ok": False}
@@ -70,8 +87,11 @@ def main(frame=None, out=sys.stdout):
         ha.load_calib()
         missing = missing_files(ref, (ha.CALIB_PATH, ha.BASE_CALIB_PATH, harvest_camera.CAMERA_PATH,
                                       harvest_model.MODEL_PATH))
+        from .agent import AGENT_DIR, AGENT_FILES  # the screen agent the job starts on the player's PC
+        missing += [f"helper/agent/{f}" for f in AGENT_FILES if not os.path.exists(os.path.join(AGENT_DIR, f))]
         if missing:
             rep["missing"] = missing
+        rep["windows"] = window_check(ha)
         rep["import_secs"] = round(time.perf_counter() - t0, 2)
         if frame and not save:
             t1 = time.perf_counter()

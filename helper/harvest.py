@@ -62,6 +62,7 @@ from .host import HostError, sha1_bytes
 
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 import paths  # noqa: E402  (tools/paths.py)
+import game_view as gv  # noqa: E402
 import harvest_aim as ha  # noqa: E402
 import harvest_camera as hc  # noqa: E402
 import harvest_model as hm  # noqa: E402
@@ -122,6 +123,12 @@ def options(opts):
         raise save_layout.SaveError("--apply-layout writes the plan's positions through the save, and --keys never "
                                     "writes the save: run without --keys, or apply the layout first")
     return o
+
+
+def player_options(o):
+    """The options of a harvest on a player's own PC (jobs.Game.on_screen): never a recording of their screen, a memory
+    trace or evidence files, as before the agent was used there (it can do all three) and as the auto-harvest runs."""
+    return dict(o, record=False, trim=False, downloads=False, mem_trace=False, evidence=False)
 
 
 def plan_launch(plan):
@@ -546,7 +553,7 @@ def _run(game, job, plan, o):
     if st == "town":
         if not det.get("harvest_available"):
             job.fail("harvest mode", "the Harvest button is dimmed: no harvest is available now")
-        png, st, det, _ = shot(game, job, "harvest-open", [["click", *ha.HARVEST_BUTTON, 500 if fast else 3500],
+        png, st, det, _ = shot(game, job, "harvest-open", [["click", *ha.harvest_button(png), 500 if fast else 3500],
                                                            ["move", *o["park"], PARK_MS]], "jpg")
         t_open = time.monotonic()
         while fast and time.monotonic() - t_open < 4.0:  # react as soon as harvest mode shows (a look is ~1 s)
@@ -559,7 +566,7 @@ def _run(game, job, plan, o):
                 # it came up just after the click (a late While You Were Gone) and took it: the Harvest button once
                 # more, the only time it is clicked twice
                 job.log("a notice took the Harvest click; clicking the Harvest button once more")
-                png, st, det, _ = shot(game, job, "harvest-open", [["click", *ha.HARVEST_BUTTON, 500 if fast else 3500],
+                png, st, det, _ = shot(game, job, "harvest-open", [["click", *ha.harvest_button(png), 500 if fast else 3500],
                                                                    ["move", *o["park"], PARK_MS]], "jpg")
                 t_open = time.monotonic()
                 while fast and time.monotonic() - t_open < 4.0 and st not in ("harvest", "harvest-moved", "dialog"):
@@ -629,7 +636,8 @@ def _run(game, job, plan, o):
         if sc_ok:
             fit_r = {"ok": False, "C": None, "reason": "not fitted: the scenery matched"}
             ok_view, vmsg, by, seen_view = True, sc_msg, "scenery", sc_view
-            if h.mode in ("local", "remote") and o["evidence"] and not FROZEN:  # kinds of cell the town fit has
+            if (h.mode in ("local", "remote") and o["evidence"] and not FROZEN
+                    and gv.current().reference):  # kinds of cell the town fit has
                 # not seen yet, from this real frame (the .exe: its bundle is deleted when it exits; a player's
                 # auto-harvest keeps no evidence)
                 t_tl = time.time()
@@ -660,7 +668,8 @@ def _run(game, job, plan, o):
                                                 f"{matched['key']}, whose own reference disagrees: {msg2}")
                     else:
                         moved_to = (_set_aside_reference(job, sc_view["key"])
-                                    if h.mode in ("local", "remote") and o["evidence"] and not FROZEN else None)
+                                    if h.mode in ("local", "remote") and o["evidence"] and not FROZEN
+                                    and gv.current().reference else None)  # never moved by a resampled frame
                         job.log(f"SUSPECT SCENERY REFERENCE: {sc_view['key']} matched, but the pit fit puts the frame "
                                 f"at {matched['key']} ({msg2}); the reference was stored for the wrong view"
                                 + (f", set aside as {moved_to}" if moved_to else "") + f"; aiming in {matched['key']}")
@@ -705,7 +714,8 @@ def _run(game, job, plan, o):
                 job.log(f"camera: scenery reference for {seen_view['key']} NOT stored: the frame is "
                         f"{vinfo.get('across', 0):.3f} tile across and {vinfo.get('along', 0):+.2f} along from it, "
                         f"outside the built-in limits {hm.REF_GUARD} (a relaxed guard must never store one)")
-            if ok_view and sc_ok is None and h.mode in ("local", "remote") and ref_ok and o["evidence"] and not FROZEN:
+            if (ok_view and sc_ok is None and h.mode in ("local", "remote") and ref_ok and o["evidence"] and not FROZEN
+                    and gv.current().reference):  # only a 2560 x 1440 window's own pixels become a reference
                 # a view without a scenery reference: this real frame becomes it (never a test's pretend frame), only
                 # when it is within the built-in guard limits whatever GUARD_PAN / GUARD_ZOOM are set to (19:08: a run
                 # with the guard at 3 tiles stored a 92.99 frame as Z90.00-R30)
@@ -992,6 +1002,9 @@ def _run(game, job, plan, o):
         # when it exits; its calibration is the one it was built with (packaging/helper.spec)
         job.log(f"exact pair not logged (ballxpit-helper.exe keeps the calibration it was built with): cursor "
                 f"{tg['px']} -> {s1['angle']:.4f} degrees, aim error {s1['angle'] - tg['angle_at_pixel']:+.4f}")
+    elif not gv.current().reference:  # a resampled window's pixels are not the calibration's
+        job.log(f"exact pair not logged (a {gv.current()} window): cursor {tg['px']} -> {s1['angle']:.4f} degrees, aim "
+                f"error {s1['angle'] - tg['angle_at_pixel']:+.4f}")
     elif o["evidence"] and (game.host.mode in ("local", "remote") or getattr(h, "log_pairs", False)):  # selftest: own files
         _log_evidence(job, d, s1, tg, ha.AIM_LOG_PATH, calib.get("camera"), job.result.get("view"), model)
         _refit(job)
@@ -1098,8 +1111,8 @@ def _keep_saves(job, before, after):
 def _same_dialog(a, b):
     """The dialog area of two frames is the same picture (mean grey difference under 2 levels)."""
     x0, y0, x1, y1 = ha.DIALOG_SEARCH
-    ga = ha.gray(ha.load_rgb(a))[y0:y1, x0:x1]
-    gb = ha.gray(ha.load_rgb(b))[y0:y1, x0:x1]
+    ga = ha.ui_grey(a)[y0:y1, x0:x1]
+    gb = ha.ui_grey(b)[y0:y1, x0:x1]
     return float(abs(ga - gb).mean()) < 2.0
 
 

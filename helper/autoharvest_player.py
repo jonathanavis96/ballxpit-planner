@@ -265,10 +265,6 @@ class PlayerAutoHarvest:
         if not p.get("fg_is_game"):
             return self._note("not in front", "the game is not the window in front (or not running): it is never "
                                               "brought to the front", WAIT["not in front"])
-        scr = p.get("screen")
-        if scr and (scr[0] < 2560 or scr[1] < 1509):  # the harvest reads and clicks a 2560 x 1509 game monitor
-            return self._note("unsupported screen", f"the harvest needs a 2560 x 1509 screen for the game (this PC's "
-                                                    f"desktop is {scr[0]} x {scr[1]})", 3600)
         idle = p.get("idle_s") or 0
         if idle < AWAY_SECS:
             return self._note("you are here", f"last input {idle:.0f} s ago; it harvests after {AWAY_SECS // 60} "
@@ -332,10 +328,8 @@ class PlayerAutoHarvest:
 
     # ---------------------------------------------------------------------------------------- the harvest
     def _start_local_agent(self):
-        from .agent import AgentHost, connect_local
-        conn, token = connect_local(os.path.join(os.path.expanduser("~"), "ballxpit-helper"))
-        h = AgentHost(None, "ballxpit-helper", conn=conn, token=token)
-        return h
+        from .agent import local_agent_host
+        return local_agent_host()
 
     def _drop_job(self, job):
         self.game.jobs.pop(job.id, None)
@@ -378,9 +372,8 @@ class PlayerAutoHarvest:
                         raise Skip("you are here", AWAY_SECS, "input on this PC just before the harvest")
                     if not idle.get("fg_is_game"):
                         raise Skip("not in front", WAIT["not in front"], "the game is not the window in front")
-                    if not idle.get("game_on_game_monitor"):  # the harvest reads and clicks on that monitor only
-                        raise Skip("unsupported screen", 3600, "the game window is not on the monitor the helper "
-                                                               "reads (the main monitor, at most 2560 x 1509)")
+                    if not idle.get("game_on_game_monitor"):  # partly off every screen: it cannot be read or clicked
+                        raise Skip("unsupported screen", 3600, "the game window is not wholly on the screen")
                     if idle.get("pads_connected"):  # a controller is not in GetLastInputInfo: is it moving?
                         w, _ = host.call("pads_watch", ms=3000, timeout=30)
                         if w.get("changed") or host.call("idle")[0].get("touched"):
