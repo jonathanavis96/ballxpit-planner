@@ -835,6 +835,7 @@ pub fn search(
                 tune: tune_of(&launch, true),
                 screen: screen_of(&ctx, so.screen_z),
                 repair: Some(repair_info(&ctx, &l0)),
+                launch_rule: if sim { Some(crate::rules::launch_rule(&ctx, &l0, &tiles, Some(launch.clone()))) } else { None },
                 t0,
                 ruin,
                 // FORTRESS TO THE SITES (search.rs FortMove): the browser search gets the same move as layout.py's
@@ -892,17 +893,39 @@ pub fn search(
                 main_score = total_score(&ctx, &best, &tiles, &base, &launch_best).0;
             }
         }
-        if crate::keep::keep_current(&ca, &ba) {
+        // the save's launch on the current layout, when the game would not fire it (a red aim preview: the town was
+        // rearranged after it was aimed): the nearest launch it does fire, or the current layout is no candidate
+        let cur_launch = {
+            let mut fb = crate::rules::FirstBounce::new(&ctx, &current, &tiles, None);
+            if fb.ok(&gd, &current, &ctx.launch) {
+                Some(ctx.launch.clone())
+            } else {
+                let mut ok: crate::search::LaunchOk = Box::new(move |gd, l, ln| fb.ok(gd, l, ln));
+                let near = crate::search::nearest_legal(&gd, &current, &ctx.launch, aim_launch_range(&ctx, &tiles), &mut ok);
+                log(match &near {
+                    Some(_) => "the save's launch has a red aim preview on the current layout (the game will not fire it): \
+                                the current layout is weighed at the nearest launch the game fires".to_string(),
+                    None => "the save's launch has a red aim preview on the current layout and no launch near it fires: \
+                             the current layout is not kept".to_string(),
+                });
+                near
+            }
+        };
+        let ca = match &cur_launch {
+            Some(cl) if *cl != ctx.launch => crate::keep::assess(&ctx, &current, &tiles, &base, cl),
+            _ => ca,
+        };
+        if cur_launch.is_some() && crate::keep::keep_current(&ca, &ba) {
             log(format!(
                 "kept the current layout: nothing the search found beats it (current: {}; the search's best: {})",
                 ca.text(),
                 ba.text()
             ));
             best = current.clone();
-            launch_best = ctx.launch.clone();
+            launch_best = cur_launch.clone().unwrap();
             main_score = total_score(&ctx, &best, &tiles, &base, &launch_best).0;
         }
-        pick_rank = Some(if crate::keep::keep_current(&ca, &ba) { ca.rank() } else { ba.rank() });
+        pick_rank = Some(if cur_launch.is_some() && crate::keep::keep_current(&ca, &ba) { ca.rank() } else { ba.rank() });
         kept = Some((ca, ba));
     }
     if plan {
@@ -940,6 +963,7 @@ pub fn search(
                     screen: screen_of(&ctx, so.screen_z),
                     repair: Some(repair_info(&ctx, &best)),
                     draw_every: crate::search::draw_every(&ctx),
+                    launch_rule: if sim { Some(crate::rules::launch_rule(&ctx, &best, &tiles, Some(launch_best.clone()))) } else { None },
                     ..Default::default()
                 },
                 &mut |p: &AnnealProgress| {

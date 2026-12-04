@@ -584,6 +584,7 @@ public static class BxpAgent {
       case "mem_trace_stop": return MemTraceStop(q, r);
       case "capture_dt": return CaptureDt(q, r);
       case "aim_write": return AimWrite(q, r);
+      case "mem_expect": return MemExpect(q, r);
       case "rec_start": return RecStart(q, r);
       case "rec_stop": {
         if (Rec == null) throw new Exception("not recording");
@@ -908,6 +909,10 @@ public static class BxpAgent {
         if (!(op == "shot" && pressedHere)) {
           var m1 = Mon; if (m1 != m0) throw new Exception("the game window moved from " + m0 + " to " + m1 + ": stopped");
         }
+      }
+      if (op == "click" || op == "click_here" || op == "tap" || op == "wheel" || op == "key") {
+        string why = ExpFails();   // the game's own state and town, read just before the input (mem_expect)
+        if (why != null) { stopped = "memory: " + why; break; }
       }
       if (op == "move") { PreInput(); SetCursorPos(m0.Left + I(1), m0.Top + I(2)); PostInput(); Thread.Sleep(I(3)); }
       else if (op == "shot") {  // shot NAME [png|jpg]
@@ -2064,7 +2069,7 @@ public static class BxpAgent {
     if (st != 4) throw new AimStop("BaseMgr.CurState is " + st + ", not kAimWorkers (4)");
     if (t != 1) throw new Exception("LastControlType went back to " + t);
     if (a[0] != aim[0] || a[1] != aim[1]) throw new Exception("_lastAimDir reads " + a[0] + " " + a[1] + ", not what was written");
-    if (!AwEnabled(o)) throw new AimStop("the game refuses a launch at this aim (BallPreview._isEnabled is false)");
+    if (!AwEnabled(o)) throw new AimStop("the game will not launch at this aim: its preview is red (the first hit is a face looking down right at the launcher, below y -0.5); BaseMgr.LaunchWorkers ignores every click and key while BallPreview._isEnabled is false, so nothing was pressed");
   }
   // LastControlType back to 0 and read back: only while it reads the 1 that was written. Call with AwLock held
   static void AwRestore(string why) {
@@ -2128,6 +2133,7 @@ public static class BxpAgent {
           AwWrite(h, o, want);                       // the rehearsal: nothing pressed yet, a failure here costs nothing
           r["rehearsed"] = true;
           AwFront();                                 // the rehearsal took a few frames: still the game in front
+          { string why = ExpFails(); if (why != null) throw new AimStop("memory: " + why); }
           KeyVk(vk, false, false); AwDown = vk; pressed = true; r["down_unix_ms"] = Now();
           AwFrames(o, 4);
           r["control_type_key_down"] = AwI(o.Im + AwTypeOff); r["state_key_down"] = AwState(o);
@@ -2190,5 +2196,78 @@ public static class BxpAgent {
   static void AwKeyUp() { if (AwDown == 0) return; byte vk = AwDown; AwDown = 0; keybd_event(vk, (byte)MapVirtualKey(vk, 0), 2, UIntPtr.Zero); PostInput(); }
   static void AwCleanup() {
     lock (AwLock) { AwKeyUp(); if (AwOn) { try { AwRestore("agent exit"); } catch (Exception e) { Log("aim_write: restore at exit failed: " + e.Message); } } }
+  }
+
+  // ---- the game's own state and town before every click and key (helper/memcheck.py; 4 Dec: "a check that the
+  // game is really in harvest mode and showing your town before anything is clicked"). Read-only. mem_expect arms it for
+  // this connection: the BaseMgr.CurState values a click may come in (BaseState: 0 kNormal, 4 kAimWorkers, 12
+  // kHarvestSummary, ...) and the town: every building's Id and tile (BuildingInst.X, Y, float bits), as the save the job
+  // loaded holds them. Steps then stops before a click, tap, wheel or key ("memory: ..."), and the aim write before its key,
+  // when the state is not one of those, the town differs, or the game cannot be read. Armed only when it can be read now.
+  static readonly object ExpLock = new object();
+  static int[] ExpStates; static Dictionary<int, long> ExpTown;
+  static byte[] MemExpect(Dictionary<string, object> q, Dictionary<string, object> r) {
+    lock (ExpLock) {
+      ExpStates = null; ExpTown = null;
+      if (q["states"] == null) { r["armed"] = false; return null; }
+      var st = Ints(q["states"]);
+      Dictionary<int, long> town = null;
+      if (q.ContainsKey("town") && q["town"] != null) {
+        town = new Dictionary<int, long>();
+        foreach (var o in (ArrayList)q["town"]) { var b = Ints(o); town[b[0]] = ((long)b[1] << 32) | (uint)b[2]; }
+      }
+      try { MemOpen(q); AwBuild(); ExpRead(); }
+      catch (Exception e) { r["armed"] = false; r["why"] = e.Message; return null; }   // not this build, or no town loaded
+      ExpStates = st; ExpTown = town;
+      r["armed"] = true;
+      string now = ExpFails(); if (now != null) r["now"] = now;
+      return null;
+    }
+  }
+  // the state and every building (Id, X bits, Y bits), read without the trace's name cache
+  static int ExpRead(Dictionary<int, long> into = null) {
+    long bmgr = AwSingleton("BaseMgr");
+    int state = AwI(bmgr + L("BaseMgr_CurState"));
+    if (into == null) return state;
+    long bm = AwSingleton("BuildingMgr");
+    long arr = Ptr(bm + L("BuildingMgr_BuildingsByType"));
+    int n = AwI(arr + L("arr_len")); if (n < 0 || n > 1024) throw new Exception("BuildingsByType length " + n);
+    var b = MemRead(arr + L("arr_items"), 8 * n);
+    int oId = L("BuildingInst_Id"), oX = L("BuildingInst_X"), oY = L("BuildingInst_Y");
+    for (int i = 0; i < n; i++) {
+      long lst = BitConverter.ToInt64(b, 8 * i); if (lst == 0) continue;
+      int c = AwI(lst + L("list_size")); if (c < 0 || c > 4096) throw new Exception("list size " + c);
+      long items = Ptr(lst + L("list_items"));
+      for (int k = 0; k < c; k++) {
+        long bi = Ptr(items + L("arr_items") + 8 * k); if (bi == 0) continue;
+        string cls = AwClass(bi); if (cls != "BuildingInst") throw new Exception("a building is a " + cls);
+        var d = MemRead(bi, Math.Max(oId, Math.Max(oX, oY)) + 4);
+        into[I(d, oId)] = ((long)I(d, oX) << 32) | (uint)I(d, oY);
+      }
+    }
+    return state;
+  }
+  // null when armed and as expected (or not armed), else why not
+  static string ExpFails() {
+    int[] st; Dictionary<int, long> town;
+    lock (ExpLock) { st = ExpStates; town = ExpTown; }
+    if (st == null) return null;
+    try {
+      // a state that is about to change (harvest mode sets kAimWorkers at the end of its opening, a notice closes): read
+      // again for up to 1 s before it counts; the town is never waited for
+      int state = ExpRead(); var sw = Stopwatch.StartNew();
+      while (Array.IndexOf(st, state) < 0 && sw.ElapsedMilliseconds < 1000) { Thread.Sleep(20); state = ExpRead(); }
+      if (Array.IndexOf(st, state) < 0) return "BaseMgr.CurState is " + state + ", not " + string.Join(" or ", st);
+      var got = town != null ? new Dictionary<int, long>() : null;
+      if (got != null) ExpRead(got);
+      if (town != null) {
+        if (got.Count != town.Count) return "the town in the game has " + got.Count + " buildings, the save " + town.Count;
+        foreach (var kv in town) {
+          long v; if (!got.TryGetValue(kv.Key, out v)) return "building " + kv.Key + " of the save is not in the game";
+          if (v != kv.Value) return "building " + kv.Key + " is at another tile in the game (" + Fs(BitConverter.ToSingle(BitConverter.GetBytes((int)(v >> 32)), 0)) + ", " + Fs(BitConverter.ToSingle(BitConverter.GetBytes((int)v), 0)) + ")";
+        }
+      }
+      return null;
+    } catch (Exception e) { return "the game could not be read (" + e.Message + ")"; }
   }
 }

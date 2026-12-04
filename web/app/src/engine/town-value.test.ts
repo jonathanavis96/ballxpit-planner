@@ -20,7 +20,8 @@ describe('town value per hour', () => {
       expect(town).toBeGreaterThan(0);
       // the score is income since 4 Dec (#167): only real losses count, so the search's score is the town's value unless a
       // standing rule (build first, unlock first) is broken; never above it
-      expect(ev.score.total).toBeLessThanOrEqual(town + Math.abs(m.v_structure ?? 0) + 1e-6);
+      // (town is the sum of three metrics kept to 3 decimals: up to 0.0015 of rounding against the unrounded total)
+      expect(ev.score.total).toBeLessThanOrEqual(town + Math.abs(m.v_structure ?? 0) + 2e-3);
       const rules = ev.score.rules ?? [];
       expect(ruleCount(ev.score)).toBe(rules.reduce((a, r) => a + r.count, 0));
       for (const r of rules) {

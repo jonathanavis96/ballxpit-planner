@@ -1308,14 +1308,26 @@ fn grid(vs: &Town, launch0: &Launch) -> Vec<Launch> {
     out
 }
 
-/// The best launch on the grid (ties keep the earlier point, so the given launch unless something beats it). Its points
-/// on several threads when there are (par_map).
+/// grid_of without the launches the game would not fire on this town (a red aim preview: rules::FirstBounce), the given
+/// launch first when it fires; all of them when none does (nothing better to offer: the harvest job refuses it).
+fn firing(g: &G, vs: &Vs, launch0: &Launch) -> Vec<Launch> {
+    let pts = grid_of(g, &vs.town, launch0);
+    let ctx = ctx_of(g, vs);
+    let l = layout_of(&vs.town);
+    let tiles = tiles_of(&vs.town);
+    let mut fb = crate::rules::FirstBounce::new(ctx, &l, &tiles, None);
+    let ok: Vec<Launch> = pts.iter().filter(|p| fb.ok(&g.gd, &l, p)).cloned().collect();
+    if ok.is_empty() { pts } else { ok }
+}
+
+/// The best launch on the grid (ties keep the earlier point, so the given launch unless something beats it), never one the
+/// game would not fire (firing). Its points on several threads when there are (par_map).
 fn tune(g: &G, vs: &Vs, launch0: &Launch, by_check: bool) -> Tuned {
     if !par_on() {
         let (t, _) = tune_rel(g, vs, launch0, by_check);
         return t;
     }
-    let pts = grid_of(g, &vs.town, launch0);
+    let pts = firing(g, vs, launch0);
     let (fx, town) = (g.f, &vs.town);
     let mut evs = par_map(pts.iter().collect(), |l| {
         let g = G::new(fx);
@@ -1336,7 +1348,7 @@ fn tune(g: &G, vs: &Vs, launch0: &Launch, by_check: bool) -> Tuned {
 /// tune, serially, with the best point's relations.
 fn tune_rel(g: &G, vs: &Vs, launch0: &Launch, by_check: bool) -> (Tuned, Rc<Rel>) {
     let ev = |l: &Launch| if by_check { check(g, vs, l) } else { evaluate(g, vs, l) };
-    let pts = grid_of(g, &vs.town, launch0);
+    let pts = firing(g, vs, launch0);
     let e0 = ev(&pts[0]);
     let mut best = (Tuned { launch: pts[0].clone(), v: e0.v, rates: e0.rates }, e0.rel);
     for ln in &pts[1..] {
@@ -1828,6 +1840,7 @@ fn relayout_seed(g: &G, town: &Arc<Town>, launch: &Launch, seed: u32, iters: u64
             tune: if movable.is_some() { None } else { Some(Tune { launch: ln.clone(), xr: launch_range(&tiles), mv: launch_move, staff: None }) },
             movable: movable.map(|m| m.to_vec()),
             screen: screen_of(ctx, None),
+            launch_rule: Some(crate::rules::launch_rule(ctx, &l, &tiles, Some(ln.clone()))), // fixed: the launch when not tuned (movable)
             ..Default::default()
         },
         &mut |_| {},

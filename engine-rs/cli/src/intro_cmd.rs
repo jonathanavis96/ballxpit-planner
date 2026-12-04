@@ -27,6 +27,7 @@ use bxp_engine::harvest::{sample_stock, simulate, town_bonuses, AimMode, Field};
 use bxp_engine::layout as lay;
 use bxp_engine::pocket::{pocket_check, POCKET_SECS};
 use bxp_engine::rng::Rng;
+use bxp_engine::rules::FirstBounce;
 use bxp_engine::score::{total_score, ScoreCtx};
 use bxp_engine::sim::{full_launch, launch_range, stage_crew, stage_mask, stage_of, stock_model, with_runs, AIM_MAX_DEG, AIM_MIN_DEG, CHECK_RUNS};
 use bxp_engine::town::Launch;
@@ -266,6 +267,10 @@ pub fn cmd_intro_search(args: &[String]) -> i32 {
             }
         }
         if !is_valid(&gd, &nl, &tiles) {
+            continue;
+        }
+        let mut fb = FirstBounce::new(&ctx, &nl, &tiles, None);
+        if !fb.ok(&gd, &nl, &nln) {
             continue;
         }
         evals += 1;

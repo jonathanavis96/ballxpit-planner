@@ -85,6 +85,7 @@ class FakeHost(NativeFiles, Host):
         self.menu_opts = []              # the options of each menu_continue call
         self.lost_wheels = 0             # the first N wheel turns (a desktop_steps call with wheel steps) are ignored
         # whole, as harvest mode took no wheel input yet (3 Dec 10:50)
+        self.before_input = None         # the pretend agent's memory check before each input step (fakeagent)
         self.dim_looks = 0               # after a load the town shows its Harvest button dimmed for this many looks
         # (the harvest clock not yet run out), then lit
         self.log_pairs = False           # the harvest job logs its exact pair and refits (to the test's own files)
@@ -477,6 +478,10 @@ class FakeHost(NativeFiles, Host):
             self.lost_wheels -= 1
         for st in steps:
             op = st[0]
+            why = self.before_input(op) if self.before_input else None  # the agent's memory check (fakeagent)
+            if why:
+                out["stopped"] = why
+                break
             self.events.append(("step", *st))
             if op == "move":
                 self.cursor = (_pt(st[1]), _pt(st[2]))

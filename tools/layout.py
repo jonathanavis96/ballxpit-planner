@@ -865,6 +865,18 @@ def assign_staff(L, tiles, launch, want=""):
 
 # ---------------------------------------------------------------- the red aim preview
 
+PREVIEW_RED_Y = -0.5  # BallPreview.SetAimDirWorker: a first hit below this, on a face looking straight down, is red
+
+
+def preview_red(hit_y, nx, ny):
+    """Whether the game disables the launch: its aim preview is red (BallPreview.SetAimDirWorker, GameAssembly 0x6ACCE733:
+    the first raycast hit below world y -0.5 on a face whose normal looks straight down, normal y < 0 and |normal x| <= 0.1,
+    constants -0.5 and 0.1 read from the DLL) and BaseMgr.LaunchWorkers returns without launching while
+    BallPreview._isEnabled is false. SetAimDirWorker runs every frame before the launch test, so no click, key or memory
+    write fires such an aim (proven live 4 Dec, notes/aim-write.md). A game limit, like the 20-160 degree clamp."""
+    return hit_y < PREVIEW_RED_Y and ny < 0 and abs(nx) <= 0.1
+
+
 class FirstBounce:
     """What the first worker's ray hits first at a launch's exact aim (harvest_sim.raycast_pack; no harvest), every
     resource tile holding something."""
@@ -889,6 +901,11 @@ class FirstBounce:
         """The type of the first building the ray hits, or None (a wall, nothing)."""
         h = self._ray(L, launch)[2]
         return None if h is None or h[3] < 0 else L[h[3]].type
+
+    def red(self, L, launch):
+        """True when the game will not launch it: its aim preview is red (preview_red)."""
+        P, sy, h = self._ray(L, launch)
+        return h is not None and preview_red(P.player_y + sy * h[0], h[1], h[2])
 
 
 
@@ -1395,7 +1412,7 @@ def _rules_needed(L=None):
     o = CONF["opts"]
     need = ["economy-3dec", "tile-rule-3dec"]  # always: economy.DEFAULT_OPTS and tile_rule as of 3 Dec
     if sim_mode():
-        need.append("no-red-filter")  # a bxp from before 4 Dec excludes launches with a red aim preview: rebuild it
+        need += ["red-preview", "red-preview-search"]  # the game will not launch a red-preview aim: never chosen, nor kept by the search
     if o.get("site_job_penalty"):
         need.append("site-jobs")
     if o.get("fort_site_penalty") or o.get("fort_hub_weight"):
@@ -1418,7 +1435,8 @@ def _rules_needed(L=None):
 
 
 RULE_WHY = {"economy-3dec": "the economy of 3 Dec", "tile-rule-3dec": "the bounce-path tile rule",
-            "no-red-filter": "launches with a red aim preview (an old bxp excludes them: rebuild it)",
+            "red-preview": "red-preview launches (the game will not launch them)",
+            "red-preview-search": "no red-preview launch inside the search",
             "site-jobs": "sites for their job", "fortress-hub": "fortress hub",
             "walls-earn": "walls that earn", "compact": "compact", "pocket-guard": "the pocket guard",
             "tile-rule-opts": "--dead-penalty / --dead-min-bounces", "market-floor": "the Market value floor",
@@ -2187,7 +2205,7 @@ def _selftest():
     ok &= selftest_staff()
     ok &= selftest_pack()
     ok &= selftest_pick_untrapped()
-    ok &= selftest_red_launch()
+    ok &= selftest_red_preview()
     return ok
     return ok
 
@@ -2294,13 +2312,17 @@ def selftest_pick_1741(path=os.path.join(ROOT, "data/fixtures/save-3dec-1741.jso
     return ok
 
 
-def selftest_red_launch(path=os.path.join(ROOT, harvest_sim.H5_FIXTURE)):
-    """No launch is refused for a red aim preview (4 Dec): on the pre-harvest-5 town, x 16.93 at 20 degrees
-    (first hit a row-0 bottom face; the rule of 3 Dec called it red and dropped it) is valued by
-    best_launch, and wins pick_final when its check is the best."""
+def selftest_red_preview(path=os.path.join(ROOT, harvest_sim.H5_FIXTURE)):
+    """A launch the game will not fire (red aim preview: preview_red) is never chosen: the rule itself, FirstBounce.red on
+    the pre-harvest-5 town (x 16.93 at 20 degrees first hits a row-0 bottom face: red, as preview_polyline draws it; the
+    fixture's own launch is white), pick_final drops a red row however high its check, and best_launch values it at
+    minus infinity."""
+    g = (preview_red(-0.6, 0.0, -1.0) and not preview_red(-0.4, 0.0, -1.0) and not preview_red(-0.6, 0.2, -0.98)
+         and not preview_red(-0.6, 0.0, 1.0))
+    print(("OK   " if g else "FAIL ") + "preview_red: a hit below y -0.5 on a face looking straight down only")
     if not os.path.exists(path):
-        print(f"note: {harvest_sim.H5_FIXTURE} missing; red-launch checks skipped")
-        return True
+        print(f"note: {harvest_sim.H5_FIXTURE} missing; red-preview launch checks skipped")
+        return g
     global SAVE
     saved, conf = SAVE, dict(CONF["opts"])
     try:
@@ -2312,23 +2334,26 @@ def selftest_red_launch(path=os.path.join(ROOT, harvest_sim.H5_FIXTURE)):
         field = harvest_sim.Field(L, tiles, SAVE, opts={"staff": CONF["opts"].get("staff")})
         P = harvest_sim.pack(field, [], harvest_sim.stock_from_save(L, SAVE))
         g0 = bool(harvest_sim.preview_polyline(P, red[0], 20.0).get("red"))
+        fb = FirstBounce(L, tiles)
+        g1 = fb.red(L, red) and not fb.red(L, own)
         row = {"ok": True, "trapped": 0, "unlock_open": 0, "n_dead": 0, "sites_unreached": 0, "sites_short": 0,
                "layout": L}
         rows = [{**row, "launch": red, "check": 9000.0, "label": "red"},
                 {**row, "launch": own, "check": 100.0, "label": "white"}]
         p, acc = pick_final(rows, tiles, log=lambda m: None)
-        g2 = p is not None and acc and p["label"] == "red"
+        g2 = p is not None and acc and p["label"] == "white"
         v = best_launch(L, tiles, red, step_tiles=8.0, step_deg=70.0, runs=2, log=lambda m: None)[2]
-        g3 = math.isfinite(v)
+        g3 = v == -math.inf
     finally:
         SAVE = saved
         CONF["opts"].clear()
         CONF["opts"].update(conf)
     print(("OK   " if g0 else "FAIL ") + "x 16.93, 20 deg is drawn red (preview_polyline)")
-    print(("OK   " if g2 else "FAIL ") + f"pick_final: a red-preview row (check 9000) wins over a white one (check 100): "
+    print(("OK   " if g1 else "FAIL ") + "FirstBounce.red: the red launch is red, the fixture's own is not")
+    print(("OK   " if g2 else "FAIL ") + f"pick_final drops a red-preview row (check 9000) for a white one (check 100): "
           f"{p and p['label']!r}")
-    print(("OK   " if g3 else "FAIL ") + f"best_launch values the red launch ({v:.1f}; it was minus infinity)")
-    return g0 and g2 and g3
+    print(("OK   " if g3 else "FAIL ") + f"best_launch values the red launch at minus infinity ({v})")
+    return g and g0 and g1 and g2 and g3
 
 
 def selftest_pack(path=os.path.join(ROOT, "data/fixtures/save-2dec-2342.json")):
@@ -3921,8 +3946,8 @@ def screen_seeds(per_seed, tiles, base, jobs=None, deadline=None, want=SCREEN_WA
                     continue  # rows (or gave up as screen_bests does): speculative work, dropped
                 out[k].append(r)
                 nxt[k] += 1
-                if r["ok"]:
-                    n_ok[k] += 1
+                if r["ok"] and not FirstBounce(r["layout"], tiles).red(r["layout"], r["launch"]):
+                    n_ok[k] += 1  # a row pick_final keeps (no red preview)
     finally:
         if pool:
             pool.terminate()
@@ -4162,7 +4187,14 @@ def pick_final(rows, tiles=None, log=print):
     (Farm #95 never built, check -18245) over seed 1 (every site reached, check -12033). 3 Dec: no trap veto; the check's 64 harvests already
     count what a trapped worker loses, and a check lifted by a stuck worker is ranked without that lift (check_pick).
     Each candidate's trap rate, workers held, seconds and cost are printed.
-    No launch is dropped for its aim preview (4 Dec)."""
+    With `tiles`, a row whose launch the game will not fire (a red aim preview: preview_red) is no candidate at all."""
+    if tiles is not None:
+        keep = [r for r in rows if not FirstBounce(r["layout"], tiles).red(r["layout"], r["launch"])]
+        for r in rows:
+            if not any(r is k for k in keep):
+                log(f"  dropped {r['label']}: the game will not launch it (its aim preview is red: the first hit is a face "
+                    f"looking down right at the launcher)")
+        rows = keep
     ok = [r for r in rows if r["ok"]]
     acc = bool(ok)
     # ranked by the check score without the lift of a trapped worker (check_pick, assess: trap_runs), so a trap
@@ -5386,7 +5418,8 @@ def main():
             if not acceptable:  # pocket repair on the best candidates that keep every rule but the pocket one
                 # (rows pick_final would not take are skipped)
                 cands = sorted((r for r in rows if r["n_dead"] == 0 and r["sites_unreached"] == 0
-                                and r["unlock_open"] == 0 and r["trapped"]),
+                                and r["unlock_open"] == 0 and r["trapped"]
+                                and not FirstBounce(r["layout"], tiles).red(r["layout"], r["launch"])),
                                key=lambda r: (r["trapped"], -r["check"]))
                 t_end = time.time() + POCKET_REPAIR_SECONDS
                 if pick_end is not None:

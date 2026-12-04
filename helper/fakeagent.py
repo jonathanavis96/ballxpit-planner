@@ -47,6 +47,10 @@ class FakeAgent(threading.Thread):
         self.aim_write_launch_anyway = False  # an error after the key whose release launched all the same
         self.restore_leaves = 0              # what LastControlType reads after a restore
         self.aim_write_wrote = False         # an error came after the rehearsal's write (the restore then reads)
+        # the memory check (op mem_expect, helper/memcheck.py): what was armed, and the knobs the tests turn (the game not
+        # readable, a building that is elsewhere in the game than in the save, a state forced)
+        self.exp, self.exp_unreadable, self.exp_moved, self.exp_state = None, None, None, None
+        self.exp_stops = []
         self.measure_trace = None  # the text a short trace (fixeddt.measure) returns while the capture is off
         self.start()
 
@@ -141,6 +145,20 @@ class FakeAgent(threading.Thread):
             return self._capture_dt(q, r)
         if op == "aim_write":
             return self._aim_write(q, r)
+        if op == "mem_expect":
+            self.exp = None
+            if q.get("states") is None:
+                r["armed"] = False
+                return None
+            if self.exp_unreadable:
+                r.update(armed=False, why=self.exp_unreadable)
+                return None
+            self.exp = (list(q["states"]), {b[0]: (b[1], b[2]) for b in (q.get("town") or [])} if q.get("town") else None)
+            r["armed"] = True
+            now = self._exp_fails()
+            if now:
+                r["now"] = now
+            return None
         if op == "mem_probe":
             if self.base_state is None:
                 raise RuntimeError("BaseMgr: no instance")
@@ -233,7 +251,19 @@ class FakeAgent(threading.Thread):
             return b"".join(pngs)
         elif op == "steps":  # numbers arrive as text (as host.py sends them); the real agent parses them, so here too
             steps = [[int(v) if isinstance(v, str) and v.lstrip("-").isdigit() else v for v in st] for st in q["steps"]]
-            res = f.desktop_steps(steps)
+            def before(op):   # BxpAgent.Steps: the check before each click, tap, wheel turn and key, in the one list
+                if not self.exp or op not in ("click", "click_here", "tap", "wheel", "key"):
+                    return None
+                why = self._exp_fails()
+                if why:
+                    self.exp_stops.append((op, why))
+                    return "memory: " + why
+                return None
+            f.before_input = before
+            try:
+                res = f.desktop_steps(steps)
+            finally:
+                f.before_input = None
             names = list(res["shots"])
             r.update(log=res["log"], stopped=res["stopped"], cursor=res["cursor"], shots=names,
                      sizes=[len(res["shots"][n]) for n in names], times={})
@@ -333,6 +363,25 @@ class FakeAgent(threading.Thread):
     class AimPressed(Exception):
         pass
 
+    def _exp_fails(self):
+        """BxpAgent.ExpFails on the pretend game: its screen as a BaseMgr.CurState, its save as the town."""
+        from . import memcheck
+        from .fakehost import _parsed
+        f = self.fake
+        states, town = self.exp
+        state = self.exp_state if self.exp_state is not None else {
+            "harvest": 4, "harvest-moved": 4, "running": 5, "dialog": 12 if f.launched_aim else 0}.get(f.screen, 0)
+        if state not in states:
+            return f"BaseMgr.CurState is {state}, not {' or '.join(map(str, states))}"
+        if town:
+            got = {b[0]: (b[1], b[2]) for b in memcheck.town_of(_parsed(open(f.meta(), "rb").read()))}
+            if self.exp_moved is not None:   # this building elsewhere in the game
+                got[self.exp_moved] = (0, 0)
+            if got != town:
+                bad = next((k for k in town if got.get(k) != town[k]), None)
+                return f"building {bad} is at another tile in the game"
+        return None
+
     def _aim_write(self, q, r):
         """BxpAgent.AimWrite on a pretend game: the aim as written, launched by the Shoot key."""
         f = self.fake
@@ -352,6 +401,8 @@ class FakeAgent(threading.Thread):
             return None
         if state != 4:
             raise self.AimStop(f"BaseMgr.CurState is {state}, not kAimWorkers (4): the game is not in harvest mode")
+        if self.exp and self._exp_fails():
+            raise self.AimStop("memory: " + self._exp_fails())
         if self.control_type != 0:
             raise self.AimStop(f"LastControlType is {self.control_type}, not mouse and keyboard (0): refused")
         if self.aim_write_error:

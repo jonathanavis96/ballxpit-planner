@@ -152,6 +152,102 @@ pub fn draw_every(_ctx: &crate::score::ScoreCtx) -> u64 {
     0
 }
 
+/// The game's launch rule inside the search (rules::launch_rule: no red aim preview, the same FirstBounce.ok the final
+/// pick drops rows by): ok(gd, layout, launch) is false when the game disables that launch on that layout.
+pub type LaunchOk = Box<dyn FnMut(&GameData, &[Bld], &Launch) -> bool>;
+
+/// The launch rule of one anneal: `ok`, and the launch the score uses when the launch is not tuned (tune None), which
+/// building moves are checked against then.
+pub struct LaunchRule {
+    pub ok: LaunchOk,
+    pub fixed: Option<Launch>,
+}
+
+/// The legal launch nearest `ln` (its order kept): x every 0.05 tile in `xr`, aim every 0.5 degrees in
+/// AIM_MIN_DEG..AIM_MAX_DEG, the first that `ok` allows by |dx| in tiles + |da| / 5 degrees (a tile's shift weighs
+/// about as much as 5 degrees of aim). None when no launch on that grid is legal.
+pub fn nearest_legal(gd: &GameData, l: &[Bld], ln: &Launch, xr: (f64, f64), ok: &mut LaunchOk) -> Option<Launch> {
+    use crate::decode::TILE;
+    use crate::fdlibm::{atan2, cos, degrees, radians, sin};
+    use crate::sim::{AIM_MAX_DEG, AIM_MIN_DEG};
+    if ok(gd, l, ln) {
+        return Some(ln.clone());
+    }
+    let a0 = degrees(atan2(ln.aim[1], ln.aim[0]));
+    let dxs: Vec<f64> = {
+        let lo = ((xr.0 - ln.x) / (0.05 * TILE)).ceil() as i64;
+        let hi = ((xr.1 - ln.x) / (0.05 * TILE)).floor() as i64;
+        (lo..=hi).map(|k| k as f64 * 0.05).collect()
+    };
+    let das: Vec<f64> = {
+        let lo = ((AIM_MIN_DEG - a0) / 0.5).ceil() as i64;
+        let hi = ((AIM_MAX_DEG - a0) / 0.5).floor() as i64;
+        (lo..=hi).map(|k| k as f64 * 0.5).collect()
+    };
+    let mut cand: Vec<(f64, f64, f64)> = Vec::with_capacity(dxs.len() * das.len());
+    for &dx in &dxs {
+        for &da in &das {
+            cand.push((dx.abs() + da.abs() / 5.0, dx, da));
+        }
+    }
+    // ties: the smaller x shift, then the left / lower one (a fixed order: the same answer on every machine)
+    cand.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.abs().total_cmp(&b.1.abs())).then(a.1.total_cmp(&b.1)).then(a.2.total_cmp(&b.2)));
+    for (_, dx, da) in cand {
+        let a = radians(a0 + da);
+        let c = Launch { x: ln.x + dx * TILE, aim: [cos(a), sin(a)], order: ln.order.clone(), staff: ln.staff.clone() };
+        if ok(gd, l, &c) {
+            return Some(c);
+        }
+    }
+    None
+}
+
+/// REAIM_TILES / REAIM_DEG: how far the search's re-aim (reaim_near) looks from a launch the game disables: x within
+/// this many tiles, aim within this many degrees, on nearest_legal's grid (0.05 tile, 0.5 degrees).
+pub const REAIM_TILES: f64 = 3.0;
+pub const REAIM_DEG: f64 = 15.0;
+
+/// The (dx tiles, da degrees) offsets reaim_near tries, nearest first (nearest_legal's distance and tie order).
+pub fn reaim_offsets() -> Vec<(f64, f64)> {
+    let nx = (REAIM_TILES / 0.05).round() as i64;
+    let na = (REAIM_DEG / 0.5).round() as i64;
+    let mut v: Vec<(f64, f64)> = Vec::new();
+    for i in -nx..=nx {
+        for j in -na..=na {
+            v.push((i as f64 * 0.05, j as f64 * 0.5));
+        }
+    }
+    let d = |o: &(f64, f64)| o.0.abs() + o.1.abs() / 5.0;
+    v.sort_by(|a, b| d(a).total_cmp(&d(b)).then(a.0.abs().total_cmp(&b.0.abs())).then(a.0.total_cmp(&b.0)).then(a.1.total_cmp(&b.1)));
+    v
+}
+
+/// The legal launch nearest `ln` within REAIM_TILES / REAIM_DEG (its order kept), or None: the search's re-aim of a
+/// launch a move turned red.
+pub fn reaim_near(gd: &GameData, l: &[Bld], ln: &Launch, xr: (f64, f64), offs: &[(f64, f64)], ok: &mut LaunchOk) -> Option<Launch> {
+    use crate::decode::TILE;
+    use crate::fdlibm::{atan2, cos, degrees, radians, sin};
+    use crate::sim::{AIM_MAX_DEG, AIM_MIN_DEG};
+    let a0 = degrees(atan2(ln.aim[1], ln.aim[0]));
+    for &(dx, da) in offs {
+        let x = ln.x + dx * TILE;
+        let a = a0 + da;
+        if x < xr.0 || x > xr.1 || !(AIM_MIN_DEG..=AIM_MAX_DEG).contains(&a) {
+            continue;
+        }
+        let c = if dx == 0.0 && da == 0.0 {
+            ln.clone()
+        } else {
+            let r = radians(a);
+            Launch { x, aim: [cos(r), sin(r)], order: ln.order.clone(), staff: ln.staff.clone() }
+        };
+        if ok(gd, l, &c) {
+            return Some(c);
+        }
+    }
+    None
+}
+
 pub struct AnnealOpts {
     pub seed: u32,
     pub iters: Option<u64>,
@@ -170,6 +266,12 @@ pub struct AnnealOpts {
     /// Also keep the last this many best states with no tile breaking the resource-tile rule (layout.KEEP_CLEAN, for
     /// the final pick; needs Scorer::accepted_dead); 0: none.
     pub keep_clean: usize,
+    /// The game's launch rule (rules::launch_rule): a red start launch is re-aimed to the nearest legal one
+    /// (nearest_legal); a launch move to a red launch and a building move that turns the current launch red are
+    /// re-aimed to the nearest legal launch (reaim_near) or rejected when none is near, so no state the search keeps
+    /// has a launch the game disables. When the start's launch is red and no
+    /// legal launch exists (or the launch is not tuned), the rule is off for this anneal (`launch_rule_off`).
+    pub launch_rule: Option<LaunchRule>,
     /// Ruin-and-recreate moves (zones.rs): None keeps the loop's draws exactly as before (parity with layout.search).
     pub ruin: Option<crate::zones::RuinOpts>,
     /// Re-check the best state on the independent check (Scorer::check) at most every this many iterations, and hand
@@ -194,7 +296,7 @@ pub struct AnnealOpts {
 
 impl Default for AnnealOpts {
     fn default() -> Self {
-        AnnealOpts { seed: 1, iters: None, seconds: None, t0: 30.0, t1: 0.3, movable: None, progress_ms: 250.0, abort: None, tune: None, screen: None, keep_bests: 0, repair: None, keep_clean: 0, ruin: None, check_every: 0, draw_every: 0, draw_runs: 16, path_p: 0.0, compact_p: 0.0, fort: None }
+        AnnealOpts { seed: 1, iters: None, seconds: None, t0: 30.0, t1: 0.3, movable: None, progress_ms: 250.0, abort: None, tune: None, screen: None, keep_bests: 0, repair: None, keep_clean: 0, launch_rule: None, ruin: None, check_every: 0, draw_every: 0, draw_runs: 16, path_p: 0.0, compact_p: 0.0, fort: None }
     }
 }
 
@@ -228,6 +330,12 @@ pub struct AnnealResult {
     /// The last keep_bests best states (layout, score, launch), oldest first, the start included; then the last
     /// keep_clean rule-clean best states (layout.search's bests + clean).
     pub bests: Vec<(Vec<Bld>, f64, Option<Launch>)>,
+    /// The launch rule's work: trials that met a red launch (a launch move to one, or a building move turning the
+    /// launch red; re-aimed to the nearest legal launch when one is near, else rejected),
+    /// whether it re-aimed the start's launch, and whether it was off (a red start with no legal launch to re-aim to).
+    pub red_rejected: u64,
+    pub start_reaimed: bool,
+    pub launch_rule_off: bool,
     /// How many of bests are the rule-clean ones (at the end).
     pub clean: usize,
     /// Ruin-and-recreate trials made and accepted, block moves made and accepted (0 without AnnealOpts.ruin).
@@ -414,6 +522,30 @@ pub fn anneal<'s>(
     let mut n_ruin = [0u64; 4];
     let mut n_staff = [0u64; 2]; // staffing moves tried, accepted
     let mut launch: Option<Launch> = tune.as_ref().map(|t| t.launch.clone());
+    // the game's launch rule: start from a legal launch, or switch the rule off when there is none to be had
+    let mut rule: Option<LaunchOk> = None;
+    let mut rule_fixed: Option<Launch> = None;
+    let (mut red_rejected, mut start_reaimed, mut launch_rule_off) = (0u64, false, false);
+    if let Some(mut lr) = opts.launch_rule {
+        match (&tune, &launch) {
+            (Some(t), Some(l0)) => match nearest_legal(gd, &cur, l0, t.xr, &mut lr.ok) {
+                Some(nl) => {
+                    start_reaimed = nl.x != l0.x || nl.aim != l0.aim;
+                    launch = Some(nl);
+                    rule = Some(lr.ok);
+                }
+                None => launch_rule_off = true,
+            },
+            _ => match lr.fixed {
+                Some(f) if (lr.ok)(gd, &cur, &f) => {
+                    rule = Some(lr.ok);
+                    rule_fixed = Some(f);
+                }
+                _ => launch_rule_off = true,
+            },
+        }
+    }
+    let offs: Vec<(f64, f64)> = if rule.is_some() && tune.is_some() { reaim_offsets() } else { Vec::new() };
     if let Some(l) = &launch {
         scorer.set_launch(l);
     }
@@ -788,7 +920,18 @@ pub fn anneal<'s>(
             (Some(t), Some(l)) => (t.mv)(&mut rnd, l, t.xr),
             _ => None,
         };
-        if let Some(nl) = nl {
+        if let Some(mut nl) = nl {
+            if let Some(ok) = rule.as_mut() {
+                if !ok(gd, &cur, &nl) {
+                    // the game disables this launch: the nearest legal one instead (never a red state)
+                    red_rejected += 1;
+                    let cl = launch.as_ref().unwrap();
+                    match reaim_near(gd, &cur, &nl, tune.as_ref().unwrap().xr, &offs, ok) {
+                        Some(r) if !(r.x == cl.x && r.aim == cl.aim && r.order == cl.order) => nl = r,
+                        _ => continue,
+                    }
+                }
+            }
             let old_l = launch.replace(nl.clone()).unwrap();
             scorer.set_launch(&nl);
             let (ok, s, s3) = judge(&mut scorer, &cur, &mut rnd, temp, cur_s, cur_scr);
@@ -1157,6 +1300,41 @@ pub fn anneal<'s>(
             drop_(&mut owner, &cm, ai);
             drop_(&mut owner, &cm, bi);
         }
+        // the game's launch rule: a move that turns the current launch red is scored at the nearest legal launch
+        // (reaim_near), or rejected before it is scored when there is none near (or the launch is not tuned)
+        let mut reaimed_from: Option<Launch> = None;
+        if let Some(ok) = rule.as_mut() {
+            let ln = launch.as_ref().or(rule_fixed.as_ref()).unwrap();
+            let mut red = !ok(gd, &cur, ln);
+            if red {
+                red_rejected += 1;
+                let near = match (&tune, &launch) {
+                    (Some(t), Some(cl)) => reaim_near(gd, &cur, cl, t.xr, &offs, ok),
+                    _ => None,
+                };
+                if let Some(r) = near {
+                    scorer.set_launch(&r);
+                    reaimed_from = launch.replace(r);
+                    red = false;
+                }
+            }
+            if red {
+                for &k in &moved {
+                    lift(&mut owner, &cm, k);
+                }
+                for (j, &k) in moved.iter().enumerate() {
+                    let q = &mut cur[k];
+                    q.x = old[j].0;
+                    q.y = old[j].1;
+                    q.rot = old[j].2;
+                    cm[k] = mask(tix[k], q.x, q.y, q.rot);
+                }
+                for &k in &moved {
+                    drop_(&mut owner, &cm, k);
+                }
+                continue;
+            }
+        }
         scorer.update(&cur, &moved);
         let (ok, s, s3) = judge(&mut scorer, &cur, &mut rnd, temp, cur_s, cur_scr);
         if ok && is_fm {
@@ -1194,6 +1372,10 @@ pub fn anneal<'s>(
                 drop_(&mut owner, &cm, k);
             }
             scorer.update(&cur, &moved);
+            if let Some(o) = reaimed_from {
+                scorer.set_launch(&o);
+                launch = Some(o);
+            }
         }
     }
     if epochs {
@@ -1234,6 +1416,9 @@ pub fn anneal<'s>(
         screened: n_scr,
         full_evals: n_full + n_fort_full,
         clean: clean.len(),
+        red_rejected,
+        start_reaimed,
+        launch_rule_off,
         ruin: n_ruin,
         staff_moves: n_staff,
         checks: (n_checks, cb_score),
@@ -1256,46 +1441,89 @@ mod tests {
         assert_eq!(screen_set(1, 3), vec![0]);
     }
 
-    /// No launch is refused for its red aim preview (4 Dec): best_launch on a town recreated from a community
-    /// layout, started at x 24.24, 135 degrees (drawn red: it first hits a bottom-row tile; the rule of 3 Dec valued it
-    /// minus infinity), values it and keeps a red launch as its best.
+    /// The game's launch rule inside the search, on the pre-harvest-5 town (layout.selftest_red_preview's fixture):
+    /// the rule refuses x 16.93, 20 degrees (its first hit is a row-0 bottom face) and allows the game's own launch;
+    /// an anneal started from the red launch re-aims it to the nearest legal one, and every state it keeps (its best
+    /// and the bests it hands the final pick) has a launch the game allows.
     #[test]
-    fn red_launch_can_win() {
+    fn launch_rule_keeps_no_red_launch() {
+        use super::{anneal, nearest_legal, AnnealOpts, Tune};
         use crate::economy::HarvestModel;
-        use crate::fdlibm::{atan2, cos, degrees, radians, sin};
+        use crate::fdlibm::{cos, radians, sin};
         use crate::geometry::{owned_tiles, town_from_save};
         use crate::harvest::AimMode;
-        use crate::preview::PreviewTown;
         use crate::score::{make_ctx, CtxOpts};
-        use crate::sim::{best_launch, full_launch};
+        use crate::sim::{full_launch, launch_move, launch_range};
         use crate::town::{Launch, Town};
         use crate::GameData;
         use std::sync::Arc;
         let repo = |p: &str| std::fs::read_to_string(format!("{}/../../{}", env!("CARGO_MANIFEST_DIR"), p)).unwrap();
         let gd = Arc::new(GameData::from_json_str(&repo("web/app/src/data/gamedata.json")).unwrap());
-        let town = Arc::new(Town::from_json_str(&repo("data/fixtures/pro/apo-zarcos.json")).unwrap());
+        let town = Arc::new(Town::from_json_str(&repo("data/fixtures/save-2dec-pre-harvest5.json")).unwrap());
         let tiles = owned_tiles(&town, &[]);
         let l = town_from_save(&town, &[]);
-        let a = radians(135.0);
-        let red = full_launch(&town, &Launch { x: 24.24375, aim: [cos(a), sin(a)], order: None, staff: None });
-        let pt = PreviewTown::new(&gd, &town);
-        assert!(pt.preview(red.x, 135.0).red, "the old rule called x 24.24, 135 deg red");
+        let own = full_launch(&town, &Launch { x: 24.28359603881836, aim: [0.29433849453926086, 0.9557012915611267], order: None, staff: None });
+        let a = radians(20.0);
+        let red = Launch { x: 16.93125, aim: [cos(a), sin(a)], order: own.order.clone(), staff: None };
         let ctx = make_ctx(
             gd.clone(),
             town.clone(),
             &CtxOpts {
-                launch: Some(red.clone()),
-                save_launch: Some(red.clone()),
+                launch: Some(own.clone()),
+                save_launch: Some(own.clone()),
                 aim: Some(AimMode::Scripted),
                 harvest_model: Some(HarvestModel::Sim),
                 staff: Some(Default::default()),
                 ..Default::default()
             },
         );
-        // a grid of one launch, then best_launch's own refinement and order swaps
-        let (b, bv, given) = best_launch(&ctx, &l, &tiles, &red, 100.0, 200.0, Some(2), &mut |_| {});
-        assert!(given.is_finite() && given > 0.0, "the red launch is valued: {given}");
-        assert!(bv >= given);
-        assert!(pt.preview(b.x, degrees(atan2(b.aim[1], b.aim[0]))).red, "a red launch is the best: x {} aim {:?}", b.x, b.aim);
+        assert!(crate::sim::sim_mode(&ctx));
+        let mut rule = crate::rules::launch_rule(&ctx, &l, &tiles, None);
+        assert!((rule.ok)(&gd, &l, &own), "the game's own launch is allowed");
+        assert!(!(rule.ok)(&gd, &l, &red), "x 16.93, 20 deg is red");
+        let xr = launch_range(&tiles);
+        let near = nearest_legal(&gd, &l, &red, xr, &mut rule.ok).expect("a legal launch near the red one");
+        assert!((rule.ok)(&gd, &l, &near));
+        assert!((near.x - red.x).abs() <= 2.0 * crate::decode::TILE, "re-aimed nearby: x {}", near.x);
+        let r = anneal(
+            &gd,
+            &l,
+            &tiles,
+            &l,
+            &mut |x| crate::layout::make_scorer(&ctx, &tiles, &l, x),
+            AnnealOpts {
+                seed: 3,
+                iters: Some(150),
+                tune: Some(Tune { launch: red.clone(), xr, mv: launch_move, staff: None }),
+                keep_bests: 40,
+                keep_clean: 20,
+                launch_rule: Some(crate::rules::launch_rule(&ctx, &l, &tiles, None)),
+                ..Default::default()
+            },
+            &mut |_| {},
+        );
+        assert!(r.start_reaimed && !r.launch_rule_off);
+        let mut check = crate::rules::launch_rule(&ctx, &l, &tiles, None);
+        assert!((check.ok)(&gd, &r.layout, r.launch.as_ref().unwrap()), "the best state's launch is allowed");
+        for (bl, _, ln) in &r.bests {
+            assert!((check.ok)(&gd, bl, ln.as_ref().unwrap()), "every kept state's launch is allowed");
+        }
+        // the launch not tuned (buy-next's movable relayout): the rule checks building moves against the fixed launch
+        let r2 = anneal(
+            &gd,
+            &l,
+            &tiles,
+            &l,
+            &mut |x| crate::layout::make_scorer(&ctx, &tiles, &l, x),
+            AnnealOpts {
+                seed: 5,
+                iters: Some(150),
+                launch_rule: Some(crate::rules::launch_rule(&ctx, &l, &tiles, Some(own.clone()))),
+                ..Default::default()
+            },
+            &mut |_| {},
+        );
+        assert!(!r2.launch_rule_off && r2.launch.is_none());
+        assert!((check.ok)(&gd, &r2.layout, &own), "the fixed launch stays allowed on the best layout");
     }
 }

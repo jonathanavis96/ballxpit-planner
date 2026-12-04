@@ -264,6 +264,8 @@ fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog
             path_p: if ctx.det() { o.get("path_p").and_then(|x| x.as_f64()).unwrap_or(0.0) } else { 0.0 },
             // compacting moves: opts compact_p, the share of building moves
             compact_p: o.get("compact_p").and_then(|x| x.as_f64()).unwrap_or(0.0),
+            // the game's launch rule inside the search (no red aim preview), the same check as the final pick's
+            launch_rule: if sim { Some(bxp_engine::rules::launch_rule(&ctx, &start, &tiles, Some(launch.clone()))) } else { None },
             ruin: {
                 // ruin-and-recreate moves (zones.rs): the request's ruin_p / block_p (a seed's own opts override)
                 let p = |k: &str| o.get(k).or_else(|| rq.get(k)).and_then(|x| x.as_f64()).unwrap_or(0.0);
@@ -314,6 +316,12 @@ fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog
     if r.path[0] > 0 {
         extra += &format!("; path moves {} tried, {} accepted ({} traced runs)", r.path[0], r.path[1], r.path[2]);
     }
+    if r.start_reaimed || r.red_rejected > 0 {
+        extra += &format!("; red-preview launch rule: {} trials met a red launch (re-aimed or rejected){}", r.red_rejected, if r.start_reaimed { ", start launch re-aimed" } else { "" });
+    }
+    if r.launch_rule_off {
+        extra += "; red-preview launch rule OFF (the start's launch is red and no legal launch was found)";
+    }
     if r.staff_moves[0] > 0 {
         extra += &format!("; staffing moves {} tried, {} accepted", r.staff_moves[0], r.staff_moves[1]);
     }
@@ -334,6 +342,7 @@ fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog
         "layout": pos_json(&r.layout), "score": r.score, "launch": launch_json(&r.launch), "iters": r.iters, "seconds": secs,
         "harvest": {"runs": hs.runs, "reused": hs.reused, "evals": hs.evals}, "screened": r.screened, "full_evals": r.full_evals,
         "clean": r.clean,
+        "red_rejected": r.red_rejected, "start_reaimed": r.start_reaimed, "launch_rule_off": r.launch_rule_off,
         "ruin": r.ruin,
         "fort": r.fort,
         "path": r.path,

@@ -1277,6 +1277,37 @@ impl PackBuilder {
         self.wreg_memo.entry(key).or_insert_with(|| std::rc::Rc::new(wheat_region(wheat_box(gd, b), p0.gx0, p0.gy0, p0.gw, p0.gh))).clone()
     }
 
+    /// The part of build() raycast_pack reads (grid, ov, the circles' centres), refreshed in place on `p` (a pack
+    /// cloned from p0 once): rules::FirstBounce asks for one ray per layout, and a whole build() per trial (the pack
+    /// clone, wheat lists, Fortress ranges) cost the layout search half its trial moves.
+    pub fn build_ray(&mut self, gd: &GameData, l: &[Bld], p: &mut Pack) {
+        p.grid.clear();
+        p.grid.extend_from_slice(&self.base_grid);
+        for k in 0..self.solid.len() {
+            let i = self.solid[k];
+            for &c in self.cells(gd, &l[i]).iter() {
+                p.grid[c] = i as i32;
+            }
+        }
+        if !self.ovb.is_empty() {
+            p.ov.clear();
+            p.ov.resize((self.p0.gw * self.p0.gh) as usize, -1);
+            for k in 0..self.ovb.len() {
+                let i = self.ovb[k];
+                for &q in self.overlay_of(gd, &l[i]).iter() {
+                    if p.ov[q] < 0 {
+                        p.ov[q] = i as i32;
+                    }
+                }
+            }
+        }
+        for &i in &self.circ {
+            let (cx, cy) = centre(gd, &l[i]);
+            p.cx[i] = cx;
+            p.cy[i] = cy;
+        }
+    }
+
     pub fn build(&mut self, gd: &GameData, l: &[Bld]) -> Pack {
         let mut p = self.p0.clone();
         let mut grid = self.base_grid.clone();

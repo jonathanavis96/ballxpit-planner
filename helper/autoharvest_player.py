@@ -1,10 +1,10 @@
 """Auto-harvest inside the helper, for any player, on their own game PC (3 Dec: "the same auto-harvest
 inside the helper .exe for any player"). OFF by default: the website's Fully automated mode has the switch
 (POST /api/autoharvest {"on": true|false}; GET /api/autoharvest says what it is doing). The setting is kept in the
-helper's config.json ("auto_harvest").
+helper's config.json ("auto_harvest"). The harvest itself reads the game's memory as every helper harvest does (the
+aim, helper/aimread.py; the state and town before each click, helper/memcheck.py) and writes the aim (helper/aimwrite.py).
 
-Same safeguards as the maintainer's own (helper/autoharvest.py), without anything only his setup has (no memory reads, no
-memory trace, no recording, no Downloads, no tmux loop, no game lock across sessions: the helper's own one-job lock):
+Same safeguards as the maintainer's own (helper/autoharvest.py), without anything only his setup has (no memory trace, no recording, no Downloads, no tmux loop, no game lock across sessions: the helper's own one-job lock):
   - the player has been away 10 minutes: no keyboard or mouse input on this PC (GetLastInputInfo), and no moving
     controller (checked again by the agent);
   - the game window is the one in front (it is never brought to the front over another window);
@@ -13,7 +13,8 @@ memory trace, no recording, no Downloads, no tmux loop, no game lock across sess
   - the game shows the town (the harvest job reads the screen and stops, pressing nothing, on anything else);
   - from the moment it starts, any input by the player (keys, mouse, a controller, the cursor moved before a click)
     or switching it off stops it before the next thing it would press.
-It harvests the town as it is with its own last launch (asis_plan, as tools/cycle_plan.py asis builds it): nothing moved, nothing spent.
+It harvests the town as it is with its own last launch (asis_plan, as tools/cycle_plan.py asis builds it; the harvest
+job's own red-preview check runs before anything is pressed): nothing moved, nothing spent.
 
 Cheap: while it is off nothing runs. While on, one look a minute in this process (two Windows calls, no window, no
 capture); the save is read only once the player has been away 10 minutes and the game is in front; the job agent
@@ -77,7 +78,8 @@ def win_probe():
 
 
 def asis_plan(raw):
-    """The town as the save holds it, its own last launch and worker order: tools/cycle_plan.py make("asis")."""
+    """The town as the save holds it, its own last launch and worker order: tools/cycle_plan.py make("asis") without
+    its red-preview subprocess (the harvest job checks the preview itself, in this process, before any press)."""
     import math
     import sys
     tools = os.path.join(ROOT, "tools")

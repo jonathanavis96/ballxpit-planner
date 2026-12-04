@@ -667,6 +667,9 @@ class AgentHost(RemoteHost):
         cursor = h.get("cursor")
         if v is not None and cursor:
             cursor = list(v.from_native(*cursor))
+        if str(h.get("stopped") or "").startswith("memory: "):   # helper/memcheck.py: never a click past it
+            from .memcheck import MemCheckStop
+            raise MemCheckStop(f"not clicked: {h['stopped'][len('memory: '):]}")
         return {"log": h.get("log"), "stopped": h.get("stopped"), "cursor": cursor, "shots": shots,
                 "cursor_px": h.get("cursor"),  # in the window's own pixels (helper/aimread.py)
                 "times": h.get("times") or {}}

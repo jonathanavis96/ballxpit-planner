@@ -598,7 +598,12 @@ pub fn best_launch(
     let (ce, sm) = town_bonuses(&ctx.gd, l, Some(&stage));
     let model = stock_model(ctx, l, tiles, false);
     let mut packs: std::collections::HashMap<Vec<String>, crate::harvest::Pack> = Default::default();
+    // always: a launch the game disables (red aim preview, rules::preview_red) is never chosen (layout.best_launch)
+    let mut fb = crate::rules::FirstBounce::new(ctx, l, tiles, Some(&bmask));
     let mut val = |ln: &Launch| {
+        if !fb.ok(&ctx.gd, l, ln) {
+            return f64::NEG_INFINITY;
+        }
         let crew = stage_crew(ctx, l, &bmask, ln);
         let key: Vec<String> = crew.iter().map(|w| w.ch.clone()).collect();
         let p = packs.entry(key).or_insert_with(|| pack(&field, &crew, None, ce, sm));

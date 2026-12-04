@@ -655,48 +655,42 @@ class HarvestTests(Base):
         self.assertEqual(j["steps"][-1]["name"], "dry run")
         self.assertIsNone(self.fake.launched_aim)
 
-    def red_launch(self):
-        """(x, angle) the engine draws red in the fake's town, inside the launcher's range, nearest the middle of it (a
-        cursor point is reachable there), or None."""
+    def test_red_launch_refused_before_any_write(self):
+        """A launch the game would draw red (the first hit a face looking straight down right at the launcher) is
+        refused at step 1b, before the job quits the game or writes the save: 3 Dec 09:27 a red launch was refused only
+        at the aim, after the write, and stayed in the save as its last launch."""
         from .fakehost import preview_of
         pred = preview_of(self.fake.meta())
         lo, hi = save_layout.launch_range(save_layout.parse(open(self.fake.meta(), "rb").read()))
-        mid = (lo + hi) / 2
-        for ang in (90.0, 97.11, 80.0, 110.0, 70.0, self.ANG):
-            for x in sorted((lo + (hi - lo) * k / 200 for k in range(1, 200)), key=lambda v: abs(v - mid)):
+        red = None  # inside the launcher's range: a launch the writer would take (check_launch) and write but for 1b
+        for ang in (self.ANG, 117.11, 97.11, 90.0, 60.0, 135.0):
+            for k in range(1, 200):
+                x = lo + (hi - lo) * k / 200
                 if pred(x, ang)["red"]:
-                    return x, ang
-        return None
-
-    def test_red_launch_is_not_refused(self):
-        """A launch predicted red is written and goes on to the aim like any other: no red preview refuses a launch
-        (4 Dec; before, step 1b refused it)."""
-        red = self.red_launch()
+                    red = (x, ang)
+                    break
+            if red:
+                break
         if red is None:
             self.skipTest("no red launch in this town")
         self.X = red[0]
-        self.fake.preview_follows_cursor = True  # the pretend game draws the plan's own (red) preview
-        j = self.harvest(self.hplan(ang=red[1]), dry_run=True)
-        self.assertTrue(any("red (cosmetic, launching anyway)" in line for line in j.get("log", [])),
-                        json.dumps(j.get("log", [])[:12]))
-        self.assertNotIn("aim preview", [s["name"] for s in j["steps"]])
-        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
-        self.assertIn("quit", self.fake.events)
-        self.assertAlmostEqual(self.launch_in_save()[0], red[0], places=4, msg="the launch is written")
-
-    def test_red_plan_with_another_aims_white_line_is_not_launched(self):
-        """A plan predicted red while the screen shows a white line at the launcher (the pretend game's fixed 126.5
-        degrees): the screen's aim is not the plan's, and that still refuses (nothing to do with red)."""
-        red = self.red_launch()
-        if red is None or abs(red[1] - self.ANG) < 5:
-            self.skipTest("no red launch away from the pretend preview's angle in this town")
-        self.X = red[0]
+        save_layout.check_launch(save_layout.parse(open(self.fake.meta(), "rb").read()),
+                                 (red[0], (math.cos(math.radians(red[1])), math.sin(math.radians(red[1])))))
+        launch0 = self.launch_in_save()
+        sha0 = fake_sha(self.fake.meta())
         j = self.harvest(self.hplan(ang=red[1]))
-        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "aim"), json.dumps(j["steps"], indent=1))
+        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "aim preview"), json.dumps(j["steps"], indent=1))
+        self.assertIn("red", j["steps"][-1]["detail"])
+        self.assertIn("before writing anything", j["steps"][-1]["detail"])
+        self.assertEqual([s["name"] for s in j["steps"]], ["read the save", "aim preview"])
+        self.assertNotIn("quit", self.fake.events)
+        self.assertEqual(fake_sha(self.fake.meta()), sha0, "the save must be untouched")
+        self.assertEqual(self.launch_in_save(), launch0, "the save's last launch must be the one it had")
         self.assertIsNone(self.fake.launched_aim)
 
-    def test_preview_not_predicted_refuses_nothing(self):
-        """A town the engine cannot build for step 1b's log line is noted, and the job goes on."""
+    def test_red_check_unavailable_refuses_before_a_write(self):
+        """In mode save, a town the simulator cannot build for step 1b is refused before anything is written: the check
+        cannot vouch for the launch."""
         from unittest import mock
         from . import harvest as hv
         real = hv._preview
@@ -705,13 +699,16 @@ class HarvestTests(Base):
             if name == "save-red":
                 raise RuntimeError("no town")
             return real(job, data, name)
+        sha0 = fake_sha(self.fake.meta())
         with mock.patch.object(hv, "_preview", broken):
-            j = self.harvest(dry_run=True)
-        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
-        self.assertTrue(any("not predicted" in line for line in j.get("log", [])))
+            j = self.harvest()
+        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "aim preview"), json.dumps(j["steps"], indent=1))
+        self.assertIn("nothing written", j["steps"][-1]["detail"])
+        self.assertNotIn("quit", self.fake.events)
+        self.assertEqual(fake_sha(self.fake.meta()), sha0, "the save must be untouched")
 
-    def test_white_launch_logged(self):
-        """The plan's own (white) launch: step 1b logs it and the job goes on to write it."""
+    def test_white_launch_passes_the_red_check(self):
+        """The plan's own (white) launch passes step 1b: logged, and the job goes on to write it."""
         j = self.harvest(dry_run=True)
         self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
         self.assertTrue(any("aim preview: the plan's launch draws white" in line for line in j.get("log", [])),
@@ -1693,7 +1690,8 @@ class PauseTests(Base):
 
 
 class HttpTests(Base):
-    # the harvest endpoint launches HarvestTests' fixed 22.1809 / 126.496: drawn white in the pinned town
+    # the harvest endpoint launches HarvestTests' fixed 22.1809 / 126.496: drawn white in the pinned town, but red (refused
+    # before any write, helper/harvest.py step 1b) in some newest backups (3 Dec 13:19 onward)
     save_src = PINNED_SAVE
 
     def setUp(self):
@@ -2324,12 +2322,8 @@ class ModelAimTests(unittest.TestCase):
                         "bent read, too few dots")
         self.assertFalse(hv._no_preview_line({"ok": False, "method": "bent", "n_dots_seen": few + 5}),
                          "dots seen off the predicted bent line refuse")
-        self.assertTrue(hv._no_preview_line({"ok": False, "method": "bent", "plan_red": True, "n_dots_seen": 0}),
-                        "the plan's own preview is red: no line to read, no reason to refuse")
-        self.assertTrue(hv._no_preview_line({"ok": False, "method": "bent", "plan_red": True, "n_dots_seen": few + 5}),
-                        "dots of scenery, no line at the launcher: no reason to refuse")
-        self.assertFalse(hv._no_preview_line({"ok": False, "method": "bent", "plan_red": True, "white_line": True}),
-                         "a plan predicted red, a white line at the launcher on screen: another aim, refused as ever")
+        self.assertFalse(hv._no_preview_line({"ok": False, "method": "bent", "plan_red": True, "n_dots_seen": 0}),
+                         "the plan's own preview is red")
         self.assertFalse(hv._no_preview_line({"ok": False, "method": "bent", "n_dots_seen": 1, "few": [{}]}),
                          "dots near the plan's preview were checked: they decide, not --model-aim")
 
@@ -2357,6 +2351,7 @@ class FewDotsTests(unittest.TestCase):
         o = hv.options({})
         for d, why in ((self.read(off=0.05), "off the plan's preview by more than 3 sigma"),
                        (self.read(off=0.05, along=4.0), "off by more than 4 tiles x tan 0.5 degree"),
+                       (self.read(plan_red=True), "the plan's preview is red"),
                        ({"ok": False, "method": "bent", "reason": "no preview dots on screen"}, "no dots"),
                        ({"ok": False, "method": "straight"}, "a straight read")):
             self.assertFalse(hv._few_dots_agree(d, o)[0], why)
@@ -2383,6 +2378,8 @@ def all_tests():
     suite.addTests(unittest.defaultTestLoader.loadTestsFromModule(fixeddt_test))
     from . import aimwrite_test  # the launch at an exact aim (helper/aimwrite.py), the same way
     suite.addTests(unittest.defaultTestLoader.loadTestsFromModule(aimwrite_test))
+    from . import memcheck_test  # the game's state and town read before every click (helper/memcheck.py)
+    suite.addTests(unittest.defaultTestLoader.loadTestsFromModule(memcheck_test))
     return list(_flat(suite))
 
 
