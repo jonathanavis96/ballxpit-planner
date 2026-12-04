@@ -364,8 +364,24 @@ pub fn launch_of(raw: &OV) -> Option<Launch> {
     None
 }
 
-/// Decode and read the launch in one pass.
+/// When the game wrote the save and its world clock then, as tools/layout_now.py decode() records it in save.json:
+/// {seconds_since_2040 (SecondsSince2040, local time), world_time, last_harvest_world_time}; None without a timestamp.
+pub fn saved_of(raw: &OV) -> Option<Value> {
+    let n = |k: &str| raw.get(k).and_then(|x| x.as_f64()).map(Value::from).unwrap_or(Value::Null);
+    let s = n("SecondsSince2040");
+    if s.is_null() {
+        return None;
+    }
+    Some(serde_json::json!({"seconds_since_2040": s, "world_time": n("WorldTime"), "last_harvest_world_time": n("LastHarvestWorldTime")}))
+}
+
+/// Decode and read the launch in one pass. The town carries `saved` (saved_of) when the save has a timestamp: the
+/// website's one exact run is scored at the stock of the coming harvest from it (onesearch2), as layout_now.py's.
 pub fn read_save_with_launch(bytes: &[u8], gd: &GameData, source: &str) -> Result<(Value, Option<Launch>), OdinError> {
     let raw = parse_odin(bytes, false)?;
-    Ok((decode_tree(&raw, gd, source), launch_of(&raw)))
+    let mut town = decode_tree(&raw, gd, source);
+    if let (Some(sv), Some(o)) = (saved_of(&raw), town.as_object_mut()) {
+        o.insert("saved".into(), sv);
+    }
+    Ok((town, launch_of(&raw)))
 }

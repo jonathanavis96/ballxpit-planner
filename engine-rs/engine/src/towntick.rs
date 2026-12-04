@@ -692,3 +692,27 @@ mod tick_flight_tests {
         assert!(regrew > 0, "no tile regrew in flight: the test proves nothing");
     }
 }
+
+/// One-run scoring at the coming harvest (ScoreCtx.launch_stock and tick_timers): the save's town ticked `secs` town
+/// seconds on (`offline` of them with the game closed), as harvest_sim.project_stock: each tile's stock at the launch
+/// (equal to the game's on 122 of 122 tiles) and, with `tick_in_flight`, each tile's and idle harvester's timer then, so
+/// the one exact run ticks the town during the flight. A stock already set (a request's own launch_stock) is kept.
+/// The one code path of `bxp anneal`'s opts launch_secs (layout.py --launch-secs) and the website's / helper's
+/// ScoreOpts launchSecs (onesearch2, 5 Dec).
+pub fn set_launch_secs(ctx: &mut crate::score::ScoreCtx, secs: f64, offline: f64, tick_in_flight: bool) {
+    let secs = if secs.is_finite() { secs.max(0.0) as i64 } else { 0 };
+    let off = if offline.is_finite() { offline.max(0.0) as i64 } else { 0 };
+    let town = ctx.town.clone();
+    let l0 = crate::geometry::town_from_save(&town, &[]);
+    let stage: Vec<bool> = l0.iter().map(|b| !b.planned).collect();
+    let plan = idle_plan(&ctx.gd, &l0, &town, Some(&stage), &BTreeMap::new());
+    let mut st = TownTimers::from_save(&plan, &l0, &town);
+    project(&plan, &mut st, secs, off.min(secs));
+    if ctx.launch_stock.is_none() {
+        let ls: rustc_hash::FxHashMap<i64, i32> = plan.tiles.iter().map(|t| (l0[t.i].id, st.held[t.i])).collect();
+        ctx.launch_stock = Some(std::sync::Arc::new(ls));
+    }
+    if tick_in_flight {
+        ctx.tick_timers = Some(std::sync::Arc::new(l0.iter().enumerate().map(|(i, b)| (b.id, st.timer[i])).collect()));
+    }
+}

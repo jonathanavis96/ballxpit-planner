@@ -391,3 +391,32 @@ describe('the fixed frame time', () => {
     expect(S.simFps.value).toEqual({ fps: 144, from: 'screen' });
   });
 });
+
+describe('the coming harvest\'s stock (launchSecs, engine/launchAt.ts)', () => {
+  // the save written at the moment the test runs (not when the file is collected: a full run starts seconds later)
+  const s2040Now = () => { const now = new Date(); return (now.getTime() - now.getTimezoneOffset() * 60000) / 1000 - Date.UTC(2040, 0, 1) / 1000 + 4 * 86400; };
+  const status = { version: '0.2.36', mode: 'local', game_running: true, save_path: '', save_mtime: 0, save_sha1: '', cloud_synced: true,
+    backups: 0, job: null, frame_rate: { fps: 172, jitter: 0, double: 0, triple: 0, source: 'settings' },
+    fixed_frame: { available: true, on: true, fps: null } } as never;
+
+  it('in helper aim the search, its previews and the layout accepted all score at it; by hand never', async () => {
+    S.helperStatus.value = status;
+    S.setPlayMode('auto');
+    S.town.value = { saved: { seconds_since_2040: s2040Now(), world_time: 0, last_harvest_world_time: 0 } } as never;
+    S.launchAt.value = 500;
+    expect(S.searchScoreOpts()).toMatchObject({ aim: 'scripted', launchSecs: 500 });
+    expect(S.scoreOpts()).toMatchObject({ launchSecs: 500 });
+    // a search counts it again from now (the save was written just now: 0 s + 180), and the editor keeps that value
+    search.mockClear();
+    void S.runSearch({ ...S.searchScoreOpts(), seed: 1 }, () => undefined);
+    await Promise.resolve();
+    const ls = (search.mock.calls[0][2] as { launchSecs?: number }).launchSecs;
+    expect(ls).toBeGreaterThanOrEqual(180);
+    expect(ls).toBeLessThanOrEqual(181);
+    expect(S.scoreOpts()).toMatchObject({ launchSecs: ls });
+    S.stopSearch();
+    S.setPlayMode('manual');
+    expect(S.searchScoreOpts()).not.toHaveProperty('launchSecs');
+    S.helperStatus.value = null;
+  });
+});

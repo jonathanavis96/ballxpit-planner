@@ -4,6 +4,14 @@ Each helper release is a tag `vX.Y.Z` with `ballxpit-helper.exe` and its SHA-256
 [Releases](https://github.com/jonathanavis96/ballxpit-planner/releases) page; the site is deployed from the same code.
 The helper updates itself, so you only ever need the latest. Newest first.
 
+## v0.2.36 (5 Dec 2026)
+
+- With the helper aiming, each layout is scored on the stock the coming harvest will really find (counted from the
+  save's own clock), not on each tile's typical stock. On a real town that gave 1-5 % more at the next harvest.
+- The layout you have now is also tried at a better launch with nothing moved, so a short search can still offer it.
+- When two layouts are within 0.5 % on the coming harvest, the one that does better over the next three harvests wins.
+- The replay and the numbers after Accept use the same stock as the search.
+
 ## v0.2.35 (5 Dec 2026)
 
 - Find a better layout runs the same search as the planner: one search per core, each starting from a kind of layout in

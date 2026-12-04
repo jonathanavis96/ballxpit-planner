@@ -7,6 +7,7 @@ import { HARVEST_NOW, HelperError, helperBase, mockHelper, pairHelper, readPairL
 import { localNetworkState, offlineMessage, type LocalNetworkState } from './lib/localNetwork';
 import { FAST_HZ, fixedFrameDt, measureRefreshRate, snapRate } from './lib/framerate';
 import { evaluateOnce } from './lib/replay';
+import { launchSecsOf } from './engine/launchAt';
 import { staffingChanges, staffPlanKeys } from './lib/staffing';
 import { foundKeeper, forgetFound, storedFound, type StoredFound } from './lib/foundStore';
 import { KEEP_BEST, staffPlanOf } from './engine/types';
@@ -202,7 +203,12 @@ export const goal = signal<PlayerGoal>('build');
 effect(() => { localStorage.setItem('goal', goal.value); });
 /** Score options without the tuned launch: what a search starts from (the save's launch, as layout.py does), in the
  *  chosen aim mode. */
-export const searchScoreOpts = () => ({ scaffold: scaffold.value, ...scoring.value, harvestsPerHour: scoring.value.harvestsPerHour ?? undefined,
+/** Helper aim's one exact run at the coming harvest's stock (engine/launchAt.ts, layout_now.py --launch-secs): seconds
+ *  after the save, fixed when the save is read and again when a search starts, so the search, its previews and the
+ *  layout accepted all score the same harvest. undefined: the save has no clock (each tile's median stock). */
+export const launchAt = signal<number | undefined>(undefined);
+const launchSecsOpt = (aim: string | undefined) => (aim === 'scripted' && launchAt.value !== undefined ? { launchSecs: launchAt.value } : {});
+export const searchScoreOpts = () => ({ ...launchSecsOpt(aimMode.value), scaffold: scaffold.value, ...scoring.value, harvestsPerHour: scoring.value.harvestsPerHour ?? undefined,
   aim: aimMode.value, goal: goal.value, fps: simFps.value?.fps, frameJitter: simFps.value?.jitter,
   frameDouble: simFps.value?.double, frameTriple: simFps.value?.triple, frameDt: simFps.value?.dt,
   // the player walks to the launch only when nothing can write it (no save file here, no helper): then hand aim keeps
@@ -303,6 +309,9 @@ export async function runSearch(opts: SearchOpts, onProgress: (p: SearchProgress
   // a new search drops the last result (it stays shown until then: Search again)
   batch(() => { searching.value = true; lastResult.value = null; searchAgain.value = false; });
   // what a search finds also goes to the browser's storage, so a tab that dies or is closed does not lose it
+  // the coming harvest counted from now (layout_now.py counts from the search's start too); the evaluations after it use it
+  launchAt.value = launchSecsOf(town.value?.saved);
+  opts = { ...opts, launchSecs: undefined, ...launchSecsOpt(opts.aim) };
   const keeper = demo.value ? null : foundKeeper(originalSha1, opts);
   try {
     const res = await engine.search(layout.value, planned.value, opts, (p) => {
@@ -425,6 +434,7 @@ export async function loadSave(bytes: Uint8Array, name = 'meta1.yankai',
       originalSha1.value = null;
       fileName.value = name;
       town.value = r.town;
+      launchAt.value = launchSecsOf(r.town.saved);
       econ.value = r.econ;
       map.value = r.map;
       saveSource.value = opts.source ?? null;

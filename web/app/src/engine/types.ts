@@ -43,6 +43,11 @@ export function staffPlanOf(o: StaffPlan | null | undefined): StaffPlan {
 }
 
 export interface ScoreOpts {
+  /** One-run scoring at the coming harvest's stock: the save's town ticked this many seconds on (offlineSecs of them
+   *  with the game closed; engine-rs towntick::set_launch_secs, layout.py --launch-secs). Unset: each tile's median.
+   *  The search sets it from the save's clock in helper aim (launchAt.ts). */
+  launchSecs?: number;
+  offlineSecs?: number;
   /** The player's game frame rate and frame-time jitter (each frame lasts (1 / fps) x (1 + frameJitter x u), u in
    *  [-1, 1)) for every simulated harvest: bounce paths depend on it. Unset: the engine's defaults (state.simFps sets
    *  fps from the helper's report or this screen's measured rate). */
@@ -301,6 +306,8 @@ export interface Town {
   level_data: { level: string; DidComplete?: boolean }[];
   /** the save's own last launch (LastHarvestX / LastHarvestAim; engine core.ts sets it when the save is read) */
   last_harvest?: { x: number; aim: [number, number] };
+  /** when the game wrote the save (engine-rs decode.rs saved_of, as layout_now.py's save.json): launchAt.ts */
+  saved?: { seconds_since_2040: number | null; world_time: number | null; last_harvest_world_time: number | null };
 }
 export interface SaveBuilding {
   id: number; type: string; name: string; x: number; y: number; rotation: number;

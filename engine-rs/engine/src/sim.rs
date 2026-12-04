@@ -1417,3 +1417,54 @@ pub fn path_info(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch) -> O
     let plain = (0..n).map(|i| field.res[i].is_none() && l[i].ty != "kGoldMine").collect();
     Some(PathInfo { busy, short, dead_end, plain })
 }
+
+/// The `n` harvests after the coming one (bxp rescore next_harvests; the final pick's near tie, layout.py
+/// next_harvest_scores, and the website's: onesearch2): each one exact run at the stock the one before leaves, projected
+/// 600 world s on (the harvest refresh), the town's idle tick included. `c`: a one-run context at the coming harvest's
+/// stock (launch_stock); `h0`: that harvest (its total_score's). Empty without a launch stock or one-run scoring. The
+/// context's stock and timers are as before when it returns.
+pub fn next_harvests(c: &mut ScoreCtx, l: &[Bld], tiles: &Tiles, base: &[Bld], launch: &Launch, h0: &crate::harvest::Ensemble, n: usize) -> Vec<f64> {
+    let mut next: Vec<f64> = Vec::new();
+    let Some(ls0) = c.launch_stock.clone().filter(|_| n > 0 && c.det()) else { return next };
+    let (saved_stock, saved_timers) = (c.launch_stock.clone(), c.tick_timers.clone());
+    let town = c.town.clone();
+    let stage: Vec<bool> = l.iter().map(|b| !b.planned).collect();
+    let plan = crate::towntick::idle_plan(&c.gd, l, &town, Some(&stage), &std::collections::BTreeMap::new());
+    let mut cur: std::collections::HashMap<i64, i32> = ls0.iter().map(|(k, v)| (*k, *v)).collect();
+    let mut took: Vec<f64> = h0.took.clone();
+    let mut trun = h0.town.clone();
+    for _ in 0..n {
+        // the stock the harvest left (the workers' take; with the town ticking in flight also the town's take and
+        // regrowth), the timers where the flight left them, then the rest of the 600 s from the launch (the refresh
+        // counts from the launch)
+        let mut st = crate::towntick::TownTimers::from_save(&plan, l, &town);
+        for t in &plan.tiles {
+            let h = cur.get(&l[t.i].id).copied().unwrap_or(st.held[t.i]);
+            let (tt, rg) = trun.as_ref().map(|x| (x.ttook[t.i], x.regrown[t.i])).unwrap_or((0, 0));
+            st.held[t.i] = (h - took.get(t.i).copied().unwrap_or(0.0).round() as i32 - tt + rg).max(0);
+        }
+        let rest = match trun.as_ref() {
+            Some(x) if x.timer_end.len() == st.timer.len() => {
+                st.timer = x.timer_end.clone();
+                (600 - x.ticks as i64).max(0)
+            }
+            _ => 600,
+        };
+        crate::towntick::project(&plan, &mut st, rest, 0);
+        cur = plan.tiles.iter().map(|t| (l[t.i].id, st.held[t.i])).collect();
+        c.launch_stock = Some(std::sync::Arc::new(cur.iter().map(|(k, v)| (*k, *v)).collect()));
+        if c.tick_timers.is_some() {
+            c.tick_timers = Some(std::sync::Arc::new(l.iter().enumerate().map(|(i, b)| (b.id, st.timer[i])).collect()));
+        }
+        c.clear_caches();
+        let (v, r, _) = crate::score::total_score(c, l, tiles, base, launch);
+        next.push(v);
+        let Some(h) = r.harvest.as_ref() else { break };
+        took = h.took.clone();
+        trun = h.town.clone();
+    }
+    c.launch_stock = saved_stock;
+    c.tick_timers = saved_timers;
+    c.clear_caches();
+    next
+}

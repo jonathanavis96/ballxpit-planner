@@ -187,6 +187,7 @@ function engineOpts(S: Loaded, o: ScoreOpts) {
     // between e.g. 144 and 165 fps), score each layout as the mean over several rates around this one (the player's
     // rate and its neighbours, or 60 / 144 / 240 when it is unknown) instead of at one rate.
     fps: o.fps, frameJitter: o.frameJitter, frameDouble: o.frameDouble, frameTriple: o.frameTriple, frameDt: o.frameDt ?? undefined,
+    launchSecs: o.launchSecs, offlineSecs: o.offlineSecs,
   };
 }
 

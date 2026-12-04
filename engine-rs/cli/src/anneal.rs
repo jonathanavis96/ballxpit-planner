@@ -175,22 +175,11 @@ pub(crate) fn ctx_of(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, o: &Value
     if let Some(secs) = o.get("launch_secs").and_then(|x| x.as_f64()) {
         // the stock projected for the coming harvest (harvest_sim.project_stock in Rust: equal to the game's on 122 of 122
         // tiles): `launch_secs` town seconds after the save, `offline_secs` of them with the game closed; a request's own
-        // launch_stock is kept
-        let off = o.get("offline_secs").and_then(|x| x.as_f64()).unwrap_or(0.0).max(0.0) as i64;
-        let secs = secs.max(0.0) as i64;
-        let l0 = bxp_engine::geometry::town_from_save(town, &[]);
-        let stage: Vec<bool> = l0.iter().map(|b| !b.planned).collect();
-        let plan = bxp_engine::towntick::idle_plan(gd, &l0, town, Some(&stage), &std::collections::BTreeMap::new());
-        let mut st = bxp_engine::towntick::TownTimers::from_save(&plan, &l0, town);
-        bxp_engine::towntick::project(&plan, &mut st, secs, off.min(secs));
-        if ctx.launch_stock.is_none() {
-            let ls: std::collections::HashMap<i64, i32> = plan.tiles.iter().map(|t| (l0[t.i].id, st.held[t.i])).collect();
-            ctx.launch_stock = Some(std::sync::Arc::new(ls.into_iter().collect()));
-        }
-        // the town ticks during the one exact run (opts tick_in_flight, default on): the timers at the launch
-        if o.get("tick_in_flight").and_then(|x| x.as_bool()).unwrap_or(true) {
-            ctx.tick_timers = Some(std::sync::Arc::new(l0.iter().enumerate().map(|(i, b)| (b.id, st.timer[i])).collect()));
-        }
+        // launch_stock is kept; the town ticks during the one exact run (opts tick_in_flight, default on). The website's
+        // ScoreOpts launchSecs runs the same function (towntick::set_launch_secs).
+        let off = o.get("offline_secs").and_then(|x| x.as_f64()).unwrap_or(0.0);
+        let tif = o.get("tick_in_flight").and_then(|x| x.as_bool()).unwrap_or(true);
+        bxp_engine::towntick::set_launch_secs(&mut ctx, secs, off, tif);
     }
     ctx.wedge = o.get("wedge").and_then(|x| x.as_bool()).unwrap_or(false); // the wedge prototype (wedge.rs)
     ctx
@@ -498,46 +487,14 @@ pub(crate) fn cmd_rescore(args: &[String]) -> i32 {
                 // the next harvests (request "next_harvests": n; one-run scoring with a launch stock only): each one exact run at
                 // the stock the one before leaves, projected 600 world s on (the harvest refresh), the town's idle tick included;
                 // the final pick breaks a near tie on them (Director, 4 Dec: the pick that stays best, not a 0.1 % winner)
-                let mut next: Vec<f64> = Vec::new();
                 let nh = rq["next_harvests"].as_u64().unwrap_or(0) as usize;
-                if let (true, Some(ls0), Some(h0)) = (nh > 0 && one.det(), one.launch_stock.clone(), r_one.harvest.clone()) {
-                    let mut c = ctx(&launch, &[("deterministic", json!(true))]);
-                    let stage: Vec<bool> = l.iter().map(|b| !b.planned).collect();
-                    let plan = bxp_engine::towntick::idle_plan(&gd, &l, &town, Some(&stage), &std::collections::BTreeMap::new());
-                    let mut cur: std::collections::HashMap<i64, i32> = ls0.iter().map(|(k, v)| (*k, *v)).collect();
-                    let mut took: Vec<f64> = h0.took.clone();
-                    let mut trun = h0.town.clone();
-                    for _ in 0..nh {
-                        // the stock the harvest left (the workers' take; with the town ticking in flight also the town's
-                        // take and regrowth), the timers where the flight left them, then the rest of the 600 s from
-                        // the launch (the refresh counts from the launch)
-                        let mut st = bxp_engine::towntick::TownTimers::from_save(&plan, &l, &town);
-                        for t in &plan.tiles {
-                            let h = cur.get(&l[t.i].id).copied().unwrap_or(st.held[t.i]);
-                            let (tt, rg) = trun.as_ref().map(|x| (x.ttook[t.i], x.regrown[t.i])).unwrap_or((0, 0));
-                            st.held[t.i] = (h - took.get(t.i).copied().unwrap_or(0.0).round() as i32 - tt + rg).max(0);
-                        }
-                        let rest = match trun.as_ref() {
-                            Some(x) if x.timer_end.len() == st.timer.len() => {
-                                st.timer = x.timer_end.clone();
-                                (600 - x.ticks as i64).max(0)
-                            }
-                            _ => 600,
-                        };
-                        bxp_engine::towntick::project(&plan, &mut st, rest, 0);
-                        cur = plan.tiles.iter().map(|t| (l[t.i].id, st.held[t.i])).collect();
-                        c.launch_stock = Some(std::sync::Arc::new(cur.iter().map(|(k, v)| (*k, *v)).collect()));
-                        if c.tick_timers.is_some() {
-                            c.tick_timers = Some(std::sync::Arc::new(l.iter().enumerate().map(|(i, b)| (b.id, st.timer[i])).collect()));
-                        }
-                        c.clear_caches();
-                        let (v, r, _) = bxp_engine::score::total_score(&c, &l, &tiles, &base, &launch);
-                        next.push(v);
-                        let Some(h) = r.harvest.as_ref() else { break };
-                        took = h.took.clone();
-                        trun = h.town.clone();
+                let next: Vec<f64> = match (nh > 0 && one.det() && one.launch_stock.is_some(), r_one.harvest.clone()) {
+                    (true, Some(h0)) => {
+                        let mut c = ctx(&launch, &[("deterministic", json!(true))]);
+                        bxp_engine::sim::next_harvests(&mut c, &l, &tiles, &base, &launch, &h0, nh)
                     }
-                }
+                    _ => Vec::new(),
+                };
                 json!({"one_run": one_run, "one": one_detail, "next": next, "stock": stock, "stock_runs": runs, "aim": aim, "check": check, "harvest_check": hc, "metrics": metrics})
             })
             .collect()

@@ -11,6 +11,13 @@ use crate::score::{total_score, ScoreCtx};
 use crate::sim::{sim_mode, with_runs, CHECK_RUNS};
 use crate::town::Launch;
 
+/// layout.py TIE_SHARE / NEXT_HARVESTS (Director, 4 Dec): helper aim's final pick takes, among the acceptable bests within
+/// TIE_SHARE of the best one exact run, the one whose next NEXT_HARVESTS harvests (sim::next_harvests) score best on
+/// average: the pick that stays best, not a 0.1 % winner of one harvest. layout.py next_harvest_scores and the page
+/// (web/app/src/engine/nearTie.ts) apply it to their candidates.
+pub const TIE_SHARE: f64 = 0.005;
+pub const NEXT_HARVESTS: usize = 3;
+
 /// layout.SITE_REACH_BP: a build site counts as reached at min(this, points left) build points per harvest.
 pub const SITE_REACH_BP: f64 = 1.0;
 
@@ -56,9 +63,18 @@ pub fn assess(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, base: &[Bld], launch: &L
     let gd = &*ctx.gd;
     let (check, r1, _) = with_runs(ctx, Some(CHECK_RUNS), None, || total_score(ctx, l, tiles, base, launch));
     let dead = r1.dead_n.unwrap_or(0);
-    ctx.check_trap.set(true);
-    let pick = with_runs(ctx, Some(CHECK_RUNS), None, || total_score(ctx, l, tiles, base, launch)).0;
-    ctx.check_trap.set(false);
+    // what the pick ranks by: in helper aim's one exact run the run itself, as layout.py's final pick ranks its rows (the
+    // one_run of bxp rescore: total_score, not the check's settings; on his 4 Dec 20:08 save at the coming harvest's
+    // stock the check differed from it by 439 on one search's best: onesearch2); by hand the check without a trapped
+    // worker's lift (layout.assess check_pick)
+    let pick = if ctx.det() {
+        total_score(ctx, l, tiles, base, launch).0
+    } else {
+        ctx.check_trap.set(true);
+        let p = with_runs(ctx, Some(CHECK_RUNS), None, || total_score(ctx, l, tiles, base, launch)).0;
+        ctx.check_trap.set(false);
+        p
+    };
     let sb = |id: i64| ctx.town.buildings.iter().find(|b| b.id == id);
     let site_on = r1.model.opts.site_min_bp != 0.0 && !r1.model.opts.site_min_bp.is_nan();
     let hv = r1.harvest.clone();

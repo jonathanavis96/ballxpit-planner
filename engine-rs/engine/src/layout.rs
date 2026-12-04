@@ -68,6 +68,11 @@ pub struct ScoreOpts {
     /// (JSON oneRun) one-run scoring (ScoreCtx.deterministic), in scripted aim and with a fixed frame time (frame_dt) only.
     /// None: on whenever it can be (score::one_run_default: helper aim = one exact run); Some(false) spreads the runs.
     pub one_run: Option<bool>,
+    /// (JSON launchSecs / offlineSecs) one-run scoring at the coming harvest's stock: the save's town ticked this many
+    /// seconds on, offlineSecs of them with the game closed (towntick::set_launch_secs, as layout.py --launch-secs /
+    /// --offline-secs). None: each tile's median stock.
+    pub launch_secs: Option<f64>,
+    pub offline_secs: Option<f64>,
     pub frame_double: Option<f64>,
     pub frame_triple: Option<f64>,
     /// --no-reuse: simulate every run of every trial again (benchmarks).
@@ -125,6 +130,8 @@ impl ScoreOpts {
         o.wedge = g("wedge").and_then(|x| x.as_bool()).unwrap_or(false);
         o.walk_to_launch = g("walkToLaunch").and_then(|x| x.as_bool()).unwrap_or(false);
         o.one_run = g("oneRun").and_then(|x| x.as_bool());
+        o.launch_secs = g("launchSecs").and_then(|x| x.as_f64()).filter(|v| v.is_finite() && *v >= 0.0);
+        o.offline_secs = g("offlineSecs").and_then(|x| x.as_f64()).filter(|v| v.is_finite() && *v >= 0.0);
         o.frame_double = g("frameDouble").and_then(|x| x.as_f64()).filter(|v| (0.0..1.0).contains(v));
         o.frame_triple = g("frameTriple").and_then(|x| x.as_f64()).filter(|v| (0.0..1.0).contains(v));
         if let Some(m) = g("values").and_then(|x| x.as_object()) {
@@ -221,6 +228,10 @@ pub fn ctx_for(gd: Arc<GameData>, town: Arc<Town>, o: &ScoreOpts) -> ScoreCtx {
     } // else make_ctx's default: one exact run in helper aim at a fixed frame time
     if o.px_per_tile.map(|v| v != 0.0 && !v.is_nan()).unwrap_or(false) {
         ctx.px_per_tile = o.px_per_tile;
+    }
+    if let Some(secs) = o.launch_secs {
+        // the coming harvest's stock, the town ticking during the flight (bxp anneal's opts launch_secs: the same function)
+        crate::towntick::set_launch_secs(&mut ctx, secs, o.offline_secs.unwrap_or(0.0), true);
     }
     ctx
 }
@@ -645,6 +656,24 @@ pub struct SearchRun {
     pub screened: Option<u64>,
 }
 
+/// The current layout at its re-tuned launch (layout.py known_plans' "current (save), re-tuned launch", _retune_row):
+/// sim::best_launch on the layout as it stands, from where a search starts (sim::start_launch_range), and its assessment.
+/// None when the re-tune keeps that launch or finds none the game fires. On his 4 Dec 20:08 save the save's own launch
+/// left 2 build sites unreached and the re-tuned one reached every site (onesearch2).
+pub fn retuned_current(ctx: &ScoreCtx, current: &[Bld], tiles: &Tiles, base: &[Bld]) -> Option<(Launch, crate::keep::Assess)> {
+    let cur = crate::sim::reachable_launch(&full_launch(&ctx.town, &ctx.launch), crate::sim::start_launch_range(ctx, tiles));
+    let (bl, v, _) = crate::sim::best_launch(ctx, current, tiles, &cur, 0.25, 5.0, None, &mut |_| {});
+    if !v.is_finite() {
+        return None;
+    }
+    let bl = full_launch(&ctx.town, &bl);
+    if bl == cur {
+        return None;
+    }
+    let a = crate::keep::assess(ctx, current, tiles, base, &bl);
+    Some((bl, a))
+}
+
 /// search(gd, town, start, opts, on_progress): layout.py's search for the town (whole budget, no early stop).
 pub fn search(
     gd: Arc<GameData>,
@@ -782,6 +811,10 @@ pub fn search(
     let mut harvest: Option<HarvestCounts> = None;
     let mut screened: Option<u64> = None;
     let mut cur_assess: Option<crate::keep::Assess> = None;
+    // the current layout at its re-tuned launch: a candidate beside the save's own (layout.py known_plans), weighed by one
+    // search of a run (mix 0, or a lone search), as layout.py weighs it once
+    let retune_here = sim && opts.tune_launch && opts.mix.is_none_or(|k| k == 0);
+    let mut retuned: Option<Option<(Launch, crate::keep::Assess)>> = None;
     let mut score_s = 0.0;
     let mut last = SearchProgress { iters: 0, best: f64::NAN, current: f64::NAN, elapsed_ms: 0.0, phase: 1, harvests: 0, changed: vec![], found: None, current_rank: None, current_leaves: None, start: None };
     if opts.iters.unwrap_or(0) == 0 && opts.seconds.unwrap_or(0.0).partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
@@ -791,6 +824,10 @@ pub fn search(
         // of it
         let mut seconds = opts.seconds;
         if let Some(wall) = opts.wall_seconds {
+            if retune_here {
+                // before the search, out of its wall time (it is not one of the checks after it)
+                retuned = Some(retuned_current(&ctx, &current, &tiles, &base));
+            }
             let t = crate::search::now_ms();
             if sim {
                 cur_assess = Some(crate::keep::assess(&ctx, &current, &tiles, &base, &ctx.launch));
@@ -905,6 +942,15 @@ pub fn search(
             Some(cl) if *cl != ctx.launch => crate::keep::assess(&ctx, &current, &tiles, &base, cl),
             _ => ca,
         };
+        // ... or at its re-tuned launch, when that ranks above it (build first, unlock first, the check)
+        let rt = if retune_here { retuned.take().unwrap_or_else(|| retuned_current(&ctx, &current, &tiles, &base)) } else { None };
+        let (cur_launch, ca) = match rt {
+            Some((bl, ra)) if cur_launch.is_none() || ra.rank() < ca.rank() => {
+                log(format!("the current layout at its re-tuned launch ranks above it at the save's: {} (was {})", ra.text(), ca.text()));
+                (Some(bl), ra)
+            }
+            _ => (cur_launch, ca),
+        };
         if cur_launch.is_some() && crate::keep::keep_current(&ca, &ba) {
             log(format!(
                 "kept the current layout: nothing the search found beats it (current: {}; the search's best: {})",
@@ -989,7 +1035,22 @@ pub fn search(
         }
     }
     let sc = score_blds(&ctx, &best, &tiles, &base, &launch_best, true);
+    // the next harvests after the coming one (sim::next_harvests, one exact run each): the page breaks a near tie between
+    // its searches' bests on their mean, as layout.py's final pick does (keep::TIE_SHARE, keep::NEXT_HARVESTS)
+    let next: Option<Vec<f64>> = (sim && ctx.det() && ctx.launch_stock.is_some()).then(|| {
+        let mut c = ctx_for(gd.clone(), town.clone(), so);
+        *c.staff.borrow_mut() = ctx.staff.borrow().clone();
+        let (_, r, _) = total_score(&c, &best, &tiles, &base, &launch_best);
+        match r.harvest.clone() {
+            Some(h0) => crate::sim::next_harvests(&mut c, &best, &tiles, &base, &launch_best, &h0, crate::keep::NEXT_HARVESTS),
+            None => Vec::new(),
+        }
+    });
     let mut out = Map::new();
+    if let Some(nx) = next.filter(|v| !v.is_empty()) {
+        out.insert("nextMean".into(), json!(nx.iter().sum::<f64>() / nx.len() as f64));
+        out.insert("next".into(), json!(nx));
+    }
     out.insert("layout".into(), Value::Object(layout));
     out.insert("planned".into(), Value::Array(planned));
     out.insert("iters".into(), json!(iters));
@@ -1141,4 +1202,74 @@ mod mix_tests {
             assert!(r.result["rank"].as_array().map(|a| a.len() == 3).unwrap_or(false));
         }
     }
+
+    /// The website's launchSecs (ScoreOpts) and `bxp anneal`'s opts launch_secs run one function
+    /// (towntick::set_launch_secs): the same stock and timers for the same seconds; without it, the median stock.
+    /// The decoded save carries its clock (decode::saved_of) for the page to count from (launchAt.ts).
+    #[test]
+    fn launch_secs_one_path() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let gp = root.join("web/app/src/data/gamedata.json");
+        let sp = root.join("web/app/src/data/demo-town.yankai");
+        if !gp.exists() || !sp.exists() {
+            return;
+        }
+        let gd = Arc::new(GameData::from_json_str(&std::fs::read_to_string(gp).unwrap()).unwrap());
+        let (town, launch) = crate::decode::read_save_with_launch(&std::fs::read(sp).unwrap(), &gd, "demo").unwrap();
+        assert!(town["saved"]["seconds_since_2040"].is_number(), "the decoded save carries its clock");
+        let town = Arc::new(Town::from_value(town).unwrap());
+        let opts = |secs: Option<f64>| {
+            let mut v = json!({"aim": "scripted", "frameDt": 1.0 / 172.0});
+            if let Some(s) = secs {
+                v["launchSecs"] = json!(s);
+            }
+            let mut o = ScoreOpts::from_json(&v).unwrap();
+            o.launch = launch.clone();
+            o
+        };
+        assert!(ctx_for(gd.clone(), town.clone(), &opts(None)).launch_stock.is_none());
+        let web = ctx_for(gd.clone(), town.clone(), &opts(Some(900.0)));
+        let mut cli = ctx_for(gd.clone(), town.clone(), &opts(None));
+        crate::towntick::set_launch_secs(&mut cli, 900.0, 0.0, true);
+        assert_eq!(web.launch_stock, cli.launch_stock);
+        assert_eq!(web.tick_timers, cli.tick_timers);
+        assert!(web.launch_stock.as_ref().map(|m| !m.is_empty()).unwrap_or(false));
+        // a later harvest finds other stock (the tiles regrow and the idle harvesters work in between)
+        let later = ctx_for(gd.clone(), town.clone(), &opts(Some(7200.0)));
+        assert_ne!(web.tick_timers, later.tick_timers);
+    }
+
+    /// The current layout's re-tuned launch (layout.py known_plans' "current (save), re-tuned launch"): a launch the game
+    /// fires, other than where a search starts, scoring at least as well there; and a short search of mix 0 never offers
+    /// a layout ranked below it.
+    #[test]
+    fn retuned_current_is_a_candidate() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let gp = root.join("web/app/src/data/gamedata.json");
+        let sp = root.join("web/app/src/data/demo-town.yankai");
+        if !gp.exists() || !sp.exists() {
+            return;
+        }
+        let gd = Arc::new(GameData::from_json_str(&std::fs::read_to_string(gp).unwrap()).unwrap());
+        let (town, launch) = crate::decode::read_save_with_launch(&std::fs::read(sp).unwrap(), &gd, "demo").unwrap();
+        let town = Arc::new(Town::from_value(town).unwrap());
+        let so = ScoreOpts { launch: launch.clone(), save_launch: launch.clone(), aim: Some(AimMode::Scripted), frame_dt: Some(1.0 / 172.0), ..Default::default() };
+        let ctx = ctx_for(gd.clone(), town.clone(), &so);
+        let st = build_start(&ctx, &so.start_opts()).unwrap();
+        let cur = crate::sim::reachable_launch(&full_launch(&ctx.town, &ctx.launch), crate::sim::start_launch_range(&ctx, &st.tiles));
+        if let Some((bl, a)) = retuned_current(&ctx, &st.start, &st.tiles, &st.base) {
+            assert_ne!(bl, cur);
+            let mut fb = crate::rules::FirstBounce::new(&ctx, &st.start, &st.tiles, None);
+            assert!(fb.ok(&gd, &st.start, &bl));
+            let s0 = total_score(&ctx, &st.start, &st.tiles, &st.base, &cur).0;
+            let s1 = total_score(&ctx, &st.start, &st.tiles, &st.base, &bl).0;
+            assert!(s1 >= s0 - 1e-6, "re-tuned {s1} below the start launch's {s0}");
+            let o = SearchOpts { score: so.clone(), seed: 1, iters: Some(20), tune_launch: true, mix: Some(0), mix_base: Some(1), ..Default::default() };
+            let r = search(gd.clone(), town.clone(), None, &o, &mut |_| {}, &mut |_| {}).unwrap();
+            let rk = r.result["rank"].as_array().unwrap();
+            let got = (rk[0].as_u64().unwrap() as usize, rk[1].as_u64().unwrap() as usize, rk[2].as_f64().unwrap());
+            assert!(got <= a.rank(), "the search offered {got:?}, below the re-tuned current layout {:?}", a.rank());
+        }
+    }
+
 }

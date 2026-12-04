@@ -12,6 +12,8 @@
 
 import { staffPlanOf, type Leaves, type StaffPlan } from './types';
 import { searchReplyOf } from './searchReply';
+import { pickIndex } from './nearTie';
+import { launchSecsOf } from './launchAt';
 import type { Engine } from '@ballxpit/engine-wasm';
 import type {
   AimViewResult, AppEngine, BestLaunchResult, EconInfo, Evaluation, HarvestViewResult, Layout, MapInfo, Plan, PlanCheck,
@@ -211,6 +213,8 @@ interface SearchReply extends StaffPlan {
   layout: Layout; planned: PlannedBuilding[]; total: number; iters: number; movesPerSec: number;
   launch?: SearchResult['launch']; launchExact?: SearchResult['launchExact']; aim?: SearchResult['aim'];
   staff?: Record<number, string>; rank?: [number, number, number]; origin?: string; leaves?: Leaves; aborted: boolean;
+  /** the mean of its next harvests' one exact runs (helper aim at the coming harvest's stock): nearTie.ts */
+  nextMean?: number;
 }
 
 /** The searches of one Find a better layout on the helper (NativeSearch): each seed's request made by the service worker
@@ -295,6 +299,12 @@ export const engine: AppEngine = {
   async search(start, planned, opts: SearchOpts, onProgress: (p: SearchProgress) => void, signal: AbortSignal) {
     if (!bytesNow) throw new Error('No save loaded yet.');
     if (signal.aborted) throw stopped();
+    // helper aim's one exact run at the coming harvest's stock (layout_now.py --launch-secs: the save's clock + 180 s),
+    // fixed once at the start so every search and every check of this run scores on the same stock (onesearch2)
+    if (opts.launchSecs === undefined && opts.aim === 'scripted') {
+      const ls = launchSecsOf(lastTown?.saved);
+      if (ls !== undefined) opts = { ...opts, launchSecs: ls };
+    }
     const gen = loadGen;
     const stale = () => signal.aborted || gen !== loadGen;
     // with a helper that offers it, the searches run natively there, one per core (this page needs none of them); the Web
@@ -514,9 +524,8 @@ export const engine: AppEngine = {
       // the searches start from very different layouts: the 64-harvest check every one made of its own best decides (build
       // first, unlock first, the check score), not the search's few harvests; with planned buildings their total does,
       // under build first and unlock first
-      const key = (r: SearchReply) => [r.rank?.[0] ?? 0, r.rank?.[1] ?? 0, plan || !r.rank ? -r.total : r.rank[2]];
-      const before = (a: number[], b: number[]) => { const i = a.findIndex((v, j) => v !== b[j]); return i >= 0 && a[i] < b[i]; };
-      const best = runs.reduce((a, b) => (before(key(b.r), key(a.r)) ? b : a));
+      // (helper aim at the coming harvest's stock: a near tie at the top goes to the best next harvests, nearTie.ts)
+      const best = runs[pickIndex(runs.map((x) => x.r), plan)];
       const iters = runs.reduce((n, x) => n + x.r.iters, 0);
       const r = best.r;
       // Stop while the best layout is scored settles at once too (the abort has terminated the search workers)
