@@ -13,7 +13,8 @@
 //! "aim_deg": the launch's angle error (uniform ±, degrees; 0 at a recorded launch, the measured error of the scripted
 //! aim before one), "runs": 64, "seed": 1, "fps", "frame_double", "frame_triple", "frame_jitter" (the measured frame
 //! times; defaults harvest.rs DEFAULT_*), "frame_dt" (every frame exactly this long: a fixed frame time,
-//! helper/fixeddt.py; with jitter, double and triple 0 the runs then differ only in the Gold Mine rolls and the clock), "town_tick": true (false: the stock frozen at the launch, as before 3 Dec),
+//! helper/fixeddt.py; with jitter, double and triple 0 the runs then differ only in the Gold Mine rolls and the clock;
+//! with it the balls move in f32 as the game's do, "exact_f32": false for the 64-bit model), "town_tick": true (false: the stock frozen at the launch, as before 3 Dec),
 //! "gold_game_spread": the band added to gold's p10/p90 (default 0.10, GOLD_GAME_SPREAD), "raw": true adds every run's totals}.
 //!
 //! Result: {"runs", "ticks_before_launch", "keys": {gold|wheat|wood|stone|completed: {"total": q, "harvesters": q,
@@ -124,6 +125,11 @@ pub fn cmd_forecast(args: &[String]) -> i32 {
         frame_jitter: req["frame_jitter"].as_f64(),
         frame_double: req["frame_double"].as_f64(),
         frame_triple: req["frame_triple"].as_f64(),
+        // a fixed frame time is a helper harvest (written aim, captureDeltaTime): its one run is the game's own, so the
+        // balls move in f32 as the game moves them (FieldOpts.exact_f32), as the search's one-run score does
+        // (ScoreCtx.field_opts). The 64-bit model parts from the game within seconds: 4 Dec, 11 fixed-dt harvests,
+        // wheat 59 / 38 / 34 / 40 where the game took 66 / 44 / 35 / 38, stone 159 for 143; in f32 all exact
+        exact_f32: req["exact_f32"].as_bool().unwrap_or(req["frame_dt"].as_f64().is_some_and(|d| d.is_finite() && d > 0.0)),
         ..Default::default()
     };
     let field = hs::Field::new(&gd, &l, &tiles, &town, Some(stage.clone()), &fo);

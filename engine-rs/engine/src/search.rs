@@ -111,6 +111,38 @@ pub struct Tune {
     pub mv: LaunchMoveFn,
 }
 
+/// FORTRESS TO THE SITES (4 Dec: on his 02:3x save the search kept the Fortress by the launch, away from the
+/// 4 build sites; moved into the free block next to them the 64-run check rose by +2,694, and the search's own score
+/// agreed, but a random single move almost never draws "the Fortress into that block"). `fort`: the active Iron
+/// Fortress's index (seeds::fortress_of); `p`: the share of trial moves that put it on a random free spot whose range
+/// covers every open build site (drawn only while some site is out of its range, so a town where it already covers
+/// them searches exactly as before); `start`: at the start, the best of up to this many such spots (nearest the sites
+/// first) replaces the start's when it scores higher.
+#[derive(Clone, Debug)]
+pub struct FortMove {
+    pub fort: usize,
+    pub p: f64,
+    pub start: usize,
+}
+
+/// FortMove's defaults (layout.py --fort-p / --fort-start; the browser search uses them as they are).
+pub const FORT_P: f64 = 0.02;
+pub const FORT_START_SPOTS: usize = 32;
+
+impl FortMove {
+    /// The move for this stage: None without an active Iron Fortress or without an open build site.
+    pub fn new(ctx: &crate::score::ScoreCtx, l: &[Bld], p: f64, start: usize) -> Option<FortMove> {
+        if p <= 0.0 && start == 0 {
+            return None;
+        }
+        let f = crate::seeds::fortress_of(ctx, l)?;
+        if !crate::seeds::sites_of(l).iter().any(|&s| s != f) {
+            return None;
+        }
+        Some(FortMove { fort: f, p: p.max(0.0), start })
+    }
+}
+
 /// The epochs of a one-run search (AnnealOpts.draw_every), moves: 0 (none) when scores are means of several runs. 500: the
 /// best or near the best of 50 to 2,000 on four towns (4 Dec).
 pub fn draw_every(_ctx: &crate::score::ScoreCtx) -> u64 {
@@ -142,6 +174,9 @@ pub struct AnnealOpts {
     /// the check-best back as one more of `bests` (noise study, 3 Dec: the search's 8-run score ranks a packed town's
     /// states differently from the 64-run check). 0: off.
     pub check_every: u64,
+    /// FORTRESS TO THE SITES (4 Dec): the Iron Fortress tried on every free spot whose range covers every open build
+    /// site, at the start and as an occasional move (FortMove). None: no such move (the loop as before).
+    pub fort: Option<FortMove>,
     /// One-run scoring (Scorer::set_draw): walk this many moves on one draw's exact run, then score the best state found on
     /// it and the incumbent on `draw_runs` other draws each (as launched) and keep the better as the next start. 0: off.
     pub draw_every: u64,
@@ -157,7 +192,7 @@ pub struct AnnealOpts {
 
 impl Default for AnnealOpts {
     fn default() -> Self {
-        AnnealOpts { seed: 1, iters: None, seconds: None, t0: 30.0, t1: 0.3, movable: None, progress_ms: 250.0, abort: None, tune: None, screen: None, keep_bests: 0, repair: None, keep_clean: 0, ruin: None, check_every: 0, draw_every: 0, draw_runs: 16, path_p: 0.0, compact_p: 0.0 }
+        AnnealOpts { seed: 1, iters: None, seconds: None, t0: 30.0, t1: 0.3, movable: None, progress_ms: 250.0, abort: None, tune: None, screen: None, keep_bests: 0, repair: None, keep_clean: 0, ruin: None, check_every: 0, draw_every: 0, draw_runs: 16, path_p: 0.0, compact_p: 0.0, fort: None }
     }
 }
 
@@ -197,6 +232,8 @@ pub struct AnnealResult {
     pub ruin: [u64; 4],
     /// Checks made with check_every, and the check-best's check score (None: off or never checked).
     pub checks: (u64, Option<f64>),
+    /// FortMove: [the start moved the Fortress (0/1), occasional moves tried, accepted, draws that found no spot].
+    pub fort: [u64; 4],
     /// Path-aware moves made and accepted, and the traced runs they read (0 without AnnealOpts.path_p).
     pub path: [u64; 3],
 }
@@ -450,7 +487,116 @@ pub fn anneal<'s>(
         }
     };
     keep_clean(scorer.as_ref(), &cur, cur_s, &launch);
+    // FORTRESS TO THE SITES (FortMove): the open build sites, whether the Fortress covers them all, and the free spots
+    // (every cell a tile and empty, or its own) where it would cover them all
+    let fort = opts.fort.clone().filter(|fm| fm.fort < cur.len() && mov_t[fm.fort]);
+    let fsites: Vec<usize> = if fort.is_some() {
+        // (an upgrading Fortress is not its own site: it cannot bounce build points into itself; layout.py's
+        // economy.fortress_hub skips it the same way)
+        let f = fort.as_ref().map(|fm| fm.fort).unwrap_or(usize::MAX);
+        (0..cur.len()).filter(|&k| k != f && !cur[k].planned && crate::economy::needs_bp(&cur[k].state)).collect()
+    } else {
+        Vec::new()
+    };
+    let covers = |cur: &[Bld], f: usize| fsites.iter().all(|&s| in_range(gd, &cur[f], &cur[s]));
+    let fort_spots = |cur: &[Bld],
+                      owner: &[i32],
+                      mask: &mut dyn FnMut(usize, i64, i64, i64) -> Option<Rc<Vec<usize>>>,
+                      f: usize|
+     -> Vec<(i64, i64, i64)> {
+        let mut out = Vec::new();
+        let mut fb = cur[f].clone();
+        for &k in &tl {
+            let (x, y) = (tx(k), ty(k));
+            for &r in &drot[f] {
+                if (x, y, r) == (cur[f].x, cur[f].y, cur[f].rot) {
+                    continue;
+                }
+                match mask(tix[f], x, y, r) {
+                    Some(m) if fits(owner, &m, f, -1, None) => {}
+                    _ => continue,
+                }
+                fb.x = x;
+                fb.y = y;
+                fb.rot = r;
+                if fsites.iter().all(|&s| in_range(gd, &fb, &cur[s])) {
+                    out.push((x, y, r));
+                }
+            }
+        }
+        out
+    };
+    // the clock starts before the Fortress's start trials, so they count against a --seconds / browser budget
     let t_start = now_ms();
+    let mut n_fort = [0u64; 4];
+    let mut n_fort_full = 0u64; // the start trials' full evaluations (judge holds n_full)
+    let mut frnd = Rng::new(opts.seed ^ 0x5f07_7a11);
+    if let Some(fm) = &fort {
+        let f = fm.fort;
+        if fm.start > 0 && !covers(&cur, f) {
+            let mut spots = fort_spots(&cur, &owner, &mut mask, f);
+            let n = fsites.len().max(1) as f64;
+            let sx = fsites.iter().map(|&s| cur[s].x as f64).sum::<f64>() / n;
+            let sy = fsites.iter().map(|&s| cur[s].y as f64).sum::<f64>() / n;
+            let d = |p: &(i64, i64, i64)| (p.0 as f64 - sx).abs() + (p.1 as f64 - sy).abs();
+            spots.sort_by(|a, b| d(a).partial_cmp(&d(b)).unwrap().then(a.cmp(b)));
+            spots.truncate(fm.start);
+            let home = (cur[f].x, cur[f].y, cur[f].rot);
+            let mut put = |cur: &mut [Bld], owner: &mut [i32], cm: &mut [Option<Rc<Vec<usize>>>], p: (i64, i64, i64)| {
+                lift(owner, cm, f);
+                cur[f].x = p.0;
+                cur[f].y = p.1;
+                cur[f].rot = p.2;
+                cm[f] = mask(tix[f], p.0, p.1, p.2);
+                drop_(owner, cm, f);
+            };
+            let mut top: Option<((i64, i64, i64), f64)> = None;
+            for &sp in &spots {
+                if opts.abort.as_ref().map(|a| a.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(false) {
+                    break;
+                }
+                // (a --seconds / browser budget ends the trials too: they count against it)
+                if opts.seconds.map(|sec| now_ms() - t_start > sec * 1000.0).unwrap_or(false) {
+                    break;
+                }
+                put(&mut cur, &mut owner, &mut cm, sp);
+                n_fort_full += 1;
+                scorer.update(&cur, &[f]);
+                let s = scorer.total(&cur, None);
+                if top.map(|t| s > t.1).unwrap_or(true) {
+                    top = Some((sp, s));
+                }
+                put(&mut cur, &mut owner, &mut cm, home);
+                scorer.update(&cur, &[f]);
+            }
+            if let Some((sp, s)) = top {
+                if s > cur_s {
+                    put(&mut cur, &mut owner, &mut cm, sp);
+                    scorer.update(&cur, &[f]);
+                }
+                // the guard (pocket_guard): a spot that traps a worker is no start, since the walk (and one-run scoring's
+                // epoch incumbent) would begin from it; the start stays where it was
+                if s > cur_s && scorer.traps(&cur, launch.as_ref()) {
+                    put(&mut cur, &mut owner, &mut cm, home);
+                    scorer.update(&cur, &[f]);
+                } else if s > cur_s {
+                    cur_s = scorer.total(&cur, None);
+                    scorer.accept();
+                    if let Some(sc) = &screen {
+                        cur_scr = scorer.total(&cur, Some(&sc.runs));
+                    }
+                    n_fort[0] = 1;
+                    keep_clean(scorer.as_ref(), &cur, cur_s, &launch);
+                    if cur_s > best_s {
+                        best_s = cur_s;
+                        best = cur.clone();
+                        best_l = launch.clone();
+                        keep_best(&mut bests, &best, best_s, &best_l);
+                    }
+                }
+            }
+        }
+    }
     let every = opts.progress_ms;
     let mut last_report = 0.0;
     let mut sent_best = f64::NAN; // best_s of the last report that carried the layout
@@ -638,7 +784,24 @@ pub fn anneal<'s>(
         // one piece; drawn only when ruin is on, so the loop without it is unchanged
         let mut rr: Option<Vec<(usize, i64, i64, i64)>> = None;
         let mut rr_kind = 0usize;
-        if let Some(ru) = &ruin {
+        // FortMove: the Fortress onto a free spot covering every open site (drawn only while one is out of its range)
+        let mut fmv: Option<Vec<(usize, i64, i64, i64)>> = None;
+        // (its own random stream, and a draw with no such spot falls through to the usual move: where it never finds a
+        // spot the search runs exactly as without it)
+        if let Some(fm) = &fort {
+            if fm.p > 0.0 && !covers(&cur, fm.fort) && frnd.random() < fm.p {
+                let sp = fort_spots(&cur, &owner, &mut mask, fm.fort);
+                if sp.is_empty() {
+                    n_fort[3] += 1;
+                } else {
+                    let (x, y, r) = *frnd.choice(&sp);
+                    fmv = Some(vec![(fm.fort, x, y, r)]);
+                    n_fort[1] += 1;
+                }
+            }
+        }
+        let is_fm = fmv.is_some();
+        if let (Some(ru), false) = (&ruin, is_fm) {
             let u = rnd.random();
             if u < ru.p() {
                 let lx = launch.as_ref().map(|l| l.x).unwrap_or((gx0 + wd / 2) as f64 * crate::decode::TILE);
@@ -696,6 +859,9 @@ pub fn anneal<'s>(
             }
         }
         if let Some(mv) = rr {
+            ai = mv[0].0;
+            multi = Some(mv);
+        } else if let Some(mv) = fmv {
             ai = mv[0].0;
             multi = Some(mv);
         } else if (!broken.is_empty() || !weak.is_empty()) && rnd.random() < REPAIR_P {
@@ -960,6 +1126,9 @@ pub fn anneal<'s>(
         }
         scorer.update(&cur, &moved);
         let (ok, s, s3) = judge(&mut scorer, &cur, &mut rnd, temp, cur_s, cur_scr);
+        if ok && is_fm {
+            n_fort[2] += 1;
+        }
         if ok && is_rr {
             n_ruin[rr_kind + 1] += 1;
         }
@@ -1030,10 +1199,11 @@ pub fn anneal<'s>(
         launch: best_l,
         harvest: scorer.harvest_stats(),
         screened: n_scr,
-        full_evals: n_full,
+        full_evals: n_full + n_fort_full,
         clean: clean.len(),
         ruin: n_ruin,
         checks: (n_checks, cb_score),
+        fort: n_fort,
         path: n_path,
         bests: bests.into_iter().chain(clean).collect(),
     }

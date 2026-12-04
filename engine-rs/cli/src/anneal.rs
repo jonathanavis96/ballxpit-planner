@@ -55,7 +55,7 @@ use std::time::Instant;
 /// opts frame_dt, a fixed frame time (ScoreCtx.frame_dt). one_run: opts deterministic in the game's f32, and `bxp rescore`.
 pub(crate) fn cmd_caps() -> i32 {
     println!("{}", json!({"protocol": PROTOCOL, "rules": RULES, "multi_seed": true, "strategy_seeds": seed_hook::AVAILABLE, "named_seeds": seed_hook::AVAILABLE,
-        "frame_rate": true, "frame_dt": true, "one_run": true, "sim": 2, "zone_seeds": seed_hook::AVAILABLE, "funnel_seeds": seed_hook::AVAILABLE, "topfree_seeds": seed_hook::AVAILABLE, "launch_stock": true, "ruin": true, "path_moves": true, "compact_moves": true, "tick_in_flight": true, "seed_temp": true, "preview": 1}));
+        "frame_rate": true, "frame_dt": true, "one_run": true, "sim": 2, "zone_seeds": seed_hook::AVAILABLE, "funnel_seeds": seed_hook::AVAILABLE, "topfree_seeds": seed_hook::AVAILABLE, "launch_stock": true, "ruin": true, "path_moves": true, "compact_moves": true, "tick_in_flight": true, "seed_temp": true, "preview": 1, "fort_move": true}));
     0
 }
 
@@ -143,12 +143,6 @@ pub(crate) fn ctx_of(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, o: &Value
         ctx.aim_x.set(Some(x)); // world units, as layout.py's CONF
     }
     let mut ctx = ctx;
-    // layout.py's opts scripted_runs (economy.DEFAULT_OPTS, 8): the search's simulated harvests per evaluation in
-    // scripted aim; RuleOpts does not read it, so a request that asks for more (16, 24: the noise study, 3 Dec) sets it here
-    if let Some(sr) = o.get("scripted_runs").and_then(|x| x.as_u64()).filter(|x| *x > 0) {
-        let hr = bxp_engine::economy::opts_with(&ctx.opts).harvest_runs;
-        ctx.runs_override.set(Some((hr, sr as usize)));
-    }
     ctx.reuse = o.get("reuse").and_then(|x| x.as_bool()).unwrap_or(true);
     ctx.screen = o.get("screen").and_then(|x| x.as_bool()).unwrap_or(true);
     // the search's pocket guard (layout.py's CONF opts pocket_guard): search.rs Scorer::traps -> pocket::guard_traps
@@ -248,6 +242,12 @@ fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog
             t1: f("t1").filter(|t| *t > 0.0).unwrap_or(AnnealOpts::default().t1),
             // the noise study (3 Dec): re-check the best state on the 64-run check every N iterations (opts check_every)
             check_every: o.get("check_every").and_then(|x| x.as_u64()).unwrap_or(0),
+            // FORTRESS TO THE SITES (search.rs FortMove; opts fort_p / fort_start, 0 and 0: off)
+            fort: {
+                let p = f("fort_p").unwrap_or(bxp_engine::search::FORT_P);
+                let st = o.get("fort_start").and_then(|x| x.as_u64()).map(|x| x as usize).unwrap_or(bxp_engine::search::FORT_START_SPOTS);
+                bxp_engine::search::FortMove::new(&ctx, &start, p, st)
+            },
             draw_every: if ctx.det() { o.get("draw_every").and_then(|x| x.as_u64()).unwrap_or(0) } else { 0 },
             draw_runs: o.get("draw_runs").and_then(|x| x.as_u64()).unwrap_or(16) as u32,
             // path-aware moves (one-run scoring only): opts path_p, the share of building moves
@@ -293,6 +293,10 @@ fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog
             extra += &format!("; screen rejected {} of {} scored trials", r.screened, r.screened + r.full_evals);
         }
     }
+    if r.fort.iter().any(|&n| n > 0) {
+        extra += &format!("; Fortress to the sites: {}{} tried, {} accepted{}", if r.fort[0] > 0 { "moved at the start, " } else { "" },
+                          r.fort[1], r.fort[2], if r.fort[3] > 0 { format!(", {} draws found no spot covering every site", r.fort[3]) } else { String::new() });
+    }
     if r.checks.0 > 0 {
         extra += &format!("; {} checks on {} harvests, check-best {}", r.checks.0, bxp_engine::sim::CHECK_RUNS,
                           r.checks.1.map(|c| py_fmt_f(c, 1)).unwrap_or_default());
@@ -318,6 +322,7 @@ fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog
         "harvest": {"runs": hs.runs, "reused": hs.reused, "evals": hs.evals}, "screened": r.screened, "full_evals": r.full_evals,
         "clean": r.clean,
         "ruin": r.ruin,
+        "fort": r.fort,
         "path": r.path,
         "bests": r.bests.iter().map(|(l, s, ln)| json!({"pos": pos_json(l), "score": s, "launch": launch_json(ln)})).collect::<Vec<_>>(),
         "staff": ctx.staff.borrow().iter().map(|(k, v)| (k.to_string(), Value::from(v.clone()))).collect::<Map<String, Value>>(),

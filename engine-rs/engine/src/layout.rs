@@ -815,6 +815,8 @@ pub fn search(
                 repair: Some(repair_info(&ctx, &l0)),
                 t0,
                 ruin,
+                // FORTRESS TO THE SITES (search.rs FortMove): the browser search gets the same move as layout.py's
+                fort: crate::search::FortMove::new(&ctx, &l0, crate::search::FORT_P, crate::search::FORT_START_SPOTS),
                 draw_every: crate::search::draw_every(&ctx),
                 ..Default::default()
             },

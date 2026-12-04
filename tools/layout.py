@@ -4719,6 +4719,13 @@ def main():
     ap.add_argument("--scripted-runs", type=int, default=None, metavar="N",
                     help="simulated harvests per evaluation of the search's score in scripted aim (economy opts "
                          "scripted_runs, default 8; the noise study, 3 Dec)")
+    ap.add_argument("--fort-p", type=float, default=None, metavar="P",
+                    help="FORTRESS TO THE SITES (engine-rs search.rs FortMove, caps fort_move): the share of trial moves "
+                         "that put the Iron Fortress on a free spot whose range covers every open build site (only while "
+                         "one is out of its range; default bxp's FORT_P, 0.02; 0: none)")
+    ap.add_argument("--fort-start", type=int, default=None, metavar="N",
+                    help="... and at the start of each search, the best of up to N such spots replaces the start's when "
+                         "it scores higher (default bxp's FORT_START_SPOTS, 32; 0: none)")
     ap.add_argument("--check-every", type=int, default=0, metavar="N",
                     help="each search re-checks its best state on the 64-run check at most every N trial moves and hands "
                          "back the check-best as one more candidate (bxp opts check_every; default 0: off)")
@@ -4810,6 +4817,10 @@ def main():
         ho["scripted_runs"] = max(a.scripted_runs, 1)
     if a.check_every:
         ho["check_every"] = a.check_every
+    if a.fort_p is not None:
+        ho["fort_p"] = max(a.fort_p, 0.0)
+    if a.fort_start is not None:
+        ho["fort_start"] = max(a.fort_start, 0)
     if a.wheat_touch:
         ho["wheat_touch"] = a.wheat_touch
     if a.dead_penalty is not None:
