@@ -2285,6 +2285,11 @@ from .gameart_test import GameArtTests  # noqa: E402,F401  (the art reader, on a
 from .gamemodels_test import LiveTests, ModelTests, RemoteTests  # noqa: E402,F401  (building models, the game PC, the live view)
 from .gamescene_test import CoverTests, EffectTests, SceneTests  # noqa: E402,F401  (town scene, covers, effects)
 from .control_test import CapabilityTests, ControlRecordingTests, ControlServerTests, SharedLockTests  # noqa: E402,F401  (site controls)
+try:  # the site's Buy / Upgrade / Buy all; helper.autobuy_test run on its own imports this module first
+    from .autobuy_test import BuyTests, StepBoughtTests  # noqa: E402,F401
+except ImportError as e:
+    if "partially initialized" not in str(e):
+        raise
 from .aimread_test import ReadTests as AimReadTests, ScoreTests as AimScoreTests, SearchTests as AimSearchTests  # noqa: E402,F401
 from .aimread_test import TraceAimTests  # noqa: E402,F401  (the aim read from the game before the click)
 from .harvest_check_test import FrozenPathsTests, HarvestCheckTests, ToolScriptTests  # noqa: E402,F401  (what a helper .exe build carries for the harvest)

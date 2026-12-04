@@ -19,6 +19,7 @@ const WORDS: Record<string, string> = {
   're-check before replacing': 'Checking nothing changed',
   'write the save': 'Writing the layout',
   'write the launch': 'Writing the launch',
+  'purchases in the game': 'Checking the game holds your purchases',
   restore: 'Putting the backup back',
   'launch the game': 'Starting the game',
   'main menu': 'Waiting for the main menu',
@@ -50,6 +51,8 @@ const ORDER: Record<Job['kind'], string[]> = {
   now: ['game window', 'save and quit', 'copy the save', 'search', 'plan', ...HARVEST.slice(2)],
   apply: ['quit the game', 'Steam Auto-Cloud in sync', 'back up the save folder', 'build the new save', 're-check before replacing', 'write the save', 'launch the game', 'main menu', 'click Continue', 'town loaded'],
   restore: ['quit the game', 'check the backup', 'back up the save folder', 'restore', 'launch the game', 'main menu', 'click Continue', 'town loaded'],
+  // helper/jobs.py run_apply with purchases (start_buy): the apply steps, then the memory check of what was bought
+  buy: ['quit the game', 'Steam Auto-Cloud in sync', 'back up the save folder', 'build the new save', 're-check before replacing', 'write the save', 'launch the game', 'main menu', 'click Continue', 'town loaded', 'purchases in the game'],
 };
 
 /** What a running job is doing now: the first step of its order after the last one it finished. */
@@ -65,7 +68,7 @@ export function currentWords(job: Pick<Job, 'kind' | 'steps'>): string {
 // the overlay on the game PC shows: a helper from v0.2.12 sends it with the job (plan, now); for an older one the page
 // works it out from the steps the job finished.
 
-export type Art = 'search' | 'presearch' | 'wait' | 'save' | 'close' | 'backup' | 'layout' | 'position' | 'restore' | 'start' | 'load' | 'view' | 'aim' | 'launch' | 'harvest' | 'read';
+export type Art = 'search' | 'presearch' | 'wait' | 'save' | 'close' | 'backup' | 'layout' | 'position' | 'restore' | 'start' | 'load' | 'view' | 'aim' | 'launch' | 'harvest' | 'read' | 'buy';
 export interface Stage { id: string; title: string; secs: number; state: 'done' | 'now' | 'wait' | 'failed' }
 /** id: what the player reads, usual seconds (medians of 51 full runs, 2-3 December). */
 const STEPS: Record<Art, [string, number]> = {
@@ -74,12 +77,14 @@ const STEPS: Record<Art, [string, number]> = {
   backup: ['Backing up your save', 2], layout: ["Re-arranging your town's layout", 1], position: ['Moving your character into position', 1],
   restore: ['Putting your old save back', 2], start: ['Starting the game', 16], load: ['Loading your town', 3], view: ['Lining up the view', 14],
   aim: ['Aiming', 3], launch: ['Launching', 2], harvest: ['Harvesting', 25], read: ['Reading what came in', 6],
+  buy: ['Buying and building', 2],
 };
 const PLANS: Record<Job['kind'], Art[]> = {
   harvest: ['save', 'close', 'backup', 'layout', 'position', 'start', 'load', 'view', 'aim', 'launch', 'harvest', 'read'],
   now: ['save', 'close', 'search', 'backup', 'layout', 'position', 'start', 'load', 'view', 'aim', 'launch', 'harvest', 'read'],
   apply: ['save', 'close', 'backup', 'layout', 'start', 'load'],
   restore: ['close', 'backup', 'restore', 'start', 'load'],
+  buy: ['save', 'close', 'backup', 'buy', 'start', 'load'],
 };
 /** A finished step of the helper's -> the stage it belongs to. */
 const STAGE_OF: Record<string, Art> = {
@@ -93,7 +98,13 @@ const STAGE_OF: Record<string, Art> = {
 };
 /** The last step of each stage: once it is done, the next stage has begun. */
 const ENDS = new Set(['read the save', 'save and quit', 'quit the game', 'copy the save', 'plan', 'back up the save folder', 'cloud check and backup', 're-check before replacing',
-  'write the save', 'write the launch', 'restore', 'main menu', 'town loaded', 'town matches the plan', 'worker order', 'aim', 'aim preview', 'launch', 'summary', 'save after the harvest']);
+  'write the save', 'write the launch', 'purchases in the game', 'restore', 'main menu', 'town loaded', 'town matches the plan', 'worker order', 'aim', 'aim preview', 'launch', 'summary', 'save after the harvest']);
+
+/** A buy job (helper/jobs.py start_buy) reports the apply steps: building and writing the save is its buying stage, and
+ *  its last step, the memory check, belongs to loading the town. */
+const STAGE_OF_BUY: Record<string, Art> = {
+  'build the new save': 'buy', 're-check before replacing': 'buy', 'write the save': 'buy', 'purchases in the game': 'load',
+};
 
 type JobLike = Pick<Job, 'kind' | 'status' | 'steps'> & Partial<Pick<Job, 'plan' | 'now'>>;
 
@@ -101,13 +112,14 @@ type JobLike = Pick<Job, 'kind' | 'status' | 'steps'> & Partial<Pick<Job, 'plan'
 export function stagesOf(job: JobLike): Stage[] {
   const plan = job.plan?.length ? job.plan : (PLANS[job.kind] ?? []).map((id) => ({ id: id as string, text: STEPS[id][0], secs: STEPS[id][1] }));
   const at = (id: string | undefined) => plan.findIndex((p) => p.id === id);
+  const stage = (name: string): Art | undefined => (job.kind === 'buy' ? STAGE_OF_BUY[name] : undefined) ?? STAGE_OF[name];
   let now = plan.length;
   if (job.status !== 'done') {
     const failed = job.steps.find((s) => s.ok === false);
-    const done = job.steps.filter((s) => s.ok === true && at(STAGE_OF[s.name]) >= 0);
-    const last = done.reduce((m, s) => Math.max(m, at(STAGE_OF[s.name]) + (ENDS.has(s.name) ? 1 : 0)), 0);
+    const done = job.steps.filter((s) => s.ok === true && at(stage(s.name)) >= 0);
+    const last = done.reduce((m, s) => Math.max(m, at(stage(s.name)) + (ENDS.has(s.name) ? 1 : 0)), 0);
     now = Math.min(plan.length - 1, job.now && at(job.now.id) >= 0 ? at(job.now.id)
-      : failed && at(STAGE_OF[failed.name]) >= 0 ? at(STAGE_OF[failed.name]) : last);
+      : failed && at(stage(failed.name)) >= 0 ? at(stage(failed.name)) : last);
   }
   return plan.map((p, i) => ({ id: p.id, title: p.text, secs: p.secs, state: i < now ? 'done' : i > now ? 'wait' : job.status === 'failed' ? 'failed' : 'now' }));
 }

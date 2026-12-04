@@ -78,7 +78,7 @@ describe('the helper calls', () => {
 
   it('the demo helper offers every control and flips its own switch (off until turned on)', async () => {
     const h = mockHelper(() => null);
-    expect((await h.status()).controls).toEqual({ new_layout: true, auto_harvest: true, video: false });
+    expect((await h.status()).controls).toEqual({ new_layout: true, auto_harvest: true, video: false, buy: true });
     expect((await h.autoHarvest()).on).toBe(false);
     expect((await h.setAutoHarvest(true)).on).toBe(true);
     expect((await h.setAutoHarvest(false)).on).toBe(false);

@@ -63,9 +63,14 @@ if (save) {
   await page.click('.demo-actions button'); // the walk-through starts the search
 }
 await page.waitForSelector('.proposal-view', { timeout: 300000 });
+const tResult = Date.now();
 res.headline = (await page.textContent('.proposal-title h1'))?.replace(/\s+/g, ' ').trim();
 res.firstTab = await page.evaluate(() => document.querySelector('.proposal-view [role=tab][aria-selected=true]')?.textContent?.trim());
-await page.waitForSelector('.tally', { timeout: 120000 });
+await page.waitForSelector('.tally', { timeout: 300000 }).then(() => { res.counterAfterMs = Date.now() - tResult; }).catch(async (e) => {
+  res.stage = (await page.textContent('.proposal-view .stage').catch(() => ''))?.replace(/\s+/g, ' ').slice(0, 300);
+  res.errors = errors; console.log(JSON.stringify(res, null, 1));
+  await shot('0-no-counter'); throw e;
+});
 await page.waitForTimeout(1500);
 res.partWay = await tally();
 await overflow('replay');

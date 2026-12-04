@@ -2,6 +2,7 @@
 the auto-harvest switch in the site's top bar, all through the helper on the game PC).
 
     capabilities(game)       which controls this helper offers (GET /api/status "controls"); the site shows only those
+                             ("buy": POST /api/buy and /api/buy/check, helper/jobs.py start_buy / check_buy)
     start_new_layout(game)   POST /api/newlayout: helper/now.py with a search (pause-menu save + quit, search a layout
                              on that save with tools/layout_now.py, write it, start the game, harvest), as
                              scripts/br-now.sh --search does. Only where the search can run (a source checkout).
@@ -41,7 +42,7 @@ def capabilities(game):
     from . import pause
     auto = getattr(game, "auto", None)
     return {"new_layout": can_search(game), "auto_harvest": auto is not None and auto.unsupported() is None,
-            "video": True, "report": True, "done_escape": pause.can_signal(game)}
+            "video": True, "report": True, "done_escape": pause.can_signal(game), "buy": hasattr(game, "start_buy")}
 
 
 # ------------------------------------------------------------------------------------------------ new layout

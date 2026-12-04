@@ -1379,6 +1379,15 @@ public static class BxpAgent {
     var ids = new List<int>();
     foreach (var x in blds) ids.Add(I(MemRead(x + L("BuildingInst_Id"), 4), 0));
     ids.Sort(); r["building_ids"] = ids;
+    // each building as the game holds it, "id,type,upgradeLvl,state" (a purchase's check after the game loads the save)
+    var info = new List<string>();
+    int kSz = L("BuildingInst_size");
+    foreach (var x in blds) {
+      var bx = MemRead(x, kSz);
+      info.Add(I(bx, L("BuildingInst_Id")) + "," + I(bx, L("BuildingInst_Type")) + "," + I(bx, L("BuildingInst_UpgradeLvl"))
+               + "," + I(bx, L("BuildingInst_CurState")));
+    }
+    r["building_info"] = info;
     r["read_ms"] = sw.Elapsed.TotalMilliseconds;
     if (MemL.ContainsKey("ntf_hierarchy")) {   // positions (a layout without the native offsets: an older helper)
       var sw2 = Stopwatch.StartNew();

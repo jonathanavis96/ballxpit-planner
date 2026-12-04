@@ -552,6 +552,10 @@ export interface BuyRow {
   parts?: string[];
   upgraded?: number[];
   tile_type?: string;
+  /** A group of upgrades (key "upgrades:<type>:<lvl>"): its buildings in order, how many, where; cost is each one's. */
+  ids?: number[];
+  count?: number;
+  ats?: [number, number][];
   /** Values by need: the full plan's hours after this purchase (its cost paid from the stock), and the hours it saves. */
   plan_h?: number;
   plan_saved_h?: number | null;
@@ -584,6 +588,12 @@ export interface BuyStep {
   harvests: number | null; at_h: number; why: string; stock_after: Record<string, number>; value_after: number;
   place: [number, number, number] | null; places: [number, number, number, number][] | null; moves: Move[] | null; staff: string | null;
   chunk: [number, number] | null;
+  /** A replacement step: the tiles it takes down on the town after the steps before it (null: none / an older engine). */
+  dismantles?: number[] | null;
+  /** A land step: its fill re-scored after the steps before it (each plot bought raises the next one's price). */
+  fill?: { type: string; name: string; at: [number, number, number]; gain_h: number; cost: ResourceMap }[] | null;
+  /** The row as the order re-scored it after the steps before it: what this step buys (newer engines). */
+  row?: BuyRow | null;
   /** Its moves in the game's order on the town before it (engine-rs order.rs step_order: removals gone, bought land owned,
    *  a blocker parked and put down later), replay-checked. */
   order?: { ok: boolean; steps: { step: number; id: number; from: [number, number, number]; to: [number, number, number]; turns: number; parking: boolean }[]; error: string | null; shortest?: boolean } | null;

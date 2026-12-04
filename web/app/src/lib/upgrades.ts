@@ -24,6 +24,23 @@ export function nextEffect(type: string, storedLvl: number): string {
   return b1 != null && b1 !== b0 ? `Ability ${b1} (now ${b0 ?? 0})` : '';
 }
 
+const mins = (secs: number | null | undefined) => `${+((secs ?? 0) / 60).toFixed(1)} min`;
+/** What the next level gives, in a few words for Buy next's one-line rows (4 Dec: "too much text"), the stored level as
+ *  nextEffect's: "Holds 5 (now 3), regrows every 6 min (now 8)". Empty at the top level or with nothing to say. */
+export function nextGives(type: string, storedLvl: number): string {
+  const d = bdef(type);
+  if (!d || storedLvl < 0) return '';
+  const next = storedLvl + 1;
+  if (next >= d.maxLevel) return '';
+  if (d.statBonus) return `+${d.bonusAmt[next]} ${STAT_NAME[d.statBonus] ?? d.statBonus} for everyone (now +${d.bonusAmt[storedLvl]})`;
+  if (d.statScaling) return `${STAT_NAME[d.statScaling] ?? d.statScaling} scaling one grade up`;
+  if (d.workstation && d.harvestKind === 'workstation') {
+    return `Takes ${d.strength[next]} every ${mins(d.taskSecs[next])} (now ${d.strength[storedLvl]} every ${mins(d.taskSecs[storedLvl])})`;
+  }
+  if (d.resource) return `Holds ${d.capacity[next]} (now ${d.capacity[storedLvl]}), regrows every ${mins(d.taskSecs[next])} (now ${mins(d.taskSecs[storedLvl])})`;
+  return nextEffect(type, storedLvl);
+}
+
 export function upgradeRows(town: Town): UpgradeRow[] {
   const have = town.resources;
   return town.buildings.map((b): UpgradeRow => {

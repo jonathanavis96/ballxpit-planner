@@ -35,11 +35,12 @@ from .config import HOME_DIR, ROOT, backup_dir, menu_opts
 from .host import HostError, sha1_bytes, wait_until
 
 sys.path.insert(0, os.path.join(ROOT, "tools"))
+import save_buy  # noqa: E402
 import save_layout  # noqa: E402
 
 JOBS_DIR = os.path.join(HOME_DIR, "jobs")  # job logs and screenshots (next to the .exe when packaged)
 RESTORE_FILES = ("meta1.yankai", "meta1_backup.yankai", "saveslotinfo.balls")
-HELPER_FILES = {"SHA1SUMS.txt", "plan.json", "note.txt", "meta1.new.yankai"}  # written by the helper, not the game
+HELPER_FILES = {"SHA1SUMS.txt", "plan.json", "note.txt", "meta1.new.yankai", "buys.json"}  # written by the helper, not the game
 ID_RE = re.compile(r"^[0-9A-Za-z_-]+$")
 SKIP_SPLASH_AT = (0.86, 0.83)  # window fractions (2200, 1200 of 2560 x 1440): rock background, no menu button
 # the main menu seen (its buttons drawn bright) -> the Continue click: was 1000 ms; 500 is still well after the menu's
@@ -253,6 +254,60 @@ def validate_plan(plan):
     return save_layout.load_plan(plan)
 
 
+def validate_buys(buys):
+    """The page's purchases (tools/save_buy.py's items): a non-empty list of objects with a known kind. The rules
+    themselves (prices, stock, places) are save_buy's, on the save as it is when the job writes."""
+    if isinstance(buys, dict):
+        buys = buys.get("buys")
+    if not isinstance(buys, list) or not buys:
+        raise save_layout.SaveError("buys must be a non-empty list of purchases")
+    if len(buys) > 200:
+        raise save_layout.SaveError("too many purchases in one go")
+    def is_int(v):
+        return isinstance(v, int) and not isinstance(v, bool)
+
+    def ints(v, n):
+        return isinstance(v, list) and len(v) in n and all(is_int(x) for x in v)
+
+    for it in buys:
+        if not isinstance(it, dict) or it.get("kind") not in ("upgrade", "build", "land", "dismantle", "move"):
+            raise save_layout.SaveError(f"bad purchase {str(it)[:80]}: kind must be upgrade, build, land, dismantle or move")
+        # the shape of each field, so a hand-made request is refused here, before the game is touched (review of #180)
+        k, bad = it["kind"], None
+        if k in ("upgrade", "dismantle", "move") and not is_int(it.get("id")):
+            bad = "id must be a whole number"
+        elif k == "build" and (not isinstance(it.get("type"), str) or not ints(it.get("place"), (2, 3))):
+            bad = "a build needs a type name and a place [x, y] or [x, y, rotation]"
+        elif k == "build" and it.get("to_level") is not None and not is_int(it.get("to_level")):
+            bad = "to_level must be a whole number"
+        elif k == "land" and not ints(it.get("chunk"), (2,)):
+            bad = "a plot needs a chunk [x, y]"
+        elif k == "move" and not ints(it.get("to"), (2, 3)):
+            bad = "a move needs to [x, y] or [x, y, rotation]"
+        elif it.get("cost") is not None and not (isinstance(it["cost"], dict) and all(
+                isinstance(c, str) and isinstance(v, (int, float)) and not isinstance(v, bool) for c, v in it["cost"].items())):
+            bad = "cost must map resource names to numbers"
+        if bad:
+            raise save_layout.SaveError(f"bad purchase {str(it)[:80]}: {bad}")
+    return buys
+
+
+def fmt_cost(c):
+    names = {"kGold": "gold", "kWheat": "wheat", "kWood": "wood", "kStone": "stone", "kGem": "gems"}
+    return ", ".join(f"{v:,} {names.get(k, k)}" for k, v in c.items() if v) or "nothing"
+
+
+def buy_steps_json(steps):
+    """save_buy's steps for the page: what each purchase is, its price and the stock left after it."""
+    out = []
+    for s in steps:
+        e = {k: s[k] for k in ("kind", "id", "type", "place", "chunk", "level", "to", "cost", "stock_after", "item")
+             if k in s}  # item: the request's purchase (1-based) this step belongs to (a build to level 3 is 3 steps)
+        e["label"] = save_buy.describe(s)
+        out.append(e)
+    return out
+
+
 def _local_agent():
     from .agent import local_agent_host
     return local_agent_host()
@@ -412,6 +467,24 @@ class Game:
         return {"ok": True, "save_sha1": sha1_bytes(data), "n_buildings": rep["n_buildings"],
                 "moved": [{"id": b, "type": t, "from": list(a), "to": list(z)} for b, t, a, z in rep["moved"]]}
 
+    def check_buy(self, buys, plan=None):
+        """POST /api/buy/check: the purchases (and the layout moves that make room, plan) checked on the save as it is on
+        disk now, nothing written. The job checks again on the save the game writes when it quits."""
+        try:
+            buys = validate_buys(buys)
+            target, types = validate_plan(plan) if plan is not None else (None, None)
+        except save_layout.SaveError as e:
+            return {"ok": False, "refused": str(e)}
+        data = self.read_save()
+        try:
+            if target is not None:
+                data, _ = save_layout.build(data, target, types)
+            _, rep = save_buy.build(data, buys)
+        except save_layout.SaveError as e:
+            return {"ok": False, "refused": str(e), "save_sha1": sha1_bytes(data)}
+        return {"ok": True, "save_sha1": sha1_bytes(data), "steps": buy_steps_json(rep["steps"]), "cost": rep["cost"],
+                "stock_before": rep["stock_before"], "stock_after": rep["stock_after"]}
+
     def backups(self):
         out = []
         if not os.path.isdir(self.backup_dir):
@@ -496,6 +569,17 @@ class Game:
         target, types = validate_plan(plan)  # bad plans are rejected before anything is touched
         return self.start("apply", lambda job: self.on_screen(
             job, lambda g: g.run_apply(job, plan, target, types, relaunch, done_escape=done_escape)), {"relaunch": relaunch})
+
+    def start_buy(self, buys, plan=None, relaunch=True, done_escape=False):
+        """POST /api/buy: the game saves and quits, the purchases (and the moves that make room for them, plan) are
+        written into the save in one go as the game itself writes them (tools/save_buy.py), and the game is started
+        again with the town as bought. Bad requests are refused before anything is touched."""
+        buys = validate_buys(buys)
+        target, types = validate_plan(plan) if plan is not None else (None, None)
+        return self.start("buy", lambda job: self.on_screen(
+            job, lambda g: g.run_apply(job, plan, target, types, relaunch, done_escape=done_escape, buys=buys),
+            remote=True),
+            {"relaunch": relaunch, "buys": len(buys)})
 
     def screen_options(self, g, o):
         """The options of a harvest on on_screen's Game: a player's own PC (harvest.player_options), or remote mode's ssh
@@ -757,13 +841,15 @@ class Game:
 
     # apply
     def run_apply(self, job, plan, target, types, relaunch, launch=None, order=None, done_escape=False,
-                  staff=None, planned=()):
+                  staff=None, planned=(), buys=None):
         """launch: (x_world, (ax, ay)) to write into LastHarvestX / LastHarvestAim too (the harvest job), or None.
         order: CharType names to launch first, written into CharWorkerOrder (the harvest job), or None.
-        staff: {building id: CharType name or None} to write too (the harvest job), or None; planned: ids not built yet."""
+        staff: {building id: CharType name or None} to write too (the harvest job), or None; planned: ids not built yet.
+        target None: no layout (a purchase only). buys: purchases (tools/save_buy.py items) written in the same go, after
+        the layout, or None."""
         h = self.host
         meta = self.save_path()
-        job.result["moves_planned"] = len(target)
+        job.result["moves_planned"] = len(target or {})
         self.step_quit(job, save_first=True)
         self.step_closed(job)                                                   # 1
         prep, self.prepared = getattr(self, "prepared", None), None  # done beside a search (helper/now.py)
@@ -780,10 +866,35 @@ class Game:
             job.fail("back up the save folder", "meta1.yankai changed during the backup")
         with open(os.path.join(local, "meta1.yankai"), "rb") as f:             # 4
             data = f.read()
-        try:
-            new, rep = save_layout.build(data, target, types, launch, order, planned=planned, staff=staff)
-        except save_layout.SaveError as e:
-            job.fail("build the new save", f"tools/save_layout.py refused the plan: {e}")
+        def refused(msg):
+            # a purchase refused on the save as the game just wrote it (the stock changed since the page's check, say):
+            # nothing was written, so the game is started again before the job says why (review of #180)
+            if buys and relaunch:
+                msg += "; nothing was written"
+                try:
+                    self.step_relaunch(job)
+                    msg += " and the game was started again"
+                except Exception:  # its own failure is on the job's steps; the refusal is what the job reports
+                    msg += " (starting the game again failed: see that step)"
+            job.fail("build the new save", msg)
+
+        if target is not None:
+            try:
+                new, rep = save_layout.build(data, target, types, launch, order, planned=planned, staff=staff)
+            except save_layout.SaveError as e:
+                refused(f"tools/save_layout.py refused the plan: {e}")
+        else:
+            new, rep = data, {"moved": [], "n_buildings": len(save_layout.buildings(save_layout.parse(data))),
+                              "launch": None, "order": None}
+        brep = None
+        if buys:
+            try:
+                new, brep = save_buy.build(new, buys)
+            except save_layout.SaveError as e:
+                refused(f"tools/save_buy.py refused the purchases: {e}")
+            job.result["bought"] = buy_steps_json(brep["steps"])
+            job.result.update({"cost": brep["cost"], "stock_before": brep["stock_before"],
+                               "stock_after": brep["stock_after"]})
         job.doing("layout" if rep["moved"] or not launch else "position")
         with open(os.path.join(local, "meta1.new.yankai"), "wb") as f:
             f.write(new)
@@ -792,8 +903,11 @@ class Game:
         with open(os.path.join(local, "note.txt"), "w") as f:
             f.write(f"before writing a layout ({len(rep['moved'])} buildings moved"
                     f"{', and the harvest launch' if launch else ''}{', and the worker order' if order else ''}"
-                    f"{', and who works where' if staff else ''}), "
-                    f"job {job.id}\n")
+                    f"{', and who works where' if staff else ''}"
+                    f"{', and ' + str(len(brep['steps'])) + ' purchases' if brep else ''}), job {job.id}\n")
+        if buys:
+            with open(os.path.join(local, "buys.json"), "w") as f:
+                json.dump(buys, f)
         new_sha = sha1_bytes(new)
         job.result.update({"moved": [{"id": b, "type": t, "from": list(a), "to": list(z)}
                                      for b, t, a, z in rep["moved"]], "old_sha1": local_sha, "new_sha1": new_sha})
@@ -808,7 +922,10 @@ class Game:
                                         f"{rep['launch']['to']['angle_deg']:.3f} degrees" if rep.get("launch") else "")
                                      + (f"; worker order {rep['order']['to']}" if rep.get("order") else "")
                                      + (f"; workers {save_layout.staffing_text(rep['staff'])}" if rep.get("staff") else "")
-                                     + f"; verified by tools/save_layout.py; new sha1 {new_sha}")
+                                     + (f"; bought: {'; '.join(save_buy.describe(s) for s in brep['steps'])} for "
+                                        f"{fmt_cost(brep['cost'])}" if brep else "")
+                                     + f"; verified by tools/save_layout.py{' and tools/save_buy.py' if brep else ''}; "
+                                       f"new sha1 {new_sha}")
         if h.game_running():                                                    # 5
             job.fail("re-check before replacing", f"the game was started meanwhile; nothing replaced (backup {bid})")
         if h.sha1(meta) != local_sha:
@@ -830,9 +947,44 @@ class Game:
                                  f"the game wrote it; backup {bid}")
         if relaunch:                                                            # 7
             self.step_relaunch(job, expect=save_layout.current_layout(save_layout.parse(new)))
+            if brep:
+                self.step_bought(job, brep)
             if done_escape:
                 from . import pause
                 pause.done_signal(self, job)
+
+    def step_bought(self, job, brep):
+        """After the game loaded the written save: its memory (read-only, helper/memtrace.probe) holds every new
+        building (its Id, type and state) and every upgrade (kUpgrading). The first difference fails the job: the
+        backup is kept. Plots are not in the memory read; the save read back holds them."""
+        h = self.host
+        name = "purchases in the game"
+        if not getattr(h, "agent", False):
+            job.ok(name, "not read from the game's memory (no job agent here); the save read back holds them")
+            return
+        try:
+            from . import memtrace  # not in the small helper build
+            pr = memtrace.probe(h)
+        except Exception as e:
+            job.ok(name, f"the game's memory was not read ({e}); the save read back holds them")
+            return
+        if pr.get("town") or pr.get("building_info") is None:
+            job.ok(name, f"the town was not read from memory ({pr.get('town') or 'an older agent'}); the save read "
+                         "back holds them")
+            return
+        info = {}
+        for ln in pr["building_info"]:
+            i, t, lvl, st = (int(v) for v in ln.split(","))
+            info[i] = (t, lvl, st)
+        wrong = [f"building {i}: the game holds {info.get(int(i))}, the save was written with {tuple(want)}"
+                 for i, want in brep["final"].items() if info.get(int(i)) != tuple(want)]
+        wrong += [f"taken-down tile {i} is still in the game" for i in brep.get("gone_ids", []) if i in info]
+        job.result["bought_in_game"] = not wrong
+        if wrong:
+            job.fail(name, "the game did not load what was written: " + "; ".join(wrong[:3]))
+        n = len(brep["final"]) + len(brep.get("gone_ids", []))
+        job.ok(name, f"the game's memory holds every building the purchases touched as written ({n}; "
+                     f"{len(info)} buildings read)" if n else "plots only: the save read back holds them")
 
     # restore
     def run_restore(self, job, bid, relaunch):

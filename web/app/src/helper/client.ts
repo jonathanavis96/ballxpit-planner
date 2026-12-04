@@ -4,6 +4,8 @@
 
 import type { Plan } from '../engine/types';
 import { engine } from '../engine';
+import type { BuyRequest } from '../lib/autobuy';
+import { buyCheckOf, BUY_STEPS, mockStock } from '../lib/autobuyDemo';
 import demoForecast from '../data/demo-forecast.json';
 
 // the demo town's own launch (its save's LastHarvestX / LastHarvestAim, as the helper prints it: x, atan2 of the aim)
@@ -49,7 +51,19 @@ export interface HelperControls {
   report?: boolean;
   /** the helper presses Escape (the game's pause menu) when a run is finished */
   done_escape?: boolean;
+  /** Buy next's purchases with the player's own resources (POST /api/buy/check, /api/buy) */
+  buy?: boolean;
 }
+/** One step of the helper's own check of a purchase list, on the save on disk (POST /api/buy/check). */
+export interface BuyCheckStep {
+  kind: 'upgrade' | 'build' | 'land' | string; id?: number; type?: string; place?: number[]; chunk?: number[]; level?: number;
+  to?: number[]; cost: Record<string, number>; stock_after: Record<string, number>;
+  /** The request's purchase (1-based) this step belongs to: a tile built to level 3 is a build and two upgrades. */
+  item?: number;
+}
+export type BuyCheck =
+  | { ok: true; steps: BuyCheckStep[]; cost: Record<string, number>; stock_before: Record<string, number>; stock_after: Record<string, number> }
+  | { ok: false; refused: string };
 /** The self-update as the helper reports it. `active` false: a run from source, which never updates itself. */
 export interface HelperUpdate {
   version: string; active: boolean; auto: boolean; phase: 'idle' | 'checking' | 'downloading' | 'ready' | 'restarting' | string;
@@ -73,8 +87,8 @@ export interface JobStep { name: string; ok: boolean | null; detail: string; at?
 /** One resource in the harvest job's forecast (tools/harvest_sim.forecast: 64 seeded runs). */
 export interface ForecastRange { median: number; p10: number; p90: number }
 export interface Job {
-  /** 'now': New layout + harvest (search, write, harvest: helper/now.py) */
-  id: string; kind: 'apply' | 'restore' | 'harvest' | 'now'; status: 'running' | 'done' | 'failed'; steps: JobStep[]; log: string[];
+  /** 'now': New layout + harvest (search, write, harvest: helper/now.py); 'buy': Buy next's purchases */
+  id: string; kind: 'apply' | 'restore' | 'harvest' | 'now' | 'buy'; status: 'running' | 'done' | 'failed'; steps: JobStep[]; log: string[];
   result?: {
     backup?: string; moved?: unknown[]; written?: boolean; restored?: string; pre_restore_backup?: string;
     /** the job replaced at least one save file (a restore that failed part way included) */
@@ -130,6 +144,11 @@ export interface Helper {
   /** Turn it on or off (POST /api/autoharvest); the helper keeps the choice. HelperError 'busy' (409) when it cannot
    *  run on that helper (its message says why). */
   setAutoHarvest(on: boolean): Promise<AutoHarvestStatus>;
+  /** The helper's own check of a purchase list on the save on disk (POST /api/buy/check): the steps, their costs and
+   *  the stock before and after, or why not. Only when status().controls.buy. */
+  buyCheck?(req: BuyRequest): Promise<BuyCheck>;
+  /** Buy the list in order with the player's own resources (POST /api/buy): resolves to the job's id (kind 'buy'). */
+  buy?(req: BuyRequest): Promise<string>;
   /** Show the panel on top of the game or not (POST /api/overlay); offered only when the status carries `overlay`. */
   setOverlay?(on: boolean): Promise<{ overlay: boolean }>;
   /** The fixed frame time's switch and the site's frame rate (POST /api/fixedframe, either); offered with `fixed_frame`. */
@@ -312,6 +331,8 @@ export function realHelper(token: string, base = HELPER_URL): Helper {
     },
     autoHarvest: () => json('/api/autoharvest', { signal: AbortSignal.timeout(POLL_TIMEOUT_MS) }),
     setAutoHarvest: (on) => post('/api/autoharvest', { on }),
+    buyCheck: (req) => post('/api/buy/check', req),
+    buy: async (req) => (await post<{ job: string }>('/api/buy', req)).job,
     setOverlay: (on) => post('/api/overlay', { on }),
     setFixedFrame: (change) => post('/api/fixedframe', change),
     video: async (id) => URL.createObjectURL(await (await req(`/api/job/${encodeURIComponent(id)}/video`)).blob()),
@@ -411,7 +432,7 @@ export function mockHelper(bytes: () => Uint8Array | null, fallback?: () => Prom
     mock: true,
     status: async () => ({ version: 'demo', mode: 'local', game_running: true, cpu: true, save_path: 'C:\\Users\\you\\AppData\\LocalLow\\Kenny Sun\\BALL x PIT\\meta1.yankai',
       save_mtime: 1796203124, save_sha1: 'demo', cloud_synced: true, backups: backups.length, job: null,
-      controls: { new_layout: true, auto_harvest: true, video: false } }),
+      controls: { new_layout: true, auto_harvest: true, video: false, buy: true } }),
     // a plausible busy PC while a search runs: wanders around 70-95 %
     cpu: async () => ({ percent: Math.round((82 + 12 * Math.sin(Date.now() / 1700) + 4 * Math.sin(Date.now() / 530)) * 10) / 10, cores: 8, at: Date.now() / 1000 }),
     save: async () => { const b = bytes() ?? (fallback ? await fallback() : null); if (!b) throw new HelperError('No save in the demo yet.', 'other'); return b; },
@@ -437,6 +458,13 @@ export function mockHelper(bytes: () => Uint8Array | null, fallback?: () => Prom
       const n = plan.final.filter((f) => !f.planned).length;
       return start('harvest', HARVEST_STEPS.map(([name, d]) => [name, d.replace('{ts}', id).replace('{n}', String(n)).replace('{moved}', String(c?.changes.length ?? 0))]),
         HARVEST_STEPS.map((x) => x[2]));
+    },
+    buyCheck: async (req) => buyCheckOf(req, mockStock()),
+    buy: async (req) => {
+      const c = buyCheckOf(req, mockStock());
+      if (!c.ok) throw new HelperError(`The helper said: ${c.refused}`, 'other');
+      const steps = BUY_STEPS(req);
+      return start('buy', steps, steps.map(() => 900));
     },
     newLayout: async () => start('now', NEW_LAYOUT_STEPS.map(([n, d]) => [n, d]), NEW_LAYOUT_STEPS.map((x) => x[2])),
     video: async () => { throw new HelperError('The demo records no video.', 'other'); },

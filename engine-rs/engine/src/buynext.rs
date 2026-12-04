@@ -590,6 +590,13 @@ pub struct BuyStep {
     pub moves: Option<Vec<Move>>,
     pub staff: Option<String>,
     pub chunk: Option<(i64, i64)>,
+    /// A replacement step: the tiles it takes down on the town after the steps before it (its own, re-scored row's).
+    pub dismantles: Option<Vec<i64>>,
+    /// A land step: its fill re-scored on the town after the steps before it (the plot's price rises with each plot bought).
+    pub fill: Option<Vec<FillItem>>,
+    /// The row as the order re-scored it on the town after the steps before it: what this step buys (its targets, spots,
+    /// moves, take-downs and fill), so a buyer never takes them from the ranked row.
+    pub row: Option<BuyRow>,
     pub also: Vec<Also>,
     /// the step in the game, in order: its moves ordered and replay-checked on the town before it (order::step_order:
     /// what it removes gone, the land it buys owned), parking a blocker when two want each other's cells
@@ -603,6 +610,9 @@ impl BuyStep {
             "payback_h": opt_f(self.payback_h), "wait_h": self.wait_h, "harvests": self.harvests, "at_h": self.at_h, "why": self.why,
             "stock_after": resmap_json(&self.stock_after), "value_after": self.value_after, "place": self.place, "places": self.places,
             "moves": self.moves.as_ref().map(|m| moves_json(m)), "staff": self.staff, "chunk": self.chunk.map(|c| json!([c.0, c.1])),
+            "dismantles": self.dismantles,
+            "row": self.row.as_ref().map(|r| r.to_json()),
+            "fill": self.fill.as_ref().map(|v| v.iter().map(|f| json!({"type": f.ty, "name": f.name, "at": f.at, "gain_h": f.gain_h, "cost": resmap_json(&f.cost)})).collect::<Vec<_>>()),
             "order": self.order,
             "also": self.also.iter().map(|a| json!({"key": a.key, "label": a.label, "gain_h": a.gain_h, "payback_h": opt_f(a.payback_h),
                                                    "wait_h": opt_f(a.wait_h)})).collect::<Vec<_>>(),
@@ -4941,6 +4951,9 @@ async fn order(ch: &Chan, g: &G<'_>, st0: &Arc<State>, rows: &[BuyRow], results:
             moves: r.moves.clone(),
             staff: r.staff.clone().flatten(),
             chunk: r.chunk.flatten(),
+            dismantles: r.dismantles.clone(),
+            fill: r.fill.clone(),
+            row: Some(r.clone()),
             also: seen.into_iter().filter(|x| x.key != r.key).collect(),
             order: serde_json::to_value(crate::order::step_order(&g.gd, &st.town, &res.town, STEP_ORDER_MS)).ok(),
         });

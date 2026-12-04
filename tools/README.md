@@ -8,6 +8,7 @@ harvest and scores every layout; `layout.py` asks it, and the helper uses `save_
 | `odin.py`, `enums.py` | reader and writer for the save's binary format (Sirenix Odin), the game's enums |
 | `decode_save.py` | `meta1.yankai` -> JSON (buildings, chunks, characters, resources) |
 | `save_layout.py` | writes new building positions into a save, then re-reads and diffs it; refuses on any surprise |
+| `save_buy.py` | makes purchases (upgrade, new building, plot, a resource tile taken down) in a save exactly as the game writes them, then re-reads and checks it; refuses what the game would not allow |
 | `layout.py`, `economy.py`, `harvest_sim.py`, `fdlibm.py` | the layout search's command line around engine-rs (`bxp`) |
 | `upgrades_available.py`, `cards.py` | upgrade costs; card text from a level's numbers |
 | `extract_gamedata.py`, `unity_assets.py`, `native_values.py`, `native_emu.py`, `desc_params.py`, `build_addrmap.py` | read the game's data and code (see below) |

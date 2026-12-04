@@ -25,6 +25,10 @@
                                 a new in-game day: start a pit run, abandon it, back to the town, a new harvest
                                 (helper/newday.py); --look: one screenshot classified, no input
   python3 -m helper save-quit   save through the pause menu, then quit the game (nothing else)
+  python3 -m helper buy BUY.json [--plan PLAN.json] [--check] [--no-relaunch]
+                                the site's Buy / Upgrade / Buy all from the command line: save and quit the game, write
+                                the purchases (tools/save_buy.py items) and the moves that make room for them in one go,
+                                start the game, check its memory holds them; --check: only check them on the save
   python3 -m helper fixed-dt [--restore]
                                 read the running game's Time.captureDeltaTime (helper/fixeddt.py); --restore writes 0
                                 back when an earlier agent could not
@@ -59,7 +63,7 @@ def make_parser():
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("cmd", nargs="?", default="serve",
                     choices=["serve", "selftest", "status", "backups", "fake", "harvest", "now", "agent-check",
-                             "mem-probe", "fixed-dt", "harvest-check", "overlay-check", "newday", "save-quit"])
+                             "mem-probe", "fixed-dt", "harvest-check", "overlay-check", "newday", "save-quit", "buy"])
     ap.add_argument("plan", nargs="?", help="harvest: the plan file (launch_exact from tools/layout.py)")
     ap.add_argument("--keys", action="store_true", help="harvest: move the launcher with the arrow keys instead of "
                                                          "writing the launch into the save")
@@ -73,6 +77,9 @@ def make_parser():
                     "dimmed: look again until it lights, up to this many seconds (the game's clock brings the harvest "
                     "back; default 0: stop at once)")
     ap.add_argument("--no-record", action="store_true", help="harvest: no screen recording")
+    ap.add_argument("--plan", dest="buy_plan", help="buy: a layout plan (final: [{id, pos}]) written in the same go")
+    ap.add_argument("--check", action="store_true", help="buy: only check the purchases on the save, write nothing")
+    ap.add_argument("--no-relaunch", action="store_true", help="buy: leave the game closed after the write")
     ap.add_argument("--no-trim", action="store_true", help="harvest/now: keep only the untrimmed recording")
     ap.add_argument("--no-downloads", action="store_true", help="harvest/now: do not copy the trimmed recording to "
                                                                 "Downloads (both PCs, ~/bin/to-downloads)")
@@ -205,7 +212,7 @@ def main(argv=None):
         return 0
     if args.cmd in ("harvest", "now"):
         return run_harvest_cli(args)
-    if args.cmd in ("newday", "save-quit"):
+    if args.cmd in ("newday", "save-quit", "buy"):
         return run_newday_cli(args)
     if args.cmd == "agent-check":
         from os import environ
@@ -486,7 +493,18 @@ def run_newday_cli(args):
         o = newday.options({"unknown_wait": args.unknown_wait, "waste_harvest": args.waste_harvest,
                             "save": not args.no_save, "max_refresh_wait": args.max_refresh_wait,
                             "run": not args.no_run})
-        if args.cmd == "save-quit":
+        if args.cmd == "buy":
+            with open(args.plan) as f:
+                buys = json.load(f)
+            lay = None
+            if args.buy_plan:
+                with open(args.buy_plan) as f:
+                    lay = json.load(f)
+            if args.check:
+                print(json.dumps(game.check_buy(buys, lay), indent=1))
+                return 0
+            job = game.start_buy(buys, lay, relaunch=not args.no_relaunch)
+        elif args.cmd == "save-quit":
             def fn(j):
                 if game.host.game_running():
                     newday.leave_harvest_mode(game, j, o)
@@ -495,7 +513,8 @@ def run_newday_cli(args):
             fn = lambda j: newday.look_only(game, j, o)  # noqa: E731
         else:
             fn = lambda j: newday.run(game, j, o)  # noqa: E731
-        job = game.start(args.cmd, fn, dict(o, look=args.look))
+        if args.cmd != "buy":
+            job = game.start(args.cmd, fn, dict(o, look=args.look))
         print(f"{args.cmd} job {job.id}; frames and job.json in {job.dir}", flush=True)
         seen = 0
         while job.thread.is_alive() or seen < len(job.log_lines):
@@ -505,7 +524,7 @@ def run_newday_cli(args):
             seen = len(lines)
             time.sleep(0.3)
         r = job.to_json()
-        print(newday.report(job))
+        print(newday.report(job) if args.cmd != "buy" else json.dumps(job.result, indent=1, default=str))
         print(f"agent: {json.dumps(host.stats())[:400]}")
         print(f"status: {r['status']}")
         return 0 if r["status"] == "done" else 1

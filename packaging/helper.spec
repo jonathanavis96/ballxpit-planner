@@ -4,7 +4,8 @@
 # The Rust engine (engine-rs/target/release/bxp.exe, or the file BXP_ENGINE names) goes in as bin/bxp.exe with the game
 # data it reads; a build without it fails. The layout tools (harvest_sim, layout, economy, gatherer_hut) are left
 # out on purpose: the helper runs bxp itself (helper/engine.py).
-# The helper imports tools/save_layout.py (and through it odin, decode_save, enums) and reads data/buildings.json and
+# The helper imports tools/save_layout.py and tools/save_buy.py (and through them odin, decode_save, enums,
+# upgrades_available) and reads data/buildings.json and
 # data/characters.json; they are bundled and unpacked next to the program when it starts (helper/config.py ROOT).
 #
 # The harvest job (helper/harvest.py: aim, camera, dialogs, pause menu, forecast) reads the screen with NumPy, SciPy and
@@ -74,12 +75,14 @@ a = Analysis(
         (os.path.join(root, "tools", "decode_save.py"), "tools"),
         (os.path.join(root, "tools", "odin.py"), "tools"),
         (os.path.join(root, "tools", "enums.py"), "tools"),
+        (os.path.join(root, "tools", "save_buy.py"), "tools"),  # the site's Buy / Upgrade / Buy all (helper/jobs.py start_buy)
+        (os.path.join(root, "tools", "upgrades_available.py"), "tools"),  # the game's upgrade prices, for save_buy
         (os.path.join(root, "helper", "mem_layout.json"), "helper"),  # where the agent reads the game's aim (helper/aimread.py)
     ] + [(os.path.join(root, "helper", "agent", f), os.path.join("helper", "agent"))  # helper/agent.py AGENT_DIR: the
          for f in ("BxpAgent.cs", "agent.ps1", "relay.ps1")]                          # screen agent a local job starts
       + harvest_datas,
     hiddenimports=["helper", "helper.harvest_check", "helper.config", "helper.host", "helper.jobs", "helper.server", "helper.fakehost", "helper.window", "helper.tray", "helper.autostart", "helper.engine", "helper.overlay", "helper.steps", "helper.agent", "helper.autoharvest", "helper.autoharvest_player", "helper.gameart", "helper.gamemodels", "helper.gamescene", "helper.gameeffects", "helper.live", "helper.update", "helper.ed25519",
-                   "save_layout", "decode_save", "odin", "enums"]
+                   "save_layout", "decode_save", "odin", "enums", "save_buy", "upgrades_available"]
                   + (["helper.harvest", "helper.aimread", "helper.aimwrite", "helper.memcheck", "helper.memtrace", "helper.agent", "helper.now", "helper.pause", "helper.recording"] + HARVEST_TOOLS
                      if harvest else []),
     excludes=["tkinter", "matplotlib", "pytest", "IPython"] + PYTHON_ENGINE

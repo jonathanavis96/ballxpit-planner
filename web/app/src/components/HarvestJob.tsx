@@ -97,10 +97,10 @@ export function HarvestJob({ h, job, loaded, title }: { h: Helper | null; job: J
           <p class="hint">Forecast: the simulator's median over 64 runs from the save before the launch, at the launch
             the game recorded. Actual: the save after the harvest minus the save before.{h?.mock ? ' The demo\'s numbers are made up.' : ''}</p>
         </>
-      ) : job.status === 'done' ? <p class="muted">The helper did not report a forecast for this harvest.</p> : null}
+      ) : job.status === 'done' && job.kind !== 'buy' ? <p class="muted">The helper did not report a forecast for this harvest.</p> : null}
       {rl ? <p class="muted">The game recorded the launch {rl.dx_tiles >= 0 ? '+' : '−'}{Math.abs(rl.dx_tiles).toFixed(3)} tile and {rl.dangle >= 0 ? '+' : '−'}{Math.abs(rl.dangle).toFixed(2)}° from the plan.</p> : null}
       <Recording key={job.id} h={h} job={job} />
-      {job.status === 'done' && loaded ? <p class="ok" role="status">Loaded the save the game wrote after the harvest, so every sheet shows it.</p> : null}
+      {job.status === 'done' && loaded ? <p class="ok" role="status">Loaded the save the game wrote after the {job.kind === 'buy' ? 'purchases' : 'harvest'}, so every sheet shows it.</p> : null}
       {job.status !== 'running' ? (
         <details class="hn-steps" open={job.status === 'failed'}>
           <summary>Every step and its time ({job.steps.length} steps{total != null ? `, ${fmtSecs(total)}` : ''})</summary>

@@ -58,7 +58,7 @@ export function autoShort(a: AutoHarvestStatus | null): string {
 }
 
 /** The start page's connect card, in view (already there, the link would otherwise only close the prompt). */
-function toConnect() {
+export function toConnect() {
   go('start');
   if (!demo.value) setPlayMode('auto');
   setTimeout(() => document.getElementById('m2-h')?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 60);
@@ -91,7 +91,7 @@ export function GameControls() {
   const [lost, setLost] = useState<string | null>(null);
 
   const tracked = h && helperJob.value?.h === h ? helperJob.value : null;
-  const job = tracked?.job && (tracked.job.kind === 'harvest' || tracked.job.kind === 'now') ? tracked.job : null;
+  const job = tracked?.job && (tracked.job.kind === 'harvest' || tracked.job.kind === 'now' || tracked.job.kind === 'buy') ? tracked.job : null;
   const running = starting || (!!tracked && (!tracked.job || tracked.job.status === 'running'));
 
   // a job the helper is running that this page is not following yet (started before a reload, or in another tab), or one
@@ -221,7 +221,7 @@ export function GameControls() {
       <button type="button" class={`gc-btn gc-harvest${h && !['start', 'town', 'optimise', 'apply'].includes(route.value) ? ' gc-primary' : ''}`} disabled={running} aria-haspopup="dialog" aria-expanded={open && (ask === 'harvest' || info === 'harvest')}
         onClick={() => press('harvest')}>
         <UIIcon name="harvest" size={18} />
-        <span>{!running ? 'Harvest now' : starting ? 'Starting…' : job?.kind === 'now' ? 'New layout…' : job?.kind === 'harvest' ? 'Harvesting…' : 'Helper busy…'}</span>
+        <span>{!running ? 'Harvest now' : starting ? 'Starting…' : job?.kind === 'now' ? 'New layout…' : job?.kind === 'harvest' ? 'Harvesting…' : job?.kind === 'buy' ? 'Buying…' : 'Helper busy…'}</span>
         {total != null ? <span class="gc-clock">{fmtSecs(total)}</span> : null}
       </button>
       <button type="button" class="gc-btn" disabled={running} aria-haspopup="dialog" aria-expanded={open && (ask === 'newlayout' || info === 'newlayout')} onClick={() => press('newlayout')}>
@@ -295,7 +295,7 @@ export function GameControls() {
           ) : null}
           {starting ? <p class="muted" role="status">Handing the job to the helper…</p> : null}
           {autoErr && ask === 'auto' ? <p class="error" role="alert">The helper did not say how the auto-harvest is: {autoErr} It asks again every 30 seconds.</p> : null}
-          {job && ask !== 'harvest' && ask !== 'newlayout' ? <HarvestJob h={h} job={job} loaded={!!tracked?.loaded} title={job.kind === 'now' ? 'New layout + harvest' : 'Harvest'} /> : null}
+          {job && ask !== 'harvest' && ask !== 'newlayout' ? <HarvestJob h={h} job={job} loaded={!!tracked?.loaded} title={job.kind === 'now' ? 'New layout + harvest' : job.kind === 'buy' ? 'Buying' : 'Harvest'} /> : null}
           {!job && !ask && !info && !starting && !error ? <p class="muted">Nothing running.</p> : null}
           <ErrorLine h={h} message={error} />
         </div>

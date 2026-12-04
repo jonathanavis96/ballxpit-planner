@@ -103,9 +103,9 @@ export function noIncomeWhy(t: Pick<Town, 'buildings' | 'chars'>, res: 'kWheat' 
 export function buyCostText(c: Cost): string {
   const pay: Cost = {}, back: Cost = {};
   for (const [r, v] of Object.entries(c) as [keyof Cost, number][]) { if (v > 0) pay[r] = v; else if (v < 0) back[r] = -v; }
-  const b = Object.keys(back).length ? `you get ${costText(back)} back` : '';
+  const b = Object.keys(back).length ? `${costText(back)} back` : '';
   if (b && !Object.keys(pay).length) return b;
-  return b ? `${costText(pay)}; ${b}` : costText(c);
+  return b ? `${costText(pay)} · ${b}` : costText(c);
 }
 
 /** The engine's reason for a row, in plainer words (its text is the one the Python tool prints, kept the same there). */

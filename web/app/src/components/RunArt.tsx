@@ -49,6 +49,7 @@ export function RunArt({ art }: { art: string }) {
       </div>
     );
     case 'harvest': return <div class="ra ra-bounce" aria-hidden="true"><i><BuildingIcon type="kWheatField" size={40} /></i><i><BuildingIcon type="kBoulder" size={40} /></i><span><Glyph name="ball" size={22} /></span></div>;
+    case 'buy': return <div class="ra ra-move" aria-hidden="true">{['kGold', 'kWood', 'kStone'].map((r) => <span key={r}><ResIcon res={r} size={34} /></span>)}</div>;
     case 'read': return <div class="ra ra-read" aria-hidden="true">{['kWheat', 'kWood', 'kStone', 'kGold'].map((r) => <span key={r}><ResIcon res={r} size={30} /></span>)}</div>;
     default: return <div class="ra ra-launch" aria-hidden="true">{[0, 1, 2].map((k) => <span key={k}><Glyph name="ball" size={24} /></span>)}</div>;
   }

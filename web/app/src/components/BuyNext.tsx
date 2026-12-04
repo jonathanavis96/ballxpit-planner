@@ -3,10 +3,14 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import type { BuyDetail, BuyNextProgress, BuyRow, BuyStep, Cell, Cost, MapInfo, Res } from '../engine';
 import { RES, RES_NAME } from '../lib/appdata';
+import { buyAll, buyCtx, ownedText, relaidMoves, rowBuy, type Rm, type RowBuy } from '../lib/autobuy';
+import { setDemoStock } from '../lib/autobuyDemo';
+import { nextGives } from '../lib/upgrades';
 import { buyCostText, buyPhaseText, buyTimeText, plainWhy, rankRows, requestKey, shortWhy } from '../lib/buynext';
 import { buyState, currentBuyRequest, ensureBuyNext, rankBy, stopBuyNext } from '../lib/buyStore';
 import { costText, duration, num, num1 } from '../lib/format';
-import { map, reducedMotion, town } from '../state';
+import { helperStatus, map, readyHelper, reducedMotion, town } from '../state';
+import { buyControl, BuySheet, type BuyAsk } from './BuyHelper';
 import { BuildingIcon, ResIcon, UIIcon } from './Icon';
 import { buyActions, rowStep, stepDetail, type BuyAction } from '../lib/buyActions';
 
@@ -42,16 +46,45 @@ export function BuyNextPanel() {
   // the closely checked rows; while there are none (it runs, it was stopped, none of them gains) the best rough ones
   const first = close.length ? close : rows.slice(0, STREAM);
   const rough = rows.filter((r) => !first.includes(r));
+  // buying it through the helper on the game PC (lib/autobuy): each row's button, Buy all, and the sheet that asks first
+  const h = readyHelper.value;
+  const control = buyControl(h, helperStatus.value);
+  const ctx = useMemo(() => buyCtx(t.buildings), [t]);
+  const stock = (out?.stock ?? {}) as Rm;
+  useEffect(() => { if (h?.mock && out) setDemoStock(stock); }, [h, out]);
+  const [ask, setAskRaw] = useState<BuyAsk | null>(null);
+  // each press gets a fresh sheet (key), so a finished or failed job never hides the next purchase's confirmation
+  const [press, setPress] = useState(0);
+  const setAsk = (a: BuyAsk | null) => { if (a) setPress((n) => n + 1); setAskRaw(a); };
+  const all = out && view && !prog ? buyAll(out, rows, ctx) : null;
+  const allWhy = !all ? 'When the ranking is done' : all.items.length ? null : all.stop ? `${all.stop.label}: ${all.stop.why}` : 'Nothing to buy';
+  const pressRow = (r: BuyRow, b: RowBuy) => setAsk({
+    title: b.of ? `Upgrade ${b.of.k} of ${b.of.n}` : r.label ?? r.name, items: b.items, moves: b.moves, cost: b.cost, at: ctx.at, relaid: relaidMoves(out),
+    note: b.of && b.of.k < b.of.n ? `Your resources pay for ${b.of.k} of the ${b.of.n}; the rest wait for more.` : null,
+  });
+  const pressAll = () => all && setAsk({
+    title: 'Buy all you can afford', items: all.items, moves: all.moves, cost: all.cost, at: ctx.at, relaid: relaidMoves(out),
+    note: [all.skipped ? `${all.skipped} replacement${all.skipped === 1 ? '' : 's'} left for you to do in the game.` : '',
+      all.stop ? `Stops before “${all.stop.label}”: ${all.stop.why}.` : ''].filter(Boolean).join(' ') || null,
+  });
   const item = (r: BuyRow, i: number) => (
     <BuyItem key={r.key} r={r} i={i} open={open === r.key} onToggle={() => setOpen(open === r.key ? null : r.key)}
-      detail={view?.details[r.key]} waiting={!view} mapInfo={map.value} baseCells={view?.baseCells ?? null} />
+      detail={view?.details[r.key]} waiting={!view} mapInfo={map.value} baseCells={view?.baseCells ?? null}
+      buy={rowBuy(r, stock, ctx)} onBuy={pressRow} owned={ownedText(r, t.buildings)} />
   );
   return (
     <section class="buy" aria-labelledby="buy-h" aria-busy={prog ? 'true' : 'false'}>
       <div class="rec-head">
         <h2 id="buy-h">Buy next</h2>
-        {!prog && <button type="button" class="btn btn-s" onClick={() => ensureBuyNext(true)}>{s ? 'Run again' : 'Run'}</button>}
+        <div class="buy-head-acts">
+          {!prog && <button type="button" class="btn btn-s" onClick={() => ensureBuyNext(true)}>{s ? 'Run again' : 'Run'}</button>}
+          {out && (
+            <button type="button" class="btn btn-s btn-primary buy-all" disabled={!!allWhy} title={allWhy ?? 'Buys every recommended purchase you can afford, in order, through the helper on your game PC'}
+              aria-haspopup="dialog" onClick={pressAll}>Buy all{all && all.steps.length > 0 ? <span class="buy-all-n">{all.steps.length}</span> : null}</button>
+          )}
+        </div>
       </div>
+      {ask && <BuySheet key={press} h={h} control={control} ask={ask} onClose={() => setAsk(null)} />}
       <div class="buy-by">
         <span id="buy-by-l">Rank by</span>
         <div class="seg" role="radiogroup" aria-labelledby="buy-by-l">
@@ -152,17 +185,21 @@ function Working({ p, onStop }: { p: BuyNextProgress; onStop: () => void }) {
   );
 }
 
-function BuyItem({ r, i, open, onToggle, detail, waiting, mapInfo, baseCells }: { r: BuyRow; i: number; open: boolean; onToggle: () => void; detail?: BuyDetail;
-  waiting: boolean; mapInfo: MapInfo | null; baseCells: Record<number, Cell[]> | null }) {
+function BuyItem({ r, i, open, onToggle, detail, waiting, mapInfo, baseCells, buy, onBuy, owned }: { r: BuyRow; i: number; open: boolean; onToggle: () => void; detail?: BuyDetail; owned: string | null;
+  waiting: boolean; mapInfo: MapInfo | null; baseCells: Record<number, Cell[]> | null; buy: RowBuy; onBuy: (r: BuyRow, b: RowBuy) => void }) {
   const id = `buy-d-${i}`;
   const icon = r.type ?? r.from_type ?? 'kLand';
+  // one line (4 Dec: "too much text"): an upgrade says how many you have and what its next level gives; any other row its label
+  // and its gain in a few words. The whole of it is the tooltip; the detail says the rest.
+  const title = owned ?? r.label;
+  const sub = owned && r.type && r.level != null ? nextGives(r.type, r.level - 2) : open ? shortWhy(r) : '';
   return (
     <li class={`buy-row kind-${r.kind}${open ? ' is-open' : ''}${r.unlock ? ' is-unlock' : ''}`} style={reducedMotion.value ? undefined : { animationDelay: `${Math.min(i, 12) * 40}ms` }}>
       <button type="button" class="buy-main" aria-expanded={open} aria-controls={id} onClick={onToggle}>
         <span class="rank-no">{i + 1}</span>
-        <span class="buy-what">
-          <span class="buy-label">{r.type || r.from_type ? <BuildingIcon type={icon} size={22} /> : <span class="land-glyph" aria-hidden="true" />}{r.label}{r.unlock && <span class="tag tag-kind">Unlock first</span>}</span>
-          <span class="buy-why">{shortWhy(r)}</span>
+        <span class="buy-what" title={[title, sub].filter(Boolean).join(' · ')}>
+          <span class="buy-label">{r.type || r.from_type ? <BuildingIcon type={icon} size={22} /> : <span class="land-glyph" aria-hidden="true" />}<span class="buy-title">{title}</span>{r.unlock && <span class="tag tag-kind">Unlock first</span>}</span>
+          {sub && <span class="buy-why">{sub}</span>}
         </span>
         <span class="buy-cost" title="What it costs">{buyCostText(r.cost as Cost)}</span>
         <span class="buy-gain" title="How much more your town makes an hour with it, counted in gold"><b>{signedH(r.gain_h ?? 0)}</b><small>/h</small>
@@ -170,6 +207,13 @@ function BuyItem({ r, i, open, onToggle, detail, waiting, mapInfo, baseCells }: 
         <span class="buy-pay" title="How long it takes to earn back its cost">{r.payback_h == null ? 'never' : r.payback_h <= 0 ? 'at once' : duration(r.payback_h)}<small class="narrow"> to pay back</small></span>
         <span class={`tag ${r.afford_now ? 'tag-afford' : 'tag-short'}`}>{affordText(r)}</span>
       </button>
+      <div class="buy-act">
+        {/* one line: a button that cannot be pressed says why on its face (the whole reason in its tooltip) */}
+        <button type="button" class={`btn btn-s${buy.why ? ' buy-no' : ' btn-buy'}`} disabled={!!buy.why} aria-haspopup="dialog"
+          aria-label={buy.why ? `${buy.label}: ${buy.why}` : undefined} title={buy.why ?? undefined} onClick={() => onBuy(r, buy)}>
+          {buy.why ? <span class="buy-act-why">{buy.why.charAt(0).toUpperCase() + buy.why.slice(1)}</span>
+            : buy.of && buy.of.k < buy.of.n ? `${buy.label} ${buy.of.k}/${buy.of.n}` : buy.label}</button>
+      </div>
       {open && !detail && waiting && <p class="hint buy-detail">The before and after view comes when the run ends or you press Stop.</p>}
       {open && detail && <div id={id} class="buy-detail"><Detail r={r} d={detail} mapInfo={mapInfo} baseCells={baseCells} /></div>}
     </li>
@@ -214,7 +258,7 @@ function Detail({ r, d, mapInfo, baseCells }: { r: BuyRow; d: BuyDetail; mapInfo
           {r.upgrade_gain_h !== undefined && <li>Upgrading the same tiles instead: {signedH(r.upgrade_gain_h)}/h</li>}
           {r.why && <li>{plainWhy(r.why)}</li>}
           {r.staff && <li>Worked by <b>{r.staff}</b>{r.type === 'kGoldMine' ? `: stays home from the harvest (costs ${num1(r.staff_loss_h ?? 0)}/h, the least of the idle characters)` : ' (still harvests)'}</li>}
-          {r.bounces != null && <li title="Each worker hit brings in some of it, or adds to the building work">Workers hit it {num(r.bounces)} times per harvest</li>}
+          {r.bounces != null && <li title="A worker hit: one bounce of a worker off this building in a harvest. Each one brings in some of its resource, or adds to its building work.">Worker hits per harvest: {num(r.bounces)}</li>}
           {r.kind === 'bundle' && r.parts && <li>Together: {r.parts.join('; ')}</li>}
           {r.moves && r.moves.length > 0 && !acts.some((a) => a.kind === 'move') && <li>Makes room by moving {r.moves.map((m) => `${m.name} #${m.id} to (${m.to[0]},${m.to[1]})`).join(', ')}</li>}
           {r.build_points ? <li>Workers must hit it {num(r.build_points)} times before it is finished</li> : null}

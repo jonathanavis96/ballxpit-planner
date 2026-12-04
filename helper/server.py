@@ -424,6 +424,12 @@ class Handler(BaseHTTPRequestHandler):
                 if "plan" not in body:
                     return self.error(400, "body needs a plan")
                 return self.send(200, g.check(body["plan"]))
+            if path == "/api/buy/check":  # {buys, plan?}: the purchases checked on the save as it is, nothing written
+                return self.send(200, g.check_buy(body.get("buys"), body.get("plan")))
+            if path == "/api/buy":  # {buys, plan?}: save and quit the game, write the purchases, start it again
+                job = g.start_buy(body.get("buys"), body.get("plan"), relaunch=bool(body.get("relaunch", True)),
+                                  done_escape=body.get("done_escape") is not False)
+                return self.send(202, {"job": job.id})
             if path == "/api/apply":
                 if "plan" not in body:
                     return self.error(400, "body needs a plan")

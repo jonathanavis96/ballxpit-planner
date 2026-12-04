@@ -38,8 +38,8 @@ describe('buy next words', () => {
     expect(buyTimeText({ elapsedMs: 1000, leftMs: null })).toContain('working out');
   });
   it('a refund reads as money back, not as a negative price', () => {
-    expect(buyCostText({ kGold: -950, kWheat: 2, kStone: -4 })).toBe('2 wheat; you get 950 gold, 4 stone back');
-    expect(buyCostText({ kGold: -970 })).toBe('you get 970 gold back');
+    expect(buyCostText({ kGold: -950, kWheat: 2, kStone: -4 })).toBe('2 wheat · 950 gold, 4 stone back');
+    expect(buyCostText({ kGold: -970 })).toBe('970 gold back');
     expect(buyCostText({ kGold: 300, kWheat: 3 })).toBe('300 gold, 3 wheat');
   });
   it('the reason in plain words', () => {
