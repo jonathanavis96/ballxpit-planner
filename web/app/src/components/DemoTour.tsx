@@ -1,6 +1,7 @@
 // The demo's walk-through: a strip under the masthead that takes the sample town through the whole flow, one step at
 // a time, and switches between Manual and Fully automated (with the simulated helper). src/lib/demo.ts has the state.
 import type { ComponentChildren } from 'preact';
+import { useEffect, useMemo, useRef } from 'preact/hooks';
 import { aimMode, demo, evaluation, playMode, proposal, route, ROUTES, town } from '../state';
 import {
   DEMO_SECONDS, DEMO_STEPS, demoApplied, demoFolded, demoStep, goDemoStep, leaveDemo, setDemoMode, type DemoStep,
@@ -69,7 +70,24 @@ const STEP_SHEET: Record<DemoStep['id'], string> = {
   town: 'town', search: 'optimise', compare: 'optimise', steps: 'optimise', harvest: 'optimise', apply: 'apply',
 };
 
+/** The strip's height as --demo-h on the page, which the sheets' maps take off their own so a sheet still fits the window. */
+function useDemoHeight(): (el: HTMLElement | null) => void {
+  const ref = useRef<ResizeObserver | null>(null);
+  useEffect(() => () => { ref.current?.disconnect(); document.documentElement.style.removeProperty('--demo-h'); }, []);
+  // one callback for the component's life: called with the strip when it appears and with null when it goes, not on every render
+  return useMemo(() => (el: HTMLElement | null) => {
+    ref.current?.disconnect();
+    ref.current = null;
+    // the strip gone (the demo ended while a town stays loaded, so this component stays mounted): the maps get it back
+    if (!el) { document.documentElement.style.removeProperty('--demo-h'); return; }
+    if (typeof ResizeObserver === 'undefined') return;
+    ref.current = new ResizeObserver(() => document.documentElement.style.setProperty('--demo-h', `${Math.ceil(el.getBoundingClientRect().height)}px`));
+    ref.current.observe(el);
+  }, []);
+}
+
 export function DemoTour() {
+  const measure = useDemoHeight();
   if (!demo.value) return null;
   const i = demoStep.value;
   const s = DEMO_STEPS[i];
@@ -84,22 +102,41 @@ export function DemoTour() {
   const away = route.value !== STEP_SHEET[s.id] ? ROUTES.find((x) => x.id === route.value) : undefined;
 
   return (
-    <section class={`demo-tour${demoFolded.value ? ' is-folded' : ''}${i > 0 || away ? ' is-later' : ''}`} aria-label="Demo walk-through">
+    <section ref={measure} class={`demo-tour${demoFolded.value ? ' is-folded' : ''}${i > 0 || away ? ' is-later' : ''}`} aria-label="Demo walk-through">
       <div class="demo-bar">
         <span class="demo-tag"><UIIcon name="play" size={14} /> Demo</span>
-        <ol class="demo-progress" aria-label="Demo steps">
-          {DEMO_STEPS.map((x, j) => {
-            const locked = j > i && j >= 2 && !proposal.value && !demoApplied.value;
-            return (
-              <li key={x.id}>
-                <button type="button" class={j === i ? 'is-on' : j < i ? 'is-done' : ''} aria-current={j === i ? 'step' : undefined}
-                  disabled={locked} title={x.label} onClick={() => goDemoStep(j)}>
-                  <span class="demo-n">{j + 1}</span><span class="demo-l">{x.label}</span>
-                </button>
-              </li>
-            );
-          })}
-        </ol>
+        {demoFolded.value ? null : (
+          <div class="demo-body">
+            {away ? (
+              <>
+                <div class="demo-copy" aria-live="polite">
+                  <h2><span class="demo-of">Off the walk-through</span> {away.label}, on the sample town</h2>
+                  <p>Look round freely: every sheet works on the sample town. The walk-through waits at step {i + 1}, {s.label}.</p>
+                </div>
+                <div class="demo-actions">
+                  <button type="button" class="btn" onClick={() => goDemoStep(i)}>Back to step {i + 1}: {s.label} <UIIcon name="play" /></button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div class="demo-copy" aria-live="polite">
+                  <h2><span class="demo-of">Step {i + 1} of {DEMO_STEPS.length}</span> {c.title}</h2>
+                  <p>{c.body}{aimNote(s)}</p>
+                </div>
+                <div class="demo-actions">
+                  {/* no Back on the first step: a greyed button there leads nowhere */}
+                  {i > 0 ? <button type="button" class="btn" onClick={() => goDemoStep(i - 1)}>Back</button> : null}
+                  {/* plain, not gold: the sheet under it has the page's one gold button */}
+                  {last
+                    ? <button type="button" class="btn" onClick={leaveDemo}>Done: open my own save</button>
+                    : <button type="button" class="btn" disabled={blocked} onClick={() => goDemoStep(i + 1)}>
+                        {blocked ? 'Searching…' : <>Next: {next.label} <UIIcon name="play" /></>}
+                      </button>}
+                </div>
+              </>
+            )}
+          </div>
+        )}
         <div class="seg seg-s demo-mode" role="group" aria-label="Way to use it">
           <button type="button" class={!auto ? 'is-on' : ''} aria-pressed={!auto} onClick={() => setDemoMode('manual')}>Manual</button>
           <button type="button" class={auto ? 'is-on' : ''} aria-pressed={auto} onClick={() => setDemoMode('auto')}>Fully automated</button>
@@ -111,38 +148,6 @@ export function DemoTour() {
           <button type="button" class="btn btn-quiet btn-s" onClick={leaveDemo}>Leave the demo</button>
         </div>
       </div>
-      {demoFolded.value ? null : (
-        <div class="demo-body" aria-live="polite">
-          {away ? (
-            <>
-              <div class="demo-copy">
-                <h2><span class="demo-of">Off the walk-through</span> {away.label}, on the sample town</h2>
-                <p>Look round freely: every sheet works on the sample town. The walk-through waits at step {i + 1}, {s.label}.</p>
-              </div>
-              <div class="demo-actions">
-                <button type="button" class="btn" onClick={() => goDemoStep(i)}>Back to step {i + 1}: {s.label} <UIIcon name="play" /></button>
-              </div>
-            </>
-          ) : (
-            <>
-              <div class="demo-copy">
-                <h2><span class="demo-of">Step {i + 1} of {DEMO_STEPS.length}</span> {c.title}</h2>
-                <p>{c.body}{aimNote(s)}</p>
-              </div>
-              <div class="demo-actions">
-                {/* no Back on the first step: a greyed button there leads nowhere */}
-                {i > 0 ? <button type="button" class="btn" onClick={() => goDemoStep(i - 1)}>Back</button> : null}
-                {/* plain, not gold: the sheet under it has the page's one gold button */}
-                {last
-                  ? <button type="button" class="btn" onClick={leaveDemo}>Done: open my own save</button>
-                  : <button type="button" class="btn" disabled={blocked} onClick={() => goDemoStep(i + 1)}>
-                      {blocked ? 'Searching…' : <>Next: {next.label} <UIIcon name="play" /></>}
-                    </button>}
-              </div>
-            </>
-          )}
-        </div>
-      )}
     </section>
   );
 }

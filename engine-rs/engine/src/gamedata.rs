@@ -204,6 +204,9 @@ pub struct CharacterDef {
     pub house: Option<String>,
     pub dlc: Option<i64>,
     pub harvest_upgrade_levels: Option<Vec<i64>>,
+    /// XP from each stored level to the next (index = stored level; the game's CharInfo table).
+    #[serde(default)]
+    pub xp_to_next: Option<Vec<f64>>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

@@ -53,7 +53,7 @@ const TYPES: [&str; 21] = [
     "kLumberyardSpeed", "kStoneMineSpeed", "kExtraGoldMined", "kCantDestroyCrystal", "kFasterCrystal", "kExtraCrystalMined",
 ];
 /// CanAddHarvestUpgrade's switch (jump table at RVA 0x4C50D0): types taken at most once (GetHarvestUpgrade == null).
-const ONCE: [&str; 7] = ["kPierceWood", "kPierceStone", "kPierceBuildings", "kWheatTime", "kWoodTime", "kStoneTime", "kCantDestroyCrystal"];
+pub(super) const ONCE: [&str; 7] = ["kPierceWood", "kPierceStone", "kPierceBuildings", "kWheatTime", "kWoodTime", "kStoneTime", "kCantDestroyCrystal"];
 /// ... and types offered only once the player has a blueprint (MetaSaveData.Blueprints[type].HasBlueprint).
 const NEEDS_BLUEPRINT: [(&str, &str); 5] = [
     ("kFarmSpeed", "kFarm"),
@@ -243,7 +243,7 @@ fn counts_of(pool: &[&str], m: &IndexMap<String, f64>) -> Option<Vec<u8>> {
 /// values), with the town's characters swapped in and the harvest cache cleared for each outcome. The economy model is
 /// cached on the layout, which a re-roll leaves as it is (nor does it change who works where), so it is built once;
 /// test reused_context_scores_as_a_fresh_one checks the scores bit for bit against a fresh context per outcome.
-struct Scorer<'f> {
+pub(super) struct Scorer<'f> {
     f: &'f Fixed,
     ctx: ScoreCtx,
     launch: Launch,
@@ -253,10 +253,10 @@ struct Scorer<'f> {
 
 impl<'f> Scorer<'f> {
     /// One exact harvest per score (helper aim at a fixed frame time).
-    fn one_run(f: &Fixed) -> bool {
+    pub(super) fn one_run(f: &Fixed) -> bool {
         crate::score::one_run_default(&f.opts)
     }
-    fn new(f: &'f Fixed, base: &Arc<Town>, launch: &Launch) -> Scorer<'f> {
+    pub(super) fn new(f: &'f Fixed, base: &Arc<Town>, launch: &Launch) -> Scorer<'f> {
         let mut ctx = make_ctx(f.gd.clone(), base.clone(), &f.opts);
         // helper aim at a fixed frame time: one exact harvest at the planned aim (ScoreCtx.deterministic, as the layout
         // search's oneRun); hand aim: the check's spread of harvests
@@ -266,7 +266,7 @@ impl<'f> Scorer<'f> {
         *ctx.values_cache.borrow_mut() = Some(f.vw.clone());
         Scorer { f, ctx, launch: fit_launch(base, launch), layout: layout_of(base), tiles: tiles_of(base) }
     }
-    fn score(&mut self, town: Town) -> (f64, IndexMap<String, f64>) {
+    pub(super) fn score(&mut self, town: Town) -> (f64, IndexMap<String, f64>) {
         self.score_on(town, self.f.fid.check_runs)
     }
     /// On `runs` harvests (the check's seed; one exact harvest whatever `runs` when deterministic).
@@ -293,7 +293,7 @@ fn threads() -> usize {
 
 /// The outcomes of character `ci`, scored: one Scorer per thread, the outcomes dealt out in runs; results in order.
 /// `runs`: the harvests per score (None: the check's).
-fn score_many(f: &Fixed, base: &Arc<Town>, launch: &Launch, ci: usize, pl: &[&str], outs: &[Vec<u8>]) -> Vec<(f64, IndexMap<String, f64>)> {
+pub(super) fn score_many(f: &Fixed, base: &Arc<Town>, launch: &Launch, ci: usize, pl: &[&str], outs: &[Vec<u8>]) -> Vec<(f64, IndexMap<String, f64>)> {
     score_many_on(f, base, launch, ci, pl, outs, None)
 }
 fn score_many_on(

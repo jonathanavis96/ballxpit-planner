@@ -42,6 +42,9 @@ New methods:
   angle_deg, window_deg, then}, text` (the instruction for a person)`, offset_value` (value of one harvest with the
   aim off by -8..+8 degrees)`, spread_value` (under human spreads of +-2..8 degrees)`, markdown}`.
 - `bestLaunch(layout, opts)`: layout.py `--launch-only` (best x, angle and worker order; a few seconds).
+- `playOrder(req, onProgress, signal)`: who to play next (engine-rs `buynext/play.rs`): every listed character's next
+  unlock (the expected best of two harvest-upgrade offers, the house's next ability tier where it stands built) scored
+  by Buy next's check, per XP to reach it, ranked by the engine (`rankPlay` ranks the rows merged from the workers).
 
 ## For the views built on it
 

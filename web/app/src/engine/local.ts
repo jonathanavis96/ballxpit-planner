@@ -15,7 +15,7 @@ import type { Engine } from '@ballxpit/engine-wasm';
 import type {
   AimViewResult, AppEngine, BestLaunchResult, EconInfo, Evaluation, HarvestViewResult, Layout, MapInfo, Plan, PlanCheck,
   PlannedBuilding, Rot, ScoreOpts, SearchOpts, SearchProgress, SearchResult, Town, UpgradeRow, WriteResult,
-  BuyNextOut, BuyNextProgress, BuyNextRequest, BuyNextView, RerollOut, RerollProgress,
+  BuyNextOut, BuyNextProgress, BuyNextRequest, BuyNextView, PlayOut, RerollOut, RerollProgress,
 } from './types';
 import type { BuyNextStep } from './core';
 import { BUY_PRIO, buyIn, buyLimit, buyOut, buyProgress, newBuyRun, type BuyTask } from './buyRun';
@@ -554,6 +554,37 @@ export const engine: AppEngine = {
         keep: outs.flatMap((o) => o.keep),
         ms: Math.max(...outs.map((o) => o.ms)),
       };
+    } finally {
+      signal.removeEventListener('abort', stop);
+      buyRuns.delete(stop);
+      stop();
+    }
+  },
+
+  async playOrder(req: BuyNextRequest & { chars?: string[] }, onProgress: (p: RerollProgress) => void, signal: AbortSignal): Promise<PlayOut> {
+    if (!bytesNow || !lastTown) throw new Error('No save loaded yet.');
+    if (signal.aborted) throw stopped();
+    // the characters dealt out over workers of their own, as reroll; the engine ranks the merged rows again
+    // the characters the page lists (req.chars), else every unlocked one
+    const who = req.chars ?? lastTown.chars.filter((c) => c.unlocked).map((c) => c.type);
+    const n = Math.max(1, Math.min(parallelJobs(), who.length));
+    const shares: string[][] = Array.from({ length: n }, (_, i) => who.filter((_c, k) => k % n === i));
+    const ws = shares.map(() => newSearcher());
+    const stop = () => { for (const s of ws) s.w.terminate(); };
+    signal.addEventListener('abort', stop, { once: true });
+    buyRuns.add(stop);
+    const done = shares.map(() => 0);
+    try {
+      const outs = await Promise.all(ws.map(async (s, i) => {
+        await s.ready;
+        if (signal.aborted) throw stopped();
+        return s.w.call<PlayOut>('playOrder', [{ ...req, chars: shares[i] }], (p) => {
+          done[i] = (p as RerollProgress).done;
+          onProgress({ done: done.reduce((a, x) => a + x, 0), total: who.length, what: (p as RerollProgress).what });
+        }).done;
+      }));
+      const rows = await ws[0]!.w.call<PlayOut['rows']>('rankPlay', [outs.flatMap((o) => o.rows)]).done;
+      return { ...outs[0]!, rows, ms: Math.max(...outs.map((o) => o.ms)) };
     } finally {
       signal.removeEventListener('abort', stop);
       buyRuns.delete(stop);

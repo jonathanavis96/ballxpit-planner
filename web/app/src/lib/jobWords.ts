@@ -65,11 +65,12 @@ export function currentWords(job: Pick<Job, 'kind' | 'steps'>): string {
 // the overlay on the game PC shows: a helper from v0.2.12 sends it with the job (plan, now); for an older one the page
 // works it out from the steps the job finished.
 
-export type Art = 'search' | 'save' | 'close' | 'backup' | 'layout' | 'position' | 'restore' | 'start' | 'load' | 'view' | 'aim' | 'launch' | 'harvest' | 'read';
+export type Art = 'search' | 'presearch' | 'wait' | 'save' | 'close' | 'backup' | 'layout' | 'position' | 'restore' | 'start' | 'load' | 'view' | 'aim' | 'launch' | 'harvest' | 'read';
 export interface Stage { id: string; title: string; secs: number; state: 'done' | 'now' | 'wait' | 'failed' }
 /** id: what the player reads, usual seconds (medians of 51 full runs, 2-3 December). */
 const STEPS: Record<Art, [string, number]> = {
-  search: ['Searching for a better layout', 120], save: ['Saving your game', 9], close: ['Closing the game', 1],
+  search: ['Searching for a better layout', 120], presearch: ['Searching for a better layout while you play', 120],
+  wait: ['Waiting until the harvest is due', 300], save: ['Saving your game', 9], close: ['Closing the game', 1],
   backup: ['Backing up your save', 2], layout: ["Re-arranging your town's layout", 1], position: ['Moving your character into position', 1],
   restore: ['Putting your old save back', 2], start: ['Starting the game', 16], load: ['Loading your town', 3], view: ['Lining up the view', 14],
   aim: ['Aiming', 3], launch: ['Launching', 2], harvest: ['Harvesting', 25], read: ['Reading what came in', 6],

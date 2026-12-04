@@ -14,7 +14,7 @@ import type {
 import type {
   AimViewResult, BestLaunchResult, BuildingView, BuyOrder, EconInfo, Evaluation, FoundLayout, HarvestCheck, HarvestSummary, HarvestViewResult,
   Layout, MapInfo, Metric, MoveOrder, MoveStep, PlannedBuilding, Ray, RangeBox, Rot, RuleProblem, ScoreOpts, ScoreResult, SimInfo, Town, TypeDef, WorldLaunch,
-  BuyDetail, BuyNextRequest, BuyNextView, BuySide, Cell, RerollOut,
+  BuyDetail, BuyNextRequest, BuyNextView, BuySide, Cell, PlayOut, PlayRow, RerollOut,
 } from './types';
 import { pyRoundTo } from '../lib/pyround';
 
@@ -535,6 +535,16 @@ export function buyNextView(S: Loaded, req: BuyNextRequest, progress: (done: num
 /** The Guild Hall re-rolls worth making per character (engine-rs buynext/reroll.rs), scored as Buy next scores. */
 export function reroll(S: Loaded, req: BuyNextRequest & { chars?: string[] }, progress: (done: number, total: number, what: string) => void): RerollOut {
   return S.eng.reroll('', { ...buyOpts(req), chars: req.chars ?? null }, progress) as RerollOut;
+}
+
+/** Who to play next, ranked (engine-rs buynext/play.rs), scored as Buy next scores; chars: these characters alone. */
+export function playOrder(S: Loaded, req: BuyNextRequest & { chars?: string[] }, progress: (done: number, total: number, what: string) => void): PlayOut {
+  return S.eng.playOrder('', { ...buyOpts(req), chars: req.chars ?? null }, progress) as PlayOut;
+}
+
+/** playOrder's rows from several workers, ranked again (engine-rs buynext/play.rs rank). */
+export function rankPlay(S: Loaded, rows: PlayRow[]): PlayRow[] {
+  return S.eng.rankPlay(rows) as PlayRow[];
 }
 
 /** One step of Buy next as a job (this worker its coordinator): start it (id null) or hand it batch id's results (the

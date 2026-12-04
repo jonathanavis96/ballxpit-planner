@@ -111,7 +111,15 @@ def art(d, step, t):
         for i, col in enumerate((GOLD, GREEN, RED)):
             a = (i / 3 + (p if step == "layout" else -p) / 3) * 2 * math.pi
             _block(d, 50 + 27 * math.cos(a) - 13, 48 + 25 * math.sin(a) - 13, 26, col)
-    elif step == "search":                       # a lens over the blocks
+    elif step == "wait":                         # the harvest clock fills while the wheat grows
+        p = (t % 4.0) / 4.0
+        d.arc([10, 10, 90, 90], 0, 360, fill=(60, 78, 90), width=9)
+        d.arc([10, 10, 90, 90], -90, -90 + 360 * p, fill=GOLD, width=9)
+        h = 8 + 26 * min(1.0, p / 0.8)
+        for x in (38, 50, 62):
+            d.line([x, 66, x, 66 - h], fill=GREEN, width=4)
+            d.ellipse([x - 4, 66 - h - 7, x + 4, 66 - h + 1], fill=GOLD)
+    elif step in ("search", "presearch"):        # a lens over the blocks
         for x, y, col in ((14, 16, GOLD), (54, 16, GREEN), (14, 56, RED), (54, 56, GOLD)):
             _block(d, x, y, 28, col)
         x, y = 48 + 20 * math.cos(t * 1.6), 46 + 18 * math.sin(t * 2.1)

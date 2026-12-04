@@ -546,6 +546,8 @@ export interface AppEngine {
   /** The Guild Hall re-rolls worth making per character, on a worker of its own (Buy next's request). `signal` aborts
    *  it (an AbortError). Needs the in-browser engine. */
   reroll(req: BuyNextRequest, onProgress: (p: RerollProgress) => void, signal: AbortSignal): Promise<RerollOut>;
+  /** Who to play next on the loaded save, ranked by the engine (engine-rs buynext/play.rs). */
+  playOrder(req: BuyNextRequest & { chars?: string[] }, onProgress: (p: RerollProgress) => void, signal: AbortSignal): Promise<PlayOut>;
   /** Worker paths of one traced harvest, per-building bounces and gold per harvest (both aim modes). buildAll: with the
    *  planned buildings built. Needs the in-browser engine (the Python adapter rejects it). */
   harvestView(layout: Layout, planned: PlannedBuilding[], opts: ScoreOpts, buildAll?: boolean): Promise<HarvestViewResult>;
@@ -585,3 +587,12 @@ export interface RerollOut {
   pool: string[]; unvalued: string[]; ms: number;
 }
 export interface RerollProgress { done: number; total: number; what: string }
+
+/** A character's next unlock (engine-rs buynext/play.rs Unlock): the level shown, the harvest-upgrade picks it brings
+ *  (on the way included), the house ability tier (1 = switches on) where its house stands built, the XP to it from the
+ *  save, and what it adds to the town's score per hour (expected, for the picks). */
+export interface PlayUnlock { shown: number; upgrades: number; houseTier: number | null; house: string | null; xpLeft: number; gainH: number; gainPct: number }
+/** One row of who to play next, ranked by the engine: worth per XP ("value"), unlocks the score does not see yet
+ *  ("later"), nothing left ("done"). */
+export interface PlayRow { char: string; name: string; rank: number; tier: 'value' | 'later' | 'done'; target: PlayUnlock | null; perKxp: number; scores: number }
+export interface PlayOut { aim: AimMode; base: number; rows: PlayRow[]; ms: number }

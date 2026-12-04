@@ -64,8 +64,6 @@ export function ScoreBlock({ ev, drag, label, action }: { ev: Evaluation | null;
   );
 }
 
-const ruleSum = (r: { rules?: { points: number }[] }) => (r.rules ?? []).reduce((a, p) => a + p.points, 0);
-
 function Rows({ rows, save, other, valueCol }: { rows: Metric[]; save: Map<string, Metric>; other: Map<string, Metric> | null; valueCol?: boolean }) {
   return (
     <>
@@ -86,7 +84,8 @@ function Rows({ rows, save, other, valueCol }: { rows: Metric[]; save: Map<strin
   );
 }
 
-/** The objective table: the same rows and values as `python3 tools/layout.py --report`. */
+/** The objective table: the rows of `python3 tools/layout.py --report` a player reads. The layout rules and the search's
+ *  penalties steer the search only and are never shown here (4 Dec: "just for us"). */
 export function MetricTable({ ev, compare }: { ev: Evaluation | null; compare?: Evaluation | null }) {
   if (!ev) return <p class="muted">Scoring…</p>;
   const save = new Map(ev.save.metrics.map((m) => [m.key, m]));
@@ -113,11 +112,6 @@ export function MetricTable({ ev, compare }: { ev: Evaluation | null; compare?: 
             </tbody>
             <tfoot>
               <tr><th scope="row">Town value per hour</th><td class="n">{score(townOf(ev.save))}</td><td class="n">{score(townOf((compare ?? ev).score))}</td><td class="n" /></tr>
-              {(compare ?? ev).score.rules?.length || ev.save.rules?.length ? (
-                <tr><th scope="row">Layout rules not met (search penalty)</th>
-                  <td class="n">{score(ruleSum(ev.save))}</td><td class="n">{score(ruleSum((compare ?? ev).score))}</td><td class="n" /></tr>
-              ) : null}
-              <tr><th scope="row">Search score (value, rule penalties and moves)</th><td class="n">{score(ev.save.total)}</td><td class="n">{score((compare ?? ev).score.total)}</td><td class="n" /></tr>
             </tfoot>
           </table>
           <table class="metrics info">

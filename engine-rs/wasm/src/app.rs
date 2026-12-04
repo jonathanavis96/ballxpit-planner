@@ -368,6 +368,29 @@ impl WasmEngine {
         serde_json::to_string(&out).map_err(err)
     }
 
+    /// playOrder(town, opts, onProgress): who to play next (buynext::play): {aim, base, rows: [{char, name, rank, tier
+    /// ("value" | "later" | "done"), target: {shown, upgrades, houseTier, house, xpLeft, gainH, gainPct} | null, perKxp,
+    /// scores}], ms}, ranked. opts: buyNext's, and chars (score these characters alone; rankPlay ranks merged rows).
+    #[wasm_bindgen(js_name = playOrder)]
+    pub fn play_order_js(&self, town_json: &str, opts_json: &str, on_progress: &js_sys::Function) -> Result<String, JsValue> {
+        let town = self.town_of(town_json)?;
+        let opts = buy_opts(opts_json)?;
+        let only: Option<Vec<String>> = parse(opts_json)?.get("chars").cloned().and_then(|v| serde_json::from_value(v).ok());
+        let this = JsValue::NULL;
+        let out = bxp_engine::buynext::play::play_order(self.gd.clone(), &town, &opts, only.as_deref(), &mut |done, total, what| {
+            let _ = on_progress.call3(&this, &JsValue::from(done as u32), &JsValue::from(total as u32), &JsValue::from_str(what));
+        });
+        serde_json::to_string(&out).map_err(err)
+    }
+
+    /// rankPlay(rows): playOrder's rows from several workers merged, ranked again (buynext::play::rank).
+    #[wasm_bindgen(js_name = rankPlay)]
+    pub fn rank_play_js(&self, rows_json: &str) -> Result<String, JsValue> {
+        let mut rows: Vec<bxp_engine::buynext::play::PlayRow> = serde_json::from_str(rows_json).map_err(err)?;
+        bxp_engine::buynext::play::rank(&mut rows);
+        serde_json::to_string(&rows).map_err(err)
+    }
+
     /// buyNextStart(town, opts): Buy next as a job of task batches (buynext.rs BuyJob), this worker its coordinator.
     /// Returns the step: {"batches": [{"id", "phase", "tasks": [{"w", "what", "buy"}]}], "ahead", "purchases", "log"},
     /// the batches newly out (none while the job still waits on batches out already; w: about the task's work, what:

@@ -163,6 +163,18 @@ class OverlayTests(unittest.TestCase):
                       "note": "y", "frac": 0.5}
                 self.assertEqual(overlay.draw(st, t, 1.0).size, (overlay.W, overlay.H), step)
 
+    def test_every_step_has_its_own_picture(self):
+        # each step a job names (helper/steps.py) draws something in its square, never an empty one
+        try:
+            from PIL import Image, ImageDraw
+        except ImportError:
+            self.skipTest("no Pillow")
+        for step in steps.STEPS:
+            for t in (0.0, 1.3, 2.9):
+                im = Image.new("RGB", (100, 100), (0, 0, 0))
+                overlay.art(ImageDraw.Draw(im), step, t)
+                self.assertIsNotNone(im.getbbox(), (step, t))
+
     def test_a_drawing_error_never_stops_it(self):
         self.ov.panel.state = lambda: 1 / 0
         waits = []

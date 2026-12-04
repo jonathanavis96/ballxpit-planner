@@ -10,22 +10,48 @@ import { costLine, hasGuildHall, noRerollLine, pctText, unlockLine, upgradeList 
 import { currentBuyRequest } from '../lib/buyStore';
 import { requestKey } from '../lib/buynext';
 import { ensureReroll, rerollState } from '../lib/rerollStore';
+import { ensurePlayOrder, playBusy, playEnded, playState } from '../lib/playStore';
+import type { PlayRow } from '../engine';
 import { helperStatus, searching, town } from '../state';
+
+/** The one plain line for a row: what its next unlock does (the engine's target; the house's own words). */
+function nextLine(p: PlayRow | undefined, house: string | null, houseName: string | null): string | null {
+  if (!p) return null;
+  const u = p.target;
+  if (!u) return 'Everything unlocked.';
+  const parts: string[] = [];
+  if (u.upgrades) parts.push(u.upgrades === 1 ? 'a new harvest upgrade' : `${u.upgrades} new harvest upgrades`);
+  const tierLvl = AD.houseAbilityLvls.indexOf(u.shown - 1);
+  if (house && houseName && tierLvl >= 0) {
+    const does = houseDoes(house, u.shown - 1);
+    const what = tierLvl === 0 ? `the ${houseName} starts working` : `a stronger ${houseName}`;
+    parts.push(u.houseTier != null ? `${what}${does ? ` (${does})` : ''}` : `${what} once you build it`);
+  }
+  return `Level ${u.shown}: ${parts.join(', and ') || 'more strength in runs'}.`;
+}
 
 export function Characters() {
   const t = town.value!;
   const open = hasGuildHall(t);
   const busy = searching.value;
+  const list = characterRows(t);
+  const types = list.map((r) => r.c.type);
   // again whenever what it is scored on changes (aim mode, frame rate, the page's layout or launch)
   const req = currentBuyRequest();
   const key = req ? requestKey(req) : '';
-  useEffect(() => { if (open && !busy) ensureReroll(t); }, [t, open, busy, key]);
+  useEffect(() => { if (!busy) ensurePlayOrder(t, types); }, [t, busy, key, types.join(',')]);
+  const ps = playState.value?.town === t ? playState.value : null;
+  const ordering = playBusy(t);
+  // the re-roll advice after the order (both take every core)
+  useEffect(() => { if (open && !busy && playEnded(t)) ensureReroll(t); }, [t, open, busy, key, ordering]);
   const rs = open && rerollState.value?.town === t ? rerollState.value : null;
   const best = new Map((rs?.out?.rows ?? []).filter((r) => r.worth).map((r) => [r.char, r]));
   const small = rs?.out?.rows.find((r) => !r.worth) ?? null;
-  // characters worth a re-roll first, the biggest gain first; the rest as the game lists them
-  const rows = characterRows(t).map((r, i) => ({ r, i, rr: best.get(r.c.type) }))
-    .sort((a, b) => (b.rr?.gainH ?? -Infinity) - (a.rr?.gainH ?? -Infinity) || a.i - b.i);
+  // the engine's order (engine-rs buynext/play.rs); the game's own until it is ready
+  const play = new Map((ps?.out?.rows ?? []).map((p) => [p.char, p]));
+  const rows = list.map((r, i) => ({ r, i, p: play.get(r.c.type), rr: best.get(r.c.type) }))
+    .sort((a, b) => (a.p?.rank ?? Infinity) - (b.p?.rank ?? Infinity) || a.i - b.i);
+  const ranked = play.size > 0;
   const locked = lockedCharacters(t);
   const bp = blueprints(t);
   const on = !!helperStatus.value;
@@ -35,39 +61,42 @@ export function Characters() {
     <div class="characters">
       <h1 class="visually-hidden">Characters and blueprints</h1>
       <section aria-labelledby="ch-h">
-        <h2 id="ch-h">Characters <span class="count">{rows.length}</span></h2>
+        <h2 id="ch-h">{ranked ? 'Who to play next' : 'Characters'} <span class="count">{rows.length}</span></h2>
+        <p class="reroll-note">{ps?.error ? `The order failed: ${ps.error}`
+          : ps?.prog ? `Working out who to play next${ps.prog.total ? ` · ${Math.min(ps.prog.done + 1, ps.prog.total)} of ${ps.prog.total}` : ''}…`
+          : busy && !ranked ? 'The order waits for the search to end.' : null}</p>
         <p class="reroll-note">{!open ? unlockLine(t)
           : rs?.error ? `Re-roll advice failed: ${rs.error}`
           : rs?.prog ? `Working out the best re-rolls${rs.prog.total ? ` · ${Math.min(rs.prog.done + 1, rs.prog.total)} of ${rs.prog.total}` : ''}…`
-          : rs?.out ? (best.size ? `Guild Hall re-rolls, best first (${rs.out.aim === 'scripted' ? 'helper aim' : 'hand aim'}).` : noRerollLine(small))
-          : busy ? 'Re-roll advice waits for the search to end.' : null}</p>        <ul class="char-list">
-          {rows.map(({ r, rr }) => {
-            const does = houseDoes(r.house, r.c.lvl);
-            const upgrades = Object.keys(r.c.harvest_upgrades).map((k) => AD.harvestUpgrades[k]?.name ?? k);
+          : rs?.out ? (best.size ? `Guild Hall re-rolls (${rs.out.aim === 'scripted' ? 'helper aim' : 'hand aim'}) under the characters they help.` : noRerollLine(small))
+          : null}</p>
+        <ol class={`char-list${ranked ? ' is-ranked' : ''}`}>
+          {rows.map(({ r, p, rr }) => {
             const pct = r.xpNeeded ? Math.min(100, (r.c.cur_xp / r.xpNeeded) * 100) : 100;
+            const line = nextLine(p, r.house, r.houseName);
             return (
-              <li key={r.c.type} class="char-row">
+              <li key={r.c.type} class={`char-row${p?.rank === 1 && p.tier === 'value' ? ' is-top' : ''}`}>
+                {p ? <span class="rank-no" aria-label={`Number ${p.rank}`}>{p.rank}</span> : null}
                 <Portrait type={r.c.type} size={56} />
                 <div class="char-main">
-                  <h3>{r.c.name} <span class="lvl">Level {r.shown}</span></h3>
+                  <h3>{r.c.name} <span class="lvl">Level {r.shown}</span>
+                    {p?.tier === 'value' && p.target ? <span class="char-gain" title={`What its next unlock adds to your town, by the simulated harvest (${ps?.out?.aim === 'scripted' ? 'helper aim' : 'hand aim'}).`}>+{num1(p.target.gainH)}/h</span> : null}</h3>
                   <div class="char-xp">
                     <span class="xp-bar" aria-hidden="true"><span style={{ width: `${pct}%` }} /></span>
                     <span class="xp-num">{r.xpNeeded ? `${num(r.c.cur_xp)} / ${num(r.xpNeeded)} XP` : 'Top level'}</span>
                   </div>
-                  {r.houseName ? <p><b>{r.houseName}:</b> {does}</p> : null}
-                  {upgrades.length ? <p><b>Harvest:</b> {upgrades.join(', ')}</p> : null}
+                  {line ? <p class="char-next">{line}</p> : r.houseName ? <p class="char-next">{r.houseName}: {houseDoes(r.house, r.c.lvl)}</p> : null}
                   {rr ? (
                     <p class="char-reroll" title={`${rr.tried} outcomes scored. Chance one re-roll lands it: ${Math.round(rr.chance * 100)} %.`}>
                       <b>Re-roll to:</b> {upgradeList(rr.best)} <b class="gain">{pctText(rr.gainPct)}</b>{' '}
                       <span class="char-reroll-cost">+{num1(rr.gainH)}/h · {costLine(rr)}</span>
                     </p>
                   ) : null}
-                  {r.next ? <p class="char-next">Level {r.next.shown}: {r.next.what}</p> : null}
                 </div>
               </li>
             );
           })}
-        </ul>
+        </ol>
       </section>
 
       {locked.length ? (

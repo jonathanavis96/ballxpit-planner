@@ -1,11 +1,11 @@
 // The demo's step buttons keep the page where it is. In a browser:
 //   python3 -m http.server 8792 --bind 127.0.0.1 --directory web/app/dist
 //   node web/app/scripts/demo-scroll-check.mjs [http://127.0.0.1:8792]
-// Try the demo, then before every Next, Back and a few numbered steps the page is scrolled down as far as that button
+// Try the demo, then before every Next and Back the page is scrolled down as far as that button
 // stays in view below the masthead; after the click the page must stay exactly where it was (or as far down as a
 // shorter sheet goes, or went at its shortest while it loaded: a page that once fits the window puts the browser at
 // the top, so on such a step an app's own scroll to the top cannot be told from that reset). Only on a phone may the
-// search step bring its live stats into view, when they are wholly off screen. Then, with the page at the top, every numbered step and Next / Back: the page must stay at the top.
+// search step bring its live stats into view, when they are wholly off screen. Then, with the page at the top, Next and Back: the page must stay at the top.
 // Before the fix the search step moved the page down to its live stats on a desktop too (74 -> 123 at 1440x900), and
 // opening Step by step moved the page down to its list (the list's scrollIntoView moved the page as well as the list).
 // Last, on Step by step, the player's "next step" button 14 times: the list follows the current move, the page stays.
@@ -92,17 +92,17 @@ for (const [width, height] of (process.env.VIEWPORTS ?? '2560x1300,1440x900,1080
       : Math.abs(after - Math.min(at, most)) <= 1 || (!drop && Math.abs(after - Math.min(at, Math.max(0, least))) <= 1);
     steps.push({ label, at, after, most, least, drop, hidden, ok, hash: await page.evaluate(() => location.hash), asked: before });
   };
-  const next = '.demo-actions .btn-primary';
+  // the walk-through moves with Back / Next only (one nav bar: the masthead's sheets; no numbered steps of its own)
+  const next = '.demo-actions .btn:last-child';
+  const back = '.demo-actions .btn:first-child:not(:last-child)';
   await step('Next: Optimise (search)', next, { own: true });
   await page.waitForSelector('.proposal-view', { timeout: 300000 });
   await step('Next: Before / after', next);
   await step('Next: Step by step', next);
   await step('Next: Harvest replay', next);
   await step('Next: Apply', next);
-  await step('step 3 button', '.demo-progress li:nth-child(3) button');
-  await step('Back', '.demo-actions .btn:not(.btn-primary)');
-  await step('step 1 button', '.demo-progress li:nth-child(1) button');
-  // with the page at the top, as a player clicks them: each numbered step in turn, then Next and Back
+  for (let k = 0; k < 3; k++) await step('Back', back);
+  // with the page at the top, as a player clicks them: Back to the first step, then Next and Back
   const top = async (label, selector) => {
     await page.evaluate(() => scrollTo(0, 0));
     await page.waitForTimeout(250);
@@ -111,13 +111,16 @@ for (const [width, height] of (process.env.VIEWPORTS ?? '2560x1300,1440x900,1080
     const after = await page.evaluate(() => scrollY);
     steps.push({ label: `${label}, page at the top`, at: 0, after, most: null, ok: after === 0, hash: await page.evaluate(() => location.hash) });
   };
-  for (const n of [2, 3, 4, 5, 6, 4, 1]) await top(`step ${n} button`, `.demo-progress li:nth-child(${n}) button`);
+  // Back to step 1 (the first step has no Back)
+  while (await page.locator(back).count()) await top('Back', back);
   await top('Next', next);
   await top('Next', next);
-  await top('Back', '.demo-actions .btn:not(.btn-primary)');
+  await top('Back', back);
   // Step by step, as in a player's recording (a 1080-wide window): the player's "next step" button, again and again.
   // The current move must come into view inside the list, which scrolls by itself, and the page must not move.
-  await press('.demo-progress li:nth-child(4) button');
+  // to Step by step: back to step 1, then Next until its list shows (lib/demo.ts DEMO_STEPS: the fifth step)
+  while (await page.locator(back).count()) { await press(back); await page.waitForTimeout(800); }
+  for (let k = 0; k < 5 && !(await page.locator('.step-list li.is-active').count()); k++) { await press(next); await page.waitForTimeout(1500); }
   await page.waitForSelector('.step-list li.is-active', { timeout: 15000 });
   // the player's buttons in view, as the player has them before pressing one (else the click itself would scroll)
   await page.evaluate(() => {

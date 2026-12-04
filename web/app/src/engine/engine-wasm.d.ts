@@ -36,6 +36,8 @@ declare module '@ballxpit/engine-wasm' {
     pocketSpans(paths: [number, number, number][][], shapes?: number[][] | null, box?: number): [number, number, number, number[]][];
     buyNext(town: unknown, opts: unknown, onProgress?: (done: number, total: number, what: string) => void): J;
     reroll(town: unknown, opts: unknown, onProgress?: (done: number, total: number, what: string) => void): J;
+    rankPlay(rows: unknown): J;
+    playOrder(town: unknown, opts: unknown, onProgress?: (done: number, total: number, what: string) => void): J;
     buyNextStart(town: unknown, opts: unknown): BuyNextStepJson;
     buyNextDone(id: number, i: number, done: string): BuyNextStepJson;
     buyNextSkip(id: number, i: number): BuyNextStepJson;

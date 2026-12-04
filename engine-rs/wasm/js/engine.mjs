@@ -92,6 +92,9 @@ export function createEngine(wasm, gamedata) {
       JSON.parse(wrap(() => e.buyNext(T(town), J(opts), (d, t, w) => { if (onProgress) onProgress(d, t, w); }))),
     reroll: (town, opts = {}, onProgress = null) =>
       JSON.parse(wrap(() => e.reroll(T(town), J(opts), (d, t, w) => { if (onProgress) onProgress(d, t, w); }))),
+    rankPlay: (rows) => JSON.parse(wrap(() => e.rankPlay(J(rows)))),
+    playOrder: (town, opts = {}, onProgress = null) =>
+      JSON.parse(wrap(() => e.playOrder(T(town), J(opts), (d, t, w) => { if (onProgress) onProgress(d, t, w); }))),
     // Buy next as a job of task batches on several workers (app.rs buyNextStart): the coordinator's steps, a helper's
     // batch and tasks; results cross as the task wire's JSON strings.
     buyNextStart: (town, opts = {}) => JSON.parse(wrap(() => e.buyNextStart(T(town), J(opts)))),

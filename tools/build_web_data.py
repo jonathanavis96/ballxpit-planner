@@ -20,7 +20,7 @@ Per building (key = enum name, e.g. "kIdleFarm"):
   (the ability template, for economy reports), max_per_town, houses_char, in_game, units ({param: "min" | "s" | "h" | "%" | "tiles"}, the unit
   each description number has in the game's own templates), levels: [{params: {...}, text: [...]}] (description
   numbers per stored level and the filled card text; a house's params.time is its first-tier harvest timer in minutes).
-Per character: name, in_game, house, harvest_upgrade_levels (stored levels), dlc.
+Per character: name, in_game, house, harvest_upgrade_levels (stored levels), dlc, xp_to_next (XP per stored level).
 """
 import argparse
 import json
@@ -133,6 +133,15 @@ def building(t, rec, dp_all):
     }
 
 
+def xp_table(nat):
+    """XP from each stored level to the next (index = stored level), as far as the game's table goes; None without one."""
+    xp = nat.get("xp_to_next_by_stored_lvl") or {}
+    out = []
+    while str(len(out)) in xp and xp[str(len(out))] is not None:
+        out.append(xp[str(len(out))])
+    return out or None
+
+
 def build():
     B = load("buildings.json")
     C = load("characters.json")
@@ -145,7 +154,8 @@ def build():
         hl = nat.get("harvest_upgrade_stored_lvls")
         chars[t] = {"name": c.get("name"), "in_game": c.get("in_game"), "house": c.get("housing_building"),
                     "dlc": c.get("dlc_version"),
-                    "harvest_upgrade_levels": hl if isinstance(hl, list) else None}
+                    "harvest_upgrade_levels": hl if isinstance(hl, list) else None,
+                    "xp_to_next": xp_table(nat)}
     return {
         "game": "BALL x PIT",
         "game_version": GAME_VERSION,

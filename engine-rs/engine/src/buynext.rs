@@ -5490,6 +5490,7 @@ pub fn buy_next(
 /// The task wire (JSON, the site's Web Workers): towns go as the parts a purchase changes, and come back with the rest
 /// (the save as read, its stats) from the base town of whoever decodes them (the same save on every worker).
 pub mod reroll;
+pub mod play;
 
 pub mod wire {
     use super::{Batch, Done};

@@ -208,7 +208,7 @@ details.panel[open] > summary.panel-head::after { transform: rotate(225deg); }
 /* ---------------------------------------------------------------- the map */
 .map { position: relative; }
 /* the map's own svg only: a rule on every svg in .map would blow up any icon inside it to the map's width */
-.map > svg { display: block; width: 100%; height: auto; max-height: calc(100vh - 210px); touch-action: none; user-select: none; }
+.map > svg { display: block; width: 100%; height: auto; max-height: calc(100vh - 210px - var(--demo-h, 0px)); touch-action: none; user-select: none; }
 .map.is-compact > svg { max-height: none; }
 /* the moving layer (MapView): the same box and viewBox as the map under it, which takes the pointer */
 .map > svg.map-top { position: absolute; left: 0; top: 0; pointer-events: none; will-change: transform; }
@@ -1321,7 +1321,7 @@ a.hero-install { text-decoration: none; }
 .launch-staff { list-style: none; padding: 0; margin: var(--s3) 0 0; display: grid; gap: 6px; font-size: var(--t-s); }
 .launch-staff li { display: flex; gap: 8px; align-items: center; }
 @media (min-width: 1100px) {
-  .town-view .map > svg { max-height: max(360px, calc(100vh - 290px)); }
+  .town-view .map > svg { max-height: max(360px, calc(100vh - 290px - var(--demo-h, 0px))); }
   .town-view .stage-foot { padding: 6px var(--s3); gap: 4px; }
   .town-view .stage-foot .legend { gap: 2px 12px; }
   .screen-town { padding-top: var(--s2); padding-bottom: var(--s2); }
@@ -1355,8 +1355,11 @@ a.hero-install { text-decoration: none; }
 .ra-close .ra-screen { animation: ra-off 1.8s steps(6) infinite; }
 .ra-start .ra-screen { color: var(--ok); animation: ra-on 1.6s steps(6) infinite; }
 .ra-backup span:last-child { animation: ra-copy 1.6s ease-in-out infinite; }
-.ra-move span { animation: ra-hop 1.8s ease-in-out infinite; }
-.ra-move span:nth-child(2) { animation-delay: 0.3s; } .ra-move span:nth-child(3) { animation-delay: 0.6s; }
+.ra-grid { position: absolute; inset: 14px 22px 22px; background-image: linear-gradient(var(--seam-2) 1px, transparent 1px), linear-gradient(90deg, var(--seam-2) 1px, transparent 1px); background-size: 41px 34px; opacity: 0.55; }
+.ra-move span { position: absolute; top: 20px; }
+.ra-move .ra-a { left: 26px; animation: ra-swap-a 2.4s ease-in-out infinite; }
+.ra-move .ra-b { left: 108px; animation: ra-swap-b 2.4s ease-in-out infinite; }
+.ra-move .ra-c { left: 67px; top: 54px; }
 .ra-search { flex-wrap: wrap; align-content: center; padding: 0 26px; color: var(--gold-2); }
 .ra-search span { animation: ra-blink 1.2s steps(2) infinite; } .ra-search span:nth-child(even) { animation-delay: 0.6s; }
 .ra-search .ui-icon { position: absolute; }
@@ -1364,11 +1367,21 @@ a.hero-install { text-decoration: none; }
 @keyframes ra-zoom { 0%, 100% { transform: scale(1.5); } 55% { transform: none; } }
 .ra-ground { position: absolute; left: 0; right: 0; bottom: 22px; height: 3px; background: var(--seam-2); }
 .ra-mark { position: absolute; left: 118px; bottom: 25px; border: 9px solid transparent; border-bottom: 14px solid var(--gold); }
-.ra-walker { position: absolute; left: 8px; bottom: 24px; animation: ra-walk 2.2s steps(14) infinite; }
+.ra-mark { animation: ra-glow 2.2s steps(2) infinite; }
+.ra-walker { position: absolute; left: 8px; bottom: 24px; display: flex !important; flex-direction: column; align-items: center; gap: 0; animation: ra-walk 2.2s cubic-bezier(0.3, 0, 0.3, 1) infinite; }
+.ra-walker .px-icon:first-child { margin-bottom: -6px; animation: ra-ride 0.28s steps(2) infinite; }
 .ra-aim svg { width: 140px; }
-.ra-line { stroke: var(--gold-2); stroke-width: 4; stroke-linecap: round; transform-origin: 60px 72px; animation: ra-sweep 2.4s ease-in-out infinite; }
-.ra-launch span { position: absolute; left: 16px; bottom: 16px; animation: ra-fly 1.2s linear infinite; }
-.ra-launch span:nth-child(2) { animation-delay: 0.4s; } .ra-launch span:nth-child(3) { animation-delay: 0.8s; }
+.ra-aim .ra-tgt { position: absolute; top: 4px; left: 97px; animation: ra-glow 2.4s steps(2) infinite; }
+.ra-line { stroke: var(--gold-2); stroke-width: 4; stroke-linecap: round; stroke-dasharray: 1 7; transform-origin: 60px 72px; animation: ra-sweep 2.4s ease-in-out infinite; }
+.ra-launch i { position: absolute; display: inline-grid; }
+.ra-launch .ra-tgt { right: 18px; top: 8px; animation: ra-hit 1.2s steps(2) infinite; }
+.ra-launch .ra-pad { left: 18px; bottom: 14px; }
+.ra-launch span { position: absolute; left: 24px; bottom: 34px; animation: ra-fly 1.2s linear infinite; }
+.ra-launch span:nth-of-type(2) { animation-delay: 0.4s; } .ra-launch span:nth-of-type(3) { animation-delay: 0.8s; }
+.ra-wait svg { width: 80px; height: 80px; transform: rotate(-90deg); }
+.ra-dial { fill: none; stroke: var(--pit-0); stroke-width: 8; }
+.ra-fill { fill: none; stroke: var(--gold-2); stroke-width: 8; stroke-dasharray: 100; stroke-dashoffset: 100; animation: ra-due 4s linear infinite; }
+.ra-sprout { position: absolute; animation: ra-grow 4s ease-out infinite; }
 .ra-bounce { justify-content: space-between; padding: 0 10px; }
 .ra-bounce span { position: absolute; left: 52px; animation: ra-bounce 0.9s linear infinite alternate; }
 .ra-read span { animation: ra-rise 1.4s ease-in-out infinite; }
@@ -1378,12 +1391,19 @@ a.hero-install { text-decoration: none; }
 @keyframes ra-copy { from { transform: translateX(-56px); opacity: 0.2; } 60%, 100% { transform: none; opacity: 1; } }
 @keyframes ra-hop { 0%, 60%, 100% { transform: none; } 30% { transform: translateY(-22px) translateX(6px); } }
 @keyframes ra-blink { 50% { opacity: 0.25; } }
-@keyframes ra-walk { to { transform: translateX(108px); } }
-@keyframes ra-sweep { 0%, 100% { transform: rotate(-48deg); } 50% { transform: rotate(38deg); } }
-@keyframes ra-fly { to { transform: translate(150px, -96px); } }
+@keyframes ra-walk { 70%, 100% { transform: translateX(102px); } }
+@keyframes ra-sweep { 0% { transform: rotate(-48deg); } 35% { transform: rotate(40deg); } 55%, 100% { transform: rotate(22deg); } }
+@keyframes ra-fly { 0% { transform: none; opacity: 1; } 55% { transform: translate(96px, -36px); } 100% { transform: translate(30px, -8px); opacity: 0; } }
+@keyframes ra-hit { 50% { filter: brightness(1.6); } }
+@keyframes ra-glow { 50% { filter: brightness(1.5) drop-shadow(0 0 3px var(--gold)); } }
+@keyframes ra-ride { 50% { transform: translateY(-2px); } }
+@keyframes ra-swap-a { 0%, 15% { transform: none; } 50% { transform: translate(41px, -10px); } 85%, 100% { transform: translateX(82px); } }
+@keyframes ra-swap-b { 0%, 15% { transform: none; } 50% { transform: translate(-41px, 10px); } 85%, 100% { transform: translateX(-82px); } }
+@keyframes ra-due { to { stroke-dashoffset: 0; } }
+@keyframes ra-grow { from { transform: scale(0.4); opacity: 0.4; } 80%, 100% { transform: none; opacity: 1; } }
 @keyframes ra-bounce { from { transform: translate(-6px, 12px); } to { transform: translate(44px, -14px); } }
 @keyframes ra-rise { 0%, 100% { transform: translateY(8px); } 50% { transform: translateY(-14px); } }
-@media (prefers-reduced-motion: reduce) { .ra *, .ra-line { animation: none !important; } .ra-walker { left: 104px; } }
+@media (prefers-reduced-motion: reduce) { .ra *, .ra-line { animation: none !important; } .ra-walker { left: 104px; } .ra-line { transform: rotate(22deg); } .ra-fill { stroke-dashoffset: 30; } }
 @media (max-width: 560px) { .ho-now { flex-direction: column; align-items: flex-start; gap: var(--s2); } .ho-title { font-size: var(--t-xl); } }
 .aim-view { max-width: 760px; }
 /* a job's extra button must fit the one bar */
@@ -1393,7 +1413,7 @@ a.hero-install { text-decoration: none; }
 }
 @media (max-width: 700px) { .game-controls.has-job .gc-btn { padding: 0 7px; } .game-controls.has-job .gc-knob { width: 34px; } .game-controls.has-job .gc-switch[aria-checked='true'] .gc-knob::after { left: 14px; } }
 @media (min-width: 1100px) {
-  .search-view .map > svg { max-height: max(360px, calc(100vh - 300px)); }
+  .search-view .map > svg { max-height: max(360px, calc(100vh - 300px - var(--demo-h, 0px))); }
   .search-view .stage-foot { padding: 6px var(--s3); }
 }
 .apply-hand .stage { margin: 0; }
@@ -1406,3 +1426,9 @@ a.hero-install { text-decoration: none; }
 .staff-where, .staff-who, .who { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
 .staff-to { color: var(--ember-2); }
 .workers > .hint { margin: var(--s3) 0 0; }
+
+/* Who to play next: the engine's order, numbered */
+.char-list.is-ranked .char-row { grid-template-columns: 2em 56px minmax(0, 1fr); }
+.char-row .rank-no { align-self: center; font: 700 var(--t-xl) / 1 var(--f-display); color: var(--gold-2); text-align: center; }
+.char-row.is-top { border-color: var(--gold); box-shadow: inset 0 0 0 1px rgba(255, 211, 107, 0.25); }
+.char-main .char-gain { margin-left: auto; font: 700 var(--t-s) / 1 var(--f-label); color: var(--ok); font-variant-numeric: tabular-nums; }
