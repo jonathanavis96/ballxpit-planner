@@ -25,7 +25,7 @@ describe('one-run searches', () => {
 });
 
 describe('the one-run headline', () => {
-  it('is the measured number, labelled measured', () => {
-    expect(ONE_RUN_BENCH).toMatch(/^Measured: up to 11\.5x/);
+  it('is the measured number (4 Dec, notes/deterministic-mode.md), short enough for the chip', () => {
+    expect(ONE_RUN_BENCH).toBe('up to 11.5x faster than hand aim');
   });
 });

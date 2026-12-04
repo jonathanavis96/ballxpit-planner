@@ -24,8 +24,11 @@ import { BuildingPicker } from '../components/BuildingPicker';
 import { pickOrder } from '../lib/buildPick';
 import { DEMO_SECONDS, demoSearchRequest } from '../lib/demo';
 import { overlays, OverlayToggles, wholeMap } from './Town';
+import { SEARCH_MAX_INDEX, timeAt, timeIndex, timeLong, timeShort } from '../lib/searchTime';
 
 const seconds = signal(30);
+/** The scale under the time slider: where the steps get coarser. */
+const SCALE_MARKS: [number, string][] = [[5, '5 s'], [300, '5 min'], [600, '10'], [1800, '30 min']];
 const seed = signal(1);
 const fromEdits = signal(false);
 const plannedTypes = signal<string[]>([]);
@@ -68,9 +71,14 @@ function SearchForm({ running, run }: { running: boolean; run: () => void }) {
         <AimSwitch />
       </div>
       <label class="field">
-        <span class="field-label time-label">Time to search <b>{seconds.value} s</b></span>
-        <input type="range" min={5} max={300} step={5} value={seconds.value} disabled={running}
-          onInput={(e) => { seconds.value = Number((e.currentTarget as HTMLInputElement).value); }} />
+        <span class="field-label time-label">Time to search <b>{timeShort(seconds.value)}</b></span>
+        {/* the slider moves over the allowed times (lib/searchTime.ts): 5 s steps to 5 min, 30 s to 10 min, 60 s to 30 min */}
+        <input type="range" min={0} max={SEARCH_MAX_INDEX} step={1} value={timeIndex(seconds.value)} disabled={running}
+          aria-valuetext={timeLong(seconds.value)}
+          onInput={(e) => { seconds.value = timeAt(Number((e.currentTarget as HTMLInputElement).value)); }} />
+        <span class="time-scale" aria-hidden="true">
+          {SCALE_MARKS.map(([s, t]) => <span key={s} style={{ left: `${(timeIndex(s) / SEARCH_MAX_INDEX) * 100}%` }}>{t}</span>)}
+        </span>
       </label>
       <div class="field">
         <span class="field-label">Buildings I mean to build</span>
@@ -89,7 +97,7 @@ function SearchForm({ running, run }: { running: boolean; run: () => void }) {
       </div>
       <div class="row">
         {/* while it runs, Stop sits on the live stats above */}
-        <button type="submit" class="btn btn-primary btn-l search-go" disabled={running}><UIIcon name="bolt" /> {running ? 'Searching…' : `Search for ${seconds.value} seconds`}</button>
+        <button type="submit" class="btn btn-primary btn-l search-go" disabled={running}><UIIcon name="bolt" /> {running ? 'Searching…' : `Search for ${timeLong(seconds.value)}`}</button>
       </div>
       <details class="fold-inline">
         <summary>More options</summary>

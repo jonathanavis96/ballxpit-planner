@@ -177,9 +177,19 @@ pub fn cmd_forecast(args: &[String]) -> i32 {
     let mut packs: Vec<hs::Pack> = Vec::new();
     let mut st_given = None;
     let mut took_given = Vec::new();
+    // per offline split: the takes of the last ticks before the launch, still in flight to the tally then
+    // (towntick::IN_FLIGHT_TICKS), per resource
+    let mut late: Vec<[i32; 5]> = Vec::new();
     for off in off_lo..=off_hi {
         let mut st = towntick::TownTimers::from_save(&plan, &l, &town);
-        let took_before = towntick::project(&plan, &mut st, secs, off);
+        let (took_before, late_takes) = towntick::project_in_flight(&plan, &mut st, secs, off);
+        let mut late_off = [0i32; 5];
+        for &(_, tile, units) in &late_takes {
+            if let Ok(r) = usize::try_from(plan.res[tile]) {
+                late_off[r.min(4)] += units;
+            }
+        }
+        late.push(late_off);
         let stock: hs::Stock = plan.tiles.iter().map(|t| (t.i, st.held[t.i] as f64)).collect();
         let mut p = hs::pack(&field, &crew, Some(&stock), ce, sm);
         if tick_on {
@@ -212,7 +222,8 @@ pub fn cmd_forecast(args: &[String]) -> i32 {
             sc.roll_seed = if e == 0 || e == 1 { None } else { Some(seed) };
             sc.tick_phase = if e == 0 || e == 3 { None } else { Some(0.5) };
             let mut z = s ^ 0x6F66_666C_696E_6521;
-            let p = if (e == 0 || e == 4) && n_off > 1 { &packs[(splitmix(&mut z) % n_off) as usize] } else { p0 };
+            let pi = if (e == 0 || e == 4) && n_off > 1 { (splitmix(&mut z) % n_off) as usize } else { (offline - off_lo) as usize };
+            let p = &packs[pi];
             let (rax, ray) = if (e == 0 || e == 5) && aim_deg > 0.0 {
                 let d = (unit(&mut z) * 2.0 - 1.0) * aim_deg.to_radians();
                 let (c, sn) = (d.cos(), d.sin());
@@ -221,7 +232,13 @@ pub fn cmd_forecast(args: &[String]) -> i32 {
                 (ax, ay)
             };
             let r = hs::run_full(p, lx, rax, ray, s, false, None, &mut sc, None, None);
-            rows[e].push(metrics(p, &r));
+            let mut m = metrics(p, &r);
+            // the harvesters' takes still in flight at the launch land in this harvest's tally
+            for k in 1..4 {
+                m[k][0] += late[pi][k] as f64;
+                m[k][1] += late[pi][k] as f64;
+            }
+            rows[e].push(m);
         }
     }
     let names = ["total", "harvesters", "workers", "regrown"];
@@ -297,7 +314,8 @@ pub fn cmd_forecast(args: &[String]) -> i32 {
         .collect();
     let mut out = json!({"runs": runs, "secs": secs, "offline": offline, "offline_range": [off_lo, off_hi],
                          "offline_from": off_from, "offline_fit": timer_fit,
-                         "aim_deg": aim_deg, "ticks_before_launch": secs - offline, "town_tick": p0.tick.is_some(),
+                         "aim_deg": aim_deg, "ticks_before_launch": secs - offline,
+                         "in_flight_at_launch": {"wheat": late[(offline - off_lo) as usize][1], "wood": late[(offline - off_lo) as usize][2], "stone": late[(offline - off_lo) as usize][3]}, "town_tick": p0.tick.is_some(),
                          "harvesters": harv, "keys": Value::Object(keys)});
     if req["raw"].as_bool().unwrap_or(false) {
         let raw: serde_json::Map<String, Value> =

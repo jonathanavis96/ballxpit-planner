@@ -98,12 +98,15 @@ pub fn cmd_trace(args: &[String]) -> i32 {
         let stock: Option<hs::Stock> =
             c["stock"].as_array().map(|a| a.iter().map(|p| (p[0].as_u64().unwrap() as usize, p[1].as_f64().unwrap())).collect());
         let mut stock = stock;
+        // the town's takes still in flight to the tally at the launch (towntick::IN_FLIGHT_TICKS): logged as "htake" at
+        // t = -1 (before the launch), (harvester, tile, units)
+        let mut late: Vec<(usize, usize, i32)> = Vec::new();
         let town_tick = c.get("town").filter(|v| v.is_object()).map(|tv| {
             let plan = bxp_engine::towntick::idle_plan(&gd, &l, &town, Some(&stage), fo.staff.as_ref().unwrap());
             let mut st = bxp_engine::towntick::TownTimers::from_save(&plan, &l, &town);
             let secs = tv["secs"].as_f64().unwrap_or(0.0) as i64;
             let offline = tv["offline"].as_f64().unwrap_or(0.0) as i64;
-            bxp_engine::towntick::project(&plan, &mut st, secs, offline.min(secs));
+            late = bxp_engine::towntick::project_in_flight(&plan, &mut st, secs, offline.min(secs)).1;
             if stock.is_none() {
                 stock = Some(plan.tiles.iter().map(|t| (t.i, st.held[t.i] as f64)).collect());
             }
@@ -150,13 +153,11 @@ pub fn cmd_trace(args: &[String]) -> i32 {
                 sc.end_frame = c["end_frame"].as_u64().map(|e| e as usize);
                 sc.log = Some(Vec::new());
                 let r = hs::run_full(&p, lx, ax, ay, seed, want_paths, None, &mut sc, None, None);
-                let log: Vec<Value> = sc
-                    .log
-                    .as_ref()
-                    .unwrap()
-                    .iter()
-                    .filter(|e| events.as_ref().is_none_or( |k| k.iter().any(|n| n == ev_name(e.kind))))
-                    .map(ev_json)
+                let pre = late.iter().map(|&(h, tile, units)| hs::TraceEv { kind: 10, t: -1.0, w: h as i32, s: tile as i32, a: units as f64, b: -1.0 });
+                let log: Vec<Value> = pre
+                    .chain(sc.log.as_ref().unwrap().iter().copied())
+                    .filter(|e| events.as_ref().is_none_or(|k| k.iter().any(|n| n == ev_name(e.kind))))
+                    .map(|e| ev_json(&e))
                     .collect();
                 json!({"seed": seed, "log": log, "bounces": r.bounces, "took": r.took, "bp": r.bp, "gold": r.gold,
                        "wall_bounces": r.wall_bounces, "duration": r.duration, "ends": r.ends, "wb": r.wb, "wt": r.wt,

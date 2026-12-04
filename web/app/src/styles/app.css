@@ -993,7 +993,8 @@ a.hero-install { text-decoration: none; }
 .bpick { position: relative; }
 .bpick input { width: 100%; }
 .bpick-list {
-  position: absolute; z-index: 20; left: 0; right: 0; top: calc(100% + 4px); max-height: 320px; overflow: auto;
+  /* a portal on <body>, fixed to the input (BuildingPicker listPlace): over every panel and the sticky masthead */
+  position: fixed; z-index: 40; max-height: 320px; overflow: auto; overscroll-behavior: contain;
   list-style: none; margin: 0; padding: 4px; background: var(--pit-2); border: 1px solid var(--seam-2); border-radius: 6px;
   box-shadow: var(--shadow-float);
 }
@@ -1301,7 +1302,15 @@ a.hero-install { text-decoration: none; }
 .fps-line { margin: 0; padding: 0 2px; font-size: var(--t-s); color: var(--bone-2); }
 .town-links { margin: 0; font-size: var(--t-s); }
 .time-label { display: flex; align-items: baseline; justify-content: space-between; }
-.time-label b { font: 700 var(--t-2xl) / 1 var(--f-label); color: var(--gold-2); }
+.time-label b { font: 700 var(--t-2xl) / 1 var(--f-label); color: var(--gold-2); font-variant-numeric: tabular-nums; }
+/* the time slider's scale: where its steps get coarser (5 s steps to 5 min, 30 s to 10 min, 60 s to 30 min) */
+.time-scale { position: relative; display: block; height: 1.2em; margin: 0 9px; font: 600 var(--t-xs) / 1.2 var(--f-label); color: var(--bone-3); }
+.time-scale span { position: absolute; top: 0; transform: translateX(-50%); white-space: nowrap; }
+.time-scale span::before { content: ''; position: absolute; left: 50%; top: -5px; width: 1px; height: 4px; background: var(--seam-2); }
+.time-scale span:first-child { transform: translateX(-9px); }
+.time-scale span:first-child::before { left: 9px; }
+.time-scale span:last-child { transform: translateX(calc(-100% + 9px)); }
+.time-scale span:last-child::before { left: calc(100% - 9px); }
 .bpick-quick { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-bottom: 6px; }
 .bpick-quick .btn { flex-direction: column; white-space: normal; text-align: center; padding: 8px 4px; gap: 4px; }
 .result-actions { display: flex; flex-direction: column; gap: var(--s2); align-items: flex-end; }

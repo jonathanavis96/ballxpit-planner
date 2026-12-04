@@ -4,13 +4,14 @@
 import type { AimMode, HandRate, MapInfo, SearchProgress } from '../engine';
 import { num, score } from '../lib/format';
 import { BuildingIcon } from './Icon';
+import { clock } from '../lib/searchTime';
 import { useEffect, useState } from 'preact/hooks';
 import { readyHelper, helperStatus } from '../state';
 
 /** The headline speed-up of one-run scoring, measured (4 Dec, the dev PC, the same search for 60 s on four towns: layouts
  *  tried per CPU-second with the helper's one exact harvest against aiming by hand): 11.5x on the maintainer's town, 8.6x, 6.7x
  *  and 3.9x on the others (notes/deterministic-mode.md). */
-export const ONE_RUN_BENCH = 'Measured: up to 11.5x as many layouts tried as aiming by hand in the same time (3.9x to 11.5x on four towns, 4 Dec).';
+export const ONE_RUN_BENCH = 'up to 11.5x faster than hand aim';
 
 export interface Sample { t: number; iters: number; harvests: number; best: number }
 
@@ -23,6 +24,14 @@ function rate(h: Sample[], f: (s: Sample) => number, win = 2500): number | null 
   const a = h[i];
   const dt = (last.t - a.t) / 1000;
   return dt > 0.2 ? (f(last) - f(a)) / dt : null;
+}
+
+/** "12.3 s of 30 s" under a minute; "4:05 of 30:00" for a longer search (the same clock for both numbers). */
+export function usedOf(elapsedMs: number, budgetMs: number): string {
+  const b = Math.round(budgetMs / 1000);
+  if (b < 60) return `${(elapsedMs / 1000).toFixed(1)} s of ${b} s`;
+  const mmss = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  return `${mmss(Math.max(0, Math.floor(elapsedMs / 1000)))} of ${mmss(b)}`;
 }
 
 const perSec = (v: number | null) => (v == null ? '…' : v >= 1000 ? `${num(Math.round(v))}/s` : `${v.toFixed(v >= 10 ? 0 : 1)}/s`);
@@ -88,18 +97,18 @@ export function SearchLive({ p, h, running, aim, map }: { p: SearchProgress | nu
     e.n++; names.set(b.name, e);
   }
   const left = p ? Math.max(0, Math.ceil((p.budgetMs - p.elapsedMs) / 1000)) : null;
-  const secs = (n: number) => `about ${Math.max(1, n)} s`;
+  const secs = (n: number) => `about ${clock(Math.max(1, n))}`;
   // what it is doing: the last step (checking the best layouts, then scoring the one to show) comes out of the time set
   const doing = !running || !p ? '' : p.stopping ? ' · scoring the best layout found so far'
     : p.finishing ? ' · scoring the best layout'
     : p.phase === 3 ? ` · checking the best layouts${left ? `, ${secs(left)}` : ''}`
     : !(p.iters > 0) ? ' · starting the searches'
     : p.phase === 2 ? ' · placing planned buildings'
-    : left ? ` · ${left} s left` : ' · checking the best layouts';
+    : left ? ` · ${clock(left)} left` : ' · checking the best layouts';
   return (
     <div class={`live${running ? ' is-running' : ''}`}>
       <div class="live-aim">
-        <span class="chip">{aim === 'scripted' ? 'Helper aims' : 'Aiming by hand'}</span>
+        <span class="chip">{aim === 'scripted' ? p?.oneRun ? `Helper aims · ${ONE_RUN_BENCH}` : 'Helper aims' : 'Aiming by hand'}</span>
         <span class="muted">
           {aim === 'scripted' ? p?.oneRun ? 'each layout is scored on one exact harvest at the helper\'s aim' : 'each layout is scored on the helper\'s exact launch' : 'each layout is scored on a spread of hand-aimed harvests'}
         </span>
@@ -109,7 +118,7 @@ export function SearchLive({ p, h, running, aim, map }: { p: SearchProgress | nu
         <div class="meter is-live" role="progressbar" aria-label="Time used" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(pct)}>
           <span style={{ transform: `scaleX(${pct / 100})` }} />
         </div>
-        <span class="live-time-text">{p ? `${(p.elapsedMs / 1000).toFixed(1)} s of ${Math.round(p.budgetMs / 1000)} s` : 'Starting the searches…'}
+        <span class="live-time-text">{p ? usedOf(p.elapsedMs, p.budgetMs) : 'Starting the searches…'}
           {doing}</span>
       </div>
 
@@ -137,8 +146,6 @@ export function SearchLive({ p, h, running, aim, map }: { p: SearchProgress | nu
         <div><dt>Cores in use</dt><dd><b>{p?.searches ?? '…'}</b><span>{p?.cores ? `of ${p.cores} cores, one search each` : ''}</span></dd></div>
         <div><dt>Harvests per layout</dt><dd><b>{perLayout != null ? perLayout.toFixed(perLayout >= 10 ? 0 : 1) : '…'}</b><span>{aim === 'scripted' ? 'exact aim' : 'aim spread'}</span></dd></div>
       </dl>
-      {p?.hand ? <p class="live-hand">{handLine(p.iters, p.hand)}</p> : null}
-      {p?.oneRun ? <p class="hint">{ONE_RUN_BENCH}</p> : null}
 
       <div class="live-changed">
         <span class="stat-label">The best so far moves {p?.changed ? `${p.changed.length} building${p.changed.length === 1 ? '' : 's'}` : '…'}</span>

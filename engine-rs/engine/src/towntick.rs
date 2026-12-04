@@ -308,6 +308,37 @@ pub fn project(plan: &IdlePlan, st: &mut TownTimers, secs: i64, offline: i64) ->
     took
 }
 
+/// The last online town ticks before the launch whose takes still count in the harvest's tally. A harvester's take
+/// reaches the tally only when its resource sprite lands on the HUD counter: BaseGridMgr.TakeResourcesFromBuilding
+/// spawns it at the building, BaseMgr.MyUpdate holds it 0.25 s and then flies it at 25 world units per game second to the
+/// resource's HUD icon, and BaseMgr.CompleteResourceNum adds it to ResourcesGathered on arrival. BaseMgr._LaunchWorkers
+/// clears ResourcesGathered at the launch, so a take still in flight then counts in the harvest (4 Dec, polytri's
+/// reader of the game's code). The flight is 1.6-2.3 s (it depends on the camera and the HUD, not modelled): the takes on
+/// the launch's own tick and the one before land after the launch (n-20261204-0859: Single Family Home #34's 6 wheat on
+/// the launch tick, -0.67 s, landed +1.42 s; -0947: Lumberyard #29's 13 wood one tick earlier, landed +0.96 s), those two
+/// ticks earlier landed before it (n-20261203-0712, -1058).
+pub const IN_FLIGHT_TICKS: i64 = 2;
+
+/// project, and the takes on the last IN_FLIGHT_TICKS online ticks before the launch, (harvester, tile, units) by layout
+/// index: what lands in the harvest's tally after the launch.
+pub fn project_in_flight(plan: &IdlePlan, st: &mut TownTimers, secs: i64, offline: i64) -> (Vec<i32>, Vec<(usize, usize, i32)>) {
+    let mut took = vec![0i32; plan.n];
+    let mut late = Vec::new();
+    let secs = secs.max(0);
+    for sec in 0..secs {
+        let counts = sec >= offline && sec >= secs - IN_FLIGHT_TICKS;
+        tick(plan, &mut st.held, &mut st.timer, sec >= offline, &|_| false, &mut |e| {
+            if let TickEv::Take { h, tile, units, .. } = e {
+                took[h] += units;
+                if counts {
+                    late.push((h, tile, units));
+                }
+            }
+        });
+    }
+    (took, late)
+}
+
 fn world_time(save: &serde_json::Value) -> Option<i64> {
     save.get("saved")?.get("world_time")?.as_f64().map(|v| v as i64)
 }
@@ -438,6 +469,26 @@ mod tests {
         assert_eq!(ctx.field_opts().frame_dt, Some(dt));
         let none = crate::score::make_ctx(gd.clone(), Arc::new(town.clone()), &crate::score::CtxOpts::default());
         assert_eq!(none.field_opts().frame_dt, None);
+    }
+
+    /// Takes in flight at the launch (IN_FLIGHT_TICKS): 4 Dec 08:59 (c66, 28 town seconds, 15 offline) Single Family Home
+    /// #34 takes 2 wheat from each of three fields on the launch's own tick, and that 6 lands in the harvest's tally
+    /// (game 70 = 64 ball takes + 6); the Farms #24 and #95 do not fire. 09:47 (c70, 30 s, 15 offline): Lumberyard #29's
+    /// 13 wood one tick earlier.
+    #[test]
+    fn takes_in_flight_at_the_launch() {
+        let gd = Arc::new(GameData::from_json_str(&repo("web/app/src/data/gamedata.json")).unwrap());
+        for (id, secs, offline, who, res, units) in [("0859", 28, 15, 34, 1, 6), ("0947", 30, 15, 29, 2, 13)] {
+            let town = Town::from_json_str(&repo(&format!("data/fixtures/harvests/n-20261204-{id}/before.json"))).unwrap();
+            let l = town_from_save(&town, &[]);
+            let plan = idle_plan(&gd, &l, &town, None, &BTreeMap::new());
+            let mut st = TownTimers::from_save(&plan, &l, &town);
+            let (_, late) = project_in_flight(&plan, &mut st, secs, offline);
+            let by: Vec<i64> = late.iter().map(|&(h, _, _)| l[h].id).collect();
+            let got: i32 = late.iter().filter(|&&(_, tile, _)| plan.res[tile] == res).map(|&(_, _, u)| u).sum();
+            assert_eq!(got, units, "{id}: in flight {late:?} from {by:?}");
+            assert!(by.iter().all(|&b| b == who), "{id}: takes from {by:?}");
+        }
     }
 
     /// The 3 Dec 15:34 harvest (fixture n-20261203-1534, memory trace): the plan finds the two Farms with their timers,

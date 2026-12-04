@@ -1221,6 +1221,7 @@ impl PackBuilder {
         let is_fort = |e: &Option<Effect>| matches!(e, Some(Effect::Fort { .. }));
         let forts = (0..n).filter(|&i| is_fort(&field.effect[i]) || is_fort(&field.effect1[i])).collect();
         let bp_targets = (0..n).filter(|&j| field.bp_state[j] != 0).collect();
+        // a split type is split at every rotation (a concave outline stays concave), so the first layout finds them all
         let polyb = (0..n).filter(|&i| field.poly[i].is_some()).collect();
         PackBuilder {
             p0,
@@ -3556,9 +3557,13 @@ pub fn building_pieces(gd: &GameData, b: &Bld) -> Option<Vec<PolyPiece>> {
     }
     let (_, per_rot) = crate::polypieces::POLY_PIECES.iter().find(|(t, _)| *t == b.ty)?;
     let r = b.rot.rem_euclid(4) as usize;
-    let list = per_rot[r];
+    let mut list = per_rot[r];
     if list.len() < 2 {
         return None;
+    }
+    // where the transform's f32 rounding changes libtess2's result at this cell (POLY_EXC)
+    if let Some(k) = poly_exception(&b.ty, r, b.x, b.y) {
+        list = crate::polypieces::EXC_SETS[k];
     }
     let (m00, m01, m10, m11) = rot_matrix32(r);
     let c = centre(gd, b);
@@ -3581,7 +3586,12 @@ pub fn building_pieces(gd: &GameData, b: &Bld) -> Option<Vec<PolyPiece>> {
         if area < 0.0 {
             pts.reverse();
         }
-        let p32: Vec<(f32, f32)> = pts.iter().map(|&(x, y)| world32(x, y)).collect();
+        let mut p32: Vec<(f32, f32)> = pts.iter().map(|&(x, y)| world32(x, y)).collect();
+        // b2PolygonShape::Set's hull starts at the rightmost vertex (the lowest of a tie) and runs counter-clockwise:
+        // the same edges, numbered as Box2D numbers them (RayCast keeps the first of two equal fractions)
+        let i0 = (0..p32.len()).fold(0, |b, i| if p32[i].0 > p32[b].0 || (p32[i].0 == p32[b].0 && p32[i].1 < p32[b].1) { i } else { b });
+        p32.rotate_left(i0);
+        pts.rotate_left(i0);
         let n = pts.len();
         let mut v32 = Vec::with_capacity(n);
         let mut v64 = Vec::with_capacity(n);
@@ -3604,6 +3614,19 @@ pub fn building_pieces(gd: &GameData, b: &Bld) -> Option<Vec<PolyPiece>> {
         out.push(PolyPiece { v32, v64 });
     }
     Some(out)
+}
+
+/// polypieces::POLY_EXC's piece set for a building of type `ty`, rotation `r` at cell (x, y), if any.
+fn poly_exception(ty: &str, r: usize, x: i64, y: i64) -> Option<usize> {
+    use crate::polypieces::{EXC_RANGE, POLY_EXC};
+    if x < EXC_RANGE.0 || x >= EXC_RANGE.1 || y < EXC_RANGE.0 || y >= EXC_RANGE.1 {
+        return None;
+    }
+    let key = (ty, r as u8, x as i8, y as i8);
+    // the last run starting at or before (x, y) for this type, rotation and x
+    let i = POLY_EXC.partition_point(|e| (e.0, e.1, e.2, e.3) <= key);
+    let e = POLY_EXC.get(i.checked_sub(1)?)?;
+    (e.0 == ty && e.1 == key.1 && e.2 == key.2 && key.3 >= e.3 && key.3 <= e.4).then_some(e.5 as usize)
 }
 
 /// The first hit of a ray from (x, y) along (dx, dy) over dist on the pieces of a polygon building that do not hold its
@@ -4477,5 +4500,11 @@ mod tests {
                 && ys.iter().cloned().fold(f64::MIN, f64::max) == 10.5 * TILE
         });
         assert!(col, "rot 3 Guild pieces: {:?}", guild.iter().map(|p| &p.v64).collect::<Vec<_>>());
+        // the Guild at rot 1, cell (4, 5): Unity's TransformPoints leaves ulp terms that change libtess2's pieces there
+        // (UnityPlayer.dll's own TransformPoints and tessTesselate, emulated: 5 pieces, one a triangle at the notch)
+        assert!(poly_exception("kAdventurersGuild", 1, 4, 5).is_some());
+        assert!(poly_exception("kAdventurersGuild", 3, 10, 6).is_none());
+        let g = building_pieces(&gd, &b("kAdventurersGuild", 4, 5, 1)).unwrap();
+        assert_eq!(g.len(), 5);
     }
 }
