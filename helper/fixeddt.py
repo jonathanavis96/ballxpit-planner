@@ -27,12 +27,6 @@ wildcards), the TimeManager global from the setter's own `mov rcx, [rip+X]`, che
 multiplies by, that the getter reads the same global, and that timeScale is 1. A game update that moves or changes
 any of that is refused, never written.
 
-Fast harvest (the website's "Fast harvest" setting, config "fast_harvest", OFF by default; a request's "fast"): the frame
-time is FAST_HZ's, 1/25 s of game time a frame whatever the PC renders, so the harvest runs 7.5-9.6x faster than real
-time on a PC that renders 190-240 fps, and stays exact: the game splits each frame into two physics passes of exactly
-0.02 s with no time debt left over, and the 0.3 s launch gap falls 0.02 s clear of frames 7 and 8 (notes/fixed-dt.md
-"Fast harvest", engine-rs harvest::FAST_FRAME_HZ). The search, Buy next and the website score at that same frame time.
-
     python3 -m helper fixed-dt [--restore]     read (or put back) the value in the running game, nothing else
 """
 import os
@@ -67,7 +61,6 @@ DEFAULT = "default"      # a harvest's fixed_dt when nothing asked for one: on, 
 REFRESH_RATES = (30, 48, 50, 60, 72, 75, 85, 90, 100, 120, 144, 160, 165, 170, 175, 180, 200, 240, 280, 300, 360, 390,
                  480, 500, 540)
 SNAP_TOL = 0.03          # a measured rate within 3 % of a refresh rate sits on it
-FAST_HZ = 25             # the fast harvest's frames a game second (engine-rs harvest::FAST_FRAME_HZ): count 5644800
 HELD_MIN_FPS = 60        # a held rate below this is not used (a harvest that dropped frames, the window behind others)
 MEASURE_SECS = 1.2       # the measurement's length (~290 frames at 240 Hz)
 
@@ -144,20 +137,6 @@ def from_rate(fps, source, **kw):
     return choice(count_for_rate(hz), source, why, measured_fps=fps, **kw)
 
 
-def fast_choice():
-    """The fast harvest's frame time (FAST_HZ): a choice like the others, source "fast"."""
-    return choice(count_for_rate(FAST_HZ), "fast",
-                  f"fast harvest (the website's setting): 1/{FAST_HZ:g} s of game time a frame, two exact 0.02 s physics "
-                  "passes; the harvest runs faster than real time by the frames the PC renders a second over 25")
-
-
-def check_fast(v):
-    """The fast harvest switch as a bool (None: not given)."""
-    if v is None or isinstance(v, bool):
-        return v
-    raise FixedDtError(f"fast must be true or false, not {v!r}")
-
-
 def check_fps(fps):
     """The website's frame rate as a float, or None when it sent none."""
     if fps is None:
@@ -183,17 +162,15 @@ def mismatch(hz, own):
 
 
 def choose(host=None, override=None, plan_dt=None, measure_now=True, stored=None, settings=None, site_fps=None,
-           saved_fps=None, held=None, fast=False):
+           saved_fps=None, held=None):
     """The fixed frame time for a harvest: {count, dt, hz, source, why, ...}, or None when nothing tells it.
-    override (--fixed-dt SECS) > fast (the website's Fast harvest setting: FAST_HZ) > site_fps (the website's, with this request) > plan_dt (the plan was scored at it) >
+    override (--fixed-dt SECS) > site_fps (the website's, with this request) > plan_dt (the plan was scored at it) >
     saved_fps (the website's, kept in the config) > held (framerate.held: the rate the game held through the last
     harvests' flights, unsnapped, so the flight's game time runs as fast as real time) > a measurement now (game
     running) > the helper's stored measurement (framerate.load, 30 days) > the monitor's refresh (registry settings)."""
     if override not in (None, "auto", DEFAULT):
         v = check_value(override)
         return choice(count_for(v), "override", f"--fixed-dt {v!r}")
-    if fast:
-        return fast_choice()
     if site_fps is not None:
         v = check_fps(site_fps)
         return choice(count_for_rate(v), "site", f"the website simulates at {v:g} fps")

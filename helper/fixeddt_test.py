@@ -60,23 +60,6 @@ class ValueTests(unittest.TestCase):
         self.assertEqual((c["source"], c["count"]), ("settings", 855273))
         self.assertIsNone(fixeddt.choose(None, "auto", None, stored={}, settings={}))
 
-    def test_fast_harvest_choice(self):
-        """The Fast harvest (the website's setting): 1/25 s, count 5644800 exactly, after --fixed-dt only (the site's
-        rate, the plan's and the PC's give way to it); off by default."""
-        c = fixeddt.choose(None, "auto", 1 / 144, site_fps=240, saved_fps=165, fast=True)
-        self.assertEqual((c["source"], c["count"], c["hz"]), ("fast", 5644800, 25.0))
-        self.assertEqual(c["dt"], fixeddt.f32(0.04))
-        self.assertEqual(fixeddt.choose(None, 0.0041625, None, fast=True)["source"], "override")
-        self.assertEqual(fixeddt.choose(None, "auto", 1 / 144, site_fps=240)["source"], "site")
-        # two physics passes of exactly 0.02 s (TimeMgr.MyUpdate in f32), no debt left over
-        step = fixeddt.f32(1.0 / 60)
-        n = int(fixeddt.f32(c["dt"] / step) // 1)
-        self.assertEqual(n, 2)
-        self.assertEqual(fixeddt.f32(c["dt"] / 2), fixeddt.f32(0.02))
-        self.assertEqual(fixeddt.check_fast(None), None)
-        with self.assertRaises(fixeddt.FixedDtError):
-            fixeddt.check_fast(1)
-
     def test_choose_refusals(self):
         """A plan frame_dt that is no frame time, and a PC measured under 30 fps, refuse (before any write) rather
         than fall back to a stored or monitor rate."""
@@ -387,26 +370,6 @@ class FixedDtHarvestTests(FixedDtBase):
         self.assertEqual(j["result"]["fixed_dt"]["source"], "site")
         self.assertIsNone(j["result"]["fixed_dt_choice"]["mismatch"])
 
-    def test_fast_harvest_from_the_setting_and_the_request(self):
-        self.game.cfg["fast_harvest"] = True
-        self.game.cfg["site_fps"] = 144.0
-        j = self.run_job(self.game.start_harvest(self.hplan(), {"record": False}))
-        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
-        self.assertEqual(self.agent.cap_events, [("set", 5644800), ("restore", "asked")])
-        self.assertEqual(self.agent.cap["count"], 0)
-        self.assertEqual(j["result"]["fixed_dt_choice"]["source"], "fast")
-        # the request's own switch wins over the setting, either way
-        self.agent.cap_events.clear()
-        j = self.run_job(self.game.start_harvest(self.hplan(), {"record": False, "fast": False, "fps": 144}))
-        self.assertEqual(self.agent.cap_events[0], ("set", 980000))
-        self.game.cfg["fast_harvest"] = False
-        self.agent.cap_events.clear()
-        j = self.run_job(self.game.start_harvest(self.hplan(), {"record": False, "fast": True}))
-        self.assertEqual(self.agent.cap_events[0], ("set", 5644800))
-        from .jobs import save_layout
-        with self.assertRaises(save_layout.SaveError):
-            self.game.start_harvest(self.hplan(), {"fast": "yes"})
-
     def test_the_kept_site_rate_and_a_mismatch_is_said(self):
         self.game.cfg["site_fps"] = 144.0
         with mock.patch.object(fixeddt, "own_rate", return_value=60):
@@ -495,15 +458,10 @@ class FixedDtHarvestTests(FixedDtBase):
         st_ = self.game.fixed_frame()
         self.assertEqual((st_["available"], st_["on"], st_["fps"]), (True, True, None))
         self.assertEqual(self.game.set_fixed_frame({"fps": 144})["fps"], 144.0)
-        self.assertEqual(self.game.set_fixed_frame({"on": False}),
-                         {"available": True, "on": False, "fps": 144.0, "fast": False, "fast_hz": 25})
+        self.assertEqual(self.game.set_fixed_frame({"on": False}), {"available": True, "on": False, "fps": 144.0})
         self.assertIsNone(self.game.set_fixed_frame({"fps": None})["fps"])
-        self.assertFalse(st_["fast"], "the Fast harvest is off by default")
-        self.assertTrue(self.game.set_fixed_frame({"fast": True})["fast"])
-        self.assertTrue(self.game.cfg["fast_harvest"])
-        self.assertFalse(self.game.set_fixed_frame({"fast": False})["fast"])
         from .jobs import save_layout
-        for bad in ({}, {"on": 1}, {"fps": 5}, {"fps": "x"}, {"fast": 1}, {"fast": "on"}):
+        for bad in ({}, {"on": 1}, {"fps": 5}, {"fps": "x"}):
             with self.assertRaises(save_layout.SaveError, msg=bad):
                 self.game.set_fixed_frame(bad)
 

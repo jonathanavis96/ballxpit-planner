@@ -289,25 +289,6 @@ describe('the fixed frame time', () => {
     expect(S.harvestOptions()).toMatchObject({ fps: 165 });
   });
 
-  it('the Fast harvest: 1/25 s simulated, scored and harvested, whatever the screen or the player\'s rate', () => {
-    S.fpsOverride.value = 165;
-    S.helperStatus.value = status({ fast: true, fast_hz: 25 });
-    expect(S.fastHarvest.value).toBe(true);
-    expect(S.simFps.value).toEqual({ fps: 25, from: 'fast', jitter: 0, double: 0, triple: 0, dt: dt(25) });
-    expect(dt(25)).toBe(Math.fround(0.04));
-    expect(S.searchScoreOpts()).toMatchObject({ aim: 'scripted', fps: 25, frameDt: dt(25), frameJitter: 0 });
-    // the helper writes its own Fast setting's frame time: no site rate with it
-    expect(S.harvestOptions()).toEqual({ apply_layout: true, launch_if_closed: true, fixed_frame: true, fast: true });
-    // off (the default), or with the fixed frame time off: as before
-    S.helperStatus.value = status({ fast: false });
-    expect(S.simFps.value).toMatchObject({ fps: 165, from: 'yours' });
-    S.helperStatus.value = status({ fast: true, on: false });
-    expect(S.fastHarvest.value).toBe(false);
-    expect(S.harvestOptions()).toEqual({ apply_layout: true, launch_if_closed: true });
-    S.helperStatus.value = status(); // an older helper: no fast field
-    expect(S.fastHarvest.value).toBe(false);
-  });
-
   it('the helper\'s own rate only when the site has none, or the game runs on another PC', () => {
     S.screenFps.value = null;
     S.helperStatus.value = status({}, 'local', 239.6);

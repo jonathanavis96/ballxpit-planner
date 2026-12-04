@@ -4,7 +4,7 @@ import { engine } from './engine';
 import type { AimMode, EconInfo, Evaluation, LaunchExact, Layout, MapInfo, PlannedBuilding, Plan, PlayerGoal, SearchOpts, SearchProgress, SearchResult, StaffPlan, Town, WorldLaunch } from './engine';
 import { HARVEST_NOW, HelperError, helperBase, mockHelper, pairHelper, readPairLink, realHelper, updateNews, type HarvestOptions, type Helper, type HelperStatus, type Job } from './helper/client';
 import { localNetworkState, offlineMessage, type LocalNetworkState } from './lib/localNetwork';
-import { FAST_HZ, fixedFrameDt, measureRefreshRate, snapRate } from './lib/framerate';
+import { fixedFrameDt, measureRefreshRate, snapRate } from './lib/framerate';
 import { evaluateOnce } from './lib/replay';
 import { staffingChanges, staffPlanKeys } from './lib/staffing';
 import { foundKeeper, storedFound, type StoredFound } from './lib/foundStore';
@@ -80,10 +80,7 @@ export const fpsOverride = signal<number | null>(storedFps > 0 ? storedFps : nul
 effect(() => { if (fpsOverride.value) localStorage.setItem('simFps', String(fpsOverride.value)); else localStorage.removeItem('simFps'); });
 /** What the helper says about the fixed frame time (its status): it can set it, the switch, the rate it was last sent, and
  *  whether the game runs on this PC (this screen's rate is the game's then). null: no helper, or one from before it. */
-export const helperFixed = signal<{ available: boolean; on: boolean; fps: number | null; here: boolean; fast: boolean } | null>(null);
-/** The Fast harvest is on (the helper keeps the setting, fixed frame time on): every harvest the helper aims, and every
- *  simulation here, at 1/25 s of game time a frame (FAST_HZ). */
-export const fastHarvest = computed(() => !!helperFixed.value?.available && helperFixed.value.on && helperFixed.value.fast);
+export const helperFixed = signal<{ available: boolean; on: boolean; fps: number | null; here: boolean } | null>(null);
 /** The harvest runs at a fixed frame time (the helper aims and fixes it): every simulated frame is exactly that long. */
 export const fixedFrame = computed(() => aimMode.value === 'scripted' && !!helperFixed.value?.available && helperFixed.value.on);
 /** The frame rate every harvest is simulated at, and where it came from: the player's choice, the helper's report of
@@ -91,9 +88,8 @@ export const fixedFrame = computed(() => aimMode.value === 'scripted' && !!helpe
  *  With a fixed frame time (dt) it is also THE rate the helper fixes the harvest at: the player's choice, else this screen's
  *  when the game runs on this PC, else the helper's own (a common rate).
  *  null: none known yet (the engine's own default). */
-export const simFps = computed<{ fps: number; jitter?: number; double?: number; triple?: number; dt?: number; from: 'yours' | 'helper' | 'screen' | 'fast' } | null>(() => {
+export const simFps = computed<{ fps: number; jitter?: number; double?: number; triple?: number; dt?: number; from: 'yours' | 'helper' | 'screen' } | null>(() => {
   const h = helperFps.value;
-  if (fixedFrame.value && fastHarvest.value) return { fps: FAST_HZ, from: 'fast', jitter: 0, double: 0, triple: 0, dt: fixedFrameDt(FAST_HZ) };
   if (fixedFrame.value) {
     const screen = screenFps.value ? { fps: screenFps.value, from: 'screen' as const } : null;
     const own = h ? { fps: snapRate(h.fps), from: 'helper' as const } : null;
@@ -497,7 +493,7 @@ effect(() => {
 });
 effect(() => {
   const st = helperStatus.value, f = st?.fixed_frame;
-  const next = st && f ? { available: f.available, on: f.on, fps: f.fps ?? null, here: st.mode === 'local', fast: f.fast === true } : null;
+  const next = st && f ? { available: f.available, on: f.on, fps: f.fps ?? null, here: st.mode === 'local' } : null;
   const cur = helperFixed.peek();
   if (JSON.stringify(cur) !== JSON.stringify(next)) helperFixed.value = next; // new object only on change
 });
@@ -537,7 +533,6 @@ export const readyHelper = computed<Helper | null>(() => (helperStatus.value && 
 export function harvestOptions(): HarvestOptions {
   const f = simFps.value, hf = helperFixed.value;
   if (!hf?.available || !hf.on) return HARVEST_NOW;
-  if (f?.from === 'fast') return { ...HARVEST_NOW, fixed_frame: true, fast: true };
   // scored for a hand aim, the helper still aims this harvest: at the page's rate too, unless it is another PC's screen's
   const fps = f && (f.dt || f.from === 'yours' || (hf.here && f.from === 'screen')) ? f.fps : null;
   return { ...HARVEST_NOW, fixed_frame: true, ...(fps ? { fps } : {}) };
@@ -547,7 +542,7 @@ export function harvestOptions(): HarvestOptions {
 let sentFps: { h: Helper; fps: number | null } | null = null;
 effect(() => {
   const h = readyHelper.value, f = simFps.value;
-  if (!h?.setFixedFrame || !fixedFrame.value || !f || f.from === 'fast') return; // fast: the helper's own setting
+  if (!h?.setFixedFrame || !fixedFrame.value || !f) return;
   const fps = f.from === 'helper' ? null : f.fps;
   if (sentFps?.h === h && sentFps.fps === fps) return;
   sentFps = { h, fps };

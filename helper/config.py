@@ -43,8 +43,6 @@ DEFAULTS = {
     "fixed_frame": True,         # every harvest the helper aims runs at a fixed frame time (helper/fixeddt.py); the
                                  # website's switch
     "write_aim": True,           # every harvest the helper aims launches at the plan's exact angle (helper/aimwrite.py)
-    "fast_harvest": False,       # the website's "Fast harvest": every harvest the helper aims at 1/25 s of game time a
-                                 # frame (fixeddt.FAST_HZ), the search scored at the same; off: the PC's own rate
     "site_fps": None,            # the website's "Game frame rate (fps)", as it last sent it: that frame time's rate
     "overlay": True,             # the panel on top of the game that says what a job is doing (helper/overlay.py)
     "auto_update": True,         # the .exe downloads a newer signed version and restarts into it between jobs
