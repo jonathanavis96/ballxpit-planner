@@ -1,7 +1,7 @@
 // Places in a player's words: no grid coordinate or #id left in a Buy next row's text, and what a row points at.
 import { describe, expect, it } from 'vitest';
 import type { MapInfo } from '../engine/types';
-import { buildingWords, placeText, plotWords, rowTargets, spotWords } from './place';
+import { buildingWords, placeText, plotWords, rowTargets, shiftWords, spotWords } from './place';
 
 const fp1 = { w: 1, h: 1, cells: [[0, 0]] };
 const fp2 = { w: 2, h: 2, cells: [[0, 0], [1, 0], [0, 1], [1, 1]] };
@@ -40,6 +40,12 @@ describe('places in words', () => {
     expect(buildingWords(m, 111)).toBe('the Boulder left of the Farm');
     expect(buildingWords(m, 112)).toBe('the Boulder below the Farm');
     expect(buildingWords(m, 999, 'Dense Wheat')).toBe('the Dense Wheat');
+  });
+  it('says a move as tiles from where it stands', () => {
+    expect(shiftWords(2, 0)).toBe('2 tiles right');
+    expect(shiftWords(-1, -3)).toBe('1 tile left and 3 down');
+    expect(shiftWords(0, 1)).toBe('1 tile up');
+    expect(shiftWords(0, 0)).toBe('where it is');
   });
   it('names a spot, and a spot on land not owned yet', () => {
     expect(spotWords(m, 15, 9)).toBe('the spot right of the Farm');

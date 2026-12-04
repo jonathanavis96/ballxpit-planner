@@ -1115,6 +1115,7 @@ a.hero-install { text-decoration: none; }
 .buy-row.is-open .buy-title { white-space: normal; }
 .buy-label { display: inline-flex; align-items: center; gap: 8px; flex: none; font: 700 var(--t-m) / 1.2 var(--f-label); color: var(--bone); }
 .buy-why { color: var(--bone-3); font-size: var(--t-xs); line-height: 1.35; min-width: 0; }
+.buy-have { flex: none; min-width: 2.6em; font: 700 var(--t-xs) / 1 var(--f-label); color: var(--bone-3); font-variant-numeric: tabular-nums; text-align: right; }
 .tag-kind { justify-self: start; background: var(--pit-3); color: var(--bone-2); }
 .is-unlock .tag-kind { background: rgba(126, 98, 176, 0.25); color: #d2c2f2; }
 .buy-cost { color: var(--bone-2); }

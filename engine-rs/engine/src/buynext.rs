@@ -5125,10 +5125,15 @@ async fn fast_flow(ch: Rc<Chan>, f0: Arc<Fixed>, town: Arc<Town>, opts: BuyNextO
     // the second pass: the best by rank, then new buildings and land near break-even (they may pay re-laid)
     let margin = RELAID_MARGIN * rough.check.abs();
     // (the page ranks by either: the best by payback and by gain in turn)
+    // helper aim (one exact run each): every purchase is checked closely, so no row stays rough (4 Dec: "score
+    // ALL rows"; +0.6 s on his 16:33 save, 1.46 -> 2.07 s). Hand aim's close check is 64 harvests a row (+11.7 s there,
+    // 8.8 -> 20.5 s): the best FAST_MAX only, as before
+    let all = f0.pocket_n == 1;
+    let (top, max) = if all { (usize::MAX, usize::MAX) } else { (FAST_TOP, FAST_MAX) };
     let mut sel: Vec<usize> = Vec::new();
     for (x, y) in ranked_idx(&rows_q, false).into_iter().zip(ranked_idx(&rows_q, true)) {
         for i in [x, y] {
-            if sel.len() < FAST_TOP && !sel.contains(&i) {
+            if sel.len() < top && !sel.contains(&i) {
                 sel.push(i);
             }
         }
@@ -5142,7 +5147,7 @@ async fn fast_flow(ch: Rc<Chan>, f0: Arc<Fixed>, town: Arc<Town>, opts: BuyNextO
         .collect();
     more.sort_by(|&a, &b| rows_q[b].gain_h.unwrap().partial_cmp(&rows_q[a].gain_h.unwrap()).unwrap_or(std::cmp::Ordering::Equal).then(a.cmp(&b)));
     sel.extend(more);
-    sel.truncate(FAST_MAX);
+    sel.truncate(max);
     let bundle: Vec<String> = {
         let mut v: Vec<&BuyRow> = rows_q.iter().filter(|r| r.kind == "build" && r.gain_h.is_some()).collect();
         v.sort_by(|a, b| b.gain_h.unwrap().partial_cmp(&a.gain_h.unwrap()).unwrap_or(std::cmp::Ordering::Equal).then(a.key.cmp(&b.key)));

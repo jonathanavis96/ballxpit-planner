@@ -94,6 +94,18 @@ export function buildingWords(m: MapInfo, id: number, name?: string): string {
   return near ? `the ${b.name} ${near}` : `the ${b.name}`;
 }
 
+/** A move as the player makes it: "2 tiles right and 1 down" (y up, as the map), "where it is" for none. */
+export function shiftWords(dx: number, dy: number): string {
+  const n = (k: number, w: string) => `${Math.abs(k)} tile${Math.abs(k) === 1 ? '' : 's'} ${w}`;
+  const h = dx ? n(dx, dx < 0 ? 'left' : 'right') : '', v = dy ? (dx ? `${Math.abs(dy)} ${dy > 0 ? 'up' : 'down'}` : n(dy, dy > 0 ? 'up' : 'down')) : '';
+  return h && v ? `${h} and ${v}` : h || v || 'where it is';
+}
+
+/** "the Granite Slab below the Spa 2 tiles down": a building moved from where it stands. */
+export function moveWords(m: MapInfo, id: number, name: string | undefined, from: readonly number[], to: readonly number[]): string {
+  return `${buildingWords(m, id, name)} ${shiftWords(to[0] - from[0], to[1] - from[1])}`;
+}
+
 /** Building names, longest first (a text's name before "#id"). */
 function namesOf(m: MapInfo): string[] {
   const s = new Set<string>();

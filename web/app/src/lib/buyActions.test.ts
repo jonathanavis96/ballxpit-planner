@@ -28,7 +28,7 @@ describe('buy order steps in the game', () => {
     expect(a.map((x) => x.kind)).toEqual(['land', 'remove', 'move', 'build']);
     expect(a[0].text).toBe('Buy the 1st plot from the left, outlined in red');
     expect(a[1].text).toBe('Remove the Wheat Field (Dismantle)');
-    expect(a[2].text).toBe('Move the Wheat Field from the spot to the spot, a quarter turn');
+    expect(a[2].text).toBe('Move the Wheat Field 2 tiles right, a quarter turn');
     expect(a[3].text).toBe('Build the Forest at the spot');
   });
   it('a replacement: remove the old tile before building the new one', () => {
@@ -54,8 +54,8 @@ describe('buy order steps in the game', () => {
       { step: 2, id: 9, from: [3, 4, 0], to: [12, 17, 1], turns: 1, parking: false },
       { step: 3, id: 7, from: [20, 20, 0], to: [3, 4, 0], turns: 0, parking: false },
     ] } as const;
-    expect(orderText(m, o as never).map((x) => x.text)).toEqual(['Move the Wheat Field from the spot to the spot for now',
-      'Move the Wheat Field from the spot to the spot, a quarter turn', 'Put the Wheat Field down at the spot']);
+    expect(orderText(m, o as never).map((x) => x.text)).toEqual(['Move the Wheat Field 8 tiles right and 3 up for now',
+      'Move the Wheat Field 9 tiles right and 13 up, a quarter turn', 'Move the Wheat Field on 17 tiles left and 16 down']);
     // an order step's own order comes before its moves as listed
     const s = step({ moves: [{ id: 9, type: 'kWheatField', name: 'Wheat Field', from: [3, 4, 0], to: [12, 17, 1] }], order: o as never });
     expect(buyActions(m, s, row({ kind: 'upgrade' }), detail({})).filter((x) => x.kind === 'move').length).toBe(3);

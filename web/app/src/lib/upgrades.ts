@@ -26,18 +26,19 @@ export function nextEffect(type: string, storedLvl: number): string {
 
 const mins = (secs: number | null | undefined) => `${+((secs ?? 0) / 60).toFixed(1)} min`;
 /** What the next level gives, in a few words for Buy next's one-line rows (4 Dec: "too much text"), the stored level as
- *  nextEffect's: "Holds 5 (now 3), regrows every 6 min (now 8)". Empty at the top level or with nothing to say. */
+ *  nextEffect's, in plain words (4 Dec audit): "Each holds 5 instead of 3 and grows back every 6 min instead of 8". Empty at
+ *  the top level or with nothing to say. */
 export function nextGives(type: string, storedLvl: number): string {
   const d = bdef(type);
   if (!d || storedLvl < 0) return '';
   const next = storedLvl + 1;
   if (next >= d.maxLevel) return '';
-  if (d.statBonus) return `+${d.bonusAmt[next]} ${STAT_NAME[d.statBonus] ?? d.statBonus} for everyone (now +${d.bonusAmt[storedLvl]})`;
-  if (d.statScaling) return `${STAT_NAME[d.statScaling] ?? d.statScaling} scaling one grade up`;
+  if (d.statBonus) return `Everyone gets +${d.bonusAmt[next]} ${STAT_NAME[d.statBonus] ?? d.statBonus} instead of +${d.bonusAmt[storedLvl]}`;
+  if (d.statScaling) return `${STAT_NAME[d.statScaling] ?? d.statScaling} scaling goes up one grade`;
   if (d.workstation && d.harvestKind === 'workstation') {
-    return `Takes ${d.strength[next]} every ${mins(d.taskSecs[next])} (now ${d.strength[storedLvl]} every ${mins(d.taskSecs[storedLvl])})`;
+    return `Takes ${d.strength[next]} every ${mins(d.taskSecs[next])} instead of ${d.strength[storedLvl]} every ${mins(d.taskSecs[storedLvl])}`;
   }
-  if (d.resource) return `Holds ${d.capacity[next]} (now ${d.capacity[storedLvl]}), regrows every ${mins(d.taskSecs[next])} (now ${mins(d.taskSecs[storedLvl])})`;
+  if (d.resource) return `Each holds ${d.capacity[next]} instead of ${d.capacity[storedLvl]} and grows back every ${mins(d.taskSecs[next])} instead of ${mins(d.taskSecs[storedLvl])}`;
   return nextEffect(type, storedLvl);
 }
 

@@ -83,9 +83,10 @@ export function BuyNextPanel() {
   perGold = out?.values?.kGold && out.values.kGold > 0 ? out.values.kGold : 1;
   const worth = worthLine(out?.values_gold);
   const close = rows.filter((r) => !r.rough);
-  // the closely checked rows; while there are none (it runs, it was stopped, none of them gains) the best rough ones
-  const first = close.length ? close : rows.slice(0, STREAM);
-  const rough = rows.filter((r) => !first.includes(r));
+  // one ranked list (4 Dec: no "scored roughly" expander). While it runs: the closely checked rows, or while
+  // there are none the best rough ones. When it is done: every row (helper aim checks every row closely; with hand aim
+  // the rows only scored roughly come last, marked rough, and can be bought like the others)
+  const first = view && !prog ? rows : close.length ? close : rows.slice(0, STREAM);
   // buying it through the helper on the game PC (lib/autobuy): each row's button, Buy all, and the sheet that asks first
   const h = readyHelper.value;
   const control = buyControl(h, helperStatus.value);
@@ -111,7 +112,8 @@ export function BuyNextPanel() {
   const item = (r: BuyRow, i: number) => (
     <BuyItem key={r.key} r={r} i={i} open={open === r.key} onToggle={() => setOpen(open === r.key ? null : r.key)}
       detail={view?.details[r.key]} waiting={!view} mapInfo={map.value} baseCells={view?.baseCells ?? null}
-      buy={rowBuy(r, stock, ctx)} onBuy={pressRow} owned={ownedText(r, t.buildings)} />
+      buy={rowBuy(view && !prog && r.rough ? { ...r, rough: false } : r, stock, ctx)} onBuy={pressRow} owned={ownedText(r, t.buildings)}
+      have={r.type ? t.buildings.filter((b) => b.type === r.type).length : 0} />
   );
   return (
     <section class="buy" aria-labelledby="buy-h" aria-busy={prog ? 'true' : 'false'}>
@@ -155,12 +157,6 @@ export function BuyNextPanel() {
               <ol class="buy-rank">{first.map(item)}</ol>
             </>
           ) : <p class="muted">{prog || view?.stopped ? 'Nothing worth buying found yet.' : 'Nothing you can buy would bring in more right now.'}</p>}
-          {rough.length > 0 && view && (
-            <details class="buy-more">
-              <summary>{rough.length} more, scored roughly</summary>
-              <ol class="buy-rank">{rough.map((r, i) => item(r, first.length + i))}</ol>
-            </details>
-          )}
           {out.order.length > 0 && <Order key={out.order.map((x) => x.key).join()} steps={out.order} rows={out.rows} details={view?.details ?? null} mapInfo={map.value} baseCells={view?.baseCells ?? null} />}
           {out.unvalued.length > 0 && (
             <details class="buy-more buy-unvalued">
@@ -227,7 +223,9 @@ function Working({ p, onStop }: { p: BuyNextProgress; onStop: () => void }) {
   );
 }
 
-function BuyItem({ r, i, open, onToggle, detail, waiting, mapInfo, baseCells, buy, onBuy, owned }: { r: BuyRow; i: number; open: boolean; onToggle: () => void; detail?: BuyDetail; owned: string | null;
+function BuyItem({ r, i, open, onToggle, detail, waiting, mapInfo, baseCells, buy, onBuy, owned, have }: { r: BuyRow; i: number; open: boolean; onToggle: () => void; detail?: BuyDetail; owned: string | null;
+  /** how many of the row's building the town has (the count on the row's left; an upgrade row's title says it) */
+  have: number;
   waiting: boolean; mapInfo: MapInfo | null; baseCells: Record<number, Cell[]> | null; buy: RowBuy; onBuy: (r: BuyRow, b: RowBuy) => void }) {
   const id = `buy-d-${i}`;
   const icon = r.type ?? r.from_type ?? 'kLand';
@@ -245,12 +243,14 @@ function BuyItem({ r, i, open, onToggle, detail, waiting, mapInfo, baseCells, bu
         onPointerEnter={() => setHot(true)} onPointerLeave={() => setHot(false)} onFocus={() => setHot(true)} onBlur={() => setHot(false)}>
         <span class="rank-no">{i + 1}</span>
         <span class="buy-what" title={[title, sub].filter(Boolean).join(' · ')}>
-          <span class="buy-label">{r.type || r.from_type ? <BuildingIcon type={icon} size={22} /> : <span class="land-glyph" aria-hidden="true" />}<span class="buy-title">{title}</span>{r.unlock && <span class="tag tag-kind">Unlock first</span>}</span>
+          <span class="buy-label">{/* how many you have already, on the row's left (4 Dec audit); an upgrade row's title starts with it */}
+            {!owned && have > 0 && <span class="buy-have" title={`You have ${have} already`}>×{have}</span>}
+            {r.type || r.from_type ? <BuildingIcon type={icon} size={22} /> : <span class="land-glyph" aria-hidden="true" />}<span class="buy-title">{title}</span>{r.unlock && <span class="tag tag-kind">Unlock first</span>}</span>
           {sub && <span class="buy-why">{sub}</span>}
         </span>
         <span class="buy-cost" title="What it costs">{buyCostText(r.cost as Cost)}</span>
         <span class="buy-gain" title="How much more your town makes an hour with it, in gold (wheat, wood and stone at the values above)"><b>{signedGain(r.gain_h ?? 0)}</b><small>/h</small>
-          {r.rough && <small class="buy-today" title="From 32 simulated harvests on the layout as it is: not checked closely yet">rough</small>}</span>
+          {r.rough && <small class="buy-today" title="Scored roughly, on the layout as it is: with hand aim only the best purchases get the closer check">rough</small>}</span>
         <span class="buy-pay" title="How long it takes to earn back its cost">{r.payback_h == null ? 'never' : r.payback_h <= 0 ? 'at once' : duration(r.payback_h)}<small class="narrow"> to pay back</small></span>
         <span class={`tag ${r.afford_now ? 'tag-afford' : 'tag-short'}`}>{affordText(r)}</span>
       </button>

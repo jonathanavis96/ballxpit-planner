@@ -5,7 +5,7 @@
 import type { BuyDetail, BuyOrder, BuyRow, BuyStep, Cell, MapInfo, Rot } from '../engine/types';
 import { bdef } from './appdata';
 import { cellsAt } from './scene';
-import { buildingWords, placeText, plotWords, spotWords } from './place';
+import { buildingWords, moveWords, placeText, plotWords, shiftWords, spotWords } from './place';
 
 export type BuyActionKind = 'land' | 'remove' | 'move' | 'build' | 'upgrade';
 export interface BuyAction { kind: BuyActionKind; text: string }
@@ -48,19 +48,18 @@ export function stepDetail(m: MapInfo, s: BuyStep, row: BuyRow | undefined, d: B
  *  order is replay-checked there). The page orders nothing itself. */
 export function orderText(m: MapInfo, o: BuyOrder): BuyAction[] {
   const name = new Map(m.buildings.map((b) => [b.id, b.name]));
-  // a spot in words, never by the building that moves (its own old place)
-  const at = (x: number, y: number, id: number) => spotWords(m, x, y, new Set([id]));
   const parked = new Set<number>();
   return o.steps.map((st) => {
-    const n = name.get(st.id) ?? `building #${st.id}`;
+    const n = name.get(st.id);
     const q = ((st.turns % 4) + 4) % 4;
     const tail = q ? `, ${turnWords(q)}` : '';
+    // a move said from where the building stands ("2 tiles right"): a parked one from its parking spot
     if (st.parking) {
       parked.add(st.id);
-      return { kind: 'move', text: `Move the ${n} from ${at(st.from[0], st.from[1], st.id)} to ${at(st.to[0], st.to[1], st.id)} for now${tail}` };
+      return { kind: 'move', text: `Move ${moveWords(m, st.id, n, st.from, st.to)} for now${tail}` };
     }
-    const put = parked.delete(st.id);
-    return { kind: 'move', text: put ? `Put the ${n} down at ${at(st.to[0], st.to[1], st.id)}${tail}` : `Move the ${n} from ${at(st.from[0], st.from[1], st.id)} to ${at(st.to[0], st.to[1], st.id)}${tail}` };
+    if (parked.delete(st.id)) return { kind: 'move', text: `Move the ${n ?? 'building'} on ${shiftWords(st.to[0] - st.from[0], st.to[1] - st.from[1])}${tail}` };
+    return { kind: 'move', text: `Move ${moveWords(m, st.id, n, st.from, st.to)}${tail}` };
   });
 }
 
@@ -84,12 +83,12 @@ export function buyActions(m: MapInfo, s: BuyStep, row: BuyRow | undefined, d: B
   else if (s.moves?.length) {
     for (const mv of s.moves) {
       const q = ((mv.to[2] - mv.from[2]) % 4 + 4) % 4;
-      out.push({ kind: 'move', text: `Move the ${mv.name} from ${at(mv.from[0], mv.from[1], mv.id)} to ${at(mv.to[0], mv.to[1], mv.id)}${q ? `, ${turnWords(q)}` : ''}` });
+      out.push({ kind: 'move', text: `Move ${moveWords(m, mv.id, mv.name, mv.from, mv.to)}${q ? `, ${turnWords(q)}` : ''}` });
     }
   } else {
     for (const mv of d?.moves ?? []) {
       const [fx, fy] = lowest(mv.from), [tx, ty] = lowest(mv.to);
-      out.push({ kind: 'move', text: `Move the ${mv.name} from ${at(fx, fy, mv.id)} to ${at(tx, ty, mv.id)}` });
+      out.push({ kind: 'move', text: `Move ${moveWords(m, mv.id, mv.name, [fx, fy], [tx, ty])}` });
     }
   }
   const kind = row?.kind;

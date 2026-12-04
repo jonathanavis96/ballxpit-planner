@@ -313,9 +313,9 @@ describe('ownedText: an upgrade row\'s owned count and levels', () => {
 });
 
 describe('nextGives: the next level in a few words', () => {
-  it('a resource tile: holds and regrows, with now in brackets', async () => {
+  it('a resource tile: what each holds and how fast it grows back, against now', async () => {
     const { nextGives } = await import('./upgrades');
-    expect(nextGives('kDenseWheat', 1)).toMatch(/^Holds \d+ \(now \d+\), regrows every [\d.]+ min \(now [\d.]+ min\)$/);
+    expect(nextGives('kDenseWheat', 1)).toMatch(/^Each holds \d+ instead of \d+ and grows back every [\d.]+ min instead of [\d.]+ min$/);
     expect(nextGives('kDenseWheat', 99)).toBe('');
   });
 });
