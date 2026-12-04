@@ -645,6 +645,23 @@ def full_launch(launch):
 
 
 AIM_MIN_DEG, AIM_MAX_DEG = 20.0, 160.0  # the game clamps the harvest aim to 20-160 degrees (0 = right, 90 = up)
+# The launch x a player can walk the launcher to by hand (engine-rs sim.rs WALK_X; notes/harvest-aim.md "What a player can
+# reach"). The helper writes any x on the bottom row.
+WALK_X = (18.5625, 25.3125)
+
+
+def start_launch(launch, tiles):
+    """The launch a search in this aim mode starts from (engine-rs anneal.rs run_seed: reachable_launch(full_launch(launch),
+    aim_launch_range)): in hand aim the x clamped into WALK_X (a launch the helper wrote outside it cannot be made by
+    hand), the aim into 20-160 degrees. Its start and the current layout's row are scored there (redfilter, 4 Dec: hand-aim
+    seeds "ended below their start" because the start was scored at the helper's x 15.8, which no hand can make)."""
+    x, aim, order = full_launch(launch)
+    lo, hi = launch_range(tiles)
+    if aim_mode() == "human" and max(lo, WALK_X[0]) <= min(hi, WALK_X[1]):
+        lo, hi = max(lo, WALK_X[0]), min(hi, WALK_X[1])
+    a = fdlibm.atan2(aim[1], aim[0])
+    c = min(max(a, fdlibm.radians(AIM_MIN_DEG)), fdlibm.radians(AIM_MAX_DEG))
+    return (min(max(x, lo), hi), tuple(aim) if c == a else (fdlibm.cos(c), fdlibm.sin(c)), order)
 
 
 def available_char(save, c):
@@ -3000,7 +3017,7 @@ def mixed_starts(seeds, known, start, tiles, launch, base=None, log=print):
     (the best first, then the next best, ...), "random" a random layout (scrambled), "save" the save. So every seed
     set starts with a pack start. A pack variant that cannot be built falls back to the next ones, then to an Iron
     Fortress cluster, then to the save; with no earlier plan better than the save, "plan" starts from the save."""
-    cur = full_launch(launch)
+    cur = start_launch(launch, tiles)
     save_check = next((r["check"] for r in known if r["path"] == "current (save)"), -math.inf)
     plans = [r for r in known if not r["path"].startswith("current (save)") and r["check"] > save_check]
     out = {}
@@ -3253,7 +3270,7 @@ def known_plans(start, tiles, base, launch, specs, exclude=(), log=print, jobs=N
     """Every earlier plan that still fits this town, scored on this save: [{path, layout, launch, score, check}],
     best check score first. The save's own layout and launch is one of them (path 'current (save)'); with retune, the
     current layout at its re-tuned launch too (else the caller adds it: start_retune / finish_retune)."""
-    cur = full_launch(launch)
+    cur = start_launch(launch, tiles)
     rows = [{"path": "current (save)", "layout": [b.copy() for b in start], "launch": cur}]
     t0 = time.time()
     jobs = jobs or os.cpu_count() or 1
@@ -3280,7 +3297,7 @@ def known_plans(start, tiles, base, launch, specs, exclude=(), log=print, jobs=N
             if L is None:
                 skipped.append((p, why))
                 continue
-            rows.append({"path": paths.rel(p, ROOT), "layout": L, "launch": plan_launch(plan, cur)})
+            rows.append({"path": paths.rel(p, ROOT), "layout": L, "launch": start_launch(plan_launch(plan, cur), tiles)})
         args_ = [(r["layout"], r["launch"], tiles, base) for r in rows]
         res = pool.starmap(_known_row, args_, chunksize=1) if pool else [_known_row(*x) for x in args_]
         for r, (sc, a_) in zip(rows, res):
@@ -4311,7 +4328,7 @@ def district_start(start, tiles, base, launch, variant=0, log=print):
         return None
     ln, _, _ = best_launch(L, tiles, launch, step_tiles=1.0, step_deg=10.0, log=lambda m: None)  # coarse: the search tunes it
     log(f"district start {variant}: {what}; launch re-tuned")
-    return L, ln, what
+    return L, start_launch(ln, tiles), what
 
 
 def harvesters_by_res(L):
@@ -4395,7 +4412,7 @@ def pack_start(start, tiles, base, launch, variant=0, forts=None, log=print):
     forts = {} if forts is None else forts
     bname, mode, order = PACK_RECIPES[variant % len(PACK_RECIPES)]
     if bname == "save":
-        L0, ln, what = start, full_launch(launch), "the save"
+        L0, ln, what = start, start_launch(launch, tiles), "the save"
         fixed = ()
     else:
         v = int(bname[-1])
@@ -4414,7 +4431,7 @@ def pack_start(start, tiles, base, launch, variant=0, forts=None, log=print):
     log(f"pack start {variant}: {what}, {moved} resource tiles packed round their harvesters ({mode}, {order})"
         + ("; still out of range: " + ", ".join(f"{L[t].name} #{L[t].id}" for t in left) if left else
            "; every tile in a harvester's range"))
-    return L, ln, f"harvester pack {variant} ({mode}, {order}) on {what}"
+    return L, start_launch(ln, tiles), f"harvester pack {variant} ({mode}, {order}) on {what}"
 
 
 def fortress_start(start, tiles, base, launch, variant=0, top=6, log=print):
@@ -4475,7 +4492,7 @@ def fortress_start(start, tiles, base, launch, variant=0, top=6, log=print):
     log(f"fortress start {variant}: Iron Fortress #{fort.id} at {pos}, all {len(sites)} build sites in its range, launch "
         f"x {ln[0]:.2f}, {fdlibm.degrees(fdlibm.atan2(ln[1][1], ln[1][0])):.1f} deg first hits it (score {bs:.1f}; "
         f"{len(scored)} spots tried)")
-    return L, ln, f"Iron Fortress cluster {variant} (Fortress at {pos[0]},{pos[1]})"
+    return L, start_launch(ln, tiles), f"Iron Fortress cluster {variant} (Fortress at {pos[0]},{pos[1]})"
 
 
 def default_jobs():
@@ -4953,7 +4970,7 @@ def main():
                 sd = nxt + k
                 seeds.append(sd)
                 ZONE_SEEDS[sd] = "zone"
-                mix[sd] = (start, full_launch(launch),
+                mix[sd] = (start, start_launch(launch, tiles),
                            f"zoned start {k} (engine-rs zones.rs; the save if it does not fit)")
                 starts[sd] = (mix[sd][0], mix[sd][1])
         elif a.zone_seeds > 0 and not STRATEGY_SEEDS and not a.bench:
@@ -4965,7 +4982,7 @@ def main():
                 sd = nxt + k
                 seeds.append(sd)
                 ZONE_SEEDS[sd] = "funnel"
-                mix[sd] = (start, full_launch(launch), f"funnel start {k} (engine-rs zones.rs; the save if it does not fit)")
+                mix[sd] = (start, start_launch(launch, tiles), f"funnel start {k} (engine-rs zones.rs; the save if it does not fit)")
                 starts[sd] = (mix[sd][0], mix[sd][1])
         if not STRATEGY_SEEDS and not a.bench and a.topfree_seeds > 0 and rust_caps().get("topfree_seeds"):
             nxt = max(seeds) + 1
@@ -4973,7 +4990,7 @@ def main():
                 sd = nxt + k
                 seeds.append(sd)
                 ZONE_SEEDS[sd] = "topfree"
-                mix[sd] = (start, full_launch(launch), f"top block start {k} (engine-rs zones.rs: the empty cells along the top; "
+                mix[sd] = (start, start_launch(launch, tiles), f"top block start {k} (engine-rs zones.rs: the empty cells along the top; "
                                                         f"the save if it does not fit)")
                 starts[sd] = (mix[sd][0], mix[sd][1])
         POLISH_SEEDS.clear()
@@ -4986,7 +5003,7 @@ def main():
                 sd = nxt + k
                 seeds.append(sd)
                 POLISH_SEEDS[sd] = (t0, POLISH_TEMP[1])
-                mix[sd] = (start, full_launch(launch), f"the save, polished (local moves at temperature {t0:g} down to "
+                mix[sd] = (start, start_launch(launch, tiles), f"the save, polished (local moves at temperature {t0:g} down to "
                                                         f"{POLISH_TEMP[1]:g}; polish seed {k})")
                 starts[sd] = (mix[sd][0], mix[sd][1])
             if not rust_caps().get("seed_temp"):
@@ -5002,7 +5019,7 @@ def main():
                 sd = nxt + k
                 seeds.append(sd)
                 SAVE_EXTRA.add(sd)
-                mix[sd] = (start, full_launch(launch), f"the save (extra seed {k}: --save-starts {a.save_starts})")
+                mix[sd] = (start, start_launch(launch, tiles), f"the save (extra seed {k}: --save-starts {a.save_starts})")
                 starts[sd] = (mix[sd][0], mix[sd][1])
         if ONE_RUN["on"]:
             stock = (f"the stock projected for the coming harvest ({LAUNCH_AT['secs']} s after the save, {LAUNCH_AT['offline']} of "
@@ -5030,7 +5047,7 @@ def main():
         if os.environ.get("LAYOUT_STARTS_ONLY"):  # scripts/test-save-starts.sh: the seeds' starts, no search
             return
         stage_time("search starts")
-        retune_job = start_retune(start, tiles, base, launch) if known and sim_mode() else None
+        retune_job = start_retune(start, tiles, base, start_launch(launch, tiles)) if known and sim_mode() else None
         t_wall = time.time()
         # rust-search-2, 3 Dec (the game PC, 120 s loop run: 23 s earlier plans + 120 s search + 18 s screen): the
         # budget is wall time to the final pick, so the search gets what the earlier plans and the screen leave
@@ -5079,7 +5096,8 @@ def main():
                     r["label"] = f"seed {sd} (from {origin}): score {r['score']:.1f}"
                     r["start_kind"] = start_kind(origin)
                 rows += scr
-                s0 = total_score(mix[sd][0], tiles, base, mix[sd][1])[0]
+                # a start engine-rs builds (zoned, funnel, top block) is not mix[sd]'s: its own score is not known here
+                s0 = None if sd in ZONE_SEEDS and st.get("origin") else total_score(mix[sd][0], tiles, base, mix[sd][1])[0]
                 okc = [r["check"] for r in scr if r["ok"]]
                 seed_rows.append({"seed": sd, "start": origin, "start_score": s0, "best_score": s,
                                   "best_check": max((r["check"] for r in scr), default=None),
@@ -5093,7 +5111,7 @@ def main():
                          "final": [{"id": b.id, "pos": [b.x, b.y, b.rot], "planned": b.planned} for b in r["layout"]],
                          "launch_json": _launch_json(r["launch"])} for r in scr]},
                         open(os.path.join(os.environ["LAYOUT_DUMP_SEEDS"], f"seed-{sd}.json"), "w"), default=str)
-                print(f"  seed {sd}: from {origin}: start {s0:.1f} -> best {s:.1f}; {len(okc)} of {len(scr)} screened "
+                print(f"  seed {sd}: from {origin}: " + (f"start {s0:.1f} -> " if s0 is not None else "") + f"best {s:.1f}; {len(okc)} of {len(scr)} screened "
                       f"bests acceptable" + (f", best acceptable check {max(okc):.1f}" if okc else ""), flush=True)
             for r in known:
                 rows.append({**r, "label": f"earlier: {r['path']}",

@@ -64,9 +64,24 @@ const NEEDS_BLUEPRINT: [(&str, &str); 5] = [
 ];
 /// HarvestUpgradeInfo.DLCVersion > 0 (data/harvest_upgrades.json): offered only with the DLC (DLCUtl.CanAccessDLC).
 const DLC: [&str; 3] = ["kCantDestroyCrystal", "kFasterCrystal", "kExtraCrystalMined"];
-/// Upgrades the score does not value (no effect in the economy model or the simulated harvest): an outcome with them
-/// scores as one without.
-pub const UNVALUED: [&str; 4] = ["kFarmSpeed", "kLumberyardSpeed", "kStoneMineSpeed", "kCantDestroyCrystal"];
+/// Farmer, Lumberjack and Stone Miner do nothing in this build (notes/reroll.md "Workstation upgrades"): the game reads
+/// their bonus (GetHarvestUpgradeBonusAmt 14 / 15 / 16) only in BuildingInst.GetTaskTgtSecs for building types 8 / 10 / 12,
+/// the old kFarm / kLumberyard / kStoneMine (IsInGame false); the Farms, Lumberyards and Stone Mines a town builds are
+/// kIdleFarm / kIdleLumberyard / kIdleStoneMine (72-74), whose timer is GetHarvestTime x 60 with no worker bonus. So an
+/// outcome with them scores exactly as one without, and they are not "unvalued": their value is 0. (They are offered only
+/// with the old types' blueprints, NEEDS_BLUEPRINT, which no save we have holds.)
+pub const NO_EFFECT: [&str; 3] = ["kFarmSpeed", "kLumberyardSpeed", "kStoneMineSpeed"];
+/// Upgrades the score does not value where they would count: Crystal Whisperer (kCantDestroyCrystal) keeps a Crystal
+/// Monolith its worker empties (BaseGridMgr.WorkerHarvestResource, RVA 0x482833: an emptied crystal tile is destroyed
+/// unless an upgraded Guard House is in range or the worker HasHarvestUpgrade 18), and the simulated harvest never
+/// destroys one. In a town without a Crystal Monolith it changes nothing (value 0), so it is listed only where one stands.
+pub const UNVALUED: [&str; 1] = ["kCantDestroyCrystal"];
+
+/// UNVALUED's types that would count in `town`: Crystal Whisperer only where a Crystal Monolith stands.
+pub fn unvalued_in(town: &Town, pool: &[&str]) -> Vec<String> {
+    let monolith = town.buildings.iter().any(|b| b.ty == "kCrystalMonolith");
+    UNVALUED.iter().filter(|u| pool.contains(u) && monolith).map(|s| s.to_string()).collect()
+}
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -347,7 +362,7 @@ pub fn reroll(gd: Arc<GameData>, town: &Town, opts: &BuyNextOpts, only: Option<&
         rows: vec![],
         keep: vec![],
         pool: pl.iter().map(|s| s.to_string()).collect(),
-        unvalued: UNVALUED.iter().filter(|u| pl.contains(u)).map(|s| s.to_string()).collect(),
+        unvalued: unvalued_in(&t, &pl),
         ms: 0.0,
     };
     if !open {
@@ -544,6 +559,57 @@ mod tests {
             // and the outcomes do score apart (the check sees the upgrades)
             assert!(seen.iter().any(|v| *v != seen[0]), "{:?}: {:?}", aim, seen);
         }
+    }
+
+    #[test]
+    fn workstation_upgrades_change_nothing() {
+        // Farmer, Lumberjack, Stone Miner (NO_EFFECT): a town's workstations are the kIdle* types, whose timers the game
+        // does not shorten for them, so the demo town scores the same with its Farm / Lumberyard workers holding them; and
+        // Crystal Whisperer is not listed as unvalued where no Crystal Monolith stands
+        use crate::harvest::AimMode;
+        let gd = Arc::new(GameData::from_json_str(&repo("web/app/src/data/gamedata.json")).unwrap());
+        let town = Arc::new(Town::from_value(serde_json::from_str(&repo("data/fixtures/bench/demo.json")).unwrap()).unwrap());
+        for t in NO_EFFECT {
+            assert!(gd.def(match t {
+                "kFarmSpeed" => "kFarm",
+                "kLumberyardSpeed" => "kLumberyard",
+                _ => "kStoneMine",
+            })
+            .in_game
+                == Some(false));
+        }
+        let ws: Vec<usize> = town
+            .chars
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| {
+                let id = c.worker_building_id.unwrap_or(-1);
+                town.buildings.iter().any(|b| b.id == id && b.ty.starts_with("kIdle") && b.ty != "kIdleLauncher")
+            })
+            .map(|(i, _)| i)
+            .collect();
+        assert!(!ws.is_empty(), "the demo town staffs a Farm, Lumberyard or Stone Mine");
+        let opts = BuyNextOpts { aim: AimMode::Human, harvests_per_hour: 2.0, fast: true, dead_penalty: Some(0.0), ..Default::default() };
+        let f = Fixed::new(gd.clone(), &town, &opts);
+        let launch = fit_launch(&town, &full_launch(&town, &town.last_harvest.clone().unwrap_or_else(default_launch)));
+        let mut s = Scorer::new(&f, &town, &launch);
+        let (v0, r0) = s.score(town.as_ref().clone());
+        let mut t = town.as_ref().clone();
+        for &i in &ws {
+            for u in NO_EFFECT {
+                t.chars[i].harvest_upgrades.insert(u.to_string(), 3.0);
+            }
+        }
+        let (v1, r1) = s.score(t.clone());
+        assert_eq!(v0.to_bits(), v1.to_bits());
+        assert_eq!(r0, r1);
+        assert!(!t.buildings.iter().any(|b| b.ty == "kCrystalMonolith"));
+        assert!(unvalued_in(&t, &["kCantDestroyCrystal"]).is_empty());
+        let mut m = t.clone();
+        let mut b = m.buildings[0].clone();
+        b.ty = "kCrystalMonolith".into();
+        m.buildings.push(b);
+        assert_eq!(unvalued_in(&m, &["kCantDestroyCrystal"]), vec!["kCantDestroyCrystal".to_string()]);
     }
 
     #[test]
