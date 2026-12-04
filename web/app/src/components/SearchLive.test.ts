@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { handLine, ONE_RUN_BENCH } from './SearchLive';
+import { aimChip, handLine, ONE_RUN_BENCH } from './SearchLive';
 import { oneRunSeed } from '../engine/local';
 
 describe('the search line', () => {
@@ -27,5 +27,17 @@ describe('one-run searches', () => {
 describe('the one-run headline', () => {
   it('is the measured number (4 Dec, notes/deterministic-mode.md), short enough for the chip', () => {
     expect(ONE_RUN_BENCH).toBe('up to 11.5x faster than hand aim');
+  });
+});
+
+describe('the aim chip', () => {
+  it('names the helper when the search runs on it', () => {
+    expect(aimChip('scripted', { oneRun: 15, where: 'helper' })).toBe("Helper aims · on your PC's helper");
+    expect(aimChip('human', { where: 'helper' })).toBe("Aiming by hand · on your PC's helper");
+  });
+  it('keeps the one-run claim in the browser', () => {
+    expect(aimChip('scripted', { oneRun: 15, where: 'browser' })).toBe('Helper aims · up to 11.5x faster than hand aim');
+    expect(aimChip('human', { where: 'browser' })).toBe('Aiming by hand');
+    expect(aimChip('scripted', null)).toBe('Helper aims');
   });
 });

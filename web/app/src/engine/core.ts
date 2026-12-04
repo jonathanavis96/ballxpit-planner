@@ -478,12 +478,9 @@ export interface EngineProgress {
   start?: Omit<FoundLayout, 'total'>;
 }
 
-/** One search on engine-rs. With the page's end times the whole call ends on them (wallSeconds: the checks of the best
- *  layout after the search come out of the time too), without the aim report (about a second of sensitivity runs: only
- *  the best seed's result is used and the app works out the aim itself, aimView), and a progress report past the last
- *  end stops it. A fixed trial-move budget (opts.iters) runs in full. */
-export function searchOne(S: Loaded, a: SearchArgs, onProgress: (p: EngineProgress) => void):
-  SearchRun & { staff?: Record<number, string> } & StaffPlan {
+/** What one search gets (the WebAssembly search here, or the helper's native one, `bxp web-search`, with the town): its
+ *  options, with the page's end times as seconds from now, and the time past which its reports stop it. */
+export function searchRequest(S: Loaded, a: SearchArgs): { town: EngineTown; opts: Record<string, unknown>; hardEnd?: number } {
   let so: Record<string, unknown> = searchOptions(S, a);
   const fixedIters = !!(a.opts.iters && a.opts.iters > 0);
   const hardEnd = fixedIters ? undefined : a.planEndAt ?? a.endAt;
@@ -493,6 +490,16 @@ export function searchOne(S: Loaded, a: SearchArgs, onProgress: (p: EngineProgre
     so = { ...so, seconds: left, wallSeconds: left, aimReport: false,
       ...(a.planEndAt !== undefined ? { planWallSeconds: Math.max(0.05, (a.planEndAt - now) / 1000) } : {}) };
   }
+  return { town: S.town, opts: so, hardEnd };
+}
+
+/** One search on engine-rs. With the page's end times the whole call ends on them (wallSeconds: the checks of the best
+ *  layout after the search come out of the time too), without the aim report (about a second of sensitivity runs: only
+ *  the best seed's result is used and the app works out the aim itself, aimView), and a progress report past the last
+ *  end stops it. A fixed trial-move budget (opts.iters) runs in full. */
+export function searchOne(S: Loaded, a: SearchArgs, onProgress: (p: EngineProgress) => void):
+  SearchRun & { staff?: Record<number, string> } & StaffPlan {
+  const { opts: so, hardEnd } = searchRequest(S, a);
   const late = { aborted: false };
   return S.eng.search('', null, { ...so, signal: late }, (p) => {
     onProgress(p as EngineProgress);

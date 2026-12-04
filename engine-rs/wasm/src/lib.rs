@@ -4,7 +4,8 @@
 use bxp_engine::decode::{read_save_with_launch, TILE};
 use bxp_engine::gamedata::GameData;
 use bxp_engine::geometry::{layout_of, validate};
-use bxp_engine::layout::{self as lay, ScoreOpts, SearchOpts};
+use bxp_engine::layout::{self as lay, ScoreOpts};
+use bxp_engine::websearch;
 use bxp_engine::town::{Layout, Town};
 use bxp_engine::writer::{build_save_with, load_plan, load_staffing, WriteError};
 use serde_json::{json, Value};
@@ -254,24 +255,10 @@ impl WasmEngine {
     pub fn search(&self, town_json: &str, start_json: &str, opts_json: &str, on_progress: &js_sys::Function) -> Result<String, JsValue> {
         let town = self.town_of(town_json)?;
         let ov = parse(opts_json)?;
-        let o = ScoreOpts::from_json(&ov).map_err(err)?;
         let sv = parse(start_json)?;
         let start = if sv.is_null() { None } else { Some(layout_from(&sv)) };
         let abort = Arc::new(AtomicBool::new(false));
-        let so = SearchOpts {
-            score: o,
-            seed: ov.get("seed").and_then(|v| v.as_f64()).unwrap_or(1.0) as u32,
-            iters: ov.get("iters").and_then(|v| v.as_u64()).filter(|v| *v > 0),
-            seconds: ov.get("seconds").and_then(|v| v.as_f64()),
-            plan_seconds: ov.get("planSeconds").and_then(|v| v.as_f64()),
-            plan_iters: ov.get("planIters").and_then(|v| v.as_u64()),
-            wall_seconds: ov.get("wallSeconds").and_then(|v| v.as_f64()),
-            plan_wall_seconds: ov.get("planWallSeconds").and_then(|v| v.as_f64()),
-            mix: ov.get("mix").and_then(|v| v.as_u64()).map(|k| k as usize),
-            tune_launch: ov.get("tuneLaunch").and_then(|v| v.as_bool()).unwrap_or(true),
-            aim_report: ov.get("aimReport").and_then(|v| v.as_bool()).unwrap_or(true),
-            abort: Some(abort.clone()),
-        };
+        let so = websearch::search_opts(&ov, abort.clone()).map_err(err)?;
         let this = JsValue::NULL;
         let r = lay::search(
             self.gd.clone(),
@@ -279,26 +266,7 @@ impl WasmEngine {
             start.as_ref(),
             &so,
             &mut |p| {
-                let mut msg = json!({"iters": p.iters, "best": p.best, "current": p.current, "elapsedMs": p.elapsed_ms, "phase": p.phase,
-                                     "harvests": p.harvests, "changed": p.changed});
-                if let Some(r) = p.current_rank {
-                    msg["currentRank"] = json!([r.0, r.1, r.2]);
-                }
-                for (key, f) in [("found", &p.found), ("start", &p.start)] {
-                    let Some(f) = f else { continue };
-                    let pos = |b: &bxp_engine::geometry::Bld| json!({"x": b.x, "y": b.y, "rot": b.rot.rem_euclid(4)});
-                    msg[key] = json!({
-                        "layout": Value::Object(f.layout.iter().filter(|b| !b.planned).map(|b| (b.id.to_string(), pos(b))).collect()),
-                        "planned": f.layout.iter().filter(|b| b.planned).map(|b| json!({"id": b.id, "type": b.ty, "x": b.x, "y": b.y, "rot": b.rot.rem_euclid(4)})).collect::<Vec<_>>(),
-                        "launch": f.launch,
-                        "staff": Value::Object(f.staff.iter().map(|(k, v)| (k.to_string(), json!(v))).collect()),
-                    });
-                    if let Some((jobs, changes, crew)) = &f.staffing {
-                        msg[key]["staffing"] = jobs.clone();
-                        msg[key]["staffingChanges"] = changes.clone();
-                        msg[key]["crew"] = crew.clone();
-                    }
-                }
+                let msg = websearch::progress_json(p);
                 if let Ok(v) = on_progress.call1(&this, &JsValue::from_str(&msg.to_string())) {
                     if v.as_bool() == Some(true) {
                         abort.store(true, Ordering::Relaxed);
@@ -308,10 +276,7 @@ impl WasmEngine {
             &mut |_| {},
         )
         .map_err(err)?;
-        let mut out = r.result;
-        out["main"] = json!({"iters": r.main_iters, "elapsedMs": r.main_elapsed_ms, "score": r.main_score});
-        out["buildings"] = json!(r.buildings.iter().map(|b| json!({"id": b.id, "type": b.ty, "x": b.x, "y": b.y, "rot": b.rot, "lvl": b.lvl, "state": b.state, "planned": b.planned})).collect::<Vec<_>>());
-        Ok(out.to_string())
+        Ok(websearch::result_json(r).to_string())
     }
 
     /// Speed test: `n` harvests of the town's own layout at its launch; returns {harvests, ms, gold}.

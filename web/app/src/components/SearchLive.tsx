@@ -54,6 +54,13 @@ function Spark({ h, budgetMs }: { h: Sample[]; budgetMs: number }) {
   );
 }
 
+/** The aim chip: who aims, and where the search runs (the helper's native engine on this PC, or this browser). */
+export function aimChip(aim: AimMode, p: Pick<SearchProgress, 'oneRun' | 'where'> | null): string {
+  const who = aim === 'scripted' ? 'Helper aims' : 'Aiming by hand';
+  if (p?.where === 'helper') return `${who} · on your PC's helper`;
+  return aim === 'scripted' && p?.oneRun ? `${who} · ${ONE_RUN_BENCH}` : who;
+}
+
 /** "52,340 layouts tried, 1.8x more than aiming by hand": this search's own count and the rate it was measured at. */
 export function handLine(iters: number, hand: HandRate): string {
   const x = hand.times >= 10 ? Math.round(hand.times).toString() : hand.times.toFixed(1);
@@ -108,7 +115,7 @@ export function SearchLive({ p, h, running, aim, map }: { p: SearchProgress | nu
   return (
     <div class={`live${running ? ' is-running' : ''}`}>
       <div class="live-aim">
-        <span class="chip">{aim === 'scripted' ? p?.oneRun ? `Helper aims · ${ONE_RUN_BENCH}` : 'Helper aims' : 'Aiming by hand'}</span>
+        <span class="chip">{aimChip(aim, p)}</span>
         <span class="muted">
           {aim === 'scripted' ? p?.oneRun ? 'each layout is scored on one exact harvest at the helper\'s aim' : 'each layout is scored on the helper\'s exact launch' : 'each layout is scored on a spread of hand-aimed harvests'}
         </span>

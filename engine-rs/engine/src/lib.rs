@@ -41,6 +41,7 @@ pub mod town;
 pub mod towntick;
 pub mod upgrades;
 pub mod wedge;
+pub mod websearch;
 pub mod writer;
 pub mod zones;
 

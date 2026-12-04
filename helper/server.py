@@ -16,12 +16,14 @@ from .gameart import CharacterArt
 from .gamemodels import Models
 from .host import HostError
 from . import control, cpu
+from . import search as websearch
 from .jobs import Busy, save_layout
 from .live import LiveError, LiveView
 
 ALLOWED_ORIGINS = {"https://ballxpit.alldonesites.com"}
 LOCAL_ORIGIN = re.compile(r"^http://(localhost|127\.0\.0\.1)(:\d{1,5})?$")
 MAX_BODY = 2 * 1024 * 1024
+MAX_SEARCH_BODY = 32 * 1024 * 1024  # POST /api/search carries the whole town the page loaded
 JOB_PATH = re.compile(r"^/api/job/([0-9A-Za-z_-]+)(/screenshot|/video|/report)?$")
 RANGE = re.compile(r"^bytes=(\d{0,15})-(\d{0,15})$")
 ART_PATH = re.compile(r"^/api/art/character/(k[A-Za-z0-9]{1,40})\.png$")
@@ -249,9 +251,9 @@ class Handler(BaseHTTPRequestHandler):
         self.activity.seen(origin)
         return self.send(200, {"token": self.token, "version": VERSION})
 
-    def body_json(self):
+    def body_json(self, limit=MAX_BODY):
         n = int(self.headers.get("Content-Length") or 0)
-        if n > MAX_BODY:
+        if n > limit:
             raise ValueError("body too large")
         raw = self.rfile.read(n) if n else b"{}"
         d = json.loads(raw or b"{}")
@@ -287,12 +289,22 @@ class Handler(BaseHTTPRequestHandler):
                 st = dict(g.status(), controls=control.capabilities(g))
                 st["cpu"] = True  # GET /api/cpu answers: the site asks it only when this says so (no 404s from older helpers)
                 st["save_stamp"] = True  # GET /api/save/stamp answers: the site watches the save with it (else with this status)
+                # "Find a better layout" runs here, natively, on every core (helper/search.py): bxp web-search
+                st["search"] = websearch.available()
                 overlay = getattr(g, "overlay", None)
                 if overlay is not None and overlay.available:  # the panel on top of the game: a switch on the site
                     st["overlay"] = overlay.on
                 if self.updater:
                     st["update"] = self.updater.status()
                 return self.send(200, st)
+            if path.startswith("/api/search/"):  # a search's reports: ?since=N,N,... (one per seed)
+                # one number per seed, in order (anything else counts as 0, so the others keep their places)
+                raw = parse_qs(url.query).get("since", [""])[0]
+                since = [int(x) if x.strip().isdigit() else 0 for x in raw.split(",")] if raw else []
+                try:
+                    return self.send(200, websearch.SEARCHES.poll(path[len("/api/search/"):], since))
+                except KeyError:
+                    return self.error(404, "no such search (ended, or the helper restarted)")
             if path == "/api/cpu":  # whole-machine CPU use since the last call (helper/cpu.py), read-only
                 return self.send(200, CPU.sample())
             if path == "/api/update":
@@ -416,10 +428,18 @@ class Handler(BaseHTTPRequestHandler):
             return
         g = self.game
         try:
-            body = self.body_json()
+            body = self.body_json(MAX_SEARCH_BODY if path == "/api/search" else MAX_BODY)
         except (ValueError, json.JSONDecodeError) as e:
             return self.error(400, f"bad JSON body: {e}")
         try:
+            if path == "/api/search":  # {"town": ..., "runs": [opts, ...]}: "Find a better layout" on this PC
+                try:
+                    return self.send(202, {"id": websearch.SEARCHES.start(body.get("town"), body.get("runs"))})
+                except websearch.SearchError as e:
+                    return self.error(400, str(e))
+            if path.startswith("/api/search/") and path.endswith("/stop"):
+                websearch.SEARCHES.stop(path[len("/api/search/"):-len("/stop")], soft=body.get("soft") is True)
+                return self.send(200, {"stopped": True})
             if path == "/api/check":
                 if "plan" not in body:
                     return self.error(400, "body needs a plan")

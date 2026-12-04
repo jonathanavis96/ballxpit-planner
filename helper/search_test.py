@@ -1,0 +1,196 @@
+"""helper/search.py and /api/search with a stand-in engine (a small Python script speaking `bxp web-search`'s lines):
+python3 -m unittest helper.search_test. The real engine's answer is checked by tools/web_search_check.py."""
+import json
+import os
+import stat
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from unittest import mock
+
+from . import engine, search
+from .control_test import ORIGIN, FakeGame
+
+# reports every 20 ms until the time in its options is up or "stop" arrives, then answers with its seed and report count
+FAKE = r'''#!%s
+import json, sys, threading, time
+req = json.loads(sys.stdin.readline())
+o = req["opts"]
+if o.get("fail"):
+    print(json.dumps({"error": "bad town"}), flush=True); sys.exit(0)
+stop = threading.Event()
+def watch():
+    for line in sys.stdin:
+        if line.strip() == "stop": break
+    stop.set()
+threading.Thread(target=watch, daemon=True).start()
+t0, n = time.time(), 0
+while time.time() - t0 < o.get("seconds", 0.2) and not stop.is_set():
+    n += 1
+    print(json.dumps({"progress": {"iters": n, "best": float(n), "current": 0.0, "elapsedMs": 1.0, "phase": 1,
+                                   "harvests": n, "changed": []}}), flush=True)
+    time.sleep(0.02)
+print(json.dumps({"result": {"seed": o["seed"], "reports": n, "town": req["town"]["name"], "stopped": stop.is_set()}}), flush=True)
+''' % sys.executable
+
+
+class SearchTests(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.mkdtemp()
+        self.exe = os.path.join(d, "bxp")
+        with open(self.exe, "w") as f:
+            f.write(FAKE)
+        os.chmod(self.exe, os.stat(self.exe).st_mode | stat.S_IEXEC)
+        for p in (mock.patch.object(engine, "path", lambda: self.exe),
+                  mock.patch.object(search, "available", lambda: True)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.s = search.Searches()
+        self.addCleanup(self.s.stop_all)
+
+    def wait(self, sid, n, since=None, limit=10.0):
+        since = since or [0] * n
+        got, t0 = [[] for _ in range(n)], time.time()
+        while time.time() - t0 < limit:
+            r = self.s.poll(sid, since)
+            for k, sd in enumerate(r["seeds"]):
+                got[k] += sd["reports"]
+                since[k] = sd["next"]
+            if all(sd["done"] for sd in r["seeds"]):
+                return r, got
+            time.sleep(0.05)
+        self.fail("the searches did not finish")
+
+    def test_each_seed_runs_and_answers(self):
+        sid = self.s.start({"name": "t"}, [{"seed": 1, "seconds": 0.2}, {"seed": 2, "seconds": 0.2}])
+        r, got = self.wait(sid, 2)
+        self.assertEqual([sd["result"]["seed"] for sd in r["seeds"]], [1, 2])
+        for k, sd in enumerate(r["seeds"]):
+            self.assertEqual(sd["result"]["town"], "t")
+            # every report reaches the page once, in order, however the polls fall
+            self.assertEqual([p["iters"] for p in got[k]], list(range(1, sd["result"]["reports"] + 1)))
+
+    def test_soft_stop_answers_with_what_it_has(self):
+        sid = self.s.start({"name": "t"}, [{"seed": 1, "seconds": 30}])
+        time.sleep(0.3)
+        self.assertTrue(self.s.stop(sid, soft=True))
+        r, _ = self.wait(sid, 1, limit=5)
+        self.assertTrue(r["seeds"][0]["result"]["stopped"])
+
+    def test_stop_ends_them_and_a_new_search_ends_the_last(self):
+        a = self.s.start({"name": "t"}, [{"seed": 1, "seconds": 30}])
+        procs = [sd.proc for sd in self.s.runs[a]["seeds"]]
+        b = self.s.start({"name": "t"}, [{"seed": 1, "seconds": 30}])
+        with self.assertRaises(KeyError):
+            self.s.poll(a, [0])
+        for p in procs:
+            p.wait(5)
+        self.s.stop(b)
+        self.assertEqual(self.s.runs, {})
+
+    def test_an_engine_error_is_the_answer(self):
+        sid = self.s.start({"name": "t"}, [{"seed": 1, "fail": True}])
+        r, _ = self.wait(sid, 1)
+        self.assertEqual((r["seeds"][0]["result"], r["seeds"][0]["error"]), (None, "bad town"))
+
+    def test_a_lost_poll_gets_its_reports_again(self):
+        sid = self.s.start({"name": "t"}, [{"seed": 1, "seconds": 0.3}])
+        time.sleep(0.15)
+        first = self.s.poll(sid, [0])["seeds"][0]
+        self.assertTrue(first["reports"])
+        # the answer to that poll was lost: asking from 0 again gives the same reports (and the newer ones)
+        again = self.s.poll(sid, [0])["seeds"][0]
+        self.assertEqual(again["reports"][:len(first["reports"])], first["reports"])
+        # asking past them acknowledges them: they are not sent again
+        after = self.s.poll(sid, [again["next"]])["seeds"][0]
+        self.assertTrue(all(p["iters"] > again["reports"][-1]["iters"] for p in after["reports"]))
+
+    def test_a_start_that_fails_half_way_leaves_nothing_running(self):
+        made = []
+        real = search._Seed
+
+        def seed(line):
+            if len(made) == 2:
+                raise OSError("no more processes")
+            made.append(real(line))
+            return made[-1]
+        with mock.patch.object(search, "_Seed", seed):
+            with self.assertRaises(search.SearchError):
+                self.s.start({"name": "t"}, [{"seed": k, "seconds": 30} for k in range(3)])
+        for sd in made:
+            sd.proc.wait(5)
+        self.assertEqual(self.s.runs, {})
+
+    def test_at_most_one_search_per_core(self):
+        with mock.patch.object(search.os, "cpu_count", lambda: 2):
+            with self.assertRaises(search.SearchError):
+                self.s.start({"name": "t"}, [{"seed": k} for k in range(3)])
+
+    def test_refuses_a_bad_request(self):
+        with self.assertRaises(search.SearchError):
+            self.s.start(None, [{}])
+        with self.assertRaises(search.SearchError):
+            self.s.start({}, [])
+
+
+class RouteTests(unittest.TestCase):
+    def setUp(self):
+        from .server import make_server
+        d = tempfile.mkdtemp()
+        exe = os.path.join(d, "bxp")
+        with open(exe, "w") as f:
+            f.write(FAKE)
+        os.chmod(exe, os.stat(exe).st_mode | stat.S_IEXEC)
+        for p in (mock.patch.object(engine, "path", lambda: exe), mock.patch.object(search, "available", lambda: True)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(search.SEARCHES.stop_all)
+        self.srv = make_server(FakeGame(), "tok", port=0, quiet=True)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.addCleanup(self.srv.server_close)
+        self.addCleanup(self.srv.shutdown)
+        self.base = f"http://127.0.0.1:{self.srv.server_address[1]}"
+
+    def call(self, path, body=None, token="tok"):
+        h = {"Origin": ORIGIN, "Content-Type": "application/json", **({"X-Helper-Token": token} if token else {})}
+        data = None if body is None else json.dumps(body).encode()
+        try:
+            with urllib.request.urlopen(urllib.request.Request(self.base + path, data=data, headers=h), timeout=10) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read() or b"{}")
+
+    def test_start_poll_stop(self):
+        self.assertTrue(self.call("/api/status")[1]["search"])
+        code, body = self.call("/api/search", {"town": {"name": "t"}, "runs": [{"seed": 3, "seconds": 0.1}]})
+        self.assertEqual(code, 202)
+        sid, t0 = body["id"], time.time()
+        while time.time() - t0 < 10:
+            code, r = self.call(f"/api/search/{sid}?since=0")
+            self.assertEqual(code, 200)
+            if r["seeds"][0]["done"]:
+                break
+            time.sleep(0.05)
+        self.assertEqual(r["seeds"][0]["result"]["seed"], 3)
+        self.assertEqual(self.call(f"/api/search/{sid}/stop", {})[0], 200)
+        self.assertEqual(self.call(f"/api/search/{sid}?since=0")[0], 404)
+
+    def test_needs_the_token(self):
+        self.assertEqual(self.call("/api/search", {"town": {}, "runs": [{}]}, token=None)[0], 401)
+
+    def test_since_keeps_each_seed_in_its_place(self):
+        code, body = self.call("/api/search", {"town": {"name": "t"}, "runs": [{"seed": 1, "seconds": 0.1}, {"seed": 2, "seconds": 0.1}]})
+        sid = body["id"]
+        code, r = self.call(f"/api/search/{sid}?since=x,0")
+        self.assertEqual((code, len(r["seeds"])), (200, 2))
+
+    def test_bad_request(self):
+        self.assertEqual(self.call("/api/search", {"runs": [{}]})[0], 400)
+
+
+if __name__ == "__main__":
+    unittest.main()

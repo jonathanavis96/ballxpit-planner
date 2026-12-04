@@ -1,6 +1,7 @@
 // App state: the loaded town, the layout being edited (with undo), the live score, and settings.
 import { batch, computed, effect, signal } from '@preact/signals';
 import { engine } from './engine';
+import { setNativeSearch } from './engine/local';
 import type { AimMode, EconInfo, Evaluation, LaunchExact, Layout, MapInfo, PlannedBuilding, Plan, PlayerGoal, SearchOpts, SearchProgress, SearchResult, StaffPlan, Town, WorldLaunch } from './engine';
 import { HARVEST_NOW, HelperError, helperBase, mockHelper, pairHelper, readPairLink, realHelper, updateNews, type HarvestOptions, type Helper, type HelperStatus, type Job } from './helper/client';
 import { localNetworkState, offlineMessage, type LocalNetworkState } from './lib/localNetwork';
@@ -533,6 +534,12 @@ const statusFrom = signal<Helper | null>(null);
 /** The helper the Apply sheet sends with: the one in use, once it has answered. Null while a status from another
  *  helper (the one before the demo started or ended, the mode switched) is still on show. */
 export const readyHelper = computed<Helper | null>(() => (helperStatus.value && statusFrom.value === helper.value ? helper.value : null));
+// Find a better layout runs on the connected helper's native engine when it offers it (helper/search.py, every core),
+// else in this browser's Web Workers (engine/local.ts)
+effect(() => {
+  const h = readyHelper.value;
+  setNativeSearch(h && helperStatus.value?.search && h.search ? h.search : null);
+});
 /** The options of a harvest the page starts: the one-button ones, at the rate the page simulates at (fixed frame time). */
 export function harvestOptions(): HarvestOptions {
   const f = simFps.value, hf = helperFixed.value;

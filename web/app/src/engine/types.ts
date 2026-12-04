@@ -193,6 +193,8 @@ export interface HarvestCheck {
 }
 
 /** What the harvest overlays draw for one layout. */
+export type SearchWhere = 'helper' | 'browser';
+
 /** Which engine ran a call (local.ts workers): engine-rs in WebAssembly, the only one. */
 export interface RanOn {
   engine?: 'rust';
@@ -383,6 +385,9 @@ export interface SearchProgress {
   stopping?: boolean;
   /** the best layout of all the searches so far (what Stop keeps) */
   found?: FoundLayout | null;
+  /** where the searches run: the helper's native engine on this PC (bxp web-search, helper/search.py), or this browser's
+   *  WebAssembly in Web Workers */
+  where?: SearchWhere;
   /** helper aim: how this search compares with the same search aiming by hand, measured on this computer */
   hand?: HandRate;
   /** how many of the searches score each layout on one exact harvest (helper aim with a fixed frame time) */
@@ -438,6 +443,8 @@ export interface SearchResult extends StaffPlan {
   stopped?: boolean;
   /** helper aim: this search against the same one aiming by hand (SearchProgress.hand) */
   hand?: HandRate;
+  /** where the searches ran (SearchProgress.where) */
+  where?: SearchWhere;
 }
 
 export interface Change { id: number; type: string; from: [number, number, number]; to: [number, number, number] }

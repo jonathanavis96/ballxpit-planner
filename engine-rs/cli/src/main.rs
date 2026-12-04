@@ -48,6 +48,7 @@ mod preview_cmd;
 mod simserver;
 mod trace;
 mod wedge_cmd;
+mod websearch_cmd;
 
 fn repo() -> PathBuf {
     if let Ok(r) = std::env::var("BXP_REPO") {
@@ -1436,6 +1437,7 @@ fn main() {
         "score" => cmd_score(args),
         "fastcheck" => cmd_fastcheck(args),
         "search" => cmd_search(args),
+        "web-search" => websearch_cmd::cmd_web_search(),
         "harvest" => cmd_harvest(args),
         "trace" => trace::cmd_trace(args),
         "sim" => simserver::cmd_sim(args),

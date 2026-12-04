@@ -4,6 +4,7 @@
 
 import type { Plan } from '../engine/types';
 import { engine } from '../engine';
+import type { NativeSearch } from '../engine/local';
 import type { BuyRequest } from '../lib/autobuy';
 import { buyCheckOf, BUY_STEPS, mockStock } from '../lib/autobuyDemo';
 import demoForecast from '../data/demo-forecast.json';
@@ -26,6 +27,9 @@ export interface HelperStatus {
   /** GET /api/save/stamp answers (the save's size and write time, cheap): the page watches the save with it. Absent: an
    *  older helper, whose status save_sha1 is watched instead. */
   save_stamp?: boolean;
+  /** Find a better layout runs on this helper, natively on every core (POST /api/search, helper/search.py). Absent or
+   *  false: an older helper, or one whose engine cannot; the page searches in WebAssembly. */
+  search?: boolean;
   /** the player's frame rate for the simulator (helper/framerate.py resolve): fps and frame-time jitter measured from
    *  the game's memory, else from its settings and the monitor; fps null: unknown. Absent: an older helper. */
   frame_rate?: HelperFrameRate | null;
@@ -179,6 +183,8 @@ export interface Helper {
   /** This PC's whole-machine CPU use over the last second or so (GET /api/cpu, helper/cpu.py). null when this helper
    *  has no such route (an older one answers 404) or cannot read it; never throws. */
   cpu(): Promise<HostCpu | null>;
+  /** Find a better layout on this PC, natively (status.search): absent on the demo helper. */
+  search?: NativeSearch;
   /** The self-update: switch automatic updates on or off, or install the available version now (between jobs; the
    *  helper restarts, which takes a few seconds). Resolves to the new update status. */
   update(change: { auto?: boolean; install?: boolean; check?: boolean }): Promise<HelperUpdate>;
@@ -328,6 +334,11 @@ export function realHelper(token: string, base = HELPER_URL): Helper {
         const c = await json<Partial<HostCpu>>('/api/cpu', { signal: AbortSignal.timeout(POLL_TIMEOUT_MS) });
         return typeof c.percent === 'number' && isFinite(c.percent) ? { percent: c.percent, cores: c.cores ?? 0, at: c.at ?? 0 } : null;
       } catch { return null; }
+    },
+    search: {
+      start: async (town, runs) => (await post<{ id: string }>('/api/search', { town, runs })).id,
+      poll: (id, since) => json(`/api/search/${encodeURIComponent(id)}?since=${since.join(',')}`, { signal: AbortSignal.timeout(POLL_TIMEOUT_MS) }),
+      stop: async (id, soft) => { await post(`/api/search/${encodeURIComponent(id)}/stop`, { soft: !!soft }); },
     },
     autoHarvest: () => json('/api/autoharvest', { signal: AbortSignal.timeout(POLL_TIMEOUT_MS) }),
     setAutoHarvest: (on) => post('/api/autoharvest', { on }),

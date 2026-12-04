@@ -11,6 +11,7 @@
 // Numbers are layout.py's: it asks the same engine.
 
 import { staffPlanOf, type StaffPlan } from './types';
+import { searchReplyOf } from './searchReply';
 import type { Engine } from '@ballxpit/engine-wasm';
 import type {
   AimViewResult, AppEngine, BestLaunchResult, EconInfo, Evaluation, HarvestViewResult, Layout, MapInfo, Plan, PlanCheck,
@@ -183,10 +184,72 @@ export function oneRunSeed(o: { aim?: string; frameDt?: number | null }, _k: num
   return o.aim === 'scripted';
 }
 
+/** The helper's native search on this PC (helper/search.py, `bxp web-search`): the same request and answer as a search
+ *  in a Web Worker, faster and on every core. state.ts sets it while the connected helper offers it (status.search). */
+export interface NativeSearch {
+  start(town: unknown, runs: Record<string, unknown>[]): Promise<string>;
+  poll(id: string, since: number[]): Promise<{ seeds: { reports: unknown[]; next: number; done: boolean; result?: unknown; error?: string | null }[] }>;
+  /** soft: each search ends at its next report and answers with the best layout found so far; else they are ended */
+  stop(id: string, soft?: boolean): Promise<void>;
+}
+let native: NativeSearch | null = null;
+export function setNativeSearch(n: NativeSearch | null) { native = n; }
+/** How often the page asks the helper for its searches' reports. */
+const NATIVE_POLL_MS = 250;
+/** Failed polls in a row that end a search on the helper (one is retried: the helper may be slow for a moment). */
+const NATIVE_POLL_MISSES = 5;
+
 interface SearchReply extends StaffPlan {
   layout: Layout; planned: PlannedBuilding[]; total: number; iters: number; movesPerSec: number;
   launch?: SearchResult['launch']; launchExact?: SearchResult['launchExact']; aim?: SearchResult['aim'];
   staff?: Record<number, string>; rank?: [number, number, number]; origin?: string; aborted: boolean;
+}
+
+/** The searches of one Find a better layout on the helper (NativeSearch): each seed's request made by the service worker
+ *  as a Web Worker's search would get it, sent together, their reports passed on as they come, each answer as the Web
+ *  Worker's. Past the last end time (hardEnd) they are asked to stop and answer with what they have, as a Web Worker's
+ *  search stops on its reports. */
+async function nativeRuns<T>(nat: NativeSearch, jobs: number, argsOf: (k: number) => unknown, started: (id: string) => void,
+  onReport: (seed: number, p: unknown) => void, settled: (seed: number, r: SearchReply) => T, stale: () => boolean): Promise<T[]> {
+  const reqs = await Promise.all(Array.from({ length: jobs }, (_, k) => call<{ town: unknown; opts: Record<string, unknown>; hardEnd?: number }>('searchRequest', [argsOf(k)])));
+  if (stale()) throw stopped();
+  const id = await nat.start(reqs[0].town, reqs.map((r) => r.opts));
+  started(id);
+  const seeds = reqs.map((r) => r.opts.seed as number);
+  const hardEnd = reqs[0].hardEnd;
+  const since = seeds.map(() => 0);
+  const out: (T | undefined)[] = seeds.map(() => undefined);
+  let softStop = false, misses = 0;
+  for (;;) {
+    if (stale()) throw stopped();
+    // a poll that fails (the helper slow for a moment) is asked again from the same place, which gets its reports
+    // again (helper/search.py keeps them until a poll asks past them); five in a row end the search
+    let r: Awaited<ReturnType<NativeSearch['poll']>>;
+    try {
+      r = await nat.poll(id, since);
+      misses = 0;
+    } catch (e) {
+      if (stale()) throw stopped();
+      if (++misses >= NATIVE_POLL_MISSES) throw e;
+      await new Promise((res) => setTimeout(res, NATIVE_POLL_MS * 4));
+      continue;
+    }
+    if (stale()) throw stopped();
+    r.seeds.forEach((s, k) => {
+      since[k] = s.next;
+      for (const p of s.reports) onReport(seeds[k], p);
+      if (s.done && out[k] === undefined) {
+        if (!s.result) throw new Error(`The helper's search failed: ${s.error ?? 'no answer'}`);
+        out[k] = settled(seeds[k], searchReplyOf(s.result));
+      }
+    });
+    if (out.every((x) => x !== undefined)) return out as T[];
+    if (!softStop && hardEnd !== undefined && Date.now() >= hardEnd + 250) {
+      softStop = true;
+      await nat.stop(id, true).catch(() => undefined);
+    }
+    await new Promise((res) => setTimeout(res, NATIVE_POLL_MS));
+  }
 }
 
 export const engine: AppEngine = {
@@ -226,7 +289,10 @@ export const engine: AppEngine = {
     if (signal.aborted) throw stopped();
     const gen = loadGen;
     const stale = () => signal.aborted || gen !== loadGen;
-    const jobs = Math.max(1, opts.jobs ?? defaultJobs());
+    // with a helper that offers it, the searches run natively there, one per core (this page needs none of them); the Web
+    // Workers only without one, one per core but the page's own
+    const nat = native;
+    const jobs = Math.max(1, opts.jobs ?? (nat ? Math.min(MAX_JOBS, (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 2) : defaultJobs()));
     const seconds = Math.max(5, Math.min(3600, opts.seconds ?? 30));
     const plan = (opts.planned ?? []).length > 0;
     const planMs = plan ? Math.max(5, Math.round(seconds / 3)) * 1000 : 0;
@@ -239,7 +305,9 @@ export const engine: AppEngine = {
     const endAt = epoch0 + (plan ? seconds * 1000 : budgetMs - finish);
     const planEndAt = plan ? epoch0 + budgetMs - finish : undefined;
     running++;
-    const used = takeSearchers(jobs);
+    const where = nat ? 'helper' as const : 'browser' as const;
+    let natId: string | null = null;
+    const used = nat ? [] : takeSearchers(jobs);
     type P = { iters: number; elapsedMs?: number; best: number; current: number; phase?: number; harvests?: number; changed?: number[]; found?: Omit<FoundLayout, 'total'>; currentRank?: [number, number, number]; start?: Omit<FoundLayout, 'total'> };
     // per seed: the latest report, plus what phase 1 ended on (phase 2 counts from zero again)
     const prog = new Map<number, P & { off: { iters: number; harvests: number } }>();
@@ -278,7 +346,7 @@ export const engine: AppEngine = {
         cores: typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || jobs : jobs,
         harvests: all.reduce((n, p) => n + p.off.harvests + (p.harvests ?? 0), 0),
         changed: top?.changed ?? [], phase: !all.length ? 1 : running.length || all.length < jobs ? Math.max(1, ...running) : 3,
-        finishing: results.size === jobs, stopping, found: bestFound(), hand, oneRun,
+        finishing: results.size === jobs, stopping, found: bestFound(), hand, oneRun, where,
         lines: [...prog.entries()].map(([sd, p]) => `[seed ${sd}] iter ${p.off.iters + p.iters} best ${p.best.toFixed(1)}${p.phase === 2 ? ' (placing planned buildings)' : ''}`),
       });
     };
@@ -286,10 +354,10 @@ export const engine: AppEngine = {
     // Helper aim: the same search aiming by hand (the first one's start, seed and cooling) beside it for its first
     // seconds, on a worker of its own, so the page can say how many more layouts this search tries. Counted at the moment
     // the sample ends, from both searches' own reports; a sample that fails leaves the comparison out.
-    const oneRun = used.filter((_, k) => oneRunSeed(opts, k)).length;
+    const oneRun = Array.from({ length: jobs }, (_, k) => k).filter((k) => oneRunSeed(opts, k)).length;
     let hand: HandRate | undefined, handWorker: Searcher | null = null;
     const sampleMs = Math.min(HAND_SAMPLE_MS, (seconds * 1000) / 4);
-    const compare = opts.aim === 'scripted' && !(opts.iters && opts.iters > 0) && seconds * 1000 >= 2 * HAND_SAMPLE_MS && jobs > 1
+    const compare = !nat && opts.aim === 'scripted' && !(opts.iters && opts.iters > 0) && seconds * 1000 >= 2 * HAND_SAMPLE_MS && jobs > 1
       // a core of its own: never one the search's workers use (review of #184)
       && jobs < (typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 0 : 0);
     const sampleByHand = async () => {
@@ -313,7 +381,11 @@ export const engine: AppEngine = {
         if (byHand > 0 && byHelper > 0) hand = { times: byHelper / byHand, byHand: Math.round(byHand), byHelper: Math.round(byHelper), secs: ms / 1000 };
       } catch { /* no comparison */ } finally { s?.w.terminate(); handWorker = null; }
     };
-    const endWorkers = () => { for (const s of used) s.w.terminate(); handWorker?.w.terminate(); };
+    const endWorkers = () => {
+      for (const s of used) s.w.terminate();
+      handWorker?.w.terminate();
+      if (nat && natId) void nat.stop(natId).catch(() => undefined);
+    };
     const keep = () => signal.aborted && signal.reason === KEEP_BEST;
     // Stop: terminate every search worker (each is busy in its synchronous search loop) and settle at once; with
     // KEEP_BEST the best layout found so far is scored first (about as long as scoring the town once)
@@ -384,29 +456,34 @@ export const engine: AppEngine = {
       return {
         layout: f.layout, planned: plannedOut, evaluation, iters, movesPerSec: iters ? Math.round(iters / (elapsedMs / 1000)) : 0,
         launch: f.launch, ...staffPlanOf(f), searches: [...prog.entries()].map(([seed, p]) => ({ seed, best: p.best, iters: p.off.iters + p.iters, engine: 'rust' as const })),
-        timing: { budgetMs, elapsedMs, startupMs, searchMs: at, finishMs: elapsedMs - at }, stopped: wasStopped, hand,
+        timing: { budgetMs, elapsedMs, startupMs, searchMs: at, finishMs: elapsedMs - at }, stopped: wasStopped, hand, where,
       };
     };
     try {
       let ready = 0;
-      const all = Promise.all(used.map(async (sr, k) => {
-        await sr.ready;
-        if (++ready === jobs) startupMs = performance.now() - t0;
-        const seed = opts.seed + k;
-        const { done: res } = sr.w.call<SearchReply>('search', [{ start, planned, opts: { ...opts, seed, seconds, oneRun: oneRunSeed(opts, k) }, mix: k, endAt, planEndAt }], (p) => {
-          const q = p as P, was = prog.get(seed);
-          // the current layout and how it ranks: every search reports the same, before it starts
-          if (q.start) { startFound = { ...q.start, total: NaN }; startRank = q.currentRank ?? null; return; }
-          let off = was?.off ?? { iters: 0, harvests: 0 };
-          if (was && (was.phase ?? 1) !== 2 && q.phase === 2) off = { iters: was.iters, harvests: was.harvests ?? 0 };
-          if (q.found) found.set(seed, { ...q.found, total: q.best, phase: q.phase === 2 ? 2 : 1 });
-          prog.set(seed, { ...q, found: undefined, off });
-        });
-        const r = await res;
+      const argsOf = (k: number) => ({ start, planned, opts: { ...opts, seed: opts.seed + k, seconds, oneRun: oneRunSeed(opts, k) }, mix: k, endAt, planEndAt });
+      const onReport = (seed: number, p: unknown) => {
+        const q = p as P, was = prog.get(seed);
+        // the current layout and how it ranks: every search reports the same, before it starts
+        if (q.start) { startFound = { ...q.start, total: NaN }; startRank = q.currentRank ?? null; return; }
+        let off = was?.off ?? { iters: 0, harvests: 0 };
+        if (was && (was.phase ?? 1) !== 2 && q.phase === 2) off = { iters: was.iters, harvests: was.harvests ?? 0 };
+        if (q.found) found.set(seed, { ...q.found, total: q.best, phase: q.phase === 2 ? 2 : 1 });
+        prog.set(seed, { ...q, found: undefined, off });
+      };
+      const settled = (seed: number, r: SearchReply) => {
         results.set(seed, r);
         if (results.size === jobs) { searchMs = performance.now() - t0; report(); }
         return { seed, r };
-      }));
+      };
+      const all = nat ? nativeRuns(nat, jobs, argsOf, (id) => { natId = id; startupMs = performance.now() - t0; }, onReport, settled, () => stale())
+        : Promise.all(used.map(async (sr, k) => {
+          await sr.ready;
+          if (++ready === jobs) startupMs = performance.now() - t0;
+          const seed = opts.seed + k;
+          const { done: res } = sr.w.call<SearchReply>('search', [argsOf(k)], (p) => onReport(seed, p));
+          return settled(seed, await res);
+        }));
       all.catch(() => undefined);
       if (compare) void sampleByHand();
       const runs = await Promise.race([all, aborted, late]);
@@ -438,7 +515,7 @@ export const engine: AppEngine = {
         layout: r.layout, planned: plannedOut, evaluation, iters, movesPerSec: iters ? Math.round(iters / secs) : 0,
         launch: r.launch, launchExact: r.launchExact, aim: r.aim, ...staffPlanOf(r),
         searches: runs.map((x) => ({ seed: x.seed, best: x.r.total, iters: x.r.iters, engine: 'rust' as const, origin: x.r.origin })),
-        timing: { budgetMs, elapsedMs, startupMs, searchMs, finishMs: elapsedMs - searchMs }, hand,
+        timing: { budgetMs, elapsedMs, startupMs, searchMs, finishMs: elapsedMs - searchMs }, hand, where,
       } satisfies SearchResult;
     } catch (e) {
       // Stop, or a worker that failed on its own: the best layout found until then is kept all the same
