@@ -943,6 +943,10 @@ pub struct BuyNextOpts {
     /// the game: the save keeps its old launch): [id, x, y, rotation] each. The resource values stay the save's.
     pub layout: Option<Vec<[i64; 4]>>,
     pub launch: Option<Launch>,
+    /// Harvests a game day for the Market's sustained price, measured from the player's recent saves
+    /// (economy::recent_harvests_per_day; None: the save's lifetime NumHarvests / CurDay), and where it comes from.
+    pub harvests_per_day: Option<f64>,
+    pub harvests_per_day_source: Option<String>,
 }
 
 /// layout.TRAP_BOUNCES: Buy next's default trap rule.
@@ -978,6 +982,8 @@ impl Default for BuyNextOpts {
             fast: false,
             layout: None,
             launch: None,
+            harvests_per_day: None,
+            harvests_per_day_source: None,
         }
     }
 }
@@ -991,6 +997,10 @@ pub struct Fixed {
     aim: AimMode,
     goal: Goal,
     run_gold_h: f64,
+    /// The save's run statistics, for the gold houses pay during runs (runs::run_house_gold; held fixed as the values).
+    run_stats: crate::runs::RunStats,
+    /// BuyNextOpts::harvests_per_day_source (the Market's harvests a day, said on the page).
+    hpd_source: Option<String>,
     /// Harvests (of 12) that trap a worker on the base: a candidate may trap no more (set once the base is chosen).
     pocket0: i64,
     /// The base's own trapped harvests (whatever the veto): a row's why names its traps only when it has more.
@@ -1033,6 +1043,7 @@ impl Fixed {
         // the next unit's price: one order of 10,000 stone drops it from 40 to 1 (4 Dec, director)
         ctx_opts.rules.market_basis = Some("sustained".into());
         ctx_opts.rules.trap_bounces = Some(opts.trap_bounces);
+        ctx_opts.rules.harvests_per_day = opts.harvests_per_day;
         if opts.dead_penalty.is_some() {
             ctx_opts.rules.dead_penalty = opts.dead_penalty;
         }
@@ -1049,6 +1060,8 @@ impl Fixed {
             aim: opts.aim,
             goal: opts.goal,
             run_gold_h,
+            run_stats: crate::runs::run_stats(town),
+            hpd_source: opts.harvests_per_day.and(opts.harvests_per_day_source.clone()),
             pocket0: 0,
             trapped0: 0,
             pocket_n: if crate::score::one_run_default(&ctx_opts) { 1 } else { POCKET_RUNS },
@@ -1061,6 +1074,20 @@ impl Fixed {
             swaps: opts.swaps,
             fast: opts.fast,
             fid: if opts.fast { DEEP } else { FULL },
+        }
+    }
+}
+
+impl Fixed {
+    /// What `town`'s houses pay during runs (the Laboratory's gold a completed level, the Sheriff's Office's a N kills,
+    /// the Mausoleum's a death: runs::run_house_gold), in gold equivalents an hour of play at the save's value of gold.
+    /// The harvest never sees it, so it is added to every check value: a level row or a house's purchase gains it.
+    pub fn run_value(&self, town: &Town) -> f64 {
+        let g = crate::runs::run_house_gold_h(&self.gd, town, &self.run_stats);
+        if g == 0.0 {
+            0.0
+        } else {
+            g * self.vw.0.get("kGold").copied().unwrap_or(0.0)
         }
     }
 }
@@ -1257,7 +1284,7 @@ fn evaluate(g: &G, vs: &Vs, launch: &Launch) -> Ev {
         return check(g, vs, launch);
     }
     let r = relations(ctx, &layout_of(&vs.town), &tiles_of(&vs.town), false, VArg::Derived, &fit_launch(&vs.town, launch), false);
-    let v = r.metrics.get("value").and_then(|x| x.as_f64()).unwrap_or(r.value);
+    let v = r.metrics.get("value").and_then(|x| x.as_f64()).unwrap_or(r.value) + g.run_value(&vs.town);
     let rates = rates_per_hour(&r.economy, g.hph);
     Ev { v, rates, rel: Rc::new(r) }
 }
@@ -1379,6 +1406,22 @@ fn grid(vs: &Town, launch0: &Launch) -> Vec<Launch> {
 fn firing(g: &G, vs: &Vs, launch0: &Launch) -> Vec<Launch> {
     let pts = grid_of(g, &vs.town, launch0);
     let ctx = ctx_of(g, vs);
+    let l = layout_of(&vs.town);
+    let tiles = tiles_of(&vs.town);
+    let mut fb = crate::rules::FirstBounce::new(ctx, &l, &tiles, None);
+    let ok: Vec<Launch> = pts.iter().filter(|p| fb.ok(&g.gd, &l, p)).cloned().collect();
+    if ok.is_empty() { pts } else { ok }
+}
+
+/// The launches a re-plan would choose among (tune's grid around `launch0`, without the ones the game would not fire),
+/// for scores that compare towns after a launch fit (buynext::play in helper aim) rather than on one launch: in helper
+/// aim one exact harvest is chaotic, a small change shifts its paths, so the best of the grid is what a re-plan makes of
+/// it. Upgrades and levels leave the layout as it is, so one grid serves every candidate.
+pub(super) fn fit_grid(f: &Fixed, town: &Arc<Town>, launch0: &Launch) -> Vec<Launch> {
+    let g = G::new(f);
+    let vs = Vs::of(town.clone());
+    let pts = grid(&vs.town, launch0);
+    let ctx = ctx_of(&g, &vs);
     let l = layout_of(&vs.town);
     let tiles = tiles_of(&vs.town);
     let mut fb = crate::rules::FirstBounce::new(ctx, &l, &tiles, None);
@@ -5584,7 +5627,10 @@ fn market_advice(g: &G, now: &State, town: &Town) -> Option<Value> {
                 "upgrade_first": upgrade_first, "upgrade_adds": extra,
                 "gold_by": why.gold_by, "sales": sales,
                 // what a unit is counted as (economy::market_sustained): the town's income a day and the day's orders
-                "harvests_a_day": crate::economy::harvests_per_day(town), "days": town.cur_day.clone(), "harvests": town.raw.get("num_harvests").cloned(),
+                "harvests_a_day": g.opts.rules.harvests_per_day.filter(|h| h.is_finite() && *h > 0.0).or_else(|| crate::economy::harvests_per_day(town)),
+                "harvests_a_day_from": if g.opts.rules.harvests_per_day.filter(|h| h.is_finite() && *h > 0.0).is_some() { "recent" } else { "lifetime" },
+                "harvests_a_day_source": g.hpd_source,
+                "days": town.cur_day.clone(), "harvests": town.raw.get("num_harvests").cloned(),
                 "daily": why.market_daily.iter().map(|(r, (u, o))| (r.clone(), json!({"units": u, "orders": o, "price": why.market_sell.get(r)}))).collect::<Map<String, Value>>()}))
 }
 

@@ -187,14 +187,17 @@ export interface BuyNextSettings { aim: AimMode; harvestsPerHour: number | null;
   frameDouble?: number | null; frameTriple?: number | null; frameDt?: number | null;
   layout?: [number, number, number, number][] | null; launch?: WorldLaunch | null;
   /** engine-rs's harvest rate from the save (econ.opts) */
-  cadence?: EconInfo['opts'] | null }
+  cadence?: EconInfo['opts'] | null;
+  /** harvests a game day of recent play (lib/saveHistory), for the Market's price; null: the save's lifetime */
+  harvestsPerDay?: { rate: number; source: string } | null }
 
 export function buyNextRequest(_t: { num_harvests: unknown; stats: Record<string, unknown> }, s: BuyNextSettings): BuyNextRequest {
   const [hph, src] = cadence(s.harvestsPerHour, s.cadence);
   return { aim: s.aim, harvestsPerHour: hph, harvestsPerHourSource: src, goldPerRun: s.goldPerRun, steps: 4, ...(s.fps ? { fps: s.fps } : {}),
     ...(s.frameJitter != null ? { frameJitter: s.frameJitter } : {}), ...(s.frameDouble != null ? { frameDouble: s.frameDouble } : {}),
     ...(s.frameTriple != null ? { frameTriple: s.frameTriple } : {}), ...(s.frameDt ? { frameDt: s.frameDt } : {}),
-    ...(s.layout ? { layout: s.layout } : {}), ...(s.launch ? { launch: s.launch } : {}) };
+    ...(s.layout ? { layout: s.layout } : {}), ...(s.launch ? { launch: s.launch } : {}),
+    ...(s.harvestsPerDay ? { harvestsPerDay: s.harvestsPerDay.rate, harvestsPerDaySource: s.harvestsPerDay.source } : {}) };
 }
 
 /** Changes whenever a setting the result depends on changes (the panel runs the engine again). */

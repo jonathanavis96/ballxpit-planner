@@ -635,6 +635,8 @@ export interface MarketAdvice {
   /** The save's harvests a game day (NumHarvests / CurDay) behind `daily`: the Market recovers only when a game day
    *  passes (a finished run), never while the game is closed. */
   harvests_a_day?: number | null; days?: number | null; harvests?: number | null;
+  /** "recent" (the page's recent saves, harvests_a_day_source says which) or "lifetime" (harvests / days) */
+  harvests_a_day_from?: 'recent' | 'lifetime'; harvests_a_day_source?: string | null;
 }
 
 /** The longest stuck stretch of the pocket check (buynext.rs TrapInfo): the worker (character type), from when and for

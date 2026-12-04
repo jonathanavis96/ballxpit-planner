@@ -17,7 +17,7 @@
 //! nothing the score sees come after, nearest unlock first; those with nothing left to unlock come last.
 
 use super::reroll::{pool, Scorer, ONCE};
-use super::{apply_layout, fit_launch, par_map, BuyNextOpts, Fixed};
+use super::{apply_layout, fit_grid, fit_launch, par_map, BuyNextOpts, Fixed};
 use crate::decode::default_launch;
 use crate::economy::{tier_of, HOUSE_TIER_LVLS};
 use crate::gamedata::GameData;
@@ -50,6 +50,10 @@ pub struct Unlock {
     /// what it adds to the town's check value (per hour), expected for the upgrade picks
     pub gain_h: f64,
     pub gain_pct: f64,
+    /// of gain_h, the gold an hour its house adds during runs (runs::run_house_gold: the Laboratory's a completed
+    /// level, the Sheriff's Office's a N kills, the Mausoleum's a death), in gold
+    #[serde(default)]
+    pub run_gold_h: f64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -75,6 +79,10 @@ pub struct PlayOut {
     pub base: f64,
     pub rows: Vec<PlayRow>,
     pub ms: f64,
+    /// launches each score is the best of (1: today's launch; more in helper aim: fit_grid, a re-plan's launch fit)
+    pub fit: usize,
+    /// the save's run statistics the per-run house gold is valued with
+    pub runs: crate::runs::RunStats,
 }
 
 /// XP from stored level `lvl` with `cur` XP to stored level `to` (the game's table; None past its end).
@@ -117,7 +125,23 @@ pub fn play_order(gd: Arc<GameData>, town: &Town, opts: &BuyNextOpts, only: Opti
     }
     let launch = fit_launch(&t, &full_launch(&t, &t.last_harvest.clone().unwrap_or_else(default_launch)));
     let base = Arc::new(t);
-    let (b0, _) = Scorer::new(&f, &base, &launch).score(base.as_ref().clone());
+    // helper aim: one exact harvest a score is chaotic (a small change moves its paths, so most upgrades score about 0
+    // or below on today's launch); every score is then the best of the launch grid a re-plan chooses among (fit_grid),
+    // the town's own as well, so an unlock's worth is what a re-plan makes of it. Hand aim: the check's spread of
+    // harvests on today's launch, as before.
+    let fit = Scorer::one_run(&f);
+    let grid: Vec<crate::town::Launch> = if fit { fit_grid(&f, &base, &launch) } else { vec![launch.clone()] };
+    // (a grid of one is still the fitted launch, which may not be today's: the red-preview check can leave one)
+    let score_of = |s: &mut Scorer, t: Town| -> f64 {
+        if fit {
+            s.score_fit(t, &grid).0
+        } else {
+            s.score(t).0
+        }
+    };
+    let b0 = score_of(&mut Scorer::new(&f, &base, &launch), base.as_ref().clone());
+    let rs = crate::runs::run_stats(&base);
+    let gold0 = crate::runs::run_house_gold_h(&gd, &base, &rs);
     let pl = pool(&gd, &base);
     let raw_chars = base.raw.get("chars").and_then(|c| c.as_array()).cloned().unwrap_or_default();
     let cur_xp = |ty: &str| {
@@ -163,7 +187,7 @@ pub fn play_order(gd: Arc<GameData>, town: &Town, opts: &BuyNextOpts, only: Opti
         let mut up_gain = 0.0;
         if up_lvls.iter().any(|l| *l > lvl && *l <= next_tier.unwrap_or(m1).max(m1)) {
             let cand: Vec<&str> = pl.iter().copied().filter(|ty| !(ONCE.contains(ty) && c.upg(ty) > 0.0)).collect();
-            scores += cand.len();
+            scores += cand.len() * grid.len();
             let per = cand.len().div_ceil(threads().clamp(1, cand.len().max(1))).max(1);
             let chunks: Vec<&[&str]> = cand.chunks(per).collect();
             let gains: Vec<f64> = par_map(chunks, |ch| {
@@ -172,7 +196,7 @@ pub fn play_order(gd: Arc<GameData>, town: &Town, opts: &BuyNextOpts, only: Opti
                     .map(|ty| {
                         let mut t = base.as_ref().clone();
                         *t.chars[ci].harvest_upgrades.entry(ty.to_string()).or_insert(0.0) += 1.0;
-                        s.score(t).0 - b0
+                        score_of(&mut s, t) - b0
                     })
                     .collect::<Vec<_>>()
             })
@@ -182,6 +206,7 @@ pub fn play_order(gd: Arc<GameData>, town: &Town, opts: &BuyNextOpts, only: Opti
             up_gain = best_of(&gains, LEVEL_UP_OFFERS);
         }
         // the house's next tier at level `to`, its house built: the resident at that level, the house's UpgradeLvl with it
+        let mut house_gold = std::collections::HashMap::new();
         let mut house_gain = |to: i64| -> f64 {
             let Some(hid) = built else { return 0.0 };
             let mut t = base.as_ref().clone();
@@ -190,15 +215,16 @@ pub fn play_order(gd: Arc<GameData>, town: &Town, opts: &BuyNextOpts, only: Opti
             if let Some(hb) = t.buildings.iter_mut().find(|b| b.id == hid) {
                 hb.upgrade_lvl = hb.upgrade_lvl.max(tier - 1);
             }
-            scores += 1;
+            scores += grid.len();
+            house_gold.insert(to, crate::runs::run_house_gold_h(&gd, &t, &rs) - gold0);
             let ta = Arc::new(t);
-            Scorer::new(&f, &ta, &launch).score(ta.as_ref().clone()).0 - b0
+            score_of(&mut Scorer::new(&f, &ta, &launch), ta.as_ref().clone()) - b0
         };
         let ups_to = |to: i64| up_lvls.iter().filter(|l| **l > lvl && **l <= to).count();
         let unlock_at = |to: i64, gain: f64| -> Option<Unlock> {
             let left = xp_to(&table, lvl, xp, to)?;
             let tier = if built.is_some() && HOUSE_TIER_LVLS.iter().any(|l| *l as i64 == to) { Some(tier_of(Some(to as f64))) } else { None };
-            Some(Unlock { shown: to + 1, upgrades: ups_to(to), house_tier: tier, house: house.clone(), xp_left: left, gain_h: gain, gain_pct: pct_of(gain) })
+            Some(Unlock { shown: to + 1, upgrades: ups_to(to), house_tier: tier, house: house.clone(), xp_left: left, gain_h: gain, gain_pct: pct_of(gain), run_gold_h: 0.0 })
         };
         let g1 = ups_to(m1) as f64 * up_gain + if next_tier == Some(m1) { house_gain(m1) } else { 0.0 };
         let mut best = unlock_at(m1, g1);
@@ -213,6 +239,9 @@ pub fn play_order(gd: Arc<GameData>, town: &Town, opts: &BuyNextOpts, only: Opti
                 }
             }
         }
+        if let Some(u) = best.as_mut().filter(|u| u.house_tier.is_some()) {
+            u.run_gold_h = house_gold.get(&(u.shown - 1)).copied().unwrap_or(0.0);
+        }
         let (tier, per_kxp) = match &best {
             Some(u) if u.gain_pct >= MIN_GAIN_PCT => ("value", 1000.0 * u.gain_h / u.xp_left.max(1.0)),
             Some(_) => ("later", 0.0),
@@ -222,7 +251,7 @@ pub fn play_order(gd: Arc<GameData>, town: &Town, opts: &BuyNextOpts, only: Opti
     }
     progress(total, total, "");
     rank(&mut rows);
-    PlayOut { aim: opts.aim.as_str().into(), base: b0, rows, ms: crate::search::now_ms() - t0 }
+    PlayOut { aim: opts.aim.as_str().into(), base: b0, rows, ms: crate::search::now_ms() - t0, fit: grid.len(), runs: rs }
 }
 
 /// The order: worth per XP first (most first), then the unlocks the score does not see yet (nearest first), then the

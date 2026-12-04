@@ -529,7 +529,7 @@ export function buyOpts(req: BuyNextRequest): Record<string, unknown> {
     frameDouble: req.frameDouble, frameTriple: req.frameTriple, frameDt: req.frameDt, fast: true,
     // a gain is what the town makes more; the tile rule's penalty (400 a dead tile) steers the layout search, it is no income
     deadPenalty: 0,
-    layout: req.layout, launch: req.launch,
+    layout: req.layout, launch: req.launch, harvestsPerDay: req.harvestsPerDay ?? null, harvestsPerDaySource: req.harvestsPerDaySource ?? null,
   };
 }
 

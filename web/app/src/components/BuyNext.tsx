@@ -47,7 +47,8 @@ function dailyNote(m: MarketAdvice | null | undefined): string | null {
     const sold = x.orders.reduce((a, q) => a + q, 0);
     return `${RES_NAME[r]}: about ${num(x.units)} a day; selling ${num(sold)} a day earns the most, ${num1(x.price!)} gold a unit of what you make`;
   });
-  const basis = m?.harvests != null && m?.days != null ? ` (${num(m.harvests)} harvests in ${num(m.days)} game days)` : '';
+  const basis = m?.harvests_a_day_from === 'recent' && m.harvests_a_day_source ? ` (recent play: ${m.harvests_a_day_source})`
+    : m?.harvests != null && m?.days != null ? ` (your average: ${num(m.harvests)} harvests in ${num(m.days)} game days)` : '';
   return parts.length ? `${parts.join('. ')}. A game day is a finished run${basis}. Each sale lowers the price; it recovers by half when a game day passes, not while the game is closed.` : null;
 }
 
@@ -216,7 +217,7 @@ export function BuyNextPanel() {
           ))}
         </div>
       </div>
-      <p class="hint" title={dailyNote(out?.market_advice) ?? undefined}>{worth ? `Counted as gold by how much you still need them${out?.market_advice?.daily ? ` and what the Market pays for what you make a day (assumes ~${num1(out.market_advice.harvests_a_day ?? 0)} harvests a day)` : out?.market ? ' and what the Market pays' : ''}: ${worth}.` : 'Wheat, wood and stone count as gold, by how much you need them.'}</p>
+      <p class="hint" title={dailyNote(out?.market_advice) ?? undefined}>{worth ? `Counted as gold by how much you still need them${out?.market_advice?.daily ? ` and what the Market pays for what you make a game day (assumes ~${num1(out.market_advice.harvests_a_day ?? 0)} harvests between runs)` : out?.market ? ' and what the Market pays' : ''}: ${worth}.` : 'Wheat, wood and stone count as gold, by how much you need them.'}</p>
       {buyAuto.value && control !== 'ready' && <p class="buy-note" role="note">Buy by itself needs the helper on your game PC.</p>}
       {buyAuto.value && control === 'ready' && autoWhy && <p class="buy-note" role="status">Buy by itself bought nothing: {autoWhy}.</p>}
       {prog && <Working key={s!.key} p={prog} onStop={stopBuyNext} />}

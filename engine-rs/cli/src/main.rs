@@ -90,7 +90,7 @@ fn has(args: &[String], f: &str) -> bool {
     args.iter().any(|a| a == f)
 }
 const FLAGS: [&str; 8] = ["--json", "--classify", "--bench", "--no-reserve", "--build-all", "--no-screen", "--no-reuse", "--strategy-seeds"];
-fn positional(args: &[String]) -> Vec<String> {
+pub(crate) fn positional(args: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -1470,6 +1470,7 @@ fn main() {
         "buy-next" => app_cmds::cmd_buy_next(args),
         "reroll" => app_cmds::cmd_reroll(args),
         "play" => app_cmds::cmd_play(args),
+        "harvests-a-day" => app_cmds::cmd_harvests_a_day(args),
         "bench" => cmd_bench(args),
         _ => {
             eprintln!("usage: bxp decode|write|check|upgrades|roles|geom|report|score|fastcheck|search|harvest|aim|launch-only|paths|bench|anneal|caps ...");

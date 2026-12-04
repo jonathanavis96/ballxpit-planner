@@ -56,6 +56,8 @@ pub fn cmd_buy_next(args: &[String]) -> i32 {
         trap_bounces: opt_or(args, "--trap-bounces", "1500").parse().unwrap_or(bxp_engine::buynext::TRAP_BOUNCES),
         layout: None,
         launch: None,
+        harvests_per_day: hpd_opt(args),
+        harvests_per_day_source: opt(args, "--harvests-per-day-source").filter(|s| !s.is_empty()).map(String::from),
     };
     if opts.values != "plan" && opts.values != "next" {
         eprintln!("--values plan|next");
@@ -108,6 +110,28 @@ pub fn cmd_buy_next(args: &[String]) -> i32 {
     0
 }
 
+/// --harvests-per-day N: the Market's harvests a game day (economy::recent_harvests_per_day; default the save's lifetime).
+fn hpd_opt(args: &[String]) -> Option<f64> {
+    opt(args, "--harvests-per-day").filter(|s| !s.is_empty()).map(pf).filter(|v: &f64| v.is_finite() && *v > 0.0)
+}
+
+/// bxp harvests-a-day POINTS.json [--window-h 24]: harvests a game day of recent play (economy::recent_harvests_per_day)
+/// from [[game day, harvests, unix seconds], ...] of one game's saves; prints {rate, days, harvests} or null.
+pub fn cmd_harvests_a_day(args: &[String]) -> i32 {
+    let f = match crate::positional(args).first() {
+        Some(f) => f.clone(),
+        None => {
+            eprintln!("bxp harvests-a-day POINTS.json [--window-h 24]");
+            return 2;
+        }
+    };
+    let pts: Vec<(f64, f64, f64)> = serde_json::from_value(read_json(&f)).expect("[[day, harvests, seconds], ...]");
+    let w = opt(args, "--window-h").filter(|s| !s.is_empty()).map(pf).unwrap_or(24.0);
+    let r = bxp_engine::economy::recent_harvests_per_day(&pts, w * 3600.0);
+    println!("{}", serde_json::json!(r.map(|(rate, days, harvests)| serde_json::json!({"rate": rate, "days": days, "harvests": harvests}))));
+    0
+}
+
 /// bxp play --save SAVE --harvests-per-hour H [--aim human|scripted] [--frame-dt S] [--chars a,b] [--jobs N] [--out F]: who to
 /// play next (buynext::play), as JSON (and a table on stderr): each character's next unlock, the XP to it, the engine's gain.
 pub fn cmd_play(args: &[String]) -> i32 {
@@ -122,6 +146,7 @@ pub fn cmd_play(args: &[String]) -> i32 {
         frame_dt: opt(args, "--frame-dt").filter(|s| !s.is_empty()).map(pf).filter(|v: &f64| v.is_finite() && *v > 0.0),
         fast: true,
         dead_penalty: Some(0.0),
+        harvests_per_day: hpd_opt(args),
         ..d
     };
     let only: Option<Vec<String>> = opt(args, "--chars").filter(|s| !s.is_empty()).map(|s| s.split(',').map(String::from).collect());

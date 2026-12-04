@@ -7,6 +7,7 @@ import type { BuyNextProgress, BuyNextRequest, BuyNextView, Town } from '../engi
 import { KEEP_BEST } from '../engine/types';
 import { aimMode, demo, econ, evaluation, goldPerRun, layout, map, route, saveLayout, scoring, searching, simFps, town, tuned } from '../state';
 import { buyNextRequest, layoutChange, type RankBy, requestKey } from './buynext';
+import { harvestsPerDay } from './saveHistory';
 
 export interface BuyState {
   town: Town; key: string;
@@ -47,7 +48,8 @@ export function currentBuyRequest(): BuyNextRequest | null {
   if (!t || !map.value) return null;
   return buyNextRequest(t, { aim: aimMode.value, harvestsPerHour: scoring.value.harvestsPerHour, goldPerRun: goldPerRun.value, fps: simFps.value?.fps,
     frameJitter: simFps.value?.jitter, frameDouble: simFps.value?.double, frameTriple: simFps.value?.triple, frameDt: simFps.value?.dt,
-    layout: layoutChange(saveLayout(), layout.value), launch: tuned.value?.launch ?? null, cadence: econ.value?.opts ?? null });
+    layout: layoutChange(saveLayout(), layout.value), launch: tuned.value?.launch ?? null, cadence: econ.value?.opts ?? null,
+    harvestsPerDay: demo.value ? null : harvestsPerDay(t) });
 }
 
 let run: AbortController | null = null;

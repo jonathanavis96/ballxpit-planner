@@ -31,6 +31,7 @@ pub mod py;
 pub mod reuse;
 pub mod rng;
 pub mod rules;
+pub mod runs;
 pub mod score;
 pub mod search;
 pub mod seed_hook;

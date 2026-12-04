@@ -269,13 +269,27 @@ impl<'f> Scorer<'f> {
     pub(super) fn score(&mut self, town: Town) -> (f64, IndexMap<String, f64>) {
         self.score_on(town, self.f.fid.check_runs)
     }
+    /// The best score over `grid` (buynext::fit_grid: the launches a re-plan chooses among), and its index.
+    pub(super) fn score_fit(&mut self, town: Town, grid: &[Launch]) -> (f64, usize) {
+        let keep = self.launch.clone();
+        let mut best = (f64::NEG_INFINITY, 0);
+        for (i, l) in grid.iter().enumerate() {
+            self.launch = l.clone();
+            let v = self.score(town.clone()).0;
+            if v > best.0 {
+                best = (v, i);
+            }
+        }
+        self.launch = keep;
+        best
+    }
     /// On `runs` harvests (the check's seed; one exact harvest whatever `runs` when deterministic).
     fn score_on(&mut self, town: Town, runs: usize) -> (f64, IndexMap<String, f64>) {
         self.ctx.town = Arc::new(town);
         self.ctx.hcache.borrow_mut().clear();
         let (ctx, l, t, ln) = (&self.ctx, &self.layout, &self.tiles, &self.launch);
         let r = with_runs(ctx, Some(runs), None, || relations(ctx, l, t, false, VArg::Derived, ln, false));
-        let v = r.metrics.get("value").and_then(|x| x.as_f64()).unwrap_or(r.value);
+        let v = r.metrics.get("value").and_then(|x| x.as_f64()).unwrap_or(r.value) + self.f.run_value(&self.ctx.town);
         (v, rates_per_hour(&r.economy, self.f.hph))
     }
 }

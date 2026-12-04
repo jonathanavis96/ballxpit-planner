@@ -507,7 +507,9 @@ export interface BuyNextRequest { aim: AimMode; harvestsPerHour: number; harvest
   /** the game's frame rate, frame-time jitter and doubled / tripled frame shares to simulate at (ScoreOpts) */
   fps?: number; frameJitter?: number; frameDouble?: number; frameTriple?: number; frameDt?: number;
   /** the page's layout ([id, x, y, rotation]) and launch, where they are not the save's */
-  layout?: [number, number, number, number][]; launch?: WorldLaunch }
+  layout?: [number, number, number, number][]; launch?: WorldLaunch;
+  /** harvests a game day of recent play for the Market's price (lib/saveHistory), and the words for it */
+  harvestsPerDay?: number; harvestsPerDaySource?: string }
 /** The parts of a Buy next run, in order. */
 export type BuyPhase = 'base' | 'score' | 'deep' | 'relaid' | 'order';
 export interface BuyNextProgress {
@@ -602,8 +604,12 @@ export interface RerollProgress { done: number; total: number; what: string }
 /** A character's next unlock (engine-rs buynext/play.rs Unlock): the level shown, the harvest-upgrade picks it brings
  *  (on the way included), the house ability tier (1 = switches on) where its house stands built, the XP to it from the
  *  save, and what it adds to the town's score per hour (expected, for the picks). */
-export interface PlayUnlock { shown: number; upgrades: number; houseTier: number | null; house: string | null; xpLeft: number; gainH: number; gainPct: number }
+export interface PlayUnlock { shown: number; upgrades: number; houseTier: number | null; house: string | null; xpLeft: number; gainH: number; gainPct: number;
+  /** of gainH, the gold an hour its house adds during runs (engine-rs runs.rs: the Laboratory, Sheriff's Office, Mausoleum) */
+  runGoldH?: number }
 /** One row of who to play next, ranked by the engine: worth per XP ("value"), unlocks the score does not see yet
  *  ("later"), nothing left ("done"). */
 export interface PlayRow { char: string; name: string; rank: number; tier: 'value' | 'later' | 'done'; target: PlayUnlock | null; perKxp: number; scores: number }
-export interface PlayOut { aim: AimMode; base: number; rows: PlayRow[]; ms: number }
+export interface PlayOut { aim: AimMode; base: number; rows: PlayRow[]; ms: number;
+  /** launches each score is the best of (more than 1 in helper aim: a re-plan's launch fit) */
+  fit?: number }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { PlayRow, PlayUnlock } from '../engine';
-import { splitPlay, whyNot, xpLine } from './playRows';
+import { runGoldLine, splitPlay, whyNot, xpLine } from './playRows';
 
 const u = (o: Partial<PlayUnlock>): PlayUnlock => ({ shown: 3, upgrades: 0, houseTier: null, house: null, xpLeft: 857, gainH: 0, gainPct: 0, ...o });
 const row = (char: string, rank: number, tier: PlayRow['tier'], target: PlayUnlock | null, perKxp = 0): PlayRow =>
@@ -36,5 +36,11 @@ describe('who to play next on the page', () => {
     expect(whyNot(rows[4]!)).toBe('+55/h: under 0.1 % of your town.');
     expect(whyNot(rows[5]!)).toBeNull();
     expect(whyNot(row('kX', 3, 'later', u({ upgrades: 1, houseTier: 1 })))).toBe('Adds nothing to your harvest yet.');
+  });
+  it('names the gold a house pays during runs', () => {
+    expect(runGoldLine(row('kPhysicist', 1, 'value', u({ shown: 7, houseTier: 2, house: 'kLab', gainH: 40, runGoldH: 33.4 })))).toBe(
+      '+33 gold/h from runs (its house pays for a completed level)');
+    expect(runGoldLine(row('kShade', 2, 'later', u({ houseTier: 2, house: 'kMausoleum', runGoldH: 0.2 })))).toBeNull();
+    expect(runGoldLine(rows[2]!)).toBeNull();
   });
 });

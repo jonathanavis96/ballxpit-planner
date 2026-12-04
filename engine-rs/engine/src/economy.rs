@@ -136,6 +136,9 @@ pub struct EconOpts {
     /// The price the floor uses: "next" (what the next unit sells for, the save's MarketResources) or "sustained" (what
     /// selling the town's daily income pays a unit, day after day: market_sustained; Buy next's, 4 Dec).
     pub market_basis: String,
+    /// Harvests a game day for the "sustained" Market price (None: the save's lifetime NumHarvests / CurDay). The caller
+    /// measures recent play from the player's saves (recent_harvests_per_day), 4 Dec director.
+    pub harvests_per_day: Option<f64>,
     /// What the resource values weigh (derive_values): "next" (the shopping list) or "plan" (the full plan: every
     /// owned building maxed, every blueprint not owned built and raised; plan_values).
     pub value_basis: String,
@@ -235,6 +238,7 @@ impl Default for EconOpts {
             market: "save".into(),
             market_sell_share: 1.0,
             market_basis: "next".into(),
+            harvests_per_day: None,
             value_basis: "next".into(),
             plan_p: 4.0,
             trap_bounces: 0.0,
@@ -277,6 +281,8 @@ pub struct RuleOpts {
     pub plan_p: Option<f64>,
     pub trap_bounces: Option<f64>,
     pub cover_slot_share: Option<f64>,
+    /// EconOpts::harvests_per_day (not a command-line rule key: Buy next's option).
+    pub harvests_per_day: Option<f64>,
 }
 
 impl RuleOpts {
@@ -306,6 +312,7 @@ impl RuleOpts {
             plan_p: f("plan_p"),
             trap_bounces: f("trap_bounces"),
             cover_slot_share: f("cover_slot_share"),
+            harvests_per_day: None,
         }
     }
 
@@ -395,6 +402,9 @@ pub fn opts_with(o: &EconOptsPartial) -> EconOpts {
     }
     if let Some(m) = &r.market_basis {
         d.market_basis = m.clone();
+    }
+    if let Some(h) = r.harvests_per_day.filter(|h| h.is_finite() && *h > 0.0) {
+        d.harvests_per_day = Some(h);
     }
     d
 }
@@ -1597,6 +1607,29 @@ pub fn harvests_per_day(town: &Town) -> Option<f64> {
     }
 }
 
+/// Harvests a game day of recent play, from points (game day, harvests, seconds of play: Stats.PlayTime) of one game's
+/// saves, in any order. A game day passes only when a run finishes (BuildingMgr.PassDay), so a player who harvests every
+/// ~10 min between runs makes many a day, and the lifetime average (harvests_per_day) is history. The rate over the
+/// saves of the last `window_s` seconds of play before the newest (from the oldest of them on an earlier day), or, when
+/// no day passed in the window, from the last save of an earlier day; never less than the harvests made since the first
+/// save of the newest day (all in today, which is not over). Points from another game (more days, harvests or play
+/// than the newest) are left out. Some((rate, game days, harvests)) of the span used; None without an earlier day.
+pub fn recent_harvests_per_day(points: &[(f64, f64, f64)], window_s: f64) -> Option<(f64, f64, f64)> {
+    let ok = |p: &&(f64, f64, f64)| p.0.is_finite() && p.1.is_finite() && p.2.is_finite();
+    let n = *points.iter().filter(ok).max_by(|a, b| a.2.total_cmp(&b.2))?;
+    let mine: Vec<(f64, f64, f64)> = points.iter().filter(ok).copied().filter(|p| p.0 <= n.0 && p.1 <= n.1 && p.2 <= n.2).collect();
+    let earlier = mine.iter().copied().filter(|p| p.0 < n.0);
+    let prev = earlier.clone().max_by(|a, b| a.2.total_cmp(&b.2))?;
+    let o = earlier.filter(|p| p.2 >= n.2 - window_s).min_by(|a, b| a.2.total_cmp(&b.2)).unwrap_or(prev);
+    let (days, harvests) = (n.0 - o.0, n.1 - o.1);
+    let first_today = mine.iter().copied().filter(|p| p.0 == n.0).min_by(|a, b| a.2.total_cmp(&b.2)).unwrap_or(n);
+    let today = n.1 - first_today.1;
+    if today > harvests / days {
+        return Some((today, 1.0, today));
+    }
+    Some((harvests / days, days, harvests))
+}
+
 /// The most orders of a day market_sustained tries (MARKET_ORDERS sizes, the biggest first).
 pub const MARKET_DAY_ORDERS: usize = 5;
 
@@ -1765,7 +1798,7 @@ pub fn derive_values(gd: &GameData, town: &Town, rates: &IndexMap<String, f64>, 
         // (NumHarvests / CurDay). The price recovers only when a game day passes (BuildingMgr.PassDay, VA 0x1804BAD90:
         // MarketResources /= 2, CurDay + 1), never with real or world time, so a closed game sells nothing back; and
         // closed, nothing is gathered without a Worker's Guild (kIdleManagement: offline idle at 50 %, not counted)
-        let hpd = harvests_per_day(town);
+        let hpd = opts.harvests_per_day.or_else(|| harvests_per_day(town));
         if let (Some(h), true) = (hpd, opts.harvests_per_hour > 0.0) {
             for row in rows.iter().filter(|r| MARKET_SELLABLE.contains(&r.res.as_str())) {
                 let daily = row.income_h / opts.harvests_per_hour * h;
@@ -2083,6 +2116,24 @@ mod market_tests {
         assert_eq!(market_order_size(11280.0), Some(10000));
         assert_eq!(market_order_size(9999.0), Some(2500));
         assert_eq!(market_order_size(0.5), None);
+    }
+
+    #[test]
+    fn recent_harvests_per_day_from_saves() {
+        let h = 3600.0;
+        // his saves of 3-4 Dec (game day, harvests, hours of play): the last 12 h of play span days 39 -> 50, 44 harvests
+        let pts = [(34.0, 72.0, 30.73 * h), (39.0, 81.0, 35.44 * h), (42.0, 85.0, 36.63 * h), (42.0, 115.0, 43.44 * h),
+                   (43.0, 118.0, 44.27 * h), (50.0, 124.0, 46.92 * h), (50.0, 125.0, 47.09 * h)];
+        assert_eq!(recent_harvests_per_day(&pts, 12.0 * h), Some((4.0, 11.0, 44.0)));
+        // no day passed in the window: from the last save of an earlier day
+        assert_eq!(recent_harvests_per_day(&pts[..4], 2.0 * h), Some((30.0, 1.0, 30.0)));
+        // today already holds more than the window's rate: at least today's
+        let day = [(40.0, 78.0, 0.5 * h), (41.0, 80.0, 1.0 * h), (42.0, 81.0, 2.0 * h), (42.0, 90.0, 3.0 * h), (42.0, 120.0, 9.0 * h)];
+        assert_eq!(recent_harvests_per_day(&day, 12.0 * h), Some((39.0, 1.0, 39.0)));
+        // one day only, or another game's save (more harvests) left out
+        assert_eq!(recent_harvests_per_day(&day[2..], 12.0 * h), None);
+        assert_eq!(recent_harvests_per_day(&[(10.0, 500.0, 1.0), (42.0, 120.0, 9.0 * h)], 12.0 * h), None);
+        assert_eq!(recent_harvests_per_day(&[], 12.0 * h), None);
     }
 }
 

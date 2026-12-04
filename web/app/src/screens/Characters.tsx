@@ -11,7 +11,7 @@ import { currentBuyRequest } from '../lib/buyStore';
 import { requestKey } from '../lib/buynext';
 import { ensureReroll, rerollState } from '../lib/rerollStore';
 import { ensurePlayOrder, playBusy, playEnded, playState } from '../lib/playStore';
-import { whyNot, xpLine } from '../lib/playRows';
+import { runGoldLine, whyNot, xpLine } from '../lib/playRows';
 import type { PlayRow } from '../engine';
 import { helperStatus, searching, town } from '../state';
 
@@ -69,6 +69,7 @@ export function Characters() {
     const line = nextLine(p, r.house, r.houseName);
     const xp = p ? xpLine(p) : null;
     const why = p ? whyNot(p) : null;
+    const runs = p ? runGoldLine(p) : null;
     return (
       <li key={r.c.type} class={`char-row${no === 1 ? ' is-top' : ''}`}>
         {no != null ? <span class="rank-no" aria-label={`Number ${no}`}>{no}</span> : null}
@@ -81,7 +82,7 @@ export function Characters() {
             <span class="xp-num">{r.xpNeeded ? `${num(r.c.cur_xp)} / ${num(r.xpNeeded)} XP` : 'Top level'}</span>
           </div>
           {line ? <p class="char-next">{line}</p> : r.houseName ? <p class="char-next">{r.houseName}: {houseDoes(r.house, r.c.lvl)}</p> : null}
-          {xp ? <p class="char-unlock">{xp}{why ? <> · <span class="char-why">{why}</span></> : null}</p> : null}
+          {xp ? <p class="char-unlock">{xp}{why ? <> · <span class="char-why">{why}</span></> : null}{runs ? <> · {runs}</> : null}</p> : null}
           {rr ? (
             <p class="char-reroll" title={`${rr.tried} outcomes scored. Chance one re-roll lands it: ${Math.round(rr.chance * 100)} %.`}>
               <b>Re-roll to:</b> {upgradeList(rr.best)} <b class="gain">{pctText(rr.gainPct)}</b>{' '}

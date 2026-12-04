@@ -620,6 +620,8 @@ fn buy_opts(opts_json: &str) -> Result<bxp_engine::buynext::BuyNextOpts, JsValue
         dead_penalty: g("deadPenalty").and_then(|v| v.as_f64()).or(d.dead_penalty),
         swaps: g("swaps").and_then(|v| v.as_bool()).unwrap_or(d.swaps),
         trap_bounces: g("trapBounces").and_then(|v| v.as_f64()).unwrap_or(d.trap_bounces),
+        harvests_per_day: g("harvestsPerDay").and_then(|v| v.as_f64()).filter(|v| v.is_finite() && *v > 0.0),
+        harvests_per_day_source: g("harvestsPerDaySource").and_then(|v| v.as_str()).map(String::from),
         ..d
     })
 }

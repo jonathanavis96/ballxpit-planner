@@ -4,6 +4,35 @@ Each helper release is a tag `vX.Y.Z` with `ballxpit-helper.exe` and its SHA-256
 [Releases](https://github.com/jonathanavis96/ballxpit-planner/releases) page; the site is deployed from the same code.
 The helper updates itself, so you only ever need the latest. Newest first.
 
+## v0.2.33 (4 Dec 2026)
+
+- Buy next: the Market's price for stone, wheat and wood is what selling a game day's income pays, day after day.
+- Buy next in hand aim checks every row closely.
+- "Buy by itself" switch (off by default): the top purchase is bought when a ranking ends.
+- A re-laid row shows the re-layout's own gain beside it, never in it.
+- The harvest replay counts what was gathered so far against what the tiles hold, so stock left behind shows as missed.
+- Step by step plays by itself; a slider that is easy to see; the live panel shows green or red.
+
+## v0.2.32 (4 Dec 2026)
+
+- The Physicist's and The Hoary Hoarder's real game portraits.
+- Who to play next numbers only the characters whose next unlock adds to your town, and says why for the rest.
+
+## v0.2.31 (4 Dec 2026)
+
+- A player's auto-harvest reads no game memory again.
+- The pause menu is recognised by its buttons, and every job leaves the game running.
+- Going back from Apply to Optimise keeps the search's result.
+- Buy next: put several purchases in a basket and confirm them once.
+
+## v0.2.30 (4 Dec 2026)
+
+- Fast harvest fixes: the forecast is one exact run, and the helper picks an exact frame rate for your monitor.
+- Buy next: every row is checked closely in helper aim, in one ranked list; the stuck worker is named; places are
+  given in words, with a map that lights them up; how many you own is shown on each row.
+- Values stay within what the Market pays, with the Market's upgrade and sale as advice.
+- The red aim check is faster.
+
 ## v0.2.29 (4 Dec 2026)
 
 - Harvest mode opens about 8x faster: the fixed frame time is set before the Harvest button is pressed.

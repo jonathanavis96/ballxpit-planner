@@ -34,3 +34,12 @@ export function whyNot(p: PlayRow): string | null {
   if (!u.upgrades && u.houseTier != null) return 'Its house’s new strength adds nothing to the harvest.';
   return 'Adds nothing to your harvest yet.';
 }
+
+/** The gold its house would pay during runs, when that is part of the gain: "+97 gold/h from runs (its house pays
+ *  during a run)" (null when there is none). Laboratory: a completed level; Sheriff's Office: N kills; Mausoleum: a death. */
+export function runGoldLine(p: PlayRow): string | null {
+  const g = p.target?.runGoldH ?? 0;
+  if (g < NOTHING_H) return null;
+  const per = p.target?.house === 'kLab' ? 'a completed level' : p.target?.house === 'kSheriffOffice' ? 'enemies killed' : p.target?.house === 'kMausoleum' ? 'a death' : 'runs';
+  return `+${num1(g)} gold/h from runs (its house pays for ${per})`;
+}
