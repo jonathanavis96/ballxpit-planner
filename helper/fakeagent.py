@@ -431,7 +431,8 @@ class FakeAgent(threading.Thread):
         f = self.fake
         states, town = self.exp
         state = self.exp_state if self.exp_state is not None else {
-            "harvest": 4, "harvest-moved": 4, "running": 5, "dialog": 12 if f.launched_aim else 0}.get(f.screen, 0)
+            "harvest": 4, "harvest-moved": 4, "running": 5, "dialog": 12 if f.launched_aim else 0,
+            "away": 15, "unknown": 15}.get(f.screen, 0)   # While You Were Gone: kBaseReturn (memcheck.BASE_RETURN)
         if state not in states:
             return f"BaseMgr.CurState is {state}, not {' or '.join(map(str, states))}"
         if town:

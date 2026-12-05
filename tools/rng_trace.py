@@ -17,7 +17,9 @@ import json
 import os
 import sys
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# the helper .exe (PyInstaller) unpacks data/ into sys._MEIPASS and runs this module from its archive: __file__ is
+# then not under a checkout, and data/buildings.json was looked for in the temp folder (the 22:16 replay check)
+ROOT = getattr(sys, "_MEIPASS", None) or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 from helper import memtrace, rngread  # noqa: E402
 

@@ -9,9 +9,14 @@ import struct
 from . import memtrace
 
 NORMAL, AIM, SUMMARY = 0, 4, 12     # BaseState: kNormal (the town), kAimWorkers (harvest mode), kHarvestSummary
-TOWN = (NORMAL, SUMMARY)            # the town and its notices (While You Were Gone, unlocks, the summary)
-START = (NORMAL, AIM, SUMMARY)      # until harvest mode is open: the town, or harvest mode already open (or just opening
-                                    # under a notice)
+BASE_RETURN = 15                    # kBaseReturn: the While You Were Gone window (BaseReturnUI) the game opens over the
+                                    # town after a load with time away; it stays until its Cool button, a click beside
+                                    # it or Escape (each calls BaseMgr.SetState(kNormal)). 5 Dec 22:15: the check
+                                    # stopped the job on it ("CurState is 15") before close_notices could press Cool
+TOWN = (NORMAL, SUMMARY)            # the Harvest button and the summary: the town and its summary; While You Were
+                                    # Gone open there is refused (close_notices closes it first, under START)
+START = (NORMAL, AIM, SUMMARY, BASE_RETURN)   # until harvest mode is open: the town, harvest mode already open (or
+                                              # just opening under a notice), or While You Were Gone (its Cool button)
 HARVEST = (AIM,)                    # harvest mode: the wheel, the hovers' keys, the launch
 
 

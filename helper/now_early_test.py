@@ -82,7 +82,10 @@ class EarlySearchTests(FixedDtBase):
         es = j["result"]["early_search"]
         self.assertTrue(es["same_town"])
         self.assertEqual(j["result"]["plan"], es["plan"])
-        self.assertEqual(self.agent.cap_events[0], ("set", 980000), "the measured 144 Hz harvests it")
+        # the measured 144 Hz monitor harvests at its highest exact rate (fixeddt.exact_rate: 129 fps), not at 144
+        from . import fixeddt
+        self.assertEqual(self.agent.cap_events[0], ("set", fixeddt.count_for_rate(fixeddt.exact_rate(144))),
+                         "the measured 144 Hz harvests it, at the exact rate below")
         self.assertEqual(self.agent.cap["count"], 0)
         self.assertEqual([s["id"] for s in j["plan"]][:3], ["presearch", "wait", "save"])
         from . import overlay

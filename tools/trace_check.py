@@ -62,7 +62,9 @@ import warnings
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import harvest_sim as hs  # noqa: E402
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# the helper .exe (PyInstaller) unpacks data/ into sys._MEIPASS and runs this module from its archive: __file__ is
+# then not under a checkout, and data/buildings.json was looked for in the temp folder (the 22:16 replay check)
+ROOT = getattr(sys, "_MEIPASS", None) or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIX = os.path.join(ROOT, "data", "fixtures", "harvests")
 REGRESSION = os.path.join(FIX, "regression.json")
 TOL = 0.4          # seconds: a tile change this close to the simulated take is the same event

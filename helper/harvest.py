@@ -570,6 +570,32 @@ def _check_staffing(job, root, want_staff, planned, o):
                  + ". Or run with --any-order to launch with the current workers")
 
 
+def plan_phase(plan):
+    """(phase, where it came from) of the world clock the plan's one exact run was scored at: its own "tick_phase"
+    (layout.py), else the engine's (`bxp caps` plan_tick_phase). The search's one exact run, the website's search
+    (`bxp web-search`) and the score of a town as it is all run seed 0, so they share that phase; a plan from the website
+    or a Harvest now carries none of its own. (None, why) when neither is known."""
+    v = plan.get("tick_phase")
+    if isinstance(v, (int, float)) and not isinstance(v, bool) and 0.0 <= v < 1.0:
+        return float(v), "the plan"
+    try:
+        v = engine.caps().get("plan_tick_phase")
+    except engine.EngineError as e:
+        return None, f"the plan carries no phase and the engine gives none ({e})"
+    if isinstance(v, (int, float)) and not isinstance(v, bool) and 0.0 <= v < 1.0:
+        return float(v), "the engine (the phase every one-run score uses; the plan carries none)"
+    return None, "the plan carries no phase and this engine is older than the phase-locked launch"
+
+
+def _lock_skip(job):
+    """Why the launch will not wait for the plan's phase, or None when it will (_lock_of)."""
+    if getattr(job, "lock_phase", None) is None:
+        return getattr(job, "lock_phase_from", None) or "no plan phase"
+    if not _job_dt(job):
+        return "no fixed frame time, so the frames before the launch are not the plan's"
+    return None
+
+
 def _run(game, job, plan, o):
     h = game.host
     fast = getattr(h, "agent", False)  # the job agent (helper/agent.py): waits on the game PC, records there
@@ -582,8 +608,8 @@ def _run(game, job, plan, o):
     want_order = list(le.get("order") or [])
     want_staff, planned = save_layout.load_staffing(plan)  # {building id: character or None}; None: the plan has none
     job.result["plan_launch"] = {"x_world": px_x, "aim": list(px_aim), "angle_deg": px_ang, "order": want_order}
-    # the world clock's phase the plan was scored at (layout.py "tick_phase"): the launch waits for it (phase_lock)
-    job.lock_phase = plan.get("tick_phase") if isinstance(plan.get("tick_phase"), (int, float)) else None
+    # the world clock's phase the plan was scored at: the launch waits for it (phase_lock)
+    job.lock_phase, job.lock_phase_from = plan_phase(plan)
 
     # 1. the save
     data = game.read_save()
@@ -1815,6 +1841,9 @@ def _quick_target(game, job, o, px_x, px_aim, px_ang):
 
 def _click_launch(job, h, tg):
     """The launch click, only while the game still holds the aim that was read, bit for bit. The steps' answer."""
+    if getattr(job, "lock_phase", None) is not None:
+        job.result["phase_lock"] = {"skipped": "a mouse-click launch: only the Shoot key can wait for the clock"}
+        job.log("phase lock skipped: a mouse-click launch cannot wait for the world clock (only the Shoot key can)")
     hold = [["aim_is", *tg["read"]["bits"]]] if tg.get("read") else []
     try:
         r = h.desktop_steps(hold + [["click_here", *tg["px"], 1500], ["shot", "launched"]])
@@ -1873,7 +1902,14 @@ def _write_aim_launch(job, h, tg, plan_aim, plan_deg):
             aim = aimwrite.aim_of(plan_aim)
         except aimwrite.AimWriteError as e:   # an aim the game clamps: the click launches it as before
             raise aimwrite.Unconfirmed(f"aim write: {e}", asked=False)
-        r = aimwrite.launch(h, [aimread.bits_of(v) for v in aim], tg["read"]["cursor"], lock=_lock_of(job))
+        lock = _lock_of(job)
+        if lock is None:
+            job.result["phase_lock"] = {"skipped": _lock_skip(job)}
+            job.log(f"phase lock skipped: {_lock_skip(job)}")
+        else:
+            job.log(f"phase lock: the launch waits for the world clock's phase {job.lock_phase:.5f}, from "
+                    f"{getattr(job, 'lock_phase_from', 'the plan')}")
+        r = aimwrite.launch(h, [aimread.bits_of(v) for v in aim], tg["read"]["cursor"], lock=lock)
     except aimwrite.Unconfirmed:
         raise
     except Exception as e:
@@ -2574,7 +2610,14 @@ def physics_time_at_launch(job):
     return None
 
 
-WORLD_READ_FRAMES = 1   # frames of the world clock between the start of the launch's frame and the agent's read
+# Frames of the world clock between the forecast's phase and the agent's read at the launch: 0. The read lands in the
+# launch's own frame (the frame CurState turns to kBounceWorkers), after its WorldTimeMgr.Update, so it already is the
+# progress before the next frame, where the replay's first ball moves. Pinned by n-20261205-2216 (the first memory trace
+# with this read): it read 0.013309; its 14 regrowths all fall on a tick for phases 0.012-0.017 (one frame wide) and on
+# none at 0.0075 (one frame less); bxp forecast at the read gives wheat/wood/stone 631/1,129/1,627, the tiles' own takes
+WORLD_READ_FRAMES = 0
+LOCK_LEAD_FRAMES = 1     # the key goes up this many frames before the plan's phase: the game reads the release in the
+#                          next frame's input, launches there, and that frame's Update adds one dt before the read
 
 
 def _job_dt(job):
@@ -2583,11 +2626,14 @@ def _job_dt(job):
 
 
 def _lock_of(job):
-    """(phase, dt) for the phase-locked launch: the plan's tick_phase under a fixed frame time, else None (no wait)."""
+    """(clock target, dt) for the phase-locked launch under a fixed frame time, else None (no wait): the agent releases
+    the Shoot key when WorldTimeMgr._timeProgress reads the target, LOCK_LEAD_FRAMES frames before the plan's
+    tick_phase, so the launch's own frame (one Update later) leaves the clock at the plan's phase."""
     ph, dt = getattr(job, "lock_phase", None), _job_dt(job)
     if ph is None or not dt or not (0.0 <= ph < 1.0):
         return None
-    return float(ph), float(dt)
+    t = (float(ph) - LOCK_LEAD_FRAMES * float(dt)) % 1.0
+    return t, float(dt)
 
 
 def _phase_lock_result(job, r):
@@ -2596,8 +2642,8 @@ def _phase_lock_result(job, r):
     def f32(b):
         return struct.unpack("<f", struct.pack("<i", b))[0] if isinstance(b, int) and not isinstance(b, bool) else None
     lk = _lock_of(job)
-    out = {"plan_phase": lk[0] if lk else getattr(job, "lock_phase", None), "dt": lk[1] if lk else None,
-           "hit": r.get("lock_hit"), "wait_ms": r.get("lock_wait_ms"), "reads": r.get("lock_reads"),
+    out = {"plan_phase": getattr(job, "lock_phase", None), "target": lk[0] if lk else None,
+           "dt": lk[1] if lk else None, "hit": r.get("lock_hit"), "wait_ms": r.get("lock_wait_ms"), "reads": r.get("lock_reads"),
            "at_release": f32(r.get("lock_progress_bits")), "why": r.get("lock_why")}
     return out
 
@@ -2616,11 +2662,10 @@ def phase_lock_landed(job):
 
 
 def world_phase(job, dt):
-    """The world clock's progress before the launch's frame (bxp forecast "phase"), from WorldTimeMgr._timeProgress read
-    at the launch (aim_write.world_progress): the read follows the launch's frame, whose Update added max(dt, dt) = dt, so
-    one step of dt comes off, in f32 as the game adds it, wrapped at 0 (a tick in that frame). WORLD_READ_FRAMES is not yet
-    pinned by a memory trace that also has this read (trace_check's town fit gives the phase from the regrowths). None
-    without a read, a torn read (a frame passed between it and _physicsTime's) or a frame time."""
+    """The world clock's phase the forecast runs from (bxp forecast "phase"), from WorldTimeMgr._timeProgress read at
+    the launch (aim_write.world_progress): the read as it is (WORLD_READ_FRAMES 0, pinned by n-20261205-2216), in f32,
+    wrapped into [0, 1). None without a read, a torn read (a frame passed between it and _physicsTime's) or a frame
+    time."""
     aw = job.result.get("aim_write") or {}
     v = aw.get("world_progress")
     if not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v) or aw.get("world_torn") or not dt:
@@ -2629,8 +2674,8 @@ def world_phase(job, dt):
     p = f(v)
     for _ in range(WORLD_READ_FRAMES):
         p = f(p - f(dt))
-    while p < 0:
-        p = f(p + 1.0)
+    if p < 0:   # a tick in the frames taken off; a garbage read (huge, negative) must not loop: one modulo
+        p = f(p % 1.0)
     return p if 0.0 <= p < 1.0 else None
 
 

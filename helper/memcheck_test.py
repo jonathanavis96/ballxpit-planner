@@ -39,8 +39,9 @@ class MemCheckHarvestTests(FixedDtBase):
         j = self.go()
         self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
         where = [(m["where"], m["states"], m["armed"]) for m in j["result"]["memory_check"]]
-        self.assertEqual(where, [("the town", [0, 4, 12], True), ("the town", [0, 12], True), ("the town", [0, 4, 12], True),
-                                 ("harvest mode", [4], True), ("the summary", [0, 12], True)])
+        self.assertEqual(where, [("the town", [0, 4, 12, 15], True), ("the town", [0, 12], True),
+                                 ("the town", [0, 4, 12, 15], True), ("harvest mode", [4], True),
+                                 ("the summary", [0, 12], True)])
         self.assertEqual(self.agent.exp_stops, [])
         self.assertIsNone(self.agent.exp, "cleared at the end")
         self.assertEqual([x["detail"][:3] for x in j["steps"] if x["name"] == "memory check"], ["on:"])
@@ -74,6 +75,16 @@ class MemCheckHarvestTests(FixedDtBase):
         self.assertIsNone(self.fake.launched_aim)
         self.assertEqual(self.agent.cap["count"], 0, "the frame time is back")
         self.assertEqual([s[0] for s in self.agent.exp_stops], ["click_here"])
+
+    def test_while_you_were_gone_after_the_load_is_closed(self):
+        # 5 Dec 22:15: the game opened While You Were Gone (BaseMgr.CurState 15, kBaseReturn) over the town it had just
+        # loaded, and the check stopped the job before close_notices could press its Cool button
+        self.fake.screen = "away"
+        j = self.go()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertEqual(self.agent.exp_stops, [])
+        self.assertIn("away", [n["kind"] for n in j["result"]["notices"]])
+        self.assertIsNotNone(self.fake.launched_aim)
 
     def test_a_start_in_harvest_mode(self):
         self.fake.screen = "harvest"   # left open (a dry run, a player who opened it)
