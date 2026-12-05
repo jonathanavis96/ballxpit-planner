@@ -1,6 +1,7 @@
 """A pretend job agent for the selftest: the agent's wire protocol (helper/agent.py) served in a thread over two OS
 pipes, backed by FakeHost (the pretend game PC). The harvest and apply tests run through it unchanged, so the client,
 the framing and the job's agent paths (local waits, recorder) are tested without a game PC."""
+import io
 import os
 import sys
 import threading
@@ -55,8 +56,12 @@ class FakeAgent(threading.Thread):
         self.exp_stops = []
         self.measure_trace = None  # the text a short trace (fixeddt.measure) returns while the capture is off
         # the window's own pictures (hello "wincap", BxpAgent.cs Grab: PrintWindow): what this pretend PC can (wincap_ok),
-        # and after how many picture calls they fail (wincap_fail_after: the screen's from then on, "wincap_failed")
-        self.wincap, self.wincap_fail_after, self.wincap_calls = False, None, 0
+        # and which picture calls fail ("wincap_failed", the screen's for that call): every one after wincap_fail_after,
+        # or those numbered (from 1) in wincap_fail_calls
+        self.wincap, self.wincap_fail_after, self.wincap_fail_calls, self.wincap_calls = False, None, (), 0
+        # panel_check: what this pretend PC's screen copies do with the helper's panel ("out": leave it out, "shown":
+        # show it, "black": a black box where it stands, None: no panel on the screen); panel_checks counts the calls
+        self.panel_seen, self.panel_checks = None, 0
         self.start()
 
     def conn(self):
@@ -91,7 +96,8 @@ class FakeAgent(threading.Thread):
                     data = self.dispatch(op, q, payload, r) or b""
                     if self.wincap and self._looks(op, q, payload):
                         self.wincap_calls += 1
-                        if self.wincap_fail_after is not None and self.wincap_calls > self.wincap_fail_after:
+                        if (self.wincap_fail_after is not None and self.wincap_calls > self.wincap_fail_after) \
+                                or self.wincap_calls in self.wincap_fail_calls:
                             r["wincap_failed"] = "the window picture was blank, the screen's was not"
                         else:
                             r["wincap_n"] = 1
@@ -125,7 +131,6 @@ class FakeAgent(threading.Thread):
     def native(self, png):
         """The pretend 2560 x 1509 frame as the window shows it (PNG)."""
         gvc, ha = _tools("game_view_check"), _tools("harvest_aim")
-        import io
         from PIL import Image
         gv = _tools("game_view")
         scr = self.fake.screen
@@ -201,6 +206,28 @@ class FakeAgent(threading.Thread):
             self.wincap = r["wincap"] = bool(q.get("wincap")) and self.windowed and self.wincap_ok
         elif op in ("bye", "now"):
             pass
+        elif op == "wincap":
+            self.wincap = r["wincap"] = bool(q.get("on")) and self.windowed and self.wincap_ok
+        elif op == "panel_check":
+            self.panel_checks += 1
+            r["panel"] = self.panel_seen is not None
+            if self.panel_seen is None:
+                r["note"] = "no panel window"
+                return b""
+            from PIL import Image
+            w, h = 400, 90
+            game = Image.new("RGB", (w, h), (120, 90, 60))
+            for x in range(0, w, 20):  # a little of the town: stripes
+                game.paste((200, 170, 90), (x, 0, x + 8, h))
+            screen = {"out": game, "shown": Image.new("RGB", (w, h), (30, 42, 51)),
+                      "black": Image.new("RGB", (w, h), (0, 0, 0))}[self.panel_seen]
+            pngs = []
+            for im in (screen, game):
+                b = io.BytesIO()
+                im.save(b, "PNG", compress_level=1)
+                pngs.append(b.getvalue())
+            r.update(rect=[1000, 20, w, h], ms=40, sizes=[len(p) for p in pngs])
+            return b"".join(pngs)
         elif op == "running":
             r["running"] = f.game_running()
         elif op == "window":

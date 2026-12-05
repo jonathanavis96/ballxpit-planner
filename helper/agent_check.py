@@ -1,4 +1,4 @@
-"""python3 -m helper agent-check [--inline] [--shot]: start the job agent on the game PC, time a few read-only calls,
+"""python3 -m helper agent-check [--inline] [--shot] [--wincap] [--panel]: start the job agent on the game PC, time a few read-only calls,
 and close it. Nothing is clicked, typed or written outside the agent's own folder; --shot also captures the game
 monitor once (left monitor only) and times it. --inline runs the agent in the ssh session (no desktop, no scheduled
 task): a transport check only. --wincap (the game open): the game window's own picture (PrintWindow, what the agent's
@@ -57,7 +57,7 @@ def wincap(h, out=None, box_ms=250, affinity=True):
     return rep, frames
 
 
-def main(ssh_host, work, inline=False, shot=False, wincap_out=None, do_wincap=False):
+def main(ssh_host, work, inline=False, shot=False, wincap_out=None, do_wincap=False, panel=False):
     t0 = time.monotonic()
     h = AgentHost(ssh_host, work, inline=inline, monitor=None if inline else (0, 0, 2560, 1509))
     rows = [("connect + hello (relay, task, agent start)", time.monotonic() - t0, "")]
@@ -81,6 +81,14 @@ def main(ssh_host, work, inline=False, shot=False, wincap_out=None, do_wincap=Fa
         if do_wincap:
             rep = t("window picture vs screen picture (wincap_check)", lambda: wincap(h, wincap_out, affinity=not os.environ.get("BXP_WINCAP_BOX_SEEN"))[0])
             print(json.dumps(rep, indent=1))
+        if panel:
+            # the job's own check (AgentHost.check_screen) against a capture-excluded box in the panel's colours, and
+            # when a window picture comes back blank (wincap_probe: each PrintWindow way, with such a box up and after)
+            rep = {"leaves_out": t("screen copy leaves the panel out? (panel_check)", lambda: h.check_screen(test=True)),
+                   "check": h.screen_check}
+            hd, _ = h.call("wincap_probe", box=True, timeout=30)
+            rep["probe"] = {k: v for k, v in hd.items() if k not in ("id", "ok", "t_unix_ms")}
+            print(json.dumps(rep, indent=1))
         rows.append(("hello", 0.0, json.dumps({k: h.hello.get(k) for k in ("version", "session", "virtual",
                                                                             "monitor")})))
     finally:
@@ -89,4 +97,6 @@ def main(ssh_host, work, inline=False, shot=False, wincap_out=None, do_wincap=Fa
         rows.append(("close", time.monotonic() - a, ""))
     for label, secs, v in rows:
         print(f"{label:45s} {secs * 1000:8.0f} ms  {v}")
+    if panel:
+        return 0 if rep["leaves_out"] is not None else 1
     return 0 if not do_wincap or rep.get("ok") else 1

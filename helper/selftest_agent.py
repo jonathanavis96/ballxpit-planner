@@ -424,13 +424,19 @@ class AnyWindowTests(AgentBase, st.HarvestTests):
     def test_window_3840x2160(self):
         self.run_window(3840, 2160)
 
-    def gate_seen(self, fail_after=None):
+    def gate_seen(self, fail_after=None, fail_calls=(), panel_seen=None, panel_up=False):
         """A windowed harvest; each agent call: (op, a picture, the gate held)."""
         from . import capturegate
         gv = __import__("game_view")
         self.game.host.close()
         self.game.host = h = FakeAgentHost(self.fake, view=gv.View(1920, 1080))
         h.server.wincap_fail_after = fail_after
+        h.server.wincap_fail_calls = tuple(fail_calls)
+        h.server.panel_seen = panel_seen
+        if panel_up:
+            p = unittest.mock.patch.object(capturegate, "showing", lambda: True)
+            p.start()
+            self.addCleanup(p.stop)
         conn, seen = h.conn, []
         real = conn.call
 
@@ -450,21 +456,65 @@ class AnyWindowTests(AgentBase, st.HarvestTests):
         self.assertTrue([s for s in seen if s[1]])
         self.assertEqual([s for s in seen if s[2]], [], "no picture took the panel off the screen")
         cap = j["result"]["capture"]
-        self.assertEqual((cap["window"], cap["failed"]), (True, None))
+        self.assertEqual((cap["window"], cap["failed"]), (True, 0))
         self.assertGreater(cap["window_pictures"], 0)
 
-    def test_a_window_picture_that_fails_brings_the_gate_back(self):
-        """A window picture the agent could not have (blank, PrintWindow failed) came from the screen: from then on
-        every picture holds the gate, as before; a single shot is taken again under it."""
-        j, seen = self.gate_seen(fail_after=1)
+    def test_a_failed_window_picture_is_that_picture_only(self):
+        """Job 20261205-125945: one window picture came back blank while the game started (menu_continue) and the gate
+        held every picture after it, the panel off for the whole 40 s harvest. A failure is now that picture's only:
+        the pictures after it are the window's own again, with no gate."""
+        j, seen = self.gate_seen(fail_calls=(2,))
         pics = [s for s in seen if s[1]]
-        self.assertFalse(pics[0][2])   # the first, the window's own
-        i = next(k for k, s in enumerate(pics) if s[2])
-        self.assertTrue(all(s[2] for s in pics[i:]), pics)
-        self.assertLessEqual(i, 2)
+        held = [k for k, s in enumerate(pics) if s[2]]
+        self.assertTrue(held, pics)   # the picture after the failed one is protected (Codex #297: a steps shot)
+        self.assertLessEqual(len(held), 2, pics)   # until a window picture comes through again
+        self.assertFalse(any(s[2] for s in pics[4:]), pics)
         cap = j["result"]["capture"]
-        self.assertEqual(cap["window"], False)
-        self.assertIn("blank", cap["failed"])
+        self.assertEqual((cap["window"], cap["failed"]), (True, 1))
+        self.assertIn("blank", cap["last_failed"])
+        self.assertGreater(cap["window_pictures"], 5)
+
+    def test_every_window_picture_failing_holds_the_gate_per_picture(self):
+        """A PC where no window picture can be had: each picture falls back on its own (a shot or a match under the gate,
+        a wait or a list of steps keeps the screen's); the job still runs to the end."""
+        j, seen = self.gate_seen(fail_after=0)
+        cap = j["result"]["capture"]
+        self.assertEqual(cap["window_pictures"], 0)
+        self.assertGreater(cap["failed"], 3)
+        pics = [s for s in seen if s[1]]
+        self.assertTrue(all(s[2] for s in pics[1:]), pics)   # after the first failure, every picture under the gate
+
+    def test_screen_copies_that_leave_the_panel_out_need_no_gate(self):
+        """panel_check: on a PC whose screen copies leave the panel out (WDA_EXCLUDEFROMCAPTURE holds), the job turns
+        window pictures off and takes plain screen copies, never holding the gate: nothing to fail, nothing to hide."""
+        j, seen = self.gate_seen(fail_after=0, panel_seen="out", panel_up=True)
+        self.assertEqual([s for s in seen if s[2]], [], "no picture took the panel off the screen")
+        # one check in the job; the done signal after its report may start the next job's
+        self.assertIn([s[0] for s in seen].count("panel_check"), (1, 2))
+        cap = j["result"]["capture"]
+        self.assertIs(cap["screen_leaves_panel_out"], True)
+        self.assertEqual((cap["window"], cap["failed"], cap["window_pictures"]), (False, 0, 0))
+        self.assertLessEqual(cap["screen_check"]["differs"], 0.08)
+        h = self.game.host
+        h.capture()   # a job's report: window pictures on again until the next job's check
+        self.assertTrue(h.wincap)
+        self.assertIsNone(h.screen_ok)
+
+    def test_screen_copies_that_show_the_panel_keep_window_pictures(self):
+        for seen_as in ("shown", "black"):
+            with self.subTest(seen_as):
+                j, seen = self.gate_seen(panel_seen=seen_as, panel_up=True)
+                self.assertEqual([s for s in seen if s[2]], [])
+                cap = j["result"]["capture"]
+                self.assertIs(cap["screen_leaves_panel_out"], False)
+                self.assertEqual((cap["window"], cap["failed"]), (True, 0))
+                self.assertGreater(cap["window_pictures"], 0)
+
+    def test_no_panel_on_the_screen_no_check(self):
+        """The panel not up (no overlay, switched off): no panel_check; window pictures as before."""
+        j, seen = self.gate_seen(panel_seen="out")
+        self.assertNotIn("panel_check", [s[0] for s in seen])
+        self.assertIsNone(j["result"]["capture"]["screen_leaves_panel_out"])
 
     def test_no_window_pictures_from_an_old_agent(self):
         """An agent that does not know "wincap" (or a PC that cannot): the gate as before."""

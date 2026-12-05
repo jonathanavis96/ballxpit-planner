@@ -40,6 +40,7 @@ public static class BxpAgent {
   [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr v);
   [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] static extern bool SetWindowDisplayAffinity(IntPtr h, uint affinity);
   [StructLayout(LayoutKind.Sequential)] public struct SIZE { public int W, H; }
   [StructLayout(LayoutKind.Sequential)] public struct BLEND { public byte Op, Flags, Alpha, Format; }
@@ -72,7 +73,7 @@ public static class BxpAgent {
   [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LASTINPUTINFO p);
   [DllImport("kernel32.dll")] static extern uint GetTickCount();
 
-  public const string Version = "3";
+  public const string Version = "4";
   const string Game = "Balls";
   static readonly JavaScriptSerializer J = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
   static string Profile, LogPath, TaskName;
@@ -554,6 +555,10 @@ public static class BxpAgent {
       case "menu_continue": return MenuContinue(q, r);
       case "shot": { RaiseOnce(); var ms = Mon; if (ClientMode) r["client"] = new int[] { ms.Left, ms.Top, ms.Width, ms.Height }; var b = Grab(ms); try { return Png(b); } finally { b.Dispose(); } }
       case "wincap_check": return WinCapCheck(q, r);
+      case "wincap_probe": return WinCapProbe(q, r);
+      case "panel_check": return PanelCheck(q, r);
+      case "wincap": WinCap = Bool(q, "on", false); r["wincap"] = WinCap && ClientMode; return null;  // the helper's choice
+
       case "live": return Live(q, r);
       case "steps": return Steps(q, r);
       case "click": {  // a click inside the game window (host.click): window pixels
@@ -655,7 +660,9 @@ public static class BxpAgent {
   }
   // Every picture inside the game window that the helper's panel overlaps is the window's own (GrabWin) while hello asked
   // for "wincap"; the screen's (CopyFromScreen, with whatever is on top of the game) when that cannot be had: then the reply carries
-  // "wincap_failed" and the helper takes its panel off the screen for its pictures from then on (helper/capturegate.py).
+  // "wincap_failed", the helper takes that one picture again with its panel off the screen (helper/capturegate.py), and
+  // the next picture is the window's again (job 20261205-125945: one blank one while the game started, then none).
+  // The helper turns window pictures off ("wincap" on false) when panel_check found that a screen copy leaves its panel out.
   static string WinCapFailed;  // this request's window picture that could not be had
   static int WinCapOk;         // this request's window pictures
   // the helper's panel (helper/overlay.py, window class BxpHelperOverlay) can be over rc: only then is a window picture
@@ -759,6 +766,93 @@ public static class BxpAgent {
     }
     r["sizes"] = sizes;
     return ms.ToArray();
+  }
+  // panel_check (read-only): the helper's panel's box over the game, as a screen copy and as the game window's own picture,
+  // taken one after the other (PNG, sizes in "sizes"): the helper compares them (agent.py panel_leaves_out) to learn whether
+  // this PC's screen copies leave the panel out (WDA_EXCLUDEFROMCAPTURE). Nothing to compare (no panel, not shown, not over
+  // the game, no window picture): no payload and r["note"] says why.
+  static byte[] PanelCheck(Dictionary<string, object> q, Dictionary<string, object> r) {
+    if (!Bool(q, "test", false)) return PanelCheck(FindWindowW("BxpHelperOverlay", null), r);
+    // the proof without a job (agent-check --panel): a layered box in the panel's colours, asking to be left out of
+    // captures as the panel does, over the top centre of the game window for the check
+    var gw = GameWin(); if (gw == null) { r["note"] = "no game window"; return null; }
+    int bw = gw.Item2.Width * 3 / 10, bh = gw.Item2.Height / 8;
+    var box = new Rectangle(gw.Item2.Left + (gw.Item2.Width - bw) / 2, gw.Item2.Top + gw.Item2.Height / 50, bw, bh);
+    using (var f = new TestBox()) {
+      f.Bounds = box; f.Show(); f.Bounds = box;
+      r["box_affinity"] = SetWindowDisplayAffinity(f.Handle, 0x11);
+      using (var bm = new Bitmap(box.Width, box.Height, PixelFormat.Format32bppArgb)) {
+        using (var g = Graphics.FromImage(bm)) { g.Clear(Color.FromArgb(245, 14, 20, 25)); g.FillRectangle(new SolidBrush(Color.FromArgb(255, 217, 180, 74)), 20, 20, box.Width / 3, 12); }
+        IntPtr sdc = GetDC(IntPtr.Zero), mdc = CreateCompatibleDC(sdc), hb = bm.GetHbitmap(Color.FromArgb(0)), old = SelectObject(mdc, hb);
+        var pt = new POINT { X = box.Left, Y = box.Top }; var sz = new SIZE { W = box.Width, H = box.Height }; var z = new POINT();
+        var bl = new BLEND { Op = 0, Flags = 0, Alpha = 255, Format = 1 };
+        r["box_layered"] = UpdateLayeredWindow(f.Handle, sdc, ref pt, ref sz, mdc, ref z, 0, ref bl, 2);
+        SelectObject(mdc, old); DeleteObject(hb); DeleteDC(mdc); ReleaseDC(IntPtr.Zero, sdc);
+      }
+      var sw = Stopwatch.StartNew(); while (sw.ElapsedMilliseconds < Int(q, "box_ms", 300)) { Application.DoEvents(); Thread.Sleep(10); }
+      try { return PanelCheck(f.Handle, r); } finally { f.Hide(); }
+    }
+  }
+  static byte[] PanelCheck(IntPtr ph, Dictionary<string, object> r) {
+    RECT pr;
+    r["panel"] = ph != IntPtr.Zero;
+    if (ph == IntPtr.Zero) { r["note"] = "no panel window"; return null; }
+    if (!IsWindowVisible(ph) || !GetWindowRect(ph, out pr)) { r["note"] = "the panel is not shown"; return null; }
+    var w = GameWin(); if (w == null) { r["note"] = "no game window"; return null; }
+    var rc = Rectangle.Intersect(Rectangle.FromLTRB(pr.L, pr.T, pr.R, pr.B), w.Item2);
+    if (rc.Width < 32 || rc.Height < 16 || !Area.Contains(rc)) { r["note"] = "the panel is not over the game"; return null; }
+    r["rect"] = new int[] { rc.Left - w.Item2.Left, rc.Top - w.Item2.Top, rc.Width, rc.Height };
+    var sw = Stopwatch.StartNew();
+    Bitmap sc = GrabScreen(rc), full = GrabWin(w), win = null;
+    try {
+      r["ms"] = sw.ElapsedMilliseconds;
+      if (!IsWindowVisible(ph)) { r["note"] = "the panel went off during the check"; return null; }
+      if (full == null) { r["note"] = "PrintWindow failed"; return null; }
+      if (Blank(full)) { r["note"] = "the window picture was blank"; return null; }
+      win = full.Clone(new Rectangle(rc.Left - w.Item2.Left, rc.Top - w.Item2.Top, rc.Width, rc.Height), PixelFormat.Format32bppArgb);
+      var a = Png(sc); var b = Png(win);
+      r["sizes"] = new List<int> { a.Length, b.Length };
+      var ms = new MemoryStream(); ms.Write(a, 0, a.Length); ms.Write(b, 0, b.Length); return ms.ToArray();
+    } finally { sc.Dispose(); if (full != null) full.Dispose(); if (win != null) win.Dispose(); }
+  }
+  // wincap_probe (read-only; no window of its own unless "box"): when a window picture comes back blank. For each
+  // PrintWindow flag set, ok / blank / failed and its ms; whether the screen's is blank; the session's idle time; whether
+  // the game is in front; the helper's panel window (there, shown). With "box": the same again while a capture-excluded
+  // box stands over the top centre (a window over the game, as the panel), for box_ms.
+  static byte[] WinCapProbe(Dictionary<string, object> q, Dictionary<string, object> r) {
+    r["idle_ms"] = (double)IdleMs();
+    var w = GameWin(); if (w == null) { r["window"] = null; return null; }
+    r["window"] = new int[] { w.Item2.Left, w.Item2.Top, w.Item2.Width, w.Item2.Height };
+    r["front"] = GetForegroundWindow() == w.Item1;
+    var ph = FindWindowW("BxpHelperOverlay", null);
+    r["panel"] = ph != IntPtr.Zero; r["panel_visible"] = ph != IntPtr.Zero && IsWindowVisible(ph);
+    r["now"] = ProbeOnce(w);
+    if (Bool(q, "box", false)) {
+      int bw = w.Item2.Width * 3 / 10, bh = w.Item2.Height / 8;
+      var box = new Rectangle(w.Item2.Left + (w.Item2.Width - bw) / 2, w.Item2.Top + w.Item2.Height / 50, bw, bh);
+      using (var f = new TestBox()) {
+        f.Bounds = box; f.Show(); f.Bounds = box; SetWindowDisplayAffinity(f.Handle, 0x11);
+        var sw = Stopwatch.StartNew(); while (sw.ElapsedMilliseconds < Int(q, "box_ms", 250)) { Application.DoEvents(); Thread.Sleep(10); }
+        try { r["with_box"] = ProbeOnce(w); } finally { f.Hide(); }
+      }
+      var s2 = Stopwatch.StartNew(); while (s2.ElapsedMilliseconds < Int(q, "box_ms", 250)) { Application.DoEvents(); Thread.Sleep(10); }
+      r["after_box"] = ProbeOnce(w);
+    }
+    return null;
+  }
+  static Dictionary<string, object> ProbeOnce(Tuple<IntPtr, Rectangle> w) {
+    var d = new Dictionary<string, object>(); var rc = w.Item2;
+    foreach (uint fl in new uint[] { 3, 2, 1 }) {
+      var sw = Stopwatch.StartNew(); bool ok;
+      using (var b = new Bitmap(rc.Width, rc.Height, PixelFormat.Format32bppArgb)) {
+        using (var g = Graphics.FromImage(b)) { var hdc = g.GetHdc(); try { ok = PrintWindow(w.Item1, hdc, fl); } finally { g.ReleaseHdc(hdc); } }
+        d["pw" + fl] = !ok ? "failed" : Blank(b) ? "blank" : "ok";
+      }
+      d["pw" + fl + "_ms"] = sw.ElapsedMilliseconds;
+    }
+    try { using (var sc = GrabScreen(rc)) d["screen"] = Blank(sc) ? "blank" : "ok"; }
+    catch (Exception e) { d["screen"] = e.GetType().Name + ": " + e.Message; }
+    return d;
   }
   sealed class TestBox : Form {  // a plain magenta box on top that never takes the focus or a click
     public TestBox() { FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; TopMost = true; StartPosition = FormStartPosition.Manual; BackColor = Color.FromArgb(200, 40, 200); }

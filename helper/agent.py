@@ -417,8 +417,12 @@ class AgentHost(RemoteHost):
         self.monitor = h.get("monitor")
         self._hello = {"token": token, "monitor": list(monitor) if monitor else None, "wincap": WINCAP}
         self.wincap = bool(h.get("wincap"))   # the agent takes its pictures of the game window itself (see call)
-        self.wincap_failed = None             # why a window picture could not be had: the gate from then on
+        self.wincap_failed = None             # why the last window picture could not be had (that picture only)
+        self.wincap_fails = 0
         self.wincap_n = 0
+        self.screen_ok = None                 # panel_check: True when a screen copy leaves the panel out (no gate, no
+        self.screen_check = None              # window pictures), False when it shows it, None not known yet
+        self.screen_checks = 0
         self.client = bool(h.get("client"))  # an agent that does not know "client" keeps the old game monitor
         self._cool_set = None
         self._log_read = False
@@ -434,7 +438,9 @@ class AgentHost(RemoteHost):
 
     PLAYER_REFUSED = ("rec_start", "mem_trace_start")
 
-    wincap, wincap_failed, wincap_n = False, None, 0
+    wincap, wincap_failed, wincap_fails, wincap_n = False, None, 0, 0
+    screen_ok, screen_check, screen_checks = None, None, 0
+    SCREEN_CHECKS = 6   # panel_check tries per job (each when the panel is up); none decided: window pictures
 
     record_ok = False  # a player asked for this job's recording (harvest.player_options, the site's Record this harvest)
 
@@ -443,25 +449,96 @@ class AgentHost(RemoteHost):
             raise HostError(f"{op} is run on a player's own PC only when they ask for the recording")
         if not capturegate.captures(op, args, payload):
             return self.conn.call(op, payload, timeout=timeout, **args)
-        if self.wincap and not self.wincap_failed:
+        if self.screen_ok is None and self.wincap and self.screen_checks < self.SCREEN_CHECKS and capturegate.showing():
+            self.check_screen()
+        if self.screen_ok:
+            # this PC's screen copies leave the panel out (panel_check): plain screen copies, the panel stays up
+            return self.conn.call(op, payload, timeout=timeout, **args)
+        if self.wincap and not self.wincap_doubt:
             # the agent's pictures are the game window's own (BxpAgent.cs Grab: PrintWindow): the panel on top of the game
             # is never in them, so it stays on the screen (job 20261205-120009: off for 55 of 58 s under the gate)
             h, data = self.conn.call(op, payload, timeout=timeout, **args)
             self.wincap_n += int(h.get("wincap_n") or 0)
             if not h.get("wincap_failed"):
                 return h, data
-            self.wincap_failed = str(h["wincap_failed"])   # a picture of the screen came instead: the gate from now on
-            print(f"agent: window picture failed ({self.wincap_failed}): the panel goes off for pictures from now on",
-                  file=sys.stderr)
-            if op not in ("shot", "match"):   # a list of steps or a wait is never run twice; their looks are mostly
-                return h, data                # regions away from the panel
+            self.failed_window_picture(op, h)
+            if op not in ("shot", "match"):   # a list of steps or a wait is never run twice: the calls after it hold the
+                return h, data                # gate until a window picture comes through again (wincap_doubt)
         with capturegate.hold():   # the helper's panel off the screen first (helper/capturegate.py)
-            return self.conn.call(op, payload, timeout=timeout, **args)
+            h, data = self.conn.call(op, payload, timeout=timeout, **args)
+        if self.wincap:
+            self.wincap_n += int(h.get("wincap_n") or 0)
+            if h.get("wincap_failed"):
+                self.failed_window_picture(op, h)
+            elif h.get("wincap_n"):   # window pictures work again: the next call keeps the panel up
+                self.wincap_doubt = False
+        return h, data
+
+    wincap_doubt = False   # the last window picture failed: pictures hold the gate until one comes through again
+
+    def failed_window_picture(self, op, h):
+        """A picture of the screen came instead of the window's own. Only until a window picture comes through again
+        (job 20261205-125945: one blank window picture while the game started kept the panel off for the whole harvest):
+        a shot or match is taken again under the gate, and the calls after it hold the gate (a list of steps or a wait
+        cannot be run twice, and a desktop_steps shot is the job's picture) while they still try the window's own."""
+        self.wincap_failed = str(h["wincap_failed"])
+        self.wincap_fails += 1
+        if not self.wincap_doubt:
+            print(f"agent: window picture failed in {op} ({self.wincap_failed}): pictures hold the gate until one of "
+                  "the window comes through again", file=sys.stderr)
+        self.wincap_doubt = True
+
+    def check_screen(self, test=False):
+        """panel_check: do this PC's screen copies leave the helper's panel out? Decided: the agent's pictures follow
+        (True: plain screen copies, window pictures off; False: window pictures). Never raises. test: against a box the
+        agent puts up in the panel's colours (agent-check --panel), not the panel."""
+        self.screen_checks += 1
+        try:
+            h, data = self.conn.call("panel_check", test=bool(test), timeout=20)
+        except Exception as e:  # an old agent, or a failed look: window pictures as before
+            self.screen_check = {"note": f"{type(e).__name__}: {e}"[:200]}
+            if "unknown op" in str(e):
+                self.screen_checks = self.SCREEN_CHECKS
+            return None
+        rep = {k: h.get(k) for k in ("note", "rect", "ms") if h.get(k) is not None}
+        if data and h.get("sizes"):
+            a = h["sizes"][0]
+            rep.update(panel_leaves_out(data[:a], data[a:]))
+        self.screen_check = rep
+        got = rep.get("leaves_out")
+        if got is None:
+            return None
+        self.screen_ok = bool(got)
+        if self.screen_ok:
+            try:
+                r, _ = self.conn.call("wincap", on=False, timeout=20)
+                self.wincap = bool(r.get("wincap"))
+                self._hello["wincap"] = False
+            except Exception as e:
+                print(f"agent: window pictures not turned off ({type(e).__name__}: {e})", file=sys.stderr)
+        print(f"agent: screen copies {'leave the panel out' if self.screen_ok else 'show the panel'} ({rep}): "
+              + ("no gate, plain screen copies" if self.screen_ok else "window pictures"), file=sys.stderr)
+        return self.screen_ok
 
     def capture(self):
-        """How this connection's pictures were taken, for the job's result: the window's own, or the screen's (why)."""
-        return {"window": bool(self.wincap and not self.wincap_failed), "asked": WINCAP, "agent": bool(self.wincap),
-                "failed": self.wincap_failed, "window_pictures": self.wincap_n}
+        """How this job's pictures were taken, for the job's result, then counted afresh for the next job (its panel
+        check too): screen copies that leave the panel out, the window's own, or the screen's under the gate."""
+        rep = {"window": bool(self.wincap and not self.screen_ok), "asked": WINCAP, "agent": bool(self.wincap or self.screen_ok),
+               "screen_leaves_panel_out": self.screen_ok, "screen_check": self.screen_check,
+               "failed": self.wincap_fails, "last_failed": self.wincap_failed, "window_pictures": self.wincap_n}
+        self.wincap_failed, self.wincap_fails, self.wincap_n = None, 0, 0
+        self.screen_checks = 0   # wincap_doubt stays: it ends when a window picture comes through
+        if self.screen_ok:   # checked again in the next job; until then its screen copies stay as they are
+            self.screen_ok, self.screen_check = None, None
+            try:
+                r, _ = self.conn.call("wincap", on=WINCAP, timeout=20)
+                self.wincap = bool(r.get("wincap"))
+                self._hello["wincap"] = WINCAP
+            except Exception:
+                pass
+        else:
+            self.screen_ok, self.screen_check = None, None
+        return rep
 
     def stats(self):
         """{op: {calls, secs, mb}} of this connection, for the job report."""
@@ -796,6 +873,46 @@ def _gv():
         sys.path.insert(0, d)
     import game_view
     return game_view
+
+
+PANEL_SAME = 0.08   # share of the panel's box a screen copy may show otherwise than the window's own: it left the panel out
+PANEL_SHOWN = 0.35  # more than this: the screen copy shows the panel (or a box where it stands)
+PANEL_INK = (14, 20, 25)
+
+
+def panel_leaves_out(screen_png, window_png):
+    """agent panel_check's two pictures of the panel's box: does the screen copy leave the panel out? {"leaves_out": True
+    (the screen copy is the game, as the window's own picture), False (it shows something else there: the panel, or a
+    black box), None (cannot tell: the game there looks like the panel)}, with the shares measured."""
+    try:
+        from PIL import Image, ImageChops
+    except ImportError:
+        return {"leaves_out": None, "why": "no Pillow"}
+    import io
+    a = Image.open(io.BytesIO(screen_png)).convert("RGB")
+    b = Image.open(io.BytesIO(window_png)).convert("RGB")
+    if a.size != b.size:
+        return {"leaves_out": None, "why": f"sizes differ {a.size} {b.size}"}
+    if a.width * a.height > 40000:  # a sample is enough (and fast): about 200 x 200
+        f = max(2, int((a.width * a.height / 40000) ** 0.5))
+        a, b = (im.resize((max(1, im.width // f), max(1, im.height // f)), Image.NEAREST) for im in (a, b))
+
+    def share(x, y):  # pixels whose channels differ by more than 24 somewhere
+        d = ImageChops.difference(x, y).split()
+        m = ImageChops.lighter(ImageChops.lighter(d[0], d[1]), d[2]).point(lambda v: 255 if v > 24 else 0)
+        return m.histogram()[255] / (m.width * m.height)
+    differs = share(a, b)
+    # the test only tells when the game there does not look like the panel (or a black box) itself
+    ink = Image.new("RGB", b.size, PANEL_INK)
+    game_vs_panel = min(share(b, ink), share(b, Image.new("RGB", b.size, (0, 0, 0))))
+    rep = {"differs": round(differs, 3), "game_vs_panel": round(game_vs_panel, 3)}
+    if differs <= PANEL_SAME and game_vs_panel > PANEL_SHOWN:
+        rep["leaves_out"] = True
+    elif differs > PANEL_SHOWN:
+        rep["leaves_out"] = False
+    else:
+        rep["leaves_out"] = None
+    return rep
 
 
 def local_agent_host():

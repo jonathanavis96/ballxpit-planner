@@ -16,6 +16,10 @@ the screen. Whatever Windows does with the flag, a capture taken here never sees
 A call that looks for a while (menu_continue, screens_wait, wait_cool, a list of steps with a shot in it) keeps the
 panel off for all of it: the agent captures throughout, and only the job's own pictures decide what is pressed.
 
+Since agent version 3 the gate is the last resort (helper/agent.py AgentHost.call): where a screen copy leaves the panel
+out (the job's panel_check) no picture holds it, otherwise the agent's pictures are the game window's own; only a picture
+that could not be had that way (a single shot or match) is taken again under the gate, that picture alone.
+
 No overlay (Linux, an old Windows, the switch off): the gate costs a lock and a counter.
 """
 import contextlib
@@ -76,3 +80,9 @@ GATE = Gate()
 
 def hold():
     return GATE.hold()
+
+
+def showing():
+    """The helper's panel is on the screen now (an overlay is running and has it up)."""
+    g = GATE.gone
+    return g is not None and not g.is_set()

@@ -17,7 +17,7 @@
   python3 -m helper now [PLAN.json | --search [--seconds N] [--goal G] [--aim A]] [--dry-run] [--no-record]
                         [--no-trim] [--no-downloads] [--any-order]
                                 layout + harvest in one command, game open or closed (helper/now.py)
-  python3 -m helper agent-check [--inline] [--shot] [--wincap [--wincap-out DIR]]
+  python3 -m helper agent-check [--inline] [--shot] [--wincap [--wincap-out DIR]] [--panel]
                                 start the job agent on the game PC, time a few read-only calls, close it
   python3 -m helper autoharvest tick|job|status [--dry-run]
                                 the auto-harvest (helper/autoharvest.py, scripts/autoharvest.sh: the 60 s timer)
@@ -99,6 +99,8 @@ def make_parser():
     ap.add_argument("--shot", action="store_true", help="agent-check: also capture the game monitor once")
     ap.add_argument("--wincap", action="store_true", help="agent-check: the game window's own picture against the "
                     "screen's, with a test box carrying the panel's capture flag (read-only; the game open)")
+    ap.add_argument("--panel", action="store_true", help="agent-check: does a screen copy leave the panel out (the "
+                    "job's panel_check, against a box in its colours), and when a window picture comes back blank")
     ap.add_argument("--wincap-out", help="agent-check --wincap: keep the three frames in this folder")
     ap.add_argument("--look", action="store_true", help="newday: one screenshot, classified and kept; no input")
     ap.add_argument("--unknown-wait", type=float, help="newday: seconds an unknown screen may last (a load) before "
@@ -227,7 +229,7 @@ def main(argv=None):
             return 2
         return agent_check.main(host, environ.get("BALLXPIT_REMOTE_DIR") or cfg.get("remote_work_dir"),
                                 inline=args.inline, shot=args.shot, do_wincap=args.wincap,
-                                wincap_out=args.wincap_out)
+                                wincap_out=args.wincap_out, panel=args.panel)
     if args.cmd == "fixed-dt":
         from os import environ
         from . import fixeddt

@@ -4,6 +4,13 @@ Each helper release is a tag `vX.Y.Z` with `ballxpit-helper.exe` and its SHA-256
 [Releases](https://github.com/jonathanavis96/ballxpit-planner/releases) page; the site is deployed from the same code.
 The helper updates itself, so you only ever need the latest. Newest first.
 
+## v0.2.42 (5 Dec 2026)
+
+- The status panel stays on the screen through the harvest: one picture the helper could not take while the game was
+  starting used to switch the panel back to hiding for the rest of the run. Now only that one picture is taken the old
+  way. At the start of each run the helper also checks whether Windows already leaves the panel out of its pictures;
+  where it does, the panel never has to hide at all.
+
 ## v0.2.41 (5 Dec 2026)
 
 - The helper's status panel now stays on the screen for the whole harvest: the helper's pictures of the game are taken
