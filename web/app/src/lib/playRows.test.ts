@@ -26,6 +26,8 @@ describe('who to play next on the page', () => {
     expect(xpLine(rows[1]!)).toBe('1,646 XP away · +81/h per 1,000 XP');
     expect(xpLine(rows[2]!)).toBe('857 XP away');
     expect(xpLine(rows[5]!)).toBeNull();
+    // the Veteran's Hut's bonus (its house in range) is named beside the XP
+    expect(xpLine(row('kEmbedded', 2, 'later', u({ xpLeft: 384, xpBonus: 0.25 })))).toBe("384 XP away (+25 % XP: Veteran's Hut)");
   });
   it('says in a few words why a row is not ranked', () => {
     expect(whyNot(rows[1]!)).toBeNull();

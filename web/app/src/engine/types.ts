@@ -643,7 +643,10 @@ export interface RerollProgress { done: number; total: number; what: string }
  *  save, and what it adds to the town's score per hour (expected, for the picks). */
 export interface PlayUnlock { shown: number; upgrades: number; houseTier: number | null; house: string | null; xpLeft: number; gainH: number; gainPct: number;
   /** of gainH, the gold an hour its house adds during runs (engine-rs runs.rs: the Laboratory, Sheriff's Office, Mausoleum) */
-  runGoldH?: number }
+  runGoldH?: number;
+  /** the bonus XP share its runs earn (its house in the Veteran's Hut's range; engine-rs buynext/play.rs run_xp_bonus):
+   *  the ranking divides xpLeft by 1 + this */
+  xpBonus?: number }
 /** One row of who to play next, ranked by the engine: worth per XP ("value"), unlocks the score does not see yet
  *  ("later"), nothing left ("done"). */
 export interface PlayRow { char: string; name: string; rank: number; tier: 'value' | 'later' | 'done'; target: PlayUnlock | null; perKxp: number; scores: number }

@@ -20,7 +20,8 @@ use super::reroll::{pool, Scorer, ONCE};
 use super::{apply_layout, fit_grid, fit_launch, par_map, BuyNextOpts, Fixed};
 use crate::decode::default_launch;
 use crate::economy::{tier_of, HOUSE_TIER_LVLS};
-use crate::gamedata::GameData;
+use crate::gamedata::{at, Aura, GameData};
+use crate::geometry::{in_range, town_from_save};
 use crate::sim::full_launch;
 use crate::town::{truthy, Town};
 use serde::{Deserialize, Serialize};
@@ -47,6 +48,10 @@ pub struct Unlock {
     /// the house's type when the character has one (built or not)
     pub house: Option<String>,
     pub xp_left: f64,
+    /// the bonus XP share this character's runs earn (run_xp_bonus: its house in a Veteran's Hut's range): its runs reach
+    /// the unlock after xp_left / (1 + this) XP of play, which the ranking uses
+    #[serde(default)]
+    pub xp_bonus: f64,
     /// what it adds to the town's check value (per hour), expected for the upgrade picks
     pub gain_h: f64,
     pub gain_pct: f64,
@@ -92,6 +97,55 @@ pub fn xp_to(table: &[f64], lvl: i64, cur: f64, to: i64) -> Option<f64> {
         need += *table.get(l as usize)?;
     }
     Some(need.max(0.0))
+}
+
+/// The share of bonus XP a run of `char_ty` earns from a house XP aura (the Veteran's Hut), as the game applies it:
+/// UpgradeMgr.CalculateStats (VA 0x1804EB213..0x1804EB36A) takes the first Veteran's Hut
+/// (BuildingMgr.BuildingsByType[kVeteranHut][0]) and the played character's house (the first of its type) and, when
+/// VeteranHut.IsInRange(house), adds GetStatBonusAmt / 100 to UpgradeMgr.BonusCharXP; GameOverUI.CalculateXPEarned
+/// multiplies the run's XP by 1 + BonusCharXP. IsInRange has no self check, so The Embedded, who lives in the Hut, gets
+/// it too. The bonus is the resident's ability tier's (0 until it is on), as the economy model reads it.
+pub fn run_xp_bonus(gd: &GameData, town: &Town, char_ty: &str) -> f64 {
+    let Some(house) = gd.characters.get(char_ty).and_then(|d| d.house.clone()).filter(|h| !h.is_empty()) else { return 0.0 };
+    let l = town_from_save(town, &[]);
+    let Some(hb) = l.iter().find(|b| b.ty == house) else { return 0.0 };
+    let mut out = 0.0;
+    for t in gd.buildings.keys() {
+        if gd.roles(t).aura != Some(Aura::House) {
+            continue;
+        }
+        let Some(hut) = l.iter().find(|b| &b.ty == t) else { continue };
+        let resident = gd.def(t).houses_char.clone().unwrap_or_default();
+        let lvl = town.chars.iter().find(|c| c.ty == resident && truthy(&c.unlocked)).and_then(|c| c.lvl);
+        let tier = tier_of(lvl);
+        if tier >= 1 && in_range(gd, hut, hb) {
+            out += at(&gd.def(t).bonus_amt, tier - 1).unwrap_or(0.0) / 100.0;
+        }
+    }
+    out
+}
+
+/// NG+ level of the level the save last played (`LastLevel`'s `LevelData[].NGPlusLvl`; 0 when the save does not say).
+pub fn last_ng_plus(town: &Town) -> i64 {
+    let last = town.raw.get("last_level").and_then(|v| v.as_str());
+    town.raw
+        .get("level_data")
+        .and_then(|v| v.as_array())
+        .and_then(|a| a.iter().find(|l| l.get("level").and_then(|x| x.as_str()) == last))
+        .and_then(|l| l.get("NGPlusLvl"))
+        .and_then(|x| x.as_i64())
+        .unwrap_or(0)
+}
+
+/// The share of extra XP of play run_xp_bonus brings: GameOverUI.CalculateXPEarned pays kills x ((1 + BonusCharXP) x
+/// XPMult + 2 x CurNGPlusLvl), so the bonus scales only the XPMult term. At NG+ 0 (the level the save last played) the
+/// share is the bonus itself; at NG+ it is bonus x XPMult / (XPMult + 2 x NG+), and the levels' XPMult is not
+/// extracted, so it counts as none there rather than overstated.
+pub fn play_xp_bonus(gd: &GameData, town: &Town, char_ty: &str) -> f64 {
+    if last_ng_plus(town) > 0 {
+        return 0.0;
+    }
+    run_xp_bonus(gd, town, char_ty)
 }
 
 /// E[max] of `k` different items drawn at random from `gains` (any k equally likely); all of them when there are no more
@@ -173,6 +227,7 @@ pub fn play_order(gd: Arc<GameData>, town: &Town, opts: &BuyNextOpts, only: Opti
         let lvl = c.lvl.unwrap_or(0.0) as i64;
         let xp = cur_xp(&c.ty);
         let house = d.and_then(|d| d.house.clone()).filter(|h| !h.is_empty());
+        let xp_bonus = play_xp_bonus(&gd, &base, &c.ty);
         let built = house.as_ref().and_then(|h| base.buildings.iter().find(|b| &b.ty == h && b.state == "kNormal")).map(|b| b.id);
         let max_lvl = gd.rules.max_char_level - 1;
         let next_up = up_lvls.iter().copied().filter(|l| *l > lvl).min();
@@ -224,7 +279,7 @@ pub fn play_order(gd: Arc<GameData>, town: &Town, opts: &BuyNextOpts, only: Opti
         let unlock_at = |to: i64, gain: f64| -> Option<Unlock> {
             let left = xp_to(&table, lvl, xp, to)?;
             let tier = if built.is_some() && HOUSE_TIER_LVLS.iter().any(|l| *l as i64 == to) { Some(tier_of(Some(to as f64))) } else { None };
-            Some(Unlock { shown: to + 1, upgrades: ups_to(to), house_tier: tier, house: house.clone(), xp_left: left, gain_h: gain, gain_pct: pct_of(gain), run_gold_h: 0.0 })
+            Some(Unlock { shown: to + 1, upgrades: ups_to(to), house_tier: tier, house: house.clone(), xp_left: left, xp_bonus, gain_h: gain, gain_pct: pct_of(gain), run_gold_h: 0.0 })
         };
         let g1 = ups_to(m1) as f64 * up_gain + if next_tier == Some(m1) { house_gain(m1) } else { 0.0 };
         let mut best = unlock_at(m1, g1);
@@ -232,7 +287,7 @@ pub fn play_order(gd: Arc<GameData>, town: &Town, opts: &BuyNextOpts, only: Opti
             if nt > m1 && nt <= max_lvl {
                 let g2 = ups_to(nt) as f64 * up_gain + house_gain(nt);
                 if let Some(u2) = unlock_at(nt, g2) {
-                    let per = |u: &Unlock| u.gain_h / u.xp_left.max(1.0);
+                    let per = |u: &Unlock| u.gain_h / play_xp(u);
                     if best.as_ref().map(|b| per(&u2) > per(b)).unwrap_or(true) {
                         best = Some(u2);
                     }
@@ -243,7 +298,7 @@ pub fn play_order(gd: Arc<GameData>, town: &Town, opts: &BuyNextOpts, only: Opti
             u.run_gold_h = house_gold.get(&(u.shown - 1)).copied().unwrap_or(0.0);
         }
         let (tier, per_kxp) = match &best {
-            Some(u) if u.gain_pct >= MIN_GAIN_PCT => ("value", 1000.0 * u.gain_h / u.xp_left.max(1.0)),
+            Some(u) if u.gain_pct >= MIN_GAIN_PCT => ("value", 1000.0 * u.gain_h / play_xp(u)),
             Some(_) => ("later", 0.0),
             None => ("done", 0.0),
         };
@@ -254,6 +309,11 @@ pub fn play_order(gd: Arc<GameData>, town: &Town, opts: &BuyNextOpts, only: Opti
     PlayOut { aim: opts.aim.as_str().into(), base: b0, rows, ms: crate::search::now_ms() - t0, fit: grid.len(), runs: rs }
 }
 
+/// XP of play (the runs' XP before their bonus) an unlock takes: xp_left / (1 + xp_bonus), at least 1.
+pub fn play_xp(u: &Unlock) -> f64 {
+    (u.xp_left / (1.0 + u.xp_bonus.max(0.0))).max(1.0)
+}
+
 /// The order: worth per XP first (most first), then the unlocks the score does not see yet (nearest first), then the
 /// characters with nothing left; ties by name. Numbers the rows from 1. The site calls it again on merged rows.
 pub fn rank(rows: &mut [PlayRow]) {
@@ -262,7 +322,7 @@ pub fn rank(rows: &mut [PlayRow]) {
         "later" => 1,
         _ => 2,
     };
-    let left = |r: &PlayRow| r.target.as_ref().map(|u| u.xp_left).unwrap_or(f64::INFINITY);
+    let left = |r: &PlayRow| r.target.as_ref().map(play_xp).unwrap_or(f64::INFINITY);
     rows.sort_by(|a, b| {
         tier(a)
             .cmp(&tier(b))
@@ -312,6 +372,40 @@ mod tests {
         assert_eq!(xp_to(&t, 0, 100.0, 2), Some(757.0));
         assert_eq!(xp_to(&t, 1, 0.0, 1), Some(0.0));
         assert_eq!(xp_to(&t, 2, 0.0, 4), None);
+    }
+
+    #[test]
+    fn veteran_hut_bonus_as_the_game_applies_it() {
+        // demo town: Veteran's Hut at (12,4) upright, The Embedded at stored level 4 (tier 1: +20 %)
+        let gd = GameData::from_json_str(&repo("web/app/src/data/gamedata.json")).unwrap();
+        let mut town = Town::from_value(serde_json::from_str(&repo("data/fixtures/bench/demo.json")).unwrap()).unwrap();
+        // The Embedded lives in the Hut: IsInRange has no self check, so its runs get the bonus too
+        assert!((run_xp_bonus(&gd, &town, "kEmbedded") - 0.20).abs() < 1e-12);
+        // a house moved next to the Hut gets it; far away it does not
+        let other = town.buildings.iter().position(|b| b.ty != "kVeteranHut" && gd.def(&b.ty).cat.as_deref() == Some("kHousing") && gd.def(&b.ty).houses_char.is_some()).unwrap();
+        let resident = gd.def(&town.buildings[other].ty).houses_char.clone().unwrap();
+        let hut = town.buildings.iter().find(|b| b.ty == "kVeteranHut").map(|b| (b.x, b.y)).unwrap();
+        (town.buildings[other].x, town.buildings[other].y) = (hut.0 + 1, hut.1);
+        assert!((run_xp_bonus(&gd, &town, &resident) - 0.20).abs() < 1e-12);
+        (town.buildings[other].x, town.buildings[other].y) = (hut.0 + 20, hut.1 + 20);
+        assert_eq!(run_xp_bonus(&gd, &town, &resident), 0.0);
+        // the ability is off below stored level 3: no bonus for anyone
+        let e = town.chars.iter().position(|c| c.ty == "kEmbedded").unwrap();
+        town.chars[e].lvl = Some(2.0);
+        assert_eq!(run_xp_bonus(&gd, &town, "kEmbedded"), 0.0);
+        // at NG+ the bonus scales only part of a run's XP (XPMult not extracted): counted as none
+        town.chars[e].lvl = Some(4.0);
+        assert!((play_xp_bonus(&gd, &town, "kEmbedded") - 0.20).abs() < 1e-12);
+        let last = town.raw.get("last_level").and_then(|v| v.as_str()).unwrap_or("kGraveyard").to_string();
+        let raw = Arc::make_mut(&mut town.raw).as_object_mut().unwrap();
+        raw.insert("last_level".into(), serde_json::json!(last));
+        raw.insert("level_data".into(), serde_json::json!([{"level": last, "NGPlusLvl": 1}]));
+        assert_eq!(last_ng_plus(&town), 1);
+        assert_eq!(play_xp_bonus(&gd, &town, "kEmbedded"), 0.0);
+        assert!((run_xp_bonus(&gd, &town, "kEmbedded") - 0.20).abs() < 1e-12);
+        // the ranking counts XP of play: 1000 XP left at +25 % is 800 runs' XP
+        let u = Unlock { shown: 5, upgrades: 0, house_tier: None, house: None, xp_left: 1000.0, xp_bonus: 0.25, gain_h: 1.0, gain_pct: 1.0, run_gold_h: 0.0 };
+        assert!((play_xp(&u) - 800.0).abs() < 1e-9);
     }
 
     #[test]

@@ -1,8 +1,9 @@
 // Who to play next, as the Characters tab shows it: the engine's rows (engine-rs buynext/play.rs) split into the ones
 // whose next unlock adds to the town (numbered, gain per XP first) and the ones whose next unlock adds nothing the score
 // sees yet (nearest unlock first, each with the reason in a few words). A run gives the same XP to whoever plays it
-// (GameOverUI.CalculateXPEarned: kills x the level's XP rate x the town's XP bonus; no character or level term), so
-// gain per XP is the order.
+// (GameOverUI.CalculateXPEarned: kills x the level's XP rate x (1 + UpgradeMgr.BonusCharXP)), except that a character
+// whose house stands in the Veteran's Hut's range (The Embedded, in the Hut, too) earns the Hut's bonus on top
+// (UpgradeMgr.CalculateStats), so gain per XP of play (the XP left / (1 + that bonus)) is the order.
 import type { PlayRow } from '../engine';
 import { num, num1 } from './format';
 
@@ -15,11 +16,13 @@ export function splitPlay(rows: PlayRow[]): { ranked: PlayRow[]; rest: PlayRow[]
   return { ranked: byRank.filter((r) => r.tier === 'value' && r.target), rest: byRank.filter((r) => !(r.tier === 'value' && r.target)) };
 }
 
-/** XP to the unlock and, for a ranked row, the gain per 1,000 XP: "1,646 XP away · +81/h per 1,000 XP". */
+/** XP to the unlock and, for a ranked row, the gain per 1,000 XP: "1,646 XP away · +81/h per 1,000 XP"; with the
+ *  Veteran's Hut's bonus: "1,646 XP away (+25 % XP: Veteran's Hut) · ...". */
 export function xpLine(p: PlayRow): string | null {
   const u = p.target;
   if (!u) return null;
-  const xp = `${num(u.xpLeft)} XP away`;
+  const bonus = u.xpBonus ?? 0;
+  const xp = `${num(u.xpLeft)} XP away${bonus > 0 ? ` (+${Math.round(bonus * 100)} % XP: Veteran's Hut)` : ''}`;
   return p.tier === 'value' ? `${xp} · +${num1(p.perKxp)}/h per 1,000 XP` : xp;
 }
 
