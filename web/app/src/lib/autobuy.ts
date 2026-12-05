@@ -9,6 +9,8 @@
 //                                          as many of the ids, in order, as the stock pays
 //   upgrade "upgrade-these:<a>+<b>"        these tiles (one type and level), all of them: cost is the total
 //   build   "build:<type>"                 one new building at row.place; row.moves (move items) make room first
+//   stack   "stack:<type>"                 "Buy N" of one resource tile kind: row.count new tiles at the first
+//                                          row.places (stackAt: the row at the N the player picked)
 //   land    "land:<cx>,<cy>"               a bare plot
 //   land    "build:<type>:land<cx>,<cy>"   a plot + a building on it: cost = plot + building
 //   land    "landfill:<cx>,<cy>"           a plot filled with row.fill (fill[0]'s cost includes the plot)
@@ -192,6 +194,13 @@ export function rowItems(r: BuyRow, ctx: BuyCtx): RowItems {
     if (r.id == null) return no(NO_PRICE);
     return done([{ kind: 'upgrade', id: r.id, type: r.type, cost: { ...cost } }]);
   }
+  if (r.kind === 'stack') {
+    // N new tiles at the first N spots, each at the game's build price; together the row's price
+    const n = r.count ?? 0, b = r.type ? ctx.buildCost(r.type) : undefined;
+    const spots = (r.places ?? []).slice(0, n);
+    if (!r.type || !b || !n || spots.length < n) return no(NO_PRICE);
+    return done(spots.map((p): BuyItem => ({ kind: 'build', type: r.type!, place: [p[1], p[2], p[3]], cost: { ...b } })));
+  }
   if (r.kind === 'build') {
     if (!r.type || !r.place) return no('no spot found for it');
     return done([{ kind: 'build', type: r.type, place: [...r.place] as [number, number, number], cost: { ...cost } }]);
@@ -351,7 +360,7 @@ export function buyAll(out: Pick<BuyNextOut, 'order' | 'rows' | 'stock'>, ranked
     }
   } else {
     for (const r of ranked) {
-      if (!r.afford_now) continue;
+      if (!r.afford_now || r.kind === 'stack') continue; // a "Buy N" row's N is the player's: its own Buy only
       const label = r.label ?? r.name;
       const ri = rowItems(r, ctx);
       if (!ri.ok && ri.replace) { res.skipped++; continue; }
@@ -438,7 +447,8 @@ export function ownedText(r: BuyRow, buildings: { type: string }[]): string | nu
  *  why; the next ranking (after a harvest or a save) looks again. */
 export type AutoPick = { ok: true; row: BuyRow; buy: RowBuy } | { ok: false; why: string };
 export function autoPick(ranked: readonly BuyRow[], stock: Rm, ctx: BuyCtx): AutoPick {
-  const r = ranked[0];
+  // never a "Buy N" row: its N is the player's, bought only through its own button (the top of the rest)
+  const r = ranked.find((x) => x.kind !== 'stack');
   if (!r) return { ok: false, why: 'nothing to buy' };
   const name = r.label ?? r.name;
   if (r.gain_h == null || !(r.gain_h > 0) || r.payback_h == null) return { ok: false, why: `the top purchase (${name}) does not pay back` };
@@ -448,4 +458,32 @@ export function autoPick(ranked: readonly BuyRow[], stock: Rm, ctx: BuyCtx): Aut
   if (buy.why) return { ok: false, why: `${name}: ${buy.why}` };
   if (buy.of && buy.of.k < buy.of.n) return { ok: false, why: `${name}: your resources pay for ${buy.of.k} of the ${buy.of.n}` };
   return { ok: true, row: r, buy };
+}
+
+/** A "Buy N" row's choices of N (each a town the engine checked), in order. */
+export const stackNs = (r: BuyRow): number[] => (r.series ?? []).map((s) => s.n);
+
+/** A "Buy N" row at the N the player picked: that N's cost, gain, payback and affordability, its label and only its
+ *  first N spots (what the steps, the map and the Buy read); its own N for none or an N it was not scored at. Any other
+ *  row as it is. */
+export function stackAt(r: BuyRow, n: number | undefined): BuyRow {
+  if (r.kind !== 'stack') return r;
+  const s = n != null && n !== r.count ? r.series?.find((x) => x.n === n) : undefined;
+  const k = s ? s.n : r.count ?? 0;
+  const own: BuyRow = { ...r, places: (r.places ?? []).slice(0, k) };
+  if (!s) return own;
+  const fit = r.places?.length ?? k;
+  // the per-resource changes and the why are the row's own N's: not shown for another N (its gain is in gold only)
+  return {
+    ...own, count: k, cost: { ...s.cost }, gain_h: s.gain_h, payback_h: s.payback_h, afford_now: s.afford_now,
+    afford_harvests: s.afford_harvests, label: `Buy ${k} ${k === 1 ? r.name : plural(r.name)} (up to ${fit} fit)`,
+    rates_delta: undefined, why: `${k} new ${k === 1 ? r.name : plural(r.name)} at the best free spots, scored by the check with the first ${k} built`,
+  };
+}
+
+/** buynext.rs plural: "Boulders", "Dense Wheats", "Bakeries". */
+export function plural(name: string): string {
+  if (name.endsWith('s')) return name;
+  if (/[^aeiou]y$/.test(name)) return `${name.slice(0, -1)}ies`;
+  return `${name}s`;
 }

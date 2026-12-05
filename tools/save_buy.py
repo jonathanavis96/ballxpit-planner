@@ -761,6 +761,10 @@ def row_items(row):
         return [{"kind": "upgrade", "id": i} for i in row.get("upgraded") or []] or None
     if k == "upgrade" and row.get("ids"):
         return [{"kind": "upgrade", "id": row["ids"][0]}]
+    if k == "stack":  # "Buy N" of one resource tile kind: the first `count` of its spots
+        n = row.get("count") or 0
+        spots = (row.get("places") or [])[:n]
+        return [{"kind": "build", "type": row["type"], "place": list(p[1:4])} for p in spots] if n and len(spots) == n else None
     if k == "build" and not key.endswith(":dismantle") and not row.get("dismantled") and row.get("place"):
         return mv + [{"kind": "build", "type": row["type"], "place": list(row["place"])}]
     if k == "land":

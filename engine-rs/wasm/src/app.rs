@@ -616,6 +616,7 @@ fn buy_opts(opts_json: &str) -> Result<bxp_engine::buynext::BuyNextOpts, JsValue
         levels: g("levels").and_then(|v| v.as_bool()).unwrap_or(true),
         values: g("values").and_then(|v| v.as_str()).filter(|v| *v == "plan" || *v == "next").map(String::from).unwrap_or_else(|| d.values.clone()),
         replace: g("replace").and_then(|v| v.as_bool()).unwrap_or(d.replace),
+        stacks: g("stacks").and_then(|v| v.as_bool()).unwrap_or(d.stacks),
         trap_veto: g("trapVeto").and_then(|v| v.as_bool()).unwrap_or(d.trap_veto),
         dead_penalty: g("deadPenalty").and_then(|v| v.as_f64()).or(d.dead_penalty),
         swaps: g("swaps").and_then(|v| v.as_bool()).unwrap_or(d.swaps),

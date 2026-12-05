@@ -500,9 +500,19 @@ export interface Harvester { id: number; name: string; level: number; res: strin
   /** Saturated: the bundle that pays back soonest (null: none gains), when any was scored. */
   bundle?: { key: string; label: string; gain_h: number; payback_h: number | null } | null }
 
+/** One N of a "Buy N" row (buynext.rs StackStep). */
+export interface StackStep {
+  n: number;
+  cost: ResourceMap;
+  gain_h: number;
+  payback_h: number | null;
+  afford_now: boolean;
+  afford_harvests: number | null;
+}
+
 export interface BuyRow {
   key: string;
-  kind: "upgrade" | "build" | "land" | "bundle" | "replace" | "level";
+  kind: "upgrade" | "build" | "land" | "bundle" | "replace" | "level" | "stack";
   type: string | null;
   name: string;
   label?: string;
@@ -560,8 +570,12 @@ export interface BuyRow {
    *  "Upgrade all" (key "upgrade-all:<type>:<lvl>"): every one of that type and level, cost and gain all of them. */
   ids?: number[];
   count?: number;
-  /** "Upgrade all" the stock does not pay for whole: how many of its count it pays for now. */
+  /** "Upgrade all" the stock does not pay for whole: how many of its count it pays for now. "Buy N": how many of the
+   *  kind the stock pays for (at most the spots it fits). */
   afford_count?: number;
+  /** "Buy N" of one resource tile kind (key "stack:<type>"): each N it was scored at (a town of its own, by the check);
+   *  the row's own cost, gain and `count` are its default N's, `places` every spot in order (the first N are bought). */
+  series?: StackStep[];
   ats?: [number, number][];
   /** Values by need: the full plan's hours after this purchase (its cost paid from the stock), and the hours it saves. */
   plan_h?: number;

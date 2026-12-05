@@ -50,6 +50,7 @@ pub fn cmd_buy_next(args: &[String]) -> i32 {
         fast: has(args, "--fast"),
         values: opt_or(args, "--values", "plan").to_string(),
         replace: !has(args, "--no-replace"),
+        stacks: !has(args, "--no-stacks"),
         trap_veto: has(args, "--trap-veto"),
         swaps: !has(args, "--no-swap"),
         dead_penalty: opt(args, "--dead-penalty").and_then(|v| v.parse().ok()),

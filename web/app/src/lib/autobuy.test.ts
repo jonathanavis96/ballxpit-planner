@@ -6,7 +6,7 @@ import { mockHelper, realHelper, type HelperStatus } from '../helper/client';
 import { setDemoStock } from './autobuyDemo';
 import type { BuyNextOut, BuyRow, BuyStep } from '../engine/types';
 import type { Move } from '../engine/engine-types';
-import { autoPick, buyAll, buyFlags, buyHeading, dismantleText, missingText, netText, relaidMoves, requestOf, rowBuy, rowItems, type BuyCtx } from './autobuy';
+import { autoPick, buyAll, buyFlags, buyHeading, dismantleText, missingText, netText, relaidMoves, requestOf, rowBuy, rowItems, stackAt, stackNs, type BuyCtx } from './autobuy';
 
 const ctx: BuyCtx = {
   level: (id) => ({ 5: 1, 6: 1, 7: 2, 40: 2 } as Record<number, number>)[id],
@@ -141,6 +141,42 @@ describe('the row button', () => {
   it('a group\'s single row buys one', () => {
     const r = row({ key: 'upgrades:kWheatField:3', id: 5, ids: [5, 6, 7], type: 'kWheatField', cost: { kGold: 20 } });
     expect(rowBuy(r, { kGold: 45 }, ctx)).toMatchObject({ why: null, of: null, items: [{ kind: 'upgrade', id: 5 }] });
+  });
+});
+
+describe('Buy N of one tile kind', () => {
+  const st = (n: number, gain: number, ok = true) => ({ n, cost: { kGold: 50 * n }, gain_h: gain, payback_h: gain > 0 ? (50 * n) / gain : null, afford_now: ok, afford_harvests: ok ? 0 : 3 });
+  const stack = row({ key: 'stack:kWheatField', kind: 'stack', type: 'kWheatField', name: 'Wheat Field', label: 'Buy 2 Wheat Fields (up to 3 fit)', count: 2,
+    cost: { kGold: 100 }, gain_h: 9, payback_h: 100 / 9, afford_now: true, places: [[5000, 1, 1, 0], [5001, 3, 1, 0], [5002, 5, 1, 0]],
+    series: [st(1, 5), st(2, 9), st(3, 10, false)] });
+  it('the row at the N picked: that N\'s cost, gain, payback, affordability, label and spots', () => {
+    expect(stackNs(stack)).toEqual([1, 2, 3]);
+    // its own N: the row with only its first N spots (what the steps and the map read)
+    expect(stackAt(stack, undefined)).toEqual({ ...stack, places: stack.places!.slice(0, 2) });
+    expect(stackAt(stack, 2)).toEqual({ ...stack, places: stack.places!.slice(0, 2) });
+    const r3 = stackAt(stack, 3);
+    expect(r3).toMatchObject({ count: 3, cost: { kGold: 150 }, gain_h: 10, payback_h: 15, afford_now: false, afford_harvests: 3, label: 'Buy 3 Wheat Fields (up to 3 fit)' });
+    expect(r3.places).toHaveLength(3);
+    // another N: not the row's own N's per-resource changes or why
+    expect(stackAt({ ...stack, rates_delta: { kWheat: 9 }, why: '+9 wheat/h' }, 3)).toMatchObject({ rates_delta: undefined, why: expect.stringContaining('3 new Wheat Fields') });
+    expect(stackAt(stack, 1).places).toEqual([[5000, 1, 1, 0]]);
+    expect(stackAt(stack, 1).label).toBe('Buy 1 Wheat Field (up to 3 fit)');
+    // an N it was not scored at: its own N
+    expect(stackAt(stack, 7)).toEqual(stackAt(stack, undefined));
+    // never bought by itself either (Buy by itself): the top of the other rows
+    const up = row({ key: 'upgrade:12', id: 12, type: 'kClinic', name: 'Clinic', cost: { kGold: 50 }, gain_h: 2, payback_h: 25 });
+    expect(autoPick([{ ...stack, gain_h: 9, payback_h: 11 }, up], { kGold: 1000 }, ctx)).toMatchObject({ ok: true, row: { key: 'upgrade:12' } });
+    expect(autoPick([stack], { kGold: 1000 }, ctx)).toEqual({ ok: false, why: 'nothing to buy' });
+    // never in Buy all (no order: the ranked rows you can afford): its N is the player's
+    expect(buyAll({ rows: [stack], order: [], stock: { kGold: 1000 } }, [stack], ctx).items).toEqual([]);
+  });
+  it('buys N new tiles at the first N spots, each at the game\'s build price, all or nothing', () => {
+    expect(rowItems(stackAt(stack, 3), ctx)).toMatchObject({ ok: true, group: false, cost: { kGold: 150 },
+      items: [{ kind: 'build', type: 'kWheatField', place: [1, 1, 0], cost: { kGold: 50 } }, { kind: 'build', place: [3, 1, 0] }, { kind: 'build', place: [5, 1, 0] }] });
+    expect(rowBuy(stackAt(stack, 3), { kGold: 120 }, ctx)).toMatchObject({ why: 'needs 30 gold', items: [] });
+    expect(rowBuy(stackAt(stack, undefined), { kGold: 120 }, ctx)).toMatchObject({ why: null, label: 'Buy', items: [{ place: [1, 1, 0] }, { place: [3, 1, 0] }] });
+    // a price that is not N builds: nothing
+    expect(rowItems({ ...stack, cost: { kGold: 99 } }, ctx).ok).toBe(false);
   });
 });
 

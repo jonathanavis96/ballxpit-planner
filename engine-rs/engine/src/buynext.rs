@@ -323,6 +323,11 @@ pub struct BuyRow {
     /// An "upgrade all" row (key "upgrade-all:<type>:<level>", score_upgrade_all) the stock does not pay for whole: how
     /// many of its `count` upgrades the stock pays for now ("28 of 42 now"; 0: none).
     pub afford_count: Option<usize>,
+    /// "Buy N" of one resource tile kind (key "stack:<type>", score_stack): N's choices, each a town of its own scored
+    /// by the check (cost, gain, payback, affordability for that N); the row's own cost and gain are its default N's
+    /// (`count` of them; `places`: every spot in order, the first N are bought; `afford_count`: how many the stock
+    /// pays for).
+    pub series: Option<Vec<StackStep>>,
     /// Re-laid with the purchase: the gain on today's layout (gain_h is then the gain after the re-layout with it),
     /// and the buildings that re-layout moves (the new one not counted).
     pub gain_now_h: Option<f64>,
@@ -357,6 +362,20 @@ pub struct BuyRow {
     pub fill_types: Option<Vec<String>>,
     #[serde(with = "dopt")]
     pub bare_gain_h: Option<Option<f64>>,
+}
+
+/// One choice of a "Buy N" row: N, its cost (N builds), its gain an hour by the check (the town with the first N of the
+/// row's spots built, at the town's launch), payback, and whether the stock pays for it now (else in how many harvests).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct StackStep {
+    pub n: usize,
+    pub cost: ResourceMap,
+    pub gain_h: f64,
+    pub payback_h: Option<f64>,
+    #[serde(default)]
+    pub afford_now: bool,
+    #[serde(default)]
+    pub afford_harvests: Option<i64>,
 }
 
 /// One building of a land fill: type, name, where (x, y, rotation), what it adds (the first: the plot with it alone,
@@ -510,6 +529,9 @@ impl BuyRow {
         }
         if let Some(v) = self.afford_count {
             put("afford_count", json!(v));
+        }
+        if let Some(v) = &self.series {
+            put("series", serde_json::to_value(v).unwrap_or(Value::Null));
         }
         if let Some(v) = &self.ats {
             put("ats", json!(v));
@@ -930,6 +952,8 @@ pub struct BuyNextOpts {
     pub values: String,
     /// Score replacements: dismantle a resource tile, build another (false: --no-replace).
     pub replace: bool,
+    /// Score "Buy N" of each resource tile kind owned (score_stack; false: --no-stacks).
+    pub stacks: bool,
     /// The trap veto of before 3 Dec (--trap-veto): a candidate or re-layout may trap a worker in no more of the 12
     /// pocket harvests than the base. Off by default (the maintainer's rule: rank purely by the check score; the score's trap
     /// rule, trap_bounces, takes a wedged worker's lift out of it); the trapped harvests are still reported per row.
@@ -981,6 +1005,7 @@ impl Default for BuyNextOpts {
             levels: false,
             values: "plan".into(),
             replace: true,
+            stacks: true,
             trap_veto: false,
             trap_bounces: TRAP_BOUNCES,
             dead_penalty: None,
@@ -1017,6 +1042,7 @@ pub struct Fixed {
     group: bool,
     levels: bool,
     replace: bool,
+    stacks: bool,
     values_basis: String,
     trap_veto: bool,
     swaps: bool,
@@ -1075,6 +1101,7 @@ impl Fixed {
             group: opts.group,
             levels: opts.levels,
             replace: opts.replace,
+            stacks: opts.stacks,
             values_basis: opts.values.clone(),
             trap_veto: opts.trap_veto,
             swaps: opts.swaps,
@@ -2326,6 +2353,132 @@ fn afford_count(row: &BuyRow, stock: &IndexMap<String, f64>) -> Option<usize> {
         }
     }
     Some(k)
+}
+
+/// The N a "Buy N" row is scored at (each a town checked): every N up to 10, then 12, 15, 20, 25, 30, 40, 50, 60, 80,
+/// 100, ... (x10), and the most that fit.
+fn stack_ns(max: usize) -> Vec<usize> {
+    let mut v: Vec<usize> = (1..=max.min(10)).collect();
+    let mut k = 1;
+    'outer: loop {
+        for m in [12, 15, 20, 25, 30, 40, 50, 60, 80] {
+            let n = m * k;
+            if n >= max {
+                break 'outer;
+            }
+            v.push(n);
+        }
+        k *= 10;
+    }
+    if max > 0 && v.last() != Some(&max) {
+        v.push(max);
+    }
+    v
+}
+
+/// "Buy N" of one resource tile kind (5 Dec: "buy X number of Granite / Stone / Wheat / Dense Wheat / Forest /
+/// Grand Tree (available space is the max number)"): every free spot on owned land (no building moved) screened alone
+/// on today's town, best first, taken while they do not overlap: that order is where the N go. Each N of stack_ns is a
+/// town of its own scored by the check at the town's launch; the row stands for the N that pays back soonest.
+fn score_stack(g: &G, st: &State, t: &str) -> Option<Scored> {
+    let gd = &*g.gd;
+    let vs = st.town.as_ref();
+    if !is_resource_tile(gd, t) || gd.bdef(t).is_none() {
+        return None;
+    }
+    let bid = next_id(vs);
+    let free: Vec<Spot> = spots(g, vs, t, None, false, None).into_iter().filter(|s| s.3.is_empty() && s.4.is_none()).collect();
+    if free.is_empty() {
+        return None;
+    }
+    let sr = g.fid.screen_runs;
+    let mut scr: Vec<(f64, usize)> = free
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let mut v = vs.clone();
+            add_building(gd, &mut v, t, bid, s.0, s.1, s.2, None);
+            let v = Vs::new(v);
+            (with_runs(ctx_of(g, &v), None, Some((sr, sr)), || evaluate(g, &v, &st.launch)).v, i)
+        })
+        .collect();
+    scr.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1)));
+    let mut used: FxHashSet<i64> = FxHashSet::default();
+    let mut picks: Vec<[i64; 4]> = Vec::new();
+    for (_, i) in scr {
+        let s = &free[i];
+        let cells: Vec<i64> = gd.footprint(t, s.2).cells.iter().map(|(a, b)| tkey(s.0 + a, s.1 + b)).collect();
+        if cells.iter().any(|c| used.contains(c)) {
+            continue;
+        }
+        used.extend(cells);
+        picks.push([bid + picks.len() as i64, s.0, s.1, s.2]);
+    }
+    let one = build_cost(gd, t);
+    let mut best: Option<(usize, Option<f64>, f64, Rc<Vs>, Ev)> = None;
+    let mut steps: Vec<StackStep> = Vec::new();
+    for n in stack_ns(picks.len()) {
+        let mut v = vs.clone();
+        for p in &picks[..n] {
+            add_building(gd, &mut v, t, p[0], p[1], p[2], p[3], None);
+        }
+        let v = Vs::new(v);
+        // the trap veto (--trap-veto, off by default) as a build's placement has it: an N that traps a worker in more of
+        // the pocket check's harvests than the base is not offered
+        if g.trap_veto && pocket(g, &v, &st.launch) > g.pocket0 {
+            continue;
+        }
+        let c = check(g, &v, &st.launch);
+        let gain = c.v - st.check;
+        let mut cost = ResourceMap::new();
+        for _ in 0..n {
+            add_cost(&mut cost, &one);
+        }
+        let cg = cost_ge(g, &cost);
+        let pb = if gain > 0.0 { Some(cg.max(0.0) / gain) } else { None };
+        // the soonest payback (the smallest N of a tie), else the biggest gain when none pays back
+        let better = match &best {
+            None => true,
+            Some((_, bp, bg, _, _)) => match (pb, bp) {
+                (Some(a), Some(b)) => a < *b,
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                (None, None) => gain > *bg,
+            },
+        };
+        steps.push(StackStep { n, cost, gain_h: gain, payback_h: pb, afford_now: false, afford_harvests: None });
+        if better {
+            best = Some((n, pb, gain, v, c));
+        }
+    }
+    let (n, _, _, v, c) = best?;
+    let name = bname(gd, t);
+    let mut cost = ResourceMap::new();
+    for _ in 0..n {
+        add_cost(&mut cost, &one);
+    }
+    let row = BuyRow {
+        key: format!("stack:{}", t),
+        kind: "stack".into(),
+        ty: Some(t.to_string()),
+        name: gd.name_of(t),
+        label: Some(format!("Buy {} {} (up to {} fit)", n, if n == 1 { name.clone() } else { plural(&name) }, picks.len())),
+        cost,
+        count: Some(n),
+        places: Some(picks.clone()),
+        unlock: Some(false),
+        build_points: Some(json!(0)),
+        series: Some(steps),
+        ..Default::default()
+    };
+    let e = evaluate(g, &v, &st.launch);
+    let mut res = Res::of(v, st.launch.clone(), e.v, e.rates);
+    res.check = Some(c.v);
+    res.check_rates = Some(c.rates);
+    res.sum = Some(RelSum::of(&c.rel));
+    tick(g, row.label.as_deref().unwrap_or(""));
+    let row = row_common(g, row, st, &mut res, None);
+    Some((row, Some(res)))
 }
 
 fn score_upgrade(g: &G, st: &State, ids: &[i64]) -> Option<Scored> {
@@ -3586,6 +3739,9 @@ fn rescore(g: &G, st: &State, row: &BuyRow) -> Option<Scored> {
         let want = row.level? - 2;
         return if ids.iter().all(|i| st.town.buildings.iter().any(|b| b.id == *i && b.upgrade_lvl == want)) { score_upgrade_these(g, st, ids) } else { None };
     }
+    if row.kind == "stack" {
+        return None; // a "Buy N" row is no step of the order: its N is the player's
+    }
     if row.key.starts_with("upgrade-all:") {
         // every one of its type still at its level (two or more)
         return upgrade_all_ids(g, st, row).and_then(|ids| score_upgrade_all(g, st, &ids));
@@ -3666,6 +3822,7 @@ fn score_deep(g: &G, st: &State, row: &BuyRow, types: &[String]) -> Option<Score
             }
         }
         ("build", Some(t), _) => score_build(g, st, t, None, row.dismantles(), None, true).map(|x| (x.0, x.1)),
+        ("stack", Some(t), _) => score_stack(g, st, t),
         ("replace", _, _) => {
             // the group it was scored for, the same tile first
             let ids = row.ids.clone().filter(|v| !v.is_empty()).or_else(|| row.id.map(|i| vec![i]))?;
@@ -3982,6 +4139,8 @@ pub enum Task {
     Upgrade { st: usize, ids: Vec<i64> },
     /// Every building of one type and level upgraded together (score_upgrade_all).
     UpgradeAll { st: usize, ids: Vec<i64> },
+    /// "Buy N" of one resource tile kind (score_stack).
+    Stack { st: usize, ty: String },
     Build { st: usize, ty: String, dismantle: bool },
     Bare { st: usize, chunk: (i64, i64) },
     Bundle { st: usize, hid: i64, k: i64 },
@@ -4078,6 +4237,7 @@ impl Task {
             Task::Seed { seed, .. } => format!("seed {}", seed),
             Task::Upgrade { ids, .. } => format!("upgrade #{}", ids[0]),
             Task::UpgradeAll { ids, .. } => format!("upgrade all #{} ({})", ids[0], ids.len()),
+            Task::Stack { ty, .. } => format!("stack {}", ty),
             Task::Build { ty, dismantle, .. } => format!("build {}{}", ty, if *dismantle { " (dismantle)" } else { "" }),
             Task::Bare { chunk, .. } => format!("bare {:?}", chunk),
             Task::Bundle { hid, k, .. } => format!("bundle #{} {}", hid, k),
@@ -4112,6 +4272,7 @@ impl Task {
             }
             Task::Upgrade { ids, .. } => format!("Upgrade #{}", ids[0]),
             Task::UpgradeAll { ids, .. } => format!("Upgrade all {} like #{}", ids.len(), ids[0]),
+            Task::Stack { ty, .. } => format!("Buy several {}", plural(&bname(gd, ty))),
             Task::Bundle { hid, .. } => format!("Upgrade #{} and its tiles", hid),
             Task::Level { house, .. } => format!("House #{}'s next ability tier", house),
             _ => String::new(),
@@ -4122,8 +4283,8 @@ impl Task {
     pub fn is_purchase(&self) -> bool {
         matches!(
             self,
-            Task::Upgrade { .. } | Task::UpgradeAll { .. } | Task::Build { .. } | Task::Bare { .. } | Task::Bundle { .. } | Task::LandBuild { .. } | Task::Replace { .. }
-                | Task::Level { .. } | Task::Deep { .. } | Task::DeepPlace { .. }
+            Task::Upgrade { .. } | Task::UpgradeAll { .. } | Task::Stack { .. } | Task::Build { .. } | Task::Bare { .. } | Task::Bundle { .. } | Task::LandBuild { .. }
+                | Task::Replace { .. } | Task::Level { .. } | Task::Deep { .. } | Task::DeepPlace { .. }
         )
     }
 
@@ -4141,6 +4302,7 @@ impl Task {
             Task::Seed { iters, .. } => *iters as f64 * 0.8,
             Task::Upgrade { .. } | Task::UpgradeAll { .. } | Task::Level { .. } | Task::Bare { .. } => q(32.0, 240.0),
             Task::Build { .. } | Task::LandBuild { .. } => q(64.0, 900.0),
+            Task::Stack { .. } => q(64.0, 1200.0),
             Task::Bundle { k, .. } => q(64.0, 900.0) * (*k).max(1) as f64,
             Task::Replace { .. } => q(32.0, 500.0),
             Task::Pick { .. } => q(1.0, 40.0),
@@ -4185,7 +4347,7 @@ impl Task {
             Task::Bare { .. } | Task::LandBuild { .. } => Out::Land(None),
             Task::Pick { opts, .. } => Out::Scored(opts.first().map(|o| (BuyRow { skip: Some(TOO_LONG.into()), ..o.row.clone() }, None))),
             Task::Fill { row, res, .. } => Out::Scored(Some((row.clone(), res.clone()))),
-            Task::Upgrade { .. } | Task::UpgradeAll { .. } | Task::Bundle { .. } | Task::Replace { .. } | Task::Level { .. } | Task::Rescore { .. }
+            Task::Upgrade { .. } | Task::UpgradeAll { .. } | Task::Stack { .. } | Task::Bundle { .. } | Task::Replace { .. } | Task::Level { .. } | Task::Rescore { .. }
             | Task::Deep { .. } | Task::Warm { .. } | Task::DeepPlace { .. } | Task::WarmFill { .. } => Out::Scored(None),
         };
         Done { out, ticks: Vec::new(), ms: 0.0, aims: Vec::new() }
@@ -4218,6 +4380,7 @@ pub fn run_task(f: &Fixed, b: &Batch, i: usize) -> Done {
         }
         Task::Upgrade { st, ids } => Out::Scored(score_upgrade(&g, &b.states[*st], ids).map(done)),
         Task::UpgradeAll { st, ids } => Out::Scored(score_upgrade_all(&g, &b.states[*st], ids).map(done)),
+        Task::Stack { st, ty } => Out::Scored(score_stack(&g, &b.states[*st], ty).map(done)),
         Task::Build { st, ty, dismantle } => Out::Scored(score_build(&g, &b.states[*st], ty, None, *dismantle, None, true).map(|x| done((x.0, x.1)))),
         Task::Bare { st, chunk } => {
             let (row, res) = score_land_bare(&g, &b.states[*st], *chunk, false);
@@ -4565,6 +4728,11 @@ async fn candidates(ch: &Chan, g: &G<'_>, st: &Arc<State>, log: &dyn Fn(String))
     for ids in &alls {
         b2.tasks.push(Task::UpgradeAll { st: si2, ids: ids.clone() });
     }
+    // "Buy N" of each resource tile kind owned
+    let stacks: Vec<String> = if g.stacks { resource_tile_types(g, vs) } else { Vec::new() };
+    for t in &stacks {
+        b2.tasks.push(Task::Stack { st: si2, ty: t.clone() });
+    }
     // each built house whose resident is below its top ability tier (score_level)
     let houses: Vec<i64> = if g.levels {
         let mut v: Vec<&TownBuilding> = vs
@@ -4657,6 +4825,7 @@ async fn candidates(ch: &Chan, g: &G<'_>, st: &Arc<State>, log: &dyn Fn(String))
     let replaced: Vec<Option<ScoredD>> = reps.iter().map(|_| scored_of(outs.next().unwrap())).collect();
     let upgraded: Vec<Option<ScoredD>> = ups.iter().map(|_| scored_of(outs.next().unwrap())).collect();
     let upgraded_all: Vec<Option<ScoredD>> = alls.iter().map(|_| scored_of(outs.next().unwrap())).collect();
+    let stacked: Vec<Option<ScoredD>> = stacks.iter().map(|_| scored_of(outs.next().unwrap())).collect();
     let leveled: Vec<Option<ScoredD>> = houses.iter().map(|_| scored_of(outs.next().unwrap())).collect();
     log(format!(
         "  upgrades ({} lines), new buildings, land, harvester bundles, replacements scored ({:.1} s, {} tasks and land)",
@@ -4676,7 +4845,7 @@ async fn candidates(ch: &Chan, g: &G<'_>, st: &Arc<State>, log: &dyn Fn(String))
         }
     };
     // then the "upgrade all" rows (score_upgrade_all)
-    for x in upgraded.into_iter().chain(upgraded_all) {
+    for x in upgraded.into_iter().chain(upgraded_all).chain(stacked) {
         add(&mut rows, x);
     }
     let mut bi = builds.into_iter();
@@ -4784,6 +4953,23 @@ fn finish_rows<'r>(g: &G, st: &State, rows: impl Iterator<Item = &'r mut BuyRow>
         if r.key.starts_with("upgrade-all:") {
             r.afford_count = if ok { None } else { afford_count(r, &stock) };
         }
+        if let (Some(t), Some(series)) = (r.ty.clone(), r.series.as_mut()) {
+            for s in series.iter_mut() {
+                let (ok, n, _, _) = afford(g, &s.cost, &stock, &inc);
+                s.afford_now = ok;
+                s.afford_harvests = n;
+            }
+            let fit = r.places.as_ref().map(|p| p.len()).unwrap_or(0);
+            // how many builds the stock pays for (whole units, as the game counts them), at most the spots
+            let one = build_cost(&g.gd, &t);
+            let k = one
+                .iter()
+                .filter(|(_, a)| **a > 0.0)
+                .map(|(r, a)| (((stock.get(r).copied().unwrap_or(0.0) + 1e-9).floor() + 1e-6) / a).floor().max(0.0) as usize)
+                .min()
+                .unwrap_or(fit);
+            r.afford_count = Some(k.min(fit));
+        }
         let mut w = why(g, r);
         if r.kind == "upgrade" {
             if let Some(h) = r.id.and_then(|i| hv.get(&i)) {
@@ -4822,7 +5008,8 @@ async fn relaid(ch: &Chan, g: &G<'_>, st: &Arc<State>, rows: &mut [BuyRow], resu
     let has = |r: &BuyRow| r.rough != Some(true) && results.get(&r.key).map(|x| x.check.is_some() && x.sum.is_some()).unwrap_or(false);
     // a row that dismantles (a replacement or a swap, #101) keeps today's gain: its control (the purchase taken out) would
     // keep the dismantle, a town the base cannot reach without buying
-    let dis = |r: &BuyRow| r.dismantles() || r.dismantles.as_ref().is_some_and(|d| !d.is_empty());
+    // nor a "Buy N" row: its N is the player's, each N a town of its own
+    let dis = |r: &BuyRow| r.dismantles() || r.dismantles.as_ref().is_some_and(|d| !d.is_empty()) || r.kind == "stack";
     let mut sel: Vec<usize> = ranked_idx(rows, false).into_iter().filter(|&i| has(&rows[i]) && !dis(&rows[i])).take(o.top).collect();
     let mut more: Vec<usize> = (0..rows.len())
         .filter(|&i| {
@@ -5126,7 +5313,8 @@ async fn relaid(ch: &Chan, g: &G<'_>, st: &Arc<State>, rows: &mut [BuyRow], resu
 const STEP_ORDER_MS: f64 = 300.0;
 
 async fn order(ch: &Chan, g: &G<'_>, st0: &Arc<State>, rows: &[BuyRow], results: &IndexMap<String, BuyResult>, steps: usize) -> Vec<BuyStep> {
-    let pool: Vec<BuyRow> = ranked_idx(rows, false).into_iter().take(POOL).map(|i| rows[i].clone()).collect();
+    // never a "Buy N" row (its N is the player's: no step of the order, the first included)
+    let pool: Vec<BuyRow> = ranked_idx(rows, false).into_iter().filter(|&i| rows[i].kind != "stack").take(POOL).map(|i| rows[i].clone()).collect();
     let mut st = st0.clone();
     let mut stock: IndexMap<String, f64> = IndexMap::new();
     // crystals in hand count too (no income: a crystal cost waits on the stock alone), or a crystal price is never met
@@ -6809,6 +6997,87 @@ mod tests {
             let v = r.value.unwrap();
             assert!((v - gain - alone - a.base.value).abs() < 1e-6 * a.base.value.abs().max(1.0), "{}: {} - {} - {} != base {}", r.key, v, gain, alone, a.base.value);
         }
+    }
+
+    #[test]
+    fn stack_ns_are_every_n_to_10_then_steps_and_the_most() {
+        assert_eq!(stack_ns(0), Vec::<usize>::new());
+        assert_eq!(stack_ns(3), vec![1, 2, 3]);
+        assert_eq!(stack_ns(10), (1..=10).collect::<Vec<_>>());
+        assert_eq!(stack_ns(27), vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 25, 27]);
+        assert_eq!(stack_ns(130), vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 25, 30, 40, 50, 60, 80, 120, 130]);
+    }
+
+    #[test]
+    fn buy_n_scores_each_n_as_a_town_of_its_own() {
+        // "buy X number of Granite / Stone / Wheat ... (available space is the max number)" (5 Dec): every free
+        // spot of the kind, best first and not overlapping; each N a town with the first N built, scored by the check;
+        // cost N builds at the game's price; the row stands for the N that pays back soonest
+        let g = gd();
+        let town = fixture();
+        let opts = BuyNextOpts { aim: AimMode::Human, harvests_per_hour: 1.0, fast: true, ..Default::default() };
+        let f = Fixed::new(g.clone(), &town, &opts);
+        let gg = G::new(&f);
+        let l0 = full_launch(&town, &town.last_harvest.clone().unwrap_or_else(default_launch));
+        let st = base_state(&gg, Vs::new(town.clone()), &l0);
+        let types = resource_tile_types(&gg, &town);
+        assert!(!types.is_empty());
+        let t = types.iter().find(|t| g.bdef(t).map(|d| d.tile_size == Some([1, 1])).unwrap_or(false)).unwrap_or(&types[0]).clone();
+        let (row, res) = score_stack(&gg, &st, &t).expect("a free spot for the kind");
+        let res = res.unwrap();
+        assert_eq!((row.key.as_str(), row.kind.as_str()), (format!("stack:{}", t).as_str(), "stack"));
+        let places = row.places.clone().unwrap();
+        let max = places.len();
+        // every spot on owned land, free, none overlapping another
+        let tiles = tiles_of(&town);
+        let mut used: FxHashSet<i64> = town.buildings.iter().flat_map(|b| b.cells.iter().map(|&(x, y)| tkey(x, y))).collect();
+        for p in &places {
+            for (a, b) in &g.footprint(&t, p[3]).cells {
+                let k = tkey(p[1] + a, p[2] + b);
+                assert!(tiles.contains(&k) && used.insert(k), "{:?}", p);
+            }
+        }
+        let series = row.series.clone().unwrap();
+        assert_eq!(series.iter().map(|s| s.n).collect::<Vec<_>>(), stack_ns(max));
+        let one = build_cost(&g, &t);
+        for s in &series {
+            let mut c = ResourceMap::new();
+            for _ in 0..s.n {
+                add_cost(&mut c, &one);
+            }
+            assert_eq!(s.cost, c, "N {}", s.n);
+            assert_eq!(s.payback_h, if s.gain_h > 0.0 { Some(cost_ge(&gg, &s.cost).max(0.0) / s.gain_h) } else { None });
+        }
+        // N's gain: its own town (the first N spots built) by the check, at the town's launch
+        let last = series.last().unwrap();
+        let mut v = town.clone();
+        for p in &places[..last.n] {
+            add_building(&g, &mut v, &t, p[0], p[1], p[2], p[3], None);
+        }
+        assert_eq!(check(&gg, &Vs::new(v), &st.launch).v - st.check, last.gain_h);
+        // the row: the N that pays back soonest, its town the result's
+        let n = row.count.unwrap();
+        let s = series.iter().find(|s| s.n == n).unwrap();
+        assert_eq!((row.gain_h, row.cost.clone()), (Some(s.gain_h), s.cost.clone()));
+        assert!(series.iter().all(|x| match (x.payback_h, s.payback_h) {
+            (Some(a), Some(b)) => a >= b,
+            (_, None) => x.payback_h.is_none(),
+            (None, Some(_)) => true,
+        }));
+        assert_eq!(res.vs.town.buildings.len(), town.buildings.len() + n);
+        // affordability per N and how many the stock pays for
+        let mut st2 = st.clone();
+        let mut t2 = town.clone();
+        t2.resources = one.iter().map(|(r, a)| (r.clone(), a * 2.5)).collect();
+        st2.town = Arc::new(t2);
+        let mut r2 = row.clone();
+        finish_rows(&gg, &st2, std::iter::once(&mut r2));
+        assert_eq!(r2.afford_count, Some(2.min(max)));
+        for x in r2.series.as_ref().unwrap() {
+            assert_eq!(x.afford_now, x.n <= 2, "N {}", x.n);
+        }
+        // never a step of the order (its N is the player's)
+        assert!(rescore(&gg, &st, &row).is_none());
     }
 
     #[test]

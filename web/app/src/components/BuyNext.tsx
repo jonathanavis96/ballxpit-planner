@@ -5,7 +5,7 @@ import { createPortal } from 'preact/compat';
 import type { BuyDetail, BuyNextProgress, BuyRow, BuyStep, Cell, Cost, MapInfo, Res } from '../engine';
 import type { MarketAdvice } from '../engine/engine-types';
 import { RES, RES_NAME } from '../lib/appdata';
-import { autoPick, buyAll, buyCtx, ownedText, relaidMoves, rowBuy, type Rm, type RowBuy } from '../lib/autobuy';
+import { autoPick, buyAll, buyCtx, ownedText, relaidMoves, rowBuy, stackAt, stackNs, type Rm, type RowBuy } from '../lib/autobuy';
 import { basketClash, groupTitle, landPriced, shortTitle, stockAfter, type BasketEntry } from '../lib/basket';
 import { setDemoStock } from '../lib/autobuyDemo';
 import { nextGives } from '../lib/upgrades';
@@ -123,6 +123,8 @@ export function BuyNextPanel() {
   // the basket (lib/basket, the maintainer 4 Dec): Buy adds a row, its button then reads Added (press again to take it out),
   // and one sheet asks for the lot. Without a helper that can buy, a press opens the sheet that says how to get one.
   const [basket, setBasket] = useState<BasketEntry[]>([]);
+  // "Buy N" rows: the N the player picked, by row (none: the row's own N, the one that pays back soonest)
+  const [stackN, setStackN] = useState<Record<string, number>>({});
   const [info, setInfo] = useState(false);
   // the sheet shows a job the helper took (the basket is then empty); each new sheet is a fresh one (key)
   const [busy, setBusy] = useState(false);
@@ -185,12 +187,17 @@ export function BuyNextPanel() {
   }, [buyAuto.value, ended, s?.town, s?.key, control, running, basket.length, busy, info]);
   const ask: BuyAsk = { entries: priced, relaid, at: ctx.at };
   const clash = priced.length ? basketClash(priced, stock, ctx, map.value, relaid) : null;
-  const item = (r: BuyRow, i: number) => (
-    <BuyItem key={r.key} r={r} i={i} open={open === r.key} onToggle={() => setOpen(open === r.key ? null : r.key)}
-      detail={view?.details[r.key]} waiting={!view} mapInfo={map.value} baseCells={view?.baseCells ?? null}
-      buy={rowBuy(view && !prog && r.rough ? { ...r, rough: false } : r, left, ctx)} added={inBasket.has(r.key)} onBuy={pressRow} owned={ownedText(r, t.buildings)} checking={!!rest && !!r.rough}
-      have={r.type ? t.buildings.filter((b) => b.type === r.type).length : 0} />
-  );
+  const item = (r0: BuyRow, i: number) => {
+    const r = stackAt(r0, stackN[r0.key]);
+    return (
+      <BuyItem key={r.key} r={r} i={i} open={open === r.key} onToggle={() => setOpen(open === r.key ? null : r.key)}
+        detail={r.count === r0.count ? view?.details[r.key] : undefined} waiting={!view} mapInfo={map.value} baseCells={view?.baseCells ?? null}
+        buy={rowBuy(view && !prog && r.rough ? { ...r, rough: false } : r, left, ctx)} added={inBasket.has(r.key)} onBuy={pressRow} owned={ownedText(r, t.buildings)} checking={!!rest && !!r.rough}
+        have={r.type ? t.buildings.filter((b) => b.type === r.type).length : 0}
+        ns={r.kind === 'stack' ? stackNs(r0) : undefined} own={r0.count}
+        onN={(n) => { if (inBasket.has(r.key)) setBasket(basket.filter((e) => e.key !== r.key)); setStackN({ ...stackN, [r.key]: n }); }} />
+    );
+  };
   return (
     <section class="buy" aria-labelledby="buy-h" aria-busy={prog ? 'true' : 'false'}>
       <div class="rec-head">
@@ -312,7 +319,9 @@ function Working({ p, onStop }: { p: BuyNextProgress; onStop: () => void }) {
   );
 }
 
-function BuyItem({ r, i, open, onToggle, detail, waiting, mapInfo, baseCells, buy, added, onBuy, owned, have, checking }: { r: BuyRow; i: number; open: boolean; onToggle: () => void; detail?: BuyDetail; owned: string | null;
+function BuyItem({ r, i, open, onToggle, detail, waiting, mapInfo, baseCells, buy, added, onBuy, owned, have, checking, ns, own, onN }: { r: BuyRow; i: number; open: boolean; onToggle: () => void; detail?: BuyDetail; owned: string | null;
+  /** a "Buy N" row: the N it was scored at, its own N, and a pick */
+  ns?: number[]; own?: number; onN?: (n: number) => void;
   /** in the basket: the button reads Added and a press takes it out */
   added: boolean;
   /** hand aim: the row is still being checked closely (out.rest) */
@@ -356,7 +365,18 @@ function BuyItem({ r, i, open, onToggle, detail, waiting, mapInfo, baseCells, bu
         <span class="buy-pay" title="How long it takes to earn back its cost">{r.payback_h == null ? 'never' : r.payback_h <= 0 ? 'at once' : duration(r.payback_h)}<small class="narrow"> to pay back</small></span>
         <span class={`tag ${r.afford_now ? 'tag-afford' : 'tag-short'}`}>{affordText(r)}</span>
       </button>
-      <div class="buy-act">
+      <div class={`buy-act${ns && ns.length > 1 ? ' has-n' : ''}`}>
+        {/* "Buy N": fewer / more, each N a town the engine checked (its cost, gain and payback are that N's) */}
+        {ns && ns.length > 1 && onN && (() => {
+          const k = Math.max(0, ns.indexOf(r.count ?? own ?? ns[0]));
+          return (
+            <span class="buy-n" role="group" aria-label={`How many: ${r.count}`}>
+              <button type="button" class="btn btn-s buy-n-b" disabled={k <= 0} aria-label="Fewer" title={k > 0 ? `${ns[k - 1]}` : undefined} onClick={() => onN(ns[k - 1])}>−</button>
+              <b class="buy-n-v" aria-live="polite">{r.count}</b>
+              <button type="button" class="btn btn-s buy-n-b" disabled={k >= ns.length - 1} aria-label="More" title={k < ns.length - 1 ? `${ns[k + 1]}` : undefined} onClick={() => onN(ns[k + 1])}>+</button>
+            </span>
+          );
+        })()}
         {/* one line: a button that cannot be pressed says why on its face (the whole reason in its tooltip) */}
         {added ? (
           <button type="button" class="btn btn-s btn-added" aria-pressed="true" title="In your basket: press to take it out" onClick={() => onBuy(r, buy)}>
@@ -371,6 +391,7 @@ function BuyItem({ r, i, open, onToggle, detail, waiting, mapInfo, baseCells, bu
       {targets && (targets.chunk || targets.ids.length > 0 || targets.cells.length > 0) && typeof document !== 'undefined' && createPortal(
         <Locator m={mapInfo!} t={targets} el={locEl} place={() => placeLocator(locEl.current, pt.current, rowEl.current)} />, document.body)}
       {open && !detail && waiting && <p class="hint buy-detail">The before and after view comes when the run ends or you press Stop.</p>}
+      {open && !detail && !waiting && r.kind === 'stack' && <p class="hint buy-detail">The before and after view is for {own}, the number that pays back soonest.</p>}
       {open && detail && <div id={id} class="buy-detail"><Detail r={r} d={detail} mapInfo={mapInfo} baseCells={baseCells} /></div>}
     </li>
   );

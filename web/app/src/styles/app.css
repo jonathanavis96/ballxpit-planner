@@ -1097,6 +1097,11 @@ span.guide-tag { font: 600 var(--t-xs) / 1 var(--f-label); color: var(--gold-2);
 .buy-no { min-width: 0; }
 .buy-no:disabled { opacity: 1; background: transparent; border-color: rgba(233, 120, 75, 0.35); }
 .buy-act-why.is-ok { color: var(--bone-3); }
+/* "Buy N": fewer / N / more above the row's button, in its column */
+.buy-act.has-n { gap: 4px; }
+.buy-n { display: grid; grid-template-columns: 1.9em 1fr 1.9em; align-items: center; gap: 2px; }
+.buy-act .buy-n-b { min-height: 26px; padding: 0; font: 700 var(--t-s) / 1 var(--f-label); }
+.buy-n-v { font: 700 var(--t-s) / 1 var(--f-label); color: var(--gold-2); font-variant-numeric: tabular-nums; }
 .buy-head { margin-right: calc(8.5em + 1px); width: auto !important; }
 .buy-head-acts { display: flex; gap: var(--s2); align-items: center; margin-left: auto; }
 .buy-all { gap: 6px; }
