@@ -589,13 +589,14 @@ pub fn named_types(pool: &[&str], slots: usize, gains: &FxHashMap<Vec<u8>, f64>,
 
 /// The card names at most this many of a guide's types.
 pub const SHOWN_MAX: usize = 3;
-/// The card's guide stops naming types once the rest, picked in the worst way, costs less than this share of the guide's
-/// chance and expected gain ("take Stone Master or Sprinter"; past them, anything).
+/// The card's guide stops naming types once the rest, picked at random, costs less than this share of the guide's
+/// chance and expected gain ("take Stone Master, else Sprinter"; past them, anything).
 pub const SHOWN_TOL: f64 = 0.05;
 
 /// The guide's chance of reaching G (`by_gain` false) or its expected gain (chance x gain at the end, `by_gain` true)
-/// when only `order[..k]` is followed and every pick between two other types goes the worst way for that measure.
-pub fn worst_rest(pool: &[&str], slots: usize, gains: &FxHashMap<Vec<u8>, f64>, g: f64, order: &[usize], k: usize, by_gain: bool) -> f64 {
+/// when only `order[..k]` is followed and a pick between two other types is either of them, 50/50: what "anything"
+/// means on the card (director, 5 Dec; it was the worse of the two, which left most cards ending in "...").
+pub fn random_rest(pool: &[&str], slots: usize, gains: &FxHashMap<Vec<u8>, f64>, g: f64, order: &[usize], k: usize, by_gain: bool) -> f64 {
     let n = pool.len();
     let once: Vec<bool> = pool.iter().map(|t| ONCE.contains(t)).collect();
     let mut rank = vec![usize::MAX; n];
@@ -632,7 +633,7 @@ pub fn worst_rest(pool: &[&str], slots: usize, gains: &FxHashMap<Vec<u8>, f64>, 
                 for a in 0..m {
                     for b in a + 1..m {
                         let (ra, rb) = (rank[av[a]], rank[av[b]]);
-                        t += if ra == usize::MAX && rb == usize::MAX { kids[a].min(kids[b]) } else if ra < rb { kids[a] } else { kids[b] };
+                        t += if ra == usize::MAX && rb == usize::MAX { 0.5 * (kids[a] + kids[b]) } else if ra < rb { kids[a] } else { kids[b] };
                     }
                 }
                 t / ((m * (m - 1) / 2) as f64)
@@ -646,15 +647,15 @@ pub fn worst_rest(pool: &[&str], slots: usize, gains: &FxHashMap<Vec<u8>, f64>, 
 }
 
 /// How many of the guide's first types the card names: the fewest (at most SHOWN_MAX and at most `named`) whose rest,
-/// picked in the worst way, keeps the chance and the expected gain within SHOWN_TOL of following all of `order`; and
+/// picked at random, keeps the chance and the expected gain within SHOWN_TOL of following all of `order`; and
 /// whether that many are enough. Not enough (the first SHOWN_MAX fail the check, e.g. four once-only types all needed):
 /// the card names the first SHOWN_MAX and says the order goes on ("take A, B, C, ..."), the whole guide in its hover.
 pub fn shown_types(pool: &[&str], slots: usize, gains: &FxHashMap<Vec<u8>, f64>, g: f64, order: &[usize], named: usize) -> (usize, bool) {
-    let full = (worst_rest(pool, slots, gains, g, order, order.len(), false), worst_rest(pool, slots, gains, g, order, order.len(), true));
+    let full = (random_rest(pool, slots, gains, g, order, order.len(), false), random_rest(pool, slots, gains, g, order, order.len(), true));
     let ok = |k: usize| {
         k >= named
-            || (worst_rest(pool, slots, gains, g, order, k, false) >= full.0 * (1.0 - SHOWN_TOL)
-                && worst_rest(pool, slots, gains, g, order, k, true) >= full.1 * (1.0 - SHOWN_TOL))
+            || (random_rest(pool, slots, gains, g, order, k, false) >= full.0 * (1.0 - SHOWN_TOL)
+                && random_rest(pool, slots, gains, g, order, k, true) >= full.1 * (1.0 - SHOWN_TOL))
     };
     match (0..=named.min(SHOWN_MAX)).find(|&k| ok(k)) {
         Some(k) => (k, true),
@@ -1320,19 +1321,20 @@ mod tests {
     #[test]
     fn card_names_only_the_types_that_carry_the_value() {
         // "until it has Gold Digger": the guide names Gold Digger and 5 once-only types (0.4131); taking Gold Digger and
-        // anything else, picked the worst way, still reaches 0.3983 (within 5 %; an independent Python recursion, 5 Dec:
-        // above 1 - (11/13)^3 = 0.3942, since two once-only types offered together still shrink the pool): the card says
-        // "take Gold Digger"
+        // anything else, either of two others at random, reaches 0.4056 (within 5 %; an independent Python recursion,
+        // 5 Dec, which gives 0.3983 for the worse of the two, the rule before): the card says "take Gold Digger"
         let (pool, gains, gd) = juggler();
         let (order, r, named) = guide(&pool, 3, &gains, 200.0, 0.0);
         assert_eq!(named, 6);
-        let full = worst_rest(&pool, 3, &gains, 200.0, &order, order.len(), false);
+        let full = random_rest(&pool, 3, &gains, 200.0, &order, order.len(), false);
         assert!((full - r.p).abs() < 1e-12, "{full} {}", r.p);
-        let one = worst_rest(&pool, 3, &gains, 200.0, &order, 1, false);
-        assert!((one - 0.3982910232237828).abs() < 1e-12, "{one}");
+        let one = random_rest(&pool, 3, &gains, 200.0, &order, 1, false);
+        assert!((one - 0.4056150470721475).abs() < 1e-12, "{one}");
         assert_eq!(shown_types(&pool, 3, &gains, 200.0, &order, named), (1, true));
-        // naming nothing loses the chance (any picks: Gold Digger skipped whenever it can be)
-        assert!(worst_rest(&pool, 3, &gains, 200.0, &order, 0, false) < 0.5 * r.p);
+        // naming nothing loses about half the chance (every pick at random: 0.2203, the same Python recursion)
+        let none = random_rest(&pool, 3, &gains, 200.0, &order, 0, false);
+        assert!((none - 0.2203075934584809).abs() < 1e-12, "{none}");
+        assert!(none < r.p * (1.0 - SHOWN_TOL));
         // two types both needed: both named, never more than SHOWN_MAX
         let hs = pool.iter().position(|t| *t == "kHarvestSpeed").unwrap();
         let gains2: FxHashMap<Vec<u8>, f64> = outcomes(&pool, 3)
@@ -1346,8 +1348,9 @@ mod tests {
         let flat: FxHashMap<Vec<u8>, f64> = outcomes(&pool, 3).into_iter().map(|o| (o, 100.0)).collect();
         let (order, _, named) = guide(&pool, 3, &flat, 100.0, 0.0);
         assert_eq!(shown_types(&pool, 3, &flat, 100.0, &order, named), (0, true));
-        // Codex's case (PR #300): four picks needing four once-only types at once; with three named the worst picking
-        // never takes the fourth (chance 0), so three names are not enough and the card says the order goes on
+        // Codex's case (PR #300): four picks needing four once-only types at once; with three named the fourth is taken only
+        // when a random pick between two others lands on it, far under the guide's chance, so three names are not enough
+        // and the card says the order goes on
         let need: Vec<usize> = ["kPierceWood", "kPierceStone", "kWheatTime", "kWoodTime"].iter().map(|t| pool.iter().position(|p| p == t).unwrap()).collect();
         let gains4: FxHashMap<Vec<u8>, f64> = outcomes(&pool, 4)
             .into_iter()
@@ -1355,7 +1358,8 @@ mod tests {
             .collect();
         let (order, r, named) = guide(&pool, 4, &gains4, 900.0, 0.0);
         assert!(r.p > 0.0 && named >= 4, "{} {named}", r.p);
-        assert_eq!(worst_rest(&pool, 4, &gains4, 900.0, &order, 3, false), 0.0);
+        let three = random_rest(&pool, 4, &gains4, 900.0, &order, 3, false);
+        assert!(three > 0.0 && three < r.p * (1.0 - SHOWN_TOL), "{three} {}", r.p);
         assert_eq!(shown_types(&pool, 4, &gains4, 900.0, &order, named), (SHOWN_MAX, false));
     }
 
