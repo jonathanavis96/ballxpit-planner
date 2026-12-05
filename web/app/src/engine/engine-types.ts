@@ -657,6 +657,9 @@ export interface MarketAdvice {
   /** Resources the full plan keeps that the shopping list alone would have sold: how many it keeps, how many more the
    *  plan needs than the stock, gold a unit buys at / sells for, and whether gold buys it for the plan. */
   kept?: MarketKept[];
+  /** Per resource, the units kept for what you buy next and the full plan (the sales above leave them): "Sell all
+   *  stone" sells only the stock past it. */
+  keep?: Record<string, number>;
   /** What a unit is counted as (economy.rs market_sustained): per resource, the town's income a day, the day's orders
    *  that pay the most for it, and the gold a unit of it then earns. */
   daily?: Record<string, { units: number; orders: number[]; price: number | null }>;

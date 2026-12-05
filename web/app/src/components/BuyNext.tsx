@@ -54,13 +54,15 @@ function dailyNote(m: MarketAdvice | null | undefined): string | null {
 }
 
 /** The Market: upgrade it first when that pays, then the sales that pay (MarketAdvice), and "Sell all stone" (the maintainer,
- *  5 Dec): the whole stock in one go through the helper, its gold shown by the helper's check before anything is written. */
+ *  5 Dec): the stock past what the box keeps for what you buy next and the full plan (director, 5 Dec: never sell what the
+ *  plan still needs), in one go through the helper, its gold shown by the helper's check before anything is written. */
 function MarketTip({ m, stone, onSell }: { m: MarketAdvice; stone: number; onSell: () => void }) {
   const sales = m.sales.filter((s) => s.pays);
   const kept = m.kept ?? [];
-  if (!sales.length && !kept.length && stone < 1) return null;
-  // what the full plan keeps of the stone (buynext.rs market_advice): the button still sells it all, as asked
-  const stoneKeep = m.kept?.find((k) => k.res === 'kStone')?.keep ?? m.sales.find((x) => x.res === 'kStone' && x.keep_for === 'plan')?.keep ?? 0;
+  // what the box keeps of the stone for what you buy next and the full plan (buynext.rs market_advice): never sold
+  const stoneKeep = Math.min(stone, m.keep?.kStone ?? 0);
+  const spare = Math.floor(stone - stoneKeep);
+  if (!sales.length && !kept.length && spare < 1) return null;
   const atMax = m.upgrade_first || m.level >= m.max_level;
   const when = m.upgrade_harvests == null ? 'once a harvest hits it' : m.upgrade_harvests === 0 ? 'now' : `in about ${m.upgrade_harvests} harvest${m.upgrade_harvests === 1 ? '' : 's'}`;
   return (
@@ -75,10 +77,10 @@ function MarketTip({ m, stone, onSell }: { m: MarketAdvice; stone: number; onSel
         ))}
         {kept.map((k) => <li key={`keep:${k.res}`}>{keptText(k)}</li>)}
       </ol>
-      {stone >= 1 && (
+      {spare >= 1 && (
         <p class="buy-sell">
-          <button type="button" class="btn btn-s btn-buy" title="Sell every unit of stone you have, in the game's own orders (biggest first, each at the price before it). The helper shows the gold before you confirm." onClick={onSell}>Sell all {num(stone)} stone</button>
-          {stoneKeep >= 1 && <small> Your full plan still needs {num(Math.min(stoneKeep, stone))} of it: selling that too, it is bought back later.</small>}
+          <button type="button" class="btn btn-s btn-buy" title="Sell the stone your full plan does not need, in the game's own orders (biggest first, each at the price before it). The helper shows the gold before you confirm." onClick={onSell}>{stoneKeep >= 1 ? `Sell ${num(spare)} spare stone` : `Sell all ${num(spare)} stone`}</button>
+          {stoneKeep >= 1 && <small> Keeps {num(stoneKeep)} for what you buy next and your full plan.</small>}
         </p>
       )}
     </div>
@@ -181,10 +183,10 @@ export function BuyNextPanel() {
   const pressSell = () => {
     setAutoGo(false);
     if (control !== 'ready') { setBusy(false); setInfo(true); setSheet((n) => n + 1); return; }
-    const s = sellAll('kStone', stock, !!out?.market_advice);
+    const s = sellAll('kStone', stock, !!out?.market_advice, out?.market_advice?.keep?.kStone ?? 0);
     if (!s.ok) return;
     fresh();
-    setBasket([{ key: '*sell-kStone', title: `Sell all ${num(s.qty)} stone`, items: [s.item], moves: [], cost: { kStone: s.qty },
+    setBasket([{ key: '*sell-kStone', title: `Sell ${num(s.qty)} stone`, items: [s.item], moves: [], cost: { kStone: s.qty },
       note: 'The Market prices each order at the price before it; the biggest orders go first. The gold is the helper\'s count before you confirm.' }]);
   };
   const closeSheet = () => { setBasket([]); setBusy(false); setInfo(false); setAutoGo(false); autoFrom.current = null; };

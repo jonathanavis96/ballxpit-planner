@@ -149,6 +149,9 @@ describe('Sell all stone', () => {
     expect(sellAll('kStone', { kStone: 7009.6 }, true)).toEqual({ ok: true, qty: 7009, item: { kind: 'sell', res: 'kStone', qty: 7009 } });
     expect(sellAll('kStone', { kStone: 0 }, true)).toEqual({ ok: false, why: 'no stone to sell' });
     expect(sellAll('kStone', { kStone: 50 }, false)).toEqual({ ok: false, why: 'no Market in your town' });
+    // the Market box's keep (what the plan still needs) is never sold: 17,850 stone, 6,959 kept -> 10,891 (his 13:54 save)
+    expect(sellAll('kStone', { kStone: 17850 }, true, 6959)).toEqual({ ok: true, qty: 10891, item: { kind: 'sell', res: 'kStone', qty: 10891 } });
+    expect(sellAll('kStone', { kStone: 5000 }, true, 6959)).toEqual({ ok: false, why: 'your full plan needs all your stone' });
   });
   it('in the sheet\'s words', () => {
     expect(itemText({ kind: 'sell', res: 'kStone', qty: 7009 })).toBe('Sell 7,009 stone at the Market');

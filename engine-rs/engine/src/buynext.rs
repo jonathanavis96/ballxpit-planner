@@ -6035,6 +6035,8 @@ fn market_advice(g: &G, now: &State, town: &Town) -> Option<Value> {
     }
     let mut sales = Vec::new();
     let mut kept = Vec::new();
+    // {resource: units kept} for what you buy next and the full plan: the "Sell all" button sells only past it
+    let mut keeps = Map::new();
     let mut extra = 0.0;
     // the full plan (values by need): its stock is the town's, at the town's income now (as out.plan's hours)
     let plan = plan_of(g).map(|p| {
@@ -6052,6 +6054,7 @@ fn market_advice(g: &G, now: &State, town: &Town) -> Option<Value> {
             None => 0.0,
         };
         let keep = keep_next.max(keep_plan);
+        keeps.insert(r.to_string(), json!(keep.min(have).max(0.0).ceil()));
         let gold_buys = plan.as_ref().is_some_and(|(p, ..)| p.pooled.iter().any(|x| x == r));
         if keep_plan > keep_next && gold_buys && market_order_size(have - keep_next).is_some() {
             // a sale the shopping list alone would allow of what gold buys for the plan: say why it is kept (selling it
@@ -6092,7 +6095,7 @@ fn market_advice(g: &G, now: &State, town: &Town) -> Option<Value> {
                 "upgrade_bp": up_bp, "hits_per_harvest": hits,
                 "upgrade_harvests": if up_bp == 0.0 { json!(0) } else if hits > 0.0 { json!((up_bp / hits).ceil()) } else { Value::Null },
                 "upgrade_first": upgrade_first, "upgrade_adds": extra,
-                "gold_by": why.gold_by, "sales": sales, "kept": kept,
+                "gold_by": why.gold_by, "sales": sales, "kept": kept, "keep": keeps,
                 // what a unit is counted as (economy::market_sustained): the town's income a day and the day's orders
                 "harvests_a_day": g.opts.rules.harvests_per_day.filter(|h| h.is_finite() && *h > 0.0).or_else(|| crate::economy::harvests_per_day(town)),
                 "harvests_a_day_from": if g.opts.rules.harvests_per_day.filter(|h| h.is_finite() && *h > 0.0).is_some() { "recent" } else { "lifetime" },

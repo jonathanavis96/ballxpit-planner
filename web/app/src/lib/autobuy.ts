@@ -468,11 +468,15 @@ export function autoPick(ranked: readonly BuyRow[], stock: Rm, ctx: BuyCtx): Aut
   return { ok: true, row: r, buy };
 }
 
-/** "Sell all stone" (5 Dec): the whole stock of a resource in one sale at the Market, or why not. */
-export function sellAll(res: string, stock: Rm, market: boolean): { ok: true; item: BuyItem; qty: number } | { ok: false; why: string } {
+/** "Sell all stone" (5 Dec): the stock of a resource in one sale at the Market, or why not. `keep`: the units
+ *  the Market box keeps for what you buy next and the full plan (MarketAdvice.keep; director, 5 Dec: never sell what the
+ *  plan still needs, or gold buys it back dearer): only the stock past it is sold. */
+export function sellAll(res: string, stock: Rm, market: boolean, keep = 0): { ok: true; item: BuyItem; qty: number } | { ok: false; why: string } {
   if (!market) return { ok: false, why: 'no Market in your town' };
-  const qty = Math.floor((stock[res] ?? 0) + 1e-9);
-  if (qty < 1) return { ok: false, why: `no ${NAME[res] ?? res} to sell` };
+  const have = Math.floor((stock[res] ?? 0) + 1e-9);
+  if (have < 1) return { ok: false, why: `no ${NAME[res] ?? res} to sell` };
+  const qty = Math.floor(have - Math.max(0, keep) + 1e-9);
+  if (qty < 1) return { ok: false, why: `your full plan needs all your ${NAME[res] ?? res}` };
   return { ok: true, qty, item: { kind: 'sell', res, qty } };
 }
 
