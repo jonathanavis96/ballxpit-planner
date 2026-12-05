@@ -1643,5 +1643,12 @@ span.guide-tag { font: 600 var(--t-xs) / 1 var(--f-label); color: var(--gold-2);
 /* "Sell all stone" in the At the Market box */
 .buy-sell { margin: var(--s2) 0 0; }
 /* "Replace all of a kind": the three rows the maintainer asked for every time, under the ranking */
-.buy-rall { margin-top: var(--s4); }
-.buy-rall h3 { margin: 0 0 var(--s2); font: 700 var(--t-m) / 1.2 var(--f-label); color: var(--bone); }
+.buy-bulk { margin: 0 0 var(--s4); }
+/* one short line each on a narrow screen too: the title, then its cost and gain side by side (no stacked card) */
+@media (max-width: 1100px) {
+  .buy-bulk .buy-main { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: var(--s3); row-gap: 2px; }
+  .buy-bulk .buy-main .rank-no, .buy-bulk .buy-why, .buy-bulk .buy-pay, .buy-bulk .buy-main .tag { display: none; }
+  .buy-bulk .buy-what { flex: 1 1 100%; }
+  .buy-bulk .buy-main > .buy-cost, .buy-bulk .buy-main > .buy-gain { grid-column: auto; }
+}
+.buy-bulk h3 { margin: 0 0 var(--s2); font: 700 var(--t-m) / 1.2 var(--f-label); color: var(--bone); }

@@ -6,6 +6,7 @@ import type { BuyDetail, BuyNextProgress, BuyRow, BuyStep, Cell, Cost, MapInfo, 
 import type { MarketAdvice } from '../engine/engine-types';
 import { RES, RES_NAME } from '../lib/appdata';
 import { autoPick, buyAll, buyCtx, ownedText, relaidMoves, rowBuy, sellAll, stackAt, stackNs, type Rm, type RowBuy } from '../lib/autobuy';
+import { bulkRows, bulkTitle, isBulk } from '../lib/bulk';
 import { addEntry, basketClash, groupTitle, landPriced, shortTitle, stockAfter, type BasketEntry } from '../lib/basket';
 import { setDemoStock } from '../lib/autobuyDemo';
 import { nextGives } from '../lib/upgrades';
@@ -131,6 +132,10 @@ export function BuyNextPanel() {
   // there are none the best rough ones. When it is done: every row (helper aim checks every row closely; with hand aim
   // the rows only scored roughly come last, marked rough, and can be bought like the others)
   const first = (view && !prog) || rest ? rows : close.length ? close : rows.slice(0, STREAM);
+  // "Bulk upgrades" (5 Dec: the bulk rows were hard to find): Replace all, Upgrade all and Buy N of a tile in
+  // their own group near the top, one short line each, and out of the ranked list (lib/bulk). Every one, whatever its rank.
+  const ranked = first.filter((r) => !isBulk(r));
+  const bulk = bulkRows([...rows, ...(out?.unranked ?? [])]);
   // buying it through the helper on the game PC (lib/autobuy): each row's button, Buy all, and the sheet that asks first
   const h = readyHelper.value;
   const control = buyControl(h, helperStatus.value);
@@ -238,12 +243,12 @@ export function BuyNextPanel() {
   }, [buyAuto.value, ended, s?.town, s?.key, control, running, basket.length, busy, info]);
   const ask: BuyAsk = { entries: priced, relaid, at: ctx.at };
   const clash = priced.length ? basketClash(priced, stock, ctx, map.value, relaid) : null;
-  const item = (r0: BuyRow, i: number) => {
+  const item = (r0: BuyRow, i: number, title?: string) => {
     const r = stackAt(r0, stackN[r0.key]);
     return (
       <BuyItem key={r.key} r={r} i={i} open={open === r.key} onToggle={() => setOpen(open === r.key ? null : r.key)}
         detail={r.count === r0.count ? view?.details[r.key] : undefined} waiting={!view} mapInfo={map.value} baseCells={view?.baseCells ?? null}
-        buy={rowBuy(view && !prog && r.rough ? { ...r, rough: false } : r, left, ctx)} added={inBasket.has(r.key)} onBuy={pressRow} owned={ownedText(r, t.buildings)} checking={!!rest && !!r.rough}
+        buy={rowBuy(view && !prog && r.rough ? { ...r, rough: false } : r, left, ctx)} added={inBasket.has(r.key)} onBuy={pressRow} owned={title ?? ownedText(r, t.buildings)} checking={!!rest && !!r.rough}
         have={r.type ? t.buildings.filter((b) => b.type === r.type).length : 0}
         ns={r.kind === 'stack' ? stackNs(r0) : undefined} own={r0.count}
         onN={(n) => { if (inBasket.has(r.key)) setBasket(basket.filter((e) => e.key !== r.key)); setStackN({ ...stackN, [r.key]: n }); }} />
@@ -292,29 +297,24 @@ export function BuyNextPanel() {
       {unchecked.length > 0 && <p class="buy-note" role="note">Scored roughly only, the closer look took too long: {unchecked.join(', ')}.</p>}
       {out && (
         <>
+          {bulk.length > 0 && (
+            <section class="buy-bulk" aria-labelledby="buy-bulk-h">
+              <h3 id="buy-bulk-h">Bulk upgrades</h3>
+              <ol class="buy-rank">{bulk.map((r) => item(r, -1, bulkTitle(stackAt(r, stackN[r.key]).label)))}</ol>
+            </section>
+          )}
           {out.market_advice && <MarketTip m={out.market_advice} stone={Math.floor((stock.kStone ?? 0) + 1e-9)} onSell={pressSell} />}
           {/* no stuck-worker box (5 Dec: his live harvests of that layout had nobody stuck): the engine still
               counts it for the search (out.now.trapped), lib/buynext trapText still words it, the page does not show it */}
-          {first.length ? (
+          {ranked.length ? (
             <>
               <div class="buy-main buy-head" aria-hidden="true">
                 <span /><span>Purchase</span><span>Cost</span><span class="buy-gain">Gain an hour, in gold</span><span class="buy-pay">Pays back in</span><span>Can you buy it?</span>
               </div>
               {rest && <p class="buy-note" role="status">Checking the other {rest.total} closely: {rest.done} done. The list keeps its order until then.</p>}
-              <ol class="buy-rank" onPointerEnter={() => setOverList(true)} onPointerLeave={() => setOverList(false)}>{first.map(item)}</ol>
+              <ol class="buy-rank" onPointerEnter={() => setOverList(true)} onPointerLeave={() => setOverList(false)}>{ranked.map((r, i) => item(r, i))}</ol>
             </>
-          ) : <p class="muted">{prog || view?.stopped ? 'Nothing worth buying found yet.' : 'Nothing you can buy would bring in more right now.'}</p>}
-          {/* "Replace all" (5 Dec): the three every time, whatever their rank, each priced and scored as one purchase */}
-          {(() => {
-            const rall = [...out.rows, ...out.unranked].filter((r) => r.key.startsWith('replace-all:'));
-            if (!rall.length) return null;
-            return (
-              <section class="buy-rall" aria-labelledby="buy-rall-h">
-                <h3 id="buy-rall-h">Replace all of a kind</h3>
-                <ol class="buy-rank">{rall.map((r) => item(r, first.findIndex((x) => x.key === r.key)))}</ol>
-              </section>
-            );
-          })()}
+          ) : bulk.length ? null : <p class="muted">{prog || view?.stopped ? 'Nothing worth buying found yet.' : 'Nothing you can buy would bring in more right now.'}</p>}
           {out.order.length > 0 && <Order key={out.order.map((x) => x.key).join()} steps={out.order} rows={out.rows} details={view?.details ?? null} mapInfo={map.value} baseCells={view?.baseCells ?? null} />}
           {out.unvalued.length > 0 && (
             <details class="buy-more buy-unvalued">
