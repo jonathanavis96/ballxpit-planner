@@ -36,7 +36,7 @@ export interface ForecastRow {
   key: string; label: string;
   /** median and 10-90 % range of the forecast; null when the helper made none for this resource */
   forecast: ForecastRange | null;
-  /** gathered (the save after minus before); null when the job did not read the save back */
+  /** what came in, from actualOf: the harvest's own counter, else the saves' difference; null when the job has neither */
   actual: number | null;
   /** actual minus the forecast's median */
   diff: number | null;
@@ -47,13 +47,57 @@ export interface ForecastRow {
 const isRange = (v: unknown): v is ForecastRange =>
   !!v && typeof v === 'object' && ['median', 'p10', 'p90'].every((k) => typeof (v as Record<string, unknown>)[k] === 'number');
 
-/** Forecast against actual per resource, from a harvest job's result. Empty when the job has neither. */
+/** Where "what came in" is from.
+ *  'counter': the harvest's own gains as the game counts them (BaseMgr.ResourcesGathered, what its summary shows): the
+ *  helper's read as the summary closed (result.harvest_gathered), else the memory trace's last (mem_trace.gathered).
+ *  The game resets it at the launch, so it holds this harvest alone: what the forecast forecasts.
+ *  'saves': the save after minus the save before. That also holds what the town earned before the launch (the load's
+ *  While You Were Gone credit, the town's harvesters while the game was closed): not the harvest alone (job
+ *  20261205-235215: 2,148 wheat in the saves, 564 from the harvest). */
+export type ActualSource = 'counter' | 'saves';
+
+const num = (v: unknown): v is number => typeof v === 'number' && isFinite(v);
+
+/** What came in per resource (keyed kGold, kWheat, ...) and where it is from; null when the job has neither. */
+export function actualOf(job: Job | null): { values: Record<string, number>; source: ActualSource } | null {
+  const r = job?.result;
+  if (!r) return null;
+  const hg = r.harvest_gathered as Record<string, unknown> | undefined;
+  if (hg && RESOURCES.some(({ save }) => num(hg[save]))) {
+    const values: Record<string, number> = {};
+    for (const { save } of RESOURCES) if (num(hg[save])) values[save] = hg[save] as number;
+    return { values, source: 'counter' };
+  }
+  const mg = (r.mem_trace as { gathered?: Record<string, unknown> } | undefined)?.gathered;
+  if (mg && RESOURCES.some(({ key }) => num(mg[key]))) {
+    const values: Record<string, number> = {};
+    for (const { key, save } of RESOURCES) if (num(mg[key])) values[save] = mg[key] as number;
+    return { values, source: 'counter' };
+  }
+  if (r.gathered && RESOURCES.some(({ save }) => num(r.gathered![save]))) return { values: r.gathered, source: 'saves' };
+  return null;
+}
+
+/** What the saves' difference holds beyond the harvest's own counter, per resource (only those above 0): the town's
+ *  earnings before the launch. Empty unless the job has both. */
+export function notFromHarvest(job: Job | null): { key: string; label: string; units: number }[] {
+  const a = actualOf(job);
+  const g = job?.result?.gathered;
+  if (!a || a.source !== 'counter' || !g) return [];
+  return RESOURCES.flatMap(({ key, save, label }) => {
+    const d = num(g[save]) && num(a.values[save]) ? g[save] - a.values[save] : 0;
+    return d > 0 ? [{ key, label, units: d }] : [];
+  });
+}
+
+/** Forecast against what came in per resource, from a harvest job's result (actualOf). Empty when the job has neither. */
 export function forecastVsActual(job: Job | null): ForecastRow[] {
   const r = job?.result;
-  if (!r || (!r.forecast && !r.gathered)) return [];
+  const got = actualOf(job);
+  if (!r || (!r.forecast && !got)) return [];
   return RESOURCES.map(({ key, save, label }) => {
     const f = isRange(r.forecast?.[key]) ? r.forecast![key] as ForecastRange : null;
-    const a = typeof r.gathered?.[save] === 'number' ? r.gathered[save] : null;
+    const a = got && num(got.values[save]) ? got.values[save] : null;
     return { key, label, forecast: f, actual: a, diff: f && a != null ? a - f.median : null,
       inRange: f && a != null ? a >= f.p10 - 1e-9 && a <= f.p90 + 1e-9 : null };
   }).filter((x) => x.forecast || x.actual != null);

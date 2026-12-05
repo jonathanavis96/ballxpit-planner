@@ -49,7 +49,12 @@ class _TempHere:
 
 class _NoWindow:
     """trace_check's `subprocess`, with bxp started without a console window (the .exe has none of its own: every
-    console program it starts would flash one up over the game)."""
+    console program it starts would flash one up over the game), told where this helper's game data is, and with what
+    it writes to stderr kept: a failure then says why (`bxp failed (101): ...` instead of a bare exit status).
+
+    BXP_REPO goes in the child's own environment, never in this process's: a helper that set it in os.environ passed
+    it on to the helper it updated itself to (helper/update.py spawn_exe), whose bxp then looked for gamedata.json in
+    the old helper's unpacked folder, deleted when that one closed (v0.2.52, job 20261205-235215: exit 101)."""
     def __getattr__(self, name):
         return getattr(subprocess, name)
 
@@ -57,6 +62,10 @@ class _NoWindow:
     def run(*a, **k):
         if os.name == "nt":
             k.setdefault("creationflags", 0x08000000)   # CREATE_NO_WINDOW
+        k["env"] = dict(k.get("env") or os.environ, BXP_REPO=ROOT)
+        k.setdefault("stdin", subprocess.DEVNULL)
+        if not k.get("capture_output") and "stderr" not in k:
+            k["stderr"] = subprocess.PIPE
         return subprocess.run(*a, **k)
 
 
@@ -124,7 +133,6 @@ def exact(fix_id, base, bxp=None):
     """trace_check exact on one reference harvest in base: {"w<k>": {"game", "exact", ...}}."""
     tc = _tools()
     load = tc.load   # its folder is a default argument (bound to data/fixtures/harvests when it was defined)
-    os.environ.setdefault("BXP_REPO", ROOT)   # where bxp reads the game data (helper/engine.py env)
     with _patched(tc, FIX=base, RUST_BIN=bxp or bxp_path(), load=lambda hid, base=base: load(hid, base),
                   subprocess=_NoWindow(), tempfile=_TempHere(base)), contextlib.redirect_stdout(io.StringIO()):
         return tc.exact_workers(fix_id)
@@ -135,7 +143,6 @@ def gold(fix_id, base, bxp=None):
     Mine rolls (read from the generator when the trace has its R lines), next to the game's; None without workers."""
     tc = _tools()
     load = tc.load
-    os.environ.setdefault("BXP_REPO", ROOT)
     with _patched(tc, FIX=base, RUST_BIN=bxp or bxp_path(), load=lambda hid, base=base: load(hid, base),
                   subprocess=_NoWindow(), tempfile=_TempHere(base)), contextlib.redirect_stdout(io.StringIO()):
         return tc.replay_gold(tc.load(fix_id))
@@ -158,6 +165,16 @@ def check(job_dir, job_id, result, bxp=None):
         return _check(job_dir, job_id, result, bxp)
 
 
+def _why(e):
+    """An exception as the job's result says it; for bxp, its exit status and the last of what it wrote to stderr (a
+    Rust panic's message), not the whole command line."""
+    if isinstance(e, subprocess.CalledProcessError) and e.cmd and "bxp" in os.path.basename(str(e.cmd[0])).lower():
+        err = e.stderr.decode(errors="replace") if isinstance(e.stderr, bytes) else (e.stderr or "")
+        err = " ".join(err.split())[-400:]
+        return f"bxp {e.cmd[1] if len(e.cmd) > 1 else ''} failed ({e.returncode}): {err or 'no message'}"
+    return f"{type(e).__name__}: {e}"
+
+
 def _check(job_dir, job_id, result, bxp):
     t0 = time.monotonic()
     need = [f for f in ("save-before.yankai", "save-after.yankai", "memtrace.csv")
@@ -175,11 +192,11 @@ def _check(job_dir, job_id, result, bxp):
             if g:
                 out["gold"] = g
         except Exception as e:
-            out["gold_error"] = f"{type(e).__name__}: {e}"
+            out["gold_error"] = _why(e)
     except SystemExit as e:   # trace_check stops with sys.exit on a missing engine or an older bxp
         return {"error": str(e.code if e.code is not None else e)}
     except Exception as e:
-        return {"error": f"{type(e).__name__}: {e}"}
+        return {"error": _why(e)}
     out["secs"] = round(time.monotonic() - t0, 1)
     return out
 

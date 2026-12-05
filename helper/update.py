@@ -153,8 +153,9 @@ def http_get(url, etag=None, timeout=20):
 def spawn_exe(exe, args, env, new_console=True):
     """Start the new helper in a console of its own (this one's closes when it exits), so its window or its token and
     Ctrl+C stay on screen. PYINSTALLER_RESET_ENVIRONMENT makes a one-file build start as a fresh program instead of
-    taking over this one's unpacked files."""
-    env = dict(env, PYINSTALLER_RESET_ENVIRONMENT="1")
+    taking over this one's unpacked files. BXP_REPO is this helper's own (its unpacked folder, deleted when it exits):
+    never handed on (v0.2.51 -> v0.2.52: the new helper's replay check looked for the game data there, exit 101)."""
+    env = {k: v for k, v in dict(env, PYINSTALLER_RESET_ENVIRONMENT="1").items() if k != "BXP_REPO"}
     flags = subprocess.CREATE_NEW_CONSOLE if os.name == "nt" else 0
     return subprocess.Popen([exe] + list(args), env=env, cwd=os.path.dirname(exe), creationflags=flags,
                             close_fds=True)

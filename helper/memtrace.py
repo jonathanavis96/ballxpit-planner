@@ -49,10 +49,23 @@ def probe(h):
 
 
 def clock(h):
-    """The game's harvest clock alone: {"remaining_secs", "game_dt", "base_state", "read_ms"} (the probe's clock_only: no
-    buildings, balls or transforms; an older agent answers with the whole probe, read the same way)."""
+    """The game's harvest clock alone: {"remaining_secs", "game_dt", "base_state", "read_ms", "gathered"} (the probe's
+    clock_only: no buildings, balls or transforms; an older agent answers with the whole probe, read the same way).
+    "gathered": the harvest's own counters (BaseMgr ResourcesGathered: gold, wheat, wood, stone, gem), None from an agent
+    that does not read them."""
     hd, _ = h.call("mem_probe", layout=layout(), clock_only=True, timeout=10)
-    return {k: hd.get(k) for k in ("remaining_secs", "game_dt", "base_state", "read_ms", "town")}
+    return {k: hd.get(k) for k in ("remaining_secs", "game_dt", "base_state", "read_ms", "town", "gathered", "gathered_why")}
+
+
+SAVE_KEYS = ("kGold", "kWheat", "kWood", "kStone", "kGem")
+
+
+def counter_resources(gathered):
+    """The counters (a list, gold .. gem) keyed as the save's resources (kGold ...), as job.result["gathered"] is; None
+    when there are none."""
+    if not isinstance(gathered, (list, tuple)) or len(gathered) < 4:
+        return None
+    return {k: int(v) for k, v in zip(SAVE_KEYS, gathered)}
 
 
 def probe_positions(lines):

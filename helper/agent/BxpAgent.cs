@@ -1614,6 +1614,24 @@ public static class BxpAgent {
     r["game_time"] = F(tb, L("TimeMgr_gameTime")); r["game_dt"] = F(tb, L("TimeMgr_gameDeltaTime"));
     r["game_fixed_dt"] = F(tb, L("TimeMgr_gameFixedDeltaTime"));
     if (MemL.ContainsKey("TimeMgr_physicsTime")) r["physics_time_bits"] = I(tb, L("TimeMgr_physicsTime"));
+    // the harvest's own counters (ResourcesGathered, Cost.Num int[5]: gold, wheat, wood, stone, gem), as the trace's F
+    // lines read them: reset at the launch, so the load's idle earnings are not in them (helper/harvest.py
+    // _read_counter, at the summary's Cool click)
+    // never in the way of the clock: a failed read leaves "gathered" out and says why
+    if (MemL.ContainsKey("BaseMgr_ResourcesGathered") && MemL.ContainsKey("Cost_Num")) {
+      try {
+        var gath = new List<int>();
+        long cost = P(bb, L("BaseMgr_ResourcesGathered"));
+        if (cost != 0) {
+          long arr = P(MemRead(cost + L("Cost_Num"), 8), 0);
+          if (arr != 0) {
+            int ng = Math.Min(8, I(MemRead(arr + L("arr_len"), 4), 0));
+            if (ng > 0) { var gb = MemRead(arr + L("arr_items"), 4 * ng); for (int i = 0; i < ng; i++) gath.Add(I(gb, 4 * i)); }
+          }
+        }
+        r["gathered"] = gath;
+      } catch (Exception e) { r["gathered_why"] = e.Message; }
+    }
     if (clockOnly) { r["read_ms"] = sw.Elapsed.TotalMilliseconds; return null; }
     long balls = P(bb, L("BaseMgr_ActiveBalls"));
     var bls = balls == 0 ? new long[0] : ListItems(balls, "BallObj");

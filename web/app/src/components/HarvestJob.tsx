@@ -3,7 +3,7 @@
 // sheet's Harvest now card and the top bar's game controls (components/GameControls.tsx).
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { Helper, Job } from '../helper/client';
-import { fmtPct, fmtSecs, forecastVsActual, jobSeconds, oneRun, recordingOf, replayOf } from '../lib/harvestJob';
+import { actualOf, fmtPct, fmtSecs, forecastVsActual, jobSeconds, notFromHarvest, oneRun, recordingOf, replayOf } from '../lib/harvestJob';
 import { helperStatus } from '../state';
 import { currentWords, stepWords } from '../lib/jobWords';
 import { HandsOff } from './HandsOff';
@@ -80,6 +80,8 @@ function Replay({ job }: { job: Job }) {
 /** One harvest job (kind 'harvest' or 'now'): the live steps while it runs, then the result. */
 export function HarvestJob({ h, job, loaded, title }: { h: Helper | null; job: Job; loaded: boolean; title: string }) {
   const rows = forecastVsActual(job);
+  const src = actualOf(job)?.source ?? null;
+  const extra = notFromHarvest(job);
   const one = oneRun(job);
   const failed = job.status === 'failed' ? job.steps.find((s) => s.ok === false) : null;
   const rl = job.result?.recorded_launch;
@@ -95,7 +97,7 @@ export function HarvestJob({ h, job, loaded, title }: { h: Helper | null; job: J
           <h3>Forecast against what came in</h3>
           <div class="hn-table">
             <table class="moves fva">
-              <thead><tr><th scope="col">Resource</th><th scope="col">Forecast</th>{one ? null : <th scope="col">10–90 %</th>}<th scope="col">Actual</th><th scope="col">Difference</th></tr></thead>
+              <thead><tr><th scope="col">Resource</th><th scope="col">Forecast</th>{one ? null : <th scope="col">10–90 %</th>}<th scope="col">{src === 'saves' ? 'Saves after − before' : 'This harvest'}</th><th scope="col">Difference</th></tr></thead>
               <tbody>
                 {rows.map((r) => (
                   <tr key={r.key}>
@@ -112,7 +114,13 @@ export function HarvestJob({ h, job, loaded, title }: { h: Helper | null; job: J
           </div>
           <p class="hint">{one
             ? 'Forecast: the simulator\'s one exact run from the save before the launch, at the aim the helper wrote and the frame time it held.'
-            : 'Forecast: the simulator\'s median over 64 runs from the save before the launch, at the launch the game recorded.'} Actual: the save after the harvest minus the save before.{h?.mock ? ' The demo\'s numbers are made up.' : ''}</p>
+            : 'Forecast: the simulator\'s median over 64 runs from the save before the launch, at the launch the game recorded.'}{' '}
+            {src === 'saves'
+              ? 'Saves after − before: this also counts what the town earned before the launch (While You Were Gone), so it is not the harvest alone.'
+              : 'This harvest: the game\'s own harvest counter, what its summary counts.'}{h?.mock ? ' The demo\'s numbers are made up.' : ''}</p>
+          {extra.length ? (
+            <p class="hint">Not from this harvest, but in the saves: {extra.map((x) => `${x.units.toLocaleString('en')} ${x.label.toLowerCase()}`).join(', ')} the town earned before the launch.</p>
+          ) : null}
         </>
       ) : job.status === 'done' && job.kind !== 'buy' ? <p class="muted">The helper did not report a forecast for this harvest.</p> : null}
       {rl ? <p class="muted">The game recorded the launch {rl.dx_tiles >= 0 ? '+' : '−'}{Math.abs(rl.dx_tiles).toFixed(3)} tile and {rl.dangle >= 0 ? '+' : '−'}{Math.abs(rl.dangle).toFixed(2)}° from the plan.</p> : null}

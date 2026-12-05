@@ -208,14 +208,19 @@ pub fn cmd_forecast(args: &[String]) -> i32 {
         _ => (offline, offline),
     };
     let tick_on = req["town_tick"].as_bool().unwrap_or(true);
-    // one Pack per offline split (the stock and timers at the launch differ); [offline - off_lo] is the given split
+    // the splits a run may draw: only what the game can credit (towntick::creditable: under 125 s, or whole 125-call
+    // steps), the given split always among them. 5 Dec 23:52 (n-20261205-2352): the two-clock range 4835-4888 holds one,
+    // 4875 (125 x 39), the game's own; drawing every second of it moved the workers' path (wood 1098-1218 for 1180).
+    let offs: Vec<i64> = (off_lo..=off_hi).filter(|&o| o == offline || towntick::creditable(o)).collect();
+    let given = offs.iter().position(|&o| o == offline).expect("the given offline split is in its range");
+    // one Pack per offline split (the stock and timers at the launch differ); [given] is the given split
     let mut packs: Vec<hs::Pack> = Vec::new();
     let mut st_given = None;
     let mut took_given = Vec::new();
     // per offline split: the takes of the last ticks before the launch, still in flight to the tally then
     // (towntick::IN_FLIGHT_TICKS), per resource
     let mut late: Vec<[i32; 5]> = Vec::new();
-    for off in off_lo..=off_hi {
+    for &off in &offs {
         let mut st = towntick::TownTimers::from_save(&plan, &l, &town);
         let (took_before, late_takes) = towntick::project_in_flight(&plan, &mut st, secs, off);
         let mut late_off = [0i32; 5];
@@ -237,14 +242,14 @@ pub fn cmd_forecast(args: &[String]) -> i32 {
         }
     }
     let st = st_given.expect("the given offline split is in its range");
-    let p0 = &packs[(offline - off_lo) as usize];
+    let p0 = &packs[given];
     let (lx, [ax, ay]) = super::lxy(&req["launch"]);
     let aim_deg = req["aim_deg"].as_f64().unwrap_or(0.0).abs();
     let runs = req["runs"].as_u64().unwrap_or(64).max(1);
     let seed = req["seed"].as_u64().unwrap_or(1);
     // ensembles: 0 everything varies; 1 only the Gold Mine rolls; 2 only the frame times; 3 only the clock's phase;
     // 4 only the offline split (with a range); 5 only the aim (with aim_deg)
-    let n_off = (off_hi - off_lo + 1) as u64;
+    let n_off = offs.len() as u64;
     let mut rows: Vec<Vec<[[f64; 4]; 5]>> = vec![Vec::new(); 6];
     let mut sc = RunScratch::default();
     // UnityEngine.Random's state at the launch (read from the game, helper/rngread.py): every run's Gold Mine rolls are
@@ -264,7 +269,7 @@ pub fn cmd_forecast(args: &[String]) -> i32 {
             sc.roll_seed = if e == 0 || e == 1 { None } else { Some(seed) };
             sc.tick_phase = known_phase.or(if e == 0 || e == 3 { None } else { Some(0.5) });
             let mut z = s ^ 0x6F66_666C_696E_6521;
-            let pi = if (e == 0 || e == 4) && n_off > 1 { (splitmix(&mut z) % n_off) as usize } else { (offline - off_lo) as usize };
+            let pi = if (e == 0 || e == 4) && n_off > 1 { (splitmix(&mut z) % n_off) as usize } else { given };
             let p = &packs[pi];
             let (rax, ray) = if (e == 0 || e == 5) && aim_deg > 0.0 {
                 let d = (unit(&mut z) * 2.0 - 1.0) * aim_deg.to_radians();
@@ -292,7 +297,7 @@ pub fn cmd_forecast(args: &[String]) -> i32 {
     let edge_on = req["edge_check"].as_bool().unwrap_or(fo.frame_dt.is_some_and(|d| d.is_finite() && d > 0.0)) && aim_deg == 0.0;
     let mut edge: Vec<[[f64; 4]; 5]> = Vec::new();
     if edge_on {
-        let pi = (offline - off_lo) as usize;
+        let pi = given;
         let s = seed.wrapping_mul(100003);
         sc.frame_seed = None;
         sc.roll_seed = None;
@@ -402,10 +407,10 @@ pub fn cmd_forecast(args: &[String]) -> i32 {
                    "tiles": h.reach[0].iter().map(|&j| l[j].id).collect::<Vec<_>>(), "tiles_after_upgrade": h.reach[1].iter().map(|&j| l[j].id).collect::<Vec<_>>(), "timer_at_launch": st.timer[h.i], "took_before_launch": took_given[h.i]})
         })
         .collect();
-    let mut out = json!({"runs": runs, "secs": secs, "offline": offline, "offline_range": [off_lo, off_hi],
+    let mut out = json!({"runs": runs, "secs": secs, "offline": offline, "offline_range": [off_lo, off_hi], "offline_splits": offs.len(),
                          "offline_from": off_from, "offline_fit": timer_fit,
                          "aim_deg": aim_deg, "phase": known_phase, "ticks_before_launch": secs - offline,
-                         "in_flight_at_launch": {"wheat": late[(offline - off_lo) as usize][1], "wood": late[(offline - off_lo) as usize][2], "stone": late[(offline - off_lo) as usize][3]}, "town_tick": p0.tick.is_some(),
+                         "in_flight_at_launch": {"wheat": late[given][1], "wood": late[given][2], "stone": late[given][3]}, "town_tick": p0.tick.is_some(),
                          "harvesters": harv, "keys": Value::Object(keys)});
     if req["raw"].as_bool().unwrap_or(false) {
         let raw: serde_json::Map<String, Value> =
@@ -492,9 +497,11 @@ mod tests {
             assert!(lo <= g && g <= hi, "{k}: the game's {g} is outside the forecast's {lo}-{hi}");
         }
         assert!(got["keys"]["wood"]["why"].to_string().contains("knife edge"), "{}", got["keys"]["wood"]["why"]);
-        // the exact run itself stays the median (what the one exact run gives)
+        // the exact run itself stays the median (what the one exact run gives). 379 / 1110 / 1244 before 6 Dec: the
+        // harvesters stood still through the reload's 11 s offline; with the town's Worker's Guild they run (towntick
+        // idle_scale: n-20261205-2216's harvesters gained all 98 town seconds between its saves, 4 of them offline)
         let m = |k: &str| got["keys"][k]["total"]["median"].as_f64().unwrap();
-        assert_eq!([m("wheat"), m("wood"), m("stone")], [379.0, 1110.0, 1244.0]);
+        assert_eq!([m("wheat"), m("wood"), m("stone")], [375.0, 1109.0, 1244.0]);
     }
 
     /// A launch with an open lane (cycle 78, traced: the game's counters 51 / 55 / 219) is no knife edge, but its path

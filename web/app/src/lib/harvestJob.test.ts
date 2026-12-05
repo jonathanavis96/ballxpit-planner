@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import type { Evaluation, PlanCheck } from '../engine';
 import type { Plan } from '../engine/types';
 import type { Helper, Job } from '../helper/client';
-import { fmtPct, fmtSecs, forecastVsActual, harvestBlocker, harvestPlan, jobSeconds, launched, recordingOf, replayOf } from './harvestJob';
+import { actualOf, fmtPct, fmtSecs, forecastVsActual, harvestBlocker, harvestPlan, jobSeconds, launched, notFromHarvest, recordingOf, replayOf } from './harvestJob';
 import { failureNote } from './jobOutcome';
 
 const LAUNCH = { x_world: 10.125, aim: [0.2, 0.98] as [number, number], angle_deg: 78.5, player_y_world: -1, order: [] };
@@ -48,6 +48,33 @@ describe('forecastVsActual', () => {
       { key: 'wood', label: 'Wood', forecast: { median: 100, p10: 90, p90: 110 }, actual: 95, diff: -5, inRange: true },
       { key: 'stone', label: 'Stone', forecast: null, actual: 12, diff: null, inRange: null },
     ]);
+  });
+  it('compares with the harvest\'s own counter, not the saves (job 20261205-235215)', () => {
+    // the saves' difference holds the load's idle earnings: 2,148 wheat, of which the harvest brought 564
+    const result = {
+      forecast: { wheat: { median: 770, p10: 770, p90: 770 }, wood: { median: 769, p10: 769, p90: 769 } },
+      gathered: { kGold: 1954, kWheat: 2148, kWood: 2060, kStone: 3005, kGem: 0 },
+      harvest_gathered: { kGold: 1454, kWheat: 564, kWood: 1180, kStone: 1635, kGem: 0 },
+    };
+    expect(actualOf(job({ result }))?.source).toBe('counter');
+    const rows = forecastVsActual(job({ result }));
+    expect(rows.map((r) => [r.key, r.actual, r.diff])).toEqual([
+      ['gold', 1454, null], ['wheat', 564, -206], ['wood', 1180, 411], ['stone', 1635, null],
+    ]);
+    expect(notFromHarvest(job({ result }))).toEqual([
+      { key: 'gold', label: 'Gold', units: 500 }, { key: 'wheat', label: 'Wheat', units: 1584 },
+      { key: 'wood', label: 'Wood', units: 880 }, { key: 'stone', label: 'Stone', units: 1370 },
+    ]);
+  });
+  it('takes the memory trace\'s counter from an older helper, else the saves, and says which', () => {
+    const saves = { kGold: 1954, kWheat: 2148, kWood: 2060, kStone: 3005 };
+    const traced = job({ result: { gathered: saves, mem_trace: { gathered: { gold: 1454, wheat: 564, wood: 1180, stone: 1635, gem: 0,
+      before_launch: { gold: 500 } } } } });
+    expect(actualOf(traced)).toEqual({ source: 'counter', values: { kGold: 1454, kWheat: 564, kWood: 1180, kStone: 1635 } });
+    const plain = job({ result: { gathered: saves } });
+    expect(actualOf(plain)).toEqual({ source: 'saves', values: saves });
+    expect(notFromHarvest(plain)).toEqual([]);
+    expect(actualOf(job({ result: { written: true } }))).toBeNull();
   });
   it('is empty for a job with neither (a failed one, an apply)', () => {
     expect(forecastVsActual(null)).toEqual([]);

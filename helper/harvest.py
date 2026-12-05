@@ -1373,6 +1373,8 @@ def _run(game, job, plan, o):
         published, before the looks that follow the click, the memory trace and the recording. Never stops the job: step
         9 reads the save as before when this did not."""
         job.summary_at = getattr(job, "summary_at", None) or time.time()   # the flight's end (helper/steptimes.py)
+        if o.get("clock_read", True):   # the same read-only probe as the harvest clock (off: no memory reads)
+            _read_counter(game, job)
         if getattr(job, "fixed_dt_on", False):
             _fixed_dt_restore(game, job)
         try:
@@ -1398,6 +1400,8 @@ def _run(game, job, plan, o):
         finally:  # the harvest is over (or the job stops): the game's own frame time back before anything else
             if getattr(job, "fixed_dt_on", False):
                 _fixed_dt_restore(game, job)
+        if o.get("clock_read", True) and "harvest_gathered" not in job.result:   # at_cool did not run (a slow summary)
+            _read_counter(game, job)
     except Exception:
         job.log("the summary step failed: keeping the memory trace and the recording anyway")
         try:
@@ -3093,6 +3097,27 @@ def _agent_rec_finish(game, job, o, fetch=True):
     import threading
     job.rec_thread = threading.Thread(target=cut, daemon=True)
     job.rec_thread.start()
+
+
+def _read_counter(game, job):
+    """The harvest's own gains as the game counts them: BaseMgr.ResourcesGathered, read once from memory (read only, the
+    harvest clock's probe) when the summary closes. The game resets it at the launch, so it holds only what this harvest
+    brought in (workers, the town's harvesters, regrowth taken during it), never the load's idle earnings (While You
+    Were Gone) that a difference of the saves includes (job 20261205-235215: the saves gave 2,148 wheat, the harvest
+    564). The forecast is compared with this (the website's Forecast against what came in). Never stops the job."""
+    try:
+        from . import memtrace
+        c = memtrace.clock(game.host)
+    except Exception as e:
+        job.log(f"harvest counter not read ({type(e).__name__}: {e}): the result compares with the saves")
+        return
+    got = memtrace.counter_resources(c.get("gathered"))
+    if got is None:
+        why = c.get("gathered_why") or c.get("town") or "this agent does not read it"
+        job.log(f"harvest counter not read ({why}): the result compares with the saves")
+        return
+    job.result["harvest_gathered"] = got
+    job.log(f"harvest counter (the game's own, this harvest only): {got}")
 
 
 def _replay_check(job):

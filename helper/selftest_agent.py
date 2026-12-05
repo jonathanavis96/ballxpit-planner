@@ -156,6 +156,23 @@ class AgentHarvestTests(DoneRunningMixin, AgentBase, st.HarvestTests):
         self.assertTrue(self.fake.menu_opts, "a Continue after the pause-menu save")
         self.assertEqual([o.get("skip_splash") for o in self.fake.menu_opts], [None] * len(self.fake.menu_opts))
 
+    def test_harvest_counter_read_at_the_summary(self):
+        """The harvest's own gains: the game's counter (BaseMgr.ResourcesGathered) read when the summary closes, which
+        the website compares the forecast with. Not the saves' difference, which holds the load's idle earnings too (job
+        20261205-235215: 2,148 wheat in the saves, 564 from the harvest)."""
+        self.game.host.server.gathered = [1454, 564, 1180, 1635, 0]
+        j = self.harvest()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertEqual(j["result"]["harvest_gathered"],
+                         {"kGold": 1454, "kWheat": 564, "kWood": 1180, "kStone": 1635, "kGem": 0})
+        self.assertIn("gathered", j["result"])   # the saves' difference stays, for the record
+
+    def test_harvest_counter_from_an_older_agent(self):
+        j = self.harvest()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertNotIn("harvest_gathered", j["result"])
+        self.assertTrue(any("harvest counter not read" in ln for ln in j["log"]), j["log"])
+
     def test_harvest_mode_shows_late(self):
         """Harvest mode shows only on the third look after the click: the agent's looks wait for it, one click."""
         self.fake.harvest_click = 3

@@ -109,8 +109,12 @@ export interface Job {
     save_changed?: boolean; restored_files?: string[];
     /** harvest: the simulator's forecast from the save before the launch, at the launch the game recorded */
     forecast?: { gold?: ForecastRange; stone?: ForecastRange; wheat?: ForecastRange; wood?: ForecastRange; [k: string]: unknown };
-    /** harvest: resources gathered, the save after minus the save before (kGold, kStone, kWheat, kWood, ...) */
+    /** harvest: resources gathered, the save after minus the save before (kGold, kStone, kWheat, kWood, ...). That
+     *  includes what the town earned before the launch (While You Were Gone): not the harvest alone */
     gathered?: Record<string, number>;
+    /** harvest: the harvest's own gains, the game's counter (BaseMgr.ResourcesGathered) read as the summary closed
+     *  (kGold, kWheat, kWood, kStone, kGem; helper v0.2.53 on) */
+    harvest_gathered?: Record<string, number>;
     /** harvest: the launch the game recorded, against the plan's */
     recorded_launch?: { x_world: number; angle_deg: number; dx_tiles: number; dangle: number };
     /** harvest: the recording, as a path on the helper's PC (relative to its folder) or a URL */

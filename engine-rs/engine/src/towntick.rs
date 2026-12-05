@@ -10,7 +10,18 @@
 //!
 //! A tile below its capacity runs its timer and gains 1 unit at its target (timer back to 0); a full tile's timer
 //! stands still. A harvester's timer runs; at its target it takes min(units, held) from every tile of its resource in
-//! range that holds at least 1. Offline time (the reload's idle credit) regrows tiles; harvesters stand still.
+//! range that holds at least 1.
+//!
+//! Offline time (the reload's idle credit, BuildingMgr.OnSaveLoaded) is not one tick a second: for a gap of `gap` seconds
+//! since the save (at most a day) the load makes up to 125 calls `WorldTimeMgr.AddWorldSeconds(step, isIdle, idleScale)`
+//! of step = max(1, gap / 125) seconds (idle_calls). In each call a resource tile gets AddTaskSecs(step) and every other
+//! building AddTaskSecs(RoundToInt(step x idleScale)), none without a Worker's Guild (idle_scale). AddTaskSecs(n) adds n
+//! to the timer and, once it reaches the target, does one thing (a tile +1 unit, a harvester one visit) and sets the
+//! timer to 0: the overshoot is lost. So 81 minutes closed give a tile at most 125 units of regrowth and one per call,
+//! and with a Worker's Guild the harvesters work through it (5 Dec 23:52, n-20261205-2352: 4,998 s closed, 125 calls of
+//! 39 s, harvesters 27 s each at the level-3 Guild's 0.7; the forecast that had them stand still and every tile regrow a
+//! unit a second missed the stock at the launch on 126 tiles). From 7,500 s with a Guild the load also runs its own
+//! idle-harvest pass first ("Calculating idle harvests"): not modelled.
 
 use crate::economy::{build_model, needs_bp, EconOptsPartial};
 use crate::gamedata::GameData;
@@ -64,6 +75,28 @@ pub struct TickHarv {
     pub tgt: [i32; 2],
     pub reach: [Vec<usize>; 2],
     pub scaffold: bool,
+    /// A house (its resident's ability): BuildingInst.HasActiveTask holds it only while its store has room
+    /// (GetRemainingCapacityForResource > 0, HOUSE_STORE). Its takes go into that store, which the town empties at once
+    /// (scene 2) but which fills up through a reload's offline credit (the main menu): then it stops, timer and all.
+    pub house: bool,
+}
+
+/// A house's store (BuildingUtl.GetResourceCapacity of the resource houses: 100 at every level, data/buildings.json).
+pub const HOUSE_STORE: i32 = 100;
+
+/// A staffed Gatherer's Hut (kIdleLauncher) during a reload's offline credit. In the town it sends its worker out
+/// (gatherer.rs); outside the town scene BuildingInst.AddTaskSecs replays its last run instead: at its target, every
+/// building in its LauncherHitBuildings (the save's launcher_hit_buildings, in order) that holds anything is harvested
+/// once by its worker (BuildingInst.Harvest(worker, isDirect): the worker's take per hit), into the hut's store while it
+/// has room (HOUSE_STORE: with none its task is not active). Not modelled: the replay's cut when the walk between the
+/// hits (over BuildingMgr's speed) passes the hut's harvest length; a run that fitted in the game fits again.
+/// (n-20261205-2352: Granite Slab #206, hit 4 times in the hut's last run, held 0 at the launch.)
+#[derive(Clone, Debug)]
+pub struct TickHut {
+    pub i: usize,
+    pub tgt: i32,
+    /// (layout index, units per hit) of each hit on a resource tile, in the run's order
+    pub hits: Vec<(usize, i32)>,
 }
 
 /// Per layout index: 1 a tile (index into tiles), 2 a harvester (index into harv); the tick runs in index order.
@@ -75,6 +108,54 @@ pub struct IdlePlan {
     pub order: Vec<(u8, usize)>,
     /// Per layout index: the resource of the tile there, -1 when none.
     pub res: Vec<i32>,
+    /// The offline credit's scale for every building but the tiles (idle_scale): 0 without a built Worker's Guild.
+    pub idle_scale: f32,
+    /// Staffed Gatherer's Huts with a last run to replay offline (order kind 3).
+    pub huts: Vec<TickHut>,
+}
+
+/// The Worker's Guild's (kIdleManagement) InfoStatBonusAmt by UpgradeLvl, the save's level (data/buildings.json): "Resources
+/// are gathered {bonus}% slower" offline.
+pub const IDLE_BONUS: [i32; 10] = [50, 40, 30, 20, 10, 0, -10, -20, -30, -40];
+
+/// BuildingMgr.OnSaveLoaded's idleScale: (100 - GetStatBonusAmt) x 0.01f of a Worker's Guild that is not a scaffold
+/// (CurState != kScaffold), in f32 as the game computes it; 0 without one (the last one in the save's order wins).
+pub fn idle_scale(l: &[Bld], built: &[bool]) -> f32 {
+    let mut scale = 0.0f32;
+    for (i, b) in l.iter().enumerate() {
+        if built[i] && b.ty == "kIdleManagement" && b.state != "kScaffold" {
+            let lvl = (b.lvl.max(0) as usize).min(IDLE_BONUS.len() - 1);
+            scale = (100 - IDLE_BONUS[lvl]) as f32 * 0.01f32;
+        }
+    }
+    scale
+}
+
+/// The AddWorldSeconds amounts BuildingMgr.OnSaveLoaded passes for `offline` credited seconds: step = max(1, offline / 125),
+/// at most 125 calls, the last one what is left (the game's loop over its gap, which credits step x 125 when the gap is
+/// longer than 125 s: helper/harvest.py idle_credit).
+pub fn idle_calls(offline: i64) -> Vec<i64> {
+    let mut out = Vec::new();
+    let offline = offline.min(86400);   // the load credits at most a day (helper/harvest.py IDLE_CAP)
+    let step = (offline / 125).max(1);
+    let mut left = offline;
+    while left > 0 && out.len() < 125 {
+        let a = step.min(left);
+        out.push(a);
+        left -= a;
+    }
+    out
+}
+
+/// Whether a load can credit exactly `offline` seconds (helper/harvest.py idle_credit): a gap under 125 s is credited
+/// whole, a longer one in 125 calls of gap / 125 s, so only whole multiples of 125 (at most a day).
+pub fn creditable(offline: i64) -> bool {
+    (0..125).contains(&offline) || (offline > 0 && offline % 125 == 0 && offline <= 86400)
+}
+
+/// Mathf.RoundToInt of an f32 (Math.Round: halves to even).
+fn round_to_int(x: f32) -> i32 {
+    (x as f64).round_ties_even() as i32
 }
 
 impl IdlePlan {
@@ -163,7 +244,8 @@ pub fn idle_plan(gd: &GameData, l: &[Bld], town: &Town, stage: Option<&[bool]>, 
                 let (a, b) = (lv(0), lv(1));
                 if a.1 > 0 || b.1 > 0 {
                     let res = if a.1 > 0 { a.0 } else { b.0 };
-                    harv.push(TickHarv { i, res, units: [a.1, b.1], tgt: [a.2, b.2], reach: [reach(l), reach(&l1)], scaffold: l[i].state == "kScaffold" });
+                    harv.push(TickHarv { i, res, units: [a.1, b.1], tgt: [a.2, b.2], reach: [reach(l), reach(&l1)], scaffold: l[i].state == "kScaffold",
+                                         house: matches!(s.kind, SrcKind::House) });
                 }
             }
             SrcKind::Regrow => {
@@ -203,8 +285,10 @@ pub fn idle_plan(gd: &GameData, l: &[Bld], town: &Town, stage: Option<&[bool]>, 
         }
         t.boost = list;
     }
+    let huts = huts_of(gd, l, town, &built, &tile_of, &tiles);
     let mut order: Vec<(u8, usize)> = Vec::new();
     let harv_of: BTreeMap<usize, usize> = harv.iter().enumerate().map(|(q, h)| (h.i, q)).collect();
+    let hut_of: BTreeMap<usize, usize> = huts.iter().enumerate().map(|(q, h)| (h.i, q)).collect();
     for i in 0..n {
         if let Some(q) = tile_of[i] {
             order.push((1, q));
@@ -212,12 +296,40 @@ pub fn idle_plan(gd: &GameData, l: &[Bld], town: &Town, stage: Option<&[bool]>, 
         if let Some(&q) = harv_of.get(&i) {
             order.push((2, q));
         }
+        if let Some(&q) = hut_of.get(&i) {
+            order.push((3, q));
+        }
     }
     let mut res = vec![-1; n];
     for t in &tiles {
         res[t.i] = t.res;
     }
-    IdlePlan { n, tiles, harv, order, res }
+    let idle_scale = idle_scale(l, &built);
+    IdlePlan { n, tiles, harv, order, res, idle_scale, huts }
+}
+
+/// The staffed, built Gatherer's Huts whose save holds a last run (TickHut).
+fn huts_of(gd: &GameData, l: &[Bld], town: &Town, built: &[bool], tile_of: &[Option<usize>], tiles: &[TickTile]) -> Vec<TickHut> {
+    let idx: BTreeMap<i64, usize> = l.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
+    let mut out = Vec::new();
+    for (i, b) in l.iter().enumerate() {
+        if !built[i] || b.ty != "kIdleLauncher" || b.state == "kScaffold" {
+            continue;
+        }
+        let Some(tb) = town.buildings.iter().find(|x| x.id == b.id) else { continue };
+        let Some(ch) = tb.worker_char.as_str().filter(|c| !c.is_empty()) else { continue };
+        let raw = town.raw.get("buildings").and_then(|v| v.as_array()).and_then(|a| a.iter().find(|x| x.get("id").and_then(|v| v.as_i64()) == Some(b.id)));
+        let ids: Vec<i64> = raw.and_then(|x| x.get("launcher_hit_buildings")).and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|v| v.as_i64()).collect()).unwrap_or_default();
+        let upg = crate::gatherer::worker_of(town, ch).upg;
+        let hits: Vec<(usize, i32)> = ids.iter().filter_map(|id| idx.get(id).copied())
+            .filter_map(|j| tile_of[j].map(|q| (j, crate::harvest::hit_take(&upg, tiles[q].res)))).collect();
+        if hits.is_empty() {
+            continue;
+        }
+        out.push(TickHut { i, tgt: crate::gatherer::hut_timing(gd, b.lvl).0 as i32, hits });
+    }
+    out
 }
 
 impl TownTimers {
@@ -239,6 +351,9 @@ impl TownTimers {
         for h in &plan.harv {
             st.timer[h.i] = by_id.get(&l[h.i].id).and_then(|b| b.cur_task_secs).map(|v| v as i32).unwrap_or(0);
         }
+        for u in &plan.huts {
+            st.timer[u.i] = by_id.get(&l[u.i].id).and_then(|b| b.cur_task_secs).map(|v| v as i32).unwrap_or(0);
+        }
         st
     }
 }
@@ -251,8 +366,19 @@ pub enum TickEv {
 }
 
 /// One AddTaskSecs(1) over the town, in index order, on `held` and `timer` (per layout index). `lvl1(i)`: building i's
-/// upgrade has completed (its second set of parameters applies). `town`: false offline (harvesters stand still).
+/// upgrade has completed (its second set of parameters applies). `town`: false: the tiles alone (harvesters stand still).
 pub fn tick(plan: &IdlePlan, held: &mut [i32], timer: &mut [i32], town: bool, lvl1: &dyn Fn(usize) -> bool, ev: &mut dyn FnMut(TickEv)) {
+    tick_n(plan, held, timer, 1, if town { Some(1) } else { None }, None, lvl1, ev)
+}
+
+/// One AddWorldSeconds over the town, in index order: AddTaskSecs(tile_secs) on each tile and AddTaskSecs(harv_secs) on
+/// each harvester (None: not called, as offline without a Worker's Guild). Each adds its seconds to the timer and, at the
+/// target, does one thing and sets the timer to 0 (BuildingInst.AddTaskSecs): one unit or one visit a call at most.
+/// `store`: each harvester's own store while the town does not empty it (the reload's offline credit); None: in the town,
+/// emptied at once.
+#[allow(clippy::too_many_arguments)]
+pub fn tick_n(plan: &IdlePlan, held: &mut [i32], timer: &mut [i32], tile_secs: i32, harv_secs: Option<i32>,
+              mut store: Option<&mut [i32]>, lvl1: &dyn Fn(usize) -> bool, ev: &mut dyn FnMut(TickEv)) {
     for &(k, q) in &plan.order {
         if k == 1 {
             let t = &plan.tiles[q];
@@ -262,14 +388,33 @@ pub fn tick(plan: &IdlePlan, held: &mut [i32], timer: &mut [i32], town: bool, lv
             }
             let s = own1 as usize;
             if held[t.i] < t.cap[s] {
-                timer[t.i] += 1;
+                timer[t.i] += tile_secs;
                 if timer[t.i] >= t.target(own1, lvl1) {
                     held[t.i] += 1;
                     timer[t.i] = 0;
                     ev(TickEv::Regrow { tile: t.i, now: held[t.i] });
                 }
             }
-        } else if town {
+        } else if k == 3 {
+            // a hut's offline replay: only outside the town (store given) and with the idle scale (harv_secs)
+            let (Some(hs), Some(st)) = (harv_secs, store.as_deref_mut()) else { continue };
+            let u = &plan.huts[q];
+            if st[u.i] >= HOUSE_STORE {
+                continue;
+            }
+            timer[u.i] += hs;
+            if timer[u.i] >= u.tgt {
+                timer[u.i] = 0;
+                for &(j, amt) in &u.hits {
+                    if held[j] >= 1 {
+                        let a = amt.min(held[j]);
+                        held[j] -= a;
+                        st[u.i] += a.min((HOUSE_STORE - st[u.i]).max(0));   // its store takes what fits
+                        ev(TickEv::Take { h: u.i, tile: j, units: a, left: held[j] });
+                    }
+                }
+            }
+        } else if let Some(hs) = harv_secs {
             let h = &plan.harv[q];
             let own1 = lvl1(h.i);
             if h.scaffold && !own1 {
@@ -279,15 +424,23 @@ pub fn tick(plan: &IdlePlan, held: &mut [i32], timer: &mut [i32], town: bool, lv
             if h.units[s] <= 0 {
                 continue;
             }
-            timer[h.i] += 1;
+            if h.house && store.as_ref().is_some_and(|st| st[h.i] >= HOUSE_STORE) {
+                continue;   // no room: no active task, the timer stands still
+            }
+            timer[h.i] += hs;
             if timer[h.i] >= h.tgt[s] {
                 timer[h.i] = 0;
+                let mut got = 0;
                 for &j in &h.reach[s] {
                     if plan.res_at(j) == h.res && held[j] >= 1 {
                         let a = h.units[s].min(held[j]);
                         held[j] -= a;
+                        got += a;
                         ev(TickEv::Take { h: h.i, tile: j, units: a, left: held[j] });
                     }
+                }
+                if let Some(st) = store.as_deref_mut() {
+                    st[h.i] += got;   // AddResources: no cap; the room is checked before the next visit
                 }
             }
         }
@@ -297,15 +450,22 @@ pub fn tick(plan: &IdlePlan, held: &mut [i32], timer: &mut [i32], town: bool, lv
 /// harvest_sim.project_stock: the state `secs` town seconds after the save, the first `offline` of them offline.
 /// Returns the units each harvester took ([layout index] -> units).
 pub fn project(plan: &IdlePlan, st: &mut TownTimers, secs: i64, offline: i64) -> Vec<i32> {
-    let mut took = vec![0i32; plan.n];
-    for sec in 0..secs.max(0) {
-        tick(plan, &mut st.held, &mut st.timer, sec >= offline, &|_| false, &mut |e| {
+    project_in_flight(plan, st, secs, offline).0
+}
+
+/// The reload's offline credit: OnSaveLoaded's AddWorldSeconds calls (idle_calls) for `offline` seconds, the harvesters
+/// at idle_scale. Adds each harvester's takes to `took`.
+fn offline_credit(plan: &IdlePlan, st: &mut TownTimers, offline: i64, took: &mut [i32]) {
+    // the harvesters' stores (the save's are emptied by the town before it saves: 0), filling at the main menu
+    let mut store = vec![0i32; plan.n];
+    for a in idle_calls(offline) {
+        let hs = if plan.idle_scale > 0.0 { Some(round_to_int(a as f32 * plan.idle_scale)) } else { None };
+        tick_n(plan, &mut st.held, &mut st.timer, a as i32, hs, Some(&mut store), &|_| false, &mut |e| {
             if let TickEv::Take { h, units, .. } = e {
                 took[h] += units;
             }
         });
     }
-    took
 }
 
 /// The last online town ticks before the launch whose takes still count in the harvest's tally. A harvester's take
@@ -325,9 +485,11 @@ pub fn project_in_flight(plan: &IdlePlan, st: &mut TownTimers, secs: i64, offlin
     let mut took = vec![0i32; plan.n];
     let mut late = Vec::new();
     let secs = secs.max(0);
-    for sec in 0..secs {
-        let counts = sec >= offline && sec >= secs - IN_FLIGHT_TICKS;
-        tick(plan, &mut st.held, &mut st.timer, sec >= offline, &|_| false, &mut |e| {
+    let offline = offline.clamp(0, secs);
+    offline_credit(plan, st, offline, &mut took);
+    for sec in offline..secs {
+        let counts = sec >= secs - IN_FLIGHT_TICKS;
+        tick(plan, &mut st.held, &mut st.timer, true, &|_| false, &mut |e| {
             if let TickEv::Take { h, tile, units, .. } = e {
                 took[h] += units;
                 if counts {
@@ -352,6 +514,9 @@ fn world_time(save: &serde_json::Value) -> Option<i64> {
 /// agreeing harvesters, world times or a plausible fit. (3 Dec 15:34: online 41 of 52 s, offline 11, the
 /// split the Farms' ticks in the memory trace gave; 06:40: 67, its fixture said 0.)
 pub fn offline_from_timers(plan: &IdlePlan, l: &[Bld], before: &Town, after: &serde_json::Value, secs: i64) -> Option<(i64, i64, usize, i64)> {
+    if plan.idle_scale > 0.0 {
+        return None;   // with a Worker's Guild the harvesters' timers run offline too: they cannot tell the split
+    }
     let total = world_time(after)? - world_time(&before.raw)?;
     if total < secs || total > 86400 {
         return None;
@@ -553,8 +718,8 @@ mod tests {
     /// A plan of one tile (index 0, wheat, below capacity) and, at index 1, its regrowth booster / at index 2 a Farm.
     fn tiny(scaffold_tile: bool, scaffold_farm: bool) -> IdlePlan {
         let t = TickTile { i: 0, res: 1, tgt: [20, 20], cap: [5, 5], base: [30, 30], boost: vec![(1, [0.5, 1.0])], scaffold: scaffold_tile };
-        let h = TickHarv { i: 2, res: 1, units: [2, 2], tgt: [10, 10], reach: [vec![0], vec![0]], scaffold: scaffold_farm };
-        IdlePlan { n: 3, tiles: vec![t], harv: vec![h], order: vec![(1, 0), (2, 0)], res: vec![1, -1, -1] }
+        let h = TickHarv { i: 2, res: 1, units: [2, 2], tgt: [10, 10], reach: [vec![0], vec![0]], scaffold: scaffold_farm, house: false };
+        IdlePlan { n: 3, tiles: vec![t], harv: vec![h], order: vec![(1, 0), (2, 0)], res: vec![1, -1, -1], idle_scale: 0.0, huts: Vec::new() }
     }
 
     fn regrow_secs(plan: &IdlePlan, lvl1: &dyn Fn(usize) -> bool) -> Option<i32> {
@@ -612,6 +777,21 @@ mod tests {
             let plan = idle_plan(&gd, &l, &town, None, &BTreeMap::new());
             let fit = offline_from_timers(&plan, &l, &town, &after, secs).expect(id);
             assert_eq!(fit.0, want, "{id}: {fit:?}");
+        }
+    }
+
+    /// A load credits a gap under 125 s whole and a longer one in 125 calls (idle_calls): 5 Dec 23:52's 4,998 s closed
+    /// gave 4,875, the only creditable value in its two-clock range 4835-4888.
+    #[test]
+    fn creditable_offline_splits() {
+        assert_eq!(idle_calls(4875).iter().sum::<i64>(), 4875);
+        assert_eq!(idle_calls(200000).iter().sum::<i64>(), 125 * 691);   // a day: 125 calls of 86400 / 125 s
+        assert_eq!((4835..=4888).filter(|&o| creditable(o)).collect::<Vec<_>>(), vec![4875]);
+        assert!(creditable(0) && creditable(13) && creditable(124) && creditable(125) && creditable(250));
+        assert!(!creditable(126) && !creditable(-1) && !creditable(86500));
+        for gap in [1i64, 13, 124, 125, 244, 300, 4998] {
+            let credit = idle_calls((gap / 125).max(1) * 125.min(gap)).iter().sum::<i64>();
+            assert!(creditable(credit), "{gap}: {credit}");
         }
     }
 

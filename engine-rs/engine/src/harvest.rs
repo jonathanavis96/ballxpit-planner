@@ -216,6 +216,16 @@ pub fn res_of_type(t: &str) -> Option<&'static str> {
 fn faster(r: i32) -> &'static str {
     ["", "kFasterWheat", "kFasterWood", "kFasterStone", "kFasterCrystal"][r as usize]
 }
+/// A worker's take per hit on a tile of resource `r` (1 wheat .. 4 crystal): its Faster upgrade's bonus, else 1 (the
+/// harvest's w_fast; the Gatherer's Hut's offline replay, towntick).
+pub fn hit_take(upg: &IndexMap<String, f64>, r: i32) -> i32 {
+    if !(1..=4).contains(&r) {
+        return 1;
+    }
+    let f = faster(r);
+    let fb = hu_bonus(f, upg.get(f).copied().unwrap_or(0.0));
+    if fb != 0.0 && !fb.is_nan() { i32_of(fb) } else { 1 }
+}
 fn master(r: i32) -> Option<&'static str> {
     [None, Some("kWheatTime"), Some("kWoodTime"), Some("kStoneTime"), None][r as usize]
 }

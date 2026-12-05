@@ -495,8 +495,10 @@ def rust_runs(h, seeds, stock, trace=False, frames=None, rolls=None, setup_=None
     case = {"save": save, "tiles": sorted([list(t) for t in field_tiles(field)]),
             "buildings": [{"id": b.id, "type": b.type, "x": b.x, "y": b.y, "rot": b.rot, "lvl": b.lvl, "state": b.state,
                            "planned": bool(b.planned)} for b in L],
-            "order": h["order"], "exclude": [], "stock": [[i, u] for i, u in stock.items()],
+            "order": h["order"], "exclude": [],
             "launch": [h["launch"]["x"], list(h["launch"]["aim"])], "seeds": list(seeds), "paths": bool(trace)}
+    if stock is not None:   # None: bxp projects the stock at the launch itself (its "town": towntick, the game's rules)
+        case["stock"] = [[i, u] for i, u in stock.items()]
     if frames:
         case["frames"] = list(frames)
     if rolls:
@@ -1053,7 +1055,9 @@ def plain_result(h, mt, gseq, L, field, save, dts, lead, set_up, extra, pick):
     import numpy as np
     F = np.float32
     town = town_request(h, dts, lead)
-    stock = hs.project_stock(L, save, town["secs"], town["offline"])
+    # the stock at the launch is the engine's own projection (towntick: the reload's offline credit as the game makes it,
+    # n-20261205-2352), not harvest_sim.project_stock's (one regrowth a second offline, harvesters still)
+    stock = None
     ex = {k: v for k, v in extra.items() if k not in ("alive_force", "end_frame")}
     ex.update(town=town, events=["dir", "take", "htake", "gold"])
     if pick:
@@ -1074,6 +1078,39 @@ def plain_result(h, mt, gseq, L, field, save, dts, lead, set_up, extra, pick):
     return {"bounces": sum(exact_count(g, sdirs.get(k, []))[0] for k, g in enumerate(gseq)),
             "game": sum(len(g["bounces"]) for g in gseq), "hits": hits, "town": town,
             "res": {r[1:].lower(): (got.get(r, 0), tally[1 + k]) for k, r in enumerate(("kWheat", "kWood", "kStone"))}}
+
+
+def stock_check(hid):
+    """The stock at the launch bxp projects from the save before (its "town": towntick, the reload's offline credit as the
+    game makes it) against the memory trace's K lines (mem_stock), tile by tile. Returns (differing tiles [(type, id,
+    game, bxp)], tiles compared, the game's totals, bxp's). n-20261205-2352 (81 min closed, a Worker's Guild): none of
+    357 differ; with the offline credit as one regrowth a second and the harvesters still, 126 did."""
+    h = load(hid)
+    set_up = setup(h)
+    field, crew, ce, sm, L, save = set_up
+    mt = load_memtrace(h)
+    game = mem_stock(mt, L, field) or {}
+    town = {"secs": town_secs(h), "offline": h.get("offline_secs") or 0, "phase": 0.0}
+    with tempfile.TemporaryDirectory() as td:
+        req, out = os.path.join(td, "req.json"), os.path.join(td, "out.json")
+        case = {"save": save, "tiles": sorted([list(t) for t in field_tiles(field)]),
+                "buildings": [{"id": b.id, "type": b.type, "x": b.x, "y": b.y, "rot": b.rot, "lvl": b.lvl,
+                               "state": b.state, "planned": bool(b.planned)} for b in L],
+                "order": h["order"], "exclude": [], "launch": [h["launch"]["x"], list(h["launch"]["aim"])],
+                "seeds": [0], "paths": False, "town": town, "events": ["dir"]}
+        with open(req, "w") as f:
+            f.write(json.dumps({"cases": [case]}))
+        subprocess.run([RUST_BIN, "trace", "--request", req, "--out", out], check=True, cwd=ROOT)
+        with open(out) as f:
+            held = json.load(f)["cases"][0]["held"]
+    diff, tg, tb = [], {}, {}
+    for i in sorted(game):
+        r, m = field.res[i], int(round(held[i]))
+        tg[r] = tg.get(r, 0) + game[i]
+        tb[r] = tb.get(r, 0) + m
+        if m != game[i]:
+            diff.append((L[i].type, L[i].id, game[i], m))
+    return diff, len(game), tg, tb
 
 
 LAG_OFF = 2 / 240   # seconds a launch pick's bounces may lag the harvest's offset before an equal count with less lag wins
@@ -2186,6 +2223,8 @@ def main():
     x.add_argument("-v", "--verbose", action="store_true")
     pl = sub.add_parser("plain", help="one f32 replay of a traced harvest, stock and end not forced: resources and bounces")
     pl.add_argument("--id", action="append", required=True)
+    sk = sub.add_parser("stock", help="the stock at the launch bxp projects from the save before, against the K lines")
+    sk.add_argument("--id", action="append")
     s = sub.add_parser("record", help="write regression.json from what matches now")
     s.add_argument("--seeds", type=int, default=1)
     ap.add_argument("--id", action="append")
@@ -2204,6 +2243,14 @@ def main():
         return cmd_overlay(a)
     if a.cmd == "exact":
         return cmd_exact(a)
+    if a.cmd == "stock":
+        bad = 0
+        for i in a.id or traced_ids():
+            diff, n, tg, tb = stock_check(i)
+            bad += bool(diff)
+            print(f"{i}: {n - len(diff)} of {n} tiles as the game's at the launch; game {tg}, bxp {tb}"
+                  + "".join(f"\n   {t} #{b}: game {g}, bxp {m}" for t, b, g, m in diff[:8]))
+        sys.exit(1 if bad else 0)
     if a.cmd == "plain":
         for i in a.id:
             r = exact_workers(i, plain=True)
