@@ -35,13 +35,18 @@ class StoppedAndClockTests(unittest.TestCase):
             self.assertEqual(p.state()["note"], "You can use the mouse and keyboard again")
 
     def test_countdown_follows_the_games_clock_up_too(self):
-        """The usual countdown goes up only when 4 s out; following the game's clock it goes up at half a second."""
+        """The usual countdown goes up only when 4 s out; following the game's clock it goes up at half a second, and
+        gently: RISE_PER_SEC a second, RISE_MAX at once."""
         t = [100.0]
         p = overlay.Panel(None, clock=lambda: t[0])
         j = types.SimpleNamespace()
         self.assertEqual(p.left(j, 2.0), 2.0)
-        self.assertEqual(p.left(j, 5.0), 2.0)            # 3 s out: the usual countdown holds
-        self.assertEqual(p.left(j, 5.0, slack=0.5), 5.0)  # the game's clock: followed
+        t[0] += 1
+        self.assertEqual(p.left(j, 5.0), 1.0)            # 4 s out: the usual countdown holds
+        t[0] += 1
+        self.assertAlmostEqual(p.left(j, 5.0, slack=0.5), 0.0 + 1 + overlay.RISE_PER_SEC)  # the game's clock: followed
+        t[0] += 100                                      # a panel not drawn for a while: RISE_MAX at once at most
+        self.assertAlmostEqual(p.left(j, 200.0, slack=0.5), 1.5 - 100 + 100 + overlay.RISE_MAX)
 
 
 class StepsTests(unittest.TestCase):
@@ -278,10 +283,22 @@ class OverlayTests(unittest.TestCase):
             "id": "view", "text": "x", "n": 8, "of": 12, "left": v})
         set_left(34)                       # a step that takes a little longer: the number does not jump up
         self.assertEqual(self.state()["count"], "32")
-        set_left(20)                       # faster than usual: down at once
-        self.assertEqual(self.state()["count"], "20")
-        set_left(60)                       # far out: it says so
-        self.assertEqual(self.state()["count"], "1:00")
+        set_left(20)                       # faster than usual: it counts faster to get there, never in a jump
+        shown = []
+        for _ in range(16):                # there in ~4 s at most, at the panel's 0.25 s polls
+            self.now[0] += 0.25
+            shown.append(float(self.state()["count"]))
+        self.assertTrue(all(a >= b for a, b in zip(shown, shown[1:])), shown)
+        self.assertLessEqual(shown[0] - shown[1], 3.5, shown)
+        self.assertIn(20, shown)           # there (an estimate that stands still while time runs then counts down)
+        self.assertGreaterEqual(min(shown), 19, shown)
+        set_left(60)                       # far out: it climbs gently, never minutes at once (5 Dec 17:3x)
+        before = float(self.state()["count"])
+        for _ in range(16):                # 4 s at the panel's polls: up by RISE_PER_SEC a second
+            self.now[0] += 0.25
+            after = float(self.state()["count"])
+        self.assertGreater(after, before)
+        self.assertLessEqual(after - before, 4 * overlay.RISE_PER_SEC + 1, (before, after))
 
     def test_the_switch_never_puts_an_old_token_back(self):
         with tempfile.TemporaryDirectory() as d:

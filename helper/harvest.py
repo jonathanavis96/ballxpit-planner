@@ -2424,10 +2424,12 @@ def _harvest_eta(game, job):
                 return
             game_left = float(rem)
             job.harvest_clock = (time.time(), game_left)
+            expected = ratio
             ratio = steptimes.flight_ratio(mode, store) or ratio
             src = "clock"
-            left = (game_left + FLIGHT_TAIL_SECS) / ratio
-            job.clock_follow = ClockFollow(game, job, game_left, ratio)
+            cf = job.clock_follow = ClockFollow(game, job, game_left, ratio, expected=expected)
+            ratio = cf.ratio                     # in the band the flight's pace may run at (ClockFollow.band)
+            left = cf.capped((game_left + FLIGHT_TAIL_SECS) / ratio)
         elif measured:
             left = steptimes.step_secs(mode, store)["harvest"]
             src = "measured"
@@ -2446,6 +2448,8 @@ def _clock_ok(v):
 
 CLOCK_TICK = 0.5        # real seconds between reads of the game's harvest clock in the flight (ClockFollow)
 PACE_SPAN = 1.0         # real seconds of reads before the clock's own pace converts it (before: the frame time x rate)
+PACE_BAND = (0.25, 1.5)  # the pace a flight may run at, as shares of the expected pace (dt x the frames the PC draws)
+FLIGHT_CAP_X = 2.0      # the countdown never says more than this x the flight's estimate at the launch
 
 
 class ClockFollow:
@@ -2460,16 +2464,36 @@ class ClockFollow:
     game ran its last frame at (TimeMgr._gameDeltaTime) x the PC's measured frame rate; else the ratio the launch's read
     used. The clock's pace is taken over the last PACE_SPAN to 2 x PACE_SPAN real seconds of reads, so a game that slows
     down mid-flight (many balls) shows in a second or two. A read that fails stops the follow and leaves the countdown on
-    that estimate (logged once)."""
+    that estimate (logged once).
 
-    def __init__(self, game, job, rem0, ratio, clock=time.time, tick=CLOCK_TICK):
+    Job 20261205-172339 (240 Hz, 1/172 s frames, 41.1 game s at the launch, 57 real s of flight, an average pace of 0.74
+    against an expected 1.39): the panel read 1:30, 30 s, 1:20, 6 minutes. A window's pace swings with the load and a
+    clock that stands still for a moment turned into the 0.05 floor (17 game s / 0.05 = 6 minutes). So every pace is
+    kept in a band around the expected one (PACE_BAND), the window's pace is averaged with the pace since the launch,
+    and the countdown never says more than FLIGHT_CAP_X x the flight's estimate at the launch."""
+
+    def __init__(self, game, job, rem0, ratio, clock=time.time, tick=CLOCK_TICK, expected=None):
         self.game, self.job, self.clock, self.tick_s = game, job, clock, tick
-        self.ratio = ratio
+        exp = expected or harvest_ratio(job) or ratio
+        self.band = (PACE_BAND[0] * exp, PACE_BAND[1] * exp)
+        self.ratio = self.banded(ratio)
+        plan = next((e.get("secs") for e in (getattr(job, "plan", None) or ()) if e.get("id") == "harvest"), None)
+        est = (float(rem0) + FLIGHT_TAIL_SECS) / self.ratio
+        self.cap = FLIGHT_CAP_X * max(est, plan or 0.0)
         self.hist = [(clock(), float(rem0))]   # (real time, game seconds left) of each read
+        self.first = self.hist[0]
         self.last_read = self.hist[0][0]
         self.reads, self.pace, self.src, self.done = 1, None, "launch read", False
         job.clock_live = True
         job.result["harvest_clock"] = {"reads": 1, "first": round(float(rem0), 2)}
+
+    def banded(self, pace):
+        """The pace kept in the band a flight may run at."""
+        return min(self.band[1], max(self.band[0], float(pace)))
+
+    def capped(self, left):
+        """Real seconds left, never more than the cap."""
+        return min(left, self.cap)
 
     def stop(self, why=None):
         if self.done:
@@ -2506,14 +2530,19 @@ class ClockFollow:
         self.reads += 1
         base = next(((ta, ra) for ta, ra in self.hist if PACE_SPAN <= t - ta <= 2 * PACE_SPAN), None)
         self.hist = self.hist[-8:] + [(t, rem)]
-        if base and base[1] - rem > 0 and rem > 0:
-            self.pace, self.src = (base[1] - rem) / (t - base[0]), "clock pace"
+        if base and rem > 0:
+            # the window's pace (what the game does now) with the pace since the first read (steadier): a clock that
+            # stands still for a moment is a slow pace, never minutes
+            t0, r0 = self.first
+            window = (base[1] - rem) / (t - base[0])
+            since = (r0 - rem) / (t - t0)
+            self.pace, self.src = self.banded((window + since) / 2), "clock pace"
         elif self.pace is None:
             gdt = c.get("game_dt")
             if _clock_ok(gdt) and gdt > 0:
-                self.ratio, self.src = float(gdt) * _frames_per_sec(self.job), "frame time x frame rate"
-        pace = max(0.05, self.pace or self.ratio)
-        left = (rem + FLIGHT_TAIL_SECS) / pace
+                self.ratio, self.src = self.banded(float(gdt) * _frames_per_sec(self.job)), "frame time x frame rate"
+        pace = self.pace or self.ratio
+        left = self.capped((rem + FLIGHT_TAIL_SECS) / pace)
         self.job.expect("harvest", left)
         self.job.result["harvest_clock"].update(reads=self.reads, last=round(rem, 2), real_left=round(left, 2),
                                                 pace=round(pace, 3), pace_from=self.src)

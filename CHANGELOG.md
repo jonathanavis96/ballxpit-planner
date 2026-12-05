@@ -4,6 +4,12 @@ Each helper release is a tag `vX.Y.Z` with `ballxpit-helper.exe` and its SHA-256
 [Releases](https://github.com/jonathanavis96/ballxpit-planner/releases) page; the site is deployed from the same code.
 The helper updates itself, so you only ever need the latest. Newest first.
 
+## v0.2.47 (5 Dec 2026)
+
+- The harvest countdown on the panel only counts down smoothly now. It no longer jumps around during the workers' run
+  (one harvest read 1:30, then 30 s, then 1:20, then 6 minutes): when the end moves later it climbs gently, when it
+  moves sooner it counts faster, and it never says more than twice the run's estimate.
+
 ## v0.2.46 (5 Dec 2026)
 
 - The harvest countdown on the panel now follows the game's own Harvest Clock during the Fast harvest, read twice a

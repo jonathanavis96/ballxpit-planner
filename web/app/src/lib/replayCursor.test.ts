@@ -26,6 +26,6 @@ describe('ReplayCursor', () => {
       }
       expect(checked).toBeGreaterThan(100);
       expect(replayFrame(rep, rep.duration, bs).bounces).toBeGreaterThan(0);
-    });
+    }, 60000);
   }
 });

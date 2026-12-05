@@ -51,23 +51,44 @@ def stays_up(j, step):
     return step == "harvest" and j is not None and bool(getattr(j, "fixed_choice", None))
 
 
+RISE_PER_SEC = 0.5   # the most the countdown climbs in a real second when the job's end moves later
+RISE_MAX = 3.0       # and never more than this at once (a panel not drawn for a while)
+FALL_TAU = 1.0       # real seconds: an earlier end is reached smoothly, the gap closing at gap / FALL_TAU a second
+FALL_MAX = 10.0      # but never faster than this many extra seconds a second: a fast count, never a jump
+SNAP_SECS = 0.3      # closer than this: taken as it is
+
+
 class Panel:
     """What the panel shows at a moment, from the helper's current job."""
 
     def __init__(self, game, clock=time.time):
         self.game, self.clock = game, clock
-        self.ends = (None, 0.0)  # (job, when it should be done): the countdown runs evenly between corrections
+        # (job, when it should be done, when that was worked out): the countdown runs evenly between corrections
+        self.ends = (None, 0.0, 0.0)
 
     def left(self, j, estimate, slack=4):
-        """Seconds the countdown shows. The estimate moves at every step; the clock follows it down at once, and up only
-        when it is more than slack seconds out, so the number never jitters (0.5 while it follows the game's clock)."""
+        """Seconds the countdown shows. The estimate moves at every step; the shown number only ever counts down smoothly
+        (5 Dec 17:3x: "1:30, then 30 s, then 1:20, then 6 minutes" through one flight). An earlier end is
+        reached by counting faster (at most FALL_MAX extra seconds a second); a later one, once it is more than slack
+        seconds out (0.5 while it follows the game's clock), by climbing at most RISE_PER_SEC a second and RISE_MAX at
+        once. A new job starts from its own estimate."""
         if estimate is None:
             return None
         now = self.clock()
-        job, end = self.ends
-        if job is not j or now + estimate < end or now + estimate > end + slack:
-            end = now + estimate
-        self.ends = (j, end)
+        job, end, then = self.ends
+        target = now + max(0.0, estimate)
+        if job is not j:
+            end = target
+        else:
+            dt = max(0.0, now - then)
+            gap = end - target
+            if 0 < gap <= SNAP_SECS:
+                end = target
+            elif gap > 0:
+                end -= min(gap, dt * min(FALL_MAX, max(1.0, gap / FALL_TAU)))
+            elif -gap > slack:
+                end = min(target, end + min(dt * (1 + RISE_PER_SEC), dt + RISE_MAX))
+        self.ends = (j, end, now)
         return max(0.0, end - now)
 
     def state(self):
@@ -85,13 +106,13 @@ class Panel:
             if not now or (now["id"] in HIDDEN and not stays_up(j, now["id"])):
                 return None
             n, of = now["n"], now["of"]
-            # fraction by time, so the bar moves evenly
+            # the game's own harvest clock (helper/harvest.py ClockFollow): followed both ways, smoothly
+            left = self.left(j, now["left"], slack=0.5 if getattr(j, "clock_live", False) and now["id"] == "harvest" else 4)
+            # fraction by time, so the bar moves evenly (from the shown number, so it never jumps either)
             total = sum(s["secs"] for s in j.plan) or 1
-            frac = 0.0 if now["left"] is None else min(1.0, max(0.02, 1 - now["left"] / total))
+            frac = 0.0 if left is None else min(1.0, max(0.02, 1 - left / total))
             # a run that harvests goes off the screen at the launch: say so before it does (not at a fixed frame time)
             soon = now["id"] == "launch" and not stays_up(j, "harvest")
-            # the game's own harvest clock (helper/harvest.py ClockFollow): followed both ways
-            left = self.left(j, now["left"], slack=0.5 if getattr(j, "clock_live", False) and now["id"] == "harvest" else 4)
             return {"kind": "running", "step": now["id"], "title": now["text"],
                     "line": "This panel hides while your workers run" if soon else next_words(j.plan, n, of),
                     "note": "Hands off the mouse and keyboard", "frac": frac,
