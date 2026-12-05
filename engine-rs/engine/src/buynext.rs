@@ -2398,10 +2398,27 @@ fn stack_ns(max: usize) -> Vec<usize> {
     v
 }
 
+/// A "Buy N" town's check on the launch a re-plan would fire, as every other row's (best_placement's tune, then
+/// row_common): the grid around the town's launch tuned by the screen, then the better of that launch and the town's own
+/// by the check.
+fn stack_check(g: &G, v: &Vs, launch: &Launch) -> (Ev, Launch) {
+    let tn = tune(g, v, launch, false);
+    let c = check(g, v, &tn.launch);
+    let sl = fit_launch(&v.town, launch);
+    if tn.launch.x != sl.x || tn.launch.aim[0] != sl.aim[0] || tn.launch.aim[1] != sl.aim[1] {
+        let c2 = check(g, v, &sl);
+        if c2.v > c.v {
+            return (c2, sl);
+        }
+    }
+    (c, tn.launch)
+}
+
 /// "Buy N" of one resource tile kind (5 Dec: "buy X number of Granite / Stone / Wheat / Dense Wheat / Forest /
 /// Grand Tree (available space is the max number)"): every free spot on owned land (no building moved) screened alone
 /// on today's town, best first, taken while they do not overlap: that order is where the N go. Each N of stack_ns is a
-/// town of its own scored by the check at the town's launch; the row stands for the N that pays back soonest.
+/// town of its own scored by the check on the launch a re-plan would fire (stack_check); the row stands for the N that
+/// gains the most (the smallest N of a plateau).
 fn score_stack(g: &G, st: &State, t: &str) -> Option<Scored> {
     let gd = &*g.gd;
     let vs = st.town.as_ref();
@@ -2437,7 +2454,7 @@ fn score_stack(g: &G, st: &State, t: &str) -> Option<Scored> {
         picks.push([bid + picks.len() as i64, s.0, s.1, s.2]);
     }
     let one = build_cost(gd, t);
-    let mut best: Option<(usize, Option<f64>, f64, Rc<Vs>, Ev)> = None;
+    let mut best: Option<(usize, Option<f64>, f64, Rc<Vs>, Ev, Launch)> = None;
     let mut steps: Vec<StackStep> = Vec::new();
     for n in stack_ns(picks.len()) {
         let mut v = vs.clone();
@@ -2450,7 +2467,11 @@ fn score_stack(g: &G, st: &State, t: &str) -> Option<Scored> {
         if g.trap_veto && pocket(g, &v, &st.launch) > g.pocket0 {
             continue;
         }
-        let c = check(g, &v, &st.launch);
+        // re-aimed as every other row's town is (best_placement, then row_common): the launch tuned on the grid around
+        // the town's, then the better of it and the town's own launch by the check. New tiles change the harvest's paths;
+        // before 5 Dec only this row was scored on the old launch alone (on his save: 4 Granite Slabs +1,920/h there,
+        // +2,160/h re-aimed)
+        let (c, ln) = stack_check(g, &v, &st.launch);
         let gain = c.v - st.check;
         let mut cost = ResourceMap::new();
         for _ in 0..n {
@@ -2458,22 +2479,19 @@ fn score_stack(g: &G, st: &State, t: &str) -> Option<Scored> {
         }
         let cg = cost_ge(g, &cost);
         let pb = if gain > 0.0 { Some(cg.max(0.0) / gain) } else { None };
-        // the soonest payback (the smallest N of a tie), else the biggest gain when none pays back
+        // the N that gains the most (director, 5 Dec: "the count that scores best", not the most that fit; by payback it
+        // was 1 Granite Slab at +960/h beside 8 at +3,782/h on his save): a bigger N only when it gains over 1 % more
+        // (the smallest N of a plateau: the tiles past it are never reached by the harvest), else the smallest loss
         let better = match &best {
             None => true,
-            Some((_, bp, bg, _, _)) => match (pb, bp) {
-                (Some(a), Some(b)) => a < *b,
-                (Some(_), None) => true,
-                (None, Some(_)) => false,
-                (None, None) => gain > *bg,
-            },
+            Some((_, _, bg, _, _, _)) => gain > *bg + 0.01 * bg.abs(),
         };
         steps.push(StackStep { n, cost, gain_h: gain, payback_h: pb, afford_now: false, afford_harvests: None });
         if better {
-            best = Some((n, pb, gain, v, c));
+            best = Some((n, pb, gain, v, c, ln));
         }
     }
-    let (n, _, _, v, c) = best?;
+    let (n, _, _, v, c, ln) = best?;
     let name = bname(gd, t);
     let mut cost = ResourceMap::new();
     for _ in 0..n {
@@ -2493,8 +2511,8 @@ fn score_stack(g: &G, st: &State, t: &str) -> Option<Scored> {
         series: Some(steps),
         ..Default::default()
     };
-    let e = evaluate(g, &v, &st.launch);
-    let mut res = Res::of(v, st.launch.clone(), e.v, e.rates);
+    let e = evaluate(g, &v, &ln);
+    let mut res = Res::of(v, ln, e.v, e.rates);
     res.check = Some(c.v);
     res.check_rates = Some(c.rates);
     res.sum = Some(RelSum::of(&c.rel));
@@ -7435,7 +7453,7 @@ mod tests {
     fn buy_n_scores_each_n_as_a_town_of_its_own() {
         // "buy X number of Granite / Stone / Wheat ... (available space is the max number)" (5 Dec): every free
         // spot of the kind, best first and not overlapping; each N a town with the first N built, scored by the check;
-        // cost N builds at the game's price; the row stands for the N that pays back soonest
+        // cost N builds at the game's price; the row stands for the N that gains the most
         let g = gd();
         let town = fixture();
         let opts = BuyNextOpts { aim: AimMode::Human, harvests_per_hour: 1.0, fast: true, ..Default::default() };
@@ -7471,22 +7489,22 @@ mod tests {
             assert_eq!(s.cost, c, "N {}", s.n);
             assert_eq!(s.payback_h, if s.gain_h > 0.0 { Some(cost_ge(&gg, &s.cost).max(0.0) / s.gain_h) } else { None });
         }
-        // N's gain: its own town (the first N spots built) by the check, at the town's launch
+        // N's gain: its own town (the first N spots built) by the check, on the launch a re-plan fires (as every row's
+        // town: tuned around the town's launch, never worse than the town's own launch)
         let last = series.last().unwrap();
         let mut v = town.clone();
         for p in &places[..last.n] {
             add_building(&g, &mut v, &t, p[0], p[1], p[2], p[3], None);
         }
-        assert_eq!(check(&gg, &Vs::new(v), &st.launch).v - st.check, last.gain_h);
-        // the row: the N that pays back soonest, its town the result's
+        let v = Vs::new(v);
+        assert_eq!(stack_check(&gg, &v, &st.launch).0.v - st.check, last.gain_h);
+        assert!(last.gain_h >= check(&gg, &v, &fit_launch(&v.town, &st.launch)).v - st.check);
+        // the row: the N that gains the most (a bigger N only past 1 % more), its town the result's
         let n = row.count.unwrap();
         let s = series.iter().find(|s| s.n == n).unwrap();
         assert_eq!((row.gain_h, row.cost.clone()), (Some(s.gain_h), s.cost.clone()));
-        assert!(series.iter().all(|x| match (x.payback_h, s.payback_h) {
-            (Some(a), Some(b)) => a >= b,
-            (_, None) => x.payback_h.is_none(),
-            (None, Some(_)) => true,
-        }));
+        assert!(series.iter().all(|x| x.gain_h <= s.gain_h + 0.01 * s.gain_h.abs() + 1e-9), "{:?}", series.iter().map(|x| (x.n, x.gain_h)).collect::<Vec<_>>());
+        assert!(series.iter().filter(|x| x.n < n).all(|x| x.gain_h < s.gain_h), "the smallest N of a plateau");
         assert_eq!(res.vs.town.buildings.len(), town.buildings.len() + n);
         // affordability per N and how many the stock pays for
         let mut st2 = st.clone();

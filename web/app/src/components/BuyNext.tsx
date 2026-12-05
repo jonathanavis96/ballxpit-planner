@@ -33,6 +33,9 @@ function signedGain(v: number): string {
   return signedH(v / perGold);
 }
 
+/** A gain's colour, one rule for every row (5 Dec: a loss was green): above zero green, a loss red, nothing muted. */
+const gainTone = (v: number | null | undefined): string => (v == null || v > 0 ? '' : v < 0 ? ' is-down' : ' is-flat');
+
 /** "1 wheat = 20 gold, 1 wood = 25 gold, 1 stone = 20 gold": what the engine counts a unit as (out.values_gold). */
 function worthLine(vg: Record<string, number> | undefined): string | null {
   if (!vg) return null;
@@ -145,7 +148,7 @@ export function BuyNextPanel() {
   // the basket (lib/basket, the maintainer 4 Dec): Buy adds a row, its button then reads Added (press again to take it out),
   // and one sheet asks for the lot. Without a helper that can buy, a press opens the sheet that says how to get one.
   const [basket, setBasket] = useState<BasketEntry[]>([]);
-  // "Buy N" rows: the N the player picked, by row (none: the row's own N, the one that pays back soonest)
+  // "Buy N" rows: the N the player picked, by row (none: the row's own N, the one that gains the most)
   const [stackN, setStackN] = useState<Record<string, number>>({});
   const [info, setInfo] = useState(false);
   // the sheet shows a job the helper took (the basket is then empty); each new sheet is a fresh one (key)
@@ -334,7 +337,7 @@ export function BuyNextPanel() {
           {out.dismantle.length > 0 && (
             <details class="buy-more">
               <summary>Only by removing a trophy, idol or stat building ({out.dismantle.length})</summary>
-              <ul>{[...out.dismantle].sort((a, b) => (b.gain_h ?? 0) - (a.gain_h ?? 0)).map((r) => <li key={r.key}>{placeText(map.value, r.label)}: <b class="gain">{signedGain(r.gain_h ?? 0)}/h</b> for {costText(r.cost as Cost)}</li>)}</ul>
+              <ul>{[...out.dismantle].sort((a, b) => (b.gain_h ?? 0) - (a.gain_h ?? 0)).map((r) => <li key={r.key}>{placeText(map.value, r.label)}: <b class={`gain${gainTone(r.gain_h)}`}>{signedGain(r.gain_h ?? 0)}/h</b> for {costText(r.cost as Cost)}</li>)}</ul>
             </details>
           )}
           {out.harvesters.length > 0 && (
@@ -347,7 +350,7 @@ export function BuyNextPanel() {
           {(out.levels?.length ?? 0) > 0 && (
             <details class="buy-more">
               <summary>When a character levels up ({out.levels!.length})</summary>
-              <ul>{out.levels!.map((r) => <li key={r.key}><span>{placeText(map.value, r.label) || r.name}</span>: <b class="gain">{signedGain(r.gain_h ?? 0)}/h</b></li>)}</ul>
+              <ul>{out.levels!.map((r) => <li key={r.key}><span>{placeText(map.value, r.label) || r.name}</span>: <b class={`gain${gainTone(r.gain_h)}`}>{signedGain(r.gain_h ?? 0)}/h</b></li>)}</ul>
             </details>
           )}
           {out.unranked.length > 0 && view && (
@@ -422,7 +425,7 @@ function BuyItem({ r, i, open, onToggle, detail, waiting, mapInfo, baseCells, bu
           {sub && <span class="buy-why">{sub}</span>}
         </span>
         <span class="buy-cost" title="What it costs">{buyCostText(r.cost as Cost)}</span>
-        <span class="buy-gain" title="How much more your town makes an hour with it, in gold (wheat, wood and stone at the values above)"><b>{signedGain(r.gain_h ?? 0)}</b><small>/h</small>
+        <span class={`buy-gain${gainTone(r.gain_h)}`} title="How much more your town makes an hour with it, in gold (wheat, wood and stone at the values above)"><b>{signedGain(r.gain_h ?? 0)}</b><small>/h</small>
           {r.rough && (checking
             ? <small class="buy-today is-checking" title="Scored roughly for now: its closer check is running">checking…</small>
             : <small class="buy-today" title="Scored roughly, on the layout as it is: its closer check did not finish">rough</small>)}</span>
@@ -455,7 +458,7 @@ function BuyItem({ r, i, open, onToggle, detail, waiting, mapInfo, baseCells, bu
       {targets && (targets.chunk || targets.ids.length > 0 || targets.cells.length > 0) && typeof document !== 'undefined' && createPortal(
         <Locator m={mapInfo!} t={targets} el={locEl} place={() => placeLocator(locEl.current, pt.current, rowEl.current)} />, document.body)}
       {open && !detail && waiting && <p class="hint buy-detail">The before and after view comes when the run ends or you press Stop.</p>}
-      {open && !detail && !waiting && r.kind === 'stack' && <p class="hint buy-detail">The before and after view is for {own}, the number that pays back soonest.</p>}
+      {open && !detail && !waiting && r.kind === 'stack' && <p class="hint buy-detail">The before and after view is for {own}, the number that gains the most.</p>}
       {open && detail && <div id={id} class="buy-detail"><Detail r={r} d={detail} mapInfo={mapInfo} baseCells={baseCells} /></div>}
     </li>
   );
@@ -661,7 +664,7 @@ function Order({ steps, rows, details, mapInfo, baseCells }: { steps: BuyStep[];
         <div class="bo-text">
           <div class="bo-when">{s.wait_h < 1e-9 ? 'Now' : `After ${s.harvests} harvest${s.harvests === 1 ? '' : 's'}`}</div>
           <p class="guide-what">{placeText(mapInfo, s.label)}</p>
-          <p class="bo-what">{buyCostText(s.cost as Cost)} · <b class="gain">{signedGain(s.gain_h)}/h</b>{s.payback_h != null ? <> · pays back in {s.payback_h <= 0 ? 'no time' : duration(s.payback_h)}</> : null}</p>
+          <p class="bo-what">{buyCostText(s.cost as Cost)} · <b class={`gain${gainTone(s.gain_h)}`}>{signedGain(s.gain_h)}/h</b>{s.payback_h != null ? <> · pays back in {s.payback_h <= 0 ? 'no time' : duration(s.payback_h)}</> : null}</p>
           {why ? <p class="guide-why">{why}</p> : null}
           <Actions acts={acts} />
           <div class="guide-act">

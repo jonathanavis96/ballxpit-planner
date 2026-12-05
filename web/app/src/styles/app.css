@@ -1183,6 +1183,9 @@ span.guide-tag { font: 600 var(--t-xs) / 1 var(--f-label); color: var(--gold-2);
 .buy-main .tag { justify-self: end; }
 .land-glyph { width: 22px; height: 22px; display: inline-block; background: repeating-linear-gradient(45deg, var(--dirt), var(--dirt) 3px, var(--seam-2) 3px, var(--seam-2) 6px); border: 1px solid var(--seam-2); }
 .gain { color: var(--ok); }
+/* one rule for every gain (5 Dec: a loss was green): a loss red, nothing muted */
+.buy-gain.is-down, .gain.is-down { color: var(--bad); }
+.buy-gain.is-flat, .gain.is-flat { color: var(--bone-3); }
 .buy-detail { border-top: 1px solid var(--seam); padding: var(--s4); }
 .buy-ba { display: grid; grid-template-columns: minmax(260px, 1fr) minmax(300px, 1.2fr); gap: var(--s5); align-items: start; }
 .buy-map { width: 100%; max-height: 360px; background: var(--rock); border: 1px solid var(--seam); border-radius: 4px; }
