@@ -9,7 +9,7 @@ import { autoPick, buyAll, buyCtx, ownedText, relaidMoves, rowBuy, sellAll, stac
 import { basketClash, groupTitle, landPriced, shortTitle, stockAfter, type BasketEntry } from '../lib/basket';
 import { setDemoStock } from '../lib/autobuyDemo';
 import { nextGives } from '../lib/upgrades';
-import { boughtWords, buyCostText, buyPhaseText, buyTimeText, holdIds, holdOrder, plainWhy, rankRows, requestKey, shortWhy } from '../lib/buynext';
+import { boughtWords, buyCostText, buyPhaseText, buyTimeText, holdIds, holdOrder, keptText, plainWhy, rankRows, requestKey, shortWhy } from '../lib/buynext';
 import { autoTry, buyAuto, buyState, currentBuyRequest, ensureBuyNext, rankBy, stopBuyNext } from '../lib/buyStore';
 import { costText, duration, num, num1 } from '../lib/format';
 import { helperJob, helperStatus, map, readyHelper, reducedMotion, town } from '../state';
@@ -57,7 +57,10 @@ function dailyNote(m: MarketAdvice | null | undefined): string | null {
  *  5 Dec): the whole stock in one go through the helper, its gold shown by the helper's check before anything is written. */
 function MarketTip({ m, stone, onSell }: { m: MarketAdvice; stone: number; onSell: () => void }) {
   const sales = m.sales.filter((s) => s.pays);
-  if (!sales.length && stone < 1) return null;
+  const kept = m.kept ?? [];
+  if (!sales.length && !kept.length && stone < 1) return null;
+  // what the full plan keeps of the stone (buynext.rs market_advice): the button still sells it all, as asked
+  const stoneKeep = m.kept?.find((k) => k.res === 'kStone')?.keep ?? m.sales.find((x) => x.res === 'kStone' && x.keep_for === 'plan')?.keep ?? 0;
   const atMax = m.upgrade_first || m.level >= m.max_level;
   const when = m.upgrade_harvests == null ? 'once a harvest hits it' : m.upgrade_harvests === 0 ? 'now' : `in about ${m.upgrade_harvests} harvest${m.upgrade_harvests === 1 ? '' : 's'}`;
   return (
@@ -68,12 +71,14 @@ function MarketTip({ m, stone, onSell }: { m: MarketAdvice; stone: number; onSel
           <li>Upgrade the Market to level {m.max_level} first: {num(m.upgrade_gold)} gold and {num(m.upgrade_bp)} build points, done {when}. The sales below then pay {num(m.upgrade_adds)} gold more.</li>
         )}
         {sales.map((s) => (
-          <li key={s.res}>Sell {num(s.qty)} {RES_NAME[s.res as Res]} in one order: <b class="gain">+{num(atMax ? s.gold_max : s.gold_now)} gold</b> at {num(atMax ? s.price_max : s.price_now)} each (the game prices a whole order at the price before it; keeps {num(s.keep)} for what you buy next; it then sells for {num(s.price_after)})</li>
+          <li key={s.res}>Sell {num(s.qty)} {RES_NAME[s.res as Res]} in one order: <b class="gain">+{num(atMax ? s.gold_max : s.gold_now)} gold</b> at {num(atMax ? s.price_max : s.price_now)} each (the game prices a whole order at the price before it; keeps {num(s.keep)} for {s.keep_for === 'plan' ? 'your full plan' : 'what you buy next'}; it then sells for {num(s.price_after)})</li>
         ))}
+        {kept.map((k) => <li key={`keep:${k.res}`}>{keptText(k)}</li>)}
       </ol>
       {stone >= 1 && (
         <p class="buy-sell">
           <button type="button" class="btn btn-s btn-buy" title="Sell every unit of stone you have, in the game's own orders (biggest first, each at the price before it). The helper shows the gold before you confirm." onClick={onSell}>Sell all {num(stone)} stone</button>
+          {stoneKeep >= 1 && <small> Your full plan still needs {num(Math.min(stoneKeep, stone))} of it: selling that too, it is bought back later.</small>}
         </p>
       )}
     </div>

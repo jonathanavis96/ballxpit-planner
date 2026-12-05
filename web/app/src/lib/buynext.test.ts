@@ -2,7 +2,7 @@
 // stopped reaching the engine when the panel replaced the old list), and a change to it changes the request, so the
 // panel runs again.
 import { describe, expect, it } from 'vitest';
-import { boughtWords, buyCostText, buyNextRequest, buyPhaseText, buyTimeText, goldAt, goldPos, goldRange, holdIds, holdOrder, layoutChange, noIncomeWhy, plainWhy, rankRows, requestKey, runGold, shortWhy, trapText, upgradeLines } from './buynext';
+import { boughtWords, buyCostText, buyNextRequest, buyPhaseText, buyTimeText, goldAt, goldPos, goldRange, holdIds, holdOrder, keptText, layoutChange, noIncomeWhy, plainWhy, rankRows, requestKey, runGold, shortWhy, trapText, upgradeLines } from './buynext';
 import type { MapInfo } from '../engine/types';
 
 const t = { num_harvests: 40, stats: { PlayTime: 36000 } };
@@ -154,5 +154,16 @@ describe('boughtWords', () => {
     expect(boughtWords({ pooled: [] })).toBe('');
     expect(boughtWords(undefined)).toBe('');
     expect(boughtWords({})).toBe('');
+  });
+});
+
+describe('the Market box keeps what the full plan buys back (5 Dec: 13,000 wheat sold at 4, bought back at 18)', () => {
+  it('says why it keeps a resource gold buys for the plan', () => {
+    expect(keptText({ res: 'kWheat', have: 18375, keep: 18375, plan_needs: 34355, buy: 18, sell: 4, gold_buys: true }))
+      .toBe('Keep all your wheat: your full plan still needs 34,355 more than you have, and gold buys it at 18 each. Selling it at 4 would cost you.');
+  });
+  it('names a part kept', () => {
+    expect(keptText({ res: 'kStone', have: 17850, keep: 6959, plan_needs: 16370, buy: 180, sell: 7, gold_buys: false }))
+      .toBe('Keep 6,959 stone: your full plan still needs 16,370 more than you have (it sells for 7).');
   });
 });

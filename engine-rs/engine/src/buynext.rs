@@ -8,7 +8,7 @@
 //! MAX_DISPLACE one-tile buildings aside; the best spots get a small launch re-tune and a pocket check.
 
 use crate::decode::{default_launch, TILE};
-use crate::economy::{plan_hours_buy, rates_per_hour, tier_of, Goal, PlanInfo, Values, ValuesWhy, HOUSE_TIER_LVLS};
+use crate::economy::{plan_hours_buy, plan_sell_surplus, rates_per_hour, PLAN_RES, tier_of, Goal, PlanInfo, Values, ValuesWhy, HOUSE_TIER_LVLS};
 use crate::fdlibm::{atan2, cos, radians, sin};
 use crate::gamedata::{at, GameData, NumOrList, ResourceMap};
 use crate::geometry::{in_range, tkey, tx, ty, Bld, Tiles};
@@ -2274,6 +2274,27 @@ fn order_group(g: &G, st: &State, vs: &Town, ids: &mut [i64]) {
     });
 }
 
+/// A replacement by t, a tile of another resource than the group's: the group's tiles a harvester of t's resource draws
+/// from go first (order_group's order kept among them). Dense Wheat -> Granite Slab is scored on a Dense Wheat in a
+/// Stone Mine's reach (the Boulder it replaced was there), not one among the Farms, where a Granite Slab earns nothing
+/// (5 Dec, director: once the plan has its wheat, the swap back to stone must rank).
+fn first_in_reach_of(g: &G, st: &State, ids: &mut [i64], t: &str) {
+    let Some(res) = g.gd.roles(t).resource.clone() else { return };
+    let ty_of: FxHashMap<i64, &str> = st.town.buildings.iter().map(|b| (b.id, b.ty.as_str())).collect();
+    if ids.first().and_then(|i| ty_of.get(i)).and_then(|x| g.gd.bdef(x)).is_some_and(|d| d.roles.resource.as_deref() == Some(res.as_str())) {
+        return;
+    }
+    let drawn: FxHashSet<i64> = st
+        .sum
+        .reach
+        .iter()
+        .filter(|(h, _)| ty_of.get(h).and_then(|ht| g.gd.bdef(ht)).and_then(|d| d.roles.harvest.as_ref()).is_some_and(|(hr, _)| *hr == res))
+        .flat_map(|(_, v)| v.iter().copied())
+        .collect();
+    // a stable sort: in t's harvesters' reach first
+    ids.sort_by_key(|i| !drawn.contains(i));
+}
+
 fn upgrade_groups(g: &G, vs: &Town) -> Vec<Vec<i64>> {
     let mut bs: Vec<&TownBuilding> = vs.buildings.iter().collect();
     bs.sort_by_key(|b| b.id);
@@ -3000,6 +3021,9 @@ fn score_replace(g: &G, st: &State, ids: &[i64], t: Option<&str>, like: bool, re
     }
     if ids.len() > 1 {
         order_group(g, st, vs, &mut ids);
+        if let Some(t) = t {
+            first_in_reach_of(g, st, &mut ids, t);
+        }
     }
     let x = by_id[&ids[0]].clone();
     let (xt, xl) = (x.ty.clone(), x.upgrade_lvl);
@@ -5631,6 +5655,17 @@ const ORDER_W: f64 = 900.0;
 /// The fast run (BuyNextOpts::fast): every purchase roughly (QUICK) on the town as it stands, ranked in seconds; then
 /// the best of them closely (Task::Deep), each with a short re-layout around it, and the order of the next purchases.
 /// The ranking so far is there all along (BuyJob::so_far). No re-layout of the whole town (the layout search's job).
+/// A replacement by a tile of another resource (Dense Wheat -> Granite Slab, the swap back once the plan has its wheat:
+/// 5 Dec, director). The first pass puts the new tile on the old one's cells only, out of every harvester of its
+/// resource there (a Dense Wheat among Farms: 0 stone); its best spot anywhere is tried only in the close check, so it
+/// goes there near break-even, as a new building does.
+fn other_resource(g: &G, r: &BuyRow) -> bool {
+    match (r.kind.as_str(), r.from_type.as_deref(), r.ty.as_deref()) {
+        ("replace", Some(x), Some(t)) => r.reach.is_none() && g.gd.roles(x).resource != g.gd.roles(t).resource,
+        _ => false,
+    }
+}
+
 async fn fast_flow(ch: Rc<Chan>, f0: Arc<Fixed>, town: Arc<Town>, opts: BuyNextOpts) -> BuyNextOut {
     let ch = &*ch;
     let t0 = now_ms();
@@ -5675,8 +5710,8 @@ async fn fast_flow(ch: Rc<Chan>, f0: Arc<Fixed>, town: Arc<Town>, opts: BuyNextO
                 let r = &rows_q[*i];
                 // the "replace all" rows always (shown whatever their rank, 5 Dec)
                 (r.key.starts_with("replace-all:") && !sel.contains(i) && r.skip.is_none() && r.gain_h.is_some())
-                    || (matches!(r.kind.as_str(), "build" | "land") && !sel.contains(i) && r.skip.is_none() && r.gain_h.map(|x| x >= -margin).unwrap_or(false)
-                        && (r.kind == "build" || r.ty.is_some()))
+                    || ((matches!(r.kind.as_str(), "build" | "land") && (r.kind == "build" || r.ty.is_some()) || other_resource(&gq, r))
+                        && !sel.contains(i) && r.skip.is_none() && r.gain_h.map(|x| x >= -margin).unwrap_or(false))
             })
             .collect();
         more.sort_by(|&a, &b| rows_q[b].gain_h.unwrap().partial_cmp(&rows_q[a].gain_h.unwrap()).unwrap_or(std::cmp::Ordering::Equal).then(a.cmp(&b)));
@@ -5999,15 +6034,36 @@ fn market_advice(g: &G, now: &State, town: &Town) -> Option<Value> {
                         "harvests": if hits > 0.0 { json!((bp / hits).ceil()) } else { Value::Null }}));
     }
     let mut sales = Vec::new();
+    let mut kept = Vec::new();
     let mut extra = 0.0;
+    // the full plan (values by need): its stock is the town's, at the town's income now (as out.plan's hours)
+    let plan = plan_of(g).map(|p| {
+        let stock: IndexMap<String, f64> = PLAN_RES.iter().map(|r| (r.to_string(), town.resources.get(*r).copied().unwrap_or(0.0))).collect();
+        (p, stock, income(g, &now.check_rates))
+    });
     for r in MARKET_SELLABLE {
         let have = town.resources.get(r).copied().unwrap_or(0.0);
-        let keep = why.rows.iter().find(|x| x.res == r).map(|x| x.need).unwrap_or(0.0);
+        let s = sold_of(r);
+        // what you buy next (the shopping list), and what the full plan still needs of the stock: only the surplus past
+        // both is sold (a unit sold at 4 that gold buys back at 18 is a loss: 5 Dec, 13,000 wheat)
+        let keep_next = why.rows.iter().find(|x| x.res == r).map(|x| x.need).unwrap_or(0.0);
+        let keep_plan = match &plan {
+            Some((p, stock, inc)) => have - plan_sell_surplus(&p.demand, stock, inc, &p.buy, r, market_price(r, lvl, s) as f64),
+            None => 0.0,
+        };
+        let keep = keep_next.max(keep_plan);
+        let gold_buys = plan.as_ref().is_some_and(|(p, ..)| p.pooled.iter().any(|x| x == r));
+        if keep_plan > keep_next && gold_buys && market_order_size(have - keep_next).is_some() {
+            // a sale the shopping list alone would allow of what gold buys for the plan: say why it is kept (selling it
+            // at the Market's sell price and buying it back at its buy price is the loss of 5 Dec)
+            let p = &plan.as_ref().unwrap().0;
+            kept.push(json!({"res": r, "have": have, "keep": keep_plan, "plan_needs": (p.demand.get(r).copied().unwrap_or(0.0) - have).max(0.0),
+                             "buy": p.buy.get(r), "sell": market_price(r, lvl, s), "gold_buys": gold_buys}));
+        }
         let q = match market_order_size(have - keep) {
             Some(q) => q,
             None => continue,
         };
-        let s = sold_of(r);
         let (gold_now, after) = market_order(r, lvl, s, q);
         let (gold_max, _) = market_order(r, MARKET_MAX_LVL, s, q);
         let w = worth.get(r).copied().unwrap_or(f64::INFINITY);
@@ -6016,7 +6072,7 @@ fn market_advice(g: &G, now: &State, town: &Town) -> Option<Value> {
         if price_max >= w {
             extra += gold_max - gold_now;
         }
-        sales.push(json!({"res": r, "qty": q, "have": have, "keep": keep, "worth": w,
+        sales.push(json!({"res": r, "qty": q, "have": have, "keep": keep, "keep_for": if keep_plan > keep_next { "plan" } else { "next" }, "worth": w,
                           "price_now": price_now, "gold_now": gold_now,
                           "price_max": price_max, "gold_max": gold_max,
                           "after_now": market_price(r, lvl, after), "after_max": market_price(r, MARKET_MAX_LVL, after)}));
@@ -6036,7 +6092,7 @@ fn market_advice(g: &G, now: &State, town: &Town) -> Option<Value> {
                 "upgrade_bp": up_bp, "hits_per_harvest": hits,
                 "upgrade_harvests": if up_bp == 0.0 { json!(0) } else if hits > 0.0 { json!((up_bp / hits).ceil()) } else { Value::Null },
                 "upgrade_first": upgrade_first, "upgrade_adds": extra,
-                "gold_by": why.gold_by, "sales": sales,
+                "gold_by": why.gold_by, "sales": sales, "kept": kept,
                 // what a unit is counted as (economy::market_sustained): the town's income a day and the day's orders
                 "harvests_a_day": g.opts.rules.harvests_per_day.filter(|h| h.is_finite() && *h > 0.0).or_else(|| crate::economy::harvests_per_day(town)),
                 "harvests_a_day_from": if g.opts.rules.harvests_per_day.filter(|h| h.is_finite() && *h > 0.0).is_some() { "recent" } else { "lifetime" },
@@ -6628,14 +6684,18 @@ pub fn market_lines(out: &BuyNextOut) -> Vec<String> {
         let r = s["res"].as_str().unwrap_or("");
         let (price, gold) = if at_max { (s["price_max"].as_f64(), s["gold_max"].as_f64()) } else { (s["price_now"].as_f64(), s["gold_now"].as_f64()) };
         lines.push(format!(
-            "Market: sell {} {} in one order at {} gold each: +{} gold (keeps {} for the shopping list; it then sells for {}).",
+            "Market: sell {} {} in one order at {} gold each: +{} gold (keeps {} for {}; it then sells for {}).",
             js_num(s["qty"].as_f64().unwrap_or(0.0)),
             rname(r),
             js_num(price.unwrap_or(0.0)),
             js_num(gold.unwrap_or(0.0)),
             js_num(s["keep"].as_f64().unwrap_or(0.0)),
+            if s["keep_for"].as_str() == Some("plan") { "the full plan" } else { "the shopping list" },
             js_num(s["price_after"].as_f64().unwrap_or(0.0))
         ));
+    }
+    for k in m["kept"].as_array().into_iter().flatten() {
+        lines.push(kept_line(k));
     }
     if first && !lines.is_empty() {
         let h = match m["upgrade_harvests"].as_f64() {
@@ -6655,6 +6715,25 @@ pub fn market_lines(out: &BuyNextOut) -> Vec<String> {
         );
     }
     lines
+}
+
+/// A resource the Market keeps for the full plan (market_advice "kept"): "Market: keep your wheat: the full plan still
+/// needs 51,476 more than you have, and gold buys it at 18 a unit (it sells for 4)."
+fn kept_line(k: &Value) -> String {
+    let r = k["res"].as_str().unwrap_or("");
+    let n = k["keep"].as_f64().unwrap_or(0.0);
+    let all = n >= k["have"].as_f64().unwrap_or(0.0);
+    format!(
+        "Market: keep {} {}: the full plan still needs {} more than you have{} (it sells for {}).",
+        if all { "all your".to_string() } else { js_num(n) },
+        rname(r).to_lowercase(),
+        js_num(k["plan_needs"].as_f64().unwrap_or(0.0)),
+        match (k["gold_buys"].as_bool(), k["buy"].as_f64()) {
+            (Some(true), Some(b)) => format!(", and gold buys it at {} a unit", js_num(b)),
+            _ => String::new(),
+        },
+        js_num(k["sell"].as_f64().unwrap_or(0.0))
+    )
 }
 
 /// tools/buy_next.table: the text layout-now prints.
@@ -6931,6 +7010,78 @@ mod tests {
 
     fn fixture() -> Town {
         Town::from_json_str(&repo("data/fixtures/save-2dec-1531.json")).unwrap()
+    }
+
+    #[test]
+    fn a_tile_of_another_resource_is_scored_where_its_harvester_draws() {
+        // 5 Dec (director): the swap back to stone once the plan has its wheat. A replacement by a tile of another
+        // resource is scored on one of the group's tiles that a harvester of THAT resource draws from (a Dense Wheat ->
+        // Granite Slab on a Dense Wheat in a Stone Mine's reach, not among the Farms: 0 stone there), and goes to the
+        // close check (its best spot) near break-even
+        let g = gd();
+        let town = fixture();
+        let opts = BuyNextOpts { aim: AimMode::Scripted, frame_dt: crate::harvest::fixed_frame_dt(240.0), harvests_per_hour: 3.0, fast: true, ..Default::default() };
+        let f = Fixed::new(g.clone(), &town, &opts);
+        let gg = G::new(&f);
+        let l0 = full_launch(&town, &town.last_harvest.clone().unwrap_or_else(default_launch));
+        let st = base_state(&gg, Vs::new(town.clone()), &l0);
+        let ty: FxHashMap<i64, String> = town.buildings.iter().map(|b| (b.id, b.ty.clone())).collect();
+        let drawn_by = |res: &str| -> FxHashSet<i64> {
+            st.sum.reach.iter().filter(|(h, _)| ty.get(*h).and_then(|t| g.bdef(t)).and_then(|d| d.roles.harvest.as_ref()).is_some_and(|(r, _)| r == res)).flat_map(|(_, v)| v.iter().copied()).collect()
+        };
+        let mut moved = 0;
+        for ids0 in replace_groups(&gg, &town) {
+            let xt = ty[&ids0[0]].clone();
+            for t in resource_tile_types(&gg, &town) {
+                let res = match g.roles(&t).resource.clone() {
+                    Some(r) if g.roles(&xt).resource.as_deref() != Some(r.as_str()) => r,
+                    _ => continue,
+                };
+                let mut ids = ids0.clone();
+                order_group(&gg, &st, &town, &mut ids);
+                let before = ids.clone();
+                first_in_reach_of(&gg, &st, &mut ids, &t);
+                let drawn = drawn_by(&res);
+                let mut a = before.clone();
+                a.sort();
+                let mut b = ids.clone();
+                b.sort();
+                assert_eq!(a, b, "the same tiles");
+                if before.iter().any(|i| drawn.contains(i)) {
+                    assert!(drawn.contains(&ids[0]), "{xt} -> {t}: {:?} first, {:?} in reach", ids[0], drawn);
+                    moved += usize::from(ids[0] != before[0]);
+                } else {
+                    assert_eq!(ids, before, "{xt} -> {t}: none in reach keeps order_group's order");
+                }
+            }
+        }
+        // the fixture's own reach moves none (its wheat tiles are all among the Farms): with one stone harvester set to
+        // draw from the LAST wheat tile of a group (and no other), that tile goes first for a Granite Slab, the others
+        // keep their order
+        let _ = moved;
+        let wheat = |t: &str| g.bdef(t).is_some_and(|d| d.roles.resource.as_deref() == Some("kWheat"));
+        let mut grp = replace_groups(&gg, &town).into_iter().find(|ids| ids.len() > 2 && wheat(&ty[&ids[0]])).expect("a group of wheat tiles");
+        order_group(&gg, &st, &town, &mut grp);
+        let last = *grp.last().unwrap();
+        // a harvester of another resource (a Stone Mine; in this fixture whatever there is) and a tile of its resource
+        let res_h = |b: &TownBuilding| g.bdef(&b.ty).and_then(|d| d.roles.harvest.as_ref()).map(|(r, _)| r.clone()).filter(|r| r != "kWheat");
+        let (mine, res) = town.buildings.iter().find_map(|b| res_h(b).map(|r| (b.id, r))).expect("a harvester of another resource");
+        let t = g.buildings.keys().find(|t| is_resource_tile(&g, t) && g.roles(t).resource.as_deref() == Some(res.as_str())).expect("a tile of it").clone();
+        let mut st2 = st.clone();
+        let mut sum = (*st2.sum).clone();
+        for b in town.buildings.iter().filter(|b| res_h(b).as_deref() == Some(res.as_str())) {
+            sum.reach.shift_remove(&b.id);
+        }
+        sum.reach.insert(mine, vec![last]);
+        st2.sum = Arc::new(sum);
+        let mut ids = grp.clone();
+        first_in_reach_of(&gg, &st2, &mut ids, &t);
+        assert_eq!(ids[0], last, "{t}");
+        assert_eq!(&ids[1..], &grp[..grp.len() - 1], "the others keep their order");
+        let row = |from: &str, to: &str, reach: Option<i64>| BuyRow { kind: "replace".into(), from_type: Some(from.into()), ty: Some(to.into()), reach, ..Default::default() };
+        assert!(other_resource(&gg, &row("kDenseWheat", "kGraniteSlab", None)));
+        assert!(!other_resource(&gg, &row("kBoulder", "kGraniteSlab", None)));
+        assert!(!other_resource(&gg, &row("kDenseWheat", "kGraniteSlab", Some(7))));
     }
     fn grid(t: &mut Town, owned: usize) {
         t.chunks = (0..25).map(|i| Chunk { cx: i % 5, cy: i / 5, purchased: (i as usize) < owned }).collect();

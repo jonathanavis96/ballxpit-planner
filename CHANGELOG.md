@@ -4,6 +4,13 @@ Each helper release is a tag `vX.Y.Z` with `ballxpit-helper.exe` and its SHA-256
 [Releases](https://github.com/jonathanavis96/ballxpit-planner/releases) page; the site is deployed from the same code.
 The helper updates itself, so you only ever need the latest. Newest first.
 
+## v0.2.43 (5 Dec 2026)
+
+- The helper keeps a short record of your harvests (when the save was written and how many harvests it counts), so
+  the site's re-roll advice can count paybacks in days of your own play: "pays back in about 3 days at your 37
+  harvests a day, last 3 days". It starts from the saves already in its backups folder. Without a day of records the
+  site keeps its old estimate, the page's harvests an hour over 24 hours.
+
 ## v0.2.42 (5 Dec 2026)
 
 - The status panel stays on the screen through the harvest: one picture the helper could not take while the game was

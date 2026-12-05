@@ -1540,6 +1540,65 @@ pub fn plan_hours_buy(
     (t, hs, pooled)
 }
 
+/// How many units of `r` the stock can sell now, at `gold_each` gold a unit, and the full plan still needs none of them
+/// (the maintainer via the director, 5 Dec: he sold 13,000 wheat at 4 that the plan then buys back at 18; the Market box sells
+/// only the true surplus after the plan's needs).
+///
+/// Selling q units: stock[r] - q, gold + q x gold_each. While r's own income still makes what the plan needs of it by
+/// the plan's end T(q) (plan_hours_buy), the sale costs the plan nothing (its gold buys what is short sooner). Once r
+/// is short at T(q), gold buys it back at the Market's buy price, more than it sold for. The surplus is the largest q
+/// for which r is not short at T(q), at most the stock: none for a resource gold buys at the end of the plan (pooled).
+/// A plan that never ends (some resource with no income and none to buy) keeps the whole demand: only the stock past it.
+pub fn plan_sell_surplus(
+    demand: &IndexMap<String, f64>,
+    stock: &IndexMap<String, f64>,
+    income: &IndexMap<String, f64>,
+    buy: &IndexMap<String, f64>,
+    r: &str,
+    gold_each: f64,
+) -> f64 {
+    let have = stock.get(r).copied().unwrap_or(0.0).max(0.0);
+    let need = demand.get(r).copied().unwrap_or(0.0);
+    let inc = income.get(r).copied().unwrap_or(0.0);
+    let (t0, _, _) = plan_hours_buy(demand, stock, income, None, buy);
+    if !t0.is_finite() {
+        return (have - need).clamp(0.0, have);
+    }
+    // r's own hours after selling q, and whether r is still covered by its own income at the plan's end then
+    let fine = |q: f64| -> bool {
+        let mut s = stock.clone();
+        *s.entry(r.to_string()).or_insert(0.0) -= q;
+        *s.entry("kGold".to_string()).or_insert(0.0) += q * gold_each;
+        let (t, _, pooled) = plan_hours_buy(demand, &s, income, None, buy);
+        let left = need - (have - q);
+        let own = if left <= 0.0 {
+            0.0
+        } else if inc > 0.0 {
+            left / inc
+        } else {
+            f64::INFINITY
+        };
+        !pooled.iter().any(|x| x == r) && own <= t * (1.0 + 1e-9) + 1e-9
+    };
+    if !fine(0.0) {
+        return 0.0;
+    }
+    if fine(have) {
+        return have;
+    }
+    // whole units: fine(lo), not fine(hi)
+    let (mut lo, mut hi) = (0.0, have.ceil());
+    while hi - lo > 1.0 {
+        let mid = (0.5 * (lo + hi)).floor();
+        if fine(mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
 fn ipow(x: f64, n: i64) -> f64 {
     let mut out = 1.0;
     for _ in 0..n {
@@ -2350,6 +2409,48 @@ mod plan_buy_tests {
         let (pv0, _) = plan_values(&d, &s, &i, 4.0, &IndexMap::new());
         let l0 = pv0.unwrap().0;
         assert!(l0["kWood"] / l0["kGold"].max(1e-300) > 45.0);
+    }
+
+    #[test]
+    fn the_market_never_sells_what_the_plan_buys_back() {
+        // 5 Dec ~13:00: 18,375 wheat in stock, the Market box said "sell 10,000 at 4"; the plan buys wheat with gold at 18
+        let (d, mut s, i) = live();
+        s.insert("kWheat".into(), 18375.0);
+        let buy = plan_buy_prices(Some(3));
+        assert!(plan_hours_buy(&d, &s, &i, None, &buy).2.contains(&"kWheat".to_string()));
+        assert_eq!(plan_sell_surplus(&d, &s, &i, &buy, "kWheat", 4.0), 0.0);
+        assert_eq!(plan_sell_surplus(&d, &s, &i, &buy, "kWood", 9.0), 0.0);
+    }
+
+    #[test]
+    fn stone_sells_only_what_its_income_replaces_by_the_plans_end() {
+        // stone's own income makes what the plan needs long before the plan ends: its whole stock is surplus
+        let (d, s, i) = live();
+        let buy = plan_buy_prices(Some(3));
+        assert_eq!(plan_sell_surplus(&d, &s, &i, &buy, "kStone", 40.0), s["kStone"]);
+        // 900 stone/h (its own hours 23 h, the plan 31 h): only part of it; selling that much leaves the plan's end no later, and selling more
+        // makes it later (gold then buys stone back at 180)
+        let mut i2 = i.clone();
+        i2.insert("kStone".into(), 900.0);
+        let q = plan_sell_surplus(&d, &s, &i2, &buy, "kStone", 40.0);
+        assert!(q > 0.0 && q < s["kStone"], "surplus {q}");
+        let t_after = |q: f64| {
+            let mut s2 = s.clone();
+            *s2.get_mut("kStone").unwrap() -= q;
+            *s2.get_mut("kGold").unwrap() += 40.0 * q;
+            plan_hours_buy(&d, &s2, &i2, None, &buy).0
+        };
+        assert!(t_after(q) <= t_after(0.0) + 1e-6, "{} -> {}", t_after(0.0), t_after(q));
+        assert!(t_after(q + 2000.0) > t_after(q) + 1e-6);
+    }
+
+    #[test]
+    fn a_met_plan_sells_the_stock_past_its_demand() {
+        let (d, _, i) = live();
+        let s = m([300000.0, 60000.0, 40000.0, 40000.0]);
+        let buy = plan_buy_prices(Some(3));
+        assert_eq!(plan_hours_buy(&d, &s, &i, None, &buy).0, 0.0);
+        assert_eq!(plan_sell_surplus(&d, &s, &i, &buy, "kWheat", 4.0), 60000.0 - 56730.0);
     }
 
     #[test]

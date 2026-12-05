@@ -641,14 +641,22 @@ export interface BuyResult {
 
 export interface MarketSale {
   res: string; qty: number; have: number; keep: number; worth: number;
+  /** What `keep` is kept for: what you buy next (the shopping list), or the full plan (more of it: buynext.rs
+   *  plan_sell_surplus, only the true surplus past the plan is sold). */
+  keep_for?: 'next' | 'plan';
   price_now: number; gold_now: number; price_max: number; gold_max: number; price_after: number; pays: boolean;
 }
+
+export interface MarketKept { res: string; have: number; keep: number; plan_needs: number; buy: number | null; sell: number; gold_buys: boolean }
 
 export interface MarketAdvice {
   level: number; max_level: number; id: number;
   upgrades: { to: number; cost: Record<string, number>; bp: number; harvests: number | null }[];
   upgrade_gold: number; upgrade_bp: number; hits_per_harvest: number; upgrade_harvests: number | null;
   upgrade_first: boolean; upgrade_adds: number; gold_by: string | null; sales: MarketSale[];
+  /** Resources the full plan keeps that the shopping list alone would have sold: how many it keeps, how many more the
+   *  plan needs than the stock, gold a unit buys at / sells for, and whether gold buys it for the plan. */
+  kept?: MarketKept[];
   /** What a unit is counted as (economy.rs market_sustained): per resource, the town's income a day, the day's orders
    *  that pay the most for it, and the gold a unit of it then earns. */
   daily?: Record<string, { units: number; orders: number[]; price: number | null }>;

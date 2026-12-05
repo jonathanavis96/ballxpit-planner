@@ -3,10 +3,10 @@
 // (null: the save's average, total gold ever / battles), which sets the gold income behind affordability and order.
 import type { AimMode, BuyNextProgress, BuyNextRequest, EconInfo } from '../engine/types';
 import type { BuyRow, Cost, Layout, MapInfo, Res, Town, UpgradeRow, WorldLaunch } from '../engine/types';
-import type { BuyNextOut } from '../engine/engine-types';
+import type { BuyNextOut, MarketKept } from '../engine/engine-types';
 import { buildingWords } from './place';
 import { bdef, RES_NAME } from './appdata';
-import { costText, num1 } from './format';
+import { costText, num, num1 } from './format';
 
 /** Harvests per hour: the Town sheet's setting, else engine-rs's estimate from the save (harvest_cadence, sent with the
  *  economy info at load: EconInfo.opts), else the engine's default 0.5 while the town is still loading. */
@@ -210,4 +210,13 @@ export function boughtWords(plan: { pooled?: string[] } | null | undefined): str
   if (!names.length) return '';
   const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
   return ` (gold buys ${list} at the Market)`;
+}
+
+/** A resource the full plan keeps (MarketKept): "Keep all your wheat: your full plan still needs 51,476 more than you
+ *  have, and gold buys it at 18 each. Selling it at 4 would cost you." */
+export function keptText(k: MarketKept): string {
+  const all = k.keep >= k.have;
+  const what = all ? `all your ${RES_NAME[k.res as Res]}` : `${num(k.keep)} ${RES_NAME[k.res as Res]}`;
+  const buys = k.gold_buys && k.buy != null ? `, and gold buys it at ${num(k.buy)} each. Selling it at ${num(k.sell)} would cost you` : ` (it sells for ${num(k.sell)})`;
+  return `Keep ${what}: your full plan still needs ${num(k.plan_needs)} more than you have${buys}.`;
 }
