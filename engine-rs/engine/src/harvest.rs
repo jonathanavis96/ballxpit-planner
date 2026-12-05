@@ -4700,6 +4700,128 @@ mod tests {
         }
     }
 
+    /// Collider audit over the game's whole building catalogue (data/buildings.json, read from BuildingInfo: 125 types,
+    /// resource tiles such as the Grand Tree, Granite Slab and Dense Wheat included). The game has one building collider
+    /// (the ColWrapper prefab of BuildingObj), whose shape RefreshCollider sets from the type alone, the same for a scaffold,
+    /// an upgrading and a finished building. For every type: the engine's game data has the catalogue's collider type,
+    /// tile size and InnerGrid; a box covers its whole footprint and a polygon its outline (colliders_cover_the_games_outlines);
+    /// a circle (Boulder, Gatherer's Hut, Log Cabin, Guild Hall) is square, radius tile width x 0.5625 centred on the tile
+    /// box at every rotation, and also stands in the cells its InnerGrid leaves out where it reaches them.
+    #[test]
+    fn every_catalogue_type_has_the_games_collider() {
+        use std::path::PathBuf;
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let gd = GameData::from_json_str(&std::fs::read_to_string(repo.join("web/app/src/data/gamedata.json")).unwrap()).unwrap();
+        let cat: serde_json::Map<String, Value> =
+            serde_json::from_str(&std::fs::read_to_string(repo.join("data/buildings.json")).unwrap()).unwrap();
+        assert_eq!(cat.len(), 125, "the game's catalogue changed size: audit the new types");
+        assert_eq!(gd.buildings.len(), cat.len(), "every catalogue type in the engine's game data");
+        let truthy_json_value = |v: &Value| -> bool { v.as_bool().unwrap_or(false) || v.as_i64().is_some_and(|n| n != 0) };
+        let mut circles = Vec::new();
+        for (ty, c) in cat.iter() {
+            let def = gd.def(ty);
+            let ts: Vec<i64> = c["tile_size"].as_array().unwrap().iter().map(|v| v.as_i64().unwrap()).collect();
+            assert_eq!(def.collider, c["collider_type"].as_i64(), "{ty}: collider type");
+            assert_eq!(def.tile_size.map(|t| t.to_vec()), Some(ts.clone()), "{ty}: tile size");
+            let grid = |v: &Value| -> Option<Vec<Vec<bool>>> {
+                v.as_array().map(|g| g.iter().map(|col| col.as_array().unwrap().iter().map(truthy_json_value).collect()).collect())
+            };
+            let mine = def.inner_grid.as_ref().map(|g| g.iter().map(|col| col.iter().map(truthy_json_value).collect()).collect());
+            assert_eq!(mine, grid(&c["inner_grid"]), "{ty}: InnerGrid");
+            if def.collider != Some(2) {
+                continue;
+            }
+            circles.push(ty.clone());
+            assert_eq!(ts[0], ts[1], "{ty}: a circle on a non-square tile box (the radius rule takes the width)");
+            for rot in 0..4 {
+                let b = Bld { id: 1, ty: ty.clone(), x: 20, y: 0, rot, lvl: 0, state: "kScaffold".into(), planned: false };
+                let (cx, cy) = centre(&gd, &b);
+                let r = circle_radius(&gd, &b, false);
+                assert_eq!(r, ts[0] as f64 * 0.5625, "{ty} rot {rot}: radius");
+                let (x0, y0) = (20.0 * TILE - HALF, -HALF);
+                assert!((cx - (x0 + ts[0] as f64 * HALF)).abs() < 1e-12 && (cy - (y0 + ts[1] as f64 * HALF)).abs() < 1e-12, "{ty} rot {rot}: centre");
+                let own = crate::geometry::cells_of(&gd, &b).len() as i64;
+                let over = circle_overlay_cells(&gd, &b, (cx, cy, r)).len() as i64;
+                if own < ts[0] * ts[1] {
+                    assert_eq!(own + over, ts[0] * ts[1], "{ty} rot {rot}: the circle also stands in the cells its grid leaves out");
+                }
+            }
+        }
+        circles.sort();
+        assert_eq!(circles, ["kBoulder", "kGuildHall", "kIdleLauncher", "kLogCabin"]);
+    }
+
+    /// Collider audit (5 Dec, harvest job 1c0dee): every polygon building's convex pieces cover exactly the game's own
+    /// outline (BuildingInfo.PolyColPoints, data/poly_col_points.json) at every rotation, and so does every
+    /// position-dependent piece set (POLY_EXC, row 0 included): the pieces' areas add up to the outline's area, each piece
+    /// is convex, and each piece lies inside the outline's box. A polygon type without pieces is one convex shape (its
+    /// outline is a rectangle or a HULLS shape); every box type with gaps in its InnerGrid fills them (box_extra_cells).
+    #[test]
+    fn colliders_cover_the_games_outlines() {
+        use crate::polypieces::{EXC_SETS, POLY_EXC, POLY_PIECES};
+        use std::path::PathBuf;
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let gd = GameData::from_json_str(&std::fs::read_to_string(repo.join("web/app/src/data/gamedata.json")).unwrap()).unwrap();
+        let pts: serde_json::Map<String, Value> =
+            serde_json::from_str(&std::fs::read_to_string(repo.join("data/poly_col_points.json")).unwrap()).unwrap();
+        let area = |p: &[(f64, f64)]| -> f64 {
+            (0..p.len()).map(|i| { let (a, b) = (p[i], p[(i + 1) % p.len()]); a.0 * b.1 - b.0 * a.1 }).sum::<f64>() / 2.0
+        };
+        let convex = |p: &[(f64, f64)]| -> bool {
+            let n = p.len();
+            let cr: Vec<f64> = (0..n).map(|i| {
+                let (a, b, c) = (p[i], p[(i + 1) % n], p[(i + 2) % n]);
+                (b.0 - a.0) * (c.1 - b.1) - (b.1 - a.1) * (c.0 - b.0)
+            }).collect();
+            cr.iter().all(|&c| c >= -1e-9) || cr.iter().all(|&c| c <= 1e-9)
+        };
+        let mut checked = 0;
+        let mut polys = 0;
+        for (ty, def) in gd.buildings.iter() {
+            let fp = gd.footprint(ty, 0);
+            if def.collider == Some(0) {
+                for r in 0..4 {
+                    let b = Bld { id: 1, ty: ty.clone(), x: 20, y: 0, rot: r, lvl: 0, state: "kNormal".into(), planned: false };
+                    let n = crate::geometry::cells_of(&gd, &b).len() + box_extra_cells(&gd, &b).len();
+                    assert_eq!(n as i64, fp.w * fp.h, "{ty} rot {r}: a box collider covers its whole footprint");
+                }
+                continue;
+            }
+            if def.collider != Some(1) {
+                continue;
+            }
+            polys += 1;
+            let Some(outline) = pts.get(ty.as_str()).and_then(|v| v.as_array()) else { panic!("{ty}: no PolyColPoints") };
+            let outline: Vec<(f64, f64)> =
+                outline.iter().map(|q| (q[0].as_f64().unwrap(), q[1].as_f64().unwrap())).collect();
+            let want = area(&outline).abs();
+            let Some((_, per_rot)) = POLY_PIECES.iter().find(|(t, _)| *t == ty.as_str()) else {
+                // one convex shape: an off-grid hull, or a full rectangle (cells = the footprint)
+                let hull = HULLS.iter().any(|(t, _)| *t == ty.as_str());
+                assert!(hull || convex(&outline), "{ty}: no pieces, not a hull, and its outline is not convex");
+                continue;
+            };
+            let (w, h) = (fp.w as f64, fp.h as f64);
+            let mut sets: Vec<(String, usize, &[&[(i8, i8)]])> = (0..4).map(|r| (format!("rot {r}"), r, per_rot[r])).collect();
+            for e in POLY_EXC.iter().filter(|e| e.0 == ty.as_str()) {
+                sets.push((format!("exception rot {} at ({}, {}..{})", e.1, e.2, e.3, e.4), e.1 as usize, EXC_SETS[e.5 as usize]));
+            }
+            for (what, r, set) in sets {
+                let (rw, rh) = if r % 2 == 1 { (h, w) } else { (w, h) };
+                let mut sum = 0.0;
+                for piece in set.iter() {
+                    let p: Vec<(f64, f64)> = piece.iter().map(|&(u, v)| (u as f64, v as f64)).collect();
+                    assert!(convex(&p), "{ty} {what}: a piece is not convex: {p:?}");
+                    assert!(p.iter().all(|&(u, v)| (0.0..=rw).contains(&u) && (0.0..=rh).contains(&v)), "{ty} {what}: a piece leaves the footprint");
+                    sum += area(&p).abs();
+                }
+                assert!((sum - want).abs() < 1e-9, "{ty} {what}: pieces cover {sum} tiles, the game's outline {want}");
+                checked += 1;
+            }
+        }
+        assert!(polys > 50 && checked > 4 * 40, "audited {polys} polygon types, {checked} piece sets");
+    }
+
     /// A box collider fills its whole footprint (box_extra_cells): the Exorcist (3x2, a 3x3 placeholder InnerGrid that
     /// keeps 4 cells) at rot 3 at (9, 8), as in 5 Dec cycles 79 and 80, also has its corners (9, 8) and (9, 10); a full
     /// box type has none to add, nor does a polygon.
