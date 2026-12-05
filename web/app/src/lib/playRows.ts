@@ -33,7 +33,10 @@ export function whyNot(p: PlayRow): string | null {
   if (p.tier === 'value') return null;
   if (u.gainH <= -NOTHING_H) return `It would lower your harvest (−${num1(-u.gainH)}/h).`;
   if (u.gainH >= NOTHING_H) return `+${num1(u.gainH)}/h: under 0.1 % of your town.`;
-  if (u.upgrades && u.houseTier == null) return 'No upgrade it could pick lifts your harvest.';
+  if (u.upgrades && u.houseTier == null) {
+    return p.harvests === false ? 'It does not go out on your harvest (not in your workers’ order), so a harvest upgrade does nothing yet.'
+      : 'No upgrade it could pick lifts your harvest.';
+  }
   if (!u.upgrades && u.houseTier != null) return 'Its house’s new strength adds nothing to the harvest.';
   return 'Adds nothing to your harvest yet.';
 }

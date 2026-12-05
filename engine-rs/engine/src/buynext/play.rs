@@ -75,6 +75,14 @@ pub struct PlayRow {
     /// gain per 1000 XP (the ranking key of the "value" tier)
     pub per_kxp: f64,
     pub scores: usize,
+    /// whether the character goes out on the town's harvest (harvest::crew_from_save: in the workers' order, idle or at
+    /// work, not the False Messiah): its harvest upgrades act only then
+    #[serde(default = "yes")]
+    pub harvests: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -214,6 +222,14 @@ pub fn play_order(gd: Arc<GameData>, town: &Town, opts: &BuyNextOpts, only: Opti
         .filter(|(_, c)| only.map(|o| o.contains(&c.ty)).unwrap_or(true))
         .map(|(i, _)| i)
         .collect();
+    // who goes out on a harvest: the crew, and a Gatherer's Hut's worker (its own runs, harvest upgrades and all)
+    let mut crew: Vec<String> = crate::harvest::crew_from_save(&base, &[], None).into_iter().map(|w| w.ch).collect();
+    for c in &base.chars {
+        let wb = c.worker_building_id.and_then(|id| base.buildings.iter().find(|b| b.id == id));
+        if c.state_is("kWorking") && wb.is_some_and(|b| b.ty == crate::gatherer::HUT) {
+            crew.push(c.ty.clone());
+        }
+    }
     let pct_of = |g: f64| if b0.abs() > 0.0 { 100.0 * g / b0.abs() } else { 0.0 };
     let total = who.len();
     let mut rows = Vec::with_capacity(total);
@@ -234,7 +250,7 @@ pub fn play_order(gd: Arc<GameData>, town: &Town, opts: &BuyNextOpts, only: Opti
         let next_tier = house.as_ref().and_then(|_| HOUSE_TIER_LVLS.iter().map(|l| *l as i64).find(|l| *l > lvl));
         let m1 = [next_up, next_tier].into_iter().flatten().filter(|l| *l <= max_lvl).min();
         let Some(m1) = m1 else {
-            rows.push(PlayRow { char: c.ty.clone(), name, rank: 0, tier: "done".into(), target: None, per_kxp: 0.0, scores: 0 });
+            rows.push(PlayRow { char: c.ty.clone(), name, rank: 0, tier: "done".into(), target: None, per_kxp: 0.0, scores: 0, harvests: crew.contains(&c.ty) });
             continue;
         };
         let mut scores = 0usize;
@@ -302,7 +318,7 @@ pub fn play_order(gd: Arc<GameData>, town: &Town, opts: &BuyNextOpts, only: Opti
             Some(_) => ("later", 0.0),
             None => ("done", 0.0),
         };
-        rows.push(PlayRow { char: c.ty.clone(), name, rank: 0, tier: tier.into(), target: best, per_kxp, scores });
+        rows.push(PlayRow { char: c.ty.clone(), name, rank: 0, tier: tier.into(), target: best, per_kxp, scores, harvests: crew.contains(&c.ty) });
     }
     progress(total, total, "");
     rank(&mut rows);
@@ -437,5 +453,21 @@ mod tests {
         merged.extend(play_order(gd, &town, &opts, Some(b), &mut |_, _, _| {}).rows);
         rank(&mut merged);
         assert_eq!(merged.iter().map(|r| r.char.clone()).collect::<Vec<_>>(), names);
+    }
+
+    #[test]
+    fn a_row_says_whether_its_character_goes_out_on_the_harvest() {
+        // the crew (harvest::crew_from_save): in the workers' order, idle or at work; taken out of the order, it is not
+        use crate::harvest::AimMode;
+        let gd = Arc::new(GameData::from_json_str(&repo("web/app/src/data/gamedata.json")).unwrap());
+        let mut town = Town::from_value(serde_json::from_str(&repo("data/fixtures/bench/demo.json")).unwrap()).unwrap();
+        let opts = BuyNextOpts { aim: AimMode::Human, harvests_per_hour: 2.0, fast: true, dead_penalty: Some(0.0), ..Default::default() };
+        let crew: Vec<String> = crate::harvest::crew_from_save(&town, &[], None).into_iter().map(|w| w.ch).collect();
+        let who = crew.first().cloned().expect("the demo town has a crew");
+        let only = [who.clone()];
+        let row = |t: &Town| play_order(gd.clone(), t, &opts, Some(&only), &mut |_, _, _| {}).rows.remove(0);
+        assert!(row(&town).harvests);
+        town.char_worker_order.retain(|c| c != &who);
+        assert!(!row(&town).harvests, "{who} left the workers' order");
     }
 }

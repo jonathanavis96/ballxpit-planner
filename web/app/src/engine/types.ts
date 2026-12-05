@@ -652,7 +652,10 @@ export interface PlayUnlock { shown: number; upgrades: number; houseTier: number
   xpBonus?: number }
 /** One row of who to play next, ranked by the engine: worth per XP ("value"), unlocks the score does not see yet
  *  ("later"), nothing left ("done"). */
-export interface PlayRow { char: string; name: string; rank: number; tier: 'value' | 'later' | 'done'; target: PlayUnlock | null; perKxp: number; scores: number }
+export interface PlayRow { char: string; name: string; rank: number; tier: 'value' | 'later' | 'done'; target: PlayUnlock | null; perKxp: number; scores: number;
+  /** whether it goes out on the harvest (in the workers' order, idle or at work, or a Gatherer's Hut's worker): its
+   *  harvest upgrades act only then (missing from an older engine: true) */
+  harvests?: boolean }
 export interface PlayOut { aim: AimMode; base: number; rows: PlayRow[]; ms: number;
   /** launches each score is the best of (more than 1 in helper aim: a re-plan's launch fit) */
   fit?: number }

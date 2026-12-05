@@ -32,6 +32,9 @@ describe('who to play next on the page', () => {
   it('says in a few words why a row is not ranked', () => {
     expect(whyNot(rows[1]!)).toBeNull();
     expect(whyNot(rows[2]!)).toBe('No upgrade it could pick lifts your harvest.');
+    // a character that does not go out on the harvest: its upgrades act on nothing, said as such
+    expect(whyNot({ ...rows[2]!, harvests: false })).toBe('It does not go out on your harvest (not in your workers’ order), so a harvest upgrade does nothing yet.');
+    expect(whyNot({ ...rows[2]!, harvests: true })).toBe('No upgrade it could pick lifts your harvest.');
     expect(whyNot(rows[0]!)).toBe('+0.8/h: under 0.1 % of your town.');
     expect(whyNot(row('kPackRat', 5, 'later', u({ shown: 7, houseTier: 2, xpLeft: 876 })))).toBe('Its house’s new strength adds nothing to the harvest.');
     expect(whyNot(rows[3]!)).toBe('It would lower your harvest (−156/h).');
