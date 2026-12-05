@@ -6,7 +6,7 @@ import { num, num1 } from '../lib/format';
 import { houseDoes } from '../lib/houses';
 import { BlueprintNames } from '../components/BlueprintCard';
 import { Portrait } from '../components/Portrait';
-import { costLine, hasGuildHall, noRerollLine, pctText, unlockLine, upgradeList } from '../lib/reroll';
+import { costLine, guideLine, hasGuildHall, noRerollLine, notWorthLine, paceOf, paysBack, ruleGain, ruleLine, topLine, topShown, unlockLine } from '../lib/reroll';
 import { currentBuyRequest } from '../lib/buyStore';
 import { requestKey } from '../lib/buynext';
 import { ensureReroll, rerollState } from '../lib/rerollStore';
@@ -40,6 +40,9 @@ export function Characters() {
   // again whenever what it is scored on changes (aim mode, frame rate, the page's layout or launch)
   const req = currentBuyRequest();
   const key = req ? requestKey(req) : '';
+  // paybacks in days at the page's pace (lib/reroll.ts paceOf)
+  const hph = req?.harvestsPerHour ?? null;
+  const pace = paceOf(hph);
   useEffect(() => { if (!busy) ensurePlayOrder(t, types); }, [t, busy, key, types.join(',')]);
   const ps = playState.value?.town === t ? playState.value : null;
   const ordering = playBusy(t);
@@ -83,12 +86,14 @@ export function Characters() {
           </div>
           {line ? <p class="char-next">{line}</p> : r.houseName ? <p class="char-next">{r.houseName}: {houseDoes(r.house, r.c.lvl)}</p> : null}
           {xp ? <p class="char-unlock">{xp}{why ? <> · <span class="char-why">{why}</span></> : null}{runs ? <> · {runs}</> : null}</p> : null}
-          {rr ? (
-            <p class="char-reroll" title={`${rr.tried} outcomes scored. Chance one re-roll lands it: ${Math.round(rr.chance * 100)} %.`}>
-              <b>Re-roll to:</b> {upgradeList(rr.best)} <b class="gain">{pctText(rr.gainPct)}</b>{' '}
-              <span class="char-reroll-cost">+{num1(rr.gainH)}/h · {costLine(rr)}</span>
-            </p>
-          ) : null}
+          {rr && paysBack(rr, hph, pace) ? (
+            <div class="char-reroll" title={`${rr.tried} outcomes scored. Chance one re-roll reaches it, picking as below: ${Math.round(rr.chance * 100)} %.`}>
+              <p><b>{ruleLine(rr)}</b> <b class="gain">{ruleGain(rr)}</b>{' '}
+                <span class="char-reroll-cost">+{num1(rr.gainH)}/h · {costLine(rr, hph, pace)}</span></p>
+              {rr.guide.length ? <p class="char-reroll-guide">{guideLine(rr.guide)}</p> : null}
+            </div>
+          ) : rr ? <p class="char-reroll is-muted">{notWorthLine(rr, hph, pace)}</p> : null}
+          {rr?.top && (!paysBack(rr, hph, pace) || topShown(rr, rr.top)) ? <p class={`char-reroll-alt${paysBack(rr.top, hph, pace) ? '' : ' is-muted'}`}>{topLine({ ...rr.top, cost: rr.cost }, hph, pace)}</p> : null}
         </div>
       </li>
     );

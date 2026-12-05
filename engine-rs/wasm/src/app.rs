@@ -353,7 +353,7 @@ impl WasmEngine {
 
     /// reroll(town, opts, onProgress): the Guild Hall re-rolls worth making per character (buynext::reroll): {unlocked,
     /// aim, base, rows: [{char, name, slots, now, best, value, gainH, gainPct, ratesDelta, cost, chance, expRerolls,
-    /// expCost, paybackH, worth, tried, alts}], keep, pool, unvalued, ms}. opts: buyNext's, and chars (score these characters
+    /// expCost, paybackH, worth, need, needExact, outcomes, minGainPct, guide, tried, alts, top}], keep, pool, unvalued, ms}. opts: buyNext's, and chars (score these characters
     /// alone). onProgress(done, total, what) per character.
     #[wasm_bindgen(js_name = reroll)]
     pub fn reroll_js(&self, town_json: &str, opts_json: &str, on_progress: &js_sys::Function) -> Result<String, JsValue> {

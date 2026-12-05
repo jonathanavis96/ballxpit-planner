@@ -610,8 +610,22 @@ export interface RerollRow {
   paybackH: number;
   /** big enough to advise (1 % of the score or more); smaller gains are about the simulated harvest's own noise */
   worth: boolean;
+  /** the stopping rule: re-roll until the upgrades gain minGainPct or more; `outcomes` outcomes reach it, all holding
+   *  `need`, and needExact: they are every outcome holding it ("until it has <need>"). `best`: where it most often ends. */
+  need: Record<string, number>; needExact: boolean; outcomes: number; minGainPct: number;
+  /** what to take at every pick, priority order (of the two offered, the one earlier here); the chance and gold are for it */
+  guide: string[];
+  /** the outcomes reaching the rule, when at most 3 (biggest gain first) */
+  set: Record<string, number>[];
   tried: number;
   alts: [Record<string, number>, number, number][];
+  /** the biggest gain (re-rolling until the best outcome itself), when it is another rule */
+  top: RerollChoice | null;
+}
+/** One stopping rule (engine-rs buynext/reroll.rs RerollChoice). */
+export interface RerollChoice {
+  guide: string[]; set: Record<string, number>[]; best: Record<string, number>; need: Record<string, number>; needExact: boolean; outcomes: number;
+  minGainPct: number; gainH: number; gainPct: number; chance: number; expRerolls: number; expCost: number; paybackH: number;
 }
 export interface RerollOut {
   /** a Guild Hall stands in the town */

@@ -38,8 +38,25 @@ pub const GOLD_PER: f64 = 100.0;
 /// time scores one exact harvest per outcome and needs no screen.
 pub const SCREEN_RUNS: usize = 8;
 pub const TOP_CHECKED: usize = 4;
-/// More outcomes than this for one character: a coordinate climb instead of every outcome.
-pub const EXHAUSTIVE_MAX: usize = 260;
+/// More outcomes than this for one character: a coordinate climb instead of every outcome. 500 scores every outcome of
+/// three picks from his pool of 13 (390), which the stopping rules need: an outcome not scored never counts as reaching a
+/// rule's gain, so with a climb the chances are a lower bound.
+pub const EXHAUSTIVE_MAX: usize = 500;
+/// Outcomes listed (to say whether a rule is exactly "holds these upgrades") up to this many; past it, the scored ones.
+const OUTCOMES_LISTED: usize = 20_000;
+/// The stopping rules' work per character (states x offered pairs, summed over the rules).
+const RULES_WORK: f64 = 60e6;
+/// The pick-guide search's work per rule (states followed, summed over its trials).
+const GUIDE_WORK: f64 = 6e6;
+/// A guide's unnamed types may change a state's chance or expected gain by at most this share of the rule's own (the
+/// card shows chances and gains to about 1 %).
+const NAMED_TOL: f64 = 1e-3;
+/// A rule reached by at most this many outcomes names them ("until it is A or B").
+pub const SET_LISTED: usize = 3;
+/// The soonest rules (by the best picking) given a pick guide and advised.
+pub const GUIDED: usize = 8;
+/// At most this many stopping rules scored per character (spread over the outcomes' gains, the biggest always in).
+pub const MAX_RULES: usize = 200;
 /// A gain below this share of the town's score is not reported at all.
 pub const MIN_GAIN_PCT: f64 = 0.1;
 /// A gain below this share is reported but not advised (RerollRow::worth): swapping upgrades the score barely values
@@ -97,8 +114,8 @@ pub struct RerollRow {
     pub gain_h: f64,
     pub gain_pct: f64,
     pub rates_delta: IndexMap<String, f64>,
-    /// the next re-roll's gold, the chance one re-roll lands the best outcome (picking for it), the re-rolls that takes
-    /// on average and their gold on average (each costs 100 more than the one before)
+    /// the next re-roll's gold, the chance one re-roll reaches the rule (picking for it), the re-rolls that takes on
+    /// average and their gold on average (each costs 100 more than the one before)
     pub cost: f64,
     pub chance: f64,
     pub exp_rerolls: f64,
@@ -107,11 +124,43 @@ pub struct RerollRow {
     pub payback_h: f64,
     /// the gain is big enough to advise the re-roll (WORTH_PCT)
     pub worth: bool,
+    /// the rule: "re-roll until the upgrades gain at least min_gain_pct"; `outcomes` of the scored outcomes reach it, all
+    /// of them hold `need`, and need_exact: they are every outcome holding `need` ("until it has <need>"). `best` is the
+    /// outcome it most often ends on, and the value, gain, chance, gold and payback are the rule's expected ones.
+    pub need: IndexMap<String, f64>,
+    pub need_exact: bool,
+    pub outcomes: usize,
+    pub min_gain_pct: f64,
+    /// what to take at every pick: of the two offered, the one earlier here (types named in priority order; past them any).
+    /// The chance, gold and payback are for following it.
+    pub guide: Vec<String>,
+    /// the outcomes that reach the rule, when there are at most SET_LISTED of them (biggest gain first), to name them
+    pub set: Vec<IndexMap<String, f64>>,
     /// outcomes scored
     pub tried: usize,
-    /// the biggest gain (when it is another outcome) and the next soonest to pay back: (upgrades, gain in %, chance per
-    /// re-roll)
+    /// the next soonest rules to pay back: (the outcome each most often ends on, gain in %, chance per re-roll)
     pub alts: Vec<(IndexMap<String, f64>, f64, f64)>,
+    /// the biggest gain (re-rolling until the best outcome itself), when it is another rule
+    pub top: Option<RerollChoice>,
+}
+
+/// One stopping rule, as RerollRow has its fields.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RerollChoice {
+    pub guide: Vec<String>,
+    pub set: Vec<IndexMap<String, f64>>,
+    pub best: IndexMap<String, f64>,
+    pub need: IndexMap<String, f64>,
+    pub need_exact: bool,
+    pub outcomes: usize,
+    pub min_gain_pct: f64,
+    pub gain_h: f64,
+    pub gain_pct: f64,
+    pub chance: f64,
+    pub exp_rerolls: f64,
+    pub exp_cost: f64,
+    pub payback_h: f64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -215,6 +264,335 @@ pub fn chance(pool: &[&str], target: &[u8]) -> f64 {
         v
     }
     p(target, target, &once, &mut memo)
+}
+
+/// What one re-roll gives under a stopping rule "keep re-rolling until the upgrades gain at least G" (`gains`: the
+/// outcomes whose gain is known; an outcome missing from it never counts as reaching G), the player picking at each pick
+/// the offered type that gives the better chance of reaching G (exact optimal picking: a recursion over the picks so far,
+/// each pick two of the still-allowed types, any two equally likely; on equal chances the bigger expected gain).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reach {
+    /// the chance one re-roll ends at or above G
+    pub p: f64,
+    /// the expected gain of the outcome it ends on, given it reached G
+    pub gain: f64,
+    /// the outcome it most often ends on among those reaching G
+    pub likely: Vec<u8>,
+}
+
+pub fn reach(pool: &[&str], slots: usize, gains: &FxHashMap<Vec<u8>, f64>, g: f64) -> Reach {
+    let once: Vec<bool> = pool.iter().map(|t| ONCE.contains(t)).collect();
+    let avail = |s: &[u8]| -> Vec<usize> { (0..s.len()).filter(|&i| !(once[i] && s[i] > 0)).collect() };
+    // backward: (chance of reaching G, expected gain x chance) from a state (the counts picked so far)
+    fn back(
+        s: &mut Vec<u8>,
+        left: usize,
+        g: f64,
+        gains: &FxHashMap<Vec<u8>, f64>,
+        avail: &dyn Fn(&[u8]) -> Vec<usize>,
+        memo: &mut FxHashMap<Vec<u8>, (f64, f64)>,
+    ) -> (f64, f64) {
+        if left == 0 {
+            return match gains.get(s.as_slice()) {
+                Some(v) if *v >= g => (1.0, *v),
+                _ => (0.0, 0.0),
+            };
+        }
+        if let Some(v) = memo.get(s.as_slice()) {
+            return *v;
+        }
+        let av = avail(s);
+        let kids: Vec<(f64, f64)> = av
+            .iter()
+            .map(|&i| {
+                s[i] += 1;
+                let r = back(s, left - 1, g, gains, avail, memo);
+                s[i] -= 1;
+                r
+            })
+            .collect();
+        let better = |a: (f64, f64), b: (f64, f64)| if b.0 > a.0 || (b.0 == a.0 && b.1 > a.1) { b } else { a };
+        let v = match kids.len() {
+            0 => (0.0, 0.0),
+            1 => kids[0],
+            m => {
+                let (mut p, mut e, mut n) = (0.0, 0.0, 0.0);
+                for x in 0..m {
+                    for y in x + 1..m {
+                        let k = better(kids[x], kids[y]);
+                        p += k.0;
+                        e += k.1;
+                        n += 1.0;
+                    }
+                }
+                (p / n, e / n)
+            }
+        };
+        memo.insert(s.clone(), v);
+        v
+    }
+    let mut memo: FxHashMap<Vec<u8>, (f64, f64)> = FxHashMap::default();
+    let mut s = vec![0u8; pool.len()];
+    let (p, e) = back(&mut s, slots, g, gains, &avail, &mut memo);
+    // forward: where the policy ends, to name the outcome it most often lands
+    let mut layer: FxHashMap<Vec<u8>, f64> = FxHashMap::default();
+    layer.insert(vec![0u8; pool.len()], 1.0);
+    for d in 0..slots {
+        let mut next: FxHashMap<Vec<u8>, f64> = FxHashMap::default();
+        for (st, pr) in &layer {
+            let av = avail(st);
+            let val = |i: usize| -> (f64, f64) {
+                let mut c = st.clone();
+                c[i] += 1;
+                if d + 1 == slots {
+                    match gains.get(&c) {
+                        Some(v) if *v >= g => (1.0, *v),
+                        _ => (0.0, 0.0),
+                    }
+                } else {
+                    memo.get(&c).copied().unwrap_or((0.0, 0.0))
+                }
+            };
+            let mut add = |i: usize, w: f64| {
+                let mut c = st.clone();
+                c[i] += 1;
+                *next.entry(c).or_insert(0.0) += w;
+            };
+            match av.len() {
+                0 => {}
+                1 => add(av[0], *pr),
+                m => {
+                    let w = pr / ((m * (m - 1) / 2) as f64);
+                    for x in 0..m {
+                        for y in x + 1..m {
+                            let (a, b) = (val(av[x]), val(av[y]));
+                            add(if b.0 > a.0 || (b.0 == a.0 && b.1 > a.1) { av[y] } else { av[x] }, w);
+                        }
+                    }
+                }
+            }
+        }
+        layer = next;
+    }
+    let likely = layer
+        .iter()
+        .filter(|(o, _)| gains.get(*o).is_some_and(|v| *v >= g))
+        .max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(a.0)))
+        .map(|(o, _)| o.clone())
+        .unwrap_or_default();
+    Reach { p, gain: if p > 0.0 { e / p } else { 0.0 }, likely }
+}
+
+/// What one re-roll gives when the player follows a pick guide: at each pick, of the two offered, the type earlier in
+/// `order` (an index per pool type, every type once). Exact for that guide (a pass over the picks, each pick two of the
+/// still-allowed types, any two equally likely); `reach` is the best any picking can do.
+pub fn follow(pool: &[&str], slots: usize, gains: &FxHashMap<Vec<u8>, f64>, g: f64, order: &[usize]) -> Reach {
+    let once: Vec<bool> = pool.iter().map(|t| ONCE.contains(t)).collect();
+    let mut rank = vec![usize::MAX; pool.len()];
+    for (k, &i) in order.iter().enumerate() {
+        rank[i] = k;
+    }
+    let mut layer: FxHashMap<Vec<u8>, f64> = FxHashMap::default();
+    layer.insert(vec![0u8; pool.len()], 1.0);
+    for _ in 0..slots {
+        let mut next: FxHashMap<Vec<u8>, f64> = FxHashMap::default();
+        for (st, pr) in &layer {
+            let av: Vec<usize> = (0..st.len()).filter(|&i| !(once[i] && st[i] > 0)).collect();
+            let mut add = |i: usize, w: f64| {
+                let mut c = st.clone();
+                c[i] += 1;
+                *next.entry(c).or_insert(0.0) += w;
+            };
+            match av.len() {
+                0 => {}
+                1 => add(av[0], *pr),
+                m => {
+                    // in rank order, the k-th type is taken whenever it is offered with a later one: m - 1 - k pairs
+                    let mut by: Vec<usize> = av.clone();
+                    by.sort_by_key(|i| (rank[*i], *i));
+                    let w = pr / ((m * (m - 1) / 2) as f64);
+                    for (k, &i) in by.iter().enumerate() {
+                        let n = m - 1 - k;
+                        if n > 0 {
+                            add(i, w * n as f64);
+                        }
+                    }
+                }
+            }
+        }
+        layer = next;
+    }
+    let (mut p, mut e) = (0.0, 0.0);
+    let mut likely: (Vec<u8>, f64) = (vec![], -1.0);
+    let mut ends: Vec<(&Vec<u8>, &f64)> = layer.iter().collect();
+    ends.sort_by(|a, b| a.0.cmp(b.0));
+    for (o, pr) in ends {
+        if let Some(v) = gains.get(o).filter(|v| **v >= g) {
+            p += pr;
+            e += pr * v;
+            if *pr > likely.1 {
+                likely = (o.clone(), *pr);
+            }
+        }
+    }
+    Reach { p, gain: if p > 0.0 { e / p } else { 0.0 }, likely: likely.0 }
+}
+
+/// The pick guide for the rule "until the upgrades gain at least G" whose re-rolls pay back soonest: a priority order
+/// over the pool (the types the rule's outcomes hold most first, then improved by moving one type at a time while the
+/// payback shortens), what following it gives, and how many of its first types the guide needs to name (past them, the
+/// order changes neither the chance nor the gain: checked by reversing the rest).
+pub fn guide(pool: &[&str], slots: usize, gains: &FxHashMap<Vec<u8>, f64>, g: f64, rerolled: f64) -> (Vec<usize>, Reach, usize) {
+    let n = pool.len();
+    let pay = |r: &Reach| if r.p > 0.0 && r.gain > 0.0 { expected_cost(slots, rerolled, r.p) / r.gain } else { f64::INFINITY };
+    // first: how many levels of each type the rule's outcomes hold (their gain as weight), most first
+    let mut w = vec![0.0; n];
+    for (o, v) in gains {
+        if *v >= g {
+            for i in 0..n {
+                w[i] += o[i] as f64 * v.max(1e-9);
+            }
+        }
+    }
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|a, b| w[*b].total_cmp(&w[*a]).then(a.cmp(b)));
+    let mut best = follow(pool, slots, gains, g, &order);
+    let mut best_pay = pay(&best);
+    // a work budget: each trial follows every state of the picks (about C(n + slots - 1, slots) at the last pick), so
+    // more picks try fewer moves (3 picks from 13: every move; 6 picks: about 26 trials, ~0.1 s)
+    let states = (1..=slots).fold(1.0f64, |a, k| a * (n + k - 1) as f64 / k as f64);
+    let mut trials = (GUIDE_WORK / (states * n as f64)).max(2.0 * n as f64) as usize;
+    'search: for _round in 0..4 {
+        let mut moved = false;
+        for from in 0..n {
+            for to in 0..n {
+                if to == from || to + 1 == from {
+                    continue;
+                }
+                if trials == 0 {
+                    break 'search;
+                }
+                trials -= 1;
+                let mut o = order.clone();
+                let t = o.remove(from);
+                o.insert(if to > from { to - 1 } else { to }, t);
+                let r = follow(pool, slots, gains, g, &o);
+                let pr = pay(&r);
+                if pr < best_pay * (1.0 - 1e-9) {
+                    (order, best, best_pay, moved) = (o, r, pr, true);
+                }
+            }
+        }
+        if !moved {
+            break;
+        }
+    }
+    let named = named_types(pool, slots, gains, g, &order);
+    (order, best, named)
+}
+
+/// How many of `order`'s first types a guide must name so that any order of the rest gives the same chance and gain
+/// (within NAMED_TOL, under what the card shows). Exact by backward induction: under `order`, every state's chance of
+/// reaching G and expected gain x chance (every state, reachable or not); the rest may go in any order when, at every
+/// state, every type of the rest still allowed leads to the same value (a pick between two of them then never changes
+/// what follows, whatever order decides it). The fewest first types for which that holds; else all of them.
+pub fn named_types(pool: &[&str], slots: usize, gains: &FxHashMap<Vec<u8>, f64>, g: f64, order: &[usize]) -> usize {
+    let n = pool.len();
+    let once: Vec<bool> = pool.iter().map(|t| ONCE.contains(t)).collect();
+    let mut rank = vec![usize::MAX; n];
+    for (k, &i) in order.iter().enumerate() {
+        rank[i] = k;
+    }
+    fn val(
+        s: &mut Vec<u8>,
+        left: usize,
+        g: f64,
+        gains: &FxHashMap<Vec<u8>, f64>,
+        once: &[bool],
+        rank: &[usize],
+        memo: &mut FxHashMap<Vec<u8>, (f64, f64)>,
+    ) -> (f64, f64) {
+        if left == 0 {
+            return match gains.get(s.as_slice()) {
+                Some(v) if *v >= g => (1.0, *v),
+                _ => (0.0, 0.0),
+            };
+        }
+        if let Some(v) = memo.get(s.as_slice()) {
+            return *v;
+        }
+        let mut av: Vec<usize> = (0..s.len()).filter(|&i| !(once[i] && s[i] > 0)).collect();
+        av.sort_by_key(|i| (rank[*i], *i));
+        let m = av.len();
+        let kids: Vec<(f64, f64)> = av
+            .iter()
+            .map(|&i| {
+                s[i] += 1;
+                let r = val(s, left - 1, g, gains, once, rank, memo);
+                s[i] -= 1;
+                r
+            })
+            .collect();
+        let v = match m {
+            0 => (0.0, 0.0),
+            1 => kids[0],
+            _ => {
+                let w = 1.0 / ((m * (m - 1) / 2) as f64);
+                let (mut p, mut e) = (0.0, 0.0);
+                for (k, kv) in kids.iter().enumerate() {
+                    let c = (m - 1 - k) as f64 * w;
+                    p += c * kv.0;
+                    e += c * kv.1;
+                }
+                (p, e)
+            }
+        };
+        memo.insert(s.clone(), v);
+        v
+    }
+    let mut memo: FxHashMap<Vec<u8>, (f64, f64)> = FxHashMap::default();
+    let mut s0 = vec![0u8; n];
+    let root = val(&mut s0, slots, g, gains, &once, &rank, &mut memo);
+    // the value of every state one pick on, leaves included
+    let child = |st: &Vec<u8>, i: usize| -> (f64, f64) {
+        let mut c = st.clone();
+        c[i] += 1;
+        if c.iter().map(|x| *x as usize).sum::<usize>() == slots {
+            match gains.get(&c) {
+                Some(v) if *v >= g => (1.0, *v),
+                _ => (0.0, 0.0),
+            }
+        } else {
+            memo.get(&c).copied().unwrap_or((0.0, 0.0))
+        }
+    };
+    let tol_p = NAMED_TOL * root.0.max(1e-12);
+    let tol_e = NAMED_TOL * root.1.abs().max(1e-12);
+    let mut states: Vec<&Vec<u8>> = memo.keys().collect();
+    states.push(&s0);
+    (1..n)
+        .find(|&k| {
+            let rest: Vec<usize> = order[k..].to_vec();
+            states.iter().all(|st| {
+                let vs: Vec<(f64, f64)> = rest.iter().filter(|&&i| !(once[i] && st[i] > 0)).map(|&i| child(st, i)).collect();
+                vs.windows(2).all(|w| (w[0].0 - w[1].0).abs() <= tol_p && (w[0].1 - w[1].1).abs() <= tol_e)
+            })
+        })
+        .unwrap_or(n)
+}
+
+/// The upgrades every outcome in `set` holds (the counts' minimum per type), and whether `set` is exactly the outcomes
+/// (of `all`) holding them: then "until it has <need>" says the rule in full.
+pub fn common_need(set: &[&Vec<u8>], all: &[Vec<u8>]) -> (Vec<u8>, bool) {
+    let Some(first) = set.first() else { return (vec![], false) };
+    let need: Vec<u8> = (0..first.len()).map(|i| set.iter().map(|o| o[i]).min().unwrap_or(0)).collect();
+    if need.iter().all(|n| *n == 0) {
+        return (need, false);
+    }
+    let holds = |o: &Vec<u8>| o.iter().zip(&need).all(|(a, b)| a >= b);
+    let n_hold = all.iter().filter(|o| holds(o)).count();
+    let exact = n_hold == set.len() && set.iter().all(|o| holds(o));
+    (need, exact)
 }
 
 /// The gold the re-rolls take on average until one lands the outcome: the k-th (from 0) costs 100 x (slots + rerolled
@@ -417,6 +795,8 @@ pub fn reroll(gd: Arc<GameData>, town: &Town, opts: &BuyNextOpts, only: Option<&
         let slots = c.harvest_upgrades.values().sum::<f64>().round() as usize;
         let all = outcomes(&pl, slots);
         let n_all = all.len();
+        // hand aim: every outcome's screen score, for the stopping rules (the check scores only the screen's best)
+        let mut screened: Option<Vec<(Vec<u8>, f64, IndexMap<String, f64>)>> = None;
         let scored: Vec<(Vec<u8>, f64, IndexMap<String, f64>)> = if all.len() <= EXHAUSTIVE_MAX {
             if Scorer::one_run(&f) {
                 let res = score_many(&f, &base, &launch, ci, &pl, &all);
@@ -427,6 +807,7 @@ pub fn reroll(gd: Arc<GameData>, town: &Town, opts: &BuyNextOpts, only: Option<&
                 let mut idx: Vec<usize> = (0..all.len()).collect();
                 idx.sort_by(|a, b| quick[*b].0.total_cmp(&quick[*a].0).then(a.cmp(b)));
                 let top: Vec<Vec<u8>> = idx.into_iter().take(TOP_CHECKED).map(|i| all[i].clone()).collect();
+                screened = Some(all.iter().cloned().zip(quick).map(|(o, (v, r))| (o, v, r)).collect());
                 let res = score_many(&f, &base, &launch, ci, &pl, &top);
                 top.into_iter().zip(res).map(|(o, (v, r))| (o, v, r)).collect()
             }
@@ -477,57 +858,140 @@ pub fn reroll(gd: Arc<GameData>, town: &Town, opts: &BuyNextOpts, only: Option<&
         };
         // outcomes scored (screened, for hand aim)
         let tried = if n_all <= EXHAUSTIVE_MAX { n_all } else { scored.len() };
-        // the outcome to aim for: of those gaining at least MIN_GAIN_PCT, the one whose re-rolls pay back soonest (its
-        // expected gold over its gain): an outcome a re-roll rarely lands can cost more than its gain ever pays
         let rerolled = rerolled_of(&c.ty);
-        let pct_of = |v: f64| if b0.v.abs() > 0.0 { 100.0 * (v - b0.v) / b0.v.abs() } else { 0.0 };
-        let now_counts = counts_of(&pl, &c.harvest_upgrades);
-        let mut ranked: Vec<(Vec<u8>, f64, IndexMap<String, f64>, f64, f64)> = scored
-            .into_iter()
-            .filter(|(o, v, _)| pct_of(*v) >= MIN_GAIN_PCT && now_counts.as_ref() != Some(o))
-            .map(|(o, v, r)| {
-                let p = chance(&pl, &o);
-                let pay = expected_cost(slots, rerolled, p) / (v - b0.v);
-                (o, v, r, p, pay)
-            })
-            .collect();
-        // soonest payback first; then the bigger gain, then the order of the types (a stable answer)
-        ranked.sort_by(|a, b| a.4.total_cmp(&b.4).then(b.1.total_cmp(&a.1)).then(b.0.cmp(&a.0)));
-        if ranked.is_empty() {
+        let pct_of = |gain: f64| if b0.v.abs() > 0.0 { 100.0 * gain / b0.v.abs() } else { 0.0 };
+        // every outcome's gain over the town now: the check's; for hand aim the screen's (against the town now on the
+        // screen's harvests) where the check did not score it
+        let mut known: FxHashMap<Vec<u8>, (f64, IndexMap<String, f64>)> = FxHashMap::default();
+        if let Some(sc) = &screened {
+            let (sb, _) = Scorer::new(&f, &base, &launch).score_on(base.as_ref().clone(), SCREEN_RUNS);
+            for (o, v, r) in sc {
+                known.insert(o.clone(), (v - sb, r.clone()));
+            }
+        }
+        for (o, v, r) in &scored {
+            known.insert(o.clone(), (v - b0.v, r.clone()));
+        }
+        let gains: FxHashMap<Vec<u8>, f64> = known.iter().map(|(o, (g, _))| (o.clone(), *g)).collect();
+        // the stopping rules: "re-roll until the upgrades gain at least G", one per outcome's gain (of those gaining at
+        // least MIN_GAIN_PCT; at most MAX_RULES of them, spread over the gains, the biggest always in)
+        let mut gs: Vec<f64> = gains.values().copied().filter(|g| pct_of(*g) >= MIN_GAIN_PCT).collect();
+        gs.sort_by(|a, b| b.total_cmp(a));
+        gs.dedup();
+        // fewer rules when the picks are many: each rule's recursion follows every state of the picks with every pair
+        // offered (3 picks from 13: all 200; 6 picks: about 40)
+        let states = (1..=slots).fold(1.0f64, |a, k| a * (pl.len() + k - 1) as f64 / k as f64);
+        let pairs = (pl.len() * pl.len().saturating_sub(1) / 2).max(1) as f64;
+        let max_rules = ((RULES_WORK / (states * pairs)) as usize).clamp(GUIDED + 1, MAX_RULES);
+        if gs.len() > max_rules {
+            let step = gs.len() as f64 / max_rules as f64;
+            gs = (0..max_rules).map(|i| gs[(i as f64 * step) as usize]).collect();
+        }
+        if gs.is_empty() {
             out.keep.push(c.ty.clone());
             continue;
         }
+        struct Rule {
+            g: f64,
+            r: Reach,
+            cost: f64,
+            pay: f64,
+            /// the pick guide (pool indices, priority order) and how many of it the card names
+            order: Vec<usize>,
+            named: usize,
+        }
+        let mut rules: Vec<Rule> = gs
+            .iter()
+            .map(|&g| {
+                let r = reach(&pl, slots, &gains, g);
+                let cost = expected_cost(slots, rerolled, r.p);
+                let pay = if r.gain > 0.0 { cost / r.gain } else { f64::INFINITY };
+                Rule { g, r, cost, pay, order: vec![], named: 0 }
+            })
+            .collect();
+        // soonest payback first; then the bigger gain, then the higher threshold (a stable answer)
+        let by_pay = |a: &Rule, b: &Rule| a.pay.total_cmp(&b.pay).then(b.r.gain.total_cmp(&a.r.gain)).then(b.g.total_cmp(&a.g));
+        rules.sort_by(by_pay);
+        // a pick guide for the GUIDED soonest by the best picking (an upper bound), the GUIDED soonest of those gaining
+        // WORTH_PCT or more (the advice prefers them), and the biggest gain; their chance, gold and payback become the
+        // guide's own, which the card shows, and only they are advised
+        let top_g = gs[0];
+        let worth_i: Vec<usize> = (0..rules.len()).filter(|i| pct_of(rules[*i].r.gain) >= WORTH_PCT).take(GUIDED).collect();
+        let mut rules: Vec<Rule> = rules
+            .into_iter()
+            .enumerate()
+            .filter(|(i, r)| *i < GUIDED || worth_i.contains(i) || r.g == top_g)
+            .map(|(_, mut ru)| {
+                let (order, r, named) = guide(&pl, slots, &gains, ru.g, rerolled);
+                ru.cost = expected_cost(slots, rerolled, r.p);
+                ru.pay = if r.gain > 0.0 { ru.cost / r.gain } else { f64::INFINITY };
+                (ru.r, ru.order, ru.named) = (r, order, named);
+                ru
+            })
+            .collect();
+        rules.sort_by(by_pay);
         // the soonest to pay back of those worth advising (WORTH_PCT); only when none is, the soonest of the rest
-        let first = ranked.remove(pick_target(&ranked.iter().map(|r| pct_of(r.1)).collect::<Vec<_>>()));
-        ranked.insert(0, first);
-        let (bo, bv, br, bp, bpay) = ranked[0].clone();
-        let gain = bv - b0.v;
-        let pct = pct_of(bv);
+        let first = rules.remove(pick_target(&rules.iter().map(|r| pct_of(r.r.gain)).collect::<Vec<_>>()));
+        rules.insert(0, first);
+        let all_outs = if n_all <= OUTCOMES_LISTED { outcomes(&pl, slots) } else { known.keys().cloned().collect() };
+        let row_of = |ru: &Rule| -> RerollChoice {
+            let mut set: Vec<(&Vec<u8>, f64)> = known.iter().filter(|(_, (g, _))| *g >= ru.g).map(|(o, (g, _))| (o, *g)).collect();
+            set.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(b.0)));
+            let set: Vec<&Vec<u8>> = set.into_iter().map(|(o, _)| o).collect();
+            let (need, need_exact) = common_need(&set, &all_outs);
+            RerollChoice {
+                set: if set.len() <= SET_LISTED { set.iter().map(|o| as_map(&pl, o)).collect() } else { vec![] },
+                guide: ru.order[..ru.named].iter().map(|i| pl[*i].to_string()).collect(),
+                best: as_map(&pl, &ru.r.likely),
+                need: as_map(&pl, &need),
+                need_exact,
+                outcomes: set.len(),
+                min_gain_pct: pct_of(ru.g),
+                gain_h: ru.r.gain,
+                gain_pct: pct_of(ru.r.gain),
+                chance: ru.r.p,
+                exp_rerolls: if ru.r.p > 0.0 { 1.0 / ru.r.p } else { f64::INFINITY },
+                exp_cost: ru.cost,
+                payback_h: ru.pay,
+            }
+        };
+        let pick = row_of(&rules[0]);
+        let likely_rates = known.get(&rules[0].r.likely).map(|k| k.1.clone()).unwrap_or_default();
         let rates_delta: IndexMap<String, f64> =
-            br.iter().map(|(k, v)| (k.clone(), v - b0.rates.get(k).copied().unwrap_or(0.0))).collect();
-        // the biggest gain, when it is another outcome, and the next soonest
-        let top = ranked.iter().enumerate().max_by(|a, b| a.1 .1.total_cmp(&b.1 .1).then(b.0.cmp(&a.0))).map(|(i, _)| i).unwrap_or(0);
-        let mut alt_i: Vec<usize> = if top != 0 { vec![top] } else { vec![] };
-        alt_i.extend((1..ranked.len()).filter(|i| *i != top).take(2));
-        let alts = alt_i.into_iter().map(|i| (as_map(&pl, &ranked[i].0), pct_of(ranked[i].1), ranked[i].3)).collect();
+            likely_rates.iter().map(|(k, v)| (k.clone(), v - b0.rates.get(k).copied().unwrap_or(0.0))).collect();
+        // the biggest gain (the highest threshold: its outcome exactly), when it is another rule
+        let top_i = (0..rules.len()).max_by(|a, b| rules[*a].g.total_cmp(&rules[*b].g).then(b.cmp(a))).unwrap_or(0);
+        let top = if top_i != 0 { Some(row_of(&rules[top_i])) } else { None };
+        let alts = (1..rules.len())
+            .filter(|i| *i != top_i)
+            .take(2)
+            .map(|i| (as_map(&pl, &rules[i].r.likely), pct_of(rules[i].r.gain), rules[i].r.p))
+            .collect();
         out.rows.push(RerollRow {
             char: c.ty.clone(),
             name,
             slots,
             now: c.harvest_upgrades.clone(),
-            best: as_map(&pl, &bo),
-            value: bv,
-            gain_h: gain,
-            gain_pct: pct,
+            best: pick.best.clone(),
+            value: b0.v + pick.gain_h,
+            gain_h: pick.gain_h,
+            gain_pct: pick.gain_pct,
             rates_delta,
             cost: GOLD_PER * (slots as f64 + rerolled),
-            chance: bp,
-            exp_rerolls: if bp > 0.0 { 1.0 / bp } else { f64::INFINITY },
-            exp_cost: expected_cost(slots, rerolled, bp),
-            payback_h: bpay,
-            worth: pct >= WORTH_PCT,
+            chance: pick.chance,
+            exp_rerolls: pick.exp_rerolls,
+            exp_cost: pick.exp_cost,
+            payback_h: pick.payback_h,
+            worth: pick.gain_pct >= WORTH_PCT,
+            need: pick.need,
+            need_exact: pick.need_exact,
+            outcomes: pick.outcomes,
+            min_gain_pct: pick.min_gain_pct,
+            guide: pick.guide,
+            set: pick.set,
             tried,
             alts,
+            top,
         });
     }
     progress(total, total, "");
@@ -672,6 +1136,161 @@ mod tests {
         let p = chance(&pool2, &[1, 1, 0]);
         // pairs: {P,W}: take P -> next {W,S}: 1; {P,S}: P -> 1; {W,S}: W -> next pick of 3 types, P in 2/3
         assert!((p - (1.0 + 1.0 + 2.0 / 3.0) / 3.0).abs() < 1e-12, "{p}");
+    }
+
+    /// His pool (5 Dec save: 13 types) and the Juggler's 3 picks, Gold Digger worth 200/h a level and nothing else
+    /// valued (his card: Gold Digger x3 +599/h).
+    fn juggler() -> (Vec<&'static str>, FxHashMap<Vec<u8>, f64>, usize) {
+        let pool = vec![
+            "kFasterWheat", "kFasterWood", "kFasterStone", "kWheatRange", "kPierceWood", "kPierceStone", "kExtraHarvestLength",
+            "kHarvestSpeed", "kWheatTime", "kWoodTime", "kStoneTime", "kMoreBuildPts", "kExtraGoldMined",
+        ];
+        let gd = pool.iter().position(|t| *t == "kExtraGoldMined").unwrap();
+        let gains = outcomes(&pool, 3).into_iter().map(|o| (o.clone(), [0.0, 200.0, 400.0, 599.0][o[gd] as usize])).collect();
+        (pool, gains, gd)
+    }
+
+    #[test]
+    fn juggler_exact_target_is_275_tries() {
+        // the old target (Gold Digger x3 exactly): 2 of 13 offered each pick, (2/13)^3 = 1/274.6; 7.6 M gold at 300 g a try
+        // rising 100 a try; 12,692 h at +599/h, as his card showed
+        let (pool, gains, gd) = juggler();
+        assert_eq!(outcomes(&pool, 3).len(), 390);
+        let r = reach(&pool, 3, &gains, 599.0);
+        assert!((r.p - (2.0f64 / 13.0).powi(3)).abs() < 1e-12, "{}", r.p);
+        assert!((r.p - chance(&pool, &r.likely)).abs() < 1e-12);
+        assert_eq!(r.likely[gd], 3);
+        assert!((r.gain - 599.0).abs() < 1e-9);
+        let cost = expected_cost(3, 0.0, r.p);
+        assert!((cost - 7_596_814.0).abs() < 1.0, "{cost}");
+        assert!((cost / 599.0 - 12_682.5).abs() < 15.0, "{}", cost / 599.0);
+    }
+
+    #[test]
+    fn juggler_until_it_has_gold_digger() {
+        // "until it has Gold Digger": better than taking it when offered and anything else otherwise (1 - (11/13)^3 =
+        // 0.394), because a once-only type taken drops out of the next picks' offers, so Gold Digger comes up more often:
+        // 0.4131 (an independent recursion in Python over the same rules, 5 Dec); about 1,050 g, pays back in about 5 h
+        let (pool, gains, gd) = juggler();
+        let r = reach(&pool, 3, &gains, 200.0);
+        let q = 2.0 / 13.0;
+        assert!((r.p - 0.4130905404439562).abs() < 1e-12, "{}", r.p);
+        assert!(r.p > 1.0 - (1.0f64 - q).powi(3));
+        assert!((r.gain - 96.7890988337465 / 0.4130905404439562).abs() < 1e-9, "{}", r.gain);
+        let cost = expected_cost(3, 0.0, r.p);
+        assert!(cost > 900.0 && cost < 1_200.0, "{cost}");
+        assert!(cost / r.gain < 6.0);
+        // at least two (same recursion): 0.0672
+        let r2 = reach(&pool, 3, &gains, 400.0);
+        assert!((r2.p - 0.06723183128508567).abs() < 1e-12, "{}", r2.p);
+        // the words: every outcome reaching 200 holds one Gold Digger, and every outcome holding one reaches 200
+        let all = outcomes(&pool, 3);
+        let set: Vec<&Vec<u8>> = all.iter().filter(|o| gains[*o] >= 200.0).collect();
+        let (need, exact) = common_need(&set, &all);
+        assert_eq!(need[gd], 1);
+        assert_eq!(need.iter().map(|n| *n as usize).sum::<usize>(), 1);
+        assert!(exact);
+        let set3: Vec<&Vec<u8>> = all.iter().filter(|o| gains[*o] >= 599.0).collect();
+        assert_eq!(set3.len(), 1);
+        assert!(common_need(&set3, &all).1);
+        // a set that is not "holds X": no common upgrade
+        let set_mixed: Vec<&Vec<u8>> = all.iter().filter(|o| o[gd] >= 1 || o[0] >= 3).collect();
+        assert!(common_need(&set_mixed, &all).0.iter().all(|n| *n == 0));
+    }
+
+    #[test]
+    fn juggler_guide_says_take_gold_digger() {
+        // "until it has Gold Digger": take Gold Digger, else a once-only type (5 of them, in any order), which reaches the
+        // rule as often as the best picking; for x3, Gold Digger alone, (2/13)^3
+        let (pool, gains, gd) = juggler();
+        let (order, r, named) = guide(&pool, 3, &gains, 200.0, 0.0);
+        assert_eq!((order[0], named), (gd, 6));
+        assert!(order[1..6].iter().all(|i| ONCE.contains(&pool[*i])), "{:?}", order);
+        assert!((r.p - 0.4130905404439562).abs() < 1e-12, "{}", r.p);
+        let (order, r, named) = guide(&pool, 3, &gains, 599.0, 0.0);
+        assert_eq!((order[0], named), (gd, 1));
+        assert!((r.p - (2.0f64 / 13.0).powi(3)).abs() < 1e-12, "{}", r.p);
+        // a rule wanting two types: Gold Digger and Sprinter each once (Sprinter worth less alone): both named, Gold
+        // Digger first, and the guide's chance never above the best picking's
+        let hs = pool.iter().position(|t| *t == "kHarvestSpeed").unwrap();
+        let gains2: FxHashMap<Vec<u8>, f64> = outcomes(&pool, 3)
+            .into_iter()
+            .map(|o| {
+                let v = if o[gd] >= 1 && o[hs] >= 1 { 500.0 } else if o[gd] >= 1 { 200.0 } else if o[hs] >= 1 { 50.0 } else { 0.0 };
+                (o, v)
+            })
+            .collect();
+        let (order, r, named) = guide(&pool, 3, &gains2, 500.0, 0.0);
+        let mut first2 = order[..2].to_vec();
+        first2.sort();
+        let mut want = vec![gd, hs];
+        want.sort();
+        assert_eq!(first2, want);
+        assert!(named >= 2);
+        assert!(r.p <= reach(&pool, 3, &gains2, 500.0).p + 1e-12);
+        assert!(r.p > 0.05, "{}", r.p);
+    }
+
+    #[test]
+    fn unnamed_types_cannot_change_the_chance() {
+        // Codex's case (PR #296): five stacking types, two picks, the rule reached only by {0,0}, {1,4} and {2,3}. With
+        // order [0,2,3,1,4], reversing the rest keeps the chance (0.28), but [0,2,1,3,4] gives 0.22: so the rest is not
+        // interchangeable and the guide must name more than type 0
+        let pool = ["kFasterWheat", "kFasterWood", "kFasterStone", "kWheatRange", "kHarvestSpeed"];
+        let mk = |v: [u8; 5]| v.to_vec();
+        let gains: FxHashMap<Vec<u8>, f64> = outcomes(&pool, 2)
+            .into_iter()
+            .map(|o| {
+                let hit = o == mk([2, 0, 0, 0, 0]) || o == mk([0, 1, 0, 0, 1]) || o == mk([0, 0, 1, 1, 0]);
+                (o, if hit { 10.0 } else { 0.0 })
+            })
+            .collect();
+        let a = follow(&pool, 2, &gains, 10.0, &[0, 2, 3, 1, 4]).p;
+        let b = follow(&pool, 2, &gains, 10.0, &[0, 2, 1, 3, 4]).p;
+        assert!((a - 0.28).abs() < 1e-12 && (b - 0.22).abs() < 1e-12, "{a} {b}");
+        let k = named_types(&pool, 2, &gains, 10.0, &[0, 2, 3, 1, 4]);
+        assert!(k >= 3, "{k}");
+        // and every order of what it leaves unnamed gives the same chance
+        let rest: Vec<usize> = [0usize, 2, 3, 1, 4][k..].to_vec();
+        if rest.len() >= 2 {
+            let mut o = vec![0usize, 2, 3, 1, 4];
+            o[k..].reverse();
+            assert!((follow(&pool, 2, &gains, 10.0, &o).p - a).abs() < 1e-12);
+        }
+        // the Juggler's "has Gold Digger": Gold Digger and the five once-only types named, the stacking rest interchangeable
+        let (pool, gains, gd) = juggler();
+        let (order, _, named) = guide(&pool, 3, &gains, 200.0, 0.0);
+        assert_eq!((order[0], named), (gd, 6));
+    }
+
+    #[test]
+    fn guide_stays_quick_with_many_picks() {
+        // 6 picks from his pool (more levels than any of his characters has today): every outcome valued, the guide
+        // still found within the work budget (well under a second here)
+        let (pool, _, gd) = juggler();
+        let gains: FxHashMap<Vec<u8>, f64> = outcomes(&pool, 6).into_iter().map(|o| (o.clone(), 100.0 * o[gd] as f64 + o[0] as f64)).collect();
+        let t = std::time::Instant::now();
+        let (order, r, _) = guide(&pool, 6, &gains, 200.0, 0.0);
+        let ms = t.elapsed().as_millis();
+        assert_eq!(order[0], gd);
+        assert!(r.p > 0.0);
+        assert!(ms < 5_000, "{ms} ms");
+        eprintln!("guide, 6 picks: {ms} ms");
+    }
+
+    #[test]
+    fn reach_matches_chance_for_one_outcome() {
+        // a rule only one outcome reaches is the old exact target, picking for it: the same chance, once-only types too
+        let pool = ["kPierceWood", "kFasterWood", "kFasterStone", "kHarvestSpeed"];
+        for t in outcomes(&pool, 2) {
+            let gains: FxHashMap<Vec<u8>, f64> = outcomes(&pool, 2).into_iter().map(|o| (o.clone(), if o == t { 5.0 } else { 1.0 })).collect();
+            let r = reach(&pool, 2, &gains, 5.0);
+            assert!((r.p - chance(&pool, &t)).abs() < 1e-12, "{:?}: {} vs {}", t, r.p, chance(&pool, &t));
+            assert_eq!(r.likely, t);
+        }
+        // and a rule every outcome reaches is certain
+        let gains: FxHashMap<Vec<u8>, f64> = outcomes(&pool, 2).into_iter().map(|o| (o, 1.0)).collect();
+        assert!((reach(&pool, 2, &gains, 1.0).p - 1.0).abs() < 1e-12);
     }
 
     #[test]

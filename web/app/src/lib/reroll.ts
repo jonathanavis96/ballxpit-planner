@@ -14,11 +14,87 @@ export function upgradeList(m: Record<string, number>): string {
 /** "+3.4 %" */
 export const pctText = (p: number) => `+${p >= 10 ? Math.round(p) : p.toFixed(1)} %`;
 
-/** "200 g a try · about 3 tries, 900 g · pays back in 60 h" */
-export function costLine(r: Pick<RerollRow, 'cost' | 'expRerolls' | 'expCost' | 'paybackH'>): string {
+/** The pace paybacks are counted in: harvests a day. The site has no real-day pace yet (its harvest rate is per hour of
+ *  play, from the save's play time, and the browser's save marks keep no wall clock), so it is the page's harvests an
+ *  hour over 24 hours, as the auto-harvest keeps it, and the card says so ("at 144 harvests a day"). */
+export interface Pace { perDay: number; label: string }
+export function paceOf(harvestsPerHour: number | null | undefined): Pace | null {
+  if (!harvestsPerHour || !(harvestsPerHour > 0)) return null;
+  const perDay = harvestsPerHour * 24;
+  return { perDay, label: `at ${num(Math.round(perDay))} harvests a day` };
+}
+
+/** A re-roll is advised only when its gold comes back within this many days at that pace. */
+export const MAX_DAYS = 7;
+
+type Pay = Pick<RerollRow, 'paybackH'>;
+/** Days the gold takes to come back: the gain a harvest (gainH / harvests an hour) times harvests a day pays expCost. */
+export const paybackDays = (r: Pay, harvestsPerHour: number, pace: Pace) => (r.paybackH * harvestsPerHour) / pace.perDay;
+/** The gold comes back within MAX_DAYS (no pace: within MAX_DAYS x 24 h at the page's rate). */
+export const paysBack = (r: Pay, harvestsPerHour: number | null | undefined, pace: Pace | null) =>
+  pace && harvestsPerHour ? paybackDays(r, harvestsPerHour, pace) <= MAX_DAYS : r.paybackH <= MAX_DAYS * 24;
+/** "about 3 days", "under a day", "never" */
+export function daysText(d: number): string {
+  if (!Number.isFinite(d)) return 'never';
+  if (d < 1) return 'under a day';
+  const n = Math.round(d);
+  return `about ${num(n)} day${n === 1 ? '' : 's'}`;
+}
+/** "pays back in about 3 days at 144 harvests a day" */
+export function paysText(r: Pay, harvestsPerHour: number | null | undefined, pace: Pace | null): string {
+  if (!pace || !harvestsPerHour) return `pays back in ${Number.isFinite(r.paybackH) ? `${num(Math.max(1, r.paybackH))} h` : 'never'}`;
+  const d = paybackDays(r, harvestsPerHour, pace);
+  return Number.isFinite(d) ? `pays back in ${daysText(d)} ${pace.label}` : 'never pays back';
+}
+
+/** "200 g a try · about 3 tries, 900 g · pays back in about 3 days at 144 harvests a day" */
+export function costLine(r: Pick<RerollRow, 'cost' | 'expRerolls' | 'expCost' | 'paybackH'>, harvestsPerHour?: number | null, pace: Pace | null = null): string {
   const tries = Math.max(1, Math.round(r.expRerolls));
   if (!Number.isFinite(r.expRerolls)) return `${num(r.cost)} g a try`;
-  return `${num(r.cost)} g a try · ${tries === 1 ? 'usually 1 try' : `about ${tries} tries, ${num(r.expCost)} g`} · pays back in ${Number.isFinite(r.paybackH) ? `${num(Math.max(1, r.paybackH))} h` : 'never'}`;
+  return `${num(r.cost)} g a try · ${tries === 1 ? 'usually 1 try' : `about ${tries} tries, ${num(r.expCost)} g`} · ${paysText(r, harvestsPerHour, pace)}`;
+}
+
+type Rule = Pick<RerollRow, 'best' | 'need' | 'needExact' | 'outcomes' | 'minGainPct'> & { set?: Record<string, number>[] };
+
+/** The stopping rule in words: "Re-roll to: Gold Digger ×3" (one outcome), "Re-roll until it is A or B" (two or three),
+ *  "Re-roll until it has Gold Digger" (every outcome holding it), "Re-roll until it has at least Gold Digger ×2", else
+ *  "Re-roll until it gains at least +1.2 %". */
+export function ruleLine(r: Rule): string {
+  const need = Object.keys(r.need).length ? upgradeList(r.need) : '';
+  if (r.outcomes === 1) return `Re-roll to: ${upgradeList(r.best)}`;
+  if (need && r.needExact) {
+    const levels = Object.values(r.need).reduce((a, b) => a + b, 0);
+    return `Re-roll until it has ${levels > 1 && Object.keys(r.need).length === 1 ? 'at least ' : ''}${need}`;
+  }
+  if (r.set?.length && r.set.length === r.outcomes) {
+    const each = r.set.map((o) => upgradeList(o).split(', ').join(' + '));
+    return `Re-roll until it is ${each.length > 1 ? `${each.slice(0, -1).join(', ')} or ${each[each.length - 1]}` : each[0]}`;
+  }
+  return `Re-roll until it gains at least ${pctText(r.minGainPct)}${need ? ` (always with ${need})` : ''}`;
+}
+
+/** The gain beside the rule: the outcome's, or for a rule several outcomes reach, its average. */
+export const ruleGain = (r: Pick<RerollRow, 'outcomes' | 'gainPct'>) => `${pctText(r.gainPct)}${r.outcomes > 1 ? ' on average' : ''}`;
+
+/** The biggest gain is worth its own line only when it shows bigger than the advice. */
+export const topShown = (r: Pick<RerollRow, 'gainPct'>, top: Pick<RerollRow, 'gainPct'> | null | undefined) =>
+  !!top && pctText(top.gainPct) !== pctText(r.gainPct);
+
+/** "Each pick, take: Gold Digger, else Wheat Harvester, else Sprinter" (the first of the two offered in this order). */
+export function guideLine(guide: string[]): string {
+  if (!guide.length) return '';
+  const names = guide.map((k) => AD.harvestUpgrades[k]?.name ?? k);
+  return `Each pick, take: ${names.join(', else ')}${names.length > 1 ? '' : ' when offered'}; otherwise either.`;
+}
+
+/** "Re-roll: not worth the gold (best pays back in about 22 days at 144 harvests a day)." */
+export const notWorthLine = (r: Pay, harvestsPerHour: number | null | undefined, pace: Pace | null) =>
+  `Re-roll: not worth the gold (best ${paysText(r, harvestsPerHour, pace)}).`;
+
+/** The biggest gain, when it is another rule: its cost, or that it is not worth the gold. */
+export function topLine(t: Pick<RerollRow, 'best' | 'gainPct' | 'cost' | 'expRerolls' | 'expCost' | 'paybackH'>, harvestsPerHour: number | null | undefined, pace: Pace | null): string {
+  const head = `Biggest gain: ${upgradeList(t.best)} ${pctText(t.gainPct)}`;
+  return paysBack(t, harvestsPerHour, pace) ? `${head} · ${costLine(t, harvestsPerHour, pace)}` : `${head}, not worth the gold (${paysText(t, harvestsPerHour, pace)}).`;
 }
 
 /** A Guild Hall stands in the town, built. */

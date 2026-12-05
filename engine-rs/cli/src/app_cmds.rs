@@ -193,8 +193,12 @@ pub fn cmd_reroll(args: &[String]) -> i32 {
     let out = pool.install(|| reroll(gd, &town, &opts, only.as_deref(), &mut |k, n, what| if !what.is_empty() { eprintln!("  {}/{} {}", k + 1, n, what) }));
     eprintln!("reroll: guild hall {}, aim {}, base {:.1}/h, {:.0} ms on {} threads", if out.unlocked { "built" } else { "missing" }, out.aim, out.base, out.ms, pool.current_num_threads());
     for r in &out.rows {
-        eprintln!("  {:<20} {:?} -> {:?}  {:+.1}/h ({:+.2} %)  cost {} g, chance {:.3}, ~{:.1} re-rolls, ~{:.0} g, pays back in {:.0} h  ({} tried; alts {:?})",
-                  r.name, r.now, r.best, r.gain_h, r.gain_pct, r.cost, r.chance, r.exp_rerolls, r.exp_cost, r.payback_h, r.tried, r.alts);
+        eprintln!("  {:<20} {:?} -> until >= {:+.2} % ({} outcomes, need {:?}{}; take {:?}; mostly {:?})  {:+.1}/h ({:+.2} %)  cost {} g, chance {:.3}, ~{:.1} re-rolls, ~{:.0} g, pays back in {:.0} h  ({} tried; alts {:?})",
+                  r.name, r.now, r.min_gain_pct, r.outcomes, r.need, if r.need_exact { " exactly" } else { "" }, r.guide, r.best, r.gain_h, r.gain_pct,
+                  r.cost, r.chance, r.exp_rerolls, r.exp_cost, r.payback_h, r.tried, r.alts);
+        if let Some(t) = &r.top {
+            eprintln!("  {:<20} biggest gain {:?} {:+.2} %: chance {:.4}, ~{:.0} re-rolls, ~{:.0} g, pays back in {:.0} h", "", t.best, t.gain_pct, t.chance, t.exp_rerolls, t.exp_cost, t.payback_h);
+        }
     }
     eprintln!("  keep: {:?}", out.keep);
     let j = serde_json::to_string(&out).unwrap();
