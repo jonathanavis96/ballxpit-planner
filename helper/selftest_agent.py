@@ -424,6 +424,57 @@ class AnyWindowTests(AgentBase, st.HarvestTests):
     def test_window_3840x2160(self):
         self.run_window(3840, 2160)
 
+    def gate_seen(self, fail_after=None):
+        """A windowed harvest; each agent call: (op, a picture, the gate held)."""
+        from . import capturegate
+        gv = __import__("game_view")
+        self.game.host.close()
+        self.game.host = h = FakeAgentHost(self.fake, view=gv.View(1920, 1080))
+        h.server.wincap_fail_after = fail_after
+        conn, seen = h.conn, []
+        real = conn.call
+
+        def call(op, payload=b"", **args):
+            seen.append((op, capturegate.captures(op, args, payload), capturegate.GATE.n > 0))
+            return real(op, payload, **args)
+        conn.call = call
+        self.fake.preview_follows_cursor = True
+        j = self.harvest()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        return j, seen
+
+    def test_window_pictures_keep_the_panel_up(self):
+        """Job 20261205-120009: the panel was off for 55 of 58 s, the gate held for every picture. The agent's pictures
+        are the game window's own (BxpAgent.cs Grab: PrintWindow), so no call holds the gate."""
+        j, seen = self.gate_seen()
+        self.assertTrue([s for s in seen if s[1]])
+        self.assertEqual([s for s in seen if s[2]], [], "no picture took the panel off the screen")
+        cap = j["result"]["capture"]
+        self.assertEqual((cap["window"], cap["failed"]), (True, None))
+        self.assertGreater(cap["window_pictures"], 0)
+
+    def test_a_window_picture_that_fails_brings_the_gate_back(self):
+        """A window picture the agent could not have (blank, PrintWindow failed) came from the screen: from then on
+        every picture holds the gate, as before; a single shot is taken again under it."""
+        j, seen = self.gate_seen(fail_after=1)
+        pics = [s for s in seen if s[1]]
+        self.assertFalse(pics[0][2])   # the first, the window's own
+        i = next(k for k, s in enumerate(pics) if s[2])
+        self.assertTrue(all(s[2] for s in pics[i:]), pics)
+        self.assertLessEqual(i, 2)
+        cap = j["result"]["capture"]
+        self.assertEqual(cap["window"], False)
+        self.assertIn("blank", cap["failed"])
+
+    def test_no_window_pictures_from_an_old_agent(self):
+        """An agent that does not know "wincap" (or a PC that cannot): the gate as before."""
+        from . import fakeagent
+        with unittest.mock.patch.object(fakeagent.FakeAgent, "wincap_ok", False):
+            gv = __import__("game_view")
+            self.game.host.close()
+            self.game.host = h = FakeAgentHost(self.fake, view=gv.View(1920, 1080))
+        self.assertFalse(h.wincap)
+
     def test_steps_off_the_window_refused(self):
         gv = __import__("game_view")
         self.game.host.close()

@@ -37,6 +37,7 @@ import shutil
 import socket
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -46,6 +47,8 @@ from .host import POINTER_OPS, SAVE_SUBDIR, HostError, RemoteHost, check_steps
 
 AGENT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "agent")
 AGENT_FILES = ("BxpAgent.cs", "agent.ps1")
+# the agent's pictures of the game window itself (PrintWindow), so the helper's panel stays up (BXP_WINCAP=0: the screen's)
+WINCAP = os.environ.get("BXP_WINCAP", "1") != "0"
 TASK_NAME = "BallxpitAgent"
 GAME_MONITOR = (0, 0, 2560, 1509)   # game-monitor rectangle inside the virtual desktop (scripts/act.ps1)
 READ_CHUNK = 8 << 20
@@ -402,6 +405,7 @@ class AgentHost(RemoteHost):
         self.conn = conn
         try:
             h, _ = self.conn.call("hello", token=token, monitor=list(monitor) if monitor else None, client=bool(client),
+                                  wincap=WINCAP,
                                   timeout=connect_timeout)
         except Exception:
             self.conn.close(bye=False)
@@ -411,7 +415,10 @@ class AgentHost(RemoteHost):
         self._profile = h["profile"]
         self.path = ntpath if h.get("sep", "\\") == "\\" else posixpath
         self.monitor = h.get("monitor")
-        self._hello = {"token": token, "monitor": list(monitor) if monitor else None}
+        self._hello = {"token": token, "monitor": list(monitor) if monitor else None, "wincap": WINCAP}
+        self.wincap = bool(h.get("wincap"))   # the agent takes its pictures of the game window itself (see call)
+        self.wincap_failed = None             # why a window picture could not be had: the gate from then on
+        self.wincap_n = 0
         self.client = bool(h.get("client"))  # an agent that does not know "client" keeps the old game monitor
         self._cool_set = None
         self._log_read = False
@@ -427,15 +434,34 @@ class AgentHost(RemoteHost):
 
     PLAYER_REFUSED = ("rec_start", "mem_trace_start")
 
+    wincap, wincap_failed, wincap_n = False, None, 0
+
     record_ok = False  # a player asked for this job's recording (harvest.player_options, the site's Record this harvest)
 
     def call(self, op, payload=b"", timeout=60, **args):
         if self.player and op in self.PLAYER_REFUSED and not self.record_ok:
             raise HostError(f"{op} is run on a player's own PC only when they ask for the recording")
-        if capturegate.captures(op, args, payload):  # the helper's panel off the screen first (helper/capturegate.py)
-            with capturegate.hold():
-                return self.conn.call(op, payload, timeout=timeout, **args)
-        return self.conn.call(op, payload, timeout=timeout, **args)
+        if not capturegate.captures(op, args, payload):
+            return self.conn.call(op, payload, timeout=timeout, **args)
+        if self.wincap and not self.wincap_failed:
+            # the agent's pictures are the game window's own (BxpAgent.cs Grab: PrintWindow): the panel on top of the game
+            # is never in them, so it stays on the screen (job 20261205-120009: off for 55 of 58 s under the gate)
+            h, data = self.conn.call(op, payload, timeout=timeout, **args)
+            self.wincap_n += int(h.get("wincap_n") or 0)
+            if not h.get("wincap_failed"):
+                return h, data
+            self.wincap_failed = str(h["wincap_failed"])   # a picture of the screen came instead: the gate from now on
+            print(f"agent: window picture failed ({self.wincap_failed}): the panel goes off for pictures from now on",
+                  file=sys.stderr)
+            if op not in ("shot", "match"):   # a list of steps or a wait is never run twice; their looks are mostly
+                return h, data                # regions away from the panel
+        with capturegate.hold():   # the helper's panel off the screen first (helper/capturegate.py)
+            return self.conn.call(op, payload, timeout=timeout, **args)
+
+    def capture(self):
+        """How this connection's pictures were taken, for the job's result: the window's own, or the screen's (why)."""
+        return {"window": bool(self.wincap and not self.wincap_failed), "asked": WINCAP, "agent": bool(self.wincap),
+                "failed": self.wincap_failed, "window_pictures": self.wincap_n}
 
     def stats(self):
         """{op: {calls, secs, mb}} of this connection, for the job report."""
@@ -448,6 +474,7 @@ class AgentHost(RemoteHost):
         if bool(on) != self.client:
             h, _ = self.call("hello", client=bool(on), **self._hello)
             self.client = bool(h.get("client"))
+            self.wincap = bool(h.get("wincap"))
             self._cool_set = None
 
     def view(self):

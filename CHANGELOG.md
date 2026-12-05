@@ -4,6 +4,13 @@ Each helper release is a tag `vX.Y.Z` with `ballxpit-helper.exe` and its SHA-256
 [Releases](https://github.com/jonathanavis96/ballxpit-planner/releases) page; the site is deployed from the same code.
 The helper updates itself, so you only ever need the latest. Newest first.
 
+## v0.2.41 (5 Dec 2026)
+
+- The helper's status panel now stays on the screen for the whole harvest: the helper's pictures of the game are taken
+  of the game window itself, so the panel is never in them and no longer has to disappear while the helper looks (it
+  was hidden for most of the launch, the main menu and the whole flight). If a PC cannot take such a picture, the
+  helper falls back to the old way and hides the panel just for its pictures.
+
 ## v0.2.40 (5 Dec 2026)
 
 - Harvest forecast: the Wishing Well is six-sided and the Crystal Cavern and Crystal Monolith are eight-sided, as in

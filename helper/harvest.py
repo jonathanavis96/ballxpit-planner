@@ -491,6 +491,8 @@ def _run_and_finish(game, job, plan, o):
         job.result["timings"] = [{"step": n, "secs": s, "at": a} for n, s, a in job.timings()]
         if getattr(game.host, "agent", False):
             job.result["agent_calls"] = game.host.stats()
+            if hasattr(game.host, "capture"):
+                job.result["capture"] = game.host.capture()
     if o["done_escape"] and not o["dry_run"]:  # the run succeeded and everything after it is finished
         pause.done_signal(game, job)
 

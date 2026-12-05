@@ -54,10 +54,22 @@ class FakeAgent(threading.Thread):
         self.exp, self.exp_unreadable, self.exp_moved, self.exp_state = None, None, None, None
         self.exp_stops = []
         self.measure_trace = None  # the text a short trace (fixeddt.measure) returns while the capture is off
+        # the window's own pictures (hello "wincap", BxpAgent.cs Grab: PrintWindow): what this pretend PC can (wincap_ok),
+        # and after how many picture calls they fail (wincap_fail_after: the screen's from then on, "wincap_failed")
+        self.wincap, self.wincap_fail_after, self.wincap_calls = False, None, 0
         self.start()
 
     def conn(self):
         return Conn(*self.client)
+
+    @staticmethod
+    def _looks(op, q, payload):
+        """The agent call takes a picture inside the game window (BxpAgent.cs Grab)."""
+        if op == "steps":
+            return any(st and str(st[0]) == "shot" for st in (q.get("steps") or ()))
+        if op == "match":
+            return not payload
+        return op in ("shot", "live", "menu_continue", "screens_wait", "wait_cool")
 
     def run(self):
         try:
@@ -77,6 +89,12 @@ class FakeAgent(threading.Thread):
                 r = {"id": q.get("id"), "ok": True, "t_unix_ms": 0}
                 try:
                     data = self.dispatch(op, q, payload, r) or b""
+                    if self.wincap and self._looks(op, q, payload):
+                        self.wincap_calls += 1
+                        if self.wincap_fail_after is not None and self.wincap_calls > self.wincap_fail_after:
+                            r["wincap_failed"] = "the window picture was blank, the screen's was not"
+                        else:
+                            r["wincap_n"] = 1
                 except Exception as e:
                     r.update(ok=False, error=f"{type(e).__name__}: {e}")
                     data = b""
@@ -121,6 +139,8 @@ class FakeAgent(threading.Thread):
         b = io.BytesIO()
         im.save(b, "PNG", compress_level=1)
         return b.getvalue()
+
+    wincap_ok = True   # this pretend PC can take the game window's own pictures (hello "wincap")
 
     INPUT_OPS = ("steps", "click", "menu_continue", "wait_cool")  # ops whose real version sends input (PreInput)
 
@@ -178,6 +198,7 @@ class FakeAgent(threading.Thread):
                      monitor=q.get("monitor"), game_backup_root=f.game_backup_root())
             self.windowed = bool(q.get("client")) and self.view is not None
             r["client"] = self.windowed
+            self.wincap = r["wincap"] = bool(q.get("wincap")) and self.windowed and self.wincap_ok
         elif op in ("bye", "now"):
             pass
         elif op == "running":

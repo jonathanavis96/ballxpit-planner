@@ -39,6 +39,18 @@ public static class BxpAgent {
   [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr v);
   [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr v);
   [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
+  [DllImport("user32.dll")] static extern bool SetWindowDisplayAffinity(IntPtr h, uint affinity);
+  [StructLayout(LayoutKind.Sequential)] public struct SIZE { public int W, H; }
+  [StructLayout(LayoutKind.Sequential)] public struct BLEND { public byte Op, Flags, Alpha, Format; }
+  [DllImport("user32.dll")] static extern bool UpdateLayeredWindow(IntPtr h, IntPtr dst, ref POINT pt, ref SIZE sz, IntPtr src, ref POINT srcPt, int key, ref BLEND bl, int flags);
+  [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr h);
+  [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr h, IntPtr dc);
+  [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr dc);
+  [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr dc);
+  [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr dc, IntPtr o);
+  [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr o);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowW(string cls, string title);
   [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h, ref POINT p);
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
@@ -60,12 +72,13 @@ public static class BxpAgent {
   [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LASTINPUTINFO p);
   [DllImport("kernel32.dll")] static extern uint GetTickCount();
 
-  public const string Version = "2";
+  public const string Version = "3";
   const string Game = "Balls";
   static readonly JavaScriptSerializer J = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
   static string Profile, LogPath, TaskName;
   static Rectangle Virt, MonRect, Area;
   static bool ClientMode, Local;
+  static bool WinCap;  // hello "wincap": every picture inside the game window is its own (Grab, GrabWin), never a window on top
   // what is captured and what coordinates count from: the game window's client area, or the old game monitor
   static Rectangle Mon {
     get {
@@ -273,7 +286,10 @@ public static class BxpAgent {
           string op = Str(req, "op", "");
           try {
             if (!authed && (op != "hello" || Str(req, "token", "") != token)) throw new Exception("not authorised");
+            WinCapFailed = null; WinCapOk = 0;
             outPayload = Dispatch(op, req, payload, resp);
+            if (WinCapFailed != null) resp["wincap_failed"] = WinCapFailed;
+            if (WinCapOk > 0) resp["wincap_n"] = WinCapOk;
             authed = true;  // only after a hello that worked: a failed one ends the connection
             resp["ok"] = true;
           } catch (Exception e) {
@@ -361,6 +377,7 @@ public static class BxpAgent {
         ClientMode = Bool(q, "client", false);
         Area = ClientMode && (!q.ContainsKey("monitor") || q["monitor"] == null) ? Virt : MonRect;
         r["client"] = ClientMode;
+        WinCap = Bool(q, "wincap", false); r["wincap"] = WinCap && ClientMode;
         r["version"] = Version; r["pid"] = Process.GetCurrentProcess().Id;
         r["session"] = Process.GetCurrentProcess().SessionId; r["profile"] = Profile; r["sep"] = "\\";
         r["virtual"] = new int[] { Virt.Left, Virt.Top, Virt.Width, Virt.Height };
@@ -536,6 +553,7 @@ public static class BxpAgent {
       }
       case "menu_continue": return MenuContinue(q, r);
       case "shot": { RaiseOnce(); var ms = Mon; if (ClientMode) r["client"] = new int[] { ms.Left, ms.Top, ms.Width, ms.Height }; var b = Grab(ms); try { return Png(b); } finally { b.Dispose(); } }
+      case "wincap_check": return WinCapCheck(q, r);
       case "live": return Live(q, r);
       case "steps": return Steps(q, r);
       case "click": {  // a click inside the game window (host.click): window pixels
@@ -635,12 +653,117 @@ public static class BxpAgent {
     }
     return null;
   }
-  static Bitmap Grab(Rectangle r) {
+  // Every picture inside the game window that the helper's panel overlaps is the window's own (GrabWin) while hello asked
+  // for "wincap"; the screen's (CopyFromScreen, with whatever is on top of the game) when that cannot be had: then the reply carries
+  // "wincap_failed" and the helper takes its panel off the screen for its pictures from then on (helper/capturegate.py).
+  static string WinCapFailed;  // this request's window picture that could not be had
+  static int WinCapOk;         // this request's window pictures
+  // the helper's panel (helper/overlay.py, window class BxpHelperOverlay) can be over rc: only then is a window picture
+  // needed; a look away from it (the Cool button, the menu's rows) is the screen's, exactly as before. Decided by where
+  // the panel's window stands, shown or not: it can come back at any moment (its thread no longer waits for the gate),
+  // so whether it is visible now says nothing about the picture. A window not placed yet (10 x 10 at 0,0) may come up
+  // anywhere: treated as over everything. No panel window (no helper panel on this PC): the screen's.
+  static bool PanelOver(Rectangle rc) {
+    var h = FindWindowW("BxpHelperOverlay", null); RECT pr;
+    if (h == IntPtr.Zero) return false;
+    if (!GetWindowRect(h, out pr) || pr.R - pr.L <= 16 || pr.B - pr.T <= 16) return true;
+    var p = Rectangle.FromLTRB(pr.L, pr.T, pr.R, pr.B); p.Inflate(8, 8);
+    return p.IntersectsWith(rc);
+  }
+  static Bitmap Grab(Rectangle rc) {
+    if (!WinCap || !ClientMode) return GrabScreen(rc);
+    var w = GameWin();
+    if (w == null || !w.Item2.Contains(rc) || !PanelOver(rc)) return GrabScreen(rc);
+    if (!Area.Contains(rc)) throw new Exception("capture " + rc + " is outside the game monitor " + Area + ": refused");
+    Bitmap full = null; string why = null;
+    try { full = GrabWin(w); if (full == null) why = "PrintWindow failed"; }
+    catch (GameNotFront) { throw; }
+    catch (Exception e) { why = e.GetType().Name + ": " + e.Message; }
+    if (full != null && Blank(full)) {  // a blank window picture is one PrintWindow could not draw, unless the screen is blank too
+      var sc = GrabScreen(w.Item2); bool both = Blank(sc); sc.Dispose();
+      if (!both) { full.Dispose(); full = null; why = "the window picture was blank, the screen's was not"; }
+    }
+    if (full == null) { WinCapFailed = why; return GrabScreen(rc); }
+    WinCapOk++;
+    if (rc == w.Item2) return full;
+    try { return full.Clone(new Rectangle(rc.Left - w.Item2.Left, rc.Top - w.Item2.Top, rc.Width, rc.Height), PixelFormat.Format32bppArgb); }
+    finally { full.Dispose(); }
+  }
+  static Bitmap GrabScreen(Rectangle r) {
     if (!Area.Contains(r)) throw new Exception("capture " + r + " is outside the game monitor " + Area + ": refused");
     NeedFront();
     var b = new Bitmap(r.Width, r.Height, PixelFormat.Format32bppArgb);
     using (var g = Graphics.FromImage(b)) g.CopyFromScreen(r.Left, r.Top, 0, 0, r.Size);
     return b;
+  }
+  // The game window's own picture (PrintWindow PW_CLIENTONLY | PW_RENDERFULLCONTENT): what DWM has of the game, never a
+  // window on top of it, so the helper's panel stays on the screen while it is taken (job 20261205-120009: GDI's
+  // CopyFromScreen showed the panel as a black box although it asks to be left out of captures, so it had to go off the
+  // screen for each picture). The whole client area; null when PrintWindow fails.
+  static Bitmap GrabWin(Tuple<IntPtr, Rectangle> w) {
+    var rc = w.Item2;
+    NeedFront();
+    var b = new Bitmap(rc.Width, rc.Height, PixelFormat.Format32bppArgb); bool ok;
+    using (var g = Graphics.FromImage(b)) { var hdc = g.GetHdc(); try { ok = PrintWindow(w.Item1, hdc, 3); } finally { g.ReleaseHdc(hdc); } }
+    if (!ok) { b.Dispose(); return null; }
+    // GDI leaves the alpha byte 0: opaque, as CopyFromScreen gives it (the PNG and every reader the same as before)
+    var bd = b.LockBits(new Rectangle(0, 0, b.Width, b.Height), ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
+    try {
+      var px = new int[bd.Stride / 4 * b.Height]; Marshal.Copy(bd.Scan0, px, 0, px.Length);
+      for (int i = 0; i < px.Length; i++) px[i] |= unchecked((int)0xFF000000);
+      Marshal.Copy(px, 0, bd.Scan0, px.Length);
+    } finally { b.UnlockBits(bd); }
+    return b;
+  }
+  // one colour at every point of a 16 x 9 grid (a black or blank frame)
+  static bool Blank(Bitmap b) {
+    int first = b.GetPixel(b.Width / 16, b.Height / 9).ToArgb();
+    for (int i = 1; i < 16; i++) for (int j = 1; j < 9; j++) {
+      var c = b.GetPixel(b.Width * i / 16, b.Height * j / 9).ToArgb();
+      if (Math.Abs(((c >> 16) & 255) - ((first >> 16) & 255)) + Math.Abs(((c >> 8) & 255) - ((first >> 8) & 255)) + Math.Abs((c & 255) - (first & 255)) > 6) return false;
+    }
+    return true;
+  }
+  // wincap_check (read-only, the proof on a game PC): the game window by CopyFromScreen (before), then a test box with
+  // the panel's capture flag (WDA_EXCLUDEFROMCAPTURE) over the top centre for box_ms, the window's own picture and
+  // CopyFromScreen while it is up, the box gone. Returns the three PNGs (sizes in "sizes") and the box's place.
+  static byte[] WinCapCheck(Dictionary<string, object> q, Dictionary<string, object> r) {
+    if (!ClientMode) throw new Exception("wincap_check needs client mode");
+    var ms = new MemoryStream(); var sizes = new List<int>();
+    Action<Bitmap> add = delegate(Bitmap bm) { var p = Png(bm); ms.Write(p, 0, p.Length); sizes.Add(p.Length); bm.Dispose(); };
+    var m0 = Mon; r["client"] = new int[] { m0.Left, m0.Top, m0.Width, m0.Height };
+    add(GrabScreen(m0));
+    int bw = m0.Width * 3 / 10, bh = m0.Height / 8;
+    var box = new Rectangle(m0.Left + (m0.Width - bw) / 2, m0.Top + m0.Height / 50, bw, bh);
+    r["box"] = new int[] { box.Left - m0.Left, box.Top - m0.Top, box.Width, box.Height };
+    using (var f = new TestBox()) {
+      f.Bounds = box; f.Show(); f.Bounds = box;
+      r["box_affinity"] = Bool(q, "affinity", true) && SetWindowDisplayAffinity(f.Handle, 0x11);  // false: a box every capture sees
+      // a layered window painted with per-pixel alpha (UpdateLayeredWindow), as the helper's panel is (helper/overlay.py)
+      using (var bm = new Bitmap(box.Width, box.Height, PixelFormat.Format32bppArgb)) {
+        using (var g = Graphics.FromImage(bm)) g.Clear(Color.FromArgb(255, 200, 40, 200));
+        IntPtr sdc = GetDC(IntPtr.Zero), mdc = CreateCompatibleDC(sdc), hb = bm.GetHbitmap(Color.FromArgb(0)), old = SelectObject(mdc, hb);
+        var pt = new POINT { X = box.Left, Y = box.Top }; var sz = new SIZE { W = box.Width, H = box.Height }; var z = new POINT();
+        var bl = new BLEND { Op = 0, Flags = 0, Alpha = 255, Format = 1 };
+        r["box_layered"] = UpdateLayeredWindow(f.Handle, sdc, ref pt, ref sz, mdc, ref z, 0, ref bl, 2);
+        SelectObject(mdc, old); DeleteObject(hb); DeleteDC(mdc); ReleaseDC(IntPtr.Zero, sdc);
+      }
+      var sw = Stopwatch.StartNew(); while (sw.ElapsedMilliseconds < Int(q, "box_ms", 250)) { Application.DoEvents(); Thread.Sleep(10); }
+      var t0 = Stopwatch.StartNew(); var gw = GameWin(); var bwin = gw != null && gw.Item2 == m0 ? GrabWin(gw) : null;
+      r["win_ms"] = t0.ElapsedMilliseconds;
+      if (bwin == null) { f.Hide(); throw new Exception("no window picture (PrintWindow failed)"); }
+      r["win_blank"] = Blank(bwin);
+      t0.Restart(); var bscr = GrabScreen(m0); r["screen_ms"] = t0.ElapsedMilliseconds;
+      f.Hide();
+      add(bwin); add(bscr);
+    }
+    r["sizes"] = sizes;
+    return ms.ToArray();
+  }
+  sealed class TestBox : Form {  // a plain magenta box on top that never takes the focus or a click
+    public TestBox() { FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; TopMost = true; StartPosition = FormStartPosition.Manual; BackColor = Color.FromArgb(200, 40, 200); }
+    protected override bool ShowWithoutActivation { get { return true; } }
+    protected override CreateParams CreateParams { get { var p = base.CreateParams; p.ExStyle |= 0x08000000 | 0x80000 | 0x80 | 0x20 | 0x8; return p; } }
   }
   static byte[] Png(Bitmap b) { using (var ms = new MemoryStream()) { b.Save(ms, ImageFormat.Png); return ms.ToArray(); } }
   // a look that is only classified (helper/harvest.py, pause.py): JPEG quality 92, about 25 ms and 1 MB for the game

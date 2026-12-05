@@ -70,6 +70,24 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(s["gaps"], [])
         self.assertEqual([(m["why"], m["secs"]) for m in s["meant_off"]], [("a capture", 1.25)])
 
+    def test_a_long_capture_is_a_gap(self):
+        """Job 20261205-120009: wait_cool held the gate for the whole 44 s flight, filed as "on purpose". A capture
+        longer than LONG_CAPTURE in a step the panel shows for is a gap; a short one (a shot's blink) is not."""
+        n = int(overlaywatch.LONG_CAPTURE / 0.25) + 4
+        seq = ([(True, "launch", None, UP)] * 2 + [(False, "summary", "a capture", DOWN)] * n
+               + [(True, "summary", None, UP)] * 2 + [(False, "save", "a capture", DOWN)] * 2 + [(True, "save", None, UP)])
+        w, job = run(seq)
+        s = job.result["overlay_watch"]
+        self.assertFalse(s["never_gone"])
+        self.assertEqual([(g["step"], g["how"], g["secs"]) for g in s["gaps"]],
+                         [("summary", "kept off by a capture", n * 0.25)])
+        self.assertEqual([m.get("gap", False) for m in s["meant_off"]], [True, False])
+        self.assertTrue(any("kept off by a capture" in m for m in job.lines))
+
+    def test_a_long_step_it_hides_for_is_not_a_gap(self):
+        w, job = run([(False, "harvest", "a step it hides for", DOWN)] * 40)
+        self.assertEqual(job.result["overlay_watch"]["gaps"], [])
+
     def test_a_gap_open_at_the_end_is_closed(self):
         w, job = run([(True, "read", None, UP)] * 2 + [(True, "read", None, DOWN)] * 4)
         self.assertEqual(len(job.result["overlay_watch"]["gaps"]), 1)

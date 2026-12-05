@@ -10,7 +10,8 @@ Each look is set against what the panel should do at that moment (Overlay.expect
 for, no capture in the gate). A run of looks where it should be up and is not (or is up but not on top of the game) is a
 gap; the job's result keeps every gap (result["overlay_watch"]) and its log names each one, so a live job proves the
 panel never went (or shows when it did). A gap the panel was meant to have (a capture, a step it hides for) is counted
-apart, as "meant".
+apart, as "meant". A capture that keeps it off for longer than LONG_CAPTURE seconds is a gap too (how "kept off by a
+capture"): a picture is a blink, and job 20261205-120009 had the whole 44 s flight filed as "on purpose".
 """
 import ctypes
 import sys
@@ -19,6 +20,7 @@ import time
 
 POLL = 0.25          # s between looks (the brief: every 0.25 s)
 GRACE = 0.3          # s: the panel's own thread updates every 0.12 s, so a change shows up to ~0.25 s late
+LONG_CAPTURE = 5.0   # s: "a capture" holding the panel off longer than this, in a step it shows for, is a gap
 CLASS = "BxpHelperOverlay"
 GAME_TITLE = "BALL x PIT"
 
@@ -131,7 +133,7 @@ class Watch:
         if not should and why_off and not is_up:
             if self._meant_open is None or self._meant_open["why"] != why_off:
                 self._close_meant()
-                self._meant_open = {"from": t, "to": t, "why": why_off}
+                self._meant_open = {"from": t, "to": t, "why": why_off, "step": step}
             self._meant_open["to"] = t
         else:
             self._close_meant()
@@ -153,6 +155,13 @@ class Watch:
             m["secs"] = round(m["to"] - m["from"] + self.poll, 2)
             self.meant.append(m)
             self._meant_open = None
+            if m["why"] == "a capture" and m["secs"] > LONG_CAPTURE:   # a picture is a blink, never a whole step
+                g = {"from": m["from"], "to": m["to"], "secs": m["secs"], "step": m.get("step"),
+                     "how": "kept off by a capture", "windows": None}
+                m["gap"] = True
+                self.gaps.append(g)
+                self.job.log(f"overlay watch: GAP {g['secs']:.2f} s at {g['from']:.2f} s ({g['step']}): kept off by a "
+                             f"capture (longer than {LONG_CAPTURE:.0f} s)")
 
     def summary(self):
         s = dict(self.n)
