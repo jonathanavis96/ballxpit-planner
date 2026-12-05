@@ -202,3 +202,12 @@ export function buyNextRequest(_t: { num_harvests: unknown; stats: Record<string
 
 /** Changes whenever a setting the result depends on changes (the panel runs the engine again). */
 export const requestKey = (r: BuyNextRequest) => JSON.stringify(r);
+
+/** " (gold buys wood and wheat at the Market)": said after "by how much you still need them" when the plan's hours
+ *  count gold buying those (out.plan.pooled, economy.rs plan_hours_buy); "" when nothing is bought or an older engine. */
+export function boughtWords(plan: { pooled?: string[] } | null | undefined): string {
+  const names = (plan?.pooled ?? []).map((r) => RES_NAME[r as Res] ?? r);
+  if (!names.length) return '';
+  const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+  return ` (gold buys ${list} at the Market)`;
+}

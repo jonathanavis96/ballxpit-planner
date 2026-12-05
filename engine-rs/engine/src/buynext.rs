@@ -8,7 +8,7 @@
 //! MAX_DISPLACE one-tile buildings aside; the best spots get a small launch re-tune and a pocket check.
 
 use crate::decode::{default_launch, TILE};
-use crate::economy::{plan_hours, rates_per_hour, tier_of, Goal, PlanInfo, Values, ValuesWhy, HOUSE_TIER_LVLS};
+use crate::economy::{plan_hours_buy, rates_per_hour, tier_of, Goal, PlanInfo, Values, ValuesWhy, HOUSE_TIER_LVLS};
 use crate::fdlibm::{atan2, cos, radians, sin};
 use crate::gamedata::{at, GameData, NumOrList, ResourceMap};
 use crate::geometry::{in_range, tkey, tx, ty, Bld, Tiles};
@@ -2186,9 +2186,10 @@ fn plan_of<'a>(g: &'a G) -> Option<&'a PlanInfo> {
     g.vw.1.plan.as_ref().filter(|p| p.used)
 }
 
-/// buy_next.plan_h_of: hours until the full plan at these rates (plus run gold), a cost paid from the stock first.
+/// buy_next.plan_h_of: hours until the full plan at these rates (plus run gold), a cost paid from the stock first, gold
+/// buying at the save's Market what the plan is short of (economy::plan_hours_buy, as the values were weighed).
 fn plan_h_of(g: &G, p: &PlanInfo, rates: &IndexMap<String, f64>, cost: Option<&ResourceMap>) -> f64 {
-    plan_hours(&p.demand, &p.stock, &income(g, rates), cost).0
+    plan_hours_buy(&p.demand, &p.stock, &income(g, rates), cost, &p.buy).0
 }
 
 fn tick(g: &G, what: &str) {
@@ -5645,9 +5646,10 @@ fn assemble(
         plan: plan_of(g).map(|p| {
             // hours: each resource's at the town's own income now, as plan_h_now (the values were weighed on the
             // derivation's income, p.income_h)
-            let (t_now, hours) = plan_hours(&p.demand, &p.stock, &income(g, &now.check_rates), None);
+            let (t_now, hours, pooled) = plan_hours_buy(&p.demand, &p.stock, &income(g, &now.check_rates), None, &p.buy);
             json!({"demand": resmap_json(&p.demand), "stock": resmap_json(&p.stock), "income_h": resmap_json(&p.income_h),
                    "hours": resmap_json(&hours), "weights": resmap_json(&p.weights), "p": p.p,
+                   "buy": resmap_json(&p.buy), "pooled": pooled,
                    "plan_h_now": t_now, "plan_h": plan_h_of(g, p, &st.check_rates, None)})
         }),
     }

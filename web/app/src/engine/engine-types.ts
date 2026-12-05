@@ -588,6 +588,9 @@ export interface BuyPlan {
   hours: Record<string, number | null>; weights: Record<string, number>; p: number;
   /** null: never (a resource it is short of has no income). */
   plan_h_now: number | null; plan_h: number | null;
+  /** Gold a unit costs at the save's Market (empty without one), and the resources gold buys to finish the plan
+   *  (economy.rs plan_hours_buy: their hours count gold's income). Absent from an older engine. */
+  buy?: Record<string, number>; pooled?: string[];
 }
 
 export interface BuyStep {

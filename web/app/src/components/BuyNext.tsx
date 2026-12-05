@@ -9,7 +9,7 @@ import { autoPick, buyAll, buyCtx, ownedText, relaidMoves, rowBuy, type Rm, type
 import { basketClash, groupTitle, landPriced, shortTitle, stockAfter, type BasketEntry } from '../lib/basket';
 import { setDemoStock } from '../lib/autobuyDemo';
 import { nextGives } from '../lib/upgrades';
-import { buyCostText, buyPhaseText, buyTimeText, holdIds, holdOrder, plainWhy, rankRows, requestKey, shortWhy } from '../lib/buynext';
+import { boughtWords, buyCostText, buyPhaseText, buyTimeText, holdIds, holdOrder, plainWhy, rankRows, requestKey, shortWhy } from '../lib/buynext';
 import { autoTry, buyAuto, buyState, currentBuyRequest, ensureBuyNext, rankBy, stopBuyNext } from '../lib/buyStore';
 import { costText, duration, num, num1 } from '../lib/format';
 import { helperJob, helperStatus, map, readyHelper, reducedMotion, town } from '../state';
@@ -223,7 +223,7 @@ export function BuyNextPanel() {
           ))}
         </div>
       </div>
-      <p class="hint" title={dailyNote(out?.market_advice) ?? undefined}>{worth ? `Counted as gold by how much you still need them${out?.market_advice?.daily ? ` and what the Market pays for what you make a game day (assumes ~${num1(out.market_advice.harvests_a_day ?? 0)} harvests between runs, ${out.market_advice.harvests_a_day_from === 'recent' ? 'your recent play' : 'your average so far'})` : out?.market ? ' and what the Market pays' : ''}: ${worth}.` : 'Wheat, wood and stone count as gold, by how much you need them.'}</p>
+      <p class="hint" title={dailyNote(out?.market_advice) ?? undefined}>{worth ? `Counted as gold by how much you still need them${boughtWords(out?.plan)}${out?.market_advice?.daily ? ` and what the Market pays for what you make a game day (assumes ~${num1(out.market_advice.harvests_a_day ?? 0)} harvests between runs, ${out.market_advice.harvests_a_day_from === 'recent' ? 'your recent play' : 'your average so far'})` : out?.market ? ' and what the Market pays' : ''}: ${worth}.` : 'Wheat, wood and stone count as gold, by how much you need them.'}</p>
       {buyAuto.value && control !== 'ready' && <p class="buy-note" role="note">Buy by itself needs the helper on your game PC.</p>}
       {buyAuto.value && control === 'ready' && autoWhy && <p class="buy-note" role="status">Buy by itself bought nothing: {autoWhy}.</p>}
       {prog && <Working key={s!.key} p={prog} onStop={stopBuyNext} />}

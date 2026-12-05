@@ -1396,6 +1396,12 @@ pub struct PlanInfo {
     pub weights: IndexMap<String, f64>,
     pub p: i64,
     pub used: bool,
+    /// Gold a unit costs at the save's Market (GetBuyCost: wheat / wood / stone 18 / 45 / 180 at level 3); empty
+    /// without one. The plan's hours count gold buying these (plan_hours_buy).
+    pub buy: IndexMap<String, f64>,
+    /// The resources gold buys at the end of the plan (plan_hours_buy: they and gold finish together); empty when every
+    /// resource's own income covers it first.
+    pub pooled: Vec<String>,
 }
 
 /// economy.plan_demand: {resource: amount} the full plan needs: every owned building raised to its max level, and
@@ -1435,23 +1441,103 @@ pub fn plan_demand(gd: &GameData, town: &Town) -> IndexMap<String, f64> {
     d
 }
 
-/// economy.plan_hours: (hours until the full plan, {resource: hours it holds the plan up}).
+/// economy.plan_hours: (hours until the full plan, {resource: hours it holds the plan up}), each resource from its own
+/// income only (plan_hours_buy with no Market).
 pub fn plan_hours(
     demand: &IndexMap<String, f64>,
     stock: &IndexMap<String, f64>,
     income: &IndexMap<String, f64>,
     net_cost: Option<&IndexMap<String, f64>>,
 ) -> (f64, IndexMap<String, f64>) {
-    let mut hs = IndexMap::new();
-    for r in PLAN_RES {
-        let nc = net_cost.and_then(|c| c.get(r)).copied().unwrap_or(0.0);
-        let left = (demand[r] - stock.get(r).copied().unwrap_or(0.0) + nc).max(0.0);
-        let inc = income.get(r).copied().unwrap_or(0.0);
-        let h = if inc > 0.0 { left / inc } else if left > 0.0 { f64::INFINITY } else { 0.0 };
-        hs.insert(r.to_string(), h);
-    }
-    let t = hs.values().copied().fold(f64::NEG_INFINITY, f64::max);
+    let (t, hs, _) = plan_hours_buy(demand, stock, income, net_cost, &IndexMap::new());
     (t, hs)
+}
+
+/// Gold a unit of each resource costs at a Market of shown level `lvl` (market_buy_price, GetBuyCost); empty without a
+/// Market. What plan_hours_buy lets gold buy.
+pub fn plan_buy_prices(lvl: Option<i64>) -> IndexMap<String, f64> {
+    match lvl {
+        Some(l) => MARKET_SELLABLE.iter().map(|r| (r.to_string(), market_buy_price(r, l) as f64)).filter(|(_, b)| *b > 0.0).collect(),
+        None => IndexMap::new(),
+    }
+}
+
+/// The full plan's hours when gold may buy resources at the Market (`buy`: {resource: gold a unit}, plan_buy_prices;
+/// the maintainer via the director, 5 Dec: "the plan's shortage counts gold buying at the Market"). Returns (hours until the
+/// plan, {resource: hours it holds the plan up}, the resources gold buys).
+///
+/// Gold's spare (its stock and income past its own part of the plan) buys what a resource's own income has not made
+/// by then, at the Market's price: the plan is done at the first T where
+///     sum over bought r of price_r x max(0, left_r - income_r x T)  <=  income_gold x T - left_gold
+/// (left = demand - stock + net cost; gold's may be negative: stock beyond its part is spare). The resources still
+/// short at that T are bought with gold, so they and gold finish together: their hours (and gold's) are T. Every other
+/// resource keeps its own hours (income only), and so does every one when nothing is bought.
+pub fn plan_hours_buy(
+    demand: &IndexMap<String, f64>,
+    stock: &IndexMap<String, f64>,
+    income: &IndexMap<String, f64>,
+    net_cost: Option<&IndexMap<String, f64>>,
+    buy: &IndexMap<String, f64>,
+) -> (f64, IndexMap<String, f64>, Vec<String>) {
+    let left_of = |r: &str| demand.get(r).copied().unwrap_or(0.0) - stock.get(r).copied().unwrap_or(0.0) + net_cost.and_then(|c| c.get(r)).copied().unwrap_or(0.0);
+    let inc_of = |r: &str| income.get(r).copied().unwrap_or(0.0);
+    let own = |r: &str| {
+        let (left, inc) = (left_of(r).max(0.0), inc_of(r));
+        if inc > 0.0 {
+            left / inc
+        } else if left > 0.0 {
+            f64::INFINITY
+        } else {
+            0.0
+        }
+    };
+    let mut hs: IndexMap<String, f64> = PLAN_RES.iter().map(|r| (r.to_string(), own(r))).collect();
+    let t_own = hs.values().copied().fold(f64::NEG_INFINITY, f64::max);
+    let bought: Vec<&str> = PLAN_RES.iter().copied().filter(|r| *r != "kGold" && buy.get(*r).is_some_and(|b| *b > 0.0)).collect();
+    let (lg, ig) = (left_of("kGold"), inc_of("kGold"));
+    // what is still short at T, in gold, less gold's spare at T (<= 0: the plan is done by T)
+    let short_at = |t: f64| -> f64 {
+        let need: f64 = bought.iter().map(|r| buy[*r] * (left_of(r) - inc_of(r) * t).max(0.0)).sum();
+        need - (ig * t - lg)
+    };
+    let others = PLAN_RES.iter().copied().filter(|r| *r != "kGold" && !bought.contains(r)).map(own).fold(0.0, f64::max);
+    if bought.is_empty() || !(ig >= 0.0) {
+        return (t_own, hs, Vec::new());
+    }
+    // the first T it holds: short_at falls as T grows (gold's income in, the resources' own income out)
+    let mut hi = if t_own.is_finite() { t_own } else { 1.0 };
+    while short_at(hi) > 0.0 {
+        hi *= 2.0;
+        if hi > 1e12 {
+            return (t_own, hs, Vec::new());
+        }
+    }
+    let mut lo = 0.0;
+    if short_at(0.0) <= 0.0 {
+        hi = 0.0;
+    }
+    for _ in 0..100 {
+        if hi - lo <= 1e-9 * hi.max(1.0) {
+            break;
+        }
+        let mid = 0.5 * (lo + hi);
+        if short_at(mid) > 0.0 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let t_star = hi;
+    let pooled: Vec<String> = bought.iter().filter(|r| left_of(r) - inc_of(r) * t_star > 1e-9 * left_of(r).abs().max(1.0)).map(|r| r.to_string()).collect();
+    if pooled.is_empty() {
+        return (t_own, hs, Vec::new());
+    }
+    for r in &pooled {
+        hs.insert(r.clone(), t_star);
+    }
+    hs.insert("kGold".into(), t_star);
+    let t = t_star.max(others);
+    (t, hs, pooled)
 }
 
 fn ipow(x: f64, n: i64) -> f64 {
@@ -1465,23 +1551,43 @@ fn ipow(x: f64, n: i64) -> f64 {
 /// economy.plan_values: ({resource: weight / income}, {resource: weight}, T_max), weight = (hours / T_max)^(p-1);
 /// None when nothing holds the plan up or a short resource has no income.
 #[allow(clippy::type_complexity)]
+///
+/// With a Market (`buy`, plan_hours_buy), the resources gold buys at the end of the plan and gold are one pool: a unit
+/// of such a resource saves its price in gold, so its value is price x gold's, and gold's is the pool's weight over the
+/// pool's income in gold (gold's + price x each resource's). That is the Market's ceiling exactly (market_bounds:
+/// never above what gold buys it for).
 pub fn plan_values(
     demand: &IndexMap<String, f64>,
     stock: &IndexMap<String, f64>,
     income: &IndexMap<String, f64>,
     p: f64,
+    buy: &IndexMap<String, f64>,
 ) -> (Option<(IndexMap<String, f64>, IndexMap<String, f64>)>, f64) {
-    let (t, hs) = plan_hours(demand, stock, income, None);
+    let (t, hs, pooled) = plan_hours_buy(demand, stock, income, None, buy);
     if t == 0.0 || t.is_infinite() || t.is_nan() {
         return (None, t);
     }
     let n = ((p as i64) - 1).max(0);
     let mut w = IndexMap::new();
     let mut lam = IndexMap::new();
+    let inc_of = |r: &str| income.get(r).copied().unwrap_or(0.0);
+    let pool_inc = inc_of("kGold") + pooled.iter().map(|r| buy[r.as_str()] * inc_of(r)).sum::<f64>();
     for r in PLAN_RES {
         let wr = ipow(hs[r] / t, n);
-        let inc = income.get(r).copied().unwrap_or(0.0);
-        lam.insert(r.to_string(), if inc > 0.0 { wr / inc } else { 0.0 });
+        let inc = inc_of(r);
+        let l = if !pooled.is_empty() && (r == "kGold" || pooled.iter().any(|x| x == r)) {
+            let price = if r == "kGold" { 1.0 } else { buy[r] };
+            if pool_inc > 0.0 {
+                wr * price / pool_inc
+            } else {
+                0.0
+            }
+        } else if inc > 0.0 {
+            wr / inc
+        } else {
+            0.0
+        };
+        lam.insert(r.to_string(), l);
         w.insert(r.to_string(), wr);
     }
     (Some((lam, w)), t)
@@ -1767,8 +1873,10 @@ pub fn derive_values(gd: &GameData, town: &Town, rates: &IndexMap<String, f64>, 
         let dem = plan_demand(gd, town);
         let stock: IndexMap<String, f64> = PLAN_RES.iter().map(|r| (r.to_string(), have.get(*r).copied().unwrap_or(0.0))).collect();
         let pp = if opts.plan_p != 0.0 && !opts.plan_p.is_nan() { opts.plan_p } else { 4.0 };
-        let (pv, t) = plan_values(&dem, &stock, &inc, pp);
-        let (_, hs) = plan_hours(&dem, &stock, &inc, None);
+        // gold buys at the save's Market (5 Dec, director): what the plan is short of counts gold's income too
+        let buy = plan_buy_prices(market_level(town, opts).unwrap_or(None));
+        let (pv, t) = plan_values(&dem, &stock, &inc, pp, &buy);
+        let (_, hs, pooled) = plan_hours_buy(&dem, &stock, &inc, None, &buy);
         let used = pv.is_some();
         let mut weights = IndexMap::new();
         if let Some((lam, w)) = pv {
@@ -1784,7 +1892,7 @@ pub fn derive_values(gd: &GameData, town: &Town, rates: &IndexMap<String, f64>, 
             }
             weights = w;
         }
-        plan = Some(PlanInfo { demand: dem, stock, income_h: inc, hours: hs, plan_h: t, weights, p: pp as i64, used });
+        plan = Some(PlanInfo { demand: dem, stock, income_h: inc, hours: hs, plan_h: t, weights, p: pp as i64, used, buy, pooled });
     }
     let gk = opts.goal.keys();
     for k in gk {
@@ -2175,4 +2283,92 @@ pub fn gold_range(gd: &GameData, town: &Town) -> (f64, f64, f64, usize) {
     }
     let min = js_round((average - mean).max(0.0));
     (average, min, js_round(min + best).max(average + 1.0), mines)
+}
+
+#[cfg(test)]
+mod plan_buy_tests {
+    use super::*;
+
+    fn m(v: [f64; 4]) -> IndexMap<String, f64> {
+        PLAN_RES.iter().zip(v).map(|(r, x)| (r.to_string(), x)).collect()
+    }
+
+    /// His live save of 5 Dec 13:31 in round numbers: the plan's demand, his stock, his income an hour (gold with runs).
+    fn live() -> (IndexMap<String, f64>, IndexMap<String, f64>, IndexMap<String, f64>) {
+        (m([236800.0, 56730.0, 36615.0, 36915.0]), m([323638.0, 8676.0, 6473.0, 16415.0]), m([31947.75, 760.0, 248.94, 1902.5]))
+    }
+
+    /// The Market's ceiling (market_bounds): V[gold] raised to the most any resource is worth per gold of its buy price.
+    fn bounded(lam: &IndexMap<String, f64>, lvl: i64) -> Values {
+        let mut v: Values = lam.iter().map(|(k, x)| (k.clone(), *x)).collect();
+        market_bounds(&mut v, Some(lvl), &IndexMap::new());
+        v
+    }
+
+    #[test]
+    fn buy_prices_are_get_buy_cost() {
+        assert_eq!(plan_buy_prices(Some(3)), m([0.0, 18.0, 45.0, 180.0]).into_iter().filter(|(k, _)| k != "kGold").collect::<IndexMap<String, f64>>());
+        assert!(plan_buy_prices(None).is_empty());
+    }
+
+    #[test]
+    fn gold_buying_wood_lowers_its_hours_short() {
+        let (d, s, i) = live();
+        let (t0, h0) = plan_hours(&d, &s, &i, None);
+        let (t1, h1, pooled) = plan_hours_buy(&d, &s, &i, None, &plan_buy_prices(Some(3)));
+        // wood alone: (36,615 - 6,473) / 248.94 = 121 h; gold (its 86,838 spare + 31,948/h) buys the rest at 45
+        assert!((h0["kWood"] - 121.08).abs() < 0.1, "{}", h0["kWood"]);
+        assert_eq!(t0, h0["kWood"]);
+        assert!(h1["kWood"] < 0.5 * h0["kWood"], "wood {} -> {}", h0["kWood"], h1["kWood"]);
+        assert!(pooled.contains(&"kWood".to_string()));
+        // the plan is done when gold has bought what wood and wheat lack: everything short at T* costs no more than
+        // gold's spare at T*, and a little earlier it costs more
+        let buy = plan_buy_prices(Some(3));
+        let short = |t: f64| -> f64 {
+            ["kWheat", "kWood", "kStone"].iter().map(|r| buy[*r] * (d[*r] - s[*r] - i[*r] * t).max(0.0)).sum::<f64>() - (i["kGold"] * t - (d["kGold"] - s["kGold"]))
+        };
+        assert!(short(t1) <= 1e-3 && short(t1 * 0.99) > 0.0, "T* {t1}");
+        assert_eq!(h1["kGold"], t1);
+        // stone's own income covers it long before: its hours are its own
+        assert_eq!(h1["kStone"], h0["kStone"]);
+        // no Market: as before
+        assert_eq!(plan_hours_buy(&d, &s, &i, None, &IndexMap::new()).1, h0);
+    }
+
+    #[test]
+    fn the_ceiling_holds() {
+        let (d, s, i) = live();
+        let buy = plan_buy_prices(Some(3));
+        let (pv, _) = plan_values(&d, &s, &i, 4.0, &buy);
+        let v = bounded(&pv.unwrap().0, 3);
+        for r in ["kWheat", "kWood", "kStone"] {
+            assert!(v[r] / v["kGold"] <= buy[r] + 1e-9, "{r}: {} gold a unit, buys for {}", v[r] / v["kGold"], buy[r]);
+        }
+        // wood is bought at the end of the plan: one more unit saves exactly its price in gold
+        assert!((v["kWood"] / v["kGold"] - 45.0).abs() < 1e-9);
+        // without the Market in the hours, wood's weight / its own income would put it far above 45: the ceiling cut it
+        let (pv0, _) = plan_values(&d, &s, &i, 4.0, &IndexMap::new());
+        let l0 = pv0.unwrap().0;
+        assert!(l0["kWood"] / l0["kGold"].max(1e-300) > 45.0);
+    }
+
+    #[test]
+    fn wood_value_falls_as_wood_stops_being_short() {
+        // more wood income (the town after more Forests): wood's worth in gold never rises, and once its own income
+        // covers it before gold would have to buy it, it leaves the pool and falls below the Market price
+        let (d, s, mut i) = live();
+        let buy = plan_buy_prices(Some(3));
+        let mut last = f64::INFINITY;
+        let mut left_pool = false;
+        for k in 0..40 {
+            i.insert("kWood".into(), 248.94 + 50.0 * k as f64);
+            let (pv, _) = plan_values(&d, &s, &i, 4.0, &buy);
+            let v = bounded(&pv.unwrap().0, 3);
+            let x = v["kWood"] / v["kGold"];
+            assert!(x <= last + 1e-9, "wood income {}: {} after {}", i["kWood"], x, last);
+            last = x;
+            left_pool |= x < 45.0 - 1e-6;
+        }
+        assert!(left_pool, "wood still at the Market price with {} wood/h", i["kWood"]);
+    }
 }

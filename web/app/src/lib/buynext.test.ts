@@ -2,7 +2,7 @@
 // stopped reaching the engine when the panel replaced the old list), and a change to it changes the request, so the
 // panel runs again.
 import { describe, expect, it } from 'vitest';
-import { buyCostText, buyNextRequest, buyPhaseText, buyTimeText, goldAt, goldPos, goldRange, holdIds, holdOrder, layoutChange, noIncomeWhy, plainWhy, rankRows, requestKey, runGold, shortWhy, trapText, upgradeLines } from './buynext';
+import { boughtWords, buyCostText, buyNextRequest, buyPhaseText, buyTimeText, goldAt, goldPos, goldRange, holdIds, holdOrder, layoutChange, noIncomeWhy, plainWhy, rankRows, requestKey, runGold, shortWhy, trapText, upgradeLines } from './buynext';
 import type { MapInfo } from '../engine/types';
 
 const t = { num_harvests: 40, stats: { PlayTime: 36000 } };
@@ -144,5 +144,15 @@ describe('hand aim: the first answer holds its order while the rest are checked'
     const held = [{ key: 'a' }, { key: 'replace:7,8' }, { key: 'b' }];
     const now = [{ key: 'b' }, { key: 'upgrade-these:7,8' }, { key: 'a' }];
     expect(holdOrder(now, held.map((r) => holdIds(r)), { 'upgrade-these:7,8': 'replace:7,8' }).map((r) => r.key)).toEqual(['a', 'upgrade-these:7,8', 'b']);
+  });
+});
+
+describe('boughtWords', () => {
+  it('names what gold buys to finish the plan, in plain words', () => {
+    expect(boughtWords({ pooled: ['kWood'] })).toBe(' (gold buys wood at the Market)');
+    expect(boughtWords({ pooled: ['kWheat', 'kWood'] })).toBe(' (gold buys wheat and wood at the Market)');
+    expect(boughtWords({ pooled: [] })).toBe('');
+    expect(boughtWords(undefined)).toBe('');
+    expect(boughtWords({})).toBe('');
   });
 });
