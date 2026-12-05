@@ -39,20 +39,23 @@ export function sameGameBefore(a: SaveMark, b: SaveMark): boolean {
     && a.p.every((x, i) => x <= b.p[i]!) && a.k.every((x, i) => x <= (b.k[i] ?? 0));
 }
 
-/** The recent rate: [harvests a game day, game days, harvests] of the span used, or null without an earlier day. */
+/** The recent rate: [harvests a game day, game days, harvests] of the span used; without an earlier day, today so far
+ *  when it beats the lifetime average (harvests / game day), else null. */
 export function recentHarvestsPerDay(points: SavePoint[], windowS = WINDOW_S): [number, number, number] | null {
   const ok = points.filter((p) => p.every((x) => Number.isFinite(x)));
   if (!ok.length) return null;
   const n = ok.reduce((a, b) => (b[2] > a[2] ? b : a));
   const mine = ok.filter((p) => p[0] <= n[0] && p[1] <= n[1] && p[2] <= n[2]);
   const earlier = mine.filter((p) => p[0] < n[0]);
-  if (!earlier.length) return null;
+  const firstToday = mine.filter((p) => p[0] === n[0]).reduce((a, b) => (b[2] < a[2] ? b : a), n);
+  const today = n[1] - firstToday[1];
+  // no earlier day seen yet (5 Dec: the page went live mid-day, every save it kept was of that day, and it fell back to
+  // the lifetime ~2.6 a day while he made 30): today so far, when it is more than the lifetime average
+  if (!earlier.length) return n[0] > 0 && today > n[1] / n[0] ? [today, 1, today] : null;
   const prev = earlier.reduce((a, b) => (b[2] > a[2] ? b : a));
   const inWin = earlier.filter((p) => p[2] >= n[2] - windowS);
   const o = inWin.length ? inWin.reduce((a, b) => (b[2] < a[2] ? b : a)) : prev;
   const days = n[0] - o[0], harvests = n[1] - o[1];
-  const firstToday = mine.filter((p) => p[0] === n[0]).reduce((a, b) => (b[2] < a[2] ? b : a), n);
-  const today = n[1] - firstToday[1];
   if (today > harvests / days) return [today, 1, today];
   return [harvests / days, days, harvests];
 }

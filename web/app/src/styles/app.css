@@ -1098,7 +1098,11 @@ span.guide-tag { font: 600 var(--t-xs) / 1 var(--f-label); color: var(--gold-2);
 .buy-auto { display: inline-flex; align-items: center; gap: 6px; color: var(--bone-2); font: 700 var(--t-s) / 1 var(--f-label); cursor: pointer; white-space: nowrap; }
 .buy-auto:has(input:checked) { color: var(--gold-2); }
 .buy-all-n { display: inline-grid; place-items: center; min-width: 1.5em; height: 1.5em; padding: 0 4px; border-radius: 999px; background: rgba(0, 0, 0, 0.22); font-size: var(--t-xs); }
-.buy-sheet { position: relative; margin: var(--s3) 0 var(--s4); box-shadow: 0 14px 40px rgba(0, 0, 0, 0.45); }
+/* docked at the foot of the window, outside the page's flow (portalled to body): adding or removing a row moves nothing */
+.buy-sheet { position: fixed; z-index: 45; left: 50%; bottom: 12px; transform: translateX(-50%); width: min(980px, calc(100vw - 24px));
+  max-height: min(55vh, 560px); overflow: auto; overscroll-behavior: contain; margin: 0;
+  background: linear-gradient(rgba(233, 184, 75, 0.07), rgba(233, 184, 75, 0.07)), var(--pit-1);
+  box-shadow: 0 -6px 40px rgba(0, 0, 0, 0.6), 0 14px 40px rgba(0, 0, 0, 0.45); }
 .buy-sheet h3 { margin: 0 2.5em var(--s2) 0; }
 .buy-sheet-x { position: absolute; top: 8px; right: 8px; }
 /* the top as the maintainer drew it (4 Dec): what and Before / After, the cost beside it, the answer on the right */
@@ -1172,7 +1176,8 @@ span.guide-tag { font: 600 var(--t-xs) / 1 var(--f-label); color: var(--gold-2);
 .bm-added .bm-cell { fill: var(--gold); stroke: var(--gold-2); stroke-width: 1.4; }
 /* Buy next: where a row's purchase is, on a small town map while the row is pointed at or focused */
 .buy-row { position: relative; }
-.buy-locator { position: absolute; left: 2.6rem; top: calc(100% - 4px); z-index: 30; pointer-events: none; width: min(240px, 70vw);
+/* portalled to body and placed by the pointer (BuyNext placeLocator): over every row, never under the next ones */
+.buy-locator { position: fixed; left: 0; top: 0; z-index: 46; pointer-events: none; width: min(240px, 70vw);
   padding: 6px; background: var(--pit-2); border: 1px solid var(--gold); border-radius: 4px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
   animation: bl-in 0.12s var(--ease-out) both; }
 .buy-locator svg { display: block; width: 100%; height: auto; }

@@ -1613,17 +1613,23 @@ pub fn harvests_per_day(town: &Town) -> Option<f64> {
 /// saves of the last `window_s` seconds of play before the newest (from the oldest of them on an earlier day), or, when
 /// no day passed in the window, from the last save of an earlier day; never less than the harvests made since the first
 /// save of the newest day (all in today, which is not over). Points from another game (more days, harvests or play
-/// than the newest) are left out. Some((rate, game days, harvests)) of the span used; None without an earlier day.
+/// than the newest) are left out. Some((rate, game days, harvests)) of the span used; without an earlier day, today so
+/// far when it beats the lifetime average (harvests / game day), else None.
 pub fn recent_harvests_per_day(points: &[(f64, f64, f64)], window_s: f64) -> Option<(f64, f64, f64)> {
     let ok = |p: &&(f64, f64, f64)| p.0.is_finite() && p.1.is_finite() && p.2.is_finite();
     let n = *points.iter().filter(ok).max_by(|a, b| a.2.total_cmp(&b.2))?;
     let mine: Vec<(f64, f64, f64)> = points.iter().filter(ok).copied().filter(|p| p.0 <= n.0 && p.1 <= n.1 && p.2 <= n.2).collect();
     let earlier = mine.iter().copied().filter(|p| p.0 < n.0);
-    let prev = earlier.clone().max_by(|a, b| a.2.total_cmp(&b.2))?;
-    let o = earlier.filter(|p| p.2 >= n.2 - window_s).min_by(|a, b| a.2.total_cmp(&b.2)).unwrap_or(prev);
-    let (days, harvests) = (n.0 - o.0, n.1 - o.1);
     let first_today = mine.iter().copied().filter(|p| p.0 == n.0).min_by(|a, b| a.2.total_cmp(&b.2)).unwrap_or(n);
     let today = n.1 - first_today.1;
+    // no earlier day seen yet (5 Dec: the page went live mid-day and fell back to the lifetime ~2.6 a day while he made
+    // 30): today so far, when it is more than the lifetime average
+    let prev = match earlier.clone().max_by(|a, b| a.2.total_cmp(&b.2)) {
+        Some(p) => p,
+        None => return if n.0 > 0.0 && today > n.1 / n.0 { Some((today, 1.0, today)) } else { None },
+    };
+    let o = earlier.filter(|p| p.2 >= n.2 - window_s).min_by(|a, b| a.2.total_cmp(&b.2)).unwrap_or(prev);
+    let (days, harvests) = (n.0 - o.0, n.1 - o.1);
     if today > harvests / days {
         return Some((today, 1.0, today));
     }
@@ -2130,8 +2136,11 @@ mod market_tests {
         // today already holds more than the window's rate: at least today's
         let day = [(40.0, 78.0, 0.5 * h), (41.0, 80.0, 1.0 * h), (42.0, 81.0, 2.0 * h), (42.0, 90.0, 3.0 * h), (42.0, 120.0, 9.0 * h)];
         assert_eq!(recent_harvests_per_day(&day, 12.0 * h), Some((39.0, 1.0, 39.0)));
-        // one day only, or another game's save (more harvests) left out
-        assert_eq!(recent_harvests_per_day(&day[2..], 12.0 * h), None);
+        // one day only (the page went live mid-day): today so far when it beats the lifetime 120 / 42, else None
+        assert_eq!(recent_harvests_per_day(&day[2..], 12.0 * h), Some((39.0, 1.0, 39.0)));
+        assert_eq!(recent_harvests_per_day(&[(42.0, 115.0, 2.0 * h), (42.0, 116.0, 3.0 * h)], 12.0 * h), None);
+        assert_eq!(recent_harvests_per_day(&[(42.0, 120.0, 9.0 * h)], 12.0 * h), None);
+        // another game's save (more harvests) left out
         assert_eq!(recent_harvests_per_day(&[(10.0, 500.0, 1.0), (42.0, 120.0, 9.0 * h)], 12.0 * h), None);
         assert_eq!(recent_harvests_per_day(&[], 12.0 * h), None);
     }

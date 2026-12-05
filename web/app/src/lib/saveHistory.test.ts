@@ -15,7 +15,10 @@ describe('recentHarvestsPerDay', () => {
   it('never counts less than today already holds', () => {
     const day: SavePoint[] = [[40, 78, 0.5 * h], [41, 80, 1 * h], [42, 81, 2 * h], [42, 90, 3 * h], [42, 120, 9 * h]];
     expect(recentHarvestsPerDay(day, 12 * h)).toEqual([39, 1, 39]);
-    expect(recentHarvestsPerDay(day.slice(2), 12 * h)).toBeNull();
+    // no earlier day seen (the page went live mid-day): today so far, when it beats the lifetime 120 / 42
+    expect(recentHarvestsPerDay(day.slice(2), 12 * h)).toEqual([39, 1, 39]);
+    expect(recentHarvestsPerDay([[42, 115, 2 * h], [42, 116, 3 * h]], 12 * h)).toBeNull();
+    expect(recentHarvestsPerDay([[42, 120, 9 * h]], 12 * h)).toBeNull();
   });
   it('leaves another game out', () => {
     expect(recentHarvestsPerDay([[10, 500, 1], [42, 120, 9 * h]], 12 * h)).toBeNull();

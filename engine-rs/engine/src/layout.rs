@@ -902,6 +902,7 @@ pub fn search(
     // the current layout is always a candidate (keep.rs): a search never walks away from a layout that passes
     let mut kept: Option<(crate::keep::Assess, crate::keep::Assess)> = None;
     let mut pick_rank: Option<(usize, usize, f64)> = None;
+    let mut restaffed: Option<Value> = None;
     if sim && (iters > 0 || ms > 0.0) {
         let ca = match cur_assess.take() {
             Some(a) => a,
@@ -963,6 +964,61 @@ pub fn search(
         }
         pick_rank = Some(if cur_launch.is_some() && crate::keep::keep_current(&ca, &ba) { ca.rank() } else { ba.rank() });
         kept = Some((ca, ba));
+    }
+    // who works which mine, and the order, on this search's pick (staffing::restaff, the same climb as layout.py's final
+    // pick, onesearch3): kept when it beats the pick as layout.py's staffing_better judges (acceptable first, then the
+    // pick's score: the one exact run in helper aim, the check by hand), never reaching fewer build sites or finishing
+    // fewer unlocks (the keep's rank), and, with workers moved, only if they beat the save's own on the same layout
+    let stopped = opts.abort.as_ref().is_some_and(|a| a.load(std::sync::atomic::Ordering::Relaxed));
+    if so.staff_moves && !stopped {
+        if let Some((ca, ba)) = kept.as_mut() {
+            let tr = crate::search::now_ms();
+            let k = crate::keep::keep_current(ca, ba);
+            let secs = if opts.iters.unwrap_or(0) > 0 {
+                crate::staffing::RESTAFF_NO_DEADLINE // as layout.py with --iters: no deadline that counts
+            } else if let Some(w) = opts.wall_seconds {
+                // the page ends a search this long past its time at the earliest (local.ts overdueMs: 5 s): the climb
+                // keeps well inside it (layout.py's RESTAFF_MIN of 10 s has no such watchdog; a climb takes 0.1-0.3 s)
+                (w - elapsed_s()).clamp(crate::staffing::RESTAFF_WALL_MIN, crate::staffing::RESTAFF_SECONDS)
+            } else {
+                crate::staffing::RESTAFF_SECONDS
+            };
+            let full = full_launch(&town, &launch_best);
+            let r = crate::staffing::restaff_serial(&ctx, &best, &tiles, &base, &full, true, secs);
+            log(format!(
+                "staffing and order: score {:.1} -> {:.1} ({} rounds, {} candidates, {:.1} s)",
+                r.from, r.check, r.rounds, r.evals, r.seconds
+            ));
+            let mut kept_climb = false;
+            if r.check > r.from + 1e-9 && r.launch != full {
+                let pa = if k { ca } else { ba };
+                let better = |a: &crate::keep::Assess, b: &crate::keep::Assess| (a.ok(), a.pick) > (b.ok(), b.pick);
+                let mut ln2 = r.launch.clone();
+                let mut a2 = crate::keep::assess(&ctx, &best, &tiles, &base, &ln2);
+                if ln2.staff.is_some() {
+                    // the staffing guard (layout.py staffing_guard, run on the pick whenever it moves workers): the save's
+                    // own workers at the climbed order, unless the moved ones beat them on the same layout
+                    let bare = Launch { staff: None, ..ln2.clone() };
+                    let b0 = crate::keep::assess(&ctx, &best, &tiles, &base, &bare);
+                    if !better(&a2, &b0) {
+                        log(format!("staffing guard: the save's workers stay ({} vs {})", b0.text(), a2.text()));
+                        (ln2, a2) = (bare, b0);
+                    }
+                }
+                if ln2 != full && better(&a2, pa) && (a2.unreached, a2.unlock_open) <= (pa.unreached, pa.unlock_open) {
+                    log(format!("staffing and order kept: {} (was {})", a2.text(), pa.text()));
+                    launch_best = ln2;
+                    main_score = total_score(&ctx, &best, &tiles, &base, &launch_best).0;
+                    *pa = a2;
+                    pick_rank = Some(pa.rank());
+                    kept_climb = true;
+                } else {
+                    log(format!("staffing and order not kept: {} (the pick: {})", a2.text(), pa.text()));
+                }
+            }
+            restaffed = Some(json!({"from": r.from, "to": r.check, "rounds": r.rounds, "evals": r.evals, "seconds": r.seconds, "kept": kept_climb,
+                                    "totalSeconds": (crate::search::now_ms() - tr) / 1000.0}));
+        }
     }
     if plan {
         let mut nid = 2100;
@@ -1082,6 +1138,9 @@ pub fn search(
     out.insert("score".into(), sc);
     if let Some(o) = seed_origin {
         out.insert("seedOrigin".into(), json!(o));
+    }
+    if let Some(r) = restaffed {
+        out.insert("restaff".into(), r); // the staffing and order climb on the pick (staffing::restaff)
     }
     if let Some(r) = pick_rank {
         out.insert("rank".into(), json!([r.0, r.1, r.2])); // keep.rs Assess::rank of the main search's layout
@@ -1270,6 +1329,45 @@ mod mix_tests {
             let got = (rk[0].as_u64().unwrap() as usize, rk[1].as_u64().unwrap() as usize, rk[2].as_f64().unwrap());
             assert!(got <= a.rank(), "the search offered {got:?}, below the re-tuned current layout {:?}", a.rank());
         }
+    }
+
+    /// The staffing and order climb (staffing::restaff, layout.py's restaff on its pick) runs at the end of each website
+    /// search with staffing moves: it never ends below where it started, its score is the search's own score of the
+    /// launch it returns, and the search reports the climb.
+    #[test]
+    fn restaff_at_search_end() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let gp = root.join("web/app/src/data/gamedata.json");
+        let sp = root.join("web/app/src/data/demo-town.yankai");
+        if !gp.exists() || !sp.exists() {
+            return;
+        }
+        let gd = Arc::new(GameData::from_json_str(&std::fs::read_to_string(gp).unwrap()).unwrap());
+        let (town, launch) = crate::decode::read_save_with_launch(&std::fs::read(sp).unwrap(), &gd, "demo").unwrap();
+        let town = Arc::new(Town::from_value(town).unwrap());
+        let so = ScoreOpts {
+            launch: launch.clone(),
+            save_launch: launch.clone(),
+            aim: Some(AimMode::Scripted),
+            frame_dt: Some(1.0 / 172.0),
+            staff_moves: true,
+            ..Default::default()
+        };
+        let ctx = ctx_for(gd.clone(), town.clone(), &so);
+        let st = build_start(&ctx, &so.start_opts()).unwrap();
+        let full = full_launch(&ctx.town, &ctx.launch);
+        let r = crate::staffing::restaff_serial(&ctx, &st.start, &st.tiles, &st.base, &full, true, crate::staffing::RESTAFF_SECONDS);
+        assert!(r.from.is_finite() && r.check >= r.from, "the climb ended at {} below its start {}", r.check, r.from);
+        assert_eq!(r.check, total_score(&ctx, &st.start, &st.tiles, &st.base, &r.launch).0);
+        assert!(r.evals >= 1 && r.rounds >= 1);
+        let o = SearchOpts { score: so.clone(), seed: 1, iters: Some(20), tune_launch: true, mix: Some(1), mix_base: Some(2), ..Default::default() };
+        let mut logs = Vec::new();
+        search(gd.clone(), town.clone(), None, &o, &mut |_| {}, &mut |m| logs.push(m)).unwrap();
+        assert!(logs.iter().any(|m| m.starts_with("staffing and order: score ")), "no climb at the search's end: {logs:?}");
+        let o = SearchOpts { score: ScoreOpts { staff_moves: false, ..so.clone() }, ..o };
+        let mut logs = Vec::new();
+        search(gd.clone(), town.clone(), None, &o, &mut |_| {}, &mut |m| logs.push(m)).unwrap();
+        assert!(!logs.iter().any(|m| m.starts_with("staffing and order")), "a climb without staffing moves");
     }
 
 }

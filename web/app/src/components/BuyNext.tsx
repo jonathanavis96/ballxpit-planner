@@ -1,6 +1,7 @@
 // Buy next: new buildings, upgrades and land in one ranked list (tools/buy_next.py, run by engine-rs in WebAssembly in its own
 // worker), the order of the next purchases, and per row the town before and after it.
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { createPortal } from 'preact/compat';
 import type { BuyDetail, BuyNextProgress, BuyRow, BuyStep, Cell, Cost, MapInfo, Res } from '../engine';
 import type { MarketAdvice } from '../engine/engine-types';
 import { RES, RES_NAME } from '../lib/appdata';
@@ -8,7 +9,7 @@ import { autoPick, buyAll, buyCtx, ownedText, relaidMoves, rowBuy, type Rm, type
 import { basketClash, groupTitle, landPriced, shortTitle, stockAfter, type BasketEntry } from '../lib/basket';
 import { setDemoStock } from '../lib/autobuyDemo';
 import { nextGives } from '../lib/upgrades';
-import { buyCostText, buyPhaseText, buyTimeText, holdIds, holdOrder, plainWhy, rankRows, requestKey, shortWhy, trapText } from '../lib/buynext';
+import { buyCostText, buyPhaseText, buyTimeText, holdIds, holdOrder, plainWhy, rankRows, requestKey, shortWhy } from '../lib/buynext';
 import { autoTry, buyAuto, buyState, currentBuyRequest, ensureBuyNext, rankBy, stopBuyNext } from '../lib/buyStore';
 import { costText, duration, num, num1 } from '../lib/format';
 import { helperJob, helperStatus, map, readyHelper, reducedMotion, town } from '../state';
@@ -66,7 +67,7 @@ function MarketTip({ m }: { m: MarketAdvice }) {
           <li>Upgrade the Market to level {m.max_level} first: {num(m.upgrade_gold)} gold and {num(m.upgrade_bp)} build points, done {when}. The sales below then pay {num(m.upgrade_adds)} gold more.</li>
         )}
         {sales.map((s) => (
-          <li key={s.res}>Sell {num(s.qty)} {RES_NAME[s.res as Res]} in one order: <b class="gain">+{num(atMax ? s.gold_max : s.gold_now)} gold</b> at {num(atMax ? s.price_max : s.price_now)} each (keeps {num(s.keep)} for what you buy next; it then sells for {num(s.price_after)})</li>
+          <li key={s.res}>Sell {num(s.qty)} {RES_NAME[s.res as Res]} in one order: <b class="gain">+{num(atMax ? s.gold_max : s.gold_now)} gold</b> at {num(atMax ? s.price_max : s.price_now)} each (the game prices a whole order at the price before it; keeps {num(s.keep)} for what you buy next; it then sells for {num(s.price_after)})</li>
         ))}
       </ol>
     </div>
@@ -182,7 +183,6 @@ export function BuyNextPanel() {
   }, [buyAuto.value, ended, s?.town, s?.key, control, running, basket.length, busy, info]);
   const ask: BuyAsk = { entries: priced, relaid, at: ctx.at };
   const clash = priced.length ? basketClash(priced, stock, ctx, map.value, relaid) : null;
-  const trap = out ? trapText(out, t, map.value) : null;
   const item = (r: BuyRow, i: number) => (
     <BuyItem key={r.key} r={r} i={i} open={open === r.key} onToggle={() => setOpen(open === r.key ? null : r.key)}
       detail={view?.details[r.key]} waiting={!view} mapInfo={map.value} baseCells={view?.baseCells ?? null}
@@ -205,8 +205,12 @@ export function BuyNextPanel() {
           )}
         </div>
       </div>
-      {(basket.length > 0 || busy || (info && control !== 'ready')) && <BuySheet key={sheet} h={h} control={control} ask={ask} clash={clash} auto={autoGo && buyAuto.value}
-        onRemove={(k) => setBasket(basket.filter((e) => e.key !== k))} onStarted={() => { setBusy(true); setBasket([]); if (autoGo) autoFrom.current = s?.town ?? null; }} onClose={closeSheet} />}
+      {/* the sheet docks at the foot of the window, outside the page's flow (5 Dec: Buy / Added must not move the
+          page): a press changes no height above the rows and scrolls nothing */}
+      {(basket.length > 0 || busy || (info && control !== 'ready')) && typeof document !== 'undefined' && createPortal(
+        <BuySheet key={sheet} h={h} control={control} ask={ask} clash={clash} auto={autoGo && buyAuto.value}
+          onRemove={(k) => setBasket(basket.filter((e) => e.key !== k))} onStarted={() => { setBusy(true); setBasket([]); if (autoGo) autoFrom.current = s?.town ?? null; }} onClose={closeSheet} />,
+        document.body)}
       <div class="buy-by">
         <span id="buy-by-l">Rank by</span>
         <div class="seg" role="radiogroup" aria-labelledby="buy-by-l">
@@ -217,7 +221,7 @@ export function BuyNextPanel() {
           ))}
         </div>
       </div>
-      <p class="hint" title={dailyNote(out?.market_advice) ?? undefined}>{worth ? `Counted as gold by how much you still need them${out?.market_advice?.daily ? ` and what the Market pays for what you make a game day (assumes ~${num1(out.market_advice.harvests_a_day ?? 0)} harvests between runs)` : out?.market ? ' and what the Market pays' : ''}: ${worth}.` : 'Wheat, wood and stone count as gold, by how much you need them.'}</p>
+      <p class="hint" title={dailyNote(out?.market_advice) ?? undefined}>{worth ? `Counted as gold by how much you still need them${out?.market_advice?.daily ? ` and what the Market pays for what you make a game day (assumes ~${num1(out.market_advice.harvests_a_day ?? 0)} harvests between runs, ${out.market_advice.harvests_a_day_from === 'recent' ? 'your recent play' : 'your average so far'})` : out?.market ? ' and what the Market pays' : ''}: ${worth}.` : 'Wheat, wood and stone count as gold, by how much you need them.'}</p>
       {buyAuto.value && control !== 'ready' && <p class="buy-note" role="note">Buy by itself needs the helper on your game PC.</p>}
       {buyAuto.value && control === 'ready' && autoWhy && <p class="buy-note" role="status">Buy by itself bought nothing: {autoWhy}.</p>}
       {prog && <Working key={s!.key} p={prog} onStop={stopBuyNext} />}
@@ -229,7 +233,8 @@ export function BuyNextPanel() {
       {out && (
         <>
           {out.market_advice && <MarketTip m={out.market_advice} />}
-          {trap && <p class="buy-warn" role="note">{trap}</p>}
+          {/* no stuck-worker box (5 Dec: his live harvests of that layout had nobody stuck): the engine still
+              counts it for the search (out.now.trapped), lib/buynext trapText still words it, the page does not show it */}
           {first.length ? (
             <>
               <div class="buy-main buy-head" aria-hidden="true">
@@ -322,11 +327,18 @@ function BuyItem({ r, i, open, onToggle, detail, waiting, mapInfo, baseCells, bu
   // its own before / after map)
   const [hot, setHot] = useState(false);
   const targets = mapInfo && hot && !open ? rowTargets(mapInfo, r) : null;
+  // where it shows (5 Dec: over the following rows, near the cursor): by the pointer, or under the row's title when the
+  // row has the focus without it; moved with the pointer without a render
+  const pt = useRef<{ x: number; y: number } | null>(null);
+  const rowEl = useRef<HTMLButtonElement>(null);
+  const locEl = useRef<HTMLDivElement>(null);
+  const at = (e: PointerEvent) => { pt.current = { x: e.clientX, y: e.clientY }; placeLocator(locEl.current, pt.current, rowEl.current); };
   const sub = owned && r.type && r.level != null ? nextGives(r.type, r.level - 2) : open ? shortWhy(r) : '';
   return (
     <li class={`buy-row kind-${r.kind}${open ? ' is-open' : ''}${r.unlock ? ' is-unlock' : ''}`} style={reducedMotion.value ? undefined : { animationDelay: `${Math.min(i, 12) * 40}ms` }}>
-      <button type="button" class="buy-main" aria-expanded={open} aria-controls={id} onClick={onToggle}
-        onPointerEnter={() => setHot(true)} onPointerLeave={() => setHot(false)} onFocus={() => setHot(true)} onBlur={() => setHot(false)}>
+      <button ref={rowEl} type="button" class="buy-main" aria-expanded={open} aria-controls={id} onClick={onToggle}
+        onPointerEnter={(e) => { at(e); setHot(true); }} onPointerMove={at} onPointerLeave={() => { pt.current = null; setHot(false); }}
+        onFocus={() => setHot(true)} onBlur={() => setHot(false)}>
         <span class="rank-no">{i + 1}</span>
         <span class="buy-what" title={[title, sub].filter(Boolean).join(' · ')}>
           <span class="buy-label">{/* how many you have already, on the row's left (4 Dec audit); an upgrade row's title starts with it */}
@@ -354,7 +366,8 @@ function BuyItem({ r, i, open, onToggle, detail, waiting, mapInfo, baseCells, bu
               : buy.of && buy.of.k < buy.of.n ? `${buy.label} ${buy.of.k}/${buy.of.n}` : buy.label}</button>
         )}
       </div>
-      {targets && (targets.chunk || targets.ids.length > 0 || targets.cells.length > 0) && <Locator m={mapInfo!} t={targets} />}
+      {targets && (targets.chunk || targets.ids.length > 0 || targets.cells.length > 0) && typeof document !== 'undefined' && createPortal(
+        <Locator m={mapInfo!} t={targets} el={locEl} place={() => placeLocator(locEl.current, pt.current, rowEl.current)} />, document.body)}
       {open && !detail && waiting && <p class="hint buy-detail">The before and after view comes when the run ends or you press Stop.</p>}
       {open && detail && <div id={id} class="buy-detail"><Detail r={r} d={detail} mapInfo={mapInfo} baseCells={baseCells} /></div>}
     </li>
@@ -417,9 +430,34 @@ const ROLE_FILL: Record<string, string> = {
 };
 const RES_FILL: Record<string, string> = { kWheatField: 'var(--r-wheat)', kForest: 'var(--r-forest)', kBoulder: 'var(--r-stone)', kRockyHill: 'var(--r-stone)', kCrystalMonolith: 'var(--r-gem)' };
 
+/** Where the locator (a box w x h) goes in a window vw x vh: below and right of the pointer at p, flipped to its left or
+ *  above where it would leave the window, and always inside it by a margin; without a pointer, under the row's title (or
+ *  above the row near the window's foot). */
+export function locatorPos(p: { x: number; y: number } | null, row: { left: number; top: number; bottom: number } | null,
+  w: number, h: number, vw: number, vh: number): { x: number; y: number } {
+  const G = 16, M = 8;
+  let x: number, y: number;
+  if (p) {
+    x = p.x + G; y = p.y + G;
+    if (x + w > vw - M) x = p.x - G - w;
+    if (y + h > vh - M) y = p.y - G - h;
+  } else if (row) {
+    x = row.left + 40; y = row.bottom + 4;
+    if (y + h > vh - M) y = row.top - 4 - h;
+  } else { x = M; y = M; }
+  return { x: Math.max(M, Math.min(x, vw - M - w)), y: Math.max(M, Math.min(y, vh - M - h)) };
+}
+
+function placeLocator(el: HTMLElement | null, p: { x: number; y: number } | null, row: HTMLElement | null) {
+  if (!el) return;
+  const q = locatorPos(p, row?.getBoundingClientRect() ?? null, el.offsetWidth, el.offsetHeight, innerWidth, innerHeight);
+  el.style.left = `${q.x}px`; el.style.top = `${q.y}px`;
+}
+
 /** Where a row's purchase is, on a small map of the town: the plot it buys outlined, the buildings it upgrades or
- *  replaces and the cells it builds on lit up. Shown while the row is pointed at or focused. */
-function Locator({ m, t }: { m: MapInfo; t: ReturnType<typeof rowTargets> }) {
+ *  replaces and the cells it builds on lit up. Shown while the row is pointed at or focused, over the page (portalled). */
+function Locator({ m, t, el, place }: { m: MapInfo; t: ReturnType<typeof rowTargets>; el: { current: HTMLDivElement | null }; place: () => void }) {
+  useLayoutEffect(place);
   const geo = useMemo(() => {
     let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
     const take = (x: number, y: number) => { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); };
@@ -432,7 +470,7 @@ function Locator({ m, t }: { m: MapInfo; t: ReturnType<typeof rowTargets> }) {
   const X = (x: number) => (x - geo.x0) * S, Y = (y: number) => (geo.y1 - y) * S;
   const hit = new Set(t.ids);
   return (
-    <div class="buy-locator" aria-hidden="true">
+    <div ref={el} class="buy-locator" aria-hidden="true">
       <svg viewBox={`-2 -2 ${W + 4} ${H + 4}`}>
         {m.tiles.map(([x, y]) => <rect key={`t${x},${y}`} class="bl-tile" x={X(x)} y={Y(y)} width={S} height={S} />)}
         {m.buildings.filter((b) => !b.planned).map((b) => (
