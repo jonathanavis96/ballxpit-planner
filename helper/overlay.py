@@ -17,7 +17,7 @@ import sys
 import threading
 import time
 
-from . import capturegate, overlaywatch, steps
+from . import capturegate, steps
 
 W, H = 590, 132          # at 100 % display scale
 POLL = 0.5               # s between looks for a job while none runs
@@ -316,8 +316,6 @@ class Overlay:
         self.said = None
         self.gone = threading.Event()  # the panel is off the screen
         self.gone.set()
-        self.watch = None              # overlaywatch.Watch of the job running now (Windows: a read-only look)
-        self.look = None               # its look (overlaywatch.Win32Look; tests give their own)
 
     @property
     def on(self):
@@ -333,42 +331,8 @@ class Overlay:
             except OSError as e:
                 print(f"overlay: setting not saved ({e})", file=sys.stderr)
 
-    def expected(self, j):
-        """(should the panel be on the screen now, the step, why it is off on purpose): overlaywatch's yardstick."""
-        if not self.on:
-            return False, None, "switched off"
-        if j is None or getattr(j, "status", None) != "running":
-            return False, None, "no job"
-        now = j.now_json()
-        if not now:
-            return False, None, "no step yet"
-        if now["id"] in HIDDEN and not stays_up(j, now["id"]):
-            return False, now["id"], "a step it hides for"
-        if self.gate.held():
-            return False, now["id"], "a capture"
-        return True, now["id"], None
-
-    def watching(self):
-        """Start the read-only watch with a job, end it (its summary into the job's result) when the job ends."""
-        j = self.game.current
-        w = self.watch
-        if w is not None and (w.job is not j or getattr(j, "status", None) != "running"):
-            self.watch = None
-            w.stop()
-        if self.watch is None and j is not None and getattr(j, "status", None) == "running" and self.on \
-                and getattr(j, "kind", None) in steps.PLANS:
-            if self.look is None:
-                if sys.platform != "win32":
-                    return
-                self.look = overlaywatch.Win32Look()
-            self.watch = overlaywatch.Watch(j, lambda: self.expected(j), self.look).start()
-
     def step(self):
         """Bring the screen up to date; seconds until the next look."""
-        try:
-            self.watching()
-        except Exception as e:  # a report, never in the way
-            print(f"overlay watch: {type(e).__name__}: {e}", file=sys.stderr)
         st = self.panel.state() if self.on else None
         if st is None:
             self.key = None

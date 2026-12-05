@@ -133,9 +133,6 @@ class Job:
         self.result = {}
         self.plan = steps.plan(kind)   # what the player is told it will do (helper/steps.py)
         self.now = None                # the activity it is in: {"id", "text", "since"}
-        self.mode = None               # helper/steptimes.py: "fast" or "normal" once the job knows (set_mode)
-        self.step_secs = {}            # real seconds of each activity it ran (steptimes: the next countdowns)
-        self.begun = []                # the activities in the order it began them
         self.created = time.time()
         self.finished = None
         self.dir = os.path.join(jobs_dir, self.id)
@@ -174,55 +171,13 @@ class Job:
         if (self.now and self.now["id"] == step) or (self.thread and threading.current_thread() is not self.thread):
             return
         with self.lock:
-            t = time.time()
-            self._ran(t)
-            self.now = {"id": step, "text": steps.STEPS[step][0], "since": t}
-            if step not in self.begun:
-                self.begun.append(step)
+            self.now = {"id": step, "text": steps.STEPS[step][0], "since": time.time()}
         self.save()
         if Job.listener:
             try:
                 Job.listener(step)
             except Exception as e:  # the panel must never disturb a job
                 self.log(f"overlay: {type(e).__name__}: {e}")
-
-    def _ran(self, t):
-        """Add the activity now under way's seconds up to t to step_secs (call with the lock held)."""
-        now = self.now
-        if now:
-            self.step_secs[now["id"]] = round(self.step_secs.get(now["id"], 0.0) + max(0.0, t - now["since"]), 2)
-
-    def set_mode(self, mode):
-        """The job runs in mode (helper/steptimes.py): every step's countdown seconds become the ones measured on this PC
-        in that mode (else its defaults), and the job's own seconds are kept under it when it ends well."""
-        from . import steptimes
-        try:
-            secs = steptimes.step_secs(mode)
-        except Exception as e:   # the countdown, never a reason to stop
-            self.log(f"step times: not read ({type(e).__name__}: {e})")
-            return
-        with self.lock:
-            self.mode = mode
-            self.plan = [dict(e, secs=secs.get(e["id"], e["secs"])) for e in self.plan]
-        self.save()
-
-    def _keep_times(self):
-        """A job that ended well: its real seconds per step (and 0 for each step of its plan it passed over after its
-        first one) into helper/steptimes.py's store, under its mode."""
-        if self.mode is None or not self.begun or getattr(self, "_kept", False):
-            return
-        self._kept = True
-        from . import steptimes
-        ids = [e["id"] for e in self.plan]
-        secs = dict(self.step_secs)
-        if self.begun[0] in ids:
-            for i in ids[ids.index(self.begun[0]):]:
-                secs.setdefault(i, 0.0)
-        try:
-            steptimes.record(self.mode, secs, flight=self.result.get("harvest_flight"))
-            self.result["step_secs"] = {"mode": self.mode, "secs": secs}
-        except Exception as e:
-            self.log(f"step times: not kept ({type(e).__name__}: {e})")
 
     def expect(self, step, secs_left):
         """The activity `step` (now under way) is expected to take secs_left seconds more: its plan entry's seconds become
@@ -275,13 +230,8 @@ class Job:
 
     def end(self, status):
         with self.lock:
-            t = time.time()
-            self._ran(t)
-            self.now = dict(self.now, since=t) if self.now else None   # counted once, even if end() comes twice
             self.status = status
-            self.finished = t
-        if status == "done":
-            self._keep_times()
+            self.finished = time.time()
         self.save()
 
 

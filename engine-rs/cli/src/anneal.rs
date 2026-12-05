@@ -507,22 +507,24 @@ fn panic_text(e: &(dyn std::any::Any + Send)) -> String {
     e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_else(|| "panic".into())
 }
 
-/// The request's `restaff`: the layout `start` stays; who works the Gold Mines and the worker order are climbed
-/// (staffing::restaff, the same function the website's search runs at its end) on the search's own score, inside
-/// `seconds`, the candidates of a round scored on `jobs` threads. The result: {"launch", "check" (that score), "from",
-/// "rounds", "evals", "seconds"}.
+/// The request's `restaff`: the layout `start` stays; who works the Gold Mines and the worker order are climbed (best
+/// single change each round, staffing first, then two launching workers swapped) on the search's own score (the same
+/// total_score its moves are judged by: one exact run at the planned aim for the helper, the aim spread by hand), inside
+/// `seconds`. The result: {"launch", "check" (that score), "from", "rounds", "evals"}.
 fn run_restaff(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value) -> Value {
-    use bxp_engine::sim::full_launch;
-    let t0 = bxp_engine::search::now_ms();
-    let seconds = rq["seconds"].as_f64().filter(|s| *s > 0.0).unwrap_or(bxp_engine::staffing::RESTAFF_SECONDS);
+    use bxp_engine::sim::{full_launch, stage_crew, stage_mask};
+    let t0 = Instant::now();
+    let seconds = rq["seconds"].as_f64().filter(|s| *s > 0.0).unwrap_or(15.0);
     let launch = full_launch(town, &launch_of(&rq["launch"]));
     let start = blds_of(&rq["start"]);
     let base = blds_of(&rq["base"]);
     let tiles: Tiles = rq["tiles"].as_array().unwrap().iter().map(|t| tkey(t[0].as_i64().unwrap(), t[1].as_i64().unwrap())).collect();
     let jobs = (rq["jobs"].as_u64().unwrap_or(1) as usize).max(1);
     let pool = rayon::ThreadPoolBuilder::new().num_threads(jobs).build().unwrap();
+    let mut evals = 0usize;
     // the scores of the candidates in order; NaN for one the deadline left out
     let mut eval = |cands: &[Launch]| -> Vec<f64> {
+        evals += cands.len();
         let n = cands.len().div_ceil(jobs).max(1);
         pool.install(|| {
             cands
@@ -531,7 +533,7 @@ fn run_restaff(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value) -> Value {
                     let ctx = ctx_of(gd, town, rq, &rq["opts"], &launch);
                     ch.iter()
                         .map(|ln| {
-                            if (bxp_engine::search::now_ms() - t0) / 1000.0 > seconds {
+                            if t0.elapsed().as_secs_f64() > seconds {
                                 return f64::NAN;
                             }
                             bxp_engine::score::total_score(&ctx, &start, &tiles, &base, ln).0
@@ -542,9 +544,47 @@ fn run_restaff(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value) -> Value {
         })
     };
     let ctx = ctx_of(gd, town, rq, &rq["opts"], &launch);
+    let sm = bxp_engine::staffing::StaffMoves::new(&ctx, &start); // None: no built mine, the order alone
+    let bm = stage_mask(&start, false);
+    let best_of = |cands: &[Launch], v: &[f64], cv: f64| -> Option<(Launch, f64)> {
+        let mut b: Option<(usize, f64)> = None;
+        for (i, &x) in v.iter().enumerate() {
+            if x > cv + 1e-9 && b.is_none_or(|(_, y)| x > y) {
+                b = Some((i, x));
+            }
+        }
+        b.map(|(i, x)| (cands[i].clone(), x))
+    };
+    let from = eval(std::slice::from_ref(&launch))[0];
+    let (mut cur, mut cv, mut rounds) = (launch.clone(), from, 0);
     let staffing = rq["opts"]["staffing"].as_bool().unwrap_or(false);
-    let r = bxp_engine::staffing::restaff(&ctx, &start, &launch, staffing, t0, seconds, &mut eval);
-    json!({"launch": launch_json(&Some(r.launch)), "check": r.check, "from": r.from, "rounds": r.rounds, "evals": r.evals, "seconds": r.seconds})
+    while t0.elapsed().as_secs_f64() < seconds && cv.is_finite() {
+        rounds += 1;
+        let cands = sm.as_ref().filter(|_| staffing).map(|s| s.neighbours(&cur)).unwrap_or_default();
+        let v = eval(&cands);
+        if let Some((l, x)) = best_of(&cands, &v, cv) {
+            (cur, cv) = (l, x);
+            continue;
+        }
+        // the order: swap two of the workers who launch
+        let crew: Vec<String> = stage_crew(&ctx, &start, &bm, &cur).into_iter().map(|w| w.ch).collect();
+        let order = cur.order.clone().unwrap_or_default();
+        let at: Vec<usize> = crew.iter().filter_map(|c| order.iter().position(|o| o == c)).collect();
+        let mut cands = Vec::new();
+        for i in 0..at.len() {
+            for j in i + 1..at.len() {
+                let mut o = order.clone();
+                o.swap(at[i], at[j]);
+                cands.push(Launch { order: Some(o), ..cur.clone() });
+            }
+        }
+        let v = eval(&cands);
+        match best_of(&cands, &v, cv) {
+            Some((l, x)) => (cur, cv) = (l, x),
+            None => break,
+        }
+    }
+    json!({"launch": launch_json(&Some(cur)), "check": cv, "from": from, "rounds": rounds, "evals": evals, "seconds": t0.elapsed().as_secs_f64()})
 }
 
 /// `bxp anneal --request FILE [--out FILE]` (see the module comment).
