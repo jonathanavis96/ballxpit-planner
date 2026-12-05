@@ -315,6 +315,11 @@ def validate_plan(plan):
     return save_layout.load_plan(plan)
 
 
+# A guard against a malformed request, not a rule of the game: save_buy checks prices, stock and places itself. Was 200
+# (#180, before bulk rows: "Replace all 25 Forests with 100 Grand Trees" + "Replace all 41 Boulders" alone is 210).
+MAX_BUYS = 5000
+
+
 def validate_buys(buys):
     """The page's purchases (tools/save_buy.py's items): a non-empty list of objects with a known kind. The rules
     themselves (prices, stock, places) are save_buy's, on the save as it is when the job writes."""
@@ -322,8 +327,8 @@ def validate_buys(buys):
         buys = buys.get("buys")
     if not isinstance(buys, list) or not buys:
         raise save_layout.SaveError("buys must be a non-empty list of purchases")
-    if len(buys) > 200:
-        raise save_layout.SaveError("too many purchases in one go")
+    if len(buys) > MAX_BUYS:
+        raise save_layout.SaveError(f"too many purchases in one go (over {MAX_BUYS:,})")
     def is_int(v):
         return isinstance(v, int) and not isinstance(v, bool)
 

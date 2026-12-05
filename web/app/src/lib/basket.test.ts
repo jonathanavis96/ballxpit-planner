@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import type { MapInfo } from '../engine/types';
 import type { BuyCtx } from './autobuy';
-import { basketClash, basketRequest, groupTitle, landPriced, shortTitle, stepLines, stockAfter, type BasketEntry } from './basket';
+import { addEntry, basketClash, entriesConflict, basketRequest, groupTitle, landPriced, shortTitle, stepLines, stockAfter, type BasketEntry } from './basket';
 
 const fp1 = { w: 1, h: 1, cells: [[0, 0]] };
 const fp2 = { w: 2, h: 2, cells: [[0, 0], [1, 0], [0, 1], [1, 1]] };
@@ -131,5 +131,67 @@ describe('the sheet in words', () => {
     // no price of its own (priced as part of its row): none shown
     expect(lines[1].cost).toBeNull();
     expect(stepLines([{ kind: 'build', type: 'kBoulder', place: [2, 8, 0] }], [{}], big, () => undefined)[0].cost).toBeNull();
+  });
+});
+
+// the maintainer's basket of 5 Dec ~14:5x, row by row as he pressed them ("conflicting list or something wont work"): rows
+// that touch the same tiles, plots or cells never sit in the basket together; the newer replaces the older.
+describe('conflicting rows: the newer replaces the older (5 Dec)', () => {
+  const fp4 = { w: 2, h: 2, cells: [[0, 0], [1, 0], [0, 1], [1, 1]] };
+  const one = (name: string) => ({ name, cat: null, fp: [fp1, fp1, fp1, fp1], roles: {} });
+  const forests = [201, 202, 203].map((id, i) => b(id, 'kForest', 'Forest', 'resource', [[20 + 2 * i, 4], [21 + 2 * i, 4], [20 + 2 * i, 5], [21 + 2 * i, 5]]));
+  const town = {
+    ...m,
+    defs: { ...m.defs, kForest: { name: 'Forest', cat: null, fp: [fp4, fp4, fp4, fp4], roles: {} }, kGrandTree: one('Grand Tree'),
+      kGraniteSlab: one('Granite Slab'), kGatherersHut: one("Gatherer's Hut") },
+    buildings: [...m.buildings, ...forests],
+  } as unknown as MapInfo;
+  const swap = (id: number, cells: [number, number][], to: string) =>
+    [{ kind: 'dismantle' as const, id, type: id >= 200 ? 'kForest' : 'kBoulder' }, ...cells.map(([x, y]) => ({ kind: 'build' as const, type: to, place: [x, y, 0] as [number, number, number] }))];
+  const allForests = e('allF', { title: 'Replace all 25 Forests with 100 Grand Trees (lvl 3)', items: forests.flatMap((f) => swap(f.id, f.cells as [number, number][], 'kGrandTree')), cost: { kGold: 900 } });
+  const allBoulders = e('allB', { title: 'Replace all 41 Boulders with 41 Granite Slabs', items: [...swap(111, [[10, 8]], 'kGraniteSlab'), ...swap(112, [[12, 6]], 'kGraniteSlab')], cost: { kGold: 400 } });
+  const wheat = e('wheat', { title: 'Replace 1/25 Forests (lvl 3) with 4 Dense Wheats', items: swap(201, forests[0].cells as [number, number][], 'kDenseWheat'), cost: { kGold: 200 } });
+  const grandN = e('grandN', { title: '+2 Grand Trees (up to 82 fit)', items: [[30, 10], [31, 10]].map(([x, y]) => ({ kind: 'build' as const, type: 'kGrandTree', place: [x, y, 0] as [number, number, number] })), cost: { kGold: 100 } });
+  const plot = e('plot', { title: "Buy land + Gatherer's Hut, 2 Grand Trees, 1 Forest", items: [{ kind: 'land', chunk: [2, 1] },
+    { kind: 'build', type: 'kGatherersHut', place: [17, 12, 0] }, { kind: 'build', type: 'kGrandTree', place: [18, 12, 0] }, { kind: 'build', type: 'kGrandTree', place: [19, 12, 0] },
+    { kind: 'build', type: 'kForest', place: [17, 13, 0] }], cost: { kGold: 600 } });
+  const lumber = e('lumber', { title: "Replace 1/6 Forests in Lumberyard's reach for 4 Grand Trees", items: swap(202, forests[1].cells as [number, number][], 'kGrandTree'), cost: { kGold: 150 } });
+  const hut = e('hut', { title: "Gatherer's Hut right of the Single Family Home", items: [{ kind: 'build', type: 'kGatherersHut', place: [34, 10, 0] }], cost: { kGold: 80 } });
+  const press = (rows: BasketEntry[]) => rows.reduce<{ entries: BasketEntry[]; notes: (string | null)[] }>((acc, r) => {
+    const n = addEntry(acc.entries, r, town);
+    return { entries: n.entries, notes: [...acc.notes, n.replaced] };
+  }, { entries: [], notes: [] });
+
+  it('his mix as he pressed it: the single-Forest row replaces Replace all; the rest stay and buy cleanly', () => {
+    const got = press([allForests, allBoulders, wheat, grandN, plot, lumber, hut]);
+    expect(got.entries.map((x) => x.key)).toEqual(['allB', 'wheat', 'grandN', 'plot', 'lumber', 'hut']);
+    expect(got.notes).toEqual([null, null, 'Replaced: “Replace all 25 Forests with 100 Grand Trees (lvl 3)”, it used the same Forest.', null, null, null, null]);
+    expect(got.entries[1].note).toMatch(/^Replaced: “Replace all 25 Forests/);
+    // what is left never clashes: "Yes, buy all" buys exactly the list, at its cost
+    expect(basketClash(got.entries, { kGold: 100000 }, ctx, town)).toBeNull();
+    expect(stockAfter({ kGold: 100000 }, got.entries)).toEqual({ kGold: 100000 - 400 - 200 - 100 - 600 - 150 - 80 });
+  });
+  it('Replace all pressed last takes out every single-Forest row it covers, in one note', () => {
+    const got = press([wheat, allBoulders, lumber, hut, allForests]);
+    expect(got.entries.map((x) => x.key)).toEqual(['allB', 'hut', 'allF']);
+    expect(got.notes[4]).toBe('Replaced: “Replace 1/25 Forests (lvl 3) with 4 Dense Wheats”, it used the same Forest; “Replace 1/6 Forests in Lumberyard\'s reach for 4 Grand Trees”, it used the same Forest.');
+    expect(basketClash(got.entries, { kGold: 100000 }, ctx, town)).toBeNull();
+  });
+  it('a fill on the same cells as another row conflicts (never recounted): the newer one stays', () => {
+    const fill = e('fill', { title: '+2 Grand Trees (up to 82 fit)', items: [{ kind: 'build', type: 'kGrandTree', place: [34, 10, 0] }, { kind: 'build', type: 'kGrandTree', place: [35, 10, 0] }] });
+    expect(entriesConflict(hut, fill, town)).toBe('it needed the same ground');
+    expect(press([hut, fill]).entries.map((x) => x.key)).toEqual(['fill']);
+    // a fill on its own cells sits beside the others
+    expect(entriesConflict(grandN, allForests, town)).toBeNull();
+  });
+  it('the same plot, a moved building, several of a kind', () => {
+    const plot2 = e('plot2', { title: 'Buy land + Forest', items: [{ kind: 'land', chunk: [2, 1] }, { kind: 'build', type: 'kForest', place: [20, 12, 0] }] });
+    expect(entriesConflict(plot, plot2, town)).toBe('it bought the same plot');
+    const mv = e('mv', { title: 'Build House', items: [{ kind: 'build', type: 'kHouse', place: [0, 0, 0] }], moves: [{ id: 111, type: 'kBoulder', name: 'Boulder', from: [10, 8, 0], to: [9, 8, 0] }] });
+    expect(entriesConflict(allBoulders, mv, town)).toBe('it used the same Boulder');
+    const two = e('two', { title: 'Upgrade 2 Forests', items: [{ kind: 'upgrade', id: 201, type: 'kForest' }, { kind: 'upgrade', id: 202, type: 'kForest' }] });
+    expect(entriesConflict(allForests, two, town)).toBe('it used the same Forests');
+    // pressing a row already in the basket keeps one copy
+    expect(addEntry([hut], hut, town).entries).toHaveLength(1);
   });
 });

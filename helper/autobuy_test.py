@@ -156,6 +156,15 @@ class BuyTests(Base):
             with self.assertRaises(save_layout.SaveError):
                 self.game.start_buy(bad)
 
+    def test_a_bulk_basket_passes_the_size_guard(self):
+        # 5 Dec: his basket of 210 (Replace all 25 Forests with 100 Grand Trees + all 41 Boulders + 3 Grand Trees) was
+        # refused at the old cap of 200; the guard is now 5,000, a bound against a malformed request only
+        from helper import jobs
+        many = [{"kind": "upgrade", "id": 3}] * 1000
+        self.assertEqual(len(jobs.validate_buys(many)), 1000)
+        with self.assertRaises(save_layout.SaveError):
+            jobs.validate_buys([{"kind": "upgrade", "id": 3}] * (jobs.MAX_BUYS + 1))
+
     def test_check_a_market_sale(self):
         # a sale (5 Dec, "sell all Stone"): priced by save_buy on the save, refused without a built Market
         root, _ = save_buy.parse(self.data)

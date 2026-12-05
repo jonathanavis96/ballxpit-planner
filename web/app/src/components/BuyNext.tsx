@@ -6,7 +6,7 @@ import type { BuyDetail, BuyNextProgress, BuyRow, BuyStep, Cell, Cost, MapInfo, 
 import type { MarketAdvice } from '../engine/engine-types';
 import { RES, RES_NAME } from '../lib/appdata';
 import { autoPick, buyAll, buyCtx, ownedText, relaidMoves, rowBuy, sellAll, stackAt, stackNs, type Rm, type RowBuy } from '../lib/autobuy';
-import { basketClash, groupTitle, landPriced, shortTitle, stockAfter, type BasketEntry } from '../lib/basket';
+import { addEntry, basketClash, groupTitle, landPriced, shortTitle, stockAfter, type BasketEntry } from '../lib/basket';
 import { setDemoStock } from '../lib/autobuyDemo';
 import { nextGives } from '../lib/upgrades';
 import { boughtWords, buyCostText, buyPhaseText, buyTimeText, holdIds, holdOrder, keptText, plainWhy, rankRows, requestKey, shortWhy } from '../lib/buynext';
@@ -166,7 +166,8 @@ export function BuyNextPanel() {
     if (control !== 'ready') { setBusy(false); setInfo(true); setSheet((n) => n + 1); return; }
     fresh();
     if (inBasket.has(r.key)) { setBasket(basket.filter((e) => e.key !== r.key)); return; }
-    setBasket([...basket, entryOf(r, b)]);
+    // a row that conflicts with rows in the basket replaces them (lib/basket addEntry): the basket never holds both
+    setBasket(addEntry(basket, entryOf(r, b), map.value).entries);
   };
   const pressAll = () => {
     if (!all) return;

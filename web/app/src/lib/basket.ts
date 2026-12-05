@@ -84,6 +84,70 @@ export function groupTitle(label: string | undefined, k: number, n: number): str
   return `Upgrade ${k < n ? `${k}/${n}` : n} ${m[1]} to lvl ${m[2]}`;
 }
 
+const plural = (n: string) => (/s$/.test(n) ? n : `${n}s`);
+
+/** The buildings a row changes (upgrades, moves, take-downs, its make-room moves included), by id. */
+function touched(e: BasketEntry, m: MapInfo | null): Map<number, string | undefined> {
+  const out = new Map<number, string | undefined>();
+  for (const it of [...e.items, ...moveItems(e.moves)]) {
+    if (it.kind !== 'upgrade' && it.kind !== 'move' && it.kind !== 'dismantle') continue;
+    const t = ('type' in it ? it.type : undefined) ?? m?.buildings.find((b) => b.id === it.id)?.type;
+    if (!out.has(it.id) || t) out.set(it.id, t);
+  }
+  return out;
+}
+
+/** The cells a row's new or moved buildings stand on, as "x,y". */
+function groundOf(e: BasketEntry, m: MapInfo): Set<string> {
+  const out = new Set<string>();
+  const add = (cells: Cell[]) => cells.forEach(([x, y]) => out.add(`${x},${y}`));
+  for (const it of e.items) {
+    if (it.kind === 'build') add(cellsAt(m, { type: it.type, cells: [[it.place[0], it.place[1]]] }, it.place[0], it.place[1], rotOf(it.place[2])));
+    else if (it.kind === 'move') {
+      const b = m.buildings.find((x) => x.id === it.id);
+      if (b) add(cellsAt(m, b, it.to[0], it.to[1], rotOf(it.to[2])));
+    }
+  }
+  return out;
+}
+
+/** Why two rows cannot both be in the basket, as the end of "Replaced: X, it ...", or null. Rows conflict when they
+ *  change the same building (take-downs, replaces, upgrades, moves), buy the same plot, or put buildings on the same
+ *  cells. A fill ("+N Grand Trees (up to 82 fit)", a plot filled with tiles) names its cells, so it conflicts with
+ *  another row exactly when those cells meet that row's: the fill is never recounted, the newer row wins (the maintainer,
+ *  5 Dec: "conflicting list or something wont work"). */
+export function entriesConflict(a: BasketEntry, b: BasketEntry, m: MapInfo | null): string | null {
+  const ta = touched(a, m), tb = touched(b, m);
+  const shared = [...ta.keys()].filter((id) => tb.has(id));
+  if (shared.length) {
+    const names = [...new Set(shared.map((id) => nameOf(ta.get(id) ?? tb.get(id))))];
+    return `it used the same ${names.length === 1 && shared.length > 1 ? plural(names[0]) : names.length === 1 ? names[0] : 'buildings'}`;
+  }
+  const la = new Set(a.items.flatMap((it) => (it.kind === 'land' ? [it.chunk.join(',')] : [])));
+  if (b.items.some((it) => it.kind === 'land' && la.has(it.chunk.join(',')))) return 'it bought the same plot';
+  if (m) {
+    const ga = groundOf(a, m);
+    for (const c of groundOf(b, m)) if (ga.has(c)) return 'it needed the same ground';
+  }
+  return null;
+}
+
+/** The basket with a row added: every row already in it that conflicts with the new one comes out (the newer replaces
+ *  the older), so no basket ever holds conflicting rows and "Yes, buy all" buys exactly what it lists. `replaced` is the
+ *  one-line note ("Replaced: “X”, it used the same Forests."), also put on the new row's note. */
+export function addEntry(entries: readonly BasketEntry[], add: BasketEntry, m: MapInfo | null): { entries: BasketEntry[]; replaced: string | null } {
+  const out: BasketEntry[] = [];
+  const said: string[] = [];
+  for (const e of entries) {
+    if (e.key === add.key) continue;
+    const why = entriesConflict(e, add, m);
+    if (why) said.push(`“${e.title}”, ${why}`); else out.push(e);
+  }
+  const replaced = said.length ? `Replaced: ${said.join('; ')}.` : null;
+  out.push(replaced ? { ...add, note: [replaced, add.note].filter(Boolean).join(' ') } : add);
+  return { entries: out, replaced };
+}
+
 /** Why the basket cannot be bought as it is, in a plain line, or null. The engine priced each row on the town before it;
  *  these are the clashes between rows that the helper's own check would refuse in its words (or not see at all: a
  *  building upgraded twice is priced at the wrong level). */
