@@ -249,7 +249,7 @@ function SideCounters({ live, index, rep }: { live: Live; index: number; rep: Re
         );
       })}
       <div title="How many times a worker has bounced off a building or a wall so far this harvest"><dt>Worker hits</dt><dd><b>{f.bounces}</b></dd></div>
-      <div title="Workers still flying / workers sent"><dt>Out</dt><dd><b>{f.out}</b><span class="of"> / {rep.workers.length}</span></dd></div>
+      <div title="Workers still flying / workers sent (lost: left the field before the clock ran out)"><dt>Out</dt><dd><b>{f.out}</b><span class="of"> / {rep.workers.length}</span>{f.lost > 0 && <span class="of lost"> · {f.lost} lost</span>}</dd></div>
       <div title="The average worker's speed now"><dt>Speed</dt><dd><b>{f.speed ? (f.speed / 1.125).toFixed(1) : '–'}</b><span class="of"> tiles/s</span></dd></div>
     </dl>
   );

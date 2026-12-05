@@ -65,13 +65,14 @@ export function toReplay(v: HarvestViewResult, town: Town | null): Replay {
 const bundles = perSave<HarvestBundle>(40);
 const scores = perSave<Evaluation>(48);
 
-/** One traced harvest of a layout with what the tiles hold in the save, and its aim report (cached per save). Both
- *  already hold both aim modes (the checks and scores of each, the helper's own launch), and nothing else in them
- *  depends on the mode, so "By hand" and "Helper aims" share one bundle: switching between them simulates nothing.
- *  Only a planned Gold Mine whose worker the engine still has to pick may differ, so that one keeps its mode. */
+/** One traced harvest of a layout with what the tiles hold in the save, and its aim report (cached per save, per aim
+ *  mode). "Helper aims" plays the helper's own run: the one exact harvest in the game's 32-bit physics at its fixed
+ *  frame time, the run the helper's forecast is (5 Dec, harvest job 1c0dee: the hand-aim model this used for both modes,
+ *  64-bit with jittered frames, lost all 17 workers in a pocket at that launch where the game and the exact run lost
+ *  none, so the playback showed them vanishing). "By hand" plays one harvest of the hand-aim model. Each mode's bundle
+ *  is kept: switching back and forth simulates each only once. */
 export function harvestFor(layout: Layout, planned: PlannedBuilding[], opts: ScoreOpts, town: Town | null): Promise<HarvestBundle> {
-  const open = planned.some((p) => p.type === 'kGoldMine' && !opts.staff?.[p.id]);
-  const o: ScoreOpts = open ? opts : { ...opts, aim: 'human' };
+  const o: ScoreOpts = opts.aim === 'scripted' ? opts : { ...opts, aim: 'human' };
   return bundles(town, stableKey([layout, planned, o]), () =>
     Promise.all([engine.harvestView(layout, planned, { ...o, replayStock: 'save' }), engine.aimView(layout, planned, o)])
       .then(([view, aim]) => ({ view, aim, replay: toReplay(view, town) })));
@@ -91,13 +92,41 @@ export interface ReplayFrame {
   speed: number;
   left: number;
   out: number;
+  /** workers that left the field before the clock ran out (out of bounds: lost to this harvest) */
+  lost: number;
+}
+
+/** How long a worker that leaves the field (its path ends 'returned': past a bound line, lost to the harvest) is still
+ *  drawn flying on along its last heading and fading, with a "lost" mark where it left, so it is seen leaving instead of
+ *  vanishing (5 Dec: a launch into a pocket lost every worker under the bottom wall within seconds, and the replay showed
+ *  them simply disappear). */
+export const LEAVE_SECS = 0.8;
+const LOST_COLOUR = '#ff8a65';
+
+/** A worker that has left the field, as drawn dt seconds after it left (dt < LEAVE_SECS): its ball on along its last
+ *  heading, fading, the trail's last leg and the "lost" mark. */
+function leaving(pts: PathPoint[], c: string, dt: number, trailLen: number): { ball: Ball; trail: Trail; pop: Pop } {
+  const n = pts.length;
+  const last = pts[n - 1], prev = pts[Math.max(0, n - 2)];
+  const seg = last[2] - prev[2];
+  const [vx, vy] = seg > 0 ? [(last[0] - prev[0]) / seg, (last[1] - prev[1]) / seg] : [0, 0];
+  const x = last[0] + vx * dt, y = last[1] + vy * dt;
+  const tr: [number, number][] = [];
+  for (let j = Math.max(0, n - trailLen); j < n; j++) tr.push([pts[j][0], pts[j][1]]);
+  tr.push([x, y]);
+  return {
+    ball: { x, y, c, a: 1 - dt / LEAVE_SECS },
+    trail: { pts: tr, c },
+    pop: { x: last[0], y: last[1] + 0.3, text: 'lost', age: dt / LEAVE_SECS, c: LOST_COLOUR },
+  };
 }
 
 /** The picture at time t (seconds since the first launch). */
 export function replayFrame(rep: Replay, t: number, buildings: BuildingView[], trailLen = 40): ReplayFrame {
   const balls: Ball[] = [];
   const trails: Trail[] = [];
-  let bounces = 0, speedSum = 0, out = 0;
+  const gone: Pop[] = [];
+  let bounces = 0, speedSum = 0, out = 0, lost = 0;
   rep.workers.forEach((w, k) => {
     const pts = w.path;
     if (!pts.length || t < pts[0][2]) return;
@@ -108,7 +137,17 @@ export function replayFrame(rep: Replay, t: number, buildings: BuildingView[], t
     const ended = i >= pts.length - 1;
     let x: number, y: number;
     if (ended) {
-      if (w.end === 'returned') return;
+      if (w.end === 'returned') {
+        lost++;
+        const dt = t - pts[pts.length - 1][2];
+        if (dt < LEAVE_SECS) {
+          const g = leaving(pts, c, dt, trailLen);
+          balls.push(g.ball);
+          trails.push(g.trail);
+          gone.push(g.pop);
+        }
+        return;
+      }
       [x, y] = [pts[pts.length - 1][0], pts[pts.length - 1][1]];
     } else {
       const a = pts[i], b = pts[i + 1];
@@ -157,10 +196,11 @@ export function replayFrame(rep: Replay, t: number, buildings: BuildingView[], t
   const built = new Map<number, number>();
   for (const [id, need] of Object.entries(rep.need)) built.set(Number(id), (added.get(Number(id)) ?? 0) / Math.max(1, need));
 
+  pops.push(...gone);
   // worker speed in world units per second; the map counts in tiles (1 tile = 1.125 world units)
   return {
     layers: { balls, trails, stock, built, pops, launchX: rep.launchX },
-    got, bounces, speed: out ? speedSum / out : 0, left: Math.max(0, rep.duration - t), out,
+    got, bounces, speed: out ? speedSum / out : 0, left: Math.max(0, rep.duration - t), out, lost,
   };
 }
 
@@ -198,7 +238,8 @@ export class ReplayCursor {
     this.t = t;
     const balls: Ball[] = [];
     const trails: Trail[] = [];
-    let bounces = 0, speedSum = 0, out = 0;
+    const gone: Pop[] = [];
+    let bounces = 0, speedSum = 0, out = 0, lost = 0;
     rep.workers.forEach((w, k) => {
       const pts = w.path;
       if (!pts.length || t < pts[0][2]) return;
@@ -211,7 +252,17 @@ export class ReplayCursor {
       const ended = i >= pts.length - 1;
       let x: number, y: number;
       if (ended) {
-        if (w.end === 'returned') return;
+        if (w.end === 'returned') {
+          lost++;
+          const dt = t - pts[pts.length - 1][2];
+          if (dt < LEAVE_SECS) {
+            const g = leaving(pts, c, dt, this.trailLen);
+            balls.push(g.ball);
+            trails.push(g.trail);
+            gone.push(g.pop);
+          }
+          return;
+        }
         [x, y] = [pts[pts.length - 1][0], pts[pts.length - 1][1]];
       } else {
         const a = pts[i], b = pts[i + 1];
@@ -253,6 +304,7 @@ export class ReplayCursor {
       const c = this.bc.get(id);
       if (c) pops.push({ x: c[0], y: c[1] + 0.3, text: `+${amt}`, age: (t - te) / 1.1, c: kind === 'gold' ? '#ffd54f' : kind === 'bp' ? '#ffdca0' : '#f1e6cc' });
     }
+    pops.push(...gone);
     const stock = new Map<number, number>();
     for (const [id, h] of this.held) {
       const s = rep.stock[id];
@@ -262,7 +314,7 @@ export class ReplayCursor {
     for (const [id, need] of Object.entries(rep.need)) built.set(Number(id), (this.added.get(Number(id)) ?? 0) / Math.max(1, need));
     return {
       layers: { balls, trails, stock, built, pops, launchX: rep.launchX },
-      got: { ...this.got }, bounces, speed: out ? speedSum / out : 0, left: Math.max(0, rep.duration - t), out,
+      got: { ...this.got }, bounces, speed: out ? speedSum / out : 0, left: Math.max(0, rep.duration - t), out, lost,
     };
   }
 }

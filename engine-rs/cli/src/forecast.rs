@@ -17,7 +17,8 @@
 //! with it the balls move in f32 as the game's do, "exact_f32": false for the 64-bit model), "town_tick": true (false: the stock frozen at the launch, as before 3 Dec),
 //! "gold_game_spread": the band added to gold's p10/p90 (default 0.10, GOLD_GAME_SPREAD; 0 with "unity_rng"),
 //! "unity_rng": [x, y, z, w] UnityEngine.Random's state at the launch (helper/rngread.py, read from the game): the Gold
-//! Mine rolls are then the game's own draws (no roll spread), "raw": true adds every run's totals}.
+//! Mine rolls are then the game's own draws (no roll spread), "raw": true adds every run's totals, "edge_check": the knife-edge runs (default: on with "frame_dt" and no
+//! "aim_deg"): the launch also at its float neighbours (EDGE_NUDGES); where they differ the key is not exact}.
 //!
 //! Result: {"runs", "ticks_before_launch", "keys": {gold|wheat|wood|stone|completed: {"total": q, "harvesters": q,
 //! "workers": q, "regrown": q, "exact": bool, "spread": {"rolls": q, "frames": q, "phase": q, "offline": q, "aim": q},
@@ -59,6 +60,34 @@ fn unit(state: &mut u64) -> f64 {
 }
 
 const KEYS: [&str; 5] = ["gold", "wheat", "wood", "stone", "completed"];
+
+/// The launch's float neighbours the knife-edge check runs, as (launch x, aim x, aim y) f32 steps (ulps): the aim's x
+/// 1, 2, 3, 5 and 8 steps either side, its y 1 and 2, the launch x 1, 2 and 3 (20 runs, each as cheap as the exact one).
+const EDGE_NUDGES: [(i32, i32, i32); 20] = [
+    (0, 1, 0), (0, -1, 0), (0, 2, 0), (0, -2, 0), (0, 3, 0), (0, -3, 0), (0, 5, 0), (0, -5, 0), (0, 8, 0), (0, -8, 0),
+    (0, 0, 1), (0, 0, -1), (0, 0, 2), (0, 0, -2),
+    (1, 0, 0), (-1, 0, 0), (2, 0, 0), (-2, 0, 0), (3, 0, 0), (-3, 0, 0),
+];
+
+/// A key whose float neighbours stray more than this share of the exact run's value (or one of them loses half of it) is
+/// a knife edge: the launch goes through a pocket (5 Dec, job 1c0dee: wood 827-1110, 25 %, every worker lost one step
+/// off). Below it the path still turns on single bits, by a few per cent (cycle 78, an open lane: wood 54-58, stone
+/// 213-227 where the game took 55 and 219). Information only: the forecast's median stays the exact run.
+const EDGE_KNIFE: f64 = 0.15;
+const EDGE_KNIFE_UNITS: f64 = 10.0;
+
+/// v moved n f32 steps (ulps): the game holds the launch x and the aim in f32 (n = 0 gives v's f32).
+fn f32_step(v: f64, n: i32) -> f64 {
+    let f = v as f32;
+    if n == 0 || !f.is_finite() {
+        return f as f64;
+    }
+    // the floats in order as integers (-0 and +0 both 0), so a step crosses zero the right way
+    let b = f.to_bits();
+    let ord = if b & 0x8000_0000 != 0 { -((b & 0x7fff_ffff) as i64) } else { b as i64 } + n as i64;
+    let g = if ord < 0 { f32::from_bits(0x8000_0000 | (-ord) as u32) } else { f32::from_bits(ord as u32) };
+    if g.is_finite() { g as f64 } else { f as f64 }
+}
 
 fn quant(vals: &[f64]) -> Value {
     let mut v = vals.to_vec();
@@ -248,6 +277,30 @@ pub fn cmd_forecast(args: &[String]) -> i32 {
             rows[e].push(m);
         }
     }
+    // ---- the knife edge (5 Dec, harvest job 1c0dee): with a fixed frame time the forecast is one exact path, but a
+    // launch into a pocket can turn on single float bits. That job's launch (x 13.5562, 72 degrees) sent every worker
+    // through a wedge between a Log Cabin, an Exorcist and the bottom wall: the aim's x one ulp off gave wood 827 for
+    // 1110, the launch x one ulp off lost every worker, and the game (aim and x to the bit) took 1020. So the planned
+    // launch is also run at its neighbours one and two float steps away (EDGE_NUDGES), as the exact run itself (the same
+    // seed, frames and phase); where they differ the forecast is not exact and its range holds them.
+    let edge_on = req["edge_check"].as_bool().unwrap_or(fo.frame_dt.is_some_and(|d| d.is_finite() && d > 0.0)) && aim_deg == 0.0;
+    let mut edge: Vec<[[f64; 4]; 5]> = Vec::new();
+    if edge_on {
+        let pi = (offline - off_lo) as usize;
+        let s = seed.wrapping_mul(100003);
+        sc.frame_seed = None;
+        sc.roll_seed = None;
+        sc.tick_phase = None;
+        for &(dx, dax, day) in EDGE_NUDGES.iter() {
+            let r = hs::run_full(&packs[pi], f32_step(lx, dx), f32_step(ax, dax), f32_step(ay, day), s, false, None, &mut sc, None, None);
+            let mut m = metrics(&packs[pi], &r);
+            for k in 1..4 {
+                m[k][0] += late[pi][k] as f64;
+                m[k][1] += late[pi][k] as f64;
+            }
+            edge.push(m);
+        }
+    }
     let names = ["total", "harvesters", "workers", "regrown"];
     let mut keys = serde_json::Map::new();
     for (ki, key) in KEYS.iter().enumerate() {
@@ -281,9 +334,30 @@ pub fn cmd_forecast(args: &[String]) -> i32 {
             }
         }
         let tot = o["total"].clone();
-        // exact: the same in every run (not only between p10 and p90)
-        let exact = tot["max"].as_f64().unwrap_or(0.0) - tot["min"].as_f64().unwrap_or(0.0) < 0.5;
+        // exact: the same in every run (not only between p10 and p90), and at the launch's float neighbours
+        let mut exact = tot["max"].as_f64().unwrap_or(0.0) - tot["min"].as_f64().unwrap_or(0.0) < 0.5;
         let mut sp = serde_json::Map::new();
+        let mut knife = false;
+        if !edge.is_empty() {
+            let v: Vec<f64> = rows[0].iter().chain(edge.iter()).map(|m| m[ki][0]).collect();
+            let q = quant(&v);
+            let (lo, hi) = (q["min"].as_f64().unwrap(), q["max"].as_f64().unwrap());
+            if hi - lo >= 0.5 {
+                exact = false;
+                knife = true;
+                let t = o.get_mut("total").unwrap();
+                let base = t["median"].as_f64().unwrap();
+                t["p10"] = json!(t["p10"].as_f64().unwrap().min(lo));
+                t["p90"] = json!(t["p90"].as_f64().unwrap().max(hi));
+                why.push(if hi - lo > (EDGE_KNIFE * base.abs()).max(EDGE_KNIFE_UNITS) || lo < 0.5 * base - EDGE_KNIFE_UNITS {
+                    format!("a knife edge: the launch a few float steps (ulps) away gives {lo:.0}-{hi:.0}, so the game's run \
+                             can land anywhere in that range (the launch goes through a pocket whose path turns on single bits)")
+                } else {
+                    format!("the path turns on single bits: the launch a few float steps (ulps) away gives {lo:.0}-{hi:.0}")
+                });
+            }
+            sp.insert("edge".into(), q);
+        }
         let why_before = why.len();
         for (e, src) in [(1usize, "rolls"), (2, "frames"), (3, "phase"), (4, "offline"), (5, "aim")] {
             if rows[e].is_empty() {
@@ -305,7 +379,7 @@ pub fn cmd_forecast(args: &[String]) -> i32 {
         }
         if exact {
             why.push("the same in every run: exact".into());
-        } else if why.len() == why_before {
+        } else if why.len() == why_before && !knife {
             why.push("only with the path, the rolls and the clock's phase varying together (e.g. a harvester's take \
                       after the workers drained some of its tiles)".into());
         }
@@ -338,6 +412,18 @@ pub fn cmd_forecast(args: &[String]) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    /// A float step crosses zero the right way and never gives NaN (review of #321).
+    #[test]
+    fn f32_steps_cross_zero() {
+        let tiny = f32::from_bits(1) as f64;
+        assert_eq!(super::f32_step(0.0, 1), tiny);
+        assert_eq!(super::f32_step(0.0, -1), -tiny);
+        assert_eq!(super::f32_step(-0.0, 1), tiny);
+        assert_eq!(super::f32_step(tiny, -2), -tiny);
+        assert_eq!(super::f32_step(1.0, 1), f32::from_bits(1.0f32.to_bits() + 1) as f64);
+        assert_eq!(super::f32_step(-1.0, 1), f32::from_bits((-1.0f32).to_bits() - 1) as f64);
+    }
+
     use serde_json::Value;
 
     /// The Fast harvest (1/25 s a frame, two 0.02 s passes) forecast against the game, from each harvest's own forecast
@@ -352,7 +438,10 @@ mod tests {
         let root = super::super::repo();
         for (req, want) in [
             ("data/fixtures/forecast/c76-20261205-0052/request.json", [153.0, 130.0, 578.0]),
-            ("data/fixtures/harvests/n-20261205-0116/forecast-request.json", [51.0, 56.0, 219.0]),
+            // 51 / 56 / 219 until #291 (Wishing Well hexagon, Crystal octagons: 18f4b1f2) moved it to 51 / 57 / 223; every
+            // traced bounce of that harvest still replays bit for bit (trace_check exact --check, 5 Dec), and its float
+            // neighbours give wood 54-58 (an_open_launch_moves_by_a_few_units): the one exact run's own single-bit spread
+            ("data/fixtures/harvests/n-20261205-0116/forecast-request.json", [51.0, 57.0, 223.0]),
         ] {
             assert!(root.join(req).exists(), "{req} is missing (repo {})", root.display());
             let out = std::env::temp_dir().join(format!("bxp-forecast-test-{}.json", std::process::id()));
@@ -362,9 +451,57 @@ mod tests {
             let got: Value = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
             let _ = std::fs::remove_file(&out);
             let m = |k: &str| got["keys"][k]["total"]["median"].as_f64().unwrap();
-            // wood 56 in cycle 78 where the game took 55: not explained yet (its trace lost 0.7 s of samples at 28.8 s,
-            // which hides where); the test holds what the engine gives so that any change shows
+            // cycle 78's wood 57 where the game took 55: inside its float neighbours' 54-58 (the forecast now says so,
+            // not "exact"); the test holds what the engine gives so that any change shows
             assert_eq!([m("wheat"), m("wood"), m("stone")], want, "{req}");
+        }
+    }
+
+    fn forecast_of(req: &str) -> Value {
+        let root = super::super::repo();
+        assert!(root.join(req).exists(), "{req} is missing (repo {})", root.display());
+        let out = std::env::temp_dir().join(format!("bxp-forecast-edge-{}-{}.json", std::process::id(), req.len()));
+        let args: Vec<String> =
+            ["--request", &root.join(req).to_string_lossy(), "--out", &out.to_string_lossy()].iter().map(|s| s.to_string()).collect();
+        assert_eq!(super::cmd_forecast(&args), 0, "{req}");
+        let got: Value = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+        let _ = std::fs::remove_file(&out);
+        got
+    }
+
+    /// Harvest job 1c0dee (5 Dec 17:51, helper aim written to the bit, 172 Hz fixed frame time): the forecast said wood
+    /// 1110, stone 1244, wheat 379, "exact"; the game took 1020 / 1238 / 387. No engine change did it (every engine
+    /// from 4 Dec gives 1110 / 1244): the launch sends every worker through a wedge between the new Log Cabin, the
+    /// Exorcist and the bottom wall, where single float bits decide the path (the aim's x one ulp off: wood 827; the
+    /// launch x one ulp off: every worker lost). The forecast keeps the exact run as its median and now says it is not
+    /// exact, with the range its float neighbours give; the game's totals lie in it.
+    #[test]
+    fn a_knife_edge_launch_is_not_called_exact() {
+        let got = forecast_of("data/fixtures/forecast/j1751-20261205-1751/request.json");
+        for (k, g) in [("wheat", 387.0), ("wood", 1020.0), ("stone", 1238.0)] {
+            let key = &got["keys"][k];
+            let t = &key["total"];
+            assert_eq!(key["exact"], Value::Bool(false), "{k} is called exact: {key}");
+            let (lo, hi) = (t["p10"].as_f64().unwrap(), t["p90"].as_f64().unwrap());
+            assert!(lo <= g && g <= hi, "{k}: the game's {g} is outside the forecast's {lo}-{hi}");
+        }
+        assert!(got["keys"]["wood"]["why"].to_string().contains("knife edge"), "{}", got["keys"]["wood"]["why"]);
+        // the exact run itself stays the median (what the one exact run gives)
+        let m = |k: &str| got["keys"][k]["total"]["median"].as_f64().unwrap();
+        assert_eq!([m("wheat"), m("wood"), m("stone")], [379.0, 1110.0, 1244.0]);
+    }
+
+    /// A launch with an open lane (cycle 78, traced: the game's counters 51 / 55 / 219) is no knife edge, but its path
+    /// still turns on single bits by a few units: the range its float neighbours give holds the game's totals.
+    #[test]
+    fn an_open_launch_moves_by_a_few_units() {
+        let got = forecast_of("data/fixtures/harvests/n-20261205-0116/forecast-request.json");
+        for (k, g) in [("wheat", 51.0), ("wood", 55.0), ("stone", 219.0)] {
+            let key = &got["keys"][k];
+            let t = &key["total"];
+            let (lo, hi) = (t["p10"].as_f64().unwrap(), t["p90"].as_f64().unwrap());
+            assert!(lo <= g && g <= hi, "{k}: the game's {g} is outside the forecast's {lo}-{hi}: {key}");
+            assert!(!key["why"].to_string().contains("knife edge"), "{k}: {}", key["why"]);
         }
     }
 }

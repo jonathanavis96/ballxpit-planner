@@ -1230,6 +1230,33 @@ pub fn fastcheck(ctx: &ScoreCtx, l: &mut [Bld], tiles: &Tiles, base: &[Bld], mov
 mod mix_tests {
     use super::*;
 
+    /// The website's harvest playback in helper aim is the helper's own exact run (5 Dec, harvest job 1c0dee): every
+    /// worker of that launch goes through a pocket by the Log Cabin and the bottom wall at the start. The exact run (f32,
+    /// the fixed frame time of 172 Hz, as the forecast and the game) keeps all 17 workers out past it, as the game did;
+    /// the hand-aim model the playback used (64-bit, jittered frames) lost every one of them under the bottom wall in
+    /// the first seconds (5 of them on the model's stock), which the playback showed as workers vanishing.
+    #[test]
+    fn helper_aim_playback_is_the_exact_run() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let gp = root.join("web/app/src/data/gamedata.json");
+        let sp = root.join("data/fixtures/forecast/j1751-20261205-1751/before.json");
+        assert!(gp.exists() && sp.exists(), "game data or the job's save is missing");
+        let gd = Arc::new(GameData::from_json_str(&std::fs::read_to_string(gp).unwrap()).unwrap());
+        let town = Arc::new(Town::from_value(serde_json::from_str(&std::fs::read_to_string(sp).unwrap()).unwrap()).unwrap());
+        let launch = Launch { x: 13.556249618530273, aim: [0.30901700258255005, 0.9510565400123596], order: None, staff: None };
+        let layout: Layout = town.buildings.iter().map(|b| (b.id, (b.x, b.y, b.rotation))).collect();
+        let lost_early = |aim: AimMode| -> usize {
+            let o = ScoreOpts { launch: Some(launch.clone()), save_launch: Some(launch.clone()), aim: Some(aim), fps: Some(172.0), ..Default::default() };
+            let v = harvest_view(gd.clone(), town.clone(), &layout, &o, false).unwrap();
+            let paths = v["paths"].as_array().unwrap();
+            assert_eq!(paths.len(), 17);
+            paths.iter().filter(|w| w["end"] == "returned" && w["points"].as_array().unwrap().last().unwrap()[2].as_f64().unwrap() < 15.0).count()
+        };
+        assert_eq!(lost_early(AimMode::Scripted), 0, "the exact run loses workers in the pocket");
+        // the hand-aim model on the model's stock: 5 of 17 lost in the first seconds (all 17 on the job's own stock)
+        assert!(lost_early(AimMode::Human) > 0, "the hand-aim model no longer loses any: update this test's note");
+    }
+
     /// Every seed of the one search (4 base searches and the extra ones) searches from a valid start on the demo town, ends
     /// on a valid layout and says what it started from.
     #[test]

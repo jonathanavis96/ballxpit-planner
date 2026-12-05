@@ -41,12 +41,14 @@ export function drawMoving(g: CanvasRenderingContext2D, f: MapFrame, L: Layers, 
   g.lineWidth = 0.05;
   g.strokeStyle = 'rgba(10, 6, 3, 0.85)';
   for (const b of L.balls ?? []) {
+    g.globalAlpha = b.a ?? 1;
     g.fillStyle = b.c;
     g.beginPath();
     g.arc(svgX(f, b.x), svgY(f, b.y), b.r ?? f.ballR ?? BALL_R, 0, Math.PI * 2);
     g.fill();
     g.stroke();
   }
+  g.globalAlpha = 1;
   // .pop: bold label type, centred, a dark outline under the fill (paint-order: stroke), rising and fading
   // (lettered at 100x and scaled down: a 0.46 px font is below what some browsers will draw)
   if (L.pops?.length) {

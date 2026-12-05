@@ -8,7 +8,7 @@ export interface Pose { dx: number; dy: number; angle: number; lift: number; opa
 
 export interface Ghost { id: number; cells: Cell[]; kind: 'future' | 'was' | 'parking' }
 export interface Arrow { from: [number, number]; to: [number, number]; lift?: boolean; label?: string }
-export interface Ball { x: number; y: number; c: string; r?: number }
+export interface Ball { x: number; y: number; c: string; r?: number; /** opacity (a worker leaving the field fades) */ a?: number }
 export interface Trail { pts: [number, number][]; c: string }
 export interface Callout { id: number; x: number; y: number; text: string; tone?: 'up' | 'down' }
 export interface Pop { x: number; y: number; text: string; age: number; c?: string }

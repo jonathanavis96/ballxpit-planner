@@ -463,7 +463,7 @@ export function MapView(p: SceneProps) {
           );
         })() : null}
 
-        {(L.balls ?? []).map((b, i) => <circle key={i} cx={X(b.x)} cy={Y(b.y)} r={b.r ?? ballR} fill={b.c} class="ball" />)}
+        {(L.balls ?? []).map((b, i) => <circle key={i} cx={X(b.x)} cy={Y(b.y)} r={b.r ?? ballR} fill={b.c} class="ball" opacity={b.a} />)}
 
         {(L.pops ?? []).map((q, i) => (
           <text key={i} x={X(q.x)} y={Y(q.y) - q.age * 0.9} class="pop" style={{ opacity: Math.max(0, 1 - q.age), fill: q.c }}>{q.text}</text>
