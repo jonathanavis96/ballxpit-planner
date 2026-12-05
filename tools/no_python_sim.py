@@ -42,6 +42,7 @@ NAMES = {"run_py", "run_c", "PackBuilder", "StockDraws", "StageHarvest", "FastSc
          "_fortress_arrange", "_place_in_range", "first_hit_launches", "scrambled", "_py_pack_layout", "_py_pack_start",
          "_py_fortress_start"}
 MODULES = {"harvest_core", "bench_engines", "replace_study", "replace_study2", "wood_study3"}
+CORE = re.compile(r"(?<![A-Za-z0-9_])(?:lib|_)?harvest_core|harvest_core\.(?:so|dll|dylib|pyd)\b")   # a word or a library file
 SCORERS = {"evaluate", "derive_values", "rates_per_hour", "raw_score", "rule_terms", "site_penalty", "wheat_penalty", "dead_penalty",
            "site_job_penalty", "structure_value", "harvest_fn", "hut_runs", "hut_proxy", "score_upgrade", "score_build",
            "score_replace", "score_bundle"}
@@ -112,7 +113,7 @@ def findings(path, src):
         elif isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs:
             if SWITCHES.search(n.value):
                 out.append((ln, "switch", f"{n.value[:60]!r}"))
-            elif "harvest_core" in n.value:
+            elif CORE.search(n.value):   # the compiled core's name, not a longer word ending in it (ms_per_harvest_core)
                 out.append((ln, "MODULES", f"{n.value[:60]!r}"))
     return sorted(set(out))
 
@@ -176,6 +177,7 @@ def check():
 BAD = {  # pattern -> code it must catch
     "NAMES": "def run_py(P, lx, ax, ay):\n    return 0\n",
     "MODULES": "import ctypes\nlib = ctypes.CDLL('build/harvest_core.so')\n",
+    "MODULES-lib": "import ctypes\nlib = ctypes.CDLL('./libharvest_core.so')\n",
     "bounce-aug": "def f(ray):\n    for _ in ray:\n        vx -= 2 * d * nx\n",
     "bounce": "def f(ray):\n    while True:\n        d2 = dx * nx + dy * ny\n        dx, dy = dx - 2 * d2 * nx, dy - 2 * d2 * ny\n",
     "anneal": "import math\ndef go(s, cur, T, rnd):\n    if s > cur or rnd.random() < math.exp((s - cur) / T):\n        return s\n",

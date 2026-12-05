@@ -79,12 +79,20 @@ def get(host):
     return _call(host, "get")
 
 
-def launch(host, bits, cursor):
-    """Write the aim and launch with the Shoot key. cursor: the window pixel it must still be on. The agent's answer;
-    "launched" says whether the game went to kBounceWorkers."""
+LOCK_MS = 2500   # longest the Shoot key is held for the phase-locked launch (one world second is ~1.5 s at pace 0.68)
+
+
+def launch(host, bits, cursor, lock=None):
+    """Write the aim and launch with the Shoot key. cursor: the window pixel it must still be on. lock: (phase, dt): the
+    key goes up when the game's world clock (WorldTimeMgr._timeProgress) is within dt / 2 of phase, at most LOCK_MS
+    (the phase-locked launch; the answer's lock_hit, lock_wait_ms, lock_progress_bits). The agent's answer; "launched"
+    says whether the game went to kBounceWorkers."""
     from .host import HostError
+    kw = {}
+    if lock:
+        kw = {"lock_phase": float(lock[0]), "lock_dt": float(lock[1]), "lock_ms": LOCK_MS}
     try:
-        return _call(host, "launch", bits=[int(b) for b in bits], cursor=[int(v) for v in cursor])
+        return _call(host, "launch", bits=[int(b) for b in bits], cursor=[int(v) for v in cursor], **kw)
     except HostError as e:
         if "AimUnconfirmed" in str(e) or "unknown op" in str(e):
             raise Unconfirmed(str(e))

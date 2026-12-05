@@ -5261,6 +5261,9 @@ def main():
            "one_run": ONE_RUN["report"] if ONE_RUN["on"] else None, "income": dict(INCOME) or None,   # one-run scoring's pick and its 64-harvest check
            "frame": {"fps": FRAME["fps"], "jitter": FRAME["jitter"]},  # the frame rate it was scored at (None: engine-rs's default)
            "frame_dt": FRAME["dt"],   # the fixed frame time the plan was scored at (None: the measured frame rate)
+           # the world clock's phase at the launch its one exact run scored with (engine harvest::plan_tick_phase): the
+           # helper launches when the game's clock is there (the phase-locked launch); None: a spread of runs, no one phase
+           "tick_phase": rust_caps().get("plan_tick_phase") if ONE_RUN["on"] else None,
            "hut_aim": CONF["opts"].get("hut_aim") or {}, "launch_x_world": m["launch_x"],
            "launch_aim": list(launch[1]), "launch": launch_info(launch_best),
            "rotation_note": "r_presses = clockwise R presses from the building's rotation at that step "

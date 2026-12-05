@@ -2483,6 +2483,15 @@ public static class BxpAgent {
           AwFront();                                 // the rehearsal took a few frames: still the game in front
           { string why = ExpFails(); if (why != null) throw new AimStop("memory: " + why); }
           long rngAt = RngFind();                    // found before the key (a first find scans UnityPlayer's code)
+          // the phase-locked launch: the Shoot key goes up when WorldTimeMgr._timeProgress (read-only) is within half a
+          // frame of the plan's phase, so the town's ticks fall in the harvest where the plan's score had them
+          double lockPhase = Dbl(q, "lock_phase", -1), lockDt = Dbl(q, "lock_dt", 0);
+          int lockMs = Math.Min(3000, Math.Max(0, Int(q, "lock_ms", 2500)));
+          long lockWt = 0, lockOff = 0;
+          if (lockPhase >= 0 && lockPhase < 1 && lockDt > 0 && MemL.ContainsKey("slot_WorldTimeMgr") && MemL.ContainsKey("WorldTimeMgr_timeProgress")) {
+            try { lockWt = AwSingleton("WorldTimeMgr"); lockOff = L("WorldTimeMgr_timeProgress"); }
+            catch (Exception e) { r["lock_why"] = e.Message; lockWt = 0; }
+          } else if (lockPhase >= 0) r["lock_why"] = "no world clock in the layout, or no frame time";
           if (rngAt == 0) r["rng_why"] = RngWhy;
           KeyVk(vk, false, false); AwDown = vk; pressed = true; r["down_unix_ms"] = Now();
           AwFrames(o, 4);
@@ -2492,11 +2501,34 @@ public static class BxpAgent {
           if (o2.Pl != o.Pl || o2.Im != o.Im || o2.Mgr != o.Mgr || o2.Tm != o.Tm || o2.Bp != o.Bp) throw new Exception("the game's objects changed under the key");
           AwWrite(h, o, want);                       // again: the press made the keyboard the last active device
           Thread.Sleep(hold);
+          // every check before the release; with a lock they run before the spin, so the key goes up on the frame it hits
           GetCursorPos(out c);
           if (c.X - og.X != cur[0] || c.Y - og.Y != cur[1]) throw new Exception("someone moved the mouse");
           AwHolds(o, want);
           AwFront();
           r["aim_before_up"] = AwAim(o);
+          if (lockWt != 0) {
+            // spin (a Sleep(1) can oversleep a 15.6 ms timer tick and miss the frame), at most lockMs. A failed read
+            // ends the wait and the launch goes ahead unlocked (the lock is an improvement, never a reason to abort);
+            // input (the mouse) or another window in front still stops it, as before the lock
+            var lw = Stopwatch.StartNew(); bool hit = false; float lp = 0; int reads = 0; long front = 0;
+            while (lw.ElapsedMilliseconds < lockMs) {
+              try { lp = BitConverter.ToSingle(BitConverter.GetBytes(AwI(lockWt + lockOff)), 0); reads++; }
+              catch (Exception e) { r["lock_why"] = "read failed: " + e.Message; break; }
+              double ahead = lockPhase - lp; ahead -= Math.Floor(ahead);   // how far the clock still has to go, [0, 1)
+              if (ahead < lockDt / 2 || ahead > 1 - lockDt / 2) { hit = true; break; }
+              GetCursorPos(out c);
+              if (c.X - og.X != cur[0] || c.Y - og.Y != cur[1]) throw new Exception("someone moved the mouse");
+              if (lw.ElapsedMilliseconds - front >= 25) {   // the aim still the one written, the game still in front
+                var la = AwAim(o);
+                if (la[0] != want[0] || la[1] != want[1]) throw new Exception("_lastAimDir changed while waiting for the phase");
+                AwFront(); front = lw.ElapsedMilliseconds;
+              }
+              Thread.Yield();
+            }
+            r["lock_hit"] = hit; r["lock_wait_ms"] = lw.Elapsed.TotalMilliseconds; r["lock_reads"] = reads;
+            r["lock_progress_bits"] = BitConverter.ToInt32(BitConverter.GetBytes(lp), 0);
+          }
           KeyVk(vk, true, false); AwDown = 0; up = true; r["up_unix_ms"] = Now();
           var sw = Stopwatch.StartNew(); int st = 4;
           while (sw.ElapsedMilliseconds < 2000 && (st = AwState(o)) == 4) Thread.Sleep(1);

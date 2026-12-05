@@ -993,6 +993,19 @@ pub struct TickPack {
 /// The tick-phase stream is splitmix64 seeded with (run seed XOR this).
 pub const TICK_SALT: u64 = 0x8CB92BA72F3D8DD7;
 
+/// The world clock's phase a run of this seed draws when neither the request nor the pack gives one (run_full).
+pub fn seed_tick_phase(seed: u64) -> f64 {
+    let mut st = seed ^ TICK_SALT;
+    (splitmix(&mut st) >> 11) as f64 * 1.1102230246251565e-16
+}
+
+/// The world clock's phase the search's one exact run scores a plan at (its seed 0: ensemble_stock_trap, path_info):
+/// the plan carries it (layout.py "tick_phase", from `bxp caps`) and the helper launches when the game's clock is there
+/// (the phase-locked launch), so the town's ticks fall in the harvest where the plan's score had them.
+pub fn plan_tick_phase() -> f64 {
+    seed_tick_phase(0)
+}
+
 /// JS Int32Array element conversion (ToInt32) of a float.
 #[inline]
 fn i32_of(v: f64) -> i32 {
@@ -2354,10 +2367,7 @@ pub fn run_full(
         ttook = vec![0; n];
         regrown = vec![0; n];
         ttimer = tp.timer.clone();
-        let phase = sc.tick_phase.or(tp.phase).unwrap_or_else(|| {
-            let mut st = seed ^ TICK_SALT;
-            (splitmix(&mut st) >> 11) as f64 * 1.1102230246251565e-16
-        });
+        let phase = sc.tick_phase.or(tp.phase).unwrap_or_else(|| seed_tick_phase(seed));
         wclock = crate::towntick::WorldClock::new(phase, tp.prev_dt);
     }
     loop {

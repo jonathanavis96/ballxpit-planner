@@ -582,6 +582,8 @@ def _run(game, job, plan, o):
     want_order = list(le.get("order") or [])
     want_staff, planned = save_layout.load_staffing(plan)  # {building id: character or None}; None: the plan has none
     job.result["plan_launch"] = {"x_world": px_x, "aim": list(px_aim), "angle_deg": px_ang, "order": want_order}
+    # the world clock's phase the plan was scored at (layout.py "tick_phase"): the launch waits for it (phase_lock)
+    job.lock_phase = plan.get("tick_phase") if isinstance(plan.get("tick_phase"), (int, float)) else None
 
     # 1. the save
     data = game.read_save()
@@ -1871,7 +1873,7 @@ def _write_aim_launch(job, h, tg, plan_aim, plan_deg):
             aim = aimwrite.aim_of(plan_aim)
         except aimwrite.AimWriteError as e:   # an aim the game clamps: the click launches it as before
             raise aimwrite.Unconfirmed(f"aim write: {e}", asked=False)
-        r = aimwrite.launch(h, [aimread.bits_of(v) for v in aim], tg["read"]["cursor"])
+        r = aimwrite.launch(h, [aimread.bits_of(v) for v in aim], tg["read"]["cursor"], lock=_lock_of(job))
     except aimwrite.Unconfirmed:
         raise
     except Exception as e:
@@ -1893,12 +1895,15 @@ def _write_aim_launch(job, h, tg, plan_aim, plan_deg):
     pb = r.get("physics_time_bits")   # TimeMgr._physicsTime at the launch (the engine's f32 launch clock)
     if isinstance(pb, int) and not isinstance(pb, bool):
         res["physics_time"] = struct.unpack("<f", struct.pack("<i", pb))[0]
+    if "lock_hit" in r or r.get("lock_why"):
+        job.result["phase_lock"] = _phase_lock_result(job, r)
     wb = r.get("world_progress_bits")   # WorldTimeMgr._timeProgress at the launch (the town's tick phase: world_phase)
     if isinstance(wb, int) and not isinstance(wb, bool):
         res["world_progress"] = struct.unpack("<f", struct.pack("<i", wb))[0]
         res["world_torn"] = bool(r.get("world_torn"))
     if r.get("world_why"):
         res["world_why"] = r.get("world_why")
+    phase_lock_landed(job)   # the phase the launch got against the plan's (job.json "phase_lock")
     if not r.get("restored") or r.get("control_type_end") != 0:
         job.log(f"AIM WRITE NOT PUT BACK: LastControlType reads {r.get('control_type_end')}; moving the mouse makes the "
                 "game write it, and the agent tries again when it exits")
@@ -2570,6 +2575,44 @@ def physics_time_at_launch(job):
 
 
 WORLD_READ_FRAMES = 1   # frames of the world clock between the start of the launch's frame and the agent's read
+
+
+def _job_dt(job):
+    """The fixed frame time this harvest runs at (helper/fixeddt.py), or None."""
+    return (job.result.get("fixed_dt") or {}).get("dt") or (getattr(job, "fixed_choice", None) or {}).get("dt")
+
+
+def _lock_of(job):
+    """(phase, dt) for the phase-locked launch: the plan's tick_phase under a fixed frame time, else None (no wait)."""
+    ph, dt = getattr(job, "lock_phase", None), _job_dt(job)
+    if ph is None or not dt or not (0.0 <= ph < 1.0):
+        return None
+    return float(ph), float(dt)
+
+
+def _phase_lock_result(job, r):
+    """job.json "phase_lock": the plan's phase, the clock when the key went up, the phase the launch got (world_phase
+    from the read after it: None until then), the wait, and how many frames off the plan it landed."""
+    def f32(b):
+        return struct.unpack("<f", struct.pack("<i", b))[0] if isinstance(b, int) and not isinstance(b, bool) else None
+    lk = _lock_of(job)
+    out = {"plan_phase": lk[0] if lk else getattr(job, "lock_phase", None), "dt": lk[1] if lk else None,
+           "hit": r.get("lock_hit"), "wait_ms": r.get("lock_wait_ms"), "reads": r.get("lock_reads"),
+           "at_release": f32(r.get("lock_progress_bits")), "why": r.get("lock_why")}
+    return out
+
+
+def phase_lock_landed(job):
+    """After the launch's world_progress is read: the phase the launch got and its distance from the plan's, in frames
+    (into job.result["phase_lock"]). 0 frames: the town's ticks fall as the plan's score had them."""
+    pl = job.result.get("phase_lock")
+    if not pl or not pl.get("dt"):
+        return
+    got = world_phase(job, pl["dt"])
+    pl["got"] = got
+    if got is not None and pl.get("plan_phase") is not None:
+        d = (got - pl["plan_phase"] + 0.5) % 1.0 - 0.5
+        pl["frames_off"] = round(d / pl["dt"], 2)
 
 
 def world_phase(job, dt):
