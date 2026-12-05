@@ -45,6 +45,9 @@ pub struct Rec {
     wpos: FxHashMap<usize, Bld>,
     /// grid cells the Guild Hall's / Ball House's circle reaches outside their footprints (PackBuilder::overlay_of).
     ovc: FxHashMap<usize, Rc<Vec<usize>>>,
+    /// grid cells a box's collider covers that its InnerGrid leaves out (PackBuilder::box_cells): the cell's owner or,
+    /// over another building's cell, its hit credit (Pack.cred) follow the box, and FastScore's cell lists omit them.
+    bxc: FxHashMap<usize, Rc<Vec<usize>>>,
     held: Vec<Option<Rc<Vec<i32>>>>,
     runs: Vec<Option<Rc<Entry>>>,
     complete: bool,
@@ -270,12 +273,20 @@ impl StageHarvest {
                 ovc.insert(i, bld.overlay_of(gd, &l[i]));
             }
         }
+        let mut bxc: FxHashMap<usize, Rc<Vec<usize>>> = FxHashMap::default();
+        for q in 0..bld.boxb.len() {
+            let i = bld.boxb[q];
+            if self.in_stage[i] != 0 {
+                bxc.insert(i, bld.box_cells(gd, &l[i]));
+            }
+        }
         let mut nw = Rec {
             key: key.clone(),
             cm: cm.to_vec(),
             inst: self.in_stage.clone(),
             wpos,
             ovc,
+            bxc,
             held: vec![None; runs],
             runs: vec![None; runs],
             complete: false,
@@ -314,10 +325,16 @@ impl StageHarvest {
                         if let Some(o) = nw.ovc.get(&i) {
                             ray.extend(o.iter());
                         }
+                        if let Some(o) = nw.bxc.get(&i) {
+                            ray.extend(o.iter());
+                        }
                     }
                     if b {
                         ray.extend(rec.cm[i].grid.iter().map(|&c| c as usize));
                         if let Some(o) = rec.ovc.get(&i) {
+                            ray.extend(o.iter());
+                        }
+                        if let Some(o) = rec.bxc.get(&i) {
                             ray.extend(o.iter());
                         }
                     }

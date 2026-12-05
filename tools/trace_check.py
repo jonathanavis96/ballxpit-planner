@@ -1036,6 +1036,10 @@ def launch_options(mt, launch=None):
                 tries = [clk] + [k for k in tries if k != clk]
             out.append([k for k in tries if k >= 0][:LAUNCH_TRIES])
             continue
+        if g.get("late") and due is not None and due(i) <= f0:
+            # first seen after it had bounced: its sample says nothing of when it left, the launch schedule does
+            out.append([k for k in (due(i), due(i) + 1, due(i) - 1) if k >= 0])
+            continue
         p = before(g["start"])
         lo = max((k for t, k in known if t <= p), default=-1) + 1
         out.append((([clk] if i == 0 and clk is not None else []) + [f0, f0 + 1] + list(range(f0 - 1, lo - 1, -1)))[:LAUNCH_TRIES])
@@ -1326,6 +1330,7 @@ def offline_fit(h, L, save, game_stock):
 
 
 LOST_RUN = 6   # most frames lost in a row that are filled one by one
+LOST_FIXED_MAX = 4096   # a fixed frame time: most frames lost in a row that go in one by one (game_sequences)
 
 
 def lost_run(tp, t, d, top, f32):
@@ -1404,8 +1409,10 @@ def _game_sequences(mt, lead):
         if f32(tp3 + d3) != t3:
             # a fixed frame time (every frame of the harvest one dt): k frames were lost, each of that dt, when k of
             # them add up to the game time exactly in f32; they go in as k frames, not one (other traces: as below)
+            # (up to LOST_FIXED_MAX: n-20261205-1934 lost 81 frames in a row, 0.475 s, at 0.58 s; under the old cap of
+            # 64 they went in as one 0.47 s frame and every worker in the air then left the game's path)
             k, acc = 0, tp3
-            while fixed_dt and first <= t <= last and k < 64 and acc < t3:
+            while fixed_dt and first <= t <= last and k < LOST_FIXED_MAX and acc < t3:
                 acc = f32(acc + d3)
                 k += 1
             if fixed_dt and first <= t <= last and acc == t3 and k >= 2:
@@ -1438,16 +1445,26 @@ def _game_sequences(mt, lead):
     # after one bounce and the object went out again at 0.304 s at 7.8, The Itchy Finger's speed). Each run of counters
     # from 0 is its own worker, in launch order.
     raw = []
+
+    def unseen(e):
+        """A ball's first sample taken after it had already bounced (the reader was behind: n-20261205-1934 saw The
+        Carouser first at its 2nd bounce, a pooled ball at its 20th): those bounces, unseen, as if in the sample's frame
+        (of several in one frame only the last aim is seen, exact_count), so bounce j stays the ball's NumBounces j."""
+        return [[e["t"] - first, "?", e["aim"], e["speed"], e["hit_col"], e["t"], e.get("pos")]
+                for _ in range(e["bounces"])]
+
     for ptr in order:
         evs = mt["balls"][ptr]
         ch = evs[0]["char"]
         name = CHAR_TYPE[ch] if 0 <= ch < len(CHAR_TYPE) else str(ch)
-        cur = {"char": name, "start": evs[0]["t"], "bounces": [], "at": _first_at(evs[0])}
+        cur = {"char": name, "start": evs[0]["t"], "bounces": unseen(evs[0]), "at": _first_at(evs[0]),
+               "late": evs[0]["bounces"]}
         pb, pw = evs[0]["bounces"], evs[0]["wall_bounces"]
         for e in evs[1:]:
             if e["bounces"] < pb or e["wall_bounces"] < pw:
                 raw.append(cur)
-                cur = {"char": "(pooled ball of %s)" % name, "start": e["t"], "bounces": [], "at": _first_at(e)}
+                cur = {"char": "(pooled ball of %s)" % name, "start": e["t"], "bounces": unseen(e), "at": _first_at(e),
+                       "late": e["bounces"]}
                 pb, pw = e["bounces"], e["wall_bounces"]
                 continue
             db, dw = e["bounces"] - pb, e["wall_bounces"] - pw
@@ -1530,7 +1547,8 @@ def _game_sequences(mt, lead):
         for b in w["bounces"]:
             if b[0] == b[5] - first and b[5] in prev_of:
                 b[0] = prev_of[b[5]] - first
-    seqs = [{"char": w["char"], "start": w["start"], "launch_frame": w["launch_frame"], "at": w["at"], "bounces": [(b[0], b[1], b[2], b[3]) for b in w["bounces"]]}
+    seqs = [{"char": w["char"], "start": w["start"], "launch_frame": w["launch_frame"], "at": w["at"], "late": w["late"],
+             "bounces": [(b[0], b[1], b[2], b[3]) for b in w["bounces"]]}
             for w in raw]
     return first, dts, seqs, hits
 
