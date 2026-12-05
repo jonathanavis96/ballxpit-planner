@@ -315,3 +315,105 @@ mod tests {
         assert!(seen.len() > 3, "the staffing changes the score");
     }
 }
+
+/// What `restaff` found: the launch with the better staffing and order (or the one it started from), its score, the
+/// score it started from, the rounds and candidates it took and its time.
+#[derive(Clone, Debug)]
+pub struct Restaff {
+    pub launch: Launch,
+    pub check: f64,
+    pub from: f64,
+    pub rounds: usize,
+    pub evals: usize,
+    pub seconds: f64,
+}
+
+/// layout.py's restaff (RESTAFF_SECONDS, at most): the climb's time limit.
+pub const RESTAFF_SECONDS: f64 = 15.0;
+/// ... and at least, past the pick's deadline.
+pub const RESTAFF_MIN: f64 = 10.0;
+/// ... and at least, past a website search's wall time (the page's watchdog allows 5 s at the least: local.ts overdueMs).
+pub const RESTAFF_WALL_MIN: f64 = 1.0;
+/// layout.py RETUNE_WAIT_MAX: the limit with a fixed number of moves (--iters), where no deadline should count.
+pub const RESTAFF_NO_DEADLINE: f64 = 600.0;
+
+/// The final pick's staffing and order climb (layout.py restaff, `bxp anneal`'s `restaff`, the website's search at its
+/// end: this one function for all of them). The layout `start` stays; who works the Gold Mines (when `staffing`) and the
+/// worker order are climbed on the search's own score (`eval`: the same total_score its moves are judged by, one exact
+/// run at the planned aim for the helper, the aim spread by hand; NaN for a candidate past the time limit), best single
+/// change each round, staffing first, then two launching workers swapped, inside `seconds` from `t0_ms`
+/// (search::now_ms). `launch` is a full launch (sim::full_launch).
+pub fn restaff(
+    ctx: &ScoreCtx,
+    start: &[Bld],
+    launch: &Launch,
+    staffing: bool,
+    t0_ms: f64,
+    seconds: f64,
+    eval: &mut dyn FnMut(&[Launch]) -> Vec<f64>,
+) -> Restaff {
+    use crate::sim::{stage_crew, stage_mask};
+    let elapsed = || (crate::search::now_ms() - t0_ms) / 1000.0;
+    let mut evals = 0usize;
+    let mut eval = |cands: &[Launch]| -> Vec<f64> {
+        evals += cands.len();
+        eval(cands)
+    };
+    let sm = StaffMoves::new(ctx, start); // None: no built mine, the order alone
+    let bm = stage_mask(start, false);
+    let best_of = |cands: &[Launch], v: &[f64], cv: f64| -> Option<(Launch, f64)> {
+        let mut b: Option<(usize, f64)> = None;
+        for (i, &x) in v.iter().enumerate() {
+            if x > cv + 1e-9 && b.is_none_or(|(_, y)| x > y) {
+                b = Some((i, x));
+            }
+        }
+        b.map(|(i, x)| (cands[i].clone(), x))
+    };
+    let from = eval(std::slice::from_ref(launch))[0];
+    let (mut cur, mut cv, mut rounds) = (launch.clone(), from, 0);
+    while elapsed() < seconds && cv.is_finite() {
+        rounds += 1;
+        let cands = sm.as_ref().filter(|_| staffing).map(|s| s.neighbours(&cur)).unwrap_or_default();
+        let v = eval(&cands);
+        if let Some((l, x)) = best_of(&cands, &v, cv) {
+            (cur, cv) = (l, x);
+            continue;
+        }
+        // the order: swap two of the workers who launch
+        let crew: Vec<String> = stage_crew(ctx, start, &bm, &cur).into_iter().map(|w| w.ch).collect();
+        let order = cur.order.clone().unwrap_or_default();
+        let at: Vec<usize> = crew.iter().filter_map(|c| order.iter().position(|o| o == c)).collect();
+        let mut cands = Vec::new();
+        for i in 0..at.len() {
+            for j in i + 1..at.len() {
+                let mut o = order.clone();
+                o.swap(at[i], at[j]);
+                cands.push(Launch { order: Some(o), ..cur.clone() });
+            }
+        }
+        let v = eval(&cands);
+        match best_of(&cands, &v, cv) {
+            Some((l, x)) => (cur, cv) = (l, x),
+            None => break,
+        }
+    }
+    Restaff { launch: cur, check: cv, from, rounds, evals, seconds: elapsed() }
+}
+
+/// `restaff` on one thread with `ctx` as its judge (the website's search, one search per core).
+pub fn restaff_serial(ctx: &ScoreCtx, start: &[Bld], tiles: &crate::geometry::Tiles, base: &[Bld], launch: &Launch, staffing: bool, seconds: f64) -> Restaff {
+    let t0 = crate::search::now_ms();
+    let mut eval = |cands: &[Launch]| -> Vec<f64> {
+        cands
+            .iter()
+            .map(|ln| {
+                if (crate::search::now_ms() - t0) / 1000.0 > seconds {
+                    return f64::NAN;
+                }
+                crate::score::total_score(ctx, start, tiles, base, ln).0
+            })
+            .collect()
+    };
+    restaff(ctx, start, launch, staffing, t0, seconds, &mut eval)
+}

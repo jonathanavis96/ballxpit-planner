@@ -4,6 +4,12 @@ Each helper release is a tag `vX.Y.Z` with `ballxpit-helper.exe` and its SHA-256
 [Releases](https://github.com/jonathanavis96/ballxpit-planner/releases) page; the site is deployed from the same code.
 The helper updates itself, so you only ever need the latest. Newest first.
 
+## v0.2.38 (5 Dec 2026)
+
+- Find a better layout now ends each search the way the planner ends its own: on the layout it found, it tries who works
+  each Gold Mine and the order your workers launch in, and keeps a change only if it does better. On test towns this
+  never made a result worse and sometimes made it better (up to 1.8 %). It adds about half a second to each search.
+
 ## v0.2.37 (5 Dec 2026)
 
 - The harvest result shows the replay's gold on the game's own Gold Mine rolls, read back from its random generator
