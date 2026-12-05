@@ -164,6 +164,39 @@ class TrayTests(unittest.TestCase):
         app.game.current = types.SimpleNamespace(kind="harvest", status="done")
         self.assertIsNone(app.job_text())
 
+    def test_a_failed_job_says_stopped_at_once(self):
+        """Job 20261205-150142: the summary step failed and the tray said "Harvesting" through the tidying up after it."""
+        import tempfile
+        from .jobs import Job
+        app = self.make()
+        with tempfile.TemporaryDirectory() as d:
+            j = Job("harvest", jobs_dir=d)
+            app.game.current = j
+            app.game.game_lock.acquire()
+            j.doing("harvest")
+            self.assertEqual(app.status_text(), "Harvesting")
+            j.steps.append({"name": "summary", "ok": False, "detail": "wait_cool: GameNotFront"})
+            j.stopped_now()
+            self.assertEqual(app.status_text(), "Stopped: finishing up")
+            j.end("failed")
+            app.game.game_lock.release()
+            self.assertEqual(app.status_text(), "Stopped at: summary")
+            self.assertEqual(app.icon_state(), "waiting")
+            j.finished -= tray.STOPPED_SECS + 1
+            self.assertEqual(app.status_text(), "Waiting for the planner")
+
+    def test_menu_stays_above_the_taskbar(self):
+        """5 Dec: the menu opened at the cursor on the taskbar and its bottom lines were behind it."""
+        work = (0, 0, 2560, 1392)   # a 2560 x 1440 monitor, its taskbar 48 px at the bottom
+        x, y, f = tray.menu_anchor(2400, 1420, work)   # a click on the icon, bottom right
+        self.assertEqual((x, y), (2400, 1392))
+        self.assertTrue(f & tray.TPM_BOTTOMALIGN and f & tray.TPM_RIGHTALIGN)
+        x, y, f = tray.menu_anchor(100, 20, (0, 48, 1920, 1080))   # a taskbar at the top, the icon at the left
+        self.assertEqual((x, y, f), (100, 48, 0))
+        x, y, f = tray.menu_anchor(-1900, 1050, (-1920, 0, -1000, 1040))   # a second monitor on the left
+        self.assertEqual((x, y), (-1900, 1040))
+        self.assertEqual(f, tray.TPM_BOTTOMALIGN)
+
     def test_menu(self):
         app = self.make()
         texts = [i.text for i in app.menu()]

@@ -18,6 +18,32 @@ def job(kind="harvest", now="aim", status="running", finished=None, left=36, don
                                  now_json=lambda: n)
 
 
+class StoppedAndClockTests(unittest.TestCase):
+    def test_failed_job_is_stopped_on_the_panel_at_once(self):
+        """Job 20261205-150142: the summary step failed and the panel said "Harvesting" while the job tidied up."""
+        with tempfile.TemporaryDirectory() as d:
+            j = Job("harvest", jobs_dir=d)
+            p = overlay.Panel(types.SimpleNamespace(current=j))
+            j.doing("read")
+            self.assertEqual(p.state()["kind"], "running")
+            j.steps.append({"name": "summary", "ok": False, "detail": "x"})
+            j.stopped_now()
+            st = p.state()
+            self.assertEqual((st["kind"], st["title"]), ("failed", "Stopped"))
+            self.assertIn("At: summary", st["line"])
+            j.end("failed")
+            self.assertEqual(p.state()["note"], "You can use the mouse and keyboard again")
+
+    def test_countdown_follows_the_games_clock_up_too(self):
+        """The usual countdown goes up only when 4 s out; following the game's clock it goes up at half a second."""
+        t = [100.0]
+        p = overlay.Panel(None, clock=lambda: t[0])
+        j = types.SimpleNamespace()
+        self.assertEqual(p.left(j, 2.0), 2.0)
+        self.assertEqual(p.left(j, 5.0), 2.0)            # 3 s out: the usual countdown holds
+        self.assertEqual(p.left(j, 5.0, slack=0.5), 5.0)  # the game's clock: followed
+
+
 class StepsTests(unittest.TestCase):
     def test_every_plan_has_names_and_pictures(self):
         for kind in steps.PLANS:

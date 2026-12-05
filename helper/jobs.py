@@ -139,6 +139,7 @@ class Job:
         self.begun = []                # the activities in the order it began them
         self.created = time.time()
         self.finished = None
+        self.stopping = None           # when it failed and began tidying up (stopped_now): the panel and the tray say so
         self.dir = os.path.join(jobs_dir, self.id)
         self.thread = None
         os.makedirs(self.dir, exist_ok=True)
@@ -273,6 +274,18 @@ class Job:
         with open(os.path.join(self.dir, "screenshot.png"), "wb") as f:
             f.write(png)
         self.save()
+
+    def stopped_now(self):
+        """The job failed and only tidies up from here (the trace and the recording kept, the frame time put back): the
+        panel and the tray say it stopped at once, not when that is done (job 20261205-150142: "Harvesting" through ~30 s
+        of copying after the summary step failed)."""
+        if self.stopping is None and self.status == "running":
+            self.stopping = time.time()
+
+    def failed_step(self):
+        """The name of the last step that failed, or ""."""
+        with self.lock:
+            return next((s["name"] for s in reversed(self.steps) if not s.get("ok")), "")
 
     def end(self, status):
         with self.lock:
@@ -649,6 +662,7 @@ class Game:
                 fn(job)
                 job.end("done" if all(s["ok"] for s in job.steps) else "failed")
             except Refused:
+                job.stopped_now()
                 job.end("failed")
             except Exception as e:  # anything unexpected is a failure with its traceback in the log
                 job.log("ERROR " + "".join(traceback.format_exception_only(type(e), e)).strip())

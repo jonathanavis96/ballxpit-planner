@@ -458,6 +458,9 @@ def _run_and_finish(game, job, plan, o):
             _run(game, job, plan, o)
         except memcheck.MemCheckStop as e:   # a click or key the agent did not send (helper/memcheck.py)
             job.fail("memory check", f"{e} (read from the game's memory, while {(job.now or {}).get('text') or 'harvesting'})")
+    except BaseException:   # failed: the panel and the tray say "Stopped" now, before the tidying up below
+        job.stopped_now()
+        raise
     finally:
         if getattr(job, "fixed_dt_on", False):  # a failure between the set and the summary: put it back first
             _fixed_dt_restore(game, job)
@@ -1931,23 +1934,60 @@ def _aim_match(job, tg, plan_deg, recorded):
 def _summary(game, job, h, o, fast, t_launch, on_click=None):
     """Step 8: wait for the summary after the launch, keep its frame, close it and any notices on it. Returns the
     screen after (png, state, details). on_click: called once, right after the summary's Cool click (close_notices)."""
-    first = None
+    cf = getattr(job, "clock_follow", None)
+    try:
+        return _summary_wait(game, job, h, o, fast, t_launch, on_click, cf, o["park"])
+    finally:
+        if cf is not None:
+            cf.stop()
+
+
+def _summary_wait(game, job, h, o, fast, t_launch, on_click, cf, park):
+    """_summary's wait and close. With the game's clock followed (cf), the agent looks in CLOCK_TICK slices and the
+    clock is read between them; a game not in front (a tray menu for a moment, job 20261205-150142) is waited out."""
+    first = png = None
+    st, det = "unknown", {}
     while time.monotonic() - t_launch < o["summary_timeout"]:
         if fast:  # the agent looks for the Cool button on the game PC (5 looks a second); this PC checks the frame
             left = o["summary_timeout"] - (time.monotonic() - t_launch)
-            res, png = h.wait_dialog(ha.DIALOG_SEARCH, max(1.0, left), park=o["park"])
-            keep(job, "wait", png)
-            st, det = ha.screen_state(png) if png else ("unknown", {})
+            following = cf is not None and not cf.done
+            try:   # following the clock: short looks (no picture on a miss) with a read of the clock between them
+                res, got = h.wait_dialog(ha.DIALOG_SEARCH, max(0.2, min(CLOCK_TICK, left)) if following else max(1.0, left),
+                                         park=park, png_on_miss=not following)
+            except HostError as e:
+                if "GameNotFront" not in str(e):
+                    raise
+                job.log(f"summary wait: the game is not in front ({e}): waiting for it")
+                game.sleep(0.5)
+                continue
+            park = None   # parked once
+            if got:
+                png = got
+                keep(job, "wait", png)
             if not res.get("found"):
+                if following:
+                    cf.tick(force=True)
+                    continue
                 break
+            st, det = ha.screen_state(png) if png else ("unknown", {})
             if st != "dialog":
                 game.sleep(0.5)  # matched there, not here: look again
                 continue
             if getattr(job, "rec", None):
                 job.rec["end_unix_ms"] = res.get("seen_unix_ms")
         else:
-            game.sleep(5)
-            png, st, det, _ = shot(game, job, "wait", [["move", *o["park"], 200]])
+            t_next = time.monotonic() + 5
+            while cf is not None and not cf.done and time.monotonic() < t_next:
+                cf.tick()
+                game.sleep(CLOCK_TICK)
+            game.sleep(max(0.0, t_next - time.monotonic()))
+            try:
+                png, st, det, _ = shot(game, job, "wait", [["move", *o["park"], 200]])
+            except HostError as e:
+                if "GameNotFront" not in str(e):
+                    raise
+                job.log(f"summary wait: the game is not in front ({e}): waiting for it")
+                continue
         if st == "dialog":
             first = png
             break
@@ -2333,6 +2373,13 @@ def harvest_ratio(job):
     c = getattr(job, "fixed_choice", None)
     if not c or not c.get("dt"):
         return None
+    return max(0.05, float(c["dt"]) * _frames_per_sec(job))
+
+
+def _frames_per_sec(job):
+    """The frames the PC draws a second in a harvest: the rate it held through recent harvests, else its measured rate,
+    else the monitor's refresh rate (registry), else the job's choice's, else the game's own target (60)."""
+    c = getattr(job, "fixed_choice", None) or {}
     from . import framerate
     fps = None
     try:
@@ -2348,7 +2395,7 @@ def harvest_ratio(job):
         fps = c.get("refresh_hz")
     if not fps:   # nothing known: the game's own target without a refresh rate (60), never the Fast harvest's 25
         fps = framerate.NO_REFRESH_FPS
-    return max(0.05, float(c["dt"]) * float(fps))
+    return float(fps)
 
 
 def _harvest_eta(game, job):
@@ -2371,13 +2418,16 @@ def _harvest_eta(game, job):
             from . import memtrace
             pr = memtrace.probe(game.host)
             rem = pr.get("remaining_secs")
-            if not isinstance(rem, (int, float)) or isinstance(rem, bool) or rem < 0:
+            if not _clock_ok(rem):
+                job.log(f"harvest countdown: the game's harvest clock not read ({pr.get('town') or rem!r}): the step-time "
+                        "estimate stays")
                 return
             game_left = float(rem)
             job.harvest_clock = (time.time(), game_left)
             ratio = steptimes.flight_ratio(mode, store) or ratio
             src = "clock"
             left = (game_left + FLIGHT_TAIL_SECS) / ratio
+            job.clock_follow = ClockFollow(game, job, game_left, ratio)
         elif measured:
             left = steptimes.step_secs(mode, store)["harvest"]
             src = "measured"
@@ -2388,6 +2438,88 @@ def _harvest_eta(game, job):
                                                          "real_s": round(left, 1), "from": src})
     except Exception as e:   # the countdown is for the player; the harvest goes on
         job.log(f"harvest countdown: not updated ({type(e).__name__}: {e})")
+
+
+def _clock_ok(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0
+
+
+CLOCK_TICK = 0.5        # real seconds between reads of the game's harvest clock in the flight (ClockFollow)
+PACE_SPAN = 1.0         # real seconds of reads before the clock's own pace converts it (before: the frame time x rate)
+
+
+class ClockFollow:
+    """The panel's countdown through the flight, from the game's own harvest clock (5 Dec 15:1x: the game's Harvest Clock
+    read 17.86 while the panel, run on from one read at the launch at a stored pace, was at its last second).
+
+    Each tick reads BaseMgr.RemainingHarvestSecs (game seconds, read-only: memtrace.clock) and turns it into real
+    seconds with the pace the game runs at: game seconds per real second. In the Fast harvest each frame is 1/25 game
+    second (Time.captureDeltaTime) and the PC draws ~172-240 of them a real second, so the clock runs ~7-10x faster than
+    a wall clock: 17.86 game s is ~2 real s. The pace is the clock's own fall over the real time between reads once
+    they span PACE_SPAN (what the game really did, whatever the frame rate under load); before that the frame time the
+    game ran its last frame at (TimeMgr._gameDeltaTime) x the PC's measured frame rate; else the ratio the launch's read
+    used. The clock's pace is taken over the last PACE_SPAN to 2 x PACE_SPAN real seconds of reads, so a game that slows
+    down mid-flight (many balls) shows in a second or two. A read that fails stops the follow and leaves the countdown on
+    that estimate (logged once)."""
+
+    def __init__(self, game, job, rem0, ratio, clock=time.time, tick=CLOCK_TICK):
+        self.game, self.job, self.clock, self.tick_s = game, job, clock, tick
+        self.ratio = ratio
+        self.hist = [(clock(), float(rem0))]   # (real time, game seconds left) of each read
+        self.last_read = self.hist[0][0]
+        self.reads, self.pace, self.src, self.done = 1, None, "launch read", False
+        job.clock_live = True
+        job.result["harvest_clock"] = {"reads": 1, "first": round(float(rem0), 2)}
+
+    def stop(self, why=None):
+        if self.done:
+            return
+        self.done = True
+        self.job.clock_live = False
+        r = self.job.result.setdefault("harvest_clock", {})
+        r.update(reads=self.reads, pace=None if self.pace is None else round(self.pace, 3), pace_from=self.src)
+        if why:
+            r["stopped"] = why
+            self.job.log(f"harvest countdown: {why}; the estimate runs on from the last read")
+
+    def tick(self, force=False):
+        """One read when CLOCK_TICK has passed since the last (or force): the countdown set from it. Never raises."""
+        if self.done:
+            return None
+        t = self.clock()
+        if not force and t - self.last_read < self.tick_s:
+            return None
+        self.last_read = t
+        try:
+            from . import memtrace
+            t0 = self.clock()
+            c = memtrace.clock(self.game.host)
+            t = (t0 + self.clock()) / 2   # the read's moment: half way through the call
+        except Exception as e:
+            self.stop(f"clock read failed ({type(e).__name__}: {e})")
+            return None
+        rem = c.get("remaining_secs")
+        if not _clock_ok(rem):
+            self.stop(f"clock not readable ({c.get('town') or rem!r})")
+            return None
+        rem = float(rem)
+        self.reads += 1
+        base = next(((ta, ra) for ta, ra in self.hist if PACE_SPAN <= t - ta <= 2 * PACE_SPAN), None)
+        self.hist = self.hist[-8:] + [(t, rem)]
+        if base and base[1] - rem > 0 and rem > 0:
+            self.pace, self.src = (base[1] - rem) / (t - base[0]), "clock pace"
+        elif self.pace is None:
+            gdt = c.get("game_dt")
+            if _clock_ok(gdt) and gdt > 0:
+                self.ratio, self.src = float(gdt) * _frames_per_sec(self.job), "frame time x frame rate"
+        pace = max(0.05, self.pace or self.ratio)
+        left = (rem + FLIGHT_TAIL_SECS) / pace
+        self.job.expect("harvest", left)
+        self.job.result["harvest_clock"].update(reads=self.reads, last=round(rem, 2), real_left=round(left, 2),
+                                                pace=round(pace, 3), pace_from=self.src)
+        if rem <= 0:
+            self.stop()   # the clock is done: the tail counts down evenly
+        return left
 
 
 def physics_time_at_launch(job):

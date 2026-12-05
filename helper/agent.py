@@ -802,9 +802,10 @@ class AgentHost(RemoteHost):
                 "times": h.get("times") or {}}
 
     # --- waits that run on the game PC
-    def wait_dialog(self, region, timeout, park=None, min_score=0.8, every_ms=200):
+    def wait_dialog(self, region, timeout, park=None, min_score=0.8, every_ms=200, png_on_miss=True):
         """Poll the screen on the game PC for the "Cool" button (data/ref/harvest_cool.png, grey NCC, coarse to fine)
-        inside region; return (answer, PNG of the game monitor when found or at the timeout)."""
+        inside region; return (answer, PNG of the game monitor when found or at the timeout; b"" at a timeout when
+        png_on_miss is False: the short looks between reads of the harvest clock)."""
         v = self._need_view() if self.client else None
         unit = v.unit if v is not None else 4.0
         if self._cool_set != unit:
@@ -827,7 +828,8 @@ class AgentHost(RemoteHost):
             if park:
                 park = v.to_native(*park)
         h, png = self.call("wait_cool", region=list(region), min=min_score, timeout_ms=int(timeout * 1000),
-                           every_ms=int(every_ms), park=list(park) if park else None, timeout=timeout + 60, **extra)
+                           every_ms=int(every_ms), park=list(park) if park else None, timeout=timeout + 60,
+                           png_miss=bool(png_on_miss), **extra)
         if v is not None and png and h.get("client"):  # the window's size when the frame was taken
             return h, self._stamp(h, png)
         return h, _gv().stamp(png, v) if v is not None and png else png

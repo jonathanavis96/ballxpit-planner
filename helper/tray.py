@@ -21,6 +21,7 @@ ICON = os.path.join(ROOT, "packaging", "helper.ico")
 ICONS = {"waiting": ICON, "connected": os.path.join(ROOT, "packaging", "helper-connected.ico"),
          "busy": os.path.join(ROOT, "packaging", "helper-busy.ico")}
 CONNECTED_SECS = 90   # the planner asked something this recently: it is connected
+STOPPED_SECS = 60     # a failed job's "Stopped at ..." stays this long
 JOB_TEXT = {"harvest": "Harvesting", "now": "New layout + harvest", "apply": "Writing the new layout",
             "restore": "Restoring a backup", "newday": "Starting a new day"}
 
@@ -52,13 +53,23 @@ class TrayApp(StatusWindow):
         j = self.game.current
         if not (j and self.game.game_lock.locked() and getattr(j, "status", None) == "running"):
             return None
+        if getattr(j, "stopping", None):   # failed, tidying up (helper/jobs.py stopped_now)
+            return "Stopped: finishing up"
         return JOB_TEXT.get(j.kind, "Working")
+
+    def ended_text(self):
+        """A job that failed in the last STOPPED_SECS: "Stopped at <step>", else None."""
+        j = self.game.current
+        if not j or getattr(j, "status", None) != "failed" or time.time() - (getattr(j, "finished", None) or 0) > STOPPED_SECS:
+            return None
+        bad = j.failed_step() if hasattr(j, "failed_step") else ""
+        return f"Stopped at: {bad}" if bad else "Stopped"
 
     def status_text(self):
         u = self.updater
         if u and u.active and u.phase in ("restarting", "downloading"):
             return "Updating the helper" + (" (restarting)" if u.phase == "restarting" else "")
-        job = self.job_text()
+        job = self.job_text() or self.ended_text()
         if job:
             return job
         seen = self.srv.activity.last_seen
@@ -197,6 +208,28 @@ CALLBACK = 0x8000 + 1   # WM_APP + 1: the icon's mouse messages
 NIM_ADD, NIM_MODIFY, NIM_DELETE = 0, 1, 2
 NIF_MESSAGE, NIF_ICON, NIF_TIP, NIF_INFO = 1, 2, 4, 0x10
 MF_GRAYED, MF_CHECKED, MF_SEPARATOR = 1, 8, 0x800
+TPM_RIGHTBUTTON, TPM_RIGHTALIGN, TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD = 0x0002, 0x0008, 0x0020, 0x0080, 0x0100
+
+
+def menu_anchor(x, y, work):
+    """Where the icon's menu opens, (x, y, TrackPopupMenu alignment flags), so that all of it lies in the work area of the
+    monitor the click is on (work: left, top, right, bottom): it grows up from a point in the lower half (a taskbar at the
+    bottom; its foot at the work area's bottom edge, never behind the taskbar), down from one in the upper half, and to
+    the left from one in the right half. 5 Dec: opened at the cursor with the default flags, its bottom lines were
+    hidden behind the taskbar."""
+    left, top, right, bottom = work
+    flags = 0
+    if y >= (top + bottom) / 2:
+        flags |= TPM_BOTTOMALIGN
+        y = min(y, bottom)
+    else:
+        y = max(y, top)
+    if x >= (left + right) / 2:
+        flags |= TPM_RIGHTALIGN
+        x = min(x, right)
+    else:
+        x = max(x, left)
+    return x, y, flags
 
 
 COUNT = itertools.count()  # each window class its own name: a class stays registered for the life of the program
@@ -226,6 +259,10 @@ class Win32Tray:
                         ("cbWndExtra", ctypes.c_int), ("hInstance", w.HINSTANCE), ("hIcon", w.HANDLE),
                         ("hCursor", w.HANDLE), ("hbrBackground", w.HANDLE), ("lpszMenuName", w.LPCWSTR),
                         ("lpszClassName", w.LPCWSTR)]
+
+        class MONITORINFO(ctypes.Structure):
+            _fields_ = [("cbSize", w.DWORD), ("rcMonitor", w.RECT), ("rcWork", w.RECT), ("dwFlags", w.DWORD)]
+        self.MONITORINFO = MONITORINFO
 
         class NOTIFYICONDATAW(ctypes.Structure):
             _fields_ = [("cbSize", w.DWORD), ("hWnd", w.HWND), ("uID", w.UINT), ("uFlags", w.UINT),
@@ -260,6 +297,8 @@ class Win32Tray:
             (u, "AppendMenuW"): (w.BOOL, [w.HMENU, w.UINT, ctypes.c_size_t, w.LPCWSTR]),
             (u, "SetMenuDefaultItem"): (w.BOOL, [w.HMENU, w.UINT, w.UINT]),
             (u, "GetCursorPos"): (w.BOOL, [ctypes.POINTER(w.POINT)]),
+            (u, "MonitorFromPoint"): (w.HANDLE, [w.POINT, w.DWORD]),
+            (u, "GetMonitorInfoW"): (w.BOOL, [w.HANDLE, ctypes.POINTER(MONITORINFO)]),
             (u, "SetForegroundWindow"): (w.BOOL, [w.HWND]),
             (u, "TrackPopupMenu"): (ctypes.c_int, [w.HMENU, w.UINT, ctypes.c_int, ctypes.c_int, ctypes.c_int, w.HWND,
                                                   w.LPVOID]),
@@ -340,9 +379,15 @@ class Win32Tray:
                     self.u.SetMenuDefaultItem(m, n, 0)
             pt = self.w.POINT()
             self.u.GetCursorPos(ctypes.byref(pt))
+            x, y, align = pt.x, pt.y, 0
+            mi = self.MONITORINFO()
+            mi.cbSize = ctypes.sizeof(mi)
+            if self.u.GetMonitorInfoW(self.u.MonitorFromPoint(pt, 2), ctypes.byref(mi)):   # MONITOR_DEFAULTTONEAREST
+                wk = mi.rcWork
+                x, y, align = menu_anchor(pt.x, pt.y, (wk.left, wk.top, wk.right, wk.bottom))
             self.u.SetForegroundWindow(self.hwnd)  # or the menu would not close on a click elsewhere
-            n = self.u.TrackPopupMenu(m, 0x0002 | 0x0080 | 0x0100, pt.x, pt.y, 0, self.hwnd, None)  # right button, no
-            self.u.PostMessageW(self.hwnd, 0, 0, 0)                                               # notify, return id
+            n = self.u.TrackPopupMenu(m, TPM_RIGHTBUTTON | TPM_NONOTIFY | TPM_RETURNCMD | align, x, y, 0, self.hwnd, None)
+            self.u.PostMessageW(self.hwnd, 0, 0, 0)   # WM_NULL: the menu closes properly on the next click elsewhere
         finally:
             self.u.DestroyMenu(m)
         if n and items[n - 1].action:

@@ -48,6 +48,13 @@ def probe(h):
     return out
 
 
+def clock(h):
+    """The game's harvest clock alone: {"remaining_secs", "game_dt", "base_state", "read_ms"} (the probe's clock_only: no
+    buildings, balls or transforms; an older agent answers with the whole probe, read the same way)."""
+    hd, _ = h.call("mem_probe", layout=layout(), clock_only=True, timeout=10)
+    return {k: hd.get(k) for k in ("remaining_secs", "game_dt", "base_state", "read_ms", "town")}
+
+
 def probe_positions(lines):
     """The probe's building positions ("id,X,Y,wx,wy"): how many were read, and the world -> tile fit."""
     if lines is None:

@@ -4,6 +4,16 @@ Each helper release is a tag `vX.Y.Z` with `ballxpit-helper.exe` and its SHA-256
 [Releases](https://github.com/jonathanavis96/ballxpit-planner/releases) page; the site is deployed from the same code.
 The helper updates itself, so you only ever need the latest. Newest first.
 
+## v0.2.46 (5 Dec 2026)
+
+- The harvest countdown on the panel now follows the game's own Harvest Clock during the Fast harvest, read twice a
+  second, instead of guessing from earlier harvests. If the helper cannot read it, the old estimate stays.
+- Opening another window for a moment (the tray menu, say) while the helper waits for the harvest summary no longer
+  stops the job: it waits until the game is in front again.
+- When a job stops, the panel and the tray icon say "Stopped" straight away, not after the helper has finished tidying
+  up.
+- The tray icon's menu opens fully above the taskbar.
+
 ## v0.2.43 (5 Dec 2026)
 
 - The helper keeps a short record of your harvests (when the save was written and how many harvests it counts), so

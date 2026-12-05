@@ -58,14 +58,14 @@ class Panel:
         self.game, self.clock = game, clock
         self.ends = (None, 0.0)  # (job, when it should be done): the countdown runs evenly between corrections
 
-    def left(self, j, estimate):
+    def left(self, j, estimate, slack=4):
         """Seconds the countdown shows. The estimate moves at every step; the clock follows it down at once, and up only
-        when it is more than a few seconds out, so the number never jitters."""
+        when it is more than slack seconds out, so the number never jitters (0.5 while it follows the game's clock)."""
         if estimate is None:
             return None
         now = self.clock()
         job, end = self.ends
-        if job is not j or now + estimate < end or now + estimate > end + 4:
+        if job is not j or now + estimate < end or now + estimate > end + slack:
             end = now + estimate
         self.ends = (j, end)
         return max(0.0, end - now)
@@ -75,6 +75,11 @@ class Panel:
         j = self.game.current
         if j is None or getattr(j, "kind", None) not in steps.PLANS:
             return None
+        if j.status == "running" and getattr(j, "stopping", None):   # failed, tidying up: said at once
+            bad = j.failed_step()
+            return {"kind": "failed", "step": "failed", "title": "Stopped",
+                    "line": (f"At: {bad}. " if bad else "") + "The website says why",
+                    "note": "Finishing up: hands off a few seconds more", "frac": 0.0}
         if j.status == "running":
             now = j.now_json()
             if not now or (now["id"] in HIDDEN and not stays_up(j, now["id"])):
@@ -85,7 +90,8 @@ class Panel:
             frac = 0.0 if now["left"] is None else min(1.0, max(0.02, 1 - now["left"] / total))
             # a run that harvests goes off the screen at the launch: say so before it does (not at a fixed frame time)
             soon = now["id"] == "launch" and not stays_up(j, "harvest")
-            left = self.left(j, now["left"])
+            # the game's own harvest clock (helper/harvest.py ClockFollow): followed both ways
+            left = self.left(j, now["left"], slack=0.5 if getattr(j, "clock_live", False) and now["id"] == "harvest" else 4)
             return {"kind": "running", "step": now["id"], "title": now["text"],
                     "line": "This panel hides while your workers run" if soon else next_words(j.plan, n, of),
                     "note": "Hands off the mouse and keyboard", "frac": frac,

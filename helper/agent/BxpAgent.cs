@@ -696,6 +696,11 @@ public static class BxpAgent {
     try { return full.Clone(new Rectangle(rc.Left - w.Item2.Left, rc.Top - w.Item2.Top, rc.Width, rc.Height), PixelFormat.Format32bppArgb); }
     finally { full.Dispose(); }
   }
+  // a look inside a wait: null when the game left the front between the check and the picture (a tray menu opened for a
+  // moment, job 20261205-150142): the wait looks again on its next turn and fails only on its own timeout
+  static Bitmap GrabIfFront(Rectangle rc) {
+    try { return Grab(rc); } catch (GameNotFront) { return null; }
+  }
   static Bitmap GrabScreen(Rectangle r) {
     if (!Area.Contains(r)) throw new Exception("capture " + r + " is outside the game monitor " + Area + ": refused");
     NeedFront();
@@ -996,7 +1001,7 @@ public static class BxpAgent {
   static bool MenuNow(Dictionary<string, object> m, out Tuple<IntPtr, Rectangle> w) {
     w = GameWin(); if (w == null || !Area.Contains(w.Item2)) return false;
     if (Local && ClientMode && !FgIsGame(w)) return false;
-    var b = Grab(w.Item2);
+    var b = GrabIfFront(w.Item2); if (b == null) return false;
     try {
       if (!ClientMode || !Bool(m, "anchored", false)) { MenuUnits = 0; return IsMenu(b, m); }
       int scale = Math.Max(1, b.Height / 360); double own = (double)b.Height / scale;  // sUIScale = floor(Screen.height / 360)
@@ -1043,7 +1048,8 @@ public static class BxpAgent {
       else if (skip != null && w != null && !GameAt(w, skip)) Gate(r, "another window over the click point");
       else if (skip != null && w != null) {
         if (!armed) {
-          var bk = Grab(w.Item2); double sum = 0; int n = 0;
+          var bk = GrabIfFront(w.Item2); double sum = 0; int n = 0;
+          if (bk == null) { Thread.Sleep(poll); continue; }
           try { for (int i = 1; i < 16; i++) for (int j = 1; j < 9; j++) {
             var c = bk.GetPixel(bk.Width * i / 16, bk.Height * j / 9); sum += (c.R + c.G + c.B) / 3.0; n++; } }
           finally { bk.Dispose(); }
@@ -1297,20 +1303,24 @@ public static class BxpAgent {
       bool see = !ClientMode || (w != null && Area.Contains(w.Item2) && w.Item2.Size == m0.Size && (!Local || FgIsGame(w)));
       if (see) {
         var ma = ClientMode ? w.Item2 : MonRect;
-        var b = Grab(new Rectangle(ma.Left + reg[0], ma.Top + reg[1], reg[2] - reg[0], reg[3] - reg[1]));
-        try { m = Match(Gray(b, 0, 0, b.Width, b.Height), b.Width, b.Height); } finally { b.Dispose(); }
-        looks++;
+        var b = GrabIfFront(new Rectangle(ma.Left + reg[0], ma.Top + reg[1], reg[2] - reg[0], reg[3] - reg[1]));
+        if (b != null) {
+          try { m = Match(Gray(b, 0, 0, b.Width, b.Height), b.Width, b.Height); } finally { b.Dispose(); }
+          looks++;
+        }
       }
       if (m[0] >= min || sw.ElapsedMilliseconds >= Int(q, "timeout_ms", 150000)) break;
       Thread.Sleep(every);
     }
     r["found"] = m[0] >= min; r["score"] = Math.Round(m[0], 4); r["at"] = new int[] { reg[0] + (int)m[1], reg[1] + (int)m[2] };
     r["waited_ms"] = sw.ElapsedMilliseconds; r["looks"] = looks; r["seen_unix_ms"] = Now();
+    if (m[0] < min && !Bool(q, "png_miss", true)) return null;   // a short look between reads of the harvest clock
     if (!ClientMode) { var fm = Grab(MonRect); try { return Png(fm); } finally { fm.Dispose(); } }
     var wf = GameWin();  // nothing to show of a window that is gone or behind another one
     if (wf == null || !Area.Contains(wf.Item2) || (Local && !FgIsGame(wf))) return null;
     r["client"] = new int[] { wf.Item2.Left, wf.Item2.Top, wf.Item2.Width, wf.Item2.Height };
-    var full = Grab(wf.Item2); try { return Png(full); } finally { full.Dispose(); }
+    var full = GrabIfFront(wf.Item2); if (full == null) return null;
+    try { return Png(full); } finally { full.Dispose(); }
   }
 
   // recording: ffmpeg gdigrab of the game monitor (scripts/rec.ps1), started and stopped from here
@@ -1579,9 +1589,12 @@ public static class BxpAgent {
   static byte[] MemProbe(Dictionary<string, object> q, Dictionary<string, object> r) {
     MemOpen(q);
     var sw = Stopwatch.StartNew();
+    // clock_only: the harvest clock and the frame time alone (the panel's countdown reads it twice a second in the flight:
+    // helper/harvest.py _ClockFollow), not the buildings, balls and transforms
+    bool clockOnly = Bool(q, "clock_only", false);
     // the native Transform chain on each manager that exists (TimeMgr is there at the main menu, BaseMgr only in the
     // town): checks the chain and its offsets even when no town is loaded
-    if (MemL.ContainsKey("ntf_hierarchy")) {
+    if (!clockOnly && MemL.ContainsKey("ntf_hierarchy")) {
       var st = new List<string>(); var s0 = new byte[64]; var p0 = new float[3];
       foreach (var cls in new string[] { "TimeMgr", "BaseMgr", "BuildingMgr" }) {
         string why = null;
@@ -1601,6 +1614,7 @@ public static class BxpAgent {
     r["game_time"] = F(tb, L("TimeMgr_gameTime")); r["game_dt"] = F(tb, L("TimeMgr_gameDeltaTime"));
     r["game_fixed_dt"] = F(tb, L("TimeMgr_gameFixedDeltaTime"));
     if (MemL.ContainsKey("TimeMgr_physicsTime")) r["physics_time_bits"] = I(tb, L("TimeMgr_physicsTime"));
+    if (clockOnly) { r["read_ms"] = sw.Elapsed.TotalMilliseconds; return null; }
     long balls = P(bb, L("BaseMgr_ActiveBalls"));
     var bls = balls == 0 ? new long[0] : ListItems(balls, "BallObj");
     r["balls"] = bls.Length;

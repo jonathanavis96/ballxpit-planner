@@ -24,6 +24,9 @@ class FakeAgent(threading.Thread):
         # the auto-harvest's view of the PC (ops idle, guard, mem_probe; helper/autoharvest.py): the tests set these
         self.idle_ms, self.fg_is_game, self.base_state = 10 ** 7, True, 0
         self.game_time = 1.0
+        # the game's harvest clock (BaseMgr.RemainingHarvestSecs) and frame time: a number, or a function called at each
+        # read (a test's pretend flight); the clock_only reads are counted
+        self.harvest_clock, self.harvest_dt, self.clock_reads = 0.0, 0.004, 0
         self.guard, self.touched = False, False
         self.touch_at_op = None  # someone touches the PC when this op (counted from the guard) is served
         self.guarded_ops = 0
@@ -192,9 +195,13 @@ class FakeAgent(threading.Thread):
             # the game's clock: it moves while the game runs, not under the pause menu (helper/pause.py _running)
             if not str(getattr(self.fake, "screen", "")).startswith("pause"):
                 self.game_time += 0.5
-            r.update(base_state=self.base_state, remaining_secs=0.0, game_time=self.game_time, game_dt=0.004,
-                     game_fixed_dt=0.02,
-                     balls=0, buildings=0, building_ids=[], read_ms=1.0, classes=[])
+            hc = self.harvest_clock() if callable(self.harvest_clock) else self.harvest_clock
+            r.update(base_state=self.base_state, remaining_secs=hc, game_time=self.game_time, game_dt=self.harvest_dt,
+                     game_fixed_dt=0.02, read_ms=1.0)
+            if q.get("clock_only"):
+                self.clock_reads += 1
+                return None
+            r.update(balls=0, buildings=0, building_ids=[], classes=[])
             return None
         if op == "hello":
             if q.get("token") != self.token:
