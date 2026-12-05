@@ -653,6 +653,8 @@ mod tick_flight_tests {
         let gd = Arc::new(GameData::from_json_str(&repo("web/app/src/data/gamedata.json")).unwrap());
         let mut n_runs = 0;
         let mut regrew = 0;
+        // the PC's own rate, the default exact one, and the Fast harvest's two 0.02 s passes a frame (5 Dec: untested there)
+        for hz in [240.0, 172.0, hs::FAST_FRAME_HZ] {
         for fx in ["n-20261203-1534", "n-20261203-0640", "n-20261203-0724"] {
             let path = format!("data/fixtures/harvests/{fx}/before.json");
             if !std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(&path).exists() {
@@ -664,7 +666,7 @@ mod tick_flight_tests {
             let mut st = TownTimers::from_save(&plan, &l, &town);
             project(&plan, &mut st, 300, 0);
             let tiles = owned_tiles(&town, &[]);
-            let fo = FieldOpts { staff: Some(BTreeMap::new()), exact_f32: true, frame_dt: hs::fixed_frame_dt(240.0), frame_jitter: Some(0.0),
+            let fo = FieldOpts { staff: Some(BTreeMap::new()), exact_f32: true, frame_dt: hs::fixed_frame_dt(hz), frame_jitter: Some(0.0),
                                  frame_double: Some(0.0), frame_triple: Some(0.0), ..Default::default() };
             let field = hs::Field::new(&gd, &l, &tiles, &town, None, &fo);
             let crew = hs::crew_from_save(&town, &[], None);
@@ -681,12 +683,13 @@ mod tick_flight_tests {
                         hs::run_full(&p, 16.117393493652344, ax, ay, k as u64, false, None, &mut sc, None, None)
                     };
                     let (a, b) = (run(false), run(true));
-                    assert_eq!((&a.took, &a.ttook, &a.regrown, &a.bounces, &a.bp, a.gold), (&b.took, &b.ttook, &b.regrown, &b.bounces, &b.bp, b.gold), "{fx} aim {deg} phase {phase}");
-                    assert_eq!(a.ends.iter().map(|e| e.to_bits()).collect::<Vec<_>>(), b.ends.iter().map(|e| e.to_bits()).collect::<Vec<_>>(), "{fx} aim {deg} phase {phase}: ends");
+                    assert_eq!((&a.took, &a.ttook, &a.regrown, &a.bounces, &a.bp, a.gold), (&b.took, &b.ttook, &b.regrown, &b.bounces, &b.bp, b.gold), "{fx} {hz} Hz aim {deg} phase {phase}");
+                    assert_eq!(a.ends.iter().map(|e| e.to_bits()).collect::<Vec<_>>(), b.ends.iter().map(|e| e.to_bits()).collect::<Vec<_>>(), "{fx} {hz} Hz aim {deg} phase {phase}: ends");
                     n_runs += 1;
                     regrew += a.regrown.iter().sum::<i32>();
                 }
             }
+        }
         }
         assert!(n_runs >= 16, "runs {n_runs}");
         assert!(regrew > 0, "no tile regrew in flight: the test proves nothing");

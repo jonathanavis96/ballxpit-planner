@@ -335,3 +335,36 @@ pub fn cmd_forecast(args: &[String]) -> i32 {
     super::out_or_print(args, &out.to_string());
     0
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::Value;
+
+    /// The Fast harvest (1/25 s a frame, two 0.02 s passes) forecast against the game, from each harvest's own forecast
+    /// request (5 Dec): c76 (the .exe, the game closed 17005 s before: the game took wheat 153, wood 130, stone 579 by the
+    /// saves; before the box collider fix 101 / 125 / 552; with #289's box cover 153 / 130 / 578, one stone short, where
+    /// the box as an overlay beside the circle under it gave 579, not explained yet) and cycle 78 (traced, n-20261205-0116: the harvest's counters
+    /// 51 / 55 / 219; before the fix 51 / 57 / 230). A box collider is its whole tile_size box (harvest.rs Field::new):
+    /// the Exorcist's empty corners, where a Boulder and an Idol stand in his town, were missing (#289). The test holds
+    /// what the engine gives, so that any change shows.
+    #[test]
+    fn fast_harvest_forecasts_match_the_game() {
+        let root = super::super::repo();
+        for (req, want) in [
+            ("data/fixtures/forecast/c76-20261205-0052/request.json", [153.0, 130.0, 578.0]),
+            ("data/fixtures/harvests/n-20261205-0116/forecast-request.json", [51.0, 56.0, 219.0]),
+        ] {
+            assert!(root.join(req).exists(), "{req} is missing (repo {})", root.display());
+            let out = std::env::temp_dir().join(format!("bxp-forecast-test-{}.json", std::process::id()));
+            let args: Vec<String> =
+                ["--request", &root.join(req).to_string_lossy(), "--out", &out.to_string_lossy()].iter().map(|s| s.to_string()).collect();
+            assert_eq!(super::cmd_forecast(&args), 0, "{req}");
+            let got: Value = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+            let _ = std::fs::remove_file(&out);
+            let m = |k: &str| got["keys"][k]["total"]["median"].as_f64().unwrap();
+            // wood 56 in cycle 78 where the game took 55: not explained yet (its trace lost 0.7 s of samples at 28.8 s,
+            // which hides where); the test holds what the engine gives so that any change shows
+            assert_eq!([m("wheat"), m("wood"), m("stone")], want, "{req}");
+        }
+    }
+}

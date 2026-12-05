@@ -695,6 +695,7 @@ impl Field {
             }
             None
         };
+        let mut box_cover = Vec::new();
         for (i, b) in layout.iter().enumerate() {
             if !f.stage[i] {
                 continue;
@@ -740,6 +741,11 @@ impl Field {
             for (x, y) in cells_of(gd, b) {
                 f.cells.insert(tkey(x, y), i as i32);
             }
+            // a box collider fills its whole footprint, also the cells its placeholder InnerGrid leaves out: set after
+            // every building, as the box shadows whatever sits in such a cell (a ball meets the box first)
+            for (x, y) in box_extra_cells(gd, b) {
+                box_cover.push((tkey(x, y), i as i32));
+            }
             let st = b.state.as_str();
             if st == "kScaffold" || st == "kUpgrading" {
                 f.bp_need[i] = bp_left(gd, b, by_id.get(&b.id).copied());
@@ -757,6 +763,15 @@ impl Field {
                 continue;
             }
             f.effect[i] = effect_at(b, b.lvl);
+        }
+        for (k, i) in box_cover {
+            // the box shadows an empty cell or a circle inside it (a Boulder: the ball meets the box's face first); a
+            // box or polygon building there has the same faces, and keeps its cell (n-20261205-0138: the Savanna Idol
+            // #85 in the Exorcist's other corner, workers 0 and 3 bit-exact with it)
+            let other = f.cells.get(&k).copied();
+            if other.is_none_or(|j| j < 0 || matches!(f.kind[j as usize], Some(Kind::Circ))) {
+                f.cells.insert(k, i);
+            }
         }
         for eff in [&mut f.effect, &mut f.effect1] {
             for i in 0..n {
@@ -1247,6 +1262,9 @@ pub struct PackBuilder {
     base_grid: Vec<i32>,
     solid: Vec<usize>,
     circ: Vec<usize>,
+    /// box-collider buildings whose footprint has cells its InnerGrid leaves out (box_extra_cells), and those cells
+    boxb: Vec<usize>,
+    box_memo: FxHashMap<PosKey, std::rc::Rc<Vec<usize>>>,
     /// circle buildings whose circle reaches other cells (partial_circle).
     pub ovb: Vec<usize>,
     ov_memo: FxHashMap<PosKey, std::rc::Rc<Vec<usize>>>,
@@ -1276,6 +1294,7 @@ impl PackBuilder {
         let n = field.n;
         let solid: Vec<usize> = (0..n).filter(|&i| matches!(field.kind[i], Some(Kind::Sq) | Some(Kind::Circ))).collect();
         let circ: Vec<usize> = (0..n).filter(|&i| field.kind[i] == Some(Kind::Circ)).collect();
+        let boxb: Vec<usize> = solid.iter().copied().filter(|&i| !box_extra_cells(gd, &layout[i]).is_empty()).collect();
         let ovb = circ.iter().copied().filter(|&i| partial_circle(gd, &layout[i].ty)).collect();
         let is_fort = |e: &Option<Effect>| matches!(e, Some(Effect::Fort { .. }));
         let forts = (0..n).filter(|&i| is_fort(&field.effect[i]) || is_fort(&field.effect1[i])).collect();
@@ -1287,6 +1306,8 @@ impl PackBuilder {
             base_grid,
             solid,
             circ,
+            boxb,
+            box_memo: FxHashMap::default(),
             ovb,
             ov_memo: FxHashMap::default(),
             wheat: field.wheat.clone(),
@@ -1321,6 +1342,39 @@ impl PackBuilder {
                 std::rc::Rc::new(out)
             })
             .clone()
+    }
+
+    /// Pack grid indices of box_extra_cells(b).
+    fn box_cells(&mut self, gd: &GameData, b: &Bld) -> std::rc::Rc<Vec<usize>> {
+        let key = pos_key(gd, b);
+        let p0 = &self.p0;
+        self.box_memo
+            .entry(key)
+            .or_insert_with(|| {
+                let mut out = Vec::new();
+                for (x, y) in box_extra_cells(gd, b) {
+                    let (gx, gy) = (x - p0.gx0, y - p0.gy0);
+                    if gx >= 0 && gx < p0.gw && gy >= 0 && gy < p0.gh {
+                        out.push((gy * p0.gw + gx) as usize);
+                    }
+                }
+                std::rc::Rc::new(out)
+            })
+            .clone()
+    }
+
+    /// Field::new's box coverage on a grid painted from the buildings' cells: a box's extra cells take an empty cell
+    /// or a circle's, never another box's or polygon's (the same grid as pack(Field::new(..)) for the same positions).
+    fn paint_boxes(&mut self, gd: &GameData, l: &[Bld], grid: &mut [i32]) {
+        for k in 0..self.boxb.len() {
+            let i = self.boxb[k];
+            for &c in self.box_cells(gd, &l[i]).iter() {
+                let o = grid[c];
+                if o < 0 || self.p0.kind[o as usize] == 2 {
+                    grid[c] = i as i32;
+                }
+            }
+        }
     }
 
     /// Pack grid indices of circle_overlay_cells(b).
@@ -1362,6 +1416,11 @@ impl PackBuilder {
             for &c in self.cells(gd, &l[i]).iter() {
                 p.grid[c] = i as i32;
             }
+        }
+        if !self.boxb.is_empty() {
+            let mut g = std::mem::take(&mut p.grid);
+            self.paint_boxes(gd, l, &mut g);
+            p.grid = g;
         }
         if !self.ovb.is_empty() {
             p.ov.clear();
@@ -1431,7 +1490,8 @@ impl PackBuilder {
     /// See ray_full: `moved` lists the buildings of l whose position changed since the last ray_full / ray_moved on
     /// this pack (each once).
     pub fn ray_moved(&mut self, gd: &GameData, l: &[Bld], p: &mut Pack, st: &mut RayCover, moved: &[usize]) {
-        if st.shared > 0 || st.cells.len() != l.len() {
+        // (a box's extra cells may overlap another building's: always the full paint then)
+        if st.shared > 0 || st.cells.len() != l.len() || !self.boxb.is_empty() {
             return self.ray_full(gd, l, p, st);
         }
         // lift every moved building first (no cell is shared, so each of its cells goes back to the base grid), then
@@ -1492,6 +1552,7 @@ impl PackBuilder {
                 grid[c] = i as i32;
             }
         }
+        self.paint_boxes(gd, l, &mut grid);
         p.grid = grid;
         for k in 0..self.polyb.len() {
             let i = self.polyb[k];
@@ -3809,6 +3870,23 @@ fn piece_edge(pieces: &[PolyPiece], x: i64, y: i64, d: u8) -> Option<[f32; 4]> {
     None
 }
 
+/// The cells of a box-collider building (collider 0) that its footprint's cells leave out: Unity's BoxCollider2D is the
+/// whole TileSize x 1.125 and the game never reads InnerGrid for it (notes/sim-code-audit.md item 12), so a ball meets
+/// the box there. The Exorcist (3x2) has a 3x3 placeholder grid that keeps 4 of its 6 cells: cycle 79 of 5 Dec
+/// (n-20261205-0127, #302 at rot 3 at (9, 8)) has Boulder #5 in its missing corner (9, 10): the game's balls meet the
+/// box there, the replay met the boulder's circle (9 of 15 workers' first misses). Empty for any other building.
+fn box_extra_cells(gd: &GameData, b: &Bld) -> Vec<(i64, i64)> {
+    if gd.def(&b.ty).collider != Some(0) {
+        return Vec::new();
+    }
+    let fp = gd.footprint(&b.ty, b.rot);
+    if fp.cells.len() as i64 >= fp.w * fp.h {
+        return Vec::new();
+    }
+    let have: std::collections::HashSet<(i64, i64)> = cells_of(gd, b).into_iter().collect();
+    (b.x..b.x + fp.w).flat_map(|x| (b.y..b.y + fp.h).map(move |y| (x, y))).filter(|c| !have.contains(c)).collect()
+}
+
 /// One convex b2PolygonShape of a polygon building's collider (polypieces.rs): its vertices counter-clockwise, each with
 /// the normal of the edge that starts there, in f32 as Box2D holds them ([x, y, normal x, normal y]) and in f64.
 #[derive(Clone, Debug)]
@@ -4521,6 +4599,23 @@ mod tests {
         }
     }
 
+    /// A box collider fills its whole footprint (box_extra_cells): the Exorcist (3x2, a 3x3 placeholder InnerGrid that
+    /// keeps 4 cells) at rot 3 at (9, 8), as in 5 Dec cycles 79 and 80, also has its corners (9, 8) and (9, 10); a full
+    /// box type has none to add, nor does a polygon.
+    #[test]
+    fn box_colliders_fill_their_footprint() {
+        use std::path::PathBuf;
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let Ok(g) = std::fs::read_to_string(repo.join("web/app/src/data/gamedata.json")) else { return };
+        let gd = GameData::from_json_str(&g).unwrap();
+        let b = |ty: &str, x: i64, y: i64, rot: i64| Bld { id: 1, ty: ty.into(), x, y, rot, lvl: 0, state: "kNormal".into(), planned: false };
+        let mut extra = box_extra_cells(&gd, &b("kExorcist", 9, 8, 3));
+        extra.sort();
+        assert_eq!(extra, vec![(9, 8), (9, 10)]);
+        assert!(box_extra_cells(&gd, &b("kIdleStoneMine", 17, 9, 0)).is_empty());
+        assert!(box_extra_cells(&gd, &b("kStoneDomain", 12, 5, 1)).is_empty());
+    }
+
     /// A rotated circle collider's radius (circle_radius32) against the game: the Guild Hall #50 (rot 3, radius 1.125)
     /// of n-20261203-0640, workers 1 and 2's first hits on it. The ball's f32 state before each hit (as the replay has
     /// it, bit-exact to that point) gives the game's outgoing aim bits with the radius 2 ulps up (Unity's lossy scale
@@ -4686,6 +4781,9 @@ mod tests {
                 let p = pack(&field, &crew, None, ce, sm);
                 let fl = FieldOpts { frame_dt: Some(1.0 / 240.0), fps: Some(240.0), frame_jitter: Some(0.0), frame_double: Some(0.0), frame_triple: Some(0.0), ..fo.clone() };
                 let pl = pack(&Field::new(&gd, &l, &st.tiles, &town, None, &fl), &crew, None, ce, sm);
+                // the Fast harvest's frame (1/25 s: two 0.02 s passes a frame; 5 Dec, untested there before)
+                let ff = FieldOpts { frame_dt: Some(fast_frame_dt()), fps: Some(FAST_FRAME_HZ), ..fl.clone() };
+                let pf = pack(&Field::new(&gd, &l, &st.tiles, &town, None, &ff), &crew, None, ce, sm);
                 let (mut a, mut b) = (RunScratch::default(), RunScratch { no_fly: true, ..Default::default() });
                 for k in 0..6u64 {
                     let x = rnd.uniform(xr.0, xr.1);
@@ -4710,6 +4808,13 @@ mod tests {
                     let rf = run_full(&pl, x, cos(t), sin(t), k, false, None, &mut b, None, None);
                     assert_eq!(format!("{re:?}"), format!("{rd:?}"), "{} lazy, launch x {x} at {t}", sp.display());
                     assert_eq!(format!("{re:?}"), format!("{rf:?}"), "{} lazy against no flights, launch x {x} at {t}", sp.display());
+                    let (mut g1, mut g2, mut g3) = (RunScratch::default(), RunScratch { no_lazy: true, ..Default::default() },
+                                                    RunScratch { no_fly: true, ..Default::default() });
+                    let f1 = run_full(&pf, x, cos(t), sin(t), k, false, None, &mut g1, None, None);
+                    let f2 = run_full(&pf, x, cos(t), sin(t), k, false, None, &mut g2, None, None);
+                    let f3 = run_full(&pf, x, cos(t), sin(t), k, false, None, &mut g3, None, None);
+                    assert_eq!(format!("{f1:?}"), format!("{f2:?}"), "{} 25 Hz lazy, launch x {x} at {t}", sp.display());
+                    assert_eq!(format!("{f1:?}"), format!("{f3:?}"), "{} 25 Hz lazy against no flights, launch x {x} at {t}", sp.display());
                 }
                 }
             }
@@ -4723,6 +4828,61 @@ mod tests {
         for v in [0.0, -0.0, 0.5, -0.5, 1.0, -1.0, -1.0000001, 41.999999999, 1e15, -1e15, 1e300, -1e300, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             assert_eq!(ifloor(v), v.floor() as i64, "{v}");
         }
+    }
+
+    /// A box's extra cells (box_extra_cells) in PackBuilder::build and build_ray as in a fresh Field: an Exorcist at rot 3
+    /// put with a Boulder in its corner (as #302 and #5 of 5 Dec cycles 79 and 80) takes the Boulder's cell in both.
+    #[test]
+    fn pack_builder_box_cover() {
+        use crate::layout::{ctx_for, ScoreOpts};
+        use crate::score::build_start;
+        use std::path::PathBuf;
+        use std::sync::Arc;
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let Ok(g) = std::fs::read_to_string(repo.join("web/app/src/data/gamedata.json")) else { return };
+        let gd = Arc::new(GameData::from_json_str(&g).unwrap());
+        let mut tested = 0;
+        for name in ["town-1522", "town-1819", "demo"] {
+            let Ok(sv) = std::fs::read_to_string(repo.join(format!("data/fixtures/bench/{name}.json"))) else { return };
+            let town = Arc::new(Town::from_value(serde_json::from_str(&sv).unwrap()).unwrap());
+            let o = ScoreOpts::default();
+            let ctx = ctx_for(gd.clone(), town.clone(), &o);
+            let st = build_start(&ctx, &o.start_opts()).unwrap();
+            let mut l = st.start.clone();
+            let crew = crew_from_save(&town, &[], None);
+            let fo = FieldOpts { exact_f32: true, ..ctx.field_opts() };
+            let f0 = Field::new(&gd, &l, &st.tiles, &town, None, &fo);
+            let kind_at = |x: i64, y: i64| f0.cells.get(&tkey(x, y)).copied();
+            let ex_at = |x: i64, y: i64| Bld { id: 999_999, ty: "kExorcist".into(), x, y, rot: 3, lvl: 0, state: "kNormal".into(), planned: false };
+            // an Exorcist at rot 3 at (x, y): its own cells free, its corner (x, y + 2) a circle (a Boulder) if one fits
+            let fits = |x: i64, y: i64, circle: bool| {
+                let ex = ex_at(x, y);
+                let own_free = cells_of(&gd, &ex).iter().all(|&(a, b)| kind_at(a, b).is_none());
+                let c = kind_at(x, y + 2);
+                let corner_ok = if circle {
+                    c.is_some_and(|j| j >= 0 && f0.kind[j as usize] == Some(Kind::Circ))
+                } else {
+                    c.is_none() && kind_at(x, y).is_none()
+                };
+                own_free && corner_ok
+            };
+            let spot = [true, false].into_iter().find_map(|circle| {
+                (2..24).flat_map(|x| (2..24).map(move |y| (x, y))).find(|&(x, y)| fits(x, y, circle)).map(|(x, y)| (ex_at(x, y), (x, y + 2)))
+            });
+            let Some((ex, corner)) = spot else { continue };
+            l.push(ex);
+            let (ce, sm) = town_bonuses(&gd, &l, None);
+            let field = Field::new(&gd, &l, &st.tiles, &town, None, &fo);
+            assert_eq!(field.cells.get(&tkey(corner.0, corner.1)).copied(), Some((l.len() - 1) as i32), "{name}");
+            let mut pb = PackBuilder::new(&gd, &field, &l, &crew, ce, sm);
+            let q = pack(&field, &crew, None, ce, sm);
+            assert_eq!(pb.build(&gd, &l).grid, q.grid, "{name}: build");
+            let mut p = q.clone();
+            pb.build_ray(&gd, &l, &mut p);
+            assert_eq!(p.grid, q.grid, "{name}: build_ray");
+            tested += 1;
+        }
+        assert!(tested > 0, "no bench town has room for the Exorcist");
     }
 
     /// PackBuilder in f32 (exact_f32): after every movable building swapped places or turned, build() gives the pack a

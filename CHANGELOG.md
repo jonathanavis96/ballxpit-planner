@@ -4,6 +4,14 @@ Each helper release is a tag `vX.Y.Z` with `ballxpit-helper.exe` and its SHA-256
 [Releases](https://github.com/jonathanavis96/ballxpit-planner/releases) page; the site is deployed from the same code.
 The helper updates itself, so you only ever need the latest. Newest first.
 
+## v0.2.39 (5 Dec 2026)
+
+- Fast harvest: the forecast now matches the game much more closely. Buildings with a box-shaped body (the Exorcist,
+  Unwalled Garden, Disheveled Studio, Glass House, Soup Kitchen and Staff's Quarters) block balls across their whole
+  footprint, as in the game, also where something else stands in one of their empty corners. The layout search uses the
+  same rule.
+- The harvest replay check waits for forced restocks in game time, so it no longer drifts at the Fast harvest's frame.
+
 ## v0.2.38 (5 Dec 2026)
 
 - Find a better layout now ends each search the way the planner ends its own: on the layout it found, it tries who works
