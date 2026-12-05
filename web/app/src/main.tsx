@@ -17,6 +17,9 @@ import './styles/demo.css';
 import { App } from './app';
 import { resumeDemo } from './lib/demo';
 import { repeatEarlyClick } from './lib/earlyClick';
+import { installStaleChunkReload } from './lib/staleChunk';
+// a page opened before a deploy reloads once when the old build's chunks are gone (lib/staleChunk)
+installStaleChunkReload();
 // Buy next runs by itself a moment after a save loads
 void import('./lib/buyStore');
 

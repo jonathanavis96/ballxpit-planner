@@ -9,7 +9,7 @@ import { autoPick, buyAll, buyCtx, ownedText, relaidMoves, rowBuy, sellAll, stac
 import { addEntry, basketClash, groupTitle, landPriced, shortTitle, stockAfter, type BasketEntry } from '../lib/basket';
 import { setDemoStock } from '../lib/autobuyDemo';
 import { nextGives } from '../lib/upgrades';
-import { boughtWords, buyCostText, buyPhaseText, buyTimeText, holdIds, holdOrder, keptText, plainWhy, rankRows, requestKey, shortWhy } from '../lib/buynext';
+import { boughtWords, buyCostText, buyPhaseText, buyTimeText, holdIds, holdOrder, keptText, plainWhy, waitText, rankRows, requestKey, shortWhy } from '../lib/buynext';
 import { autoTry, buyAuto, buyState, currentBuyRequest, ensureBuyNext, rankBy, stopBuyNext } from '../lib/buyStore';
 import { costText, duration, num, num1 } from '../lib/format';
 import { helperJob, helperStatus, map, readyHelper, reducedMotion, town } from '../state';
@@ -59,10 +59,12 @@ function dailyNote(m: MarketAdvice | null | undefined): string | null {
 function MarketTip({ m, stone, onSell }: { m: MarketAdvice; stone: number; onSell: () => void }) {
   const sales = m.sales.filter((s) => s.pays);
   const kept = m.kept ?? [];
+  const waits = m.waits ?? [];
+  const stoneWait = waits.find((w) => w.res === 'kStone' && w.price_now < w.at_price);
   // what the box keeps of the stone for what you buy next and the full plan (buynext.rs market_advice): never sold
   const stoneKeep = Math.min(stone, m.keep?.kStone ?? 0);
   const spare = Math.floor(stone - stoneKeep);
-  if (!sales.length && !kept.length && spare < 1) return null;
+  if (!sales.length && !kept.length && !waits.length && spare < 1) return null;
   const atMax = m.upgrade_first || m.level >= m.max_level;
   const when = m.upgrade_harvests == null ? 'once a harvest hits it' : m.upgrade_harvests === 0 ? 'now' : `in about ${m.upgrade_harvests} harvest${m.upgrade_harvests === 1 ? '' : 's'}`;
   return (
@@ -76,11 +78,13 @@ function MarketTip({ m, stone, onSell }: { m: MarketAdvice; stone: number; onSel
           <li key={s.res}>Sell {num(s.qty)} {RES_NAME[s.res as Res]} in one order: <b class="gain">+{num(atMax ? s.gold_max : s.gold_now)} gold</b> at {num(atMax ? s.price_max : s.price_now)} each (the game prices a whole order at the price before it; keeps {num(s.keep)} for {s.keep_for === 'plan' ? 'your full plan' : 'what you buy next'}; it then sells for {num(s.price_after)})</li>
         ))}
         {kept.map((k) => <li key={`keep:${k.res}`}>{keptText(k)}</li>)}
+        {waits.map((w) => <li key={`wait:${w.res}`}>{waitText(w)}</li>)}
       </ol>
       {spare >= 1 && (
         <p class="buy-sell">
           <button type="button" class="btn btn-s btn-buy" title="Sell the stone your full plan does not need, in the game's own orders (biggest first, each at the price before it). The helper shows the gold before you confirm." onClick={onSell}>{stoneKeep >= 1 ? `Sell ${num(spare)} spare stone` : `Sell all ${num(spare)} stone`}</button>
           {stoneKeep >= 1 && <small> Keeps {num(stoneKeep)} for what you buy next and your full plan.</small>}
+          {stoneWait && <small> The price is {num(stoneWait.price_now)} now; it is back to {num(stoneWait.at_price)} {stoneWait.price_days ? `in about ${num(stoneWait.price_days)} game day${stoneWait.price_days === 1 ? '' : 's'}` : 'soon'}.</small>}
         </p>
       )}
     </div>
@@ -191,6 +195,29 @@ export function BuyNextPanel() {
       note: 'The Market prices each order at the price before it; the biggest orders go first. The gold is the helper\'s count before you confirm.' }]);
   };
   const closeSheet = () => { setBasket([]); setBusy(false); setInfo(false); setAutoGo(false); autoFrom.current = null; };
+  // The basket panel takes its width from the page (styles: body:has(.buy-sheet) .screen), so the rows reflow when it
+  // opens or closes; the row the player pressed (else the first row in view) is kept where it was on screen (the maintainer,
+  // 5 Dec: Buy / Added must not move the page). Measured at the press, put back in the commit that adds or removes it.
+  const sheetOpen = basket.length > 0 || busy || (info && control !== 'ready');
+  const anchor = useRef<{ el: Element; top: number; at: number } | null>(null);
+  useEffect(() => {
+    const mark = (e: Event) => {
+      const t = e.target instanceof Element ? e.target : null;
+      const el = t?.closest('.buy-rank > .buy-row')
+        ?? [...document.querySelectorAll('.buy-rank > .buy-row')].find((r) => r.getBoundingClientRect().top >= 76);
+      anchor.current = el ? { el, top: el.getBoundingClientRect().top, at: Date.now() } : null;
+    };
+    addEventListener('pointerdown', mark, true);
+    addEventListener('keydown', mark, true);
+    return () => { removeEventListener('pointerdown', mark, true); removeEventListener('keydown', mark, true); };
+  }, []);
+  useLayoutEffect(() => {
+    const a = anchor.current;
+    anchor.current = null;
+    if (!a || Date.now() - a.at > 3000 || !a.el.isConnected) return;
+    const d = a.el.getBoundingClientRect().top - a.top;
+    if (Math.abs(d) > 0.5) scrollBy(0, d);
+  }, [sheetOpen]);
   // Buy by itself: once per finished ranking (not one stopped early), with a helper that can buy, nothing else on the
   // sheet and no helper job running: the top row, as autoPick allows it, goes into the basket and the sheet buys it
   // after the helper's own check of the save (the same check and refusals as a press of Buy)
@@ -240,7 +267,7 @@ export function BuyNextPanel() {
       </div>
       {/* the sheet docks at the foot of the window, outside the page's flow (5 Dec: Buy / Added must not move the
           page): a press changes no height above the rows and scrolls nothing */}
-      {(basket.length > 0 || busy || (info && control !== 'ready')) && typeof document !== 'undefined' && createPortal(
+      {sheetOpen && typeof document !== 'undefined' && createPortal(
         <BuySheet key={sheet} h={h} control={control} ask={ask} clash={clash} auto={autoGo && buyAuto.value}
           onRemove={(k) => setBasket(basket.filter((e) => e.key !== k))} onStarted={() => { setBusy(true); setBasket([]); if (autoGo) autoFrom.current = s?.town ?? null; }} onClose={closeSheet} />,
         document.body)}

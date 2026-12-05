@@ -2,7 +2,7 @@
 // stopped reaching the engine when the panel replaced the old list), and a change to it changes the request, so the
 // panel runs again.
 import { describe, expect, it } from 'vitest';
-import { boughtWords, buyCostText, buyNextRequest, buyPhaseText, buyTimeText, goldAt, goldPos, goldRange, holdIds, holdOrder, keptText, layoutChange, noIncomeWhy, plainWhy, rankRows, requestKey, runGold, shortWhy, trapText, upgradeLines } from './buynext';
+import { boughtWords, buyCostText, buyNextRequest, buyPhaseText, buyTimeText, goldAt, goldPos, goldRange, holdIds, holdOrder, keptText, layoutChange, waitText, noIncomeWhy, plainWhy, rankRows, requestKey, runGold, shortWhy, trapText, upgradeLines } from './buynext';
 import type { MapInfo } from '../engine/types';
 
 const t = { num_harvests: 40, stats: { PlayTime: 36000 } };
@@ -165,5 +165,16 @@ describe('the Market box keeps what the full plan buys back (5 Dec: 13,000 wheat
   it('names a part kept', () => {
     expect(keptText({ res: 'kStone', have: 17850, keep: 6959, plan_needs: 16370, buy: 180, sell: 7, gold_buys: false }))
       .toBe('Keep 6,959 stone: your full plan still needs 16,370 more than you have (it sells for 7).');
+  });
+});
+
+describe('the Market box says when to sell a surplus (stockpile, one big order when the price is back: 5 Dec)', () => {
+  const w = { res: 'kStone', size: 10000, at_price: 25, price_now: 7, spare: 10891, price_days: 3, stock_days: 0, days: 3, hours: 2.6, per_unit: 27.02, every_days: 8.6, share: 1 };
+  it('waits for the price', () => {
+    expect(waitText(w)).toBe('Sell 10,000 stone in one order when its price is back to 25 (7 now): in about 3 game days (about 2.6 h of play). Each unit then brings 27 gold.');
+  });
+  it('waits for the stock', () => {
+    expect(waitText({ ...w, price_now: 40, spare: 4000, stock_days: 6, days: 6, hours: 5.2 }))
+      .toBe('Sell 10,000 stone in one order when its price is back to 25 and you have 10,000 spare (4,000 now): in about 6 game days (about 5.2 h of play). Each unit then brings 27 gold.');
   });
 });

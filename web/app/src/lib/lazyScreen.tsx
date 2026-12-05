@@ -2,6 +2,7 @@
 // as soon as a save (or the sample town) starts loading (preloadScreens), so it is there before the sheet is shown.
 import type { FunctionComponent } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
+import { freshImport } from './staleChunk';
 
 export interface LazyScreen extends FunctionComponent { preload(): Promise<unknown> }
 
@@ -11,7 +12,7 @@ export function lazyScreen<M>(load: () => Promise<M>, pick: (m: M) => FunctionCo
   let C: FunctionComponent | null = null;
   let p: Promise<unknown> | null = null;
   const preload = () => {
-    p ??= load().then((m) => { C = pick(m); });
+    p ??= freshImport(load).then((m) => { C = pick(m); });
     // a chunk that did not arrive (offline, or a new version of the site went live meanwhile) is asked for again
     p.catch(() => { p = null; });
     return p;

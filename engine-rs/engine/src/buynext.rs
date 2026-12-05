@@ -1071,9 +1071,10 @@ impl Fixed {
             ..Default::default()
         };
         ctx_opts.rules.value_basis = Some(opts.values.clone());
-        // a unit sells at what selling the town's daily income pays, day after day (economy::market_sustained), not at
-        // the next unit's price: one order of 10,000 stone drops it from 40 to 1 (4 Dec, director)
-        ctx_opts.rules.market_basis = Some("sustained".into());
+        // a surplus unit is worth what it brings stockpiled and sold in one big order whenever the price is back
+        // (economy::market_cycle; 5 Dec, director: "stone is worth far more than 3.8-8.1"), not the next unit's price
+        // (one order of 10,000 stone drops it from 40 to 1) nor day-by-day sales at the depressed price
+        ctx_opts.rules.market_basis = Some("cycle".into());
         ctx_opts.rules.trap_bounces = Some(opts.trap_bounces);
         ctx_opts.rules.harvests_per_day = opts.harvests_per_day;
         if opts.dead_penalty.is_some() {
@@ -6086,16 +6087,46 @@ fn market_advice(g: &G, now: &State, town: &Town) -> Option<Value> {
     let at_max = upgrade_first || ups.is_empty();
     for sale in sales.iter_mut() {
         let (p, a) = if at_max { (sale["price_max"].clone(), sale["after_max"].clone()) } else { (sale["price_now"].clone(), sale["after_now"].clone()) };
-        let pays = p.as_f64().unwrap_or(0.0) >= sale["worth"].as_f64().unwrap_or(f64::INFINITY);
+        // with the best stockpile-and-sell policy known (market_cycle): a sale pays when the price is back to its
+        // threshold; otherwise when a unit sells for at least what it is worth
+        let at = sale["res"].as_str().and_then(|r| why.market_cycles.get(r)).map(|c| c.at_price as f64);
+        let pays = p.as_f64().unwrap_or(0.0) >= at.unwrap_or_else(|| sale["worth"].as_f64().unwrap_or(f64::INFINITY));
         let o = sale.as_object_mut().unwrap();
         o.insert("pays".into(), json!(pays));
         o.insert("price_after".into(), a);
+    }
+    // the best play for a surplus (market_cycle): one big order when the price is back to its threshold. When it is not
+    // back yet, or the spare stock is short of the order, say when (5 Dec, director: "Sell all your stone when it is
+    // back to 40 (in about N game days)" instead of selling now at a low price)
+    let hpd_now = g.opts.rules.harvests_per_day.filter(|h| h.is_finite() && *h > 0.0).or_else(|| crate::economy::harvests_per_day(town));
+    let mut waits = Vec::new();
+    for (r, c) in &why.market_cycles {
+        let have = town.resources.get(r).copied().unwrap_or(0.0);
+        let spare = (have - keeps.get(r).and_then(|x| x.as_f64()).unwrap_or(0.0)).max(0.0).floor();
+        let lv = if at_max { MARKET_MAX_LVL } else { lvl };
+        let sold = sold_of(r);
+        let days = crate::economy::market_days_until(r, lv, sold, c.at_price);
+        if spare < 1.0 || plan_of(g).is_some_and(|p| p.pooled.iter().any(|x| x == r)) {
+            continue; // nothing spare: what you buy next and the plan keep it all (gold buys it for the plan: never sold)
+        }
+        if days == Some(0) && spare >= c.size as f64 {
+            continue; // a sale above says it: the price is back and the stock holds the order
+        }
+        let daily = why.market_daily.get(r).map(|x| x.0).unwrap_or(0.0);
+        // game days until the spare stock holds one order at the town's income
+        let stock_days = if spare >= c.size as f64 { 0.0 } else if daily > 0.0 { ((c.size as f64 - spare) / daily).ceil() } else { f64::INFINITY };
+        let wait_days = days.map(|d| (d as f64).max(stock_days));
+        waits.push(json!({"res": r, "size": c.size, "at_price": c.at_price, "price_now": market_price(r, lv, sold), "spare": spare,
+                          "price_days": days, "stock_days": if stock_days.is_finite() { json!(stock_days) } else { Value::Null },
+                          "days": wait_days.filter(|d| d.is_finite()),
+                          "hours": match (wait_days, hpd_now) { (Some(d), Some(h)) if d.is_finite() && g.hph > 0.0 => json!(d * h / g.hph), _ => Value::Null },
+                          "per_unit": c.per_unit, "every_days": if c.every_days.is_finite() { json!(c.every_days) } else { Value::Null }, "share": c.share}));
     }
     Some(json!({"level": lvl, "max_level": MARKET_MAX_LVL, "id": mkt.id, "upgrades": ups, "upgrade_gold": up_gold,
                 "upgrade_bp": up_bp, "hits_per_harvest": hits,
                 "upgrade_harvests": if up_bp == 0.0 { json!(0) } else if hits > 0.0 { json!((up_bp / hits).ceil()) } else { Value::Null },
                 "upgrade_first": upgrade_first, "upgrade_adds": extra,
-                "gold_by": why.gold_by, "sales": sales, "kept": kept, "keep": keeps,
+                "gold_by": why.gold_by, "sales": sales, "kept": kept, "keep": keeps, "waits": waits,
                 // what a unit is counted as (economy::market_sustained): the town's income a day and the day's orders
                 "harvests_a_day": g.opts.rules.harvests_per_day.filter(|h| h.is_finite() && *h > 0.0).or_else(|| crate::economy::harvests_per_day(town)),
                 "harvests_a_day_from": if g.opts.rules.harvests_per_day.filter(|h| h.is_finite() && *h > 0.0).is_some() { "recent" } else { "lifetime" },
@@ -6700,6 +6731,9 @@ pub fn market_lines(out: &BuyNextOut) -> Vec<String> {
     for k in m["kept"].as_array().into_iter().flatten() {
         lines.push(kept_line(k));
     }
+    for w in m["waits"].as_array().into_iter().flatten() {
+        lines.push(wait_line(w));
+    }
     if first && !lines.is_empty() {
         let h = match m["upgrade_harvests"].as_f64() {
             Some(n) => format!("about {} harvest{}", js_num(n), if n != 1.0 { "s" } else { "" }),
@@ -6736,6 +6770,30 @@ fn kept_line(k: &Value) -> String {
             _ => String::new(),
         },
         js_num(k["sell"].as_f64().unwrap_or(0.0))
+    )
+}
+
+/// The best way to sell a surplus when it is not now (market_advice "waits"): "Market: sell 10000 stone in one order
+/// when its price is back to 25 (7 now): in about 3 game days (about 2.6 h of play). Each unit then brings 27 gold."
+fn wait_line(w: &Value) -> String {
+    let r = rname(w["res"].as_str().unwrap_or("")).to_lowercase();
+    let size = js_num(w["size"].as_f64().unwrap_or(0.0));
+    let when = match (w["days"].as_f64(), w["hours"].as_f64()) {
+        (Some(d), Some(h)) => format!("in about {} game day{} (about {} h of play)", js_num(d), if d != 1.0 { "s" } else { "" }, py_fmt_f(h, 1)),
+        (Some(d), None) => format!("in about {} game day{}", js_num(d), if d != 1.0 { "s" } else { "" }),
+        _ => "not at this income".to_string(),
+    };
+    let (at, now) = (w["at_price"].as_f64().unwrap_or(0.0), w["price_now"].as_f64().unwrap_or(0.0));
+    let spare = w["spare"].as_f64().unwrap_or(0.0);
+    format!(
+        "Market: sell {} {} in one order when its price is back to {}{}{}: {}. Each unit then brings {} gold.",
+        size,
+        r,
+        js_num(at),
+        if now < at { format!(" ({} now)", js_num(now)) } else { String::new() },
+        if spare < w["size"].as_f64().unwrap_or(0.0) { format!(" and you have {} spare ({} now)", size, js_num(spare)) } else { String::new() },
+        when,
+        py_fmt_f(w["per_unit"].as_f64().unwrap_or(0.0), 1)
     )
 }
 

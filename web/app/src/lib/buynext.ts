@@ -3,7 +3,7 @@
 // (null: the save's average, total gold ever / battles), which sets the gold income behind affordability and order.
 import type { AimMode, BuyNextProgress, BuyNextRequest, EconInfo } from '../engine/types';
 import type { BuyRow, Cost, Layout, MapInfo, Res, Town, UpgradeRow, WorldLaunch } from '../engine/types';
-import type { BuyNextOut, MarketKept } from '../engine/engine-types';
+import type { BuyNextOut, MarketKept, MarketWait } from '../engine/engine-types';
 import { buildingWords } from './place';
 import { bdef, RES_NAME } from './appdata';
 import { costText, num, num1 } from './format';
@@ -219,4 +219,17 @@ export function keptText(k: MarketKept): string {
   const what = all ? `all your ${RES_NAME[k.res as Res]}` : `${num(k.keep)} ${RES_NAME[k.res as Res]}`;
   const buys = k.gold_buys && k.buy != null ? `, and gold buys it at ${num(k.buy)} each. Selling it at ${num(k.sell)} would cost you` : ` (it sells for ${num(k.sell)})`;
   return `Keep ${what}: your full plan still needs ${num(k.plan_needs)} more than you have${buys}.`;
+}
+
+/** The best way to sell a surplus when it is not now (MarketWait; director, 5 Dec: stockpile and sell in one big order
+ *  when the price is back): "Sell 10,000 stone in one order when its price is back to 25 (7 now): in about 3 game days
+ *  (about 2.6 h of play). Each unit then brings 27 gold." */
+export function waitText(w: MarketWait): string {
+  const res = RES_NAME[w.res as Res];
+  const short = w.spare < w.size ? ` and you have ${num(w.size)} spare (${num(w.spare)} now)` : '';
+  const when = w.days == null ? 'not at this income'
+    : w.days === 0 ? 'now'
+    : `in about ${num(w.days)} game day${w.days === 1 ? '' : 's'}${w.hours != null ? ` (about ${num1(w.hours)} h of play)` : ''}`;
+  const price = w.price_now < w.at_price ? ` (${num(w.price_now)} now)` : '';
+  return `Sell ${num(w.size)} ${res} in one order when its price is back to ${num(w.at_price)}${price}${short}: ${when}. Each unit then brings ${num1(w.per_unit)} gold.`;
 }

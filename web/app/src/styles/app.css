@@ -1108,32 +1108,47 @@ span.guide-tag { font: 600 var(--t-xs) / 1 var(--f-label); color: var(--gold-2);
 .buy-auto { display: inline-flex; align-items: center; gap: 6px; color: var(--bone-2); font: 700 var(--t-s) / 1 var(--f-label); cursor: pointer; white-space: nowrap; }
 .buy-auto:has(input:checked) { color: var(--gold-2); }
 .buy-all-n { display: inline-grid; place-items: center; min-width: 1.5em; height: 1.5em; padding: 0 4px; border-radius: 999px; background: rgba(0, 0, 0, 0.22); font-size: var(--t-xs); }
-/* docked at the foot of the window, outside the page's flow (portalled to body): adding or removing a row moves nothing */
-.buy-sheet { position: fixed; z-index: 45; left: 50%; bottom: 12px; transform: translateX(-50%); width: min(980px, calc(100vw - 24px));
-  max-height: min(55vh, 560px); overflow: auto; overscroll-behavior: contain; margin: 0;
+/* the basket: a shopping-cart panel docked on the right, below the top bar, outside the page's flow (portalled to body;
+   5 Dec: the sheet over the list hid it). The page keeps room for it, so the list stays in view and usable;
+   the panel scrolls on its own, with the cost and the answer at its foot. A drawer at the foot of a narrow screen. */
+:root { --cart-w: min(400px, 34vw); }
+.buy-sheet { position: fixed; z-index: 45; top: 76px; right: 12px; bottom: 12px; width: var(--cart-w); margin: 0; padding: 0;
+  display: flex; flex-direction: column; overflow: hidden; overscroll-behavior: contain;
   background: linear-gradient(rgba(233, 184, 75, 0.07), rgba(233, 184, 75, 0.07)), var(--pit-1);
-  box-shadow: 0 -6px 40px rgba(0, 0, 0, 0.6), 0 14px 40px rgba(0, 0, 0, 0.45); }
-.buy-sheet h3 { margin: 0 2.5em var(--s2) 0; }
+  box-shadow: -6px 0 32px rgba(0, 0, 0, 0.5); }
+@media (min-width: 901px) { body:has(.buy-sheet) .screen { padding-right: calc(var(--cart-w) + 24px); } }
+.buy-sheet-fold { display: none; }
+.buy-sheet > .gc-info { padding: var(--s4); overflow: auto; }
+.buy-sheet h3 { margin: 0 2.5em var(--s2) 0; font-size: var(--t-m, 1rem); display: flex; align-items: center; gap: 6px; }
 .buy-sheet-x { position: absolute; top: 8px; right: 8px; }
-/* the top as the maintainer drew it (4 Dec): what and Before / After, the cost beside it, the answer on the right */
-.buy-sheet-head { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: var(--s3); align-items: start; margin: 0 0 var(--s3); }
-.buy-sheet-head h3 { margin: 0 0 4px; font-size: var(--t-m, 1rem); }
+.buy-sheet-top { position: relative; padding: var(--s3) var(--s4) var(--s2); border-bottom: 1px solid var(--seam); max-height: 40%; overflow: auto; flex: none; }
+.buy-sheet-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: var(--s3) var(--s4) 0; }
+.buy-sheet-foot { flex: none; display: flex; flex-direction: column; gap: var(--s2); padding: var(--s3) var(--s4); border-top: 1px solid var(--seam); background: var(--pit-1); }
+.buy-sheet-job { padding-top: var(--s5); padding-bottom: var(--s4); }
+.buy-sheet-err { margin: 0; padding: 0 var(--s4) var(--s3); flex: none; }
 .buy-sheet-what { min-width: 0; }
-.buy-sheet-what .hn-why { margin: 4px 0 0; }
+.buy-sheet .hn-why { margin: 4px 0 0; }
 .buy-sheet-entries { list-style: none; margin: 0 0 4px; padding: 0; display: flex; flex-direction: column; gap: 2px; }
-.buy-sheet-entries li { display: flex; align-items: center; gap: 6px; font: 600 var(--t-s) / 1.3 var(--f-label); color: var(--bone); }
+.buy-sheet-entries li { display: flex; align-items: center; justify-content: space-between; gap: 6px; font: 600 var(--t-s) / 1.3 var(--f-label); color: var(--bone); }
 .buy-sheet-rm { width: 22px; height: 22px; min-width: 22px; padding: 0; opacity: 0.75; }
 .buy-sheet-rm:hover, .buy-sheet-rm:focus-visible { opacity: 1; }
 .buy-sheet-stock { margin: 0; display: flex; flex-direction: column; font-size: var(--t-s); line-height: 1.4; font-variant-numeric: tabular-nums; }
-.buy-sheet-total { margin: 0; padding: 6px 10px; background: var(--pit-0); border: 1px solid var(--seam); border-radius: 4px; font-size: var(--t-s); max-width: 22em; }
+.buy-sheet-total { margin: 0; padding: 6px 10px; background: var(--pit-0); border: 1px solid var(--seam); border-radius: 4px; font-size: var(--t-s); }
 .buy-sheet-total b { color: var(--gold-2); }
 .buy-sheet-acts { display: flex; gap: var(--s2); }
+.buy-sheet-acts .btn-primary { flex: 1; }
 .buy-sheet-notes { margin: 0 0 var(--s2); font-size: var(--t-s); }
 .btn-added { border-color: var(--gold); color: var(--gold-2); }
-@media (max-width: 720px) {
-  .buy-sheet-head { grid-template-columns: minmax(0, 1fr); }
-  .buy-sheet-total { max-width: none; }
-  .buy-sheet-acts .btn { flex: 1; }
+@media (max-width: 900px) {
+  :root { --cart-h: min(62vh, 560px); --cart-fold: 112px; }
+  .buy-sheet { top: auto; left: 0; right: 0; bottom: 0; width: auto; max-height: var(--cart-h); border-radius: var(--radius) var(--radius) 0 0;
+    box-shadow: 0 -6px 32px rgba(0, 0, 0, 0.55); }
+  /* folded: only the foot, and the page keeps room for it below its last row (nothing above moves) */
+  body:has(.buy-sheet) .screen { padding-bottom: calc(var(--cart-fold) + 16px); }
+  .buy-sheet:not(.is-open) .buy-sheet-top, .buy-sheet:not(.is-open) .buy-sheet-body { display: none; }
+  .buy-sheet-top { max-height: 30%; }
+  .buy-sheet-fold { display: inline-flex; align-items: center; gap: 4px; }
+  .buy-sheet-acts .btn-primary { flex: 1; }
 }
 .buy-sheet-list { margin: 0 0 var(--s3); padding: 0; list-style: none; counter-reset: bs; display: flex; flex-direction: column; gap: 4px; }
 .buy-sheet-list li { counter-increment: bs; display: grid; grid-template-columns: 1.8em minmax(0, 1fr) auto; gap: var(--s3); align-items: baseline; padding: 6px 10px; background: var(--pit-0); border: 1px solid var(--seam); border-radius: 4px; font-size: var(--t-s); }

@@ -26,6 +26,7 @@ import type { FoundLayout, HandRate, MoveOrder } from './types';
 import { KEEP_BEST, PlanRefused } from './types';
 import { upgradeRows } from '../lib/upgrades';
 import { signal } from '@preact/signals';
+import { freshImport, isStaleChunk, reloadOnce } from '../lib/staleChunk';
 
 /** The footer's "Engine: ..." text. */
 export const engineName = signal('engine-rs (Rust, WebAssembly) in this browser');
@@ -34,7 +35,7 @@ export const engineName = signal('engine-rs (Rust, WebAssembly) in this browser'
  *  starts, so the first screen does not wait for it. The workers import their own copy (engine.worker.ts 'init'). */
 let gamedataP: Promise<unknown> | null = null;
 function gamedata(): Promise<unknown> {
-  gamedataP ??= import('../data/gamedata.json').then((m) => m.default);
+  gamedataP ??= freshImport(() => import('../data/gamedata.json')).then((m) => m.default);
   gamedataP.catch(() => { gamedataP = null; });
   return gamedataP;
 }
@@ -42,7 +43,7 @@ function gamedata(): Promise<unknown> {
 /** The engine on the page, for the save writer (loaded on first use: its own chunk and .wasm file). */
 let pageEngine: Promise<Engine> | null = null;
 function writer(): Promise<Engine> {
-  pageEngine ??= Promise.all([import('@ballxpit/engine-wasm'), gamedata()]).then(([m, gd]) => m.loadEngine(gd));
+  pageEngine ??= Promise.all([freshImport(() => import('@ballxpit/engine-wasm')), gamedata()]).then(([m, gd]) => m.loadEngine(gd));
   pageEngine.catch(() => { pageEngine = null; });
   return pageEngine;
 }
@@ -63,7 +64,11 @@ class EngineWorker {
       if (r.progress !== undefined) { p.progress?.(r.progress); return; }
       this.wait.delete(r.id);
       if (r.ok) p.res(r.value);
-      else p.rej(new Error(r.error ?? 'engine error'));
+      else {
+        // a worker that could not load its own chunks (a deploy since the page opened): reload once for the new build
+        if (isStaleChunk(r.error)) reloadOnce();
+        p.rej(new Error(r.error ?? 'engine error'));
+      }
     };
     this.w.onerror = (e) => this.fail(new Error(e.message || 'The engine worker failed.'));
   }

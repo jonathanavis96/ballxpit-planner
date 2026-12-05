@@ -1,5 +1,6 @@
-// The buy sheet as the maintainer drew it (4 Dec): the title(s) in short form, the cost box beside them, Yes, buy all N and
-// Not now at the top, then the numbered steps; no backup sentence, no long "Checked on your save" line.
+// The buy sheet: the title(s) in short form at the top, the numbered steps, then the cost and Yes, buy all N / Not now at
+// its foot (a shopping-cart panel on the right, the maintainer 5 Dec; it was the top of a sheet over the list, 4 Dec); no backup
+// sentence, no long "Checked on your save" line.
 import { describe, expect, it } from 'vitest';
 import { h } from 'preact';
 import { renderToString } from 'preact-render-to-string';
@@ -20,13 +21,14 @@ const sheet = (entries: BasketEntry[], clash: string | null = null) => {
 };
 
 describe('the buy sheet', () => {
-  it('one row: its short title, the cost box, Yes, buy all N and Not now, then the steps', () => {
+  it('one row: its short title, the steps, then the cost box, Yes, buy all N and Not now at the foot', () => {
     const s = sheet([swap]);
     expect(s).toContain("Swap 1/9 Forests (lvl 3) in Lumberyard's reach for 4 Grand Trees (lvl 1)");
     expect(s).toMatch(/Costs <b>250 gold, 4 wood, less a refund of 12 wheat<\/b>/);
     expect(s).toContain('Yes, buy all 5');
     expect(s).toContain('Not now');
-    expect(s.indexOf('Yes, buy all 5')).toBeLessThan(s.indexOf('buy-sheet-list'));
+    expect(s.indexOf('buy-sheet-list')).toBeLessThan(s.indexOf('buy-sheet-foot'));
+    expect(s.indexOf('buy-sheet-foot')).toBeLessThan(s.indexOf('Yes, buy all 5'));
     expect(s).toContain('Take down Forest #6: refund 350 gold, 12 wheat');
     expect(s).not.toContain('backs up your save');
     expect(s).not.toContain('Checked on your save');

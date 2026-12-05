@@ -133,8 +133,10 @@ pub struct EconOpts {
     pub market: String,
     /// Share of the next unit's sell price the floor uses.
     pub market_sell_share: f64,
-    /// The price the floor uses: "next" (what the next unit sells for, the save's MarketResources) or "sustained" (what
-    /// selling the town's daily income pays a unit, day after day: market_sustained; Buy next's, 4 Dec).
+    /// The price the floor uses: "cycle" (the default, 5 Dec: what a unit brings stockpiled and sold in one big order
+    /// whenever the price is back: market_cycle; Buy next and the search), "next" (what the next unit sells for, the
+    /// save's MarketResources) or "sustained" (what selling the town's daily income pays a unit, day after day:
+    /// market_sustained; Buy next's from 4 Dec to 5 Dec).
     pub market_basis: String,
     /// Harvests a game day for the "sustained" Market price (None: the save's lifetime NumHarvests / CurDay). The caller
     /// measures recent play from the player's saves (recent_harvests_per_day), 4 Dec director.
@@ -237,7 +239,7 @@ impl Default for EconOpts {
             frag_penalty: 0.0,
             market: "save".into(),
             market_sell_share: 1.0,
-            market_basis: "next".into(),
+            market_basis: "cycle".into(),
             harvests_per_day: None,
             value_basis: "next".into(),
             plan_p: 4.0,
@@ -1375,6 +1377,8 @@ pub struct ValuesWhy {
     /// market_basis "sustained": {resource: (units a day the town makes, the day's orders that pay the most for them)}
     /// behind market_sell (empty otherwise).
     pub market_daily: IndexMap<String, (f64, Vec<i64>)>,
+    /// market_basis "cycle": {resource: the best stockpile-and-sell policy behind market_sell} (empty otherwise).
+    pub market_cycles: IndexMap<String, MarketCycle>,
     /// value_basis "plan": the full plan the values were weighed on (None otherwise, or when nothing is left to plan).
     pub plan: Option<PlanInfo>,
 }
@@ -1863,6 +1867,102 @@ pub fn market_sustained(rt: &str, lvl: i64, daily: f64) -> Option<(f64, Vec<i64>
     Some((best.0 / daily, best.1))
 }
 
+/// How a surplus resource is best sold at the Market (market_cycle): one order of `size` units each time the price is
+/// back to `at_price` or more, from a stock of what the town makes (`daily` units a game day).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MarketCycle {
+    /// Gold a unit of the income brings, in the long run (units never sold count as nothing).
+    pub per_unit: f64,
+    pub size: i64,
+    pub at_price: i64,
+    /// Share of the income sold (below 1: the stock grows; the Market cannot take more at that price).
+    pub share: f64,
+    /// Game days between sales, on average.
+    pub every_days: f64,
+}
+
+/// Game days MARKET_CYCLE simulates, and the first of them it measures from (the stock and the sold count settled).
+pub const MARKET_CYCLE_DAYS: usize = 600;
+pub const MARKET_CYCLE_WARM: usize = 300;
+/// Orders a game day the policies may place at most (a player clicks a few; it also bounds the work for a huge income).
+pub const MARKET_CYCLE_ORDERS_A_DAY: usize = 20;
+
+/// What a unit of surplus `rt` is worth sold the best way at a Market of shown level `lvl` with the town making `daily`
+/// units a game day (the maintainer via the director, 5 Dec: "stone is worth far more than 3.8-8.1"). The game prices a whole
+/// order at the price before it (MarketUI.SelectItem) and the units sold halve each game day (BuildingMgr.PassDay:
+/// MarketResources /= 2), so the best play is to stockpile and sell in one big order when the price is back near its top.
+/// Every policy "sell one order of S units (a MarketUI size) whenever the stock holds S and the price is at least T"
+/// is run day by day (the day's income in, the sales, then the halving) for MARKET_CYCLE_DAYS game days; the one that
+/// brings the most gold a unit of income in the settled part (from MARKET_CYCLE_WARM) gives the value (ties: the
+/// bigger order, then the higher price).
+/// None below one unit a game day or without a price.
+pub fn market_cycle(rt: &str, lvl: i64, daily: f64) -> Option<MarketCycle> {
+    if !(daily >= 1.0) || !daily.is_finite() {
+        return None;
+    }
+    let top = market_price(rt, lvl, 0.0);
+    if top < 1 {
+        return None;
+    }
+    let mut best: Option<MarketCycle> = None;
+    for &size in MARKET_ORDERS.iter().rev() {
+        for t in (1..=top).rev() {
+            let (mut stock, mut sold) = (0.0_f64, 0_i64);
+            let (mut gold, mut units, mut sales) = (0.0, 0.0, 0usize);
+            let mut stock_warm = 0.0;
+            for day in 0..MARKET_CYCLE_DAYS {
+                if day == MARKET_CYCLE_WARM {
+                    stock_warm = stock;
+                }
+                stock += daily;
+                let mut orders = 0;
+                while stock >= size as f64 && orders < MARKET_CYCLE_ORDERS_A_DAY {
+                    orders += 1;
+                    let p = market_price(rt, lvl, sold as f64);
+                    if p < t {
+                        break;
+                    }
+                    if day >= MARKET_CYCLE_WARM {
+                        gold += (p * size) as f64;
+                        units += size as f64;
+                        sales += 1;
+                    }
+                    stock -= size as f64;
+                    sold += size;
+                }
+                sold /= 2;
+            }
+            let n = (MARKET_CYCLE_DAYS - MARKET_CYCLE_WARM) as f64;
+            if units <= 0.0 {
+                continue;
+            }
+            // the average price of what is sold x the share of the income sold in the long run: all of it while the stock
+            // stays within one order (a window of whole sale periods or not), else what the growing stock leaves
+            let grew = stock - stock_warm;
+            let share = if grew <= size as f64 { 1.0 } else { units / (units + grew) };
+            let per_unit = gold / units * share;
+            if best.as_ref().map(|b| per_unit > b.per_unit + 1e-12).unwrap_or(true) {
+                best = Some(MarketCycle { per_unit, size, at_price: t, share, every_days: size as f64 / daily / share });
+            }
+        }
+    }
+    best
+}
+
+/// Game days until the units sold (MarketResources) halve enough that `rt` sells for at least `at_price` again (0: it
+/// does now; None: never, a price above the top).
+pub fn market_days_until(rt: &str, lvl: i64, sold: f64, at_price: i64) -> Option<u32> {
+    let mut s = sold.max(0.0) as i64;
+    for d in 0..64 {
+        if market_price(rt, lvl, s as f64) >= at_price {
+            return Some(d);
+        }
+        s /= 2;
+    }
+    None
+}
+
+
 /// No arbitrage at the Market (shown level lvl): gold buys a unit of r for its buy price (GetBuyCost) and a unit sells
 /// for `sell[r]` (GetSellCost x market_sell_share), so V[r] / V[gold] must lie between them. First V[gold] rises to
 /// the most any resource is worth per gold of its buy price (gold that buys a short resource is worth what it buys),
@@ -1966,6 +2066,22 @@ pub fn derive_values(gd: &GameData, town: &Town, rates: &IndexMap<String, f64>, 
     let sold = town.raw.get("market_resources").unwrap_or(&null);
     let mut market_sell = market_sell(market_lvl, opts, sold);
     let mut market_daily = IndexMap::new();
+    let mut market_cycles = IndexMap::new();
+    if let (Some(lvl), "cycle") = (market_lvl, opts.market_basis.as_str()) {
+        // stockpile and sell in one big order when the price is back (market_cycle), the town's income a game day as
+        // for "sustained" below; without harvests a game day, the next unit's price (the floor as "next")
+        let hpd = opts.harvests_per_day.or_else(|| harvests_per_day(town));
+        if let (Some(h), true) = (hpd, opts.harvests_per_hour > 0.0) {
+            for row in rows.iter().filter(|r| MARKET_SELLABLE.contains(&r.res.as_str())) {
+                let daily = row.income_h / opts.harvests_per_hour * h;
+                if let Some(c) = market_cycle(&row.res, lvl, daily) {
+                    market_sell.insert(row.res.clone(), c.per_unit * opts.market_sell_share);
+                    market_daily.insert(row.res.clone(), (daily, vec![c.size]));
+                    market_cycles.insert(row.res.clone(), c);
+                }
+            }
+        }
+    }
     if let (Some(lvl), "sustained") = (market_lvl, opts.market_basis.as_str()) {
         // the income a game day: a harvest's (rows' income_h / harvests_per_hour) x the save's harvests a game day
         // (NumHarvests / CurDay). The price recovers only when a game day passes (BuildingMgr.PassDay, VA 0x1804BAD90:
@@ -1990,7 +2106,7 @@ pub fn derive_values(gd: &GameData, town: &Town, rates: &IndexMap<String, f64>, 
         v.insert(k.clone(), *x);
     }
     let goal_weight = if gk.is_empty() { 1.0 } else { opts.goal_weight };
-    (v, ValuesWhy { rows, items, run_gold_h, goal: opts.goal, goal_weight, market_lvl, market_sell, raised, gold_by, market_daily, plan })
+    (v, ValuesWhy { rows, items, run_gold_h, goal: opts.goal, goal_weight, market_lvl, market_sell, raised, gold_by, market_daily, market_cycles, plan })
 }
 
 /// economy.site_shortfall: build first (opts site_min_bp > 0): (shortfall, sites short) of one stage's simulated
@@ -2278,6 +2394,45 @@ mod market_tests {
         let mut v = vals([0.065, 38.0, 47.0, 1.6]);
         assert_eq!(market_bounds(&mut v, None, &IndexMap::new()), (None, vec![]));
         assert_eq!(v["kGold"], 0.065);
+    }
+
+    #[test]
+    fn a_surplus_is_worth_its_best_stockpile_and_sell_cycle() {
+        // 5 Dec (director): stockpile and sell in one big order when the price is back; stone at a level-3 Market
+        // (top 40). A small income waits for the full price: every unit brings 40
+        let c = market_cycle("kStone", 3, 200.0).unwrap();
+        assert_eq!((c.per_unit, c.size, c.at_price), (40.0, 10000, 40));
+        assert!((c.share - 1.0).abs() < 0.01 && c.every_days > 40.0, "{c:?}");
+        // his income (~1,160 stone a game day, 5 Dec): about 27 a unit, far above selling the day's income at the
+        // depressed price (market_sustained) and never above the top price
+        let daily = 1161.0;
+        let c = market_cycle("kStone", 3, daily).unwrap();
+        let (sus, _) = market_sustained("kStone", 3, daily).unwrap();
+        assert!(c.per_unit > 2.0 * sus && c.per_unit > 20.0 && c.per_unit <= 40.0, "cycle {c:?}, sustained {sus}");
+        assert_eq!(c.size, 10000);
+        // more income never makes a unit worth more (the Market takes the same orders)
+        let mut last = f64::INFINITY;
+        for d in [50.0, 200.0, 600.0, 1161.0, 2000.0, 3000.0, 6000.0] {
+            let x = market_cycle("kStone", 3, d).unwrap().per_unit;
+            assert!(x <= last + 1e-9, "{d}: {x} after {last}");
+            last = x;
+        }
+        assert!(market_cycle("kStone", 3, 0.5).is_none());
+        // wheat's top at level 3 is 4 (GetSellCost x 20)
+        assert!(market_cycle("kWheat", 3, 1000.0).unwrap().per_unit <= 4.0);
+    }
+
+    #[test]
+    fn the_price_comes_back_as_the_sold_count_halves() {
+        // after one order of 10,000 stone the price is 1; each game day halves the count: back to 25 when it is at most
+        // 39 (10,000 / 2^8), to the full 40 at 1 (13 days)
+        assert_eq!(market_price("kStone", 3, 10000.0), 1);
+        assert_eq!(market_days_until("kStone", 3, 0.0, 40), Some(0));
+        let d25 = market_days_until("kStone", 3, 10000.0, 25).unwrap();
+        assert!(market_price("kStone", 3, (10000 >> d25) as f64) >= 25 && market_price("kStone", 3, (10000 >> (d25 - 1)) as f64) < 25);
+        let d40 = market_days_until("kStone", 3, 10000.0, 40).unwrap();
+        assert_eq!(d40, 13, "10,000 >> 13 = 1: the full price");
+        assert_eq!(market_days_until("kStone", 3, 0.0, 41), None);
     }
 
     #[test]

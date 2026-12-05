@@ -46,6 +46,9 @@ export function BuySheet({ h, control, ask: live, clash, auto = false, onRemove,
   const [check, setCheck] = useState<BuyCheck | null>(null);
   const [checkErr, setCheckErr] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  // on a narrow screen the basket is a drawer that starts folded to its foot (the cost and the answer), so the rows above
+  // it stay in view; it unfolds on a press, or by itself when there is a refusal to read
+  const [unfolded, setUnfolded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [jobId, setJobId] = useState<string | null>(null);
   // the basket as it was when Yes was pressed: the job's sheet keeps it while the page empties the basket
@@ -100,9 +103,11 @@ export function BuySheet({ h, control, ask: live, clash, auto = false, onRemove,
   const moved = new Set(ask.entries.flatMap((e) => e.moves.map((m) => m.id))).size;
   const notes = ask.entries.map((e) => e.note).filter(Boolean);
   const many = ask.entries.length > 1;
+  const why = !ok && (clash || (check && !check.ok) || checkErr);
+  const open = unfolded || !!why || !!jobId || control !== 'ready';
 
   return (
-    <div ref={box} class="confirm buy-sheet" role="dialog" aria-labelledby="buy-sheet-h">
+    <div ref={box} class={`confirm buy-sheet${open ? ' is-open' : ''}`} role="dialog" aria-labelledby="buy-sheet-h">
       {control === 'no-helper' ? (
         <div class="gc-info">
           <button type="button" class="icon-btn buy-sheet-x" aria-label="Close" onClick={onClose}><UIIcon name="close" /></button>
@@ -123,50 +128,58 @@ export function BuySheet({ h, control, ask: live, clash, auto = false, onRemove,
       ) : jobId ? (
         <>
           <button type="button" class="icon-btn buy-sheet-x" aria-label="Close" onClick={onClose}><UIIcon name="close" /></button>
-          {tracked?.job ? <HarvestJob h={h} job={tracked.job} loaded={!!tracked.loaded} title="Buying" />
-            : <p class="muted" role="status">Handing the purchases to the helper…</p>}
+          <div class="buy-sheet-body buy-sheet-job">
+            {tracked?.job ? <HarvestJob h={h} job={tracked.job} loaded={!!tracked.loaded} title="Buying" />
+              : <p class="muted" role="status">Handing the purchases to the helper…</p>}
+          </div>
         </>
       ) : (
         <>
-          {/* as the maintainer drew it (4 Dec): the title and Before / After on the left, the cost beside them, the answer on the right */}
-          <div class="buy-sheet-head">
-            <div class="buy-sheet-what">
-              {many ? (
-                <>
-                  <h3 id="buy-sheet-h" class="visually-hidden">{ask.entries.length} purchases</h3>
-                  <ul class="buy-sheet-entries">
-                    {ask.entries.map((e) => (
-                      <li key={e.key}><span>{e.title}</span>
-                        <button type="button" class="icon-btn buy-sheet-rm" aria-label={`Take “${e.title}” out`} title="Take it out" onClick={() => onRemove(e.key)}><UIIcon name="close" /></button></li>
-                    ))}
-                  </ul>
-                </>
-              ) : <h3 id="buy-sheet-h">{ask.entries[0]?.title}</h3>}
-              {ok ? (
-                <p class="buy-sheet-stock"><span>Before: {stockText(ok.stock_before)}</span><span>After: {stockText(ok.stock_after)}</span></p>
-              ) : clash ? <p class="hn-why" role="alert">{clash}</p>
-                : check && !check.ok ? <p class="hn-why" role="alert">The helper will not buy this: {check.refused}</p>
-                  : checkErr ? <p class="hn-why" role="alert">The helper could not check it: {checkErr}</p>
-                    : <p class="muted buy-sheet-stock" role="status">Checking your save…</p>}
-            </div>
+          {/* a shopping-cart panel (5 Dec): docked on the right beside the list (a drawer at the foot of a narrow
+              screen), what is in it at the top, the steps scrolling on their own, the cost and the answer at its foot */}
+          <div class="buy-sheet-top">
+            <button type="button" class="icon-btn buy-sheet-x" aria-label="Close" onClick={onClose}><UIIcon name="close" /></button>
+            {many ? (
+              <>
+                <h3 id="buy-sheet-h">Basket <span class="buy-all-n">{ask.entries.length}</span></h3>
+                <ul class="buy-sheet-entries">
+                  {ask.entries.map((e) => (
+                    <li key={e.key}><span>{e.title}</span>
+                      <button type="button" class="icon-btn buy-sheet-rm" aria-label={`Take “${e.title}” out`} title="Take it out" onClick={() => onRemove(e.key)}><UIIcon name="close" /></button></li>
+                  ))}
+                </ul>
+              </>
+            ) : <h3 id="buy-sheet-h">{ask.entries[0]?.title}</h3>}
+            {ok ? (
+              <p class="buy-sheet-stock"><span>Before: {stockText(ok.stock_before)}</span><span>After: {stockText(ok.stock_after)}</span></p>
+            ) : clash ? <p class="hn-why" role="alert">{clash}</p>
+              : check && !check.ok ? <p class="hn-why" role="alert">The helper will not buy this: {check.refused}</p>
+                : checkErr ? <p class="hn-why" role="alert">The helper could not check it: {checkErr}</p>
+                  : <p class="muted buy-sheet-stock" role="status">Checking your save…</p>}
+          </div>
+          <div class="buy-sheet-body">
+            <ol class="buy-sheet-list">
+              {shown.map((x, i) => <li key={i} class={x.off ? 'is-down' : undefined}><span>{x.text}</span><span class="buy-cost">{x.cost ? netText(x.cost) : ''}</span></li>)}
+            </ol>
+            {moved || ask.relaid.length || notes.length ? (
+              <p class="muted buy-sheet-notes">{[moved ? `Moves ${moved} building${moved === 1 ? '' : 's'} to make room.` : '',
+                ask.relaid.length ? `Also moves ${ask.relaid.length} building${ask.relaid.length === 1 ? '' : 's'} into the layout these gains were measured on.` : '',
+                ...notes].filter(Boolean).join(' ')}</p>
+            ) : null}
+            {h?.mock ? <p class="hint">This is the demo: the simulated helper plays the purchases through; nothing is bought and no game is touched.</p> : null}
+          </div>
+          <div class="buy-sheet-foot">
             <p class="buy-sheet-total">Costs <b>{netText(total)}</b></p>
             <div class="buy-sheet-acts">
               <button type="button" class="btn btn-primary" disabled={!ok || starting} onClick={start}>{starting ? 'Starting…' : shown.length === 1 ? 'Yes, buy it' : `Yes, buy all ${shown.length}`}</button>
               <button type="button" class="btn" onClick={onClose}>Not now</button>
+              <button type="button" class="btn buy-sheet-fold" aria-expanded={open} onClick={() => setUnfolded(!unfolded)}>
+                {open ? 'Fold ▾' : `${shown.length} step${shown.length === 1 ? '' : 's'} ▴`}</button>
             </div>
           </div>
-          <ol class="buy-sheet-list">
-            {shown.map((x, i) => <li key={i} class={x.off ? 'is-down' : undefined}><span>{x.text}</span><span class="buy-cost">{x.cost ? netText(x.cost) : ''}</span></li>)}
-          </ol>
-          {moved || ask.relaid.length || notes.length ? (
-            <p class="muted buy-sheet-notes">{[moved ? `Moves ${moved} building${moved === 1 ? '' : 's'} to make room.` : '',
-              ask.relaid.length ? `Also moves ${ask.relaid.length} building${ask.relaid.length === 1 ? '' : 's'} into the layout these gains were measured on.` : '',
-              ...notes].filter(Boolean).join(' ')}</p>
-          ) : null}
-          {h?.mock ? <p class="hint">This is the demo: the simulated helper plays the purchases through; nothing is bought and no game is touched.</p> : null}
         </>
       )}
-      {error ? <p class="error" role="alert">{error}</p> : null}
+      {error ? <p class="error buy-sheet-err" role="alert">{error}</p> : null}
     </div>
   );
 }

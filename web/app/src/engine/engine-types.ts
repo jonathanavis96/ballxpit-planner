@@ -649,6 +649,11 @@ export interface MarketSale {
 
 export interface MarketKept { res: string; have: number; keep: number; plan_needs: number; buy: number | null; sell: number; gold_buys: boolean }
 
+export interface MarketWait {
+  res: string; size: number; at_price: number; price_now: number; spare: number; price_days: number | null;
+  stock_days: number | null; days: number | null; hours: number | null; per_unit: number; every_days: number | null; share: number;
+}
+
 export interface MarketAdvice {
   level: number; max_level: number; id: number;
   upgrades: { to: number; cost: Record<string, number>; bp: number; harvests: number | null }[];
@@ -660,6 +665,10 @@ export interface MarketAdvice {
   /** Per resource, the units kept for what you buy next and the full plan (the sales above leave them): "Sell all
    *  stone" sells only the stock past it. */
   keep?: Record<string, number>;
+  /** The best way to sell a surplus when it is not now (buynext.rs market_advice, economy.rs market_cycle): one order of
+   *  `size` when the price is back to `at_price` and the spare stock holds it; `days` game days from now (`hours` of
+   *  play), each unit then bringing `per_unit` gold. */
+  waits?: MarketWait[];
   /** What a unit is counted as (economy.rs market_sustained): per resource, the town's income a day, the day's orders
    *  that pay the most for it, and the gold a unit of it then earns. */
   daily?: Record<string, { units: number; orders: number[]; price: number | null }>;
