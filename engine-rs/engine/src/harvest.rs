@@ -1277,6 +1277,8 @@ pub struct PackBuilder {
     edge_memo: FxHashMap<PosKey, std::rc::Rc<Vec<((i64, i64, u8), [f32; 4])>>>,
     /// buildings with a split polygon collider (Field.poly), and their pieces by position.
     polyb: Vec<usize>,
+    /// the polyb buildings that are one convex shape (HULLS): dda reads their piece, so build_ray and ray_moved refresh it
+    hullb: Vec<usize>,
     poly_memo: FxHashMap<PosKey, Option<std::sync::Arc<Vec<PolyPiece>>>>,
 }
 
@@ -1301,6 +1303,7 @@ impl PackBuilder {
         let bp_targets = (0..n).filter(|&j| field.bp_state[j] != 0).collect();
         // a split type is split at every rotation (a concave outline stays concave), so the first layout finds them all
         let polyb = (0..n).filter(|&i| field.poly[i].is_some()).collect();
+        let hullb = (0..n).filter(|&i| field.poly[i].as_ref().is_some_and(|v| v.len() == 1)).collect();
         PackBuilder {
             p0,
             base_grid,
@@ -1317,6 +1320,7 @@ impl PackBuilder {
             wreg_memo: FxHashMap::default(),
             edge_memo: FxHashMap::default(),
             polyb,
+            hullb,
             poly_memo: FxHashMap::default(),
         }
     }
@@ -1439,6 +1443,15 @@ impl PackBuilder {
             p.cx[i] = cx;
             p.cy[i] = cy;
         }
+        for k in 0..self.hullb.len() {
+            let i = self.hullb[k];
+            self.hull_to(gd, &l[i], i, p);
+        }
+    }
+
+    /// A HULLS building's piece at its position in l, into p.poly (build_ray / ray_moved; dda tests it).
+    fn hull_to(&mut self, gd: &GameData, b: &Bld, i: usize, p: &mut Pack) {
+        p.poly[i] = self.poly_memo.entry(pos_key(gd, b)).or_insert_with(|| building_pieces(gd, b).map(std::sync::Arc::new)).clone();
     }
 
     /// build_ray kept up to date move by move (rules::FirstBounce): after a full build_ray (`ray_full`), `ray_moved`
@@ -1515,6 +1528,9 @@ impl PackBuilder {
                 let (cx, cy) = centre(gd, &l[i]);
                 p.cx[i] = cx;
                 p.cy[i] = cy;
+            }
+            if self.hullb.binary_search(&i).is_ok() {
+                self.hull_to(gd, &l[i], i, p);
             }
         }
         for &i in moved {
@@ -2027,7 +2043,7 @@ fn free_flight(p: &Pack, alive: &[u8], wlive: &[u16], x: f64, y: f64, dx: f64, d
                 }
             }
         }
-        if first && s >= 0 && p.kind[s as usize] != 2 {
+        if first && s >= 0 && p.kind[s as usize] != 2 && hull_of(p, s as usize).is_none() {
             skip = s;
             if p.poly[s as usize].is_some() {
                 // inside a split polygon building: its other pieces can stop the ray anywhere (piece_hit)
@@ -2040,6 +2056,12 @@ fn free_flight(p: &Pack, alive: &[u8], wlive: &[u16], x: f64, y: f64, dx: f64, d
                 if c < lim {
                     lim = c;
                 }
+            } else if s >= 0 && hull_of(p, s as usize).is_some() {
+                // a HULLS shape may stop the ray anywhere in its cells, the first one too
+                if t_in < lim {
+                    lim = t_in;
+                }
+                break;
             } else if !first && (s != skip || left) {
                 if t_in < lim {
                     lim = t_in;
@@ -2606,7 +2628,7 @@ pub fn run_full(
                         let (gx, gy) = (cx - gx0, cy - gy0);
                         if gx >= 0 && gx < gw && gy >= 0 && gy < gh {
                             let s0 = grid[(gy * gw + gx) as usize];
-                            if s0 >= 0 && kind[s0 as usize] != 2 {
+                            if s0 >= 0 && kind[s0 as usize] != 2 && hull_of(p, s0 as usize).is_none() {
                                 skip = s0;
                                 if alive[s0 as usize] != 0 {
                                     if let Some(lg) = log.as_mut() {
@@ -2667,6 +2689,21 @@ pub fn run_full(
                                         found = true;
                                     }
                                 }
+                            } else if let Some((tt, (qnx, qny), e)) = if s >= 0 {
+                                hull_of(p, s as usize).and_then(|hl| hull_hit(hl, x, y, dx, dy, dist, p.exact32, t_out))
+                            } else {
+                                None
+                            } {
+                                // a HULLS shape (the Wishing Well's hexagon): its own edge, in any of its cells
+                                hit_s = s;
+                                th = tt;
+                                hnx = qnx;
+                                hny = qny;
+                                hkind = 1;
+                                hedge = Some(e);
+                                found = true;
+                            } else if s >= 0 && hull_of(p, s as usize).is_some() {
+                                // the ray passes this cell of a HULLS building outside its shape
                             } else if !first {
                                 hit_s = s;
                                 th = t_in;
@@ -3905,6 +3942,9 @@ pub fn building_pieces(gd: &GameData, b: &Bld) -> Option<Vec<PolyPiece>> {
     if def.collider != Some(1) {
         return None;
     }
+    if let Some(&(_, pts)) = HULLS.iter().find(|(t, _)| *t == b.ty) {
+        return Some(vec![hull_piece(gd, b, pts)]);
+    }
     let (_, per_rot) = crate::polypieces::POLY_PIECES.iter().find(|(t, _)| *t == b.ty)?;
     let r = b.rot.rem_euclid(4) as usize;
     let mut list = per_rot[r];
@@ -3927,16 +3967,61 @@ pub fn building_pieces(gd: &GameData, b: &Bld) -> Option<Vec<PolyPiece>> {
     };
     let mut out = Vec::with_capacity(list.len());
     for piece in list.iter() {
-        let mut pts: Vec<(f64, f64)> =
+        let pts: Vec<(f64, f64)> =
             piece.iter().map(|&(u, v)| ((b.x as f64 + u as f64 - 0.5) * TILE, (b.y as f64 + v as f64 - 0.5) * TILE)).collect();
+        let p32: Vec<(f32, f32)> = pts.iter().map(|&(x, y)| world32(x, y)).collect();
+        out.push(piece_of(pts, p32));
+    }
+    Some(out)
+}
+
+/// BuildingInfo.PolyColPoints (data/poly_col_points.json, f32) of the polygon colliders that are one convex shape with
+/// corners off the tile grid (audit item 13): the Wishing Well's hexagon and the Crystal Cavern's and Crystal Monolith's
+/// octagons. The tile-grid outline (polypieces.rs, the cells) would give them square corners.
+pub const HULLS: &[(&str, &[(f32, f32)])] = &[
+    ("kCrystalCavern", &[(0.6, 0.0), (2.4, 0.0), (3.0, 0.6), (3.0, 2.4), (2.4, 3.0), (0.6, 3.0), (0.0, 2.4), (0.0, 0.6)]),
+    ("kCrystalMonolith", &[(0.6, 0.0), (2.4, 0.0), (3.0, 0.6), (3.0, 2.4), (2.4, 3.0), (0.6, 3.0), (0.0, 2.4), (0.0, 0.6)]),
+    ("kWishingWell", &[(0.0, 0.5), (-0.5, 0.3), (-0.5, -0.3), (0.0, -0.5), (0.5, -0.3), (0.5, 0.3)]),
+];
+
+/// The one b2PolygonShape of a HULLS building, in the world: PolygonCollider2D::TransformPoints' f32 points (p = points x
+/// 1.125 + offset, the offset centring the points' box on the collider; then ColWrapper's matrix, + the footprint's
+/// centre; |x| < 1.1920929e-6 -> 0), as PolyColPoints' piece corners are (building_pieces). The 5 Dec cycle 80
+/// (n-20261205-0138) worker 13 bounce off Wishing Well #309 at (5, 11) gives the hexagon's top-left edge normal
+/// (-0.371, 0.928) with its hit point on that edge of a hexagon centred on the cell.
+fn hull_piece(gd: &GameData, b: &Bld, pts: &[(f32, f32)]) -> PolyPiece {
+    let r = b.rot.rem_euclid(4) as usize;
+    let (m00, m01, m10, m11) = rot_matrix32(r);
+    let c = centre(gd, b);
+    let (cx, cy) = (c.0 as f32, c.1 as f32);
+    let lo = |k: usize| pts.iter().map(|p| if k == 0 { p.0 } else { p.1 }).fold(f32::INFINITY, f32::min);
+    let hi = |k: usize| pts.iter().map(|p| if k == 0 { p.0 } else { p.1 }).fold(f32::NEG_INFINITY, f32::max);
+    let (ox, oy) = (-((lo(0) + hi(0)) * 1.125f32) / 2.0, -((lo(1) + hi(1)) * 1.125f32) / 2.0);
+    let snap = |v: f32| if v < 1.192_092_9e-6 && v > -1.192_092_9e-6 { 0.0 } else { v };
+    let (e00, e01, e10, e11) = (m00.round() as f64, m01.round() as f64, m10.round() as f64, m11.round() as f64);
+    let mut p64 = Vec::with_capacity(pts.len());
+    let mut p32 = Vec::with_capacity(pts.len());
+    for &(u, v) in pts {
+        let (lx, ly) = (u * 1.125f32 + ox, v * 1.125f32 + oy);
+        p32.push((snap(((lx * m00 + ly * m01) + 0.0) + cx), snap(((lx * m10 + ly * m11) + 0.0) + cy)));
+        let (lx, ly) = (lx as f64, ly as f64);
+        p64.push((e00 * lx + e01 * ly + c.0, e10 * lx + e11 * ly + c.1));
+    }
+    piece_of(p64, p32)
+}
+
+/// A convex piece's corners (f64 and Box2D's f32) as b2PolygonShape::Set holds them: counter-clockwise from the rightmost
+/// (the lowest of a tie), each with its edge's normal cross(edge, 1), normalised.
+fn piece_of(mut pts: Vec<(f64, f64)>, mut p32: Vec<(f32, f32)>) -> PolyPiece {
+    {
         let area: f64 = (0..pts.len()).map(|i| {
             let (a, q) = (pts[(i + pts.len() - 1) % pts.len()], pts[i]);
             a.0 * q.1 - q.0 * a.1
         }).sum();
         if area < 0.0 {
             pts.reverse();
+            p32.reverse();
         }
-        let mut p32: Vec<(f32, f32)> = pts.iter().map(|&(x, y)| world32(x, y)).collect();
         // b2PolygonShape::Set's hull starts at the rightmost vertex (the lowest of a tie) and runs counter-clockwise:
         // the same edges, numbered as Box2D numbers them (RayCast keeps the first of two equal fractions)
         let i0 = (0..p32.len()).fold(0, |b, i| if p32[i].0 > p32[b].0 || (p32[i].0 == p32[b].0 && p32[i].1 < p32[b].1) { i } else { b });
@@ -3961,9 +4046,8 @@ pub fn building_pieces(gd: &GameData, b: &Bld) -> Option<Vec<PolyPiece>> {
             let len = (ex * ex + ey * ey).sqrt();
             v64.push([a.0, a.1, ey / len, -ex / len]);
         }
-        out.push(PolyPiece { v32, v64 });
+        PolyPiece { v32, v64 }
     }
-    Some(out)
 }
 
 /// polypieces::POLY_EXC's piece set for a building of type `ty`, rotation `r` at cell (x, y), if any.
@@ -3985,6 +4069,21 @@ fn poly_exception(ty: &str, r: usize, x: i64, y: i64) -> Option<usize> {
 /// corner hits the inner edges of its other pieces, 4 Dec c68-c71). b2PolygonShape::RayCast, in f32 with `exact32` (the
 /// ray p1 -> p1 + cast_dir32(aim) x dist) else in f64. Returns (distance along the ray, f32 fraction, the hit edge
 /// [start x, start y, normal x, normal y] in f32, its f64 normal).
+/// The one convex piece of a HULLS building (Pack.poly holds a single piece for them only: a split polygon has two or
+/// more), else None. Such a building is tested as a shape inside its cells, as a circle is (piece_hit), not by the cells'
+/// faces, and a ray starting in its cells is not skipped (b2PolygonShape::TestPoint skips it when inside).
+#[inline]
+pub fn hull_of(p: &Pack, s: usize) -> Option<&[PolyPiece]> {
+    p.poly[s].as_deref().map(|v| v.as_slice()).filter(|v| v.len() == 1)
+}
+
+/// The first hit of a HULLS building's shape (hull_of) by a ray in a cell of it left at t_out: Some((t, f64 normal, f32
+/// edge)) when it is at most t_out (+ 1e-7: a face on the cell's edge); a hit beyond lies in a later cell of the building.
+#[inline]
+fn hull_hit(h: &[PolyPiece], x: f64, y: f64, dx: f64, dy: f64, dist: f64, exact32: bool, t_out: f64) -> Option<(f64, (f64, f64), [f32; 4])> {
+    piece_hit(h, x, y, dx, dy, dist, exact32).filter(|q| q.0 <= t_out + 1e-7).map(|q| (q.0, q.3, q.2))
+}
+
 #[allow(clippy::type_complexity)]
 fn piece_hit(pieces: &[PolyPiece], x: f64, y: f64, dx: f64, dy: f64, dist: f64, exact32: bool) -> Option<(f64, f32, [f32; 4], (f64, f64))> {
     let mut best: Option<(f64, f32, [f32; 4], (f64, f64))> = None;
@@ -4252,7 +4351,7 @@ fn dda(p: &Pack, alive: &[u8], x: f64, y: f64, dx: f64, dy: f64, dist: f64) -> O
     let skip: i32 = {
         let (gx, gy) = (cx - p.gx0, cy - p.gy0);
         let s0 = if gx >= 0 && gx < p.gw && gy >= 0 && gy < p.gh { p.grid[(gy * p.gw + gx) as usize] } else { -1 };
-        if s0 >= 0 && p.kind[s0 as usize] != 2 {
+        if s0 >= 0 && p.kind[s0 as usize] != 2 && hull_of(p, s0 as usize).is_none() {
             s0
         } else {
             -1000
@@ -4284,6 +4383,8 @@ fn dda(p: &Pack, alive: &[u8], x: f64, y: f64, dx: f64, dy: f64, dist: f64) -> O
         if s != EMPTY && s != skip && (s < 0 || alive[s as usize] != 0) {
             if s >= 0 && p.kind[s as usize] == 2 {
                 h = circ(s as usize, t_in, t_out);
+            } else if let Some(hl) = if s >= 0 { hull_of(p, s as usize) } else { None } {
+                h = hull_hit(hl, x, y, dx, dy, dist, p.exact32, t_out).map(|(t, n, _)| (t, n.0, n.1, s));
             } else if !first {
                 h = Some(if axis == 1 { (t_in, -(sx as f64), 0.0, s) } else { (t_in, 0.0, -(sy as f64), s) });
             }
@@ -4870,6 +4971,7 @@ mod tests {
                 (2..24).flat_map(|x| (2..24).map(move |y| (x, y))).find(|&(x, y)| fits(x, y, circle)).map(|(x, y)| (ex_at(x, y), (x, y + 2)))
             });
             let Some((ex, corner)) = spot else { continue };
+            let (wx, wy) = (ex.x, ex.y);
             l.push(ex);
             let (ce, sm) = town_bonuses(&gd, &l, None);
             let field = Field::new(&gd, &l, &st.tiles, &town, None, &fo);
@@ -4880,6 +4982,28 @@ mod tests {
             let mut p = q.clone();
             pb.build_ray(&gd, &l, &mut p);
             assert_eq!(p.grid, q.grid, "{name}: build_ray");
+            // a Wishing Well (one hull piece) moved by the search: build_ray and ray_moved carry its piece along (dda
+            // tests it there), as build does
+            let mut l2 = l.clone();
+            l2.push(Bld { id: 999_998, ty: "kWishingWell".into(), x: wx, y: wy, rot: 0, lvl: 0, state: "kNormal".into(), planned: false });
+            l2.retain(|b| b.id != 999_999);
+            let (ce2, sm2) = town_bonuses(&gd, &l2, None);
+            let f2 = Field::new(&gd, &l2, &st.tiles, &town, None, &fo);
+            let mut pb2 = PackBuilder::new(&gd, &f2, &l2, &crew, ce2, sm2);
+            let q2 = pack(&f2, &crew, None, ce2, sm2);
+            let w = l2.len() - 1;
+            l2[w].x += 1;
+            let want = building_pieces(&gd, &l2[w]).unwrap()[0].v32.clone();
+            let mut p2 = q2.clone();
+            pb2.build_ray(&gd, &l2, &mut p2);
+            assert_eq!(hull_of(&p2, w).unwrap()[0].v32, want, "{name}: build_ray hull");
+            let mut p3 = q2.clone();
+            let mut rc = RayCover::default();
+            l2[w].x -= 1;
+            pb2.ray_full(&gd, &l2, &mut p3, &mut rc);
+            l2[w].x += 1;
+            pb2.ray_moved(&gd, &l2, &mut p3, &mut rc, &[w]);
+            assert_eq!(hull_of(&p3, w).unwrap()[0].v32, want, "{name}: ray_moved hull");
             tested += 1;
         }
         assert!(tested > 0, "no bench town has room for the Exorcist");
@@ -5045,6 +5169,60 @@ mod tests {
     /// y = 5.5 cells are that piece's top edge. The game's normal there, from its out-aim bits at four workers' bounces
     /// with reflect32 (workers 6, 8, 9, 12), is x in [1.393e-7, 1.465e-7], y exactly 1: one ulp of rise over 3.375, not
     /// over the outline's own 1.125 (4.24e-7 at (14, 5), the replay's miss). The outer top face (y = 8.5) is unchanged.
+    #[test]
+    fn wishing_well_is_a_hexagon() {
+        // 5 Dec cycle 80 (n-20261205-0138) worker 13, bounce 179: Wishing Well #309 at (5, 11) rot 0. The ball comes in
+        // along the game's aim after bounce 178 and leaves along its aim after 179 (bits from the memory trace); before
+        // this the replay met the cell's square top face and left at (0.2262, 0.9741).
+        use std::path::PathBuf;
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let Ok(g) = std::fs::read_to_string(repo.join("web/app/src/data/gamedata.json")) else { return };
+        let gd = GameData::from_json_str(&g).unwrap();
+        let b = Bld { id: 309, ty: "kWishingWell".into(), x: 5, y: 11, rot: 0, lvl: 0, state: "kNormal".into(), planned: false };
+        let pcs = building_pieces(&gd, &b).expect("a hull");
+        assert_eq!(pcs.len(), 1);
+        assert_eq!(pcs[0].v32.len(), 6);
+        // the top-left edge: (5.625, 12.9375) -> (5.0625, 12.7125), normal (-0.2, 0.5) normalised
+        let e = pcs[0].v32.iter().find(|e| e[2] < 0.0 && e[3] > 0.0).copied().unwrap();
+        assert_eq!((e[0], e[1]), (5.625, 12.9375));
+        assert!((e[2] + 0.371_390_7).abs() < 1e-6 && (e[3] - 0.928_476_7).abs() < 1e-6, "{e:?}");
+        // the ray from the game's sample after bounce 178 (2.831288, 23.4919128) along its aim
+        let (x, y, ax, ay) = (2.831288f32, 23.4919128f32, 0.226174474f32, -0.9740868f32);
+        let (t, _, edge, _) = piece_hit(&pcs, x as f64, y as f64, ax as f64, ay as f64, 20.0, true).expect("hits the hexagon");
+        assert_eq!(edge, e);
+        let (hx, hy) = (x as f64 + ax as f64 * t, y as f64 + ay as f64 * t);
+        assert!((hx - 5.311).abs() < 2e-3 && (hy - 12.812).abs() < 2e-3, "hit ({hx}, {hy})");
+        let (cx, cy) = cast_dir32(ax, ay);
+        let f = (t / 20.0) as f32;
+        let (_, _, ox, oy, _) = reflect32(x, y, ax, ay, 20.0, x + cx * 20.0, y + cy * 20.0, f, e[2], e[3]);
+        assert_eq!((ox, oy), (-0.5080035, 0.861355));
+    }
+
+    #[test]
+    fn crystal_octagons_cut_their_corners() {
+        use std::f64::consts::{FRAC_1_SQRT_2, SQRT_2};
+        use std::path::PathBuf;
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let Ok(g) = std::fs::read_to_string(repo.join("web/app/src/data/gamedata.json")) else { return };
+        let gd = GameData::from_json_str(&g).unwrap();
+        for rot in 0..4 {
+            let b = Bld { id: 1, ty: "kCrystalCavern".into(), x: 4, y: 6, rot, lvl: 0, state: "kNormal".into(), planned: false };
+            let pcs = building_pieces(&gd, &b).expect("a hull");
+            assert_eq!(pcs[0].v64.len(), 8);
+            // centred on the 3x3 footprint's centre (4 + 1, 6 + 1) x 1.125, corners cut 0.6 tiles
+            let (cx, cy) = (5.0 * TILE, 7.0 * TILE);
+            for v in &pcs[0].v64 {
+                let (u, w) = ((v[0] - cx).abs(), (v[1] - cy).abs());
+                assert!(((u - 1.5 * TILE).abs() < 1e-6 && (w - 0.9 * TILE).abs() < 1e-6)
+                    || ((u - 0.9 * TILE).abs() < 1e-6 && (w - 1.5 * TILE).abs() < 1e-6), "rot {rot}: {v:?}");
+            }
+            // a ray at the corner's diagonal from outside the footprint meets the cut face, not the cell corner
+            let (t, _, _, n) = piece_hit(&pcs, cx + 3.0, cy + 3.0, -FRAC_1_SQRT_2, -FRAC_1_SQRT_2, 10.0, false).unwrap();
+            assert!((n.0 - FRAC_1_SQRT_2).abs() < 1e-9 && (n.1 - FRAC_1_SQRT_2).abs() < 1e-9, "rot {rot}: {n:?}");
+            assert!(t > (3.0 - 1.5 * TILE) * SQRT_2 + 1e-3, "rot {rot}: {t}");
+        }
+    }
+
     #[test]
     fn split_polygon_faces_take_their_piece_edge() {
         use std::path::PathBuf;

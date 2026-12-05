@@ -1151,6 +1151,22 @@ def exact_workers(hid, plain=False):
                 if tried[k] != pick[k] and (r[0] > best[k][0] or r[0] == best[k][0] and best[k][1] > LAG_OFF
                                             and r[2] < best[k][1] - LAG_OFF * 0.75):
                     best[k], pick[k] = (r[0], r[2]), tried[k]
+        # the paths are not wholly independent: two workers can race for a tile's last unit in one frame (the forced
+        # stock follows the K lines a frame late). Then move one worker's launch frame at a time, keeping a move only
+        # when it adds bounces over all workers (n-20261205-0138: worker 1 one frame early took Forest #120's last wood
+        # in the frame the game's worker 5 took it; 5,163 -> 6,578 of 6,579)
+        for _ in range(len(options)):
+            base = sum(r[0] for r in replays([pick])[0][0])
+            moves = [(k, v) for k, o in enumerate(options) for v in o if v != pick[k]]
+            if not moves:
+                break
+            gains = [(sum(r[0] for r in got) - base, -i) for i, (got, _) in
+                     enumerate(replays([pick[:k] + [v] + pick[k + 1:] for k, v in moves]))]
+            g, i = max(gains)
+            if g <= 0:
+                break
+            k, v = moves[-i]
+            pick[k] = v
     if plain:
         return plain_result(h, mt, gseq, L, field, save, dts, lead, set_up, extra, pick if open_ else None)
     res, sdirs = replays([pick if open_ else None])[0]
@@ -1291,13 +1307,19 @@ def mem_gathered(mt):
     return None if g is None else dict(zip(("gold", "wheat", "wood", "stone"), g[:4]))
 
 
+OFFLINE_SCAN_MAX = 2000  # offline_fit: the longest gap (s) whose every split is projected
+
+
 def offline_fit(h, L, save, game_stock):
     """The offline seconds (between the save before and the launch) whose projected stock is the game's, as
     (matching splits, total seconds, mismatches at the fixture's split). The game's K lines settle the offline split."""
     secs = town_secs(h)
-    ok = [off for off in range(0, int(secs) + 1)
-          if all(st.get(i, 0) == u for st in [hs.project_stock(L, save, secs, off, detail=True)[0]]
-                 for i, u in game_stock.items())]
+    # one projection of secs seconds per split: O(secs^2). n-20261204-1357 (13,630 s offline) ran for hours; the scan
+    # is only a note, so a long gap is not scanned (None)
+    ok = None if secs > OFFLINE_SCAN_MAX else [
+        off for off in range(0, int(secs) + 1)
+        if all(st.get(i, 0) == u for st in [hs.project_stock(L, save, secs, off, detail=True)[0]]
+               for i, u in game_stock.items())]
     cur, _ = launch_stock(h, L, save)
     bad = [(L[i].type, L[i].id, u, cur.get(i, 0)) for i, u in sorted(game_stock.items()) if cur.get(i, 0) != u]
     return ok, secs, bad
@@ -1774,8 +1796,9 @@ def compare_memtrace(h, rep, mt):
         ok, secs, bad = offline_fit(h, L, sim["save"], gs)
         rep["mem"]["stock"] = {"tiles": len(gs), "offline_ok": [ok[0], ok[-1]] if ok else None, "secs": secs,
                                "fixture_offline": h.get("offline_secs"), "fixture_wrong": bad}
+        fit = "not scanned (over %d s)" % OFFLINE_SCAN_MAX if ok is None else "%d..%d" % (ok[0], ok[-1]) if ok else "no"
         rep["notes"].append(f"launch stock from the K lines ({len(gs)} tiles); the projection from the save before "
-                            f"gives it for {'%d..%d' % (ok[0], ok[-1]) if ok else 'no'} of {secs} s offline"
+                            f"gives it for {fit} of {secs} s offline"
                             + (f"; at the fixture's split {len(bad)} tiles differ" if bad else ""))
     g = mem_gathered(mt)
     if g:

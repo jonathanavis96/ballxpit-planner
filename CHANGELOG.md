@@ -4,6 +4,13 @@ Each helper release is a tag `vX.Y.Z` with `ballxpit-helper.exe` and its SHA-256
 [Releases](https://github.com/jonathanavis96/ballxpit-planner/releases) page; the site is deployed from the same code.
 The helper updates itself, so you only ever need the latest. Newest first.
 
+## v0.2.40 (5 Dec 2026)
+
+- Harvest forecast: the Wishing Well is six-sided and the Crystal Cavern and Crystal Monolith are eight-sided, as in
+  the game, so balls glance off their slanted faces instead of bouncing off square corners that are not there. The
+  layout search uses the same shapes. On the harvests recorded with the helper this matched the game on more than
+  1,000 additional bounces, and none fewer.
+
 ## v0.2.39 (5 Dec 2026)
 
 - Fast harvest: the forecast now matches the game much more closely. Buildings with a box-shaped body (the Exorcist,
