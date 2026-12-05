@@ -1,7 +1,8 @@
 // The Characters page's Guild Hall line: the upgrades, the gain, the cost, and what unlocks re-rolls.
 import { describe, expect, it } from 'vitest';
 import type { Town } from '../engine/types';
-import { costLine, daysText, guideLine, hasGuildHall, noRerollLine, notWorthLine, paceOf, paysBack, pctText, ruleGain, ruleLine, topLine, topShown, unlockLine, upgradeList } from './reroll';
+import { costLine, daysText, guideLine, hasGuildHall, noRerollLine, notWorthLine, paceOf, paysBack, paysShort, pctText, rerollTitle, ruleGain, ruleLine, takeLine, topLine, topShown, triesLine, unlockLine, upgradeList } from './reroll';
+import type { RerollRow } from '../engine/types';
 
 const town = (buildings: { type: string; state: string }[], bps: string[] = []) =>
   ({ buildings, blueprints: bps.map((type) => ({ type, has: true })), chars: [] } as unknown as Town);
@@ -66,6 +67,46 @@ describe('stopping rule (the Juggler, 5 Dec: 13 types, 3 picks, Gold Digger valu
       .toBe('Biggest gain: Gold Digger ×3 +1.7 %, not worth the gold (pays back in about 529 days at 144 harvests a day).');
     expect(topLine({ best: { kExtraGoldMined: 3 }, gainPct: 1.7, cost: 300, expRerolls: 3.2, expCost: 1150, paybackH: 60 }, 6, pace))
       .toBe('Biggest gain: Gold Digger ×3 +1.7 % · 300 g a try · about 3 tries, 1,150 g · pays back in about 3 days at 144 harvests a day');
+  });
+});
+
+describe('the card: two short lines (5 Dec: "too much text, too many options")', () => {
+  it('names at most three upgrades, only those the engine says carry the value', () => {
+    const g = ['kExtraGoldMined', 'kHarvestSpeed', 'kFasterWheat', 'kFasterStone', 'kWheatRange'];
+    expect(takeLine(g, 1)).toBe('take Gold Digger');
+    expect(takeLine(g, 2)).toBe('take Gold Digger, else Sprinter');
+    expect(takeLine(g, 5)).toBe('take Gold Digger, else Sprinter, else Wheat Harvester');
+    expect(takeLine(g)).toBe('take Gold Digger, else Sprinter, else Wheat Harvester');
+    expect(takeLine(g, 0)).toBe('take anything');
+    expect(takeLine([])).toBe('take anything');
+    // three are not enough (Codex, PR #300): the order goes on
+    expect(takeLine(g, 3, false)).toBe('take Gold Digger, else Sprinter, else Wheat Harvester, …');
+    expect(takeLine(g.slice(0, 3), 3, false)).toBe('take Gold Digger, else Sprinter, else Wheat Harvester');
+  });
+  it('gives the tries and the gold, then the payback without the pace', () => {
+    expect(triesLine({ cost: 200, expRerolls: 1.04, expCost: 204 })).toBe('about 1 try · 204 g');
+    expect(triesLine({ cost: 200, expRerolls: 3.2, expCost: 1150 })).toBe('about 3 tries · 1,150 g');
+    const pace = paceOf(6);
+    expect(paysShort({ paybackH: 3 }, 6, pace)).toBe('pays back in under a day');
+    expect(paysShort({ paybackH: 72 }, 6, pace)).toBe('pays back in about 3 days');
+    expect(paysShort({ paybackH: 10 }, null, null)).toBe('pays back in 10 h of play');
+  });
+  it('keeps the rule, the full guide, the pace and the biggest gain in the hover', () => {
+    const rr = { char: 'kX', name: 'The Spendthrift', slots: 2, now: {}, best: { kHarvestSpeed: 1 }, value: 0, gainH: 9626, gainPct: 3.9,
+      ratesDelta: {}, cost: 200, chance: 0.96, expRerolls: 1.04, expCost: 208, paybackH: 0.5, worth: true, need: {}, needExact: false,
+      outcomes: 40, minGainPct: 0.4, guide: ['kHarvestSpeed', 'kExtraGoldMined'], shown: 1, set: [], tried: 78, alts: [],
+      top: { guide: [], set: [], best: { kExtraGoldMined: 2 }, need: {}, needExact: true, outcomes: 1, minGainPct: 6, gainH: 20000,
+        gainPct: 6.1, chance: 0.02, expRerolls: 50, expCost: 120000, paybackH: 6, shown: 1 } } as RerollRow;
+    const t = rerollTitle(rr, 6, paceOf(6));
+    expect(t).toContain('Re-roll until it gains at least +0.4 % +3.9 % on average, +9,626/h');
+    expect(t).toContain('Each pick, take: Sprinter, else Gold Digger; otherwise either.');
+    expect(t).toContain('at 144 harvests a day');
+    expect(t).toContain('Biggest gain: Gold Digger ×2 +6.1 %');
+    const more = rerollTitle({ ...rr, shownEnough: false }, 6, paceOf(6)).split('\n');
+    expect(more[0]).toBe('Each pick, take: Sprinter, else Gold Digger; otherwise either.');
+    expect(more.filter((l) => l.startsWith('Each pick')).length).toBe(1);
+    const off = rerollTitle({ ...rr, paybackH: 5000, top: null }, 6, paceOf(6));
+    expect(off).toBe('Re-roll: not worth the gold (best pays back in about 208 days at 144 harvests a day).');
   });
 });
 

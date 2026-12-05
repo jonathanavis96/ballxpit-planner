@@ -615,6 +615,9 @@ export interface RerollRow {
   need: Record<string, number>; needExact: boolean; outcomes: number; minGainPct: number;
   /** what to take at every pick, priority order (of the two offered, the one earlier here); the chance and gold are for it */
   guide: string[];
+  /** how many of `guide`'s first types the card names (the rest change its chance and gain by under 5 %); absent from an
+   *  older engine; shownEnough false: those are not enough, the guide's order goes on */
+  shown?: number; shownEnough?: boolean;
   /** the outcomes reaching the rule, when at most 3 (biggest gain first) */
   set: Record<string, number>[];
   tried: number;
@@ -624,7 +627,7 @@ export interface RerollRow {
 }
 /** One stopping rule (engine-rs buynext/reroll.rs RerollChoice). */
 export interface RerollChoice {
-  guide: string[]; set: Record<string, number>[]; best: Record<string, number>; need: Record<string, number>; needExact: boolean; outcomes: number;
+  guide: string[]; shown?: number; shownEnough?: boolean; set: Record<string, number>[]; best: Record<string, number>; need: Record<string, number>; needExact: boolean; outcomes: number;
   minGainPct: number; gainH: number; gainPct: number; chance: number; expRerolls: number; expCost: number; paybackH: number;
 }
 export interface RerollOut {

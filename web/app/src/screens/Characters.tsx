@@ -6,7 +6,7 @@ import { num, num1 } from '../lib/format';
 import { houseDoes } from '../lib/houses';
 import { BlueprintNames } from '../components/BlueprintCard';
 import { Portrait } from '../components/Portrait';
-import { costLine, guideLine, hasGuildHall, noRerollLine, notWorthLine, paceOf, paysBack, ruleGain, ruleLine, topLine, topShown, unlockLine } from '../lib/reroll';
+import { hasGuildHall, noRerollLine, paceOf, paysBack, paysShort, pctText, rerollTitle, takeLine, triesLine, unlockLine } from '../lib/reroll';
 import { currentBuyRequest } from '../lib/buyStore';
 import { requestKey } from '../lib/buynext';
 import { ensureReroll, rerollState } from '../lib/rerollStore';
@@ -87,13 +87,12 @@ export function Characters() {
           {line ? <p class="char-next">{line}</p> : r.houseName ? <p class="char-next">{r.houseName}: {houseDoes(r.house, r.c.lvl)}</p> : null}
           {xp ? <p class="char-unlock">{xp}{why ? <> · <span class="char-why">{why}</span></> : null}{runs ? <> · {runs}</> : null}</p> : null}
           {rr && paysBack(rr, hph, pace) ? (
-            <div class="char-reroll" title={`${rr.tried} outcomes scored. Chance one re-roll reaches it, picking as below: ${Math.round(rr.chance * 100)} %.`}>
-              <p><b>{ruleLine(rr)}</b> <b class="gain">{ruleGain(rr)}</b>{' '}
-                <span class="char-reroll-cost">+{num1(rr.gainH)}/h · {costLine(rr, hph, pace)}</span></p>
-              {rr.guide.length ? <p class="char-reroll-guide">{guideLine(rr.guide)}</p> : null}
+            <div class="char-reroll" title={rerollTitle(rr, hph, pace)}>
+              <p><b>Re-roll: {takeLine(rr.guide, rr.shown, rr.shownEnough !== false)}</b> <b class="gain">{pctText(rr.gainPct)}</b>
+                <span class="char-reroll-cost"> · {triesLine(rr)}</span></p>
+              <p class="char-reroll-pays">{paysShort(rr, hph, pace)}</p>
             </div>
-          ) : rr ? <p class="char-reroll is-muted">{notWorthLine(rr, hph, pace)}</p> : null}
-          {rr?.top && (!paysBack(rr, hph, pace) || topShown(rr, rr.top)) ? <p class={`char-reroll-alt${paysBack(rr.top, hph, pace) ? '' : ' is-muted'}`}>{topLine({ ...rr.top, cost: rr.cost }, hph, pace)}</p> : null}
+          ) : rr ? <p class="char-reroll is-muted" title={rerollTitle(rr, hph, pace)}>Re-roll: not worth it</p> : null}
         </div>
       </li>
     );

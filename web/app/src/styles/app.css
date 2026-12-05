@@ -786,8 +786,9 @@ span.guide-tag { font: 600 var(--t-xs) / 1 var(--f-label); color: var(--gold-2);
 .char-main div.char-reroll { margin-top: 6px; font-size: var(--t-s); }
 .char-main .char-reroll p { margin: 2px 0 0; }
 .char-main .char-reroll-cost { color: var(--bone-3); }
-.char-main .char-reroll-guide { color: var(--bone-2); font-size: var(--t-s); }
-.char-main .char-reroll.is-muted, .char-main .char-reroll-alt { color: var(--bone-3); font-size: var(--t-s); overflow-wrap: anywhere; }
+.char-main .char-reroll-pays { color: var(--bone-3); }
+.char-main .char-reroll b.gain { color: var(--ok); white-space: nowrap; }
+.char-main .char-reroll.is-muted { color: var(--bone-3); font-size: var(--t-s); overflow-wrap: anywhere; }
 .characters .reroll-note { margin: -4px 0 10px; font-size: var(--t-s); color: var(--bone-3); }
 .characters .reroll-note:empty { display: none; }
 .char-xp { display: flex; gap: 10px; align-items: center; margin-top: 8px; font: 600 var(--t-s) / 1 var(--f-label); color: var(--bone-2); }

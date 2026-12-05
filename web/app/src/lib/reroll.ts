@@ -97,6 +97,47 @@ export function topLine(t: Pick<RerollRow, 'best' | 'gainPct' | 'cost' | 'expRer
   return paysBack(t, harvestsPerHour, pace) ? `${head} · ${costLine(t, harvestsPerHour, pace)}` : `${head}, not worth the gold (${paysText(t, harvestsPerHour, pace)}).`;
 }
 
+/** The card names at most this many of a guide's types (engine-rs reroll.rs SHOWN_MAX). */
+export const SHOWN_MAX = 3;
+
+/** "take Stone Master", "take Stone Master, else Sprinter", "take A, else B, else C": the guide's first types that carry
+ *  the value, in its priority order (of two offered, the earlier one; Codex, PR #300: "or" lost that), `shown` of them
+ *  (the engine's count; at most SHOWN_MAX); "take anything" when no pick matters. `enough` false: those three are not
+ *  enough (the rest picked badly loses over 5 %), so the order goes on: "take A, else B, else C, …" (the hover has it). */
+export function takeLine(guide: string[], shown?: number, enough = true): string {
+  const names = guide.slice(0, Math.min(shown ?? SHOWN_MAX, SHOWN_MAX)).map((k) => AD.harvestUpgrades[k]?.name ?? k);
+  if (!names.length) return 'take anything';
+  return `take ${names.join(', else ')}${!enough && guide.length > names.length ? ', …' : ''}`;
+}
+
+/** The card's first line after the gain: "about 1 try · 200 g", "about 3 tries · 900 g". */
+export function triesLine(r: Pick<RerollRow, 'cost' | 'expRerolls' | 'expCost'>): string {
+  if (!Number.isFinite(r.expRerolls)) return `${num(r.cost)} g a try`;
+  const tries = Math.max(1, Math.round(r.expRerolls));
+  return `about ${tries} ${tries === 1 ? 'try' : 'tries'} · ${num(Math.round(r.expCost))} g`;
+}
+
+/** The card's second line: "pays back in under a day", "pays back in about 3 days" (the pace is in the hover). */
+export function paysShort(r: Pay, harvestsPerHour: number | null | undefined, pace: Pace | null): string {
+  if (!pace || !harvestsPerHour) return `pays back in ${Number.isFinite(r.paybackH) ? `${num(Math.max(1, Math.round(r.paybackH)))} h of play` : 'never'}`;
+  const d = paybackDays(r, harvestsPerHour, pace);
+  return Number.isFinite(d) ? `pays back in ${daysText(d)}` : 'never pays back';
+}
+
+/** Everything the card leaves out, for its hover: the rule in full, the average gain an hour, the chance, the whole pick
+ *  guide, the pace the days are counted at, and the biggest gain when it is another rule. */
+export function rerollTitle(rr: RerollRow, harvestsPerHour: number | null | undefined, pace: Pace | null): string {
+  const lines = paysBack(rr, harvestsPerHour, pace)
+    ? [rr.shownEnough === false && rr.guide.length ? guideLine(rr.guide) : '',
+       `${ruleLine(rr)} ${ruleGain(rr)}, +${num(Math.round(rr.gainH))}/h`,
+       `Chance one re-roll reaches it: ${Math.round(rr.chance * 100)} % (${rr.tried} outcomes scored).`,
+       rr.guide.length && rr.shownEnough !== false ? guideLine(rr.guide) : '',
+       costLine(rr, harvestsPerHour, pace) + '.']
+    : [notWorthLine(rr, harvestsPerHour, pace)];
+  if (rr.top && topShown(rr, rr.top)) lines.push(topLine({ ...rr.top, cost: rr.cost }, harvestsPerHour, pace));
+  return lines.filter(Boolean).join('\n');
+}
+
 /** A Guild Hall stands in the town, built. */
 export const hasGuildHall = (t: Town) => t.buildings.some((b) => b.type === GUILD_HALL && b.state === 'kNormal');
 

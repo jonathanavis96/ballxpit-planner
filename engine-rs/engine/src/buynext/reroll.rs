@@ -134,6 +134,10 @@ pub struct RerollRow {
     /// what to take at every pick: of the two offered, the one earlier here (types named in priority order; past them any).
     /// The chance, gold and payback are for following it.
     pub guide: Vec<String>,
+    /// how many of `guide`'s first types the card names (shown_types); past them, anything when `shown_enough`, else
+    /// the guide's order goes on (the card says "...")
+    pub shown: usize,
+    pub shown_enough: bool,
     /// the outcomes that reach the rule, when there are at most SET_LISTED of them (biggest gain first), to name them
     pub set: Vec<IndexMap<String, f64>>,
     /// outcomes scored
@@ -149,6 +153,8 @@ pub struct RerollRow {
 #[serde(rename_all = "camelCase")]
 pub struct RerollChoice {
     pub guide: Vec<String>,
+    pub shown: usize,
+    pub shown_enough: bool,
     pub set: Vec<IndexMap<String, f64>>,
     pub best: IndexMap<String, f64>,
     pub need: IndexMap<String, f64>,
@@ -581,6 +587,81 @@ pub fn named_types(pool: &[&str], slots: usize, gains: &FxHashMap<Vec<u8>, f64>,
         .unwrap_or(n)
 }
 
+/// The card names at most this many of a guide's types.
+pub const SHOWN_MAX: usize = 3;
+/// The card's guide stops naming types once the rest, picked in the worst way, costs less than this share of the guide's
+/// chance and expected gain ("take Stone Master or Sprinter"; past them, anything).
+pub const SHOWN_TOL: f64 = 0.05;
+
+/// The guide's chance of reaching G (`by_gain` false) or its expected gain (chance x gain at the end, `by_gain` true)
+/// when only `order[..k]` is followed and every pick between two other types goes the worst way for that measure.
+pub fn worst_rest(pool: &[&str], slots: usize, gains: &FxHashMap<Vec<u8>, f64>, g: f64, order: &[usize], k: usize, by_gain: bool) -> f64 {
+    let n = pool.len();
+    let once: Vec<bool> = pool.iter().map(|t| ONCE.contains(t)).collect();
+    let mut rank = vec![usize::MAX; n];
+    for (r, &i) in order[..k.min(order.len())].iter().enumerate() {
+        rank[i] = r;
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn val(s: &mut Vec<u8>, left: usize, g: f64, gains: &FxHashMap<Vec<u8>, f64>, once: &[bool], rank: &[usize], by_gain: bool, memo: &mut FxHashMap<Vec<u8>, f64>) -> f64 {
+        if left == 0 {
+            return match gains.get(s.as_slice()) {
+                Some(v) if *v >= g => if by_gain { *v } else { 1.0 },
+                _ => 0.0,
+            };
+        }
+        if let Some(v) = memo.get(s.as_slice()) {
+            return *v;
+        }
+        let av: Vec<usize> = (0..s.len()).filter(|&i| !(once[i] && s[i] > 0)).collect();
+        let kids: Vec<f64> = av
+            .iter()
+            .map(|&i| {
+                s[i] += 1;
+                let r = val(s, left - 1, g, gains, once, rank, by_gain, memo);
+                s[i] -= 1;
+                r
+            })
+            .collect();
+        let m = av.len();
+        let v = match m {
+            0 => 0.0,
+            1 => kids[0],
+            _ => {
+                let mut t = 0.0;
+                for a in 0..m {
+                    for b in a + 1..m {
+                        let (ra, rb) = (rank[av[a]], rank[av[b]]);
+                        t += if ra == usize::MAX && rb == usize::MAX { kids[a].min(kids[b]) } else if ra < rb { kids[a] } else { kids[b] };
+                    }
+                }
+                t / ((m * (m - 1) / 2) as f64)
+            }
+        };
+        memo.insert(s.clone(), v);
+        v
+    }
+    let mut memo = FxHashMap::default();
+    val(&mut vec![0u8; n], slots, g, gains, &once, &rank, by_gain, &mut memo)
+}
+
+/// How many of the guide's first types the card names: the fewest (at most SHOWN_MAX and at most `named`) whose rest,
+/// picked in the worst way, keeps the chance and the expected gain within SHOWN_TOL of following all of `order`; and
+/// whether that many are enough. Not enough (the first SHOWN_MAX fail the check, e.g. four once-only types all needed):
+/// the card names the first SHOWN_MAX and says the order goes on ("take A, B, C, ..."), the whole guide in its hover.
+pub fn shown_types(pool: &[&str], slots: usize, gains: &FxHashMap<Vec<u8>, f64>, g: f64, order: &[usize], named: usize) -> (usize, bool) {
+    let full = (worst_rest(pool, slots, gains, g, order, order.len(), false), worst_rest(pool, slots, gains, g, order, order.len(), true));
+    let ok = |k: usize| {
+        k >= named
+            || (worst_rest(pool, slots, gains, g, order, k, false) >= full.0 * (1.0 - SHOWN_TOL)
+                && worst_rest(pool, slots, gains, g, order, k, true) >= full.1 * (1.0 - SHOWN_TOL))
+    };
+    match (0..=named.min(SHOWN_MAX)).find(|&k| ok(k)) {
+        Some(k) => (k, true),
+        None => (named.min(SHOWN_MAX), false),
+    }
+}
+
 /// The upgrades every outcome in `set` holds (the counts' minimum per type), and whether `set` is exactly the outcomes
 /// (of `all`) holding them: then "until it has <need>" says the rule in full.
 pub fn common_need(set: &[&Vec<u8>], all: &[Vec<u8>]) -> (Vec<u8>, bool) {
@@ -935,6 +1016,7 @@ pub fn reroll(gd: Arc<GameData>, town: &Town, opts: &BuyNextOpts, only: Option<&
         rules.insert(0, first);
         let all_outs = if n_all <= OUTCOMES_LISTED { outcomes(&pl, slots) } else { known.keys().cloned().collect() };
         let row_of = |ru: &Rule| -> RerollChoice {
+            let (shown, shown_enough) = shown_types(&pl, slots, &gains, ru.g, &ru.order, ru.named);
             let mut set: Vec<(&Vec<u8>, f64)> = known.iter().filter(|(_, (g, _))| *g >= ru.g).map(|(o, (g, _))| (o, *g)).collect();
             set.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(b.0)));
             let set: Vec<&Vec<u8>> = set.into_iter().map(|(o, _)| o).collect();
@@ -942,6 +1024,8 @@ pub fn reroll(gd: Arc<GameData>, town: &Town, opts: &BuyNextOpts, only: Option<&
             RerollChoice {
                 set: if set.len() <= SET_LISTED { set.iter().map(|o| as_map(&pl, o)).collect() } else { vec![] },
                 guide: ru.order[..ru.named].iter().map(|i| pl[*i].to_string()).collect(),
+                shown,
+                shown_enough,
                 best: as_map(&pl, &ru.r.likely),
                 need: as_map(&pl, &need),
                 need_exact,
@@ -988,6 +1072,8 @@ pub fn reroll(gd: Arc<GameData>, town: &Town, opts: &BuyNextOpts, only: Option<&
             outcomes: pick.outcomes,
             min_gain_pct: pick.min_gain_pct,
             guide: pick.guide,
+            shown: pick.shown,
+            shown_enough: pick.shown_enough,
             set: pick.set,
             tried,
             alts,
@@ -1229,6 +1315,48 @@ mod tests {
         assert!(named >= 2);
         assert!(r.p <= reach(&pool, 3, &gains2, 500.0).p + 1e-12);
         assert!(r.p > 0.05, "{}", r.p);
+    }
+
+    #[test]
+    fn card_names_only_the_types_that_carry_the_value() {
+        // "until it has Gold Digger": the guide names Gold Digger and 5 once-only types (0.4131); taking Gold Digger and
+        // anything else, picked the worst way, still reaches 0.3983 (within 5 %; an independent Python recursion, 5 Dec:
+        // above 1 - (11/13)^3 = 0.3942, since two once-only types offered together still shrink the pool): the card says
+        // "take Gold Digger"
+        let (pool, gains, gd) = juggler();
+        let (order, r, named) = guide(&pool, 3, &gains, 200.0, 0.0);
+        assert_eq!(named, 6);
+        let full = worst_rest(&pool, 3, &gains, 200.0, &order, order.len(), false);
+        assert!((full - r.p).abs() < 1e-12, "{full} {}", r.p);
+        let one = worst_rest(&pool, 3, &gains, 200.0, &order, 1, false);
+        assert!((one - 0.3982910232237828).abs() < 1e-12, "{one}");
+        assert_eq!(shown_types(&pool, 3, &gains, 200.0, &order, named), (1, true));
+        // naming nothing loses the chance (any picks: Gold Digger skipped whenever it can be)
+        assert!(worst_rest(&pool, 3, &gains, 200.0, &order, 0, false) < 0.5 * r.p);
+        // two types both needed: both named, never more than SHOWN_MAX
+        let hs = pool.iter().position(|t| *t == "kHarvestSpeed").unwrap();
+        let gains2: FxHashMap<Vec<u8>, f64> = outcomes(&pool, 3)
+            .into_iter()
+            .map(|o| (o.clone(), if o[gd] >= 1 && o[hs] >= 1 { 500.0 } else { 0.0 }))
+            .collect();
+        let (order, _, named) = guide(&pool, 3, &gains2, 500.0, 0.0);
+        let (k, enough) = shown_types(&pool, 3, &gains2, 500.0, &order, named);
+        assert!(k >= 2 && k <= SHOWN_MAX && enough, "{k}");
+        // a guide whose picks all lead to the same value names nothing
+        let flat: FxHashMap<Vec<u8>, f64> = outcomes(&pool, 3).into_iter().map(|o| (o, 100.0)).collect();
+        let (order, _, named) = guide(&pool, 3, &flat, 100.0, 0.0);
+        assert_eq!(shown_types(&pool, 3, &flat, 100.0, &order, named), (0, true));
+        // Codex's case (PR #300): four picks needing four once-only types at once; with three named the worst picking
+        // never takes the fourth (chance 0), so three names are not enough and the card says the order goes on
+        let need: Vec<usize> = ["kPierceWood", "kPierceStone", "kWheatTime", "kWoodTime"].iter().map(|t| pool.iter().position(|p| p == t).unwrap()).collect();
+        let gains4: FxHashMap<Vec<u8>, f64> = outcomes(&pool, 4)
+            .into_iter()
+            .map(|o| (o.clone(), if need.iter().all(|i| o[*i] == 1) { 900.0 } else { 0.0 }))
+            .collect();
+        let (order, r, named) = guide(&pool, 4, &gains4, 900.0, 0.0);
+        assert!(r.p > 0.0 && named >= 4, "{} {named}", r.p);
+        assert_eq!(worst_rest(&pool, 4, &gains4, 900.0, &order, 3, false), 0.0);
+        assert_eq!(shown_types(&pool, 4, &gains4, 900.0, &order, named), (SHOWN_MAX, false));
     }
 
     #[test]

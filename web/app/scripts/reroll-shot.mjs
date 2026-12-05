@@ -44,6 +44,7 @@ for (const w of [1240 + 200, 420]) {
     const o = await c.evaluate((li) => [...li.querySelectorAll('*')].some((e) => e.getBoundingClientRect().right > li.getBoundingClientRect().right + 0.5));
     console.log(`advice ${i} width ${w}: overflow ${o}`);
     if (w > 1000) console.log((await c.innerText()).trim());
+    if (w > 1000) console.log('hover:', await c.locator('[title].char-reroll').first().getAttribute('title').catch(() => null));
   }
 }
 await browser.close();
