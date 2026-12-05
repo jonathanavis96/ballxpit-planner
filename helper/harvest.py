@@ -1893,6 +1893,12 @@ def _write_aim_launch(job, h, tg, plan_aim, plan_deg):
     pb = r.get("physics_time_bits")   # TimeMgr._physicsTime at the launch (the engine's f32 launch clock)
     if isinstance(pb, int) and not isinstance(pb, bool):
         res["physics_time"] = struct.unpack("<f", struct.pack("<i", pb))[0]
+    wb = r.get("world_progress_bits")   # WorldTimeMgr._timeProgress at the launch (the town's tick phase: world_phase)
+    if isinstance(wb, int) and not isinstance(wb, bool):
+        res["world_progress"] = struct.unpack("<f", struct.pack("<i", wb))[0]
+        res["world_torn"] = bool(r.get("world_torn"))
+    if r.get("world_why"):
+        res["world_why"] = r.get("world_why")
     if not r.get("restored") or r.get("control_type_end") != 0:
         job.log(f"AIM WRITE NOT PUT BACK: LastControlType reads {r.get('control_type_end')}; moving the mouse makes the "
                 "game write it, and the agent tries again when it exits")
@@ -2341,6 +2347,9 @@ def _forecast(job, data, launch, order, secs, offline=0.0, timing="", off_range=
         t0 = physics_time_at_launch(job)
         if t0 is not None and frames:   # the game's own _physicsTime: its f32 launch gaps, exact at any rate
             req["physics_t0"] = t0
+        ph = world_phase(job, frames.get("frame_dt")) if frames else None
+        if ph is not None:   # the world clock read at the launch: the town's ticks fall where the game's do
+            req["phase"] = ph
         # the generator's state at the launch is kept (aim_write.rng_at_launch) but not used here: the town's own draws
         # (animations, ~11 a second) fall between the rolls, so it cannot make the gold exact (notes/gold-exact.md)
         res = engine.forecast(req, d)
@@ -2350,7 +2359,7 @@ def _forecast(job, data, launch, order, secs, offline=0.0, timing="", off_range=
                                   "offline_range": res.get("offline_range"), "offline_from": res.get("offline_from"),
                                   "offline_used": res.get("offline"),
                                   "timing": timing, "engine": "rust", "runs": req["runs"], "one_run": one,
-                                  "physics_t0": req.get("physics_t0"), **fc,
+                                  "physics_t0": req.get("physics_t0"), "phase": req.get("phase"), **fc,
                                   "split": {k: {p: v[p] for p in ("harvesters", "workers", "regrown", "exact", "why")
                                                 if p in v} for k, v in keys.items()},
                                   "harvesters": res.get("harvesters")}
@@ -2558,6 +2567,28 @@ def physics_time_at_launch(job):
     if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 and math.isfinite(v):
         return float(v)
     return None
+
+
+WORLD_READ_FRAMES = 1   # frames of the world clock between the start of the launch's frame and the agent's read
+
+
+def world_phase(job, dt):
+    """The world clock's progress before the launch's frame (bxp forecast "phase"), from WorldTimeMgr._timeProgress read
+    at the launch (aim_write.world_progress): the read follows the launch's frame, whose Update added max(dt, dt) = dt, so
+    one step of dt comes off, in f32 as the game adds it, wrapped at 0 (a tick in that frame). WORLD_READ_FRAMES is not yet
+    pinned by a memory trace that also has this read (trace_check's town fit gives the phase from the regrowths). None
+    without a read, a torn read (a frame passed between it and _physicsTime's) or a frame time."""
+    aw = job.result.get("aim_write") or {}
+    v = aw.get("world_progress")
+    if not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v) or aw.get("world_torn") or not dt:
+        return None
+    f = lambda x: struct.unpack("<f", struct.pack("<f", x))[0]   # noqa: E731
+    p = f(v)
+    for _ in range(WORLD_READ_FRAMES):
+        p = f(p - f(dt))
+    while p < 0:
+        p = f(p + 1.0)
+    return p if 0.0 <= p < 1.0 else None
 
 
 def forecast_frames(job):

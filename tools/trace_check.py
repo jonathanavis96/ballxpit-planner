@@ -1687,6 +1687,9 @@ def regrowth_times(mt, first):
     return sorted(out)
 
 
+TICK_MATCH = 1.5   # frames: a regrowth this close after a tick is on it (tick_phase)
+
+
 def tick_phase(mt, first, dts, frame_t, prev_dt=None):
     """The world clock's progress at the first replay frame that puts a tick on every regrowth the K lines show:
     WorldTimeMgr adds max(previous frame's dt, this frame's) each frame and ticks at 1 (towntick.rs; summed here in
@@ -1700,21 +1703,25 @@ def tick_phase(mt, first, dts, frame_t, prev_dt=None):
     pd = np.concatenate([[float(np.float32(prev_dt if prev_dt is not None else dts[0]))], d[:-1]])   # in f32, as d
     cum = np.cumsum(np.maximum(d, pd))
     ft = np.array(frame_t)
-    # per phase: each regrowth's lag behind the last tick at or before it; the phase with the smallest worst lag (a run of
-    # frames neither reader saw is one frame in the replay, so the sum can be a few frames off after one)
+    # per phase: each regrowth's lag behind the last tick at or before it. The phase that puts a tick right on the most
+    # regrowths (a lag under TICK_MATCH frames: the sample can read a tick's change a frame late), then the smallest worst
+    # lag among those it matches. Not the smallest worst lag over all: one regrowth off the clock's train (n-20261205-1934:
+    # Granite Slab #225 at frame 48, every other on a 172-frame train from frame 261) then drags every tick ~0.24 s early
+    tol = TICK_MATCH * float(np.median(d)) if len(d) else 0.0045
     best, grid = None, []
     for k in range(1000):
         c = np.floor(cum + k / 1000.0)
         tt = ft[np.diff(np.concatenate([[0.0], c])) > 0]
         j = np.searchsorted(tt, ev + 1e-4) - 1
         lag = np.where(j >= 0, ev - tt[np.maximum(j, 0)], 9.0)
-        w = round(float(lag.max()), 4)
-        if best is None or w < best[0]:
-            best, grid = (w, int(np.sum(lag < 0.0045))), [(k, len(tt))]
-        elif w == best[0]:
-            grid.append((k, len(tt)))
-    k, n = grid[len(grid) // 2]
-    return k / 1000.0, best[1], len(ev), n, best[0]
+        hit = lag < tol
+        key = (-int(hit.sum()), round(float(lag[hit].max()), 4) if hit.any() else 9.0)
+        if best is None or key < best:
+            best, grid = key, [(k, len(tt), round(float(lag.max()), 4))]
+        elif key == best:
+            grid.append((k, len(tt), round(float(lag.max()), 4)))
+    k, n, worst = grid[len(grid) // 2]
+    return k / 1000.0, -best[0], len(ev), n, worst
 
 
 def replay_gold(h, mt=None):

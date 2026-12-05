@@ -2502,6 +2502,15 @@ public static class BxpAgent {
           while (sw.ElapsedMilliseconds < 2000 && (st = AwState(o)) == 4) Thread.Sleep(1);
           // TimeMgr._physicsTime at the launch (read-only): the engine sums the launch gaps in f32 from it, as the game does
           if (MemL.ContainsKey("TimeMgr_physicsTime")) r["physics_time_bits"] = AwI(o.Tm + L("TimeMgr_physicsTime"));
+          // WorldTimeMgr._timeProgress at the launch (read-only): when the town's ticks fall during the harvest (the
+          // forecast's clock phase). Between two reads of _physicsTime: unequal ones mean a frame passed in between (torn)
+          if (MemL.ContainsKey("slot_WorldTimeMgr") && MemL.ContainsKey("WorldTimeMgr_timeProgress") && MemL.ContainsKey("TimeMgr_physicsTime")) {
+            try {
+              long wt = AwSingleton("WorldTimeMgr");
+              int p0 = AwI(o.Tm + L("TimeMgr_physicsTime")); int wp = AwI(wt + L("WorldTimeMgr_timeProgress")); int p1 = AwI(o.Tm + L("TimeMgr_physicsTime"));
+              r["world_progress_bits"] = wp; r["world_physics_bits"] = p0; r["world_torn"] = p0 != p1;
+            } catch (Exception e) { r["world_why"] = e.Message; }
+          }
           // UnityEngine.Random's state at the launch (read only): the Gold Mine rolls' generator (helper/rngread.py)
           if (rngAt != 0) {
             try {

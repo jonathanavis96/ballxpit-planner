@@ -17,7 +17,10 @@
 //! with it the balls move in f32 as the game's do, "exact_f32": false for the 64-bit model), "town_tick": true (false: the stock frozen at the launch, as before 3 Dec),
 //! "gold_game_spread": the band added to gold's p10/p90 (default 0.10, GOLD_GAME_SPREAD; 0 with "unity_rng"),
 //! "unity_rng": [x, y, z, w] UnityEngine.Random's state at the launch (helper/rngread.py, read from the game): the Gold
-//! Mine rolls are then the game's own draws (no roll spread), "raw": true adds every run's totals, "edge_check": the knife-edge runs (default: on with "frame_dt" and no
+//! Mine rolls are then the game's own draws (no roll spread), "phase": the world clock's progress before the launch's
+//! frame (WorldTimeMgr._timeProgress, read from the game: helper/harvest.py world_phase; or fitted from a memory trace):
+//! the town's ticks then fall where the game's do, in every run, and the clock's phase no longer spreads anything
+//! (no "phase" ensemble), "raw": true adds every run's totals, "edge_check": the knife-edge runs (default: on with "frame_dt" and no
 //! "aim_deg"): the launch also at its float neighbours (EDGE_NUDGES); where they differ the key is not exact}.
 //!
 //! Result: {"runs", "ticks_before_launch", "keys": {gold|wheat|wood|stone|completed: {"total": q, "harvesters": q,
@@ -248,15 +251,18 @@ pub fn cmd_forecast(args: &[String]) -> i32 {
     // then the game's own draws, the same in each, so the rolls no longer spread the gold
     let unity_rng = super::unity_state(&req["unity_rng"]);
     sc.unity_rng = unity_rng;
+    // the world clock's phase at the launch, when known (read from the game or fitted from a trace): every run's ticks
+    // fall where the game's do (5 Dec, n-20261205-1934: a Granite Slab regrown ~0.2 s early sent a worker another way)
+    let known_phase = req["phase"].as_f64().filter(|v| v.is_finite()).map(|v| v.rem_euclid(1.0));
     for e in 0..6usize {
-        if (e == 4 && n_off == 1) || (e == 5 && aim_deg == 0.0) {
+        if (e == 4 && n_off == 1) || (e == 5 && aim_deg == 0.0) || (e == 3 && known_phase.is_some()) {
             continue;
         }
         for k in 0..runs {
             let s = seed.wrapping_mul(100003).wrapping_add(k);
             sc.frame_seed = if e == 0 || e == 2 { None } else { Some(seed) };
             sc.roll_seed = if e == 0 || e == 1 { None } else { Some(seed) };
-            sc.tick_phase = if e == 0 || e == 3 { None } else { Some(0.5) };
+            sc.tick_phase = known_phase.or(if e == 0 || e == 3 { None } else { Some(0.5) });
             let mut z = s ^ 0x6F66_666C_696E_6521;
             let pi = if (e == 0 || e == 4) && n_off > 1 { (splitmix(&mut z) % n_off) as usize } else { (offline - off_lo) as usize };
             let p = &packs[pi];
@@ -290,7 +296,7 @@ pub fn cmd_forecast(args: &[String]) -> i32 {
         let s = seed.wrapping_mul(100003);
         sc.frame_seed = None;
         sc.roll_seed = None;
-        sc.tick_phase = None;
+        sc.tick_phase = known_phase;
         for &(dx, dax, day) in EDGE_NUDGES.iter() {
             let r = hs::run_full(&packs[pi], f32_step(lx, dx), f32_step(ax, dax), f32_step(ay, day), s, false, None, &mut sc, None, None);
             let mut m = metrics(&packs[pi], &r);
@@ -398,7 +404,7 @@ pub fn cmd_forecast(args: &[String]) -> i32 {
         .collect();
     let mut out = json!({"runs": runs, "secs": secs, "offline": offline, "offline_range": [off_lo, off_hi],
                          "offline_from": off_from, "offline_fit": timer_fit,
-                         "aim_deg": aim_deg, "ticks_before_launch": secs - offline,
+                         "aim_deg": aim_deg, "phase": known_phase, "ticks_before_launch": secs - offline,
                          "in_flight_at_launch": {"wheat": late[(offline - off_lo) as usize][1], "wood": late[(offline - off_lo) as usize][2], "stone": late[(offline - off_lo) as usize][3]}, "town_tick": p0.tick.is_some(),
                          "harvesters": harv, "keys": Value::Object(keys)});
     if req["raw"].as_bool().unwrap_or(false) {
