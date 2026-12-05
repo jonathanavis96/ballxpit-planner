@@ -16,6 +16,7 @@
 //   land    "landfill:<cx>,<cy>"           a plot filled with row.fill (fill[0]'s cost includes the plot)
 //   bundle  "bundle:<hid>:<k>"             upgrade harvester hid, then k new row.tile_type tiles at row.places, or
 //                                          (k = 0) its tiles in range (row.upgraded) one level each
+//   replace "replace-all:<from>:1:<to>:<lvl>" every tile of <from> taken down, row.places new <to> at shown level <lvl>
 // Not bought here: "replace" and builds that dismantle (tiles are removed: the game's own Dismantle), "level" (earned in
 // runs) and rough rows (still being checked).
 import type { BuyNextOut, BuyRow, BuyStep, Res } from '../engine/types';
@@ -133,6 +134,8 @@ export function rowItems(r: BuyRow, ctx: BuyCtx): RowItems {
   const no = (why: string): RowItems => ({ ok: false, why });
   if (r.rough) return no('still being checked');
   if (r.kind === 'level') return no("a character's level is earned in runs, not bought");
+  // a row the engine left out (no blueprint, a worker trapped, ...) is never bought
+  if (r.skip) return no(r.skip);
   if (isReplace(r) && !buyFlags.replace) return { ok: false, why: REPLACE_OFF, replace: true };
   if (r.key.endsWith(':dismantle') || r.dismantled) return no(DISMANTLES);
   const cost = r.cost as Rm;
@@ -428,7 +431,8 @@ export function dismantleText(it: Extract<BuyItem, { kind: 'dismantle' }>, at: [
 }
 
 /** An upgrade row's title in a line (asked 4 Dec): how many of that building the town has, how many this row raises and
- *  to which level of how many: "×20 Dense Wheat · upgrade 17 to level 3 of 5". Levels are the game's own (the save's + 1). */
+ *  to which level of how many: "Dense Wheat · upgrade 17 from level 2 to level 3 of 5 · 20 owned" (5 Dec: never "×20", read as
+ *  a stack size). Levels are the game's own (the save's + 1). */
 export function ownedText(r: BuyRow, buildings: { type: string }[]): string | null {
   if (r.kind !== 'upgrade' || !r.type || r.level == null) return null;
   const have = buildings.filter((b) => b.type === r.type).length;
@@ -437,7 +441,7 @@ export function ownedText(r: BuyRow, buildings: { type: string }[]): string | nu
   // "upgrade all" says how many from which level (5 Dec: "x42 Level 1 Granite Slab to Lvl2"); a group's single row: one
   const which = r.key.startsWith('upgrade-all:') ? `upgrade ${n >= have ? 'all ' : ''}${n} from level ${r.level - 1}`
     : have <= 1 ? 'upgrade' : r.key.startsWith('upgrades:') ? 'upgrade one' : n >= have ? 'upgrade all' : `upgrade ${n}`;
-  return `×${have} ${r.name} · ${which} to level ${r.level}${max ? ` of ${max}` : ''}`;
+  return `${r.name} · ${which} to level ${r.level}${max ? ` of ${max}` : ''} · ${num(have)} owned`;
 }
 
 /** "Buy by itself" (4 Dec: Buy next should run by itself once the helper is in, with an option to apply it

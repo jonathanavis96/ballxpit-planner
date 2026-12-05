@@ -289,6 +289,7 @@ class Handler(BaseHTTPRequestHandler):
                 st = dict(g.status(), controls=control.capabilities(g))
                 st["cpu"] = True  # GET /api/cpu answers: the site asks it only when this says so (no 404s from older helpers)
                 st["save_stamp"] = True  # GET /api/save/stamp answers: the site watches the save with it (else with this status)
+                st["harvests"] = True  # GET /api/harvests answers: harvests in real time (helper/harvestlog.py)
                 # "Find a better layout" runs here, natively, on every core (helper/search.py): bxp web-search
                 st["search"] = websearch.available()
                 overlay = getattr(g, "overlay", None)
@@ -321,6 +322,8 @@ class Handler(BaseHTTPRequestHandler):
                                   "X-Save-Sha1": hashlib.sha1(data).hexdigest()})
             if path == "/api/backups":
                 return self.send(200, g.backups())
+            if path == "/api/harvests":  # [[write time, harvests], ...]: the site's harvests a real day
+                return self.send(200, g.harvests())
             if path == "/api/autoharvest":  # the auto-harvest switch and what it is doing (helper/autoharvest_player.py)
                 auto = getattr(g, "auto", None)
                 if auto is None:

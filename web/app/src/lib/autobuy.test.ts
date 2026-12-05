@@ -180,6 +180,19 @@ describe('Buy N of one tile kind', () => {
   });
 });
 
+describe('Replace all of a kind', () => {
+  const rall = row({ key: 'replace-all:kBoulder:1:kGraniteSlab:3', kind: 'replace', type: 'kGraniteSlab', from_type: 'kBoulder', level: 3, label: 'Replace all 2 Boulders with 2 Granite Slabs at level 3',
+    dismantles: [12, 13], places: [[5000, 3, 4, 0], [5001, 6, 4, 0]], refund: { kGold: 160 }, cost: { kGold: 2000 } });
+  it('takes every tile of the kind down, then builds the new ones on their cells at the row\'s level', () => {
+    const r = rowItems(rall, ctx);
+    expect(r.ok && r.items.map((i) => (i.kind === 'build' ? `build ${i.place[0]},${i.place[1]} lvl ${i.to_level}` : `${i.kind} ${'id' in i ? i.id : ''}`)))
+      .toEqual(['dismantle 12', 'dismantle 13', 'build 3,4 lvl 3', 'build 6,4 lvl 3']);
+  });
+  it('a row the engine left out is never bought (no blueprint: it would only take the tiles down)', () => {
+    expect(rowItems({ ...rall, places: [], skip: 'you have no Granite Slab blueprint yet' }, ctx)).toEqual({ ok: false, why: 'you have no Granite Slab blueprint yet' });
+  });
+});
+
 describe('missing text', () => {
   it('in the page\'s resource order, whole units, crystals named', () => {
     expect(missingText({ kStone: 30, kWood: 120 }, { kStone: 0, kWood: 0 })).toBe('needs 120 wood, 30 stone');
@@ -367,9 +380,10 @@ describe('ownedText: an upgrade row\'s owned count and levels', () => {
     const { ownedText } = await import('./autobuy');
     const town = [...Array(20)].map(() => ({ type: 'kDenseWheat' })).concat([{ type: 'kFarm' }]);
     const r = row({ key: 'upgrade-all:kDenseWheat:3', kind: 'upgrade', type: 'kDenseWheat', name: 'Dense Wheat', level: 3, ids: [...Array(17).keys()] });
-    expect(ownedText(r, town)).toMatch(/^×20 Dense Wheat · upgrade 17 from level 2 to level 3 of \d+$/);
-    expect(ownedText({ ...r, ids: [...Array(20).keys()] }, town)).toMatch(/^×20 Dense Wheat · upgrade all 20 from level 2 to level 3 of \d+$/);
-    expect(ownedText({ ...r, key: 'upgrades:kDenseWheat:3' }, town)).toMatch(/^×20 Dense Wheat · upgrade one to level 3 of \d+$/);
+    // how many the town has said as "owned", never "×20" (5 Dec: read as a stack size)
+    expect(ownedText(r, town)).toMatch(/^Dense Wheat · upgrade 17 from level 2 to level 3 of \d+ · 20 owned$/);
+    expect(ownedText({ ...r, ids: [...Array(20).keys()] }, town)).toMatch(/^Dense Wheat · upgrade all 20 from level 2 to level 3 of \d+ · 20 owned$/);
+    expect(ownedText({ ...r, key: 'upgrades:kDenseWheat:3' }, town)).toMatch(/^Dense Wheat · upgrade one to level 3 of \d+ · 20 owned$/);
     expect(ownedText(row({ kind: 'build', type: 'kFarm' }), town)).toBeNull();
   });
 });

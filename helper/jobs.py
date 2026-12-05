@@ -32,6 +32,7 @@ import traceback
 
 from . import APP_ID, steps
 from .config import HOME_DIR, ROOT, backup_dir, menu_opts
+from .harvestlog import HarvestLog, stamp_time
 from .host import HostError, sha1_bytes, wait_until
 
 sys.path.insert(0, os.path.join(ROOT, "tools"))
@@ -388,6 +389,8 @@ class Game:
         self.config_path = None   # where set_fixed_frame keeps the site's choices (serve sets it; None: this run only)
         self.jobs = {}
         self.current = None
+        # harvests in real time (helper/harvestlog.py): GET /api/harvests, for the site's paybacks in real days
+        self.harvest_log = HarvestLog(jobs_dir)
 
     # paths
     def save_dir(self):
@@ -526,7 +529,22 @@ class Game:
                     "common": list(framerate.COMMON)}
 
     def read_save(self):
-        return self.host.read_file(self.save_path())
+        data = self.host.read_file(self.save_path())
+        self._note_harvests(data)
+        return data
+
+    def _note_harvests(self, data):
+        """A point for the harvest log, off the request's thread (a parse, ~0.1 s): the save's write time from the last
+        stamp when it holds one and is fresh, else now (the site reads a save within seconds of its change)."""
+        c = getattr(self, "_stamp", None)
+        t = stamp_time(c["stamp"]) if c and time.time() - c["at"] < 60 else None
+        t = t or time.time()
+        threading.Thread(target=self.harvest_log.note_save, args=(data, t), daemon=True).start()
+
+    def harvests(self):
+        """GET /api/harvests: {"points": [[t, harvests], ...]} (epoch s, by time), the backups' saves included."""
+        self.harvest_log.backfill(self.backup_dir)
+        return {"points": self.harvest_log.points()}
 
     STAMP_TTL = 2.0  # s: every tab polls; one look at the file serves them all for this long
     _stamp_lock = threading.Lock()

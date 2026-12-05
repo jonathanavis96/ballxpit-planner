@@ -10,6 +10,7 @@ import { hasGuildHall, noRerollLine, paceOf, paysBack, paysShort, pctText, rerol
 import { currentBuyRequest } from '../lib/buyStore';
 import { requestKey } from '../lib/buynext';
 import { ensureReroll, rerollState } from '../lib/rerollStore';
+import { currentPace } from '../lib/realPaceStore';
 import { ensurePlayOrder, playBusy, playEnded, playState } from '../lib/playStore';
 import { runGoldLine, whyNot, xpLine } from '../lib/playRows';
 import type { PlayRow } from '../engine';
@@ -42,7 +43,7 @@ export function Characters() {
   const key = req ? requestKey(req) : '';
   // paybacks in days at the page's pace (lib/reroll.ts paceOf)
   const hph = req?.harvestsPerHour ?? null;
-  const pace = paceOf(hph);
+  const pace = paceOf(hph, currentPace());
   useEffect(() => { if (!busy) ensurePlayOrder(t, types); }, [t, busy, key, types.join(',')]);
   const ps = playState.value?.town === t ? playState.value : null;
   const ordering = playBusy(t);

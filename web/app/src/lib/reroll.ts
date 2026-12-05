@@ -3,6 +3,7 @@
 import type { RerollRow, Town } from '../engine/types';
 import { AD, bdef } from './appdata';
 import { num } from './format';
+import { paceLabel, type RealPace } from './realPace';
 
 export const GUILD_HALL = 'kGuildHall';
 
@@ -14,12 +15,14 @@ export function upgradeList(m: Record<string, number>): string {
 /** "+3.4 %" */
 export const pctText = (p: number) => `+${p >= 10 ? Math.round(p) : p.toFixed(1)} %`;
 
-/** The pace paybacks are counted in: harvests a day. The site has no real-day pace yet (its harvest rate is per hour of
- *  play, from the save's play time, and the browser's save marks keep no wall clock), so it is the page's harvests an
- *  hour over 24 hours, as the auto-harvest keeps it, and the card says so ("at 144 harvests a day"). */
+/** The pace paybacks are counted in: harvests a day. His real one when a source has a day of data (lib/realPace.ts:
+ *  the helper's harvest log, else the browser's save marks with their wall clock), labelled "at your 23 harvests a day,
+ *  last 7 days"; else the page's harvests an hour (per hour of play, from the save's play time) over 24 hours, as the
+ *  auto-harvest keeps it, labelled "at 144 harvests a day". */
 export interface Pace { perDay: number; label: string }
-export function paceOf(harvestsPerHour: number | null | undefined): Pace | null {
+export function paceOf(harvestsPerHour: number | null | undefined, real: RealPace | null = null): Pace | null {
   if (!harvestsPerHour || !(harvestsPerHour > 0)) return null;
+  if (real) return { perDay: real.perDay, label: paceLabel(real) };
   const perDay = harvestsPerHour * 24;
   return { perDay, label: `at ${num(Math.round(perDay))} harvests a day` };
 }

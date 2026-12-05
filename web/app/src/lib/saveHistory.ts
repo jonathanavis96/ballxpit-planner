@@ -13,8 +13,9 @@
 /** [game day, harvests, seconds of play (Stats.PlayTime)] */
 export type SavePoint = [number, number, number];
 
-/** What the browser keeps of a save: its point, the counters that only grow, and its unlock order. */
-export interface SaveMark { p: SavePoint; k: number[]; u: string[] }
+/** What the browser keeps of a save: its point, the counters that only grow, its unlock order, and (marks since 5 Dec)
+ *  `w`, the wall clock (epoch ms) the page first saw it: the real-day pace (lib/realPace.ts). */
+export interface SaveMark { p: SavePoint; k: number[]; u: string[]; w?: number }
 
 interface SaveLike { cur_day: unknown; num_harvests: unknown; stats: Record<string, unknown>;
   total_resources_ever?: Record<string, number>; char_unlock_order?: string[] }
@@ -70,15 +71,23 @@ function load(): SaveMark[] {
   }
 }
 
+/** [wall clock ms, harvests] of `t`'s game, from the marks that carry a wall clock (lib/realPace.ts). */
+export function wallPoints(t: SaveLike): [number, number][] {
+  const m = markOf(t);
+  if (!m) return [];
+  return load().filter((q) => q.w != null && Number.isFinite(q.w) && sameGameBefore(q, m)).map((q) => [q.w!, q.p[1]] as [number, number]);
+}
+
 /** The points of `mine`'s game among `marks` (itself included). */
 export function pointsOfGame(marks: SaveMark[], mine: SaveMark): SavePoint[] {
   return [...marks.filter((m) => sameGameBefore(m, mine)).map((m) => m.p), mine.p];
 }
 
-/** Keep the save's mark (once) and give the points of its game. */
-export function remember(t: SaveLike): SavePoint[] {
+/** Keep the save's mark (once, with the wall clock it was first seen at) and give the points of its game. */
+export function remember(t: SaveLike, now = Date.now()): SavePoint[] {
   const m = markOf(t);
   if (!m) return [];
+  m.w = now;
   let marks = load();
   if (!marks.some((q) => q.p.every((x, i) => x === m.p[i]) && q.u.join() === m.u.join())) {
     marks = [...marks, m].sort((a, b) => a.p[2] - b.p[2]).slice(-MAX_MARKS);

@@ -3162,6 +3162,90 @@ fn score_replace(g: &G, st: &State, ids: &[i64], t: Option<&str>, like: bool, re
     Some((row, Some(res)))
 }
 
+/// The three "replace all" rows the maintainer asked for every time (5 Dec): every tile of the first kind taken down and
+/// the second built on their cells. In each pair the second is better at every level (gamedata.json: Grand Tree 1x1
+/// holds 3/7/11 wood and regrows in 225/180/135 s against a 2x2 Forest's 1/3/5 in 450/360/270 s; Granite Slab 3/7/11
+/// stone in 300/240/180 s against a Boulder's 1/3/5 in 600/480/360 s; Dense Wheat 1x1 4/9/14 in 150/120/90 s against a
+/// 2x2 Wheat Field's 1/4/7 in 300/240/180 s).
+pub const REPLACE_ALL: [(&str, &str); 3] = [("kForest", "kGrandTree"), ("kBoulder", "kGraniteSlab"), ("kWheatField", "kDenseWheat")];
+
+/// "Replace all <from> with <to>" as one purchase: every kNormal tile of `from` taken down (the game refunds everything
+/// spent on each: BuildingInst.GetRefundAmt = ResourcesSpent) and as many `to` as fit built on their cells, new at stored
+/// level `lvl` (the level does not carry over: a take-down and a new build; a resource tile's upgrades are instant, so
+/// they can be bought straight to a level). Cost: the new tiles' build and upgrades less the refund. None when the town
+/// has no `from`; a row with its skip when `to` is no blueprint of the town's.
+fn score_replace_all(g: &G, st: &State, from: &str, to: &str, lvl: i64) -> Option<Scored> {
+    let gd = &*g.gd;
+    let vs = st.town.as_ref();
+    let mut gone: Vec<&TownBuilding> = vs.buildings.iter().filter(|b| b.ty == from && b.state == "kNormal").collect();
+    if gone.is_empty() || gd.bdef(to).is_none() {
+        return None;
+    }
+    gone.sort_by_key(|b| b.id);
+    let (fname, tname) = (bname(gd, from), bname(gd, to));
+    let lvl = lvl.min(max_lvl(gd, to, lvl));
+    let key = format!("replace-all:{}:1:{}:{}", from, to, lvl + 1);
+    let n0 = gone.len();
+    let at_lvl = if lvl > 0 { format!(" at level {}", lvl + 1) } else { String::new() };
+    let mut row = BuyRow {
+        key,
+        kind: "replace".into(),
+        ty: Some(to.to_string()),
+        name: tname.clone(),
+        from_type: Some(from.to_string()),
+        level: Some(lvl + 1),
+        dismantles: Some(gone.iter().map(|b| b.id).collect()),
+        unlock: Some(false),
+        build_points: Some(json!(0)),
+        label: Some(format!("Replace all {} {} with {}{}", n0, if n0 == 1 { fname.clone() } else { plural(&fname) }, plural(&tname), at_lvl)),
+        ..Default::default()
+    };
+    if !owned_blueprints(vs).iter().any(|t| t == to) {
+        row.skip = Some(format!("you have no {} blueprint yet", tname));
+        return Some((row, None));
+    }
+    let mut v2 = vs.clone();
+    v2.buildings.retain(|b| !(b.ty == from && b.state == "kNormal"));
+    let mut refund = ResourceMap::new();
+    let mut placed: Vec<[i64; 4]> = Vec::new();
+    let mut bid = next_id(vs);
+    for x in &gone {
+        add_cost(&mut refund, &refund_of(gd, x));
+        let (v3, p) = fill_cells(gd, &v2, to, &x.cells, bid, lvl);
+        bid += p.len() as i64;
+        v2 = v3;
+        placed.extend(p);
+    }
+    let mut cost = ResourceMap::new();
+    for (r, a) in &levels_cost(gd, to, lvl) {
+        *cost.entry(r.clone()).or_insert(0.0) += a * placed.len() as f64;
+    }
+    for (r, a) in &refund {
+        *cost.entry(r.clone()).or_insert(0.0) -= a;
+    }
+    cost.retain(|_, a| *a != 0.0);
+    let n = placed.len();
+    row.label = Some(format!("Replace all {} {} with {} {}{}", n0, if n0 == 1 { fname } else { plural(&fname) }, n, if n == 1 { tname } else { plural(&tname) }, at_lvl));
+    row.count = Some(n);
+    row.places = Some(placed);
+    row.refund = Some(refund);
+    row.from_level = gone.iter().map(|b| b.upgrade_lvl + 1).min();
+    row.where_ = Some("their cells".into());
+    row.cost = cost;
+    let v2s = Vs::new(v2);
+    let tn = tune(g, &v2s, &st.launch, false);
+    let mut res = Res::of(v2s.clone(), tn.launch.clone(), tn.v, tn.rates.clone());
+    res.trapped = Some(pocket(g, &v2s, &tn.launch));
+    tick(g, row.label.as_deref().unwrap_or(""));
+    // the trap veto (--trap-veto, off by default: pocket0 is then no limit) as a single replacement has it
+    if res.trapped.unwrap() > g.pocket0 {
+        row.skip = Some("it traps a worker in a pocket".into());
+        return Some((row, None));
+    }
+    let row = row_common(g, row, st, &mut res, Some(g.pocket0));
+    Some((row, Some(res)))
+}
+
 /// buy_next.replace_tasks: (ids, t, like) per replacement to score: every resource-tile group (nothing, and every
 /// other owned valued resource-tile type, new and at the group's level).
 /// Then the swaps: per harvester, the tiles of its resource in its reach by type and level, each to every other
@@ -3742,6 +3826,10 @@ fn rescore(g: &G, st: &State, row: &BuyRow) -> Option<Scored> {
     if row.kind == "stack" {
         return None; // a "Buy N" row is no step of the order: its N is the player's
     }
+    if row.key.starts_with("replace-all:") {
+        // every tile of its kind on this town (none left: no row)
+        return score_replace_all(g, st, row.from_type.as_deref()?, row.ty.as_deref()?, row.level? - 1).filter(|x| x.1.is_some());
+    }
     if row.key.starts_with("upgrade-all:") {
         // every one of its type still at its level (two or more)
         return upgrade_all_ids(g, st, row).and_then(|ids| score_upgrade_all(g, st, &ids));
@@ -3823,6 +3911,7 @@ fn score_deep(g: &G, st: &State, row: &BuyRow, types: &[String]) -> Option<Score
         }
         ("build", Some(t), _) => score_build(g, st, t, None, row.dismantles(), None, true).map(|x| (x.0, x.1)),
         ("stack", Some(t), _) => score_stack(g, st, t),
+        ("replace", _, _) if row.key.starts_with("replace-all:") => rescore(g, st, row),
         ("replace", _, _) => {
             // the group it was scored for, the same tile first
             let ids = row.ids.clone().filter(|v| !v.is_empty()).or_else(|| row.id.map(|i| vec![i]))?;
@@ -4141,6 +4230,8 @@ pub enum Task {
     UpgradeAll { st: usize, ids: Vec<i64> },
     /// "Buy N" of one resource tile kind (score_stack).
     Stack { st: usize, ty: String },
+    /// Every tile of one kind replaced by another (score_replace_all), new at stored level `lvl`.
+    ReplaceAll { st: usize, from: String, to: String, lvl: i64 },
     Build { st: usize, ty: String, dismantle: bool },
     Bare { st: usize, chunk: (i64, i64) },
     Bundle { st: usize, hid: i64, k: i64 },
@@ -4238,6 +4329,7 @@ impl Task {
             Task::Upgrade { ids, .. } => format!("upgrade #{}", ids[0]),
             Task::UpgradeAll { ids, .. } => format!("upgrade all #{} ({})", ids[0], ids.len()),
             Task::Stack { ty, .. } => format!("stack {}", ty),
+            Task::ReplaceAll { from, to, lvl, .. } => format!("replace all {} {} {}", from, to, lvl),
             Task::Build { ty, dismantle, .. } => format!("build {}{}", ty, if *dismantle { " (dismantle)" } else { "" }),
             Task::Bare { chunk, .. } => format!("bare {:?}", chunk),
             Task::Bundle { hid, k, .. } => format!("bundle #{} {}", hid, k),
@@ -4273,6 +4365,7 @@ impl Task {
             Task::Upgrade { ids, .. } => format!("Upgrade #{}", ids[0]),
             Task::UpgradeAll { ids, .. } => format!("Upgrade all {} like #{}", ids.len(), ids[0]),
             Task::Stack { ty, .. } => format!("Buy several {}", plural(&bname(gd, ty))),
+            Task::ReplaceAll { from, to, .. } => format!("Replace all {} with {}", plural(&bname(gd, from)), plural(&bname(gd, to))),
             Task::Bundle { hid, .. } => format!("Upgrade #{} and its tiles", hid),
             Task::Level { house, .. } => format!("House #{}'s next ability tier", house),
             _ => String::new(),
@@ -4283,7 +4376,7 @@ impl Task {
     pub fn is_purchase(&self) -> bool {
         matches!(
             self,
-            Task::Upgrade { .. } | Task::UpgradeAll { .. } | Task::Stack { .. } | Task::Build { .. } | Task::Bare { .. } | Task::Bundle { .. } | Task::LandBuild { .. }
+            Task::Upgrade { .. } | Task::UpgradeAll { .. } | Task::Stack { .. } | Task::ReplaceAll { .. } | Task::Build { .. } | Task::Bare { .. } | Task::Bundle { .. } | Task::LandBuild { .. }
                 | Task::Replace { .. } | Task::Level { .. } | Task::Deep { .. } | Task::DeepPlace { .. }
         )
     }
@@ -4303,6 +4396,7 @@ impl Task {
             Task::Upgrade { .. } | Task::UpgradeAll { .. } | Task::Level { .. } | Task::Bare { .. } => q(32.0, 240.0),
             Task::Build { .. } | Task::LandBuild { .. } => q(64.0, 900.0),
             Task::Stack { .. } => q(64.0, 1200.0),
+            Task::ReplaceAll { .. } => q(32.0, 500.0),
             Task::Bundle { k, .. } => q(64.0, 900.0) * (*k).max(1) as f64,
             Task::Replace { .. } => q(32.0, 500.0),
             Task::Pick { .. } => q(1.0, 40.0),
@@ -4347,7 +4441,7 @@ impl Task {
             Task::Bare { .. } | Task::LandBuild { .. } => Out::Land(None),
             Task::Pick { opts, .. } => Out::Scored(opts.first().map(|o| (BuyRow { skip: Some(TOO_LONG.into()), ..o.row.clone() }, None))),
             Task::Fill { row, res, .. } => Out::Scored(Some((row.clone(), res.clone()))),
-            Task::Upgrade { .. } | Task::UpgradeAll { .. } | Task::Stack { .. } | Task::Bundle { .. } | Task::Replace { .. } | Task::Level { .. } | Task::Rescore { .. }
+            Task::Upgrade { .. } | Task::UpgradeAll { .. } | Task::Stack { .. } | Task::ReplaceAll { .. } | Task::Bundle { .. } | Task::Replace { .. } | Task::Level { .. } | Task::Rescore { .. }
             | Task::Deep { .. } | Task::Warm { .. } | Task::DeepPlace { .. } | Task::WarmFill { .. } => Out::Scored(None),
         };
         Done { out, ticks: Vec::new(), ms: 0.0, aims: Vec::new() }
@@ -4381,6 +4475,7 @@ pub fn run_task(f: &Fixed, b: &Batch, i: usize) -> Done {
         Task::Upgrade { st, ids } => Out::Scored(score_upgrade(&g, &b.states[*st], ids).map(done)),
         Task::UpgradeAll { st, ids } => Out::Scored(score_upgrade_all(&g, &b.states[*st], ids).map(done)),
         Task::Stack { st, ty } => Out::Scored(score_stack(&g, &b.states[*st], ty).map(done)),
+        Task::ReplaceAll { st, from, to, lvl } => Out::Scored(score_replace_all(&g, &b.states[*st], from, to, *lvl).map(done)),
         Task::Build { st, ty, dismantle } => Out::Scored(score_build(&g, &b.states[*st], ty, None, *dismantle, None, true).map(|x| done((x.0, x.1)))),
         Task::Bare { st, chunk } => {
             let (row, res) = score_land_bare(&g, &b.states[*st], *chunk, false);
@@ -4733,6 +4828,22 @@ async fn candidates(ch: &Chan, g: &G<'_>, st: &Arc<State>, log: &dyn Fn(String))
     for t in &stacks {
         b2.tasks.push(Task::Stack { st: si2, ty: t.clone() });
     }
+    // "Replace all" of the three pairs, new and at the top level (resource tiles' upgrades are instant)
+    let rall: Vec<(String, String, i64)> = if g.replace {
+        REPLACE_ALL
+            .iter()
+            .filter(|(f, _)| vs.buildings.iter().any(|b| b.ty == *f && b.state == "kNormal"))
+            .flat_map(|(f, t)| {
+                let top = max_lvl(&g.gd, t, 99);
+                std::iter::once(0).chain((top > 0).then_some(top)).map(move |l| (f.to_string(), t.to_string(), l))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    for (f, t, l) in &rall {
+        b2.tasks.push(Task::ReplaceAll { st: si2, from: f.clone(), to: t.clone(), lvl: *l });
+    }
     // each built house whose resident is below its top ability tier (score_level)
     let houses: Vec<i64> = if g.levels {
         let mut v: Vec<&TownBuilding> = vs
@@ -4826,6 +4937,7 @@ async fn candidates(ch: &Chan, g: &G<'_>, st: &Arc<State>, log: &dyn Fn(String))
     let upgraded: Vec<Option<ScoredD>> = ups.iter().map(|_| scored_of(outs.next().unwrap())).collect();
     let upgraded_all: Vec<Option<ScoredD>> = alls.iter().map(|_| scored_of(outs.next().unwrap())).collect();
     let stacked: Vec<Option<ScoredD>> = stacks.iter().map(|_| scored_of(outs.next().unwrap())).collect();
+    let replaced_all: Vec<Option<ScoredD>> = rall.iter().map(|_| scored_of(outs.next().unwrap())).collect();
     let leveled: Vec<Option<ScoredD>> = houses.iter().map(|_| scored_of(outs.next().unwrap())).collect();
     log(format!(
         "  upgrades ({} lines), new buildings, land, harvester bundles, replacements scored ({:.1} s, {} tasks and land)",
@@ -4907,6 +5019,9 @@ async fn candidates(ch: &Chan, g: &G<'_>, st: &Arc<State>, log: &dyn Fn(String))
         if x.as_ref().is_some_and(|y| rows.iter().any(|r| same_up(y, r))) {
             continue;
         }
+        add(&mut rows, x);
+    }
+    for x in replaced_all {
         add(&mut rows, x);
     }
     for x in leveled {
@@ -5558,8 +5673,10 @@ async fn fast_flow(ch: Rc<Chan>, f0: Arc<Fixed>, town: Arc<Town>, opts: BuyNextO
         let mut more: Vec<usize> = (0..rows_q.len())
             .filter(|i| {
                 let r = &rows_q[*i];
-                matches!(r.kind.as_str(), "build" | "land") && !sel.contains(i) && r.skip.is_none() && r.gain_h.map(|x| x >= -margin).unwrap_or(false)
-                    && (r.kind == "build" || r.ty.is_some())
+                // the "replace all" rows always (shown whatever their rank, 5 Dec)
+                (r.key.starts_with("replace-all:") && !sel.contains(i) && r.skip.is_none() && r.gain_h.is_some())
+                    || (matches!(r.kind.as_str(), "build" | "land") && !sel.contains(i) && r.skip.is_none() && r.gain_h.map(|x| x >= -margin).unwrap_or(false)
+                        && (r.kind == "build" || r.ty.is_some()))
             })
             .collect();
         more.sort_by(|&a, &b| rows_q[b].gain_h.unwrap().partial_cmp(&rows_q[a].gain_h.unwrap()).unwrap_or(std::cmp::Ordering::Equal).then(a.cmp(&b)));
@@ -6997,6 +7114,100 @@ mod tests {
             let v = r.value.unwrap();
             assert!((v - gain - alone - a.base.value).abs() < 1e-6 * a.base.value.abs().max(1.0), "{}: {} - {} - {} != base {}", r.key, v, gain, alone, a.base.value);
         }
+    }
+
+    #[test]
+    fn replace_all_takes_every_tile_of_the_kind_down_and_builds_on_their_cells() {
+        // the maintainer's three (5 Dec): every Forest / Boulder / Wheat Field taken down (the game refunds everything spent
+        // on each), the better kind built on their cells, new (level reset) or straight to a level; one purchase. The 3 Dec
+        // 01:22 save: Forests, Boulders and Wheat Fields; of the better kinds' blueprints only Dense Wheat's
+        let g = gd();
+        let saved = Town::from_json_str(&repo("data/fixtures/save-3dec-0122.json")).unwrap();
+        {
+            // a kind with no blueprint: its row says so and is never scored or placed (the page never buys it)
+            let opts = BuyNextOpts { aim: AimMode::Human, harvests_per_hour: 1.0, fast: true, ..Default::default() };
+            let f = Fixed::new(g.clone(), &saved, &opts);
+            let gg = G::new(&f);
+            let l0 = full_launch(&saved, &saved.last_harvest.clone().unwrap_or_else(default_launch));
+            let st = base_state(&gg, Vs::new(saved.clone()), &l0);
+            let (row, res) = score_replace_all(&gg, &st, "kBoulder", "kGraniteSlab", 0).unwrap();
+            assert!(row.skip.as_deref().unwrap_or("").contains("blueprint") && res.is_none() && row.places.is_none());
+        }
+        // the three blueprints owned
+        let mut town = saved.clone();
+        for bp in town.blueprints.iter_mut() {
+            if REPLACE_ALL.iter().any(|(_, t)| *t == bp.ty) {
+                bp.has = serde_json::Value::Bool(true);
+            }
+        }
+        let opts = BuyNextOpts { aim: AimMode::Human, harvests_per_hour: 1.0, fast: true, ..Default::default() };
+        let f = Fixed::new(g.clone(), &town, &opts);
+        let gg = G::new(&f);
+        let l0 = full_launch(&town, &town.last_harvest.clone().unwrap_or_else(default_launch));
+        let st = base_state(&gg, Vs::new(town.clone()), &l0);
+        let mut seen = 0;
+        for (from, to) in REPLACE_ALL {
+            let mut gone: Vec<&TownBuilding> = town.buildings.iter().filter(|b| b.ty == from && b.state == "kNormal").collect();
+            if gone.is_empty() {
+                assert!(score_replace_all(&gg, &st, from, to, 0).is_none());
+                continue;
+            }
+            gone.sort_by_key(|b| b.id);
+            let (row, res) = score_replace_all(&gg, &st, from, to, 0).unwrap();
+            assert_eq!(row.key, format!("replace-all:{}:1:{}:1", from, to));
+            assert_eq!(row.dismantles, Some(gone.iter().map(|b| b.id).collect::<Vec<_>>()));
+            if !owned_blueprints(&town).iter().any(|t| t == to) {
+                assert!(row.skip.is_some() && res.is_none() && row.places.is_none());
+                continue;
+            }
+            seen += 1;
+            let res = res.unwrap();
+            let places = row.places.clone().unwrap();
+            // as many as fit on their cells: one per tile of the same size, four per 2x2 tile for a 1x1 kind
+            let per = |t: &str| g.footprint(t, 0).cells.len();
+            assert_eq!(places.len(), gone.len() * per(from) / per(to), "{} -> {}", from, to);
+            // the town: none of the old kind, the new ones where the row says, nothing else changed
+            let t2 = &res.vs.town;
+            assert!(!t2.buildings.iter().any(|b| b.ty == from && b.state == "kNormal"));
+            for p in &places {
+                let b = t2.buildings.iter().find(|b| b.id == p[0]).unwrap();
+                assert_eq!((b.ty.as_str(), b.x, b.y, b.upgrade_lvl), (to, p[1], p[2], 0));
+            }
+            assert_eq!(t2.buildings.len(), town.buildings.len() - gone.len() + places.len());
+            // cost: the new tiles' build less the refund of everything spent on the old ones
+            let mut want = ResourceMap::new();
+            for _ in 0..places.len() {
+                add_cost(&mut want, &build_cost(&g, to));
+            }
+            for b in &gone {
+                for (r, a) in refund_of(&g, b) {
+                    *want.entry(r).or_insert(0.0) -= a;
+                }
+            }
+            want.retain(|_, a| *a != 0.0);
+            assert_eq!(row.cost, want);
+            assert_eq!(row.gain_h, Some(row.value.unwrap() - st.check));
+            // straight to the top level: the upgrades on top, the same tiles
+            let top = max_lvl(&g, to, 99);
+            let (r3, res3) = score_replace_all(&gg, &st, from, to, top).unwrap();
+            assert_eq!(r3.key, format!("replace-all:{}:1:{}:{}", from, to, top + 1));
+            assert_eq!(r3.places, row.places);
+            assert!(res3.unwrap().vs.town.buildings.iter().filter(|b| b.ty == to && b.id >= places[0][0]).all(|b| b.upgrade_lvl == top));
+            let mut want3 = ResourceMap::new();
+            for _ in 0..places.len() {
+                add_cost(&mut want3, &levels_cost(&g, to, top));
+            }
+            for b in &gone {
+                for (r, a) in refund_of(&g, b) {
+                    *want3.entry(r).or_insert(0.0) -= a;
+                }
+            }
+            want3.retain(|_, a| *a != 0.0);
+            assert_eq!(r3.cost, want3);
+            // the order re-scores it on its town: the same purchase while the kind is there
+            assert_eq!(rescore(&gg, &st, &row).map(|x| x.0.key), Some(row.key.clone()));
+        }
+        assert_eq!(seen, 3, "the fixture has all three pairs to replace");
     }
 
     #[test]

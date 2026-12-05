@@ -253,6 +253,17 @@ export function BuyNextPanel() {
               <ol class="buy-rank" onPointerEnter={() => setOverList(true)} onPointerLeave={() => setOverList(false)}>{first.map(item)}</ol>
             </>
           ) : <p class="muted">{prog || view?.stopped ? 'Nothing worth buying found yet.' : 'Nothing you can buy would bring in more right now.'}</p>}
+          {/* "Replace all" (5 Dec): the three every time, whatever their rank, each priced and scored as one purchase */}
+          {(() => {
+            const rall = [...out.rows, ...out.unranked].filter((r) => r.key.startsWith('replace-all:'));
+            if (!rall.length) return null;
+            return (
+              <section class="buy-rall" aria-labelledby="buy-rall-h">
+                <h3 id="buy-rall-h">Replace all of a kind</h3>
+                <ol class="buy-rank">{rall.map((r) => item(r, first.findIndex((x) => x.key === r.key)))}</ol>
+              </section>
+            );
+          })()}
           {out.order.length > 0 && <Order key={out.order.map((x) => x.key).join()} steps={out.order} rows={out.rows} details={view?.details ?? null} mapInfo={map.value} baseCells={view?.baseCells ?? null} />}
           {out.unvalued.length > 0 && (
             <details class="buy-more buy-unvalued">
@@ -350,10 +361,12 @@ function BuyItem({ r, i, open, onToggle, detail, waiting, mapInfo, baseCells, bu
       <button ref={rowEl} type="button" class="buy-main" aria-expanded={open} aria-controls={id} onClick={onToggle}
         onPointerEnter={(e) => { at(e); setHot(true); }} onPointerMove={at} onPointerLeave={() => { pt.current = null; setHot(false); }}
         onFocus={() => setHot(true)} onBlur={() => setHot(false)}>
-        <span class="rank-no">{i + 1}</span>
+        <span class="rank-no">{i >= 0 ? i + 1 : '·'}</span>
         <span class="buy-what" title={[title, sub].filter(Boolean).join(' · ')}>
           <span class="buy-label">{/* how many you have already, on the row's left (4 Dec audit); an upgrade row's title starts with it */}
-            {!owned && have > 0 && <span class="buy-have" title={`You have ${have} already`}>×{have}</span>}
+            {/* how many of that building the town has, said as such (5 Dec: "×127" read as a stack size) */}
+            {/* not on a replacement: its own text counts both kinds ("Replace all 41 Boulders with 41 Granite Slabs") */}
+            {!owned && have > 0 && r.kind !== 'replace' && <span class="buy-have" title={`You have ${num(have)} of these already`}>{num(have)} owned</span>}
             {r.type || r.from_type ? <BuildingIcon type={icon} size={22} /> : <span class="land-glyph" aria-hidden="true" />}<span class="buy-title">{title}</span>{r.unlock && <span class="tag tag-kind">Unlock first</span>}</span>
           {sub && <span class="buy-why">{sub}</span>}
         </span>
