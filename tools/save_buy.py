@@ -755,6 +755,10 @@ def row_items(row):
         return [{"kind": "dismantle", "id": i} for i in row.get("dismantles") or []] + mv + builds
     if k == "upgrade" and key.startswith("upgrade:"):
         return [{"kind": "upgrade", "id": row["id"]}]
+    if k == "upgrade" and key.startswith("upgrade-all:"):  # every one of a type and level: each upgraded in turn
+        return [{"kind": "upgrade", "id": i} for i in row.get("ids") or []] or None
+    if k == "upgrade" and key.startswith("upgrade-these:"):  # these tiles, all of them
+        return [{"kind": "upgrade", "id": i} for i in row.get("upgraded") or []] or None
     if k == "upgrade" and row.get("ids"):
         return [{"kind": "upgrade", "id": row["ids"][0]}]
     if k == "build" and not key.endswith(":dismantle") and not row.get("dismantled") and row.get("place"):

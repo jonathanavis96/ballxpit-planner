@@ -76,9 +76,10 @@ export function shortTitle(text: string): string {
   return s;
 }
 
-/** A group's title: "Upgrade 17/20 Dense Wheats to lvl 3" from "Upgrade 20 Dense Wheats level 2 -> 3 (each)". */
+/** A group's title: "Upgrade 17/20 Dense Wheats to lvl 3" from "Upgrade all 20 Dense Wheats level 2 -> 3" (or an older
+ *  engine's "Upgrade 20 Dense Wheats level 2 -> 3 (each)"). */
 export function groupTitle(label: string | undefined, k: number, n: number): string {
-  const m = label?.match(/^Upgrade \d+ (.+) level \d+ -> (\d+) \(each\)$/);
+  const m = label?.match(/^Upgrade \d+ (.+) level \d+ -> (\d+) \(each\)$/) ?? label?.match(/^Upgrade all \d+ (.+) level \d+ -> (\d+)$/);
   if (!m) return `Upgrade ${k} of ${n}`;
   return `Upgrade ${k < n ? `${k}/${n}` : n} ${m[1]} to lvl ${m[2]}`;
 }

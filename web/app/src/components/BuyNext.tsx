@@ -76,6 +76,8 @@ function MarketTip({ m }: { m: MarketAdvice }) {
 
 function affordText(r: BuyRow): string {
   if (r.afford_now) return 'Now';
+  // "upgrade all" the stock pays only part of: how many now
+  if (r.afford_count && r.count) return `${r.afford_count} of ${r.count} now`;
   if (r.afford_harvests == null) return 'Not at this income';
   return `In ${r.afford_harvests} harvest${r.afford_harvests === 1 ? '' : 's'}`;
 }

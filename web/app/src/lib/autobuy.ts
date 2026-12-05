@@ -4,7 +4,9 @@
 //
 // Row kinds (engine-rs/engine/src/buynext.rs):
 //   upgrade "upgrade:<id>"                 one upgrade
-//   upgrade "upgrades:<type>:<lvl>"        a group (row.ids, cost EACH): as many of the ids, in order, as the stock pays
+//   upgrade "upgrades:<type>:<lvl>"        one of a group (row.ids, cost EACH): the one it was scored on (ids[0])
+//   upgrade "upgrade-all:<type>:<lvl>"     every one of a type and level (row.ids, cost the TOTAL, gain all of them):
+//                                          as many of the ids, in order, as the stock pays
 //   upgrade "upgrade-these:<a>+<b>"        these tiles (one type and level), all of them: cost is the total
 //   build   "build:<type>"                 one new building at row.place; row.moves (move items) make room first
 //   land    "land:<cx>,<cy>"               a bare plot
@@ -169,9 +171,17 @@ export function rowItems(r: BuyRow, ctx: BuyCtx): RowItems {
   if (r.kind === 'upgrade') {
     if (!r.type) return no(NO_PRICE);
     if (r.key.startsWith('upgrades:')) {
-      const ids = r.ids?.length ? r.ids : r.id != null ? [r.id] : [];
-      if (!ids.length) return no(NO_PRICE);
-      return done(ids.map((id) => ({ kind: 'upgrade', id, type: r.type!, cost: { ...cost } })), true);
+      // one upgrade, of the building it was scored on (its "upgrade all" row buys the rest)
+      const id = r.ids?.length ? r.ids[0] : r.id;
+      if (id == null) return no(NO_PRICE);
+      return done([{ kind: 'upgrade', id, type: r.type, cost: { ...cost } }]);
+    }
+    if (r.key.startsWith('upgrade-all:')) {
+      // each at the game's price for its level; together they are the row's price, or the split is wrong
+      const ids = r.ids ?? [];
+      const items = ids.map((id) => up(id, r.type!));
+      if (!ids.length || items.some((x) => !x) || !sameCost(sumCost(items as BuyItem[]), cost)) return no(NO_PRICE);
+      return done(items as BuyItem[], true);
     }
     if (r.key.startsWith('upgrade-these:')) {
       const ids = r.upgraded ?? [];
@@ -255,15 +265,18 @@ export function rowBuy(r: BuyRow, stock: Rm, ctx: BuyCtx): RowBuy {
   const ri = rowItems(r, ctx);
   if (!ri.ok) return { label, why: ri.why, items: [], moves: [], of: null, cost: {} };
   if (ri.group) {
+    // the purchases are counted and paid for; the row's moves (cost nothing) go first, only with at least one of them
+    const moves = ri.items.filter((it) => it.kind === 'move');
+    const buys = ri.items.filter((it) => it.kind !== 'move');
     let left = { ...stock };
     const got: BuyItem[] = [];
-    for (const it of ri.items) {
+    for (const it of buys) {
       if (!pays(left, it.cost ?? {})) break;
       left = subCost(left, it.cost ?? {});
       got.push(it);
     }
-    if (!got.length) return { label, why: missingText(ri.items[0].cost ?? {}, stock), items: [], moves: [], of: { k: 0, n: ri.items.length }, cost: {} };
-    return { label, why: null, items: got, moves: ri.moves, of: { k: got.length, n: ri.items.length }, cost: sumCost(got) };
+    if (!got.length) return { label, why: missingText(buys[0]?.cost ?? {}, stock) ?? NO_PRICE, items: [], moves: [], of: { k: 0, n: buys.length }, cost: {} };
+    return { label, why: null, items: [...moves, ...got], moves: ri.moves, of: { k: got.length, n: buys.length }, cost: sumCost(got) };
   }
   const miss = missingText(ri.cost, stock);
   return miss ? { label, why: miss, items: [], moves: [], of: null, cost: {} } : { label, why: null, items: ri.items, moves: ri.moves, of: null, cost: ri.cost };
@@ -331,8 +344,8 @@ export function buyAll(out: Pick<BuyNextOut, 'order' | 'rows' | 'stock'>, ranked
       const ri = rowItems(stepRow(r, s), ctx);
       if (!ri.ok && ri.replace) { res.skipped++; continue; }
       if (!ri.ok) { res.stop = { label: s.label, why: ri.why }; break; }
-      // a group's step is one upgrade: the first of its buildings not upgraded by an earlier step
-      const items = ri.group ? ri.items.filter((it) => !(it.kind === 'upgrade' && (upgraded.has(it.id) || gone.has(it.id)))).slice(0, 1) : ri.items;
+      // an "upgrade all" step: every one of its buildings not upgraded or taken down by an earlier step
+      const items = ri.group ? ri.items.filter((it) => !(it.kind === 'upgrade' && (upgraded.has(it.id) || gone.has(it.id)))) : ri.items;
       if (!items.length) { res.stop = { label: s.label, why: 'nothing of it left to buy' }; break; }
       if (!take(s.key, s.label, items, ri.moves, ri.group ? sumCost(items) : ri.cost)) break;
     }
@@ -343,8 +356,7 @@ export function buyAll(out: Pick<BuyNextOut, 'order' | 'rows' | 'stock'>, ranked
       const ri = rowItems(r, ctx);
       if (!ri.ok && ri.replace) { res.skipped++; continue; }
       if (!ri.ok) { res.stop = { label, why: ri.why }; break; }
-      const items = ri.group ? ri.items.slice(0, 1) : ri.items;
-      if (!take(r.key, label, items, ri.moves, ri.group ? sumCost(items) : ri.cost)) break;
+      if (!take(r.key, label, ri.items, ri.moves, ri.group ? sumCost(ri.items) : ri.cost)) break;
     }
   }
   return res;
@@ -413,7 +425,9 @@ export function ownedText(r: BuyRow, buildings: { type: string }[]): string | nu
   const have = buildings.filter((b) => b.type === r.type).length;
   const n = r.ids?.length ?? 1;
   const max = AD.buildings[r.type]?.maxLevel;
-  const which = have <= 1 ? 'upgrade' : n >= have ? 'upgrade all' : `upgrade ${n}`;
+  // "upgrade all" says how many from which level (5 Dec: "x42 Level 1 Granite Slab to Lvl2"); a group's single row: one
+  const which = r.key.startsWith('upgrade-all:') ? `upgrade ${n >= have ? 'all ' : ''}${n} from level ${r.level - 1}`
+    : have <= 1 ? 'upgrade' : r.key.startsWith('upgrades:') ? 'upgrade one' : n >= have ? 'upgrade all' : `upgrade ${n}`;
   return `×${have} ${r.name} · ${which} to level ${r.level}${max ? ` of ${max}` : ''}`;
 }
 

@@ -23,11 +23,16 @@ describe('rowItems: each kind', () => {
     const r = rowItems(row({ key: 'upgrade:12', id: 12, type: 'kClinic', cost: { kGold: 500 } }), ctx);
     expect(r).toEqual({ ok: true, group: false, moves: [], cost: { kGold: 500 }, items: [{ kind: 'upgrade', id: 12, type: 'kClinic', cost: { kGold: 500 } }] });
   });
-  it('a group: every id, cost each', () => {
+  it('a group\'s single row: the one it was scored on, cost each', () => {
     const r = rowItems(row({ key: 'upgrades:kWheatField:3', id: 5, ids: [5, 6, 7], count: 3, type: 'kWheatField', cost: { kGold: 20 } }), ctx);
+    expect(r).toEqual({ ok: true, group: false, moves: [], cost: { kGold: 20 }, items: [{ kind: 'upgrade', id: 5, type: 'kWheatField', cost: { kGold: 20 } }] });
+  });
+  it('upgrade all: every id at the game\'s price, summing to the row\'s total', () => {
+    const r = rowItems(row({ key: 'upgrade-all:kWheatField:2', id: 5, ids: [5, 6], count: 2, type: 'kWheatField', cost: { kGold: 40 } }), ctx);
     expect(r.ok && r.group).toBe(true);
-    expect(r.ok && r.items.map((i) => i.kind === 'upgrade' && i.id)).toEqual([5, 6, 7]);
-    expect(r.ok && r.items.every((i) => i.cost?.kGold === 20)).toBe(true);
+    expect(r.ok && r.items).toEqual([{ kind: 'upgrade', id: 5, type: 'kWheatField', cost: { kGold: 20 } }, { kind: 'upgrade', id: 6, type: 'kWheatField', cost: { kGold: 20 } }]);
+    // a total that is not the sum of the game's prices: nothing is bought
+    expect(rowItems(row({ key: 'upgrade-all:kWheatField:2', id: 5, ids: [5, 6], count: 2, type: 'kWheatField', cost: { kGold: 20 } }), ctx).ok).toBe(false);
   });
   it('upgrade-these: each at its own level, summing to the row', () => {
     const r = rowItems(row({ key: 'upgrade-these:5+6', type: 'kWheatField', upgraded: [5, 6], cost: { kGold: 40 } }), ctx);
@@ -118,12 +123,24 @@ describe('the row button', () => {
     expect(b.why).toBe('needs 120 gold, 20 stone');
     expect(b.items).toEqual([]);
   });
-  it('a group buys as many as the stock pays: k of n', () => {
+  it('upgrade all buys as many as the stock pays: k of n', () => {
+    const r = row({ key: 'upgrade-all:kWheatField:2', id: 5, ids: [5, 6], count: 2, type: 'kWheatField', cost: { kGold: 40 } });
+    expect(rowBuy(r, { kGold: 45 }, ctx)).toMatchObject({ label: 'Upgrade', why: null, of: { k: 2, n: 2 }, cost: { kGold: 40 } });
+    const b = rowBuy(r, { kGold: 25 }, ctx);
+    expect(b).toMatchObject({ why: null, of: { k: 1, n: 2 }, cost: { kGold: 20 } });
+    expect(b.items.map((i) => i.kind === 'upgrade' && i.id)).toEqual([5]);
+    expect(rowBuy(r, { kGold: 5 }, ctx)).toMatchObject({ why: 'needs 15 gold', of: { k: 0, n: 2 } });
+  });
+  it('upgrade all with the re-layout\'s moves: only its upgrades are counted, the moves go with at least one', () => {
+    const r = row({ key: 'upgrade-all:kWheatField:2', id: 5, ids: [5, 6], count: 2, type: 'kWheatField', cost: { kGold: 40 }, moves: [mv(9, [1, 2, 0])] });
+    expect(rowBuy(r, { kGold: 0 }, ctx)).toMatchObject({ why: 'needs 20 gold', items: [], of: { k: 0, n: 2 } });
+    const b = rowBuy(r, { kGold: 25 }, ctx);
+    expect(b).toMatchObject({ why: null, of: { k: 1, n: 2 }, cost: { kGold: 20 } });
+    expect(b.items.map((i) => `${i.kind} ${'id' in i ? i.id : ''}`)).toEqual(['move 9', 'upgrade 5']);
+  });
+  it('a group\'s single row buys one', () => {
     const r = row({ key: 'upgrades:kWheatField:3', id: 5, ids: [5, 6, 7], type: 'kWheatField', cost: { kGold: 20 } });
-    const b = rowBuy(r, { kGold: 45 }, ctx);
-    expect(b).toMatchObject({ label: 'Upgrade', why: null, of: { k: 2, n: 3 } });
-    expect(b.items.map((i) => i.kind === 'upgrade' && i.id)).toEqual([5, 6]);
-    expect(rowBuy(r, { kGold: 5 }, ctx)).toMatchObject({ why: 'needs 15 gold', of: { k: 0, n: 3 } });
+    expect(rowBuy(r, { kGold: 45 }, ctx)).toMatchObject({ why: null, of: null, items: [{ kind: 'upgrade', id: 5 }] });
   });
 });
 
@@ -194,7 +211,7 @@ describe('Buy all', () => {
 
   it('a group upgrade after a replacement skips the tile that replacement took down', () => {
     const rep = row({ key: 'replace:kWheatField:1:kBoulder:1', kind: 'replace', id: 5, dismantles: [5], label: 'Replace', cost: { kGold: 10 }, afford_now: true });
-    const grp = row({ key: 'upgrades:kWheatField:1', kind: 'upgrade', type: 'kWheatField', ids: [5, 6], label: 'Upgrade Wheat Fields', cost: { kGold: 20 }, afford_now: true });
+    const grp = row({ key: 'upgrade-all:kWheatField:2', kind: 'upgrade', type: 'kWheatField', ids: [5, 6], label: 'Upgrade all 2 Wheat Fields level 2 -> 3', cost: { kGold: 40 }, afford_now: true });
     const r = buyAll(out([rep, grp], [step(1, rep), step(2, grp)], { kGold: 1000 }), [rep, grp], ctx);
     const ups = r.items.filter((i) => i.kind === 'upgrade').map((i) => i.id);
     expect(r.items.some((i) => i.kind === 'dismantle' && i.id === 5)).toBe(true);
@@ -222,10 +239,17 @@ describe('Buy all', () => {
     expect(r.items).toEqual([{ kind: 'move', id: 4, to: [2, 2, 0] }, { kind: 'build', type: 'kGoldMine', place: [8, 9, 2], cost: { kGold: 300, kStone: 20 } }]);
     expect(r.stop).toBeNull();
   });
-  it('a group step is one upgrade, the next building each time', () => {
+  it('a group step is one upgrade, the next building each time (the step\'s re-scored row)', () => {
     const grp = row({ key: 'upgrades:kWheatField:3', id: 5, ids: [5, 6, 7], type: 'kWheatField', label: 'Upgrade 3 Wheat Fields', cost: { kGold: 20 } });
-    const r = buyAll(out([grp], [step(1, grp), step(2, grp)], { kGold: 100 }), [grp], ctx);
+    const r = buyAll(out([grp], [step(1, grp, { row: grp }), step(2, grp, { row: { ...grp, id: 6, ids: [6, 7] } })], { kGold: 100 }), [grp], ctx);
     expect(r.items.map((i) => i.kind === 'upgrade' && i.id)).toEqual([5, 6]);
+  });
+  it('an upgrade all step is every one of them, at their total', () => {
+    const all = row({ key: 'upgrade-all:kWheatField:2', id: 5, ids: [5, 6], count: 2, type: 'kWheatField', label: 'Upgrade all 2 Wheat Fields level 2 -> 3', cost: { kGold: 40 } });
+    const r = buyAll(out([all], [step(1, all)], { kGold: 100 }), [all], ctx);
+    expect(r.items.map((i) => i.kind === 'upgrade' && i.id)).toEqual([5, 6]);
+    expect(r.cost).toEqual({ kGold: 40 });
+    expect(buyAll(out([all], [step(1, all)], { kGold: 30 }), [all], ctx).stop?.why).toBe('needs 10 gold');
   });
   it('stops at a step it cannot buy here', () => {
     const a = up(1, 10);
@@ -306,8 +330,10 @@ describe('ownedText: an upgrade row\'s owned count and levels', () => {
   it('names how many the town has, how many the row raises, the next level and the highest', async () => {
     const { ownedText } = await import('./autobuy');
     const town = [...Array(20)].map(() => ({ type: 'kDenseWheat' })).concat([{ type: 'kFarm' }]);
-    const r = row({ key: 'upgrades:kDenseWheat:3', kind: 'upgrade', type: 'kDenseWheat', name: 'Dense Wheat', level: 3, ids: [...Array(17).keys()] });
-    expect(ownedText(r, town)).toMatch(/^×20 Dense Wheat · upgrade 17 to level 3 of \d+$/);
+    const r = row({ key: 'upgrade-all:kDenseWheat:3', kind: 'upgrade', type: 'kDenseWheat', name: 'Dense Wheat', level: 3, ids: [...Array(17).keys()] });
+    expect(ownedText(r, town)).toMatch(/^×20 Dense Wheat · upgrade 17 from level 2 to level 3 of \d+$/);
+    expect(ownedText({ ...r, ids: [...Array(20).keys()] }, town)).toMatch(/^×20 Dense Wheat · upgrade all 20 from level 2 to level 3 of \d+$/);
+    expect(ownedText({ ...r, key: 'upgrades:kDenseWheat:3' }, town)).toMatch(/^×20 Dense Wheat · upgrade one to level 3 of \d+$/);
     expect(ownedText(row({ kind: 'build', type: 'kFarm' }), town)).toBeNull();
   });
 });
@@ -340,10 +366,10 @@ describe('autoPick: what Buy by itself buys', () => {
     expect(autoPick([], { kGold: 600 }, ctx)).toEqual({ ok: false, why: 'nothing to buy' });
   });
   it('a group only when the stock pays for all of it', () => {
-    const g = (stock: number) => autoPick([row({ key: 'upgrades:kWheatField:3', id: 5, ids: [5, 6, 7], count: 3, type: 'kWheatField', name: 'Wheat Field', cost: { kGold: 20 }, gain_h: 5, payback_h: 12 })], { kGold: stock }, ctx);
-    expect(g(60).ok).toBe(true);
-    const part = g(45);
+    const g = (stock: number) => autoPick([row({ key: 'upgrade-all:kWheatField:2', id: 5, ids: [5, 6], count: 2, type: 'kWheatField', name: 'Wheat Field', cost: { kGold: 40 }, gain_h: 5, payback_h: 12 })], { kGold: stock }, ctx);
+    expect(g(40).ok).toBe(true);
+    const part = g(25);
     expect(part.ok).toBe(false);
-    expect(!part.ok && part.why).toContain('2 of the 3');
+    expect(!part.ok && part.why).toContain('1 of the 2');
   });
 });

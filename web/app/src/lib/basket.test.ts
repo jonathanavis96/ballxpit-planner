@@ -100,6 +100,8 @@ describe('the sheet in words', () => {
     expect(shortTitle('Build Gold Mine')).toBe('Build Gold Mine');
     expect(groupTitle('Upgrade 20 Dense Wheats level 2 -> 3 (each)', 17, 20)).toBe('Upgrade 17/20 Dense Wheats to lvl 3');
     expect(groupTitle('Upgrade 20 Dense Wheats level 2 -> 3 (each)', 20, 20)).toBe('Upgrade 20 Dense Wheats to lvl 3');
+    expect(groupTitle('Upgrade all 42 Granite Slabs level 1 -> 2', 28, 42)).toBe('Upgrade 28/42 Granite Slabs to lvl 2');
+    expect(groupTitle('Upgrade all 42 Granite Slabs level 1 -> 2', 42, 42)).toBe('Upgrade 42 Granite Slabs to lvl 2');
   });
   it('steps by place: a take-down, a tile where it stood, the next beside it', () => {
     const lines = stepLines([

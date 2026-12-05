@@ -556,9 +556,12 @@ export interface BuyRow {
   parts?: string[];
   upgraded?: number[];
   tile_type?: string;
-  /** A group of upgrades (key "upgrades:<type>:<lvl>"): its buildings in order, how many, where; cost is each one's. */
+  /** A group of upgrades (key "upgrades:<type>:<lvl>"): its buildings in order, how many, where; cost is each one's.
+   *  "Upgrade all" (key "upgrade-all:<type>:<lvl>"): every one of that type and level, cost and gain all of them. */
   ids?: number[];
   count?: number;
+  /** "Upgrade all" the stock does not pay for whole: how many of its count it pays for now. */
+  afford_count?: number;
   ats?: [number, number][];
   /** Values by need: the full plan's hours after this purchase (its cost paid from the stock), and the hours it saves. */
   plan_h?: number;

@@ -320,6 +320,9 @@ pub struct BuyRow {
     /// one scored first), how many, and where each stands (the click hints).
     pub ids: Option<Vec<i64>>,
     pub count: Option<usize>,
+    /// An "upgrade all" row (key "upgrade-all:<type>:<level>", score_upgrade_all) the stock does not pay for whole: how
+    /// many of its `count` upgrades the stock pays for now ("28 of 42 now"; 0: none).
+    pub afford_count: Option<usize>,
     /// Re-laid with the purchase: the gain on today's layout (gain_h is then the gain after the re-layout with it),
     /// and the buildings that re-layout moves (the new one not counted).
     pub gain_now_h: Option<f64>,
@@ -504,6 +507,9 @@ impl BuyRow {
         }
         if let Some(v) = self.count {
             put("count", json!(v));
+        }
+        if let Some(v) = self.afford_count {
+            put("afford_count", json!(v));
         }
         if let Some(v) = &self.ats {
             put("ats", json!(v));
@@ -2256,6 +2262,71 @@ fn upgrade_groups(g: &G, vs: &Town) -> Vec<Vec<i64>> {
 /// buy_next.score_upgrade: the next level of a building, or of one of the buildings `ids` (one type and level), scored
 /// ONCE, on the first by order_group (a harvester's tile, then the most bounced, then the lowest id): one row "Upgrade N
 /// <type>s level a -> b (each)" whose cost, gain and payback are one upgrade's, with every member's position.
+/// The groups an "upgrade all" row is scored for: every upgradable building of one type and level, two or more of them
+/// (whatever --no-group says: that splits the single upgrades only), ids ascending, in order of the first id.
+fn upgrade_all_groups(g: &G, vs: &Town) -> Vec<Vec<i64>> {
+    let mut bs: Vec<&TownBuilding> = vs.buildings.iter().collect();
+    bs.sort_by_key(|b| b.id);
+    let mut out: IndexMap<(String, i64), Vec<i64>> = IndexMap::new();
+    for sb in bs {
+        if upgradable(&g.gd, sb) {
+            out.entry((sb.ty.clone(), sb.upgrade_lvl)).or_default().push(sb.id);
+        }
+    }
+    out.into_values().filter(|v| v.len() > 1).collect()
+}
+
+/// Every building of one type and level upgraded one level together, as one purchase (5 Dec: "x42 Level 1
+/// Granite Slab to Lvl2"): "Upgrade all 42 Granite Slabs level 1 -> 2". Its cost is the sum of their upgrades at the
+/// game's prices, its gain the town with all of them upgraded scored once by the check (not 42 times one upgrade's),
+/// its payback that cost over that gain. A group of one is its single upgrade's row: None.
+fn score_upgrade_all(g: &G, st: &State, ids: &[i64]) -> Option<Scored> {
+    if ids.len() < 2 {
+        return None;
+    }
+    let gd = &*g.gd;
+    let (mut row, res) = score_upgrade_these(g, st, ids)?;
+    let t = row.ty.clone()?;
+    let lvl = row.level? - 2;
+    let n = ids.len();
+    let at: FxHashMap<i64, [i64; 2]> = st.town.buildings.iter().map(|b| (b.id, [b.x, b.y])).collect();
+    // the order a partial buy takes them in (the stock pays for some): the single upgrade's (order_group: the tiles a
+    // harvester draws from, then the most bounced, then the lowest id), never a dead tile before a productive one
+    let mut ids = ids.to_vec();
+    order_group(g, st, &st.town, &mut ids);
+    row.key = format!("upgrade-all:{}:{}", t, lvl + 2);
+    row.label = Some(format!("Upgrade all {} {} level {} -> {}", n, plural(&bname(gd, &t)), lvl + 1, lvl + 2));
+    row.id = ids.first().copied();
+    row.at = ids.first().and_then(|i| at.get(i)).map(|a| (a[0], a[1]));
+    row.ids = Some(ids.clone());
+    row.count = Some(n);
+    row.ats = Some(ids.iter().filter_map(|i| at.get(i).copied()).collect());
+    row.why = None;
+    Some((row, res))
+}
+
+/// The ids of an "upgrade all" row on st: every upgradable building of its type still at its level (None: fewer than two).
+fn upgrade_all_ids(g: &G, st: &State, row: &BuyRow) -> Option<Vec<i64>> {
+    let (t, lvl) = (row.ty.as_deref()?, row.level? - 2);
+    let mut ids: Vec<i64> = st.town.buildings.iter().filter(|b| b.ty == t && b.upgrade_lvl == lvl && upgradable(&g.gd, b)).map(|b| b.id).collect();
+    ids.sort();
+    (ids.len() > 1).then_some(ids)
+}
+
+/// How many of an "upgrade all" row's upgrades the stock pays for (they all cost the same: one type and level).
+fn afford_count(row: &BuyRow, stock: &IndexMap<String, f64>) -> Option<usize> {
+    let n = row.count.filter(|&n| n > 0)?;
+    let mut k = n;
+    for (r, a) in &row.cost {
+        let each = a / n as f64;
+        if each > 0.0 {
+            let s = (stock.get(r).copied().unwrap_or(0.0) + 1e-9).floor();
+            k = k.min(((s + 1e-6) / each).floor().max(0.0) as usize);
+        }
+    }
+    Some(k)
+}
+
 fn score_upgrade(g: &G, st: &State, ids: &[i64]) -> Option<Scored> {
     let gd = &*g.gd;
     let vs = &st.town;
@@ -3341,6 +3412,11 @@ fn why(g: &G, row: &BuyRow) -> String {
             row.id.unwrap_or(0),
             ids.iter().zip(ats.iter()).skip(1).map(|(i, a)| format!("#{} ({},{})", i, a[0], a[1])).collect::<Vec<_>>().join(", ")
         ));
+    } else if let (true, Some(ids)) = (row.key.starts_with("upgrade-all:"), row.ids.as_ref()) {
+        parts.push(format!(
+            "all {} upgraded together: the cost is all of their upgrades, the gain the town with every one of them upgraded (one check)",
+            ids.len()
+        ));
     } else if let Some(ids) = row.ids.as_ref().filter(|v| !v.is_empty()) {
         let ats = row.ats.clone().unwrap_or_default();
         parts.push(format!(
@@ -3508,6 +3584,10 @@ fn rescore(g: &G, st: &State, row: &BuyRow) -> Option<Scored> {
         // only while they are still as they were (bought, or replaced since: no longer)
         let want = row.level? - 2;
         return if ids.iter().all(|i| st.town.buildings.iter().any(|b| b.id == *i && b.upgrade_lvl == want)) { score_upgrade_these(g, st, ids) } else { None };
+    }
+    if row.key.starts_with("upgrade-all:") {
+        // every one of its type still at its level (two or more)
+        return upgrade_all_ids(g, st, row).and_then(|ids| score_upgrade_all(g, st, &ids));
     }
     if row.kind == "upgrade" && row.ids.as_ref().map(|v| !v.is_empty()).unwrap_or(false) {
         // a group: the next of its type still at that level; once every one is upgraded, the group at the next level
@@ -3899,6 +3979,8 @@ pub enum Task {
     /// One seed of the re-layout.
     Seed { town: usize, launch: Launch, seed: u32, iters: u64, movable: Option<Vec<i64>> },
     Upgrade { st: usize, ids: Vec<i64> },
+    /// Every building of one type and level upgraded together (score_upgrade_all).
+    UpgradeAll { st: usize, ids: Vec<i64> },
     Build { st: usize, ty: String, dismantle: bool },
     Bare { st: usize, chunk: (i64, i64) },
     Bundle { st: usize, hid: i64, k: i64 },
@@ -3994,6 +4076,7 @@ impl Task {
             Task::Pocket { .. } => "pocket".into(),
             Task::Seed { seed, .. } => format!("seed {}", seed),
             Task::Upgrade { ids, .. } => format!("upgrade #{}", ids[0]),
+            Task::UpgradeAll { ids, .. } => format!("upgrade all #{} ({})", ids[0], ids.len()),
             Task::Build { ty, dismantle, .. } => format!("build {}{}", ty, if *dismantle { " (dismantle)" } else { "" }),
             Task::Bare { chunk, .. } => format!("bare {:?}", chunk),
             Task::Bundle { hid, k, .. } => format!("bundle #{} {}", hid, k),
@@ -4027,6 +4110,7 @@ impl Task {
                 format!("Replace #{}{}", ids[0], ty.as_deref().map(|t| format!(" with {}", bname(gd, t))).unwrap_or_default())
             }
             Task::Upgrade { ids, .. } => format!("Upgrade #{}", ids[0]),
+            Task::UpgradeAll { ids, .. } => format!("Upgrade all {} like #{}", ids.len(), ids[0]),
             Task::Bundle { hid, .. } => format!("Upgrade #{} and its tiles", hid),
             Task::Level { house, .. } => format!("House #{}'s next ability tier", house),
             _ => String::new(),
@@ -4037,8 +4121,8 @@ impl Task {
     pub fn is_purchase(&self) -> bool {
         matches!(
             self,
-            Task::Upgrade { .. } | Task::Build { .. } | Task::Bare { .. } | Task::Bundle { .. } | Task::LandBuild { .. } | Task::Replace { .. } | Task::Level { .. }
-                | Task::Deep { .. } | Task::DeepPlace { .. }
+            Task::Upgrade { .. } | Task::UpgradeAll { .. } | Task::Build { .. } | Task::Bare { .. } | Task::Bundle { .. } | Task::LandBuild { .. } | Task::Replace { .. }
+                | Task::Level { .. } | Task::Deep { .. } | Task::DeepPlace { .. }
         )
     }
 
@@ -4054,7 +4138,7 @@ impl Task {
             Task::Eval { .. } => 12.0,
             Task::Pocket { .. } => 16.0,
             Task::Seed { iters, .. } => *iters as f64 * 0.8,
-            Task::Upgrade { .. } | Task::Level { .. } | Task::Bare { .. } => q(32.0, 240.0),
+            Task::Upgrade { .. } | Task::UpgradeAll { .. } | Task::Level { .. } | Task::Bare { .. } => q(32.0, 240.0),
             Task::Build { .. } | Task::LandBuild { .. } => q(64.0, 900.0),
             Task::Bundle { k, .. } => q(64.0, 900.0) * (*k).max(1) as f64,
             Task::Replace { .. } => q(32.0, 500.0),
@@ -4100,8 +4184,8 @@ impl Task {
             Task::Bare { .. } | Task::LandBuild { .. } => Out::Land(None),
             Task::Pick { opts, .. } => Out::Scored(opts.first().map(|o| (BuyRow { skip: Some(TOO_LONG.into()), ..o.row.clone() }, None))),
             Task::Fill { row, res, .. } => Out::Scored(Some((row.clone(), res.clone()))),
-            Task::Upgrade { .. } | Task::Bundle { .. } | Task::Replace { .. } | Task::Level { .. } | Task::Rescore { .. } | Task::Deep { .. }
-            | Task::Warm { .. } | Task::DeepPlace { .. } | Task::WarmFill { .. } => Out::Scored(None),
+            Task::Upgrade { .. } | Task::UpgradeAll { .. } | Task::Bundle { .. } | Task::Replace { .. } | Task::Level { .. } | Task::Rescore { .. }
+            | Task::Deep { .. } | Task::Warm { .. } | Task::DeepPlace { .. } | Task::WarmFill { .. } => Out::Scored(None),
         };
         Done { out, ticks: Vec::new(), ms: 0.0, aims: Vec::new() }
     }
@@ -4132,6 +4216,7 @@ pub fn run_task(f: &Fixed, b: &Batch, i: usize) -> Done {
             Out::Seed { layout, launch, secs: (now_ms() - t0) / 1000.0 }
         }
         Task::Upgrade { st, ids } => Out::Scored(score_upgrade(&g, &b.states[*st], ids).map(done)),
+        Task::UpgradeAll { st, ids } => Out::Scored(score_upgrade_all(&g, &b.states[*st], ids).map(done)),
         Task::Build { st, ty, dismantle } => Out::Scored(score_build(&g, &b.states[*st], ty, None, *dismantle, None, true).map(|x| done((x.0, x.1)))),
         Task::Bare { st, chunk } => {
             let (row, res) = score_land_bare(&g, &b.states[*st], *chunk, false);
@@ -4453,6 +4538,7 @@ async fn candidates(ch: &Chan, g: &G<'_>, st: &Arc<State>, log: &dyn Fn(String))
     let bund: Vec<(i64, i64)> =
         harvesters(g, st).iter().filter(|h| h.saturated).flat_map(|h| (1..=TILE_BUNDLE).chain(std::iter::once(0)).map(move |k| (h.id, k))).collect();
     let ups = upgrade_groups(g, vs);
+    let alls = upgrade_all_groups(g, vs);
     let reps = if g.replace { replace_tasks(g, st) } else { Vec::new() };
     // the slowest kinds first
     let mut b = Batch::default();
@@ -4474,6 +4560,9 @@ async fn candidates(ch: &Chan, g: &G<'_>, st: &Arc<State>, log: &dyn Fn(String))
     }
     for ids in &ups {
         b2.tasks.push(Task::Upgrade { st: si2, ids: ids.clone() });
+    }
+    for ids in &alls {
+        b2.tasks.push(Task::UpgradeAll { st: si2, ids: ids.clone() });
     }
     // each built house whose resident is below its top ability tier (score_level)
     let houses: Vec<i64> = if g.levels {
@@ -4566,6 +4655,7 @@ async fn candidates(ch: &Chan, g: &G<'_>, st: &Arc<State>, log: &dyn Fn(String))
     let bundled: Vec<Option<ScoredD>> = bund.iter().map(|_| scored_of(outs.next().unwrap())).collect();
     let replaced: Vec<Option<ScoredD>> = reps.iter().map(|_| scored_of(outs.next().unwrap())).collect();
     let upgraded: Vec<Option<ScoredD>> = ups.iter().map(|_| scored_of(outs.next().unwrap())).collect();
+    let upgraded_all: Vec<Option<ScoredD>> = alls.iter().map(|_| scored_of(outs.next().unwrap())).collect();
     let leveled: Vec<Option<ScoredD>> = houses.iter().map(|_| scored_of(outs.next().unwrap())).collect();
     log(format!(
         "  upgrades ({} lines), new buildings, land, harvester bundles, replacements scored ({:.1} s, {} tasks and land)",
@@ -4584,7 +4674,8 @@ async fn candidates(ch: &Chan, g: &G<'_>, st: &Arc<State>, log: &dyn Fn(String))
             rows.push(r);
         }
     };
-    for x in upgraded {
+    // then the "upgrade all" rows (score_upgrade_all)
+    for x in upgraded.into_iter().chain(upgraded_all) {
         add(&mut rows, x);
     }
     let mut bi = builds.into_iter();
@@ -4633,8 +4724,18 @@ async fn candidates(ch: &Chan, g: &G<'_>, st: &Arc<State>, log: &dyn Fn(String))
             }
             seen.push(k);
         }
-        if x.as_ref().is_some_and(|y| rows.iter().any(|r| r.key == y.0.key)) {
-            continue; // the same tiles' upgrade, better than several replacements of them
+        // the same tiles' upgrade, better than several replacements of them (or all of their type and level: that
+        // group's "upgrade all" row)
+        let same_up = |y: &ScoredD, r: &BuyRow| {
+            r.key == y.0.key || (r.key.starts_with("upgrade-all:") && y.0.upgraded.as_ref().is_some_and(|u| {
+                let (mut a, mut b) = (u.clone(), r.ids.clone().unwrap_or_default());
+                a.sort();
+                b.sort();
+                a == b
+            }))
+        };
+        if x.as_ref().is_some_and(|y| rows.iter().any(|r| same_up(y, r))) {
+            continue;
         }
         add(&mut rows, x);
     }
@@ -4679,6 +4780,9 @@ fn finish_rows<'r>(g: &G, st: &State, rows: impl Iterator<Item = &'r mut BuyRow>
         r.afford_harvests = Some(n);
         r.wait_h = Some(hrs);
         r.short = Some(short);
+        if r.key.starts_with("upgrade-all:") {
+            r.afford_count = if ok { None } else { afford_count(r, &stock) };
+        }
         let mut w = why(g, r);
         if r.kind == "upgrade" {
             if let Some(h) = r.id.and_then(|i| hv.get(&i)) {
@@ -6706,6 +6810,74 @@ mod tests {
     }
 
     #[test]
+    fn upgrade_all_is_one_purchase_scored_on_one_town() {
+        // "Upgrade all 42 Granite Slabs level 1 -> 2" (5 Dec): its cost the sum of every one's upgrade at the
+        // game's price, its gain the town with every one of them upgraded scored once by the check (not N x one), its
+        // payback that cost over that gain; the stock's share of it ("28 of 42 now")
+        let g = gd();
+        let town = fixture();
+        let opts = BuyNextOpts { aim: AimMode::Human, harvests_per_hour: 1.0, fast: true, ..Default::default() };
+        let f = Fixed::new(g.clone(), &town, &opts);
+        let gg = G::new(&f);
+        let l0 = full_launch(&town, &town.last_harvest.clone().unwrap_or_else(default_launch));
+        let st = base_state(&gg, Vs::new(town.clone()), &l0);
+        let groups = upgrade_all_groups(&gg, &town);
+        let ids = groups.iter().filter(|v| !unvalued(&g, &town.buildings.iter().find(|b| b.id == v[0]).unwrap().ty)).max_by_key(|v| v.len()).unwrap().clone();
+        let b0 = town.buildings.iter().find(|b| b.id == ids[0]).unwrap();
+        let (t, lvl, n) = (b0.ty.clone(), b0.upgrade_lvl, ids.len());
+        let (row, res) = score_upgrade_all(&gg, &st, &ids).unwrap();
+        let res = res.unwrap();
+        assert_eq!(row.key, format!("upgrade-all:{}:{}", t, lvl + 2));
+        assert_eq!(row.label.as_deref().unwrap(), format!("Upgrade all {} {} level {} -> {}", n, plural(&bname(&g, &t)), lvl + 1, lvl + 2));
+        // every one of them, in the single upgrade's order (a partial buy takes the productive ones first)
+        let mut ordered = ids.clone();
+        order_group(&gg, &st, &st.town, &mut ordered);
+        assert_eq!((row.ids.as_ref(), row.count), (Some(&ordered), Some(n)));
+        assert_eq!(row.id, Some(ordered[0]));
+        // the cost: every one's upgrade at the game's price (one type and level: n times one)
+        let one = next_cost(g.bdef(&t), lvl);
+        let mut sum = ResourceMap::new();
+        for _ in 0..n {
+            add_cost(&mut sum, &one);
+        }
+        assert_eq!(row.cost, sum);
+        // the gain: one town with every one of them upgraded and nothing else, scored by the check
+        for b in &res.vs.town.buildings {
+            let was = town.buildings.iter().find(|x| x.id == b.id).unwrap();
+            assert_eq!(b.upgrade_lvl, was.upgrade_lvl + i64::from(ids.contains(&b.id)), "#{}", b.id);
+        }
+        let chk = check(&gg, &res.vs, &res.launch).v;
+        assert_eq!(row.value, Some(chk));
+        assert_eq!(row.gain_h, Some(chk - st.check));
+        let gain = row.gain_h.unwrap();
+        assert_eq!(row.payback(), if gain > 0.0 { Some(cost_ge(&gg, &row.cost).max(0.0) / gain) } else { None });
+        // a single upgrade of the group is another row, with one upgrade's cost
+        let (single, _) = score_upgrade(&gg, &st, &ids).unwrap();
+        assert!(single.key.starts_with("upgrades:") && single.cost == one);
+        // how many the stock pays for: all, some, none
+        let gold = one.get("kGold").copied().unwrap_or(0.0);
+        assert!(gold > 0.0);
+        let stock = |k: f64| -> IndexMap<String, f64> { one.iter().map(|(r, a)| (r.clone(), a * k)).collect() };
+        assert_eq!(afford_count(&row, &stock(n as f64)), Some(n));
+        assert_eq!(afford_count(&row, &stock(n as f64 - 0.5)), Some(n - 1));
+        assert_eq!(afford_count(&row, &stock(1.0)), Some(1));
+        assert_eq!(afford_count(&row, &stock(0.5)), Some(0));
+        // finish_rows: the share only when it does not pay for all
+        let mut st2 = st.clone();
+        let mut t2 = town.clone();
+        t2.resources = stock(2.0).into_iter().collect();
+        st2.town = Arc::new(t2);
+        let mut r2 = row.clone();
+        finish_rows(&gg, &st2, std::iter::once(&mut r2));
+        assert_eq!((r2.afford_now, r2.afford_count), (Some(n <= 2), if n <= 2 { None } else { Some(2) }));
+        assert!(r2.why.as_deref().unwrap().contains(&format!("all {} upgraded together", n)));
+        // the order's next step re-scores it on its town: every one of its type still at that level
+        assert_eq!(rescore(&gg, &st, &row).map(|x| x.0.ids), Some(Some(ordered.clone())));
+        // the single upgrade's row is scored on the same first one
+        assert_eq!(single.id, Some(ordered[0]));
+    }
+
+    #[test]
     fn the_job_gives_one_result_however_its_batches_run() {
         // buy_next (with the parallel feature: batches out at once run at once, the candidates scored on the town as
         // it stands during the re-layout) == one batch after another through the site's JSON task wire, bit for bit
@@ -6729,9 +6901,25 @@ mod tests {
             assert_eq!(strip(&a), strip(&c));
         }
 
-        // upgrades: one row per type and level (#46), its buildings listed, scored on one of them
+        // upgrades: one row per type and level (#46), its buildings listed, scored on one of them; and beside it, for
+        // two or more, one "upgrade all" row of every one of them (5 Dec)
         let mut seen = FxHashSet::default();
-        for r in a.rows.iter().chain(a.unranked.iter()).filter(|r| r.kind == "upgrade") {
+        let mut alls = FxHashSet::default();
+        for r in a.rows.iter().chain(a.unranked.iter()).filter(|r| r.kind == "upgrade" && r.key.starts_with("upgrade-all:")) {
+            assert!(alls.insert((r.ty.clone(), r.level)), "two upgrade-all rows for {:?} level {:?}", r.ty, r.level);
+            let mut ids = r.ids.clone().unwrap();
+            assert!(ids.len() > 1 && Some(ids.len()) == r.count);
+            ids.sort();
+            let lvl = r.level.unwrap() - 2;
+            let want: Vec<i64> = {
+                let mut v: Vec<i64> = town.buildings.iter().filter(|b| Some(&b.ty) == r.ty.as_ref() && b.upgrade_lvl == lvl && upgradable(&g, b)).map(|b| b.id).collect();
+                v.sort();
+                v
+            };
+            assert_eq!(ids, want, "{}", r.key);
+        }
+        assert!(!alls.is_empty(), "no upgrade-all row on the fixture");
+        for r in a.rows.iter().chain(a.unranked.iter()).filter(|r| r.kind == "upgrade" && !r.key.starts_with("upgrade-all:")) {
             assert!(seen.insert((r.ty.clone(), r.level)), "two upgrade rows for {:?} level {:?}", r.ty, r.level);
             if let Some(ids) = &r.ids {
                 assert!(r.key.starts_with("upgrades:"));
