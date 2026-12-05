@@ -39,7 +39,9 @@ export type BuyItem =
   | { kind: 'build'; type: string; place: [number, number, number]; to_level?: number; cost?: Rm }
   | { kind: 'land'; chunk: [number, number]; cost?: Rm }
   | { kind: 'dismantle'; id: number; type?: string; cost?: Rm }
-  | { kind: 'move'; id: number; to: [number, number, number]; cost?: undefined };
+  | { kind: 'move'; id: number; to: [number, number, number]; cost?: undefined }
+  /** a Market sale (5 Dec, "sell all Stone"): the helper prices it as the game does, in the game's orders */
+  | { kind: 'sell'; res: string; qty: number; cost?: Rm };
 /** Moves travel as items, in the order the game makes them (only the final town is checked: a replacement's moves may
  *  put a building on a tile the same row takes down). */
 export interface BuyRequest { buys: BuyItem[] }
@@ -395,7 +397,8 @@ function stepRow(r: BuyRow, s: BuyStep): BuyRow {
 export function buyHeading(all: BuyItem[]): string {
   const items = all.filter((i) => i.kind !== 'move');
   const n = items.length;
-  const verb = items.every((i) => i.kind === 'upgrade') ? 'Upgrade' : items.every((i) => i.kind === 'build') ? 'Build' : 'Buy';
+  const verb = items.every((i) => i.kind === 'upgrade') ? 'Upgrade' : items.every((i) => i.kind === 'build') ? 'Build'
+    : items.every((i) => i.kind === 'sell') ? 'Sell' : 'Buy';
   return n === 1 ? `${verb} this` : `${verb} these ${n}`;
 }
 
@@ -406,6 +409,7 @@ export function itemText(it: BuyItem): string {
   if (it.kind === 'build') return `Build ${name(it.type)} at (${it.place[0]},${it.place[1]})${it.to_level && it.to_level > 1 ? ` at level ${it.to_level}` : ''}`;
   if (it.kind === 'move') return `Move #${it.id} to (${it.to[0]},${it.to[1]})`;
   if (it.kind === 'dismantle') return `Take down ${it.type ? name(it.type) : 'tile'} #${it.id}`;
+  if (it.kind === 'sell') return `Sell ${num(it.qty)} ${NAME[it.res] ?? it.res} at the Market`;
   return `Buy land (${it.chunk[0]},${it.chunk[1]})`;
 }
 
@@ -462,6 +466,14 @@ export function autoPick(ranked: readonly BuyRow[], stock: Rm, ctx: BuyCtx): Aut
   if (buy.why) return { ok: false, why: `${name}: ${buy.why}` };
   if (buy.of && buy.of.k < buy.of.n) return { ok: false, why: `${name}: your resources pay for ${buy.of.k} of the ${buy.of.n}` };
   return { ok: true, row: r, buy };
+}
+
+/** "Sell all stone" (5 Dec): the whole stock of a resource in one sale at the Market, or why not. */
+export function sellAll(res: string, stock: Rm, market: boolean): { ok: true; item: BuyItem; qty: number } | { ok: false; why: string } {
+  if (!market) return { ok: false, why: 'no Market in your town' };
+  const qty = Math.floor((stock[res] ?? 0) + 1e-9);
+  if (qty < 1) return { ok: false, why: `no ${NAME[res] ?? res} to sell` };
+  return { ok: true, qty, item: { kind: 'sell', res, qty } };
 }
 
 /** A "Buy N" row's choices of N (each a town the engine checked), in order. */

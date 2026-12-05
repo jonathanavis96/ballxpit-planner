@@ -5,7 +5,7 @@ import { createPortal } from 'preact/compat';
 import type { BuyDetail, BuyNextProgress, BuyRow, BuyStep, Cell, Cost, MapInfo, Res } from '../engine';
 import type { MarketAdvice } from '../engine/engine-types';
 import { RES, RES_NAME } from '../lib/appdata';
-import { autoPick, buyAll, buyCtx, ownedText, relaidMoves, rowBuy, stackAt, stackNs, type Rm, type RowBuy } from '../lib/autobuy';
+import { autoPick, buyAll, buyCtx, ownedText, relaidMoves, rowBuy, sellAll, stackAt, stackNs, type Rm, type RowBuy } from '../lib/autobuy';
 import { basketClash, groupTitle, landPriced, shortTitle, stockAfter, type BasketEntry } from '../lib/basket';
 import { setDemoStock } from '../lib/autobuyDemo';
 import { nextGives } from '../lib/upgrades';
@@ -53,10 +53,11 @@ function dailyNote(m: MarketAdvice | null | undefined): string | null {
   return parts.length ? `${parts.join('. ')}. A game day is a finished run${basis}. Each sale lowers the price; it recovers by half when a game day passes, not while the game is closed.` : null;
 }
 
-/** The Market: upgrade it first when that pays, then the sales that pay (MarketAdvice). Shown, never pressed. */
-function MarketTip({ m }: { m: MarketAdvice }) {
+/** The Market: upgrade it first when that pays, then the sales that pay (MarketAdvice), and "Sell all stone" (the maintainer,
+ *  5 Dec): the whole stock in one go through the helper, its gold shown by the helper's check before anything is written. */
+function MarketTip({ m, stone, onSell }: { m: MarketAdvice; stone: number; onSell: () => void }) {
   const sales = m.sales.filter((s) => s.pays);
-  if (!sales.length) return null;
+  if (!sales.length && stone < 1) return null;
   const atMax = m.upgrade_first || m.level >= m.max_level;
   const when = m.upgrade_harvests == null ? 'once a harvest hits it' : m.upgrade_harvests === 0 ? 'now' : `in about ${m.upgrade_harvests} harvest${m.upgrade_harvests === 1 ? '' : 's'}`;
   return (
@@ -70,6 +71,11 @@ function MarketTip({ m }: { m: MarketAdvice }) {
           <li key={s.res}>Sell {num(s.qty)} {RES_NAME[s.res as Res]} in one order: <b class="gain">+{num(atMax ? s.gold_max : s.gold_now)} gold</b> at {num(atMax ? s.price_max : s.price_now)} each (the game prices a whole order at the price before it; keeps {num(s.keep)} for what you buy next; it then sells for {num(s.price_after)})</li>
         ))}
       </ol>
+      {stone >= 1 && (
+        <p class="buy-sell">
+          <button type="button" class="btn btn-s btn-buy" title="Sell every unit of stone you have, in the game's own orders (biggest first, each at the price before it). The helper shows the gold before you confirm." onClick={onSell}>Sell all {num(stone)} stone</button>
+        </p>
+      )}
     </div>
   );
 }
@@ -166,6 +172,16 @@ export function BuyNextPanel() {
         all.stop ? `Stops before “${all.stop.label}”: ${all.stop.why}.` : ''].filter(Boolean).join(' ') || null,
     }]);
   };
+  // "Sell all stone": one sale of the whole stock, on the same sheet (the helper's check prices it before it is written)
+  const pressSell = () => {
+    setAutoGo(false);
+    if (control !== 'ready') { setBusy(false); setInfo(true); setSheet((n) => n + 1); return; }
+    const s = sellAll('kStone', stock, !!out?.market_advice);
+    if (!s.ok) return;
+    fresh();
+    setBasket([{ key: '*sell-kStone', title: `Sell all ${num(s.qty)} stone`, items: [s.item], moves: [], cost: { kStone: s.qty },
+      note: 'The Market prices each order at the price before it; the biggest orders go first. The gold is the helper\'s count before you confirm.' }]);
+  };
   const closeSheet = () => { setBasket([]); setBusy(false); setInfo(false); setAutoGo(false); autoFrom.current = null; };
   // Buy by itself: once per finished ranking (not one stopped early), with a helper that can buy, nothing else on the
   // sheet and no helper job running: the top row, as autoPick allows it, goes into the basket and the sheet buys it
@@ -241,7 +257,7 @@ export function BuyNextPanel() {
       {unchecked.length > 0 && <p class="buy-note" role="note">Scored roughly only, the closer look took too long: {unchecked.join(', ')}.</p>}
       {out && (
         <>
-          {out.market_advice && <MarketTip m={out.market_advice} />}
+          {out.market_advice && <MarketTip m={out.market_advice} stone={Math.floor((stock.kStone ?? 0) + 1e-9)} onSell={pressSell} />}
           {/* no stuck-worker box (5 Dec: his live harvests of that layout had nobody stuck): the engine still
               counts it for the search (out.now.trapped), lib/buynext trapText still words it, the page does not show it */}
           {first.length ? (

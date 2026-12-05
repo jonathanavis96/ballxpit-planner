@@ -1625,6 +1625,8 @@ span.guide-tag { font: 600 var(--t-xs) / 1 var(--f-label); color: var(--gold-2);
 .hp-facts span.is-on { color: var(--ok); border-color: currentColor; }
 .step-list li.is-jump { border-top: 2px dotted var(--seam-2); padding-top: 4px; margin-top: 2px; }
 
+/* "Sell all stone" in the At the Market box */
+.buy-sell { margin: var(--s2) 0 0; }
 /* "Replace all of a kind": the three rows the maintainer asked for every time, under the ranking */
 .buy-rall { margin-top: var(--s4); }
 .buy-rall h3 { margin: 0 0 var(--s2); font: 700 var(--t-m) / 1.2 var(--f-label); color: var(--bone); }

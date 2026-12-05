@@ -15,6 +15,9 @@ BUY.json: a list (or {"buys": [...]}) of purchases, made in that order:
     {"kind": "build", "type": "kGoldMine", "place": [x, y, rot]}   a new building, bottom-left tile and rotation
     {"kind": "land", "chunk": [cx, cy]}                    a plot (chunk) next to owned land
     {"kind": "dismantle", "id": 12}                        take down a resource tile (a Buy next "replace" row)
+    {"kind": "sell", "res": "kStone", "qty": 434}          sell at the Market (MarketUI.SelectItem), in the game's
+                                                           orders (10000, 2500, 1000, 500, 100, 25, 10, 5, 1: the
+                                                           biggest first), each at the price before it
     {"kind": "move", "id": 7, "to": [x, y, rot]}           move a building (Buy next's moves and its re-laid town:
                                                            the positions and ShouldRecalculateLaunchers, as the
                                                            game's Rearrange); only the final town is checked
@@ -41,6 +44,11 @@ What the game writes (read from its code, GameAssembly.dll via Cpp2IL, and match
            NumResourcesConstructed += 1). Refused here: roads (the game also changes the tile under them) and a house
            with no scaffold bounces (finished at once: a character unlock).
   land     BaseGridMgr.ConfirmExpansion: SaveMgr.SpendGold((purchased chunks + 1) x 100), BaseChunks[x][y].IsPurchased.
+  sell     MarketUI.SelectItem (5 Dec: "sell all Stone"), per order of qty units, when NumResources[r] >= qty:
+           SaveMgr.SpendResources(r, qty) (NumResources[r] -= qty); price = BuildingUtl.GetSellCost(r) (round((MarketLvl
+           x 0.05 + 0.1) x SellCosts[r]) less 1% per log1.1 of MarketResources[r], at least 1: economy.market_price,
+           MarketLvl = the Market's UpgradeLvl); SaveMgr.AddMetaGold(price x qty) (NumResources[gold] and
+           TotalResources[gold] += it); MetaSaveData.MarketResources[r] += qty. Needs a built Market (not a scaffold).
 The Odin file numbers its reference nodes 0..N-1 in file order and the game's saves hold no internal references, so a
 new building is its node block (a copy of one of the save's own buildings, values replaced) put before the Buildings
 array's end, the array's declared length raised, and every later node's id moved up: the result is numbered 0..N-1
@@ -63,9 +71,11 @@ import odin  # noqa: E402
 import save_layout as sl  # noqa: E402
 from enums import BUILDING_TYPE, RESOURCES  # noqa: E402
 from upgrades_available import can_upgrade, next_cost  # noqa: E402
+from economy import MARKET_SELLABLE, market_price  # noqa: E402
 
 B = sl.B
 SaveError = sl.SaveError
+MARKET_ORDERS = [10000, 2500, 1000, 500, 100, 25, 10, 5, 1]  # MarketUI's order sizes (1, 5, 10, 25, 100; x100 with Shift)
 RES5 = list(RESOURCES[:5])  # the save's resource arrays: kGold, kWheat, kWood, kStone, kGem
 NODES_PER_BUILDING = 5  # BuildingInst, ResourcesSpent (Cost), its Num (Int32[]), HeldResources (Cost), its Num
 
@@ -84,6 +94,8 @@ AUTHORIZED_FIELDS = {
     "Buildings (removed entries)": "a resource tile taken down (refund = its ResourcesSpent)",
     "BaseChunks[][].IsPurchased": "a bought plot",
     "ShouldRecalculateLaunchers": "true after a new building or a move, as BuildBuilding and Rearrange set it",
+    "TotalResources": "a Market sale adds its gold (AddMetaGold counts it as income, as the game does)",
+    "MarketResources": "a Market sale adds the units sold (they set the next sale's price, as the game does)",
     "$id": "reference ids renumbered 0..N-1 in file order after buildings are added or removed, as the game saves",
 }
 
@@ -240,6 +252,7 @@ def plan(root, buys):
         counts[c["type"]] = counts.get(c["type"], 0) + 1
     blueprints = {x["TgtBuilding"]: x["HasBlueprint"] for x in sl.arr(root["Blueprints"])}
     layout = sl.current_layout(root)
+    sold = list(sl.arr(root["MarketResources"]))[:5] if "MarketResources" in root else None
     new_ids = set()
     moved_ids = set()
     steps = []
@@ -345,6 +358,28 @@ def plan(root, buys):
             layout[bid] = tuple(to)
             moved_ids.add(bid)
             group.append({"kind": "move", "id": bid, "type": cur[bid]["type"], "to": list(to), "cost": {}})
+        elif kind == "sell":
+            r, qty = it.get("res"), it.get("qty")
+            if r not in MARKET_SELLABLE:
+                raise SaveError(f"purchase {n}: the Market sells {', '.join(MARKET_SELLABLE)}, not {r!r}")
+            if not isinstance(qty, int) or isinstance(qty, bool) or qty < 1:
+                raise SaveError(f"purchase {n}: qty must be a whole number of at least 1")
+            mk = [c for c in cur.values() if c["type"] == "kMarket" and c["state"] != 1 and not c["new"]]
+            if not mk:
+                raise SaveError(f"purchase {n}: no built Market to sell at")
+            if sold is None:
+                raise SaveError("the save has no MarketResources")
+            lvl, ri = max(c["lvl"] for c in mk), RES5.index(r)
+            left, gold, orders = qty, 0, []
+            for q in MARKET_ORDERS:
+                while left >= q:
+                    p = market_price(r, lvl + 1, sold[ri])  # the price before the order (SelectItem)
+                    gold += p * q
+                    sold[ri] += q
+                    left -= q
+                    orders.append([q, p])
+            group.append({"kind": "sell", "res": r, "qty": qty, "orders": orders, "gold": gold, "lvl": lvl,
+                          "cost": {r: qty, "kGold": -gold}})
         elif kind == "land":
             ch = it.get("chunk")
             if not (isinstance(ch, (list, tuple)) and len(ch) == 2 and all(isinstance(v, int) for v in ch)):
@@ -362,7 +397,7 @@ def plan(root, buys):
             owned_chunks += 1
             bought_chunks.add((cx, cy))
         else:
-            raise SaveError(f"purchase {n}: kind {kind!r} is not bought this way (upgrade, build, land, dismantle or move)")
+            raise SaveError(f"purchase {n}: kind {kind!r} is not bought this way (upgrade, build, land, dismantle, move or sell)")
         if "cost" in it:
             got = {}
             for st in group:
@@ -416,6 +451,9 @@ def describe(step):
         return f"move {name} {step['id']} to {step['to'][0]},{step['to'][1]}"
     if step["kind"] == "dismantle":
         return f"take down {name} {step['id']} (level {step['level'] + 1})"
+    if step["kind"] == "sell":
+        return (f"sell {step['qty']} {step['res'][1:].lower()} at the Market for {step['gold']} gold"
+                f" ({', '.join(f'{q} at {p}' for q, p in step['orders'])})")
     return f"buy the plot {step['chunk'][0]},{step['chunk'][1]}"
 
 
@@ -488,6 +526,10 @@ def expected_tree(old_plain, steps, cur, tmpl_plain):
     for s in steps:
         for i, v in enumerate(res_list(s["cost"])):
             stock[i] -= v
+    for s in steps:
+        if s["kind"] == "sell":  # AddMetaGold counts the gold as income; the units sold set the next price
+            a["TotalResources"]["$array"][0] += s["gold"]
+            a["MarketResources"]["$array"][RES5.index(s["res"])] += s["qty"]
     lst = a["Buildings"]["$array"]
     gone = {s["id"] for s in steps if s["kind"] == "dismantle"}
     keep = []
@@ -625,6 +667,17 @@ def build(data, buys):
     if any(v < 0 for v in stock[:5]):
         raise SaveError("a resource would go below zero")
     put_prim(out, root["NumResources"], stock, patched)
+    sells = [s for s in steps if s["kind"] == "sell"]
+    if sells:
+        total = list(root["TotalResources"]["$array"])
+        market = list(root["MarketResources"]["$array"])
+        for s in sells:
+            total[0] += s["gold"]
+            market[RES5.index(s["res"])] += s["qty"]
+        if max(total[0], *market) > 2**31 - 1:
+            raise SaveError("a sale would overflow the save's whole numbers")
+        put_prim(out, root["TotalResources"], total, patched)
+        put_prim(out, root["MarketResources"], market, patched)
     for k, v in counters(steps).items():
         if v:
             patched.append(put(out, root["$off"][k], INT_FMT, root[k] + v))

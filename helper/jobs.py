@@ -331,8 +331,8 @@ def validate_buys(buys):
         return isinstance(v, list) and len(v) in n and all(is_int(x) for x in v)
 
     for it in buys:
-        if not isinstance(it, dict) or it.get("kind") not in ("upgrade", "build", "land", "dismantle", "move"):
-            raise save_layout.SaveError(f"bad purchase {str(it)[:80]}: kind must be upgrade, build, land, dismantle or move")
+        if not isinstance(it, dict) or it.get("kind") not in ("upgrade", "build", "land", "dismantle", "move", "sell"):
+            raise save_layout.SaveError(f"bad purchase {str(it)[:80]}: kind must be upgrade, build, land, dismantle, move or sell")
         # the shape of each field, so a hand-made request is refused here, before the game is touched (review of #180)
         k, bad = it["kind"], None
         if k in ("upgrade", "dismantle", "move") and not is_int(it.get("id")):
@@ -345,6 +345,8 @@ def validate_buys(buys):
             bad = "a plot needs a chunk [x, y]"
         elif k == "move" and not ints(it.get("to"), (2, 3)):
             bad = "a move needs to [x, y] or [x, y, rotation]"
+        elif k == "sell" and (not isinstance(it.get("res"), str) or not is_int(it.get("qty"))):
+            bad = "a sale needs a resource name and a whole number qty"
         elif it.get("cost") is not None and not (isinstance(it["cost"], dict) and all(
                 isinstance(c, str) and isinstance(v, (int, float)) and not isinstance(v, bool) for c, v in it["cost"].items())):
             bad = "cost must map resource names to numbers"
@@ -362,7 +364,8 @@ def buy_steps_json(steps):
     """save_buy's steps for the page: what each purchase is, its price and the stock left after it."""
     out = []
     for s in steps:
-        e = {k: s[k] for k in ("kind", "id", "type", "place", "chunk", "level", "to", "cost", "stock_after", "item")
+        e = {k: s[k] for k in ("kind", "id", "type", "place", "chunk", "level", "to", "cost", "stock_after", "item",
+                               "res", "qty", "orders", "gold")
              if k in s}  # item: the request's purchase (1-based) this step belongs to (a build to level 3 is 3 steps)
         e["label"] = save_buy.describe(s)
         out.append(e)

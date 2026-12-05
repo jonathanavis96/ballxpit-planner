@@ -6,7 +6,7 @@ import { mockHelper, realHelper, type HelperStatus } from '../helper/client';
 import { setDemoStock } from './autobuyDemo';
 import type { BuyNextOut, BuyRow, BuyStep } from '../engine/types';
 import type { Move } from '../engine/engine-types';
-import { autoPick, buyAll, buyFlags, buyHeading, dismantleText, missingText, netText, relaidMoves, requestOf, rowBuy, rowItems, stackAt, stackNs, type BuyCtx } from './autobuy';
+import { autoPick, buyAll, buyFlags, buyHeading, dismantleText, itemText, missingText, netText, relaidMoves, requestOf, rowBuy, rowItems, sellAll, stackAt, stackNs, type BuyCtx } from './autobuy';
 
 const ctx: BuyCtx = {
   level: (id) => ({ 5: 1, 6: 1, 7: 2, 40: 2 } as Record<number, number>)[id],
@@ -141,6 +141,18 @@ describe('the row button', () => {
   it('a group\'s single row buys one', () => {
     const r = row({ key: 'upgrades:kWheatField:3', id: 5, ids: [5, 6, 7], type: 'kWheatField', cost: { kGold: 20 } });
     expect(rowBuy(r, { kGold: 45 }, ctx)).toMatchObject({ why: null, of: null, items: [{ kind: 'upgrade', id: 5 }] });
+  });
+});
+
+describe('Sell all stone', () => {
+  it('the whole stock in one sale, or why not', () => {
+    expect(sellAll('kStone', { kStone: 7009.6 }, true)).toEqual({ ok: true, qty: 7009, item: { kind: 'sell', res: 'kStone', qty: 7009 } });
+    expect(sellAll('kStone', { kStone: 0 }, true)).toEqual({ ok: false, why: 'no stone to sell' });
+    expect(sellAll('kStone', { kStone: 50 }, false)).toEqual({ ok: false, why: 'no Market in your town' });
+  });
+  it('in the sheet\'s words', () => {
+    expect(itemText({ kind: 'sell', res: 'kStone', qty: 7009 })).toBe('Sell 7,009 stone at the Market');
+    expect(buyHeading([{ kind: 'sell', res: 'kStone', qty: 7009 }])).toBe('Sell this');
   });
 });
 

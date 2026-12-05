@@ -151,9 +151,23 @@ class BuyTests(Base):
     def test_bad_requests_are_refused_before_anything_runs(self):
         for bad in (None, [], [{"kind": "steal"}], "x", [{"kind": "upgrade", "id": [1]}], [{"kind": "upgrade", "id": True}],
                     [{"kind": "build", "type": "kFarm"}], [{"kind": "land", "chunk": "2,1"}], [{"kind": "move", "id": 3}],
-                    [{"kind": "upgrade", "id": 3, "cost": {"kGold": "lots"}}]):
+                    [{"kind": "upgrade", "id": 3, "cost": {"kGold": "lots"}}], [{"kind": "sell", "res": "kStone"}],
+                    [{"kind": "sell", "res": 3, "qty": 5}], [{"kind": "sell", "res": "kStone", "qty": "all"}]):
             with self.assertRaises(save_layout.SaveError):
                 self.game.start_buy(bad)
+
+    def test_check_a_market_sale(self):
+        # a sale (5 Dec, "sell all Stone"): priced by save_buy on the save, refused without a built Market
+        root, _ = save_buy.parse(self.data)
+        market = any(BUILDING_TYPE[b["Type"]] == "kMarket" and b["CurState"] != 1 for b in save_layout.buildings(root))
+        r = self.game.check_buy([{"kind": "sell", "res": "kStone", "qty": 1}])
+        if market:
+            self.assertTrue(r["ok"], r)
+            self.assertEqual(r["steps"][0]["kind"], "sell")
+            self.assertLess(r["cost"]["kGold"], 0)
+        else:
+            self.assertFalse(r["ok"])
+            self.assertIn("Market", r["refused"])
 
     def test_http_routes(self):
         from .server import make_server
