@@ -1302,6 +1302,27 @@ fn cmd_pocketscan(args: &[String]) -> i32 {
     let xw = |t: f64| t * tile;
     let xv: Vec<f64> = (0..=(((x1 - x0) / xs).round().max(0.0) as usize)).map(|k| xw(x0 + k as f64 * xs)).collect();
     let dv: Vec<f64> = (0..=(((d1 - d0) / ds).round().max(0.0) as usize)).map(|k| d0 + k as f64 * ds).collect();
+    if has(args, "--lock") {
+        // the wedge lock (zones::lock_any) on this layout as the search makes it, and its launch flown exactly with the
+        // whole crew: each worker's time to top speed (layout::crew_t100)
+        match bxp_engine::zones::lock_any(&ctx, &b.l, &b.tiles, &launch) {
+            Some((l2, ln, k, changed)) => {
+                let each = lay::crew_t100(&ctx, &l2, &b.tiles, &ln, f("--secs", 20.0), usize::MAX);
+                let deg = bxp_engine::fdlibm::atan2(ln.aim[1], ln.aim[0]).to_degrees();
+                println!("{}", serde_json::json!({"lock": k.what, "start": changed, "fixed": k.fixed.len(), "limit": k.limit,
+                    "launches": k.count(), "launch": {"x": ln.x, "aim": ln.aim, "deg": deg}, "each": each}));
+            }
+            None => println!("{}", serde_json::json!({"lock": null})),
+        }
+        return 0;
+    }
+    if has(args, "--at-launch") {
+        // the launch exactly as given (--launch-x / --launch-aim / --order bits; no degrees round trip): each worker's time
+        // to top speed (layout::crew_t100)
+        let each = lay::crew_t100(&ctx, &b.l, &b.tiles, &launch, f("--secs", 20.0), f("--crew", 100.0) as usize);
+        println!("{}", serde_json::json!({"each": each, "launch": {"x": launch.x, "aim": launch.aim}}));
+        return 0;
+    }
     let rows = lay::pocket_scan(&ctx, &b.l, &b.tiles, &launch, &xv, &dv, f("--secs", 8.0), f("--crew", 1.0) as usize);
     println!("{}", serde_json::json!({"rows": rows, "launch": {"x": launch.x, "aim": launch.aim}}));
     0

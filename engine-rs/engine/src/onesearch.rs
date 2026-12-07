@@ -23,6 +23,73 @@ pub enum Kind {
     TopFree(usize),
     /// the save annealed at a low temperature (POLISH_T0 down to the default end)
     Polish(usize),
+    /// the Iron Fortress among its build sites and the Wishing Well's wedge pocket beside it (zones.rs wellfort_start),
+    /// only in a town that has both (Facts.wellfort)
+    WellFort(usize),
+    /// the launch into the slot beside an unbought plot (zones.rs gap_start), only in a town with one (Facts.gap)
+    Gap(usize),
+}
+
+impl Kind {
+    /// layout.py's name for the kind (`bxp sim` ask "one_search_seeds") and its variant.
+    pub fn name(self) -> (&'static str, usize) {
+        use Kind::*;
+        match self {
+            Pack(v) => ("pack", v),
+            Cluster(v) => ("cluster", v),
+            Save => ("save", 0),
+            Random => ("random", 0),
+            Hub(v) => ("hub", v),
+            Zone(v) => ("zone", v),
+            Funnel(v) => ("funnel", v),
+            TopFree(v) => ("topfree", v),
+            Polish(v) => ("polish", v),
+            WellFort(v) => ("wellfort", v),
+            Gap(v) => ("gap", v),
+        }
+    }
+
+    /// The kind a name gives (Kind::name), variant 0.
+    pub fn named(name: &str) -> Option<Kind> {
+        use Kind::*;
+        Some(match name {
+            "pack" => Pack(0),
+            "cluster" => Cluster(0),
+            "save" => Save,
+            "random" => Random,
+            "hub" => Hub(0),
+            "zone" => Zone(0),
+            "funnel" => Funnel(0),
+            "topfree" => TopFree(0),
+            "polish" => Polish(0),
+            "wellfort" => WellFort(0),
+            "gap" => Gap(0),
+            _ => return None,
+        })
+    }
+}
+
+/// What a town offers the starts that only some towns can use (facts()); without them (Facts::default()) the list is the
+/// one every town had before 7 Dec.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Facts {
+    /// one-run scoring, a Wishing Well, an active Iron Fortress and a build site (zones.rs wellfort_start can run)
+    pub wellfort: bool,
+    /// one-run scoring and a slot beside an unbought plot at the launch line (zones.rs gap_columns)
+    pub gap: bool,
+}
+
+/// The facts of a town's layout `l` on `tiles` under `ctx`'s scoring.
+pub fn facts(ctx: &crate::score::ScoreCtx, l: &[crate::geometry::Bld], tiles: &crate::geometry::Tiles) -> Facts {
+    if !ctx.det() {
+        return Facts::default();
+    }
+    let gd = &*ctx.gd;
+    let well = l.iter().any(|b| !b.planned && crate::geometry::cells_of(gd, b).len() == 1 && crate::harvest::HULLS.iter().any(|(t, _)| *t == b.ty));
+    let wellfort = well
+        && crate::seeds::fortress_of(ctx, l).is_some()
+        && l.iter().any(|b| !b.planned && crate::economy::needs_bp(&b.state) && b.ty != "kBrickHouse");
+    Facts { wellfort, gap: !crate::zones::gap_columns(tiles).is_empty() }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,19 +97,50 @@ pub struct Seed {
     pub kind: Kind,
     /// searched in hand aim (its best is still judged in the run's aim)
     pub hand: bool,
+    /// its start gets the Wishing Well's wedge pocket (zones.rs pocket_start: the Well into the bottom row and the launch
+    /// into the wedge under it; one-run scoring only, a town without a Well is unchanged): POCKET_ALL
+    pub pocket: bool,
 }
+
+/// Every seed searched in helper aim starts with the wedge pocket (layout.py --pocket-seeds all as the default; the site's
+/// search the same). On (7 Dec 20:5x, the maintainer: the wedge in every search): on his live save at his 1/25 s frames,
+/// --pocket-seeds all against main, 8 paired searches at 12,000 moves: +572 (+0.25 %), se 3,801 (1.64 %), 4 of 8 better
+/// (tools/ab.py, look 1). Measured: notes/search-starts-7dec.md.
+pub const POCKET_ALL: bool = true;
+
+/// WEDGE LOCK (zones::lock_any; 7 Dec: "lock the wedge"): every helper-aim search keeps the town's wedge (the
+/// Wishing Well's, else a gap wedge beside an unbought plot) and the launch in it for the whole search; a town with
+/// neither searches as before. On (8 Dec, director: ship it; his town at 25 and 172 Hz, the whole crew at top speed by
+/// 6.2 / 5.5 s). layout.py --lock-wedge on|off overrides; the site's and the helper's search use this. The 16-pair A/Bs
+/// decide whether it stays on for everyone (notes/wedge-lock.md).
+pub const LOCK_WEDGE: bool = true;
 
 /// The kinds of start, each with its win rate (wins per seed it ran as: notes/start-order.md, tools/start_tally.py over
 /// ~/.local/state/bxp/start-kinds.jsonl, 307 searches to 4 Dec 23:5x) and its variants in turn. zoned 134 wins in 277
 /// seeds, funnel 63/290, top block 27/162, fortress 27/173, current layout 28/204, pack 2/22, polish 14/252, random 0/80.
+/// Win rates of the starts added on 7 Dec (notes/search-starts-7dec.md). The gap start never won (forced first on three
+/// towns with an unbought plot, 4 seeds each at 12,000 moves: 10 of 12 picks lower, -0.8 % on average): rate 0, so it is
+/// an option (layout.py --force-start gap), not in the list. A kind of rate 0 is left out of the list.
+/// The Well + Fortress start, forced first on his 7 Dec save (8 seeds): at 1/172 s frames it gave the pick in 6 of 16
+/// searches (12,000 moves: +7,893, se 9,720; 60,000: +3,251, se 4,750), but his harvests run at 1/25 s (the helper's Fast
+/// harvest), and there it lost: 1 of 8 picks better, -10,642 (se 4,485) at 12,000 moves. Rate 0: an option only
+/// (layout.py --force-start wellfort), not in the list.
+pub const WELLFORT_RATE: f64 = 0.0;
+pub const GAP_RATE: f64 = 0.0;
+
 pub fn kinds(scripted: bool) -> Vec<(f64, Vec<Seed>)> {
+    kinds_for(scripted, Facts::default())
+}
+
+/// kinds() with the starts only some towns can use, each listed where its rate puts it (after the kinds of the same rate).
+pub fn kinds_for(scripted: bool, facts: Facts) -> Vec<(f64, Vec<Seed>)> {
     use Kind::*;
-    let s = |k| Seed { kind: k, hand: false };
+    let s = |k| Seed { kind: k, hand: false, pocket: false };
     let mut current = vec![s(Save)];
     if scripted {
-        current.push(Seed { kind: Save, hand: true });
+        current.push(Seed { kind: Save, hand: true, pocket: false });
     }
-    vec![
+    let mut ks = vec![
         (134.0 / 277.0, vec![s(Zone(0)), s(Zone(1)), s(Zone(2)), s(Zone(3))]),
         (63.0 / 290.0, vec![s(Funnel(0)), s(Funnel(1))]),
         (27.0 / 162.0, vec![s(TopFree(0)), s(TopFree(1))]),
@@ -51,7 +149,20 @@ pub fn kinds(scripted: bool) -> Vec<(f64, Vec<Seed>)> {
         (2.0 / 22.0, vec![s(Pack(2)), s(Pack(4))]),
         (14.0 / 252.0, vec![s(Polish(0)), s(Polish(1))]),
         (0.0, vec![s(Random)]),
-    ]
+    ];
+    // (inserted after kind 0, whose list never runs out, so the D'Hondt order below stays the same for the others)
+    let mut extra: Vec<(f64, Vec<Seed>)> = Vec::new();
+    if facts.wellfort && WELLFORT_RATE > 0.0 {
+        extra.push((WELLFORT_RATE, vec![s(WellFort(0))])); // one seed, as measured (variant 1: --force-start only)
+    }
+    if facts.gap && GAP_RATE > 0.0 {
+        extra.push((GAP_RATE, vec![s(Gap(0)), s(Gap(1))]));
+    }
+    for e in extra {
+        let at = ks.iter().skip(1).position(|k| k.0 < e.0).map(|p| p + 1).unwrap_or(ks.len());
+        ks.insert(at, e);
+    }
+    ks
 }
 
 /// The n seeds of a run with n searches (n = the cores; director, 4 Dec 23:5x, A1): seeds go to the kinds in proportion
@@ -59,7 +170,27 @@ pub fn kinds(scripted: bool) -> Vec<(f64, Vec<Seed>)> {
 /// the kind listed first), that kind's next variant. Zoned has no last variant (Zone(4), Zone(5), ...); a kind out of
 /// variants drops out. The list for n is the first n of the list for any larger n.
 pub fn seeds(n: usize, scripted: bool) -> Vec<Seed> {
-    let ks = kinds(scripted);
+    seeds_for(n, scripted, Facts::default(), None)
+}
+
+/// seeds() for a town with `facts`; `force` (layout.py --force-start, a comparison run) puts that kind's first variant
+/// first, ahead of the list (which then loses its last seed). A forced kind the town cannot use is still asked for: its
+/// start says why it does not fit and the seed starts from the save.
+pub fn seeds_for(n: usize, scripted: bool, facts: Facts, force: Option<Kind>) -> Vec<Seed> {
+    let mut out = seeds_list(n, scripted, facts);
+    if let Some(k) = force {
+        out.retain(|x| x.kind != k || x.hand);
+        out.insert(0, Seed { kind: k, hand: false, pocket: false });
+        out.truncate(n.max(1));
+    }
+    for x in out.iter_mut() {
+        x.pocket = POCKET_ALL && scripted && !x.hand;
+    }
+    out
+}
+
+fn seeds_list(n: usize, scripted: bool, facts: Facts) -> Vec<Seed> {
+    let ks = kinds_for(scripted, facts);
     let mut used = vec![0usize; ks.len()];
     let mut out = Vec::with_capacity(n.max(1));
     while out.len() < n.max(1) {
@@ -75,7 +206,7 @@ pub fn seeds(n: usize, scripted: bool) -> Vec<Seed> {
             }
         }
         let k = best.map(|(k, _)| k).unwrap_or(0);
-        let sd = ks[k].1.get(used[k]).copied().unwrap_or(Seed { kind: Kind::Zone(used[k]), hand: false });
+        let sd = ks[k].1.get(used[k]).copied().unwrap_or(Seed { kind: Kind::Zone(used[k]), hand: false, pocket: false });
         used[k] += 1;
         out.push(sd);
     }
@@ -84,7 +215,7 @@ pub fn seeds(n: usize, scripted: bool) -> Vec<Seed> {
 
 /// Whether a kind uses ruin-and-recreate and block moves (layout.py: the zoned, funnel and top-block seeds).
 pub fn ruins(k: Kind) -> bool {
-    matches!(k, Kind::Zone(_) | Kind::Funnel(_) | Kind::TopFree(_))
+    matches!(k, Kind::Zone(_) | Kind::Funnel(_) | Kind::TopFree(_) | Kind::WellFort(_) | Kind::Gap(_))
 }
 
 #[cfg(test)]
@@ -110,5 +241,31 @@ mod tests {
         k.sort();
         k.dedup();
         assert_eq!(k.len(), 40);
+        // a town without a Wishing Well + Fortress or an unbought plot keeps that list exactly
+        assert_eq!(seeds_for(40, true, Facts::default(), None), all);
+    }
+
+    #[test]
+    fn town_starts_only_where_they_fit_and_forced_first() {
+        let f = Facts { wellfort: true, gap: true };
+        let s: Vec<Kind> = seeds_for(8, true, f, None).iter().map(|x| x.kind).collect();
+        assert_eq!(s.contains(&WellFort(0)), WELLFORT_RATE > 0.0, "{s:?}");
+        assert_eq!(seeds_for(40, true, f, None).iter().any(|x| x.kind == Gap(0)), GAP_RATE > 0.0);
+        assert!(!seeds_for(40, true, Facts::default(), None).iter().any(|x| matches!(x.kind, WellFort(_) | Gap(_))));
+        // the other kinds keep their order among themselves
+        let rest: Vec<Kind> = seeds_for(12, true, f, None).iter().map(|x| x.kind).filter(|k| !matches!(k, WellFort(_) | Gap(_))).collect();
+        let plain: Vec<Kind> = seeds(12, true).iter().map(|x| x.kind).collect();
+        assert_eq!(rest[..], plain[..rest.len()]);
+        // forced: first, the rest as the town's list without it, the same length
+        let g = seeds_for(8, true, Facts::default(), Some(Gap(0)));
+        assert_eq!(g[0].kind, Gap(0));
+        assert_eq!(g.len(), 8);
+        assert_eq!(g[1..], seeds(7, true)[..]);
+        let w = seeds_for(8, true, f, Some(WellFort(0)));
+        assert_eq!(w.iter().filter(|x| x.kind == WellFort(0)).count(), 1);
+        assert_eq!(w[0].kind, WellFort(0));
+        for k in [WellFort(0), Gap(0), Zone(0), Save] {
+            assert_eq!(Kind::named(k.name().0), Some(k));
+        }
     }
 }

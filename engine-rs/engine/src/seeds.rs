@@ -53,6 +53,11 @@ pub enum Strategy {
     Funnel,
     /// The empty cells in one block along the top, the buildings packed below it (zones.rs topfree_start).
     TopFree,
+    /// The Iron Fortress among its build sites and the Wishing Well's wedge pocket beside it, the launch in the wedge
+    /// (zones.rs wellfort_start; one-run scoring only).
+    WellFort,
+    /// The launch into the slot beside an unbought plot (zones.rs gap_start; one-run scoring only).
+    Gap,
 }
 
 impl Strategy {
@@ -65,6 +70,8 @@ impl Strategy {
             Strategy::Zone => "zoned",
             Strategy::Funnel => "funnel",
             Strategy::TopFree => "top block",
+            Strategy::WellFort => "Well + Fortress",
+            Strategy::Gap => "gap",
         }
     }
 }
@@ -1072,8 +1079,8 @@ pub fn strategy_start(ctx: &ScoreCtx, kind: Strategy, start: &[Bld], tiles: &Til
             let (l, _, what) = crate::zones::funnel_start(ctx, start, tiles, launch, variant)?;
             (l, what, vec![])
         }
-        Strategy::TopFree => {
-            let (l, _, what) = crate::zones::topfree_start(ctx, start, tiles, launch, variant)?;
+        Strategy::TopFree | Strategy::WellFort | Strategy::Gap => {
+            let (l, _, what) = zoned_start(ctx, start, tiles, base, launch, kind, variant)?;
             (l, what, vec![])
         }
         Strategy::Table => {
@@ -1148,14 +1155,26 @@ pub fn seed_starts(ctx: &ScoreCtx, start: &[Bld], tiles: &Tiles, base: &[Bld], l
 /// layout.rs: each search builds only its own start): (layout, launch, origin) or None when it does not fit. The piece
 /// table (non-zoned strategies) is measured for `table_ms` with `seed`.
 #[allow(clippy::too_many_arguments)]
+/// The strategies zones.rs builds (no piece table).
+pub fn built_by_zones(s: Strategy) -> bool {
+    matches!(s, Strategy::Zone | Strategy::Funnel | Strategy::TopFree | Strategy::WellFort | Strategy::Gap)
+}
+
+/// zones.rs's start for a strategy it builds (built_by_zones).
+fn zoned_start(ctx: &ScoreCtx, start: &[Bld], tiles: &Tiles, base: &[Bld], launch: &Launch, s: Strategy, variant: usize) -> Option<(Vec<Bld>, Launch, String)> {
+    match s {
+        Strategy::Zone => crate::zones::zone_start(ctx, start, tiles, launch, variant),
+        Strategy::Funnel => crate::zones::funnel_start(ctx, start, tiles, launch, variant),
+        Strategy::WellFort => crate::zones::wellfort_start(ctx, start, tiles, base, launch, variant),
+        Strategy::Gap => crate::zones::gap_start(ctx, start, tiles, base, launch, variant),
+        _ => crate::zones::topfree_start(ctx, start, tiles, launch, variant),
+    }
+}
+
 pub fn named_start(ctx: &ScoreCtx, start: &[Bld], tiles: &Tiles, base: &[Bld], launch: &Launch, s: Strategy, variant: usize, seed: u32, table_ms: f64) -> Option<(Vec<Bld>, Launch, String)> {
     match s {
-        Strategy::Zone | Strategy::Funnel | Strategy::TopFree => {
-            let z = match s {
-                Strategy::Zone => crate::zones::zone_start(ctx, start, tiles, launch, variant),
-                Strategy::Funnel => crate::zones::funnel_start(ctx, start, tiles, launch, variant),
-                _ => crate::zones::topfree_start(ctx, start, tiles, launch, variant),
-            };
+        Strategy::Zone | Strategy::Funnel | Strategy::TopFree | Strategy::WellFort | Strategy::Gap => {
+            let z = zoned_start(ctx, start, tiles, base, launch, s, variant);
             z.map(|(l, ln, what)| (l, ln, format!("strategy {}", what)))
         }
         _ => {
@@ -1175,6 +1194,8 @@ pub fn strategy_named(name: &str) -> Option<Strategy> {
         "zone" => Some(Strategy::Zone),
         "funnel" => Some(Strategy::Funnel),
         "topfree" => Some(Strategy::TopFree),
+        "wellfort" => Some(Strategy::WellFort),
+        "gap" => Some(Strategy::Gap),
         _ => None,
     }
 }
@@ -1202,17 +1223,11 @@ pub fn named_starts(
     let mut nvar: FxHashMap<&'static str, usize> = FxHashMap::default();
     let mut out = Vec::new();
     for &(seed, s) in kinds {
-        if s == Strategy::Zone || s == Strategy::Funnel || s == Strategy::TopFree {
+        if built_by_zones(s) {
             let v = nvar.entry(s.name()).or_insert(0);
             let variant = given.iter().find(|g| g.0 == seed).map_or(*v, |g| g.1);
             *v += 1;
-            let z = if s == Strategy::Zone {
-                crate::zones::zone_start(ctx, start, tiles, launch, variant)
-            } else if s == Strategy::Funnel {
-                crate::zones::funnel_start(ctx, start, tiles, launch, variant)
-            } else {
-                crate::zones::topfree_start(ctx, start, tiles, launch, variant)
-            };
+            let z = zoned_start(ctx, start, tiles, base, launch, s, variant);
             match z {
                 Some((l, ln, what)) => {
                     let origin = format!("strategy {}", what);

@@ -504,6 +504,87 @@ pub struct PocketRow {
 /// which a worker launched from below enters through the floor (the floor only stops what comes from above): 1.2 s
 /// (the maintainer's town, 7 Dec: all 17 workers 1.2-1.4 s after their own launch). For each launch (x in `xs`, world units;
 /// aim in `degs`, degrees) the first `crew_n` workers fly `secs` seconds of the layout's own exact harvest (the
+/// WEDGE LOCK's check inside the search: when the first worker of `launch` (its exact x and aim bits) reaches top speed on
+/// l, the whole crew flying for `secs` seconds (in a gap wedge the workers behind it slow it: on save-3dec-0230 alone
+/// under 5 s, with its crew 5.66 s); -1 when it does not within them.
+pub fn first_t100(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, secs: f64) -> f64 {
+    crew_t100(ctx, l, tiles, launch, secs, usize::MAX).first().copied().unwrap_or(-1.0)
+}
+
+/// When each of the first `n` workers of `launch` (its exact x and aim bits, its order) reaches top speed on l within
+/// `secs` seconds of the harvest's start (-1: not within them), in launch order.
+pub fn crew_t100(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, secs: f64, n: usize) -> Vec<f64> {
+    use crate::harvest::{pack, run_full, RunScratch, MAX_SPEED};
+    let gd = &*ctx.gd;
+    let full = full_launch(&ctx.town, launch);
+    let stage: Vec<bool> = l.iter().map(|b| !b.planned).collect();
+    let bmask = crate::sim::stage_mask(l, false);
+    let field = Field::new(gd, l, tiles, &ctx.town_of(launch), Some(stage.clone()), &ctx.field_opts_of(launch));
+    let mut crew = stage_crew(ctx, l, &bmask, &full);
+    crew.truncate(n.max(1));
+    let nw = crew.len();
+    if nw == 0 {
+        return Vec::new();
+    }
+    let (ce, sm) = town_bonuses(gd, l, Some(&stage));
+    let stock = stock_from_save(l, &ctx.town);
+    let mut p = pack(&field, &crew, Some(&stock), ce, sm);
+    p.clock0 = secs;
+    let mut sc = RunScratch::default();
+    let mut ev: Vec<RunEvent> = Vec::new();
+    run_full(&p, full.x, full.aim[0], full.aim[1], 0, false, None, &mut sc, None, Some(&mut ev));
+    let mut t = vec![-1.0f64; nw];
+    for e in &ev {
+        if e.3 == 0 && e.1 < nw && t[e.1] < 0.0 && e.4 >= MAX_SPEED - 1e-9 {
+            t[e.1] = e.0;
+        }
+    }
+    t
+}
+
+/// WEDGE WALLS (zones::wedge_lock): the buildings the crew bounces on while it speeds up from `launch` (each worker until it
+/// reaches top speed, or for its first `secs` seconds after its own launch when it never does), most hit first, with
+/// their hits. The wedge lock holds them still with the wedge building, so the search keeps the wedge the crew leaves
+/// at top speed (7 Dec: with the Well alone locked, the search moved the buildings beside it and on his town at 25 Hz the
+/// first worker no longer reached top speed in 20 s, where the start's whole crew did by 6.9 s).
+pub fn wedge_walls(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, secs: f64) -> Vec<(usize, u32)> {
+    use crate::harvest::{pack, run_full, RunScratch, LAUNCH_GAP, MAX_SPEED};
+    let gd = &*ctx.gd;
+    let full = full_launch(&ctx.town, launch);
+    let stage: Vec<bool> = l.iter().map(|b| !b.planned).collect();
+    let bmask = crate::sim::stage_mask(l, false);
+    let field = Field::new(gd, l, tiles, &ctx.town_of(launch), Some(stage.clone()), &ctx.field_opts_of(launch));
+    let crew = stage_crew(ctx, l, &bmask, &full);
+    let nw = crew.len();
+    if nw == 0 {
+        return Vec::new();
+    }
+    let (ce, sm) = town_bonuses(gd, l, Some(&stage));
+    let stock = stock_from_save(l, &ctx.town);
+    let mut p = pack(&field, &crew, Some(&stock), ce, sm);
+    p.clock0 = secs + LAUNCH_GAP * nw as f64;
+    let mut sc = RunScratch::default();
+    let mut ev: Vec<RunEvent> = Vec::new();
+    run_full(&p, full.x, full.aim[0], full.aim[1], 0, false, None, &mut sc, None, Some(&mut ev));
+    let mut done = vec![false; nw];
+    let mut hits: BTreeMap<usize, u32> = BTreeMap::new();
+    for &(t, w, sh, k, a) in &ev {
+        if k != 0 || w >= nw || done[w] {
+            continue;
+        }
+        if a >= MAX_SPEED - 1e-9 || t > LAUNCH_GAP * w as f64 + secs {
+            done[w] = true;
+            continue;
+        }
+        if sh >= 0 && (sh as usize) < l.len() {
+            *hits.entry(sh as usize).or_insert(0) += 1;
+        }
+    }
+    let mut v: Vec<(usize, u32)> = hits.into_iter().collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    v
+}
+
 /// context's frame time and physics, the save's stock, no town tick). Read-only: nothing is scored.
 #[allow(clippy::too_many_arguments)]
 pub fn pocket_rows(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, xs: &[f64], degs: &[f64], secs: f64, crew_n: usize) -> Vec<PocketRow> {
@@ -659,6 +740,9 @@ impl<'a> Scorer for FullScorer<'a> {
     }
     fn traps(&mut self, l: &[Bld], launch: Option<&Launch>) -> bool {
         crate::pocket::guard_traps(self.ctx, l, self.tiles, launch.or(self.launch.as_ref()))
+    }
+    fn wedge_t100(&mut self, l: &[Bld], launch: &Launch, secs: f64) -> Option<f64> {
+        Some(first_t100(self.ctx, l, self.tiles, launch, secs))
     }
     fn check(&mut self, l: &[Bld], base: &[Bld], launch: Option<&Launch>) -> Option<f64> {
         let ln = launch.or(self.launch.as_ref()).cloned().unwrap_or_else(|| self.ctx.launch.clone());
@@ -844,7 +928,7 @@ pub fn search(
     let one = opts.mix.map(|k| {
         // the run's searches (the page's cores); without it, at least this one's place
         let n = opts.mix_base.unwrap_or(k + 1).max(k + 1);
-        crate::onesearch::seeds(n, scripted)[k]
+        crate::onesearch::seeds_for(n, scripted, crate::onesearch::facts(&ctx, &l0, &tiles), None)[k]
     });
     let kind = one.as_ref().map(|s| s.kind);
     let hand = one.as_ref().map(|s| s.hand).unwrap_or(false);
@@ -865,6 +949,8 @@ pub fn search(
             Kind::Zone(v) => named(crate::seeds::Strategy::Zone, v),
             Kind::Funnel(v) => named(crate::seeds::Strategy::Funnel, v),
             Kind::TopFree(v) => named(crate::seeds::Strategy::TopFree, v),
+            Kind::WellFort(v) => named(crate::seeds::Strategy::WellFort, v),
+            Kind::Gap(v) => named(crate::seeds::Strategy::Gap, v),
         };
         let what = match seed.kind {
             Kind::Polish(v) => format!("the save, polished (local moves at temperature {} down to 0.3; polish seed {})", POLISH_T0, v),
@@ -880,10 +966,34 @@ pub fn search(
             }
             _ => what,
         };
+        // the wedge pocket on this seed's start (onesearch POCKET_ALL; layout.py: bxp anneal's opts pocket)
+        if seed.pocket && ctx.det() {
+            if let Some((l2, ln2, w)) = crate::zones::pocket_start(&ctx, &l0, &tiles, &launch, 0) {
+                l0 = l2;
+                if opts.tune_launch {
+                    launch = ln2;
+                }
+                origin += &format!(", with the {w}");
+            }
+        }
         if seed.hand {
             origin += ", searched in human aim";
         }
         seed_origin = Some(origin);
+    }
+    // WEDGE LOCK (onesearch::LOCK_WEDGE, as bxp anneal's opts lock_wedge): the Wishing Well in its wedge and the launch in
+    // it for the whole search; a start without the Well in a wedge gets the wedge pocket first. Helper aim only.
+    let mut lock: Option<crate::zones::WedgeLock> = None;
+    if crate::onesearch::LOCK_WEDGE && !hand && ctx.det() {
+        if let Some((l2, ln2, k, changed)) = crate::zones::lock_any(&ctx, &l0, &tiles, &launch) {
+            l0 = l2;
+            launch = ln2;
+            if let (Some(w), Some(o)) = (changed, seed_origin.as_mut()) {
+                *o += &format!(", with the {w}");
+            }
+            log(format!("wedge lock: {}", k.what));
+            lock = Some(k);
+        }
     }
     // ruin and recreate: on the zoned, funnel and top-block seeds only (layout.py: on every seed it changed the old seeds'
     // random streams and town-1819 lost)
@@ -967,7 +1077,13 @@ pub fn search(
                 iters: opts.iters.filter(|x| *x > 0),
                 seconds: if opts.iters.unwrap_or(0) > 0 { None } else { seconds },
                 abort: opts.abort.clone(),
-                tune: tune_of(sctx, &launch, true),
+                tune: tune_of(sctx, &launch, true).map(|mut t| {
+                    if lock.as_ref().is_some_and(|k| !k.allows(&t.launch)) {
+                        t.launch = full_launch(&town, &launch);
+                    }
+                    t
+                }),
+                lock: lock.clone(),
                 screen: screen_of(sctx, so.screen_z),
                 repair: Some(repair_info(sctx, &l0)),
                 launch_rule: if sim { Some(crate::rules::launch_rule(sctx, &l0, &tiles, Some(launch.clone()))) } else { None },

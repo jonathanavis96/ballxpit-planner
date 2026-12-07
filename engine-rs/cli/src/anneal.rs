@@ -55,7 +55,7 @@ use std::time::Instant;
 /// opts frame_dt, a fixed frame time (ScoreCtx.frame_dt). one_run: opts deterministic in the game's f32, and `bxp rescore`.
 pub(crate) fn cmd_caps() -> i32 {
     println!("{}", json!({"protocol": PROTOCOL, "rules": RULES, "multi_seed": true, "strategy_seeds": seed_hook::AVAILABLE, "named_seeds": seed_hook::AVAILABLE, "named_variant": seed_hook::AVAILABLE,
-        "frame_rate": true, "frame_dt": true, "one_run": true, "sim": 2, "zone_seeds": seed_hook::AVAILABLE, "funnel_seeds": seed_hook::AVAILABLE, "topfree_seeds": seed_hook::AVAILABLE, "launch_stock": true, "ruin": true, "path_moves": true, "compact_moves": true, "trade_moves": true, "exit_moves": true, "clock_scale": true, "clock_until": true, "bp_until": true,"rescore_red": true, "pocket": true, "edge_safe": true, "tick_in_flight": true, "seed_temp": true, "preview": 1, "fort_move": true, "web_search": 1,
+        "frame_rate": true, "frame_dt": true, "one_run": true, "sim": 2, "zone_seeds": seed_hook::AVAILABLE, "funnel_seeds": seed_hook::AVAILABLE, "topfree_seeds": seed_hook::AVAILABLE, "launch_stock": true, "ruin": true, "path_moves": true, "compact_moves": true, "trade_moves": true, "exit_moves": true, "clock_scale": true, "clock_until": true, "bp_until": true,"rescore_red": true, "pocket": true, "lock_wedge": true, "edge_safe": true, "tick_in_flight": true, "seed_temp": true, "preview": 1, "fort_move": true, "web_search": 1,
         "plan_tick_phase": bxp_engine::harvest::plan_tick_phase()}));
     0
 }
@@ -215,6 +215,25 @@ fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog
             pocket_what = Some(what);
         }
     }
+    // opts lock_wedge (zones::wedge_lock, one-run scoring; default onesearch::LOCK_WEDGE): the Wishing Well stays in its
+    // wedge and the launch in it for the whole search. A start without the Well in a wedge gets the wedge pocket first.
+    let mut lock: Option<bxp_engine::zones::WedgeLock> = None;
+    if ctx.det() && o.get("lock_wedge").and_then(|x| x.as_bool()).unwrap_or(bxp_engine::onesearch::LOCK_WEDGE) {
+        if let Some((l2, ln2, k, changed)) = bxp_engine::zones::lock_any(&ctx, &start, &tiles, &launch) {
+            start = l2;
+            if ln2 != launch {
+                launch = ln2;
+                ctx = ctx_of(gd, town, rq, &o, &launch);
+            }
+            if let Some(w) = changed {
+                pocket_what = Some(match pocket_what.take() {
+                    Some(p) => format!("{p} + {w}"),
+                    None => w,
+                });
+            }
+            lock = Some(k);
+        }
+    }
     // opts bp_until (ScoreCtx.bp_until, layout.py --bp-until seeds): this seed's search counts only the build points given
     // in the first bp_until of the harvest clock. Read here and not in ctx_of, so only the seed's own search scores this
     // way: the pocket start above, `bxp rescore` (the final pick and every report) and the other commands keep every point.
@@ -237,6 +256,13 @@ fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog
             mv: bxp_engine::sim::launch_move,
             // the staffing moves (opts staffing, on unless the request says false)
             staff: if o.get("staffing").and_then(|x| x.as_bool()).unwrap_or(false) { bxp_engine::staffing::StaffMoves::new(&ctx, &start) } else { None },
+        })
+        .map(|mut t| {
+            // the locked launch is the search's start, whatever start_launch_range would make of it
+            if lock.as_ref().is_some_and(|k| !k.allows(&t.launch)) {
+                t.launch = bxp_engine::sim::full_launch(town, &launch);
+            }
+            t
         })
     } else {
         None
@@ -289,6 +315,7 @@ fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog
             clock_until: if ctx.clock_scale.get() < 1.0 { f("clock_until").unwrap_or(0.0).clamp(0.0, 1.0) } else { 0.0 },
             // the game's launch rule inside the search (no red aim preview), the same check as the final pick's
             launch_rule: if sim { Some(bxp_engine::rules::launch_rule(&ctx, &start, &tiles, Some(launch.clone()))) } else { None },
+            lock: lock.clone(),
             ruin: {
                 // ruin-and-recreate moves (zones.rs): the request's ruin_p / block_p (a seed's own opts override)
                 let p = |k: &str| o.get(k).or_else(|| rq.get(k)).and_then(|x| x.as_f64()).unwrap_or(0.0);
@@ -374,6 +401,7 @@ fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog
         "clean": r.clean,
         "red_rejected": r.red_rejected, "start_reaimed": r.start_reaimed, "launch_rule_off": r.launch_rule_off,
         "ruin": r.ruin,
+        "lock": lock.as_ref().map(|k| k.what.clone()), "wedge_rejected": r.wedge_rejected,
         "fort": r.fort,
         "path": r.path,
         "trade": r.trade,

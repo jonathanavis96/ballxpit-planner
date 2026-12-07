@@ -1460,6 +1460,9 @@ HUB_SEEDS = {}
 # one block; variant k for the k-th; caps zone_seeds). main() adds --zone-seeds N of them after the usual seeds (branch
 # zones2, 3 Dec: replacing the save seeds lost two towns; notes/search-research-zones.md).
 ZONE_SEEDS = {}
+# the named kinds engine-rs builds in zones.rs (ruin-and-recreate and block moves, an extra thread each): zoned, funnel,
+# top block, and (7 Dec) the Well + Fortress start and the gap start (onesearch.rs ruins())
+RUIN_KINDS = ("zone", "funnel", "topfree", "wellfort", "gap")
 # Ruin-and-recreate moves in the engine-rs search (zones.rs ruin_move / block_move; caps ruin): the share of the zoned
 # seeds' trial moves that lift every building touching a random rectangle and put them back by role, and the share
 # that move a group of inert buildings as one piece (the other seeds never: their search stays the old mix's).
@@ -1500,7 +1503,10 @@ BP_UNTIL = {"f": None, "all": False}
 # --pocket-seeds all: every seed's own start gets the wedge pocket (engine-rs zones.rs pocket_start through opts
 # pocket: the Wishing Well into the bottom row and the launch into the wedge under it; notes/wedge-pocket.md). auto: the
 # engine's own choice (a full town's top-block seed starts from it).
-POCKET = {"all": False}
+# --lock-wedge on|off (engine-rs zones.rs wedge_lock through opts lock_wedge; one-run scoring): the Wishing Well stays in its
+# wedge and the launch in it for the whole search. None: the engine's default (onesearch.rs LOCK_WEDGE).
+LOCK = {"on": None}
+POCKET = {"all": False, "seeds": set()}  # "seeds": the seed list's own pocket seeds (onesearch.rs POCKET_ALL)
 # ROUNDS (rounds, 7 Dec; the maintainer: "make the default search do those rounds by itself"; notes/search-rounds.md): in one-run
 # scoring with the aim written a search can run in two rounds inside its budget. Round 1 is the usual seed list on a share
 # of the budget. Hand-over: every round-1 best gets its one exact run on the real clock, and the best layout and the best
@@ -1982,12 +1988,14 @@ def _run_searches_rust(start, tiles, base, launch, seconds, seeds, jobs, iters, 
             spec["variant"] = SEED_LIST["variant"][s]
         if aims.get(s):
             spec["opts"] = {"aim": aims[s]}
-        if ruin and s in named and named[s] in ("zone", "funnel", "topfree"):
+        if ruin and s in named and named[s] in RUIN_KINDS:
             spec.setdefault("opts", {}).update(ruin)
         if s in POLISH_SEEDS and rust_caps().get("seed_temp") and not strat:
             spec.setdefault("opts", {}).update(t0=POLISH_SEEDS[s][0], t1=POLISH_SEEDS[s][1])
-        if POCKET["all"] and ONE_RUN["on"] and rust_caps().get("pocket"):
+        if (POCKET["all"] or s in POCKET["seeds"]) and ONE_RUN["on"] and rust_caps().get("pocket"):
             spec.setdefault("opts", {})["pocket"] = True
+        if LOCK["on"] is not None and ONE_RUN["on"] and rust_caps().get("lock_wedge"):
+            spec.setdefault("opts", {})["lock_wedge"] = LOCK["on"]
         if short_clock_seed(seeds, s):
             spec.setdefault("opts", {}).update(clock_scale=SHORT["k"])
             if SHORT["until"] and rust_caps().get("clock_until"):
@@ -1998,7 +2006,7 @@ def _run_searches_rust(start, tiles, base, launch, seconds, seeds, jobs, iters, 
             spec.setdefault("opts", {}).update(SEED_OPTS[s])
         req["seeds"].append(spec)
     # the zoned and polish seeds are extra seeds: a thread each on top of --jobs, so a timed search keeps its wall time
-    n = min(max(1, jobs) + sum(1 for s in seeds if named.get(s) in ("zone", "funnel", "topfree") or s in POLISH_SEEDS or s in SAVE_EXTRA),
+    n = min(max(1, jobs) + sum(1 for s in seeds if named.get(s) in RUIN_KINDS or s in POLISH_SEEDS or s in SAVE_EXTRA),
             len(seeds))
     req["jobs"] = n  # bxp sizes its thread pool from the request (review, 3 Dec: the extra threads never reached it)
     budget = f"{iters} moves" if iters else f"{seconds:.0f}s"
@@ -3514,7 +3522,7 @@ def mixed_starts(seeds, known, start, tiles, launch, base=None, log=print):
 # Start kinds (Director, 4 Dec): every search records per kind of start its best and which kind won, and adds one line to a
 # tally kept across searches and benchmark towns (tools/start_tally.py reads it and names the kinds that never win).
 START_TALLY = os.environ.get("BXP_START_TALLY") or os.path.expanduser("~/.local/state/bxp/start-kinds.jsonl")
-START_KINDS = (("elite ", "elite"), ("round 2: ", "round 2"), ("funnel", "funnel"), ("top block", "top block"), ("zoned", "zoned"), ("polished", "polish"), ("district", "district"),
+START_KINDS = (("elite ", "elite"), ("round 2: ", "round 2"), ("Well + Fortress", "well + fortress"), ("beside an unbought plot", "gap"), ("funnel", "funnel"), ("top block", "top block"), ("zoned", "zoned"), ("polished", "polish"), ("district", "district"),
                ("Iron Fortress", "fortress"), ("harvester-pack", "pack"), ("pack", "pack"), ("earlier plan", "earlier plan"),
                ("random", "fresh (random)"), ("strategy", "strategy"), ("the save", "current layout"))
 
@@ -5058,9 +5066,13 @@ def pack_starts(start, tiles, base, launch, n, no_fort=False, log=print):
     return [_start_of(start, r) for r in a["starts"]]
 
 
-def one_search_seeds(n, scripted):
-    """The one search's first n seeds (engine-rs onesearch.rs, the website's too): [{"kind", "variant", "hand"}]."""
-    return _score_ask("one_search_seeds", [], [], [], launch_params(), n=n, scripted=scripted)["seeds"]
+def one_search_seeds(n, scripted, start=None, tiles=None, base=None, force=None):
+    """The one search's first n seeds (engine-rs onesearch.rs, the website's too): [{"kind", "variant", "hand"}]. With the
+    save's layout the starts only some towns can use (the Well + Fortress start, the gap start; onesearch.rs facts) are
+    in the list where they fit; `force` (a kind's name, --force-start) puts that kind first."""
+    kw = {"force": force} if force else {}
+    return _score_ask("one_search_seeds", start or [], tiles or [], base or [], launch_params(), n=n, scripted=scripted,
+                      **kw)["seeds"]
 
 
 def pack_start(start, tiles, base, launch, variant, log=print):
@@ -5537,10 +5549,19 @@ def main():
     ap.add_argument("--short-clock", type=float, default=None, metavar="K",
                     help="every second seed searches with its harvests on K of the harvest clock (0.2-1; engine-rs "
                          "clock_scale); every candidate is still ranked on the real clock (default: off)")
+    ap.add_argument("--force-start", choices=("wellfort", "gap", "zone", "funnel", "topfree", "pack", "cluster", "hub",
+                                              "polish", "save"), default=None, metavar="KIND",
+                    help="put this kind of start first in the one search's seed list (its first variant; the list loses "
+                         "its last seed): a comparison run. wellfort: the Iron Fortress among its build sites and the "
+                         "Wishing Well's wedge pocket beside it; gap: the launch into the slot beside an unbought plot "
+                         "(both one-run scoring only; notes/search-starts-7dec.md)")
     ap.add_argument("--pocket-seeds", choices=("auto", "all"), default="auto",
                     help="which seeds start from a wedge pocket (the Wishing Well in the bottom row and the launch into the "
                          "wedge under it, one-run scoring only; notes/wedge-pocket.md): auto (a full town's top-block seed) "
                          "or all (every seed's own start gets it)")
+    ap.add_argument("--lock-wedge", choices=("on", "off"), default=None,
+                    help="lock the wedge: the Wishing Well stays in its wedge and the launch in it for the whole search "
+                         "(one-run scoring; notes/wedge-lock.md). Default: the engine's (onesearch.rs LOCK_WEDGE)")
     ap.add_argument("--short-clock-seeds", choices=("alt", "all"), default="alt",
                     help="with --short-clock: which seeds search on the short clock: every second one (alt) or all")
     ap.add_argument("--short-clock-until", type=float, default=0.0, metavar="F",
@@ -5848,13 +5869,15 @@ def main():
         mix, starts = {}, {}
         HUB_SEEDS.clear()
         ZONE_SEEDS.clear()
+        POCKET["seeds"].clear()
         POLISH_SEEDS.clear()
         SAVE_EXTRA.clear()
         cur = start_launch(launch, tiles)
         # --bench measures the search's speed: every seed from the save, as before (no named, polish or hand-aim seeds)
-        plan = (one_search_seeds(len(seeds), aim_mode() == "scripted") if not a.bench
+        plan = (one_search_seeds(len(seeds), aim_mode() == "scripted", start, tiles, base, a.force_start) if not a.bench
                 else [{"kind": "save", "variant": 0, "hand": False}] * len(seeds))
-        named = {"hub": HUB_SEEDS, "zone": ZONE_SEEDS, "funnel": ZONE_SEEDS, "topfree": ZONE_SEEDS}
+        named = {"hub": HUB_SEEDS, "zone": ZONE_SEEDS, "funnel": ZONE_SEEDS, "topfree": ZONE_SEEDS,
+                 "wellfort": ZONE_SEEDS, "gap": ZONE_SEEDS}
         packs = {}
         if a.chain is not None:  # one chain of the full list: its seed and its start kind
             SEED_LIST["full"], full_plan = list(seeds), plan
@@ -5871,6 +5894,8 @@ def main():
             kind, v = q["kind"], q["variant"]
             if q["hand"]:
                 aims[sd] = "human"
+            if q.get("pocket"):
+                POCKET["seeds"].add(sd)
             if kind in named and not STRATEGY_SEEDS:
                 named[kind][sd] = kind
                 mix[sd] = (start, cur, f"{kind} {v} (engine-rs; the save if it does not fit)")
@@ -5928,6 +5953,7 @@ def main():
         BP_UNTIL["f"] = None if a.bp_until is None or not a.bp_until < 1.0 else max(a.bp_until, 0.0) or None
         BP_UNTIL["all"] = a.bp_until_seeds == "all"
         POCKET["all"] = a.pocket_seeds == "all"
+        LOCK["on"] = None if a.lock_wedge is None else a.lock_wedge == "on"
         ROUNDS["mode"] = "off" if a.bench or SHORT["k"] is not None or BP_UNTIL["f"] is not None or POCKET["all"] else a.rounds
         if ZONE_SEEDS and (a.ruin or a.block_move) and not rust_caps().get("ruin"):
             print("note: --ruin / --block-move: this bxp has no ruin-and-recreate moves (caps ruin); the search runs "
@@ -5957,6 +5983,9 @@ def main():
         # (auto goes by the budget asked for, a.seconds: the search's own share is some seconds less)
         preset = rounds_preset(a.seconds, a.iters or None, seeds, rebuild, aims) if known else None
         if preset:
+            # the rounds keep their own pocket plan (ROUND_PLAN: two of eight round-2 seeds); the list's pocket seeds were
+            # measured on one-round searches only (notes/search-starts-7dec.md)
+            POCKET["seeds"].clear()
             seeds, results = run_rounds(preset, start, tiles, base, launch, search_s, seeds, rebuild, a.iters or None, starts,
                                         aims, mix, pick_slack=slack or None, pick_jobs=a.pick_jobs or None)
         else:

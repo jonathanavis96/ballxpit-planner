@@ -654,6 +654,9 @@ impl<'a> Scorer for FastScore<'a> {
     fn traps(&mut self, l: &[Bld], launch: Option<&Launch>) -> bool {
         crate::pocket::guard_traps(self.ctx, l, self.tiles, launch)
     }
+    fn wedge_t100(&mut self, l: &[Bld], launch: &Launch, secs: f64) -> Option<f64> {
+        Some(crate::layout::first_t100(self.ctx, l, self.tiles, launch, secs))
+    }
     fn path_info(&mut self, l: &[Bld], launch: Option<&Launch>) -> Option<crate::sim::PathInfo> {
         crate::sim::path_info(self.ctx, l, self.tiles, launch.unwrap_or(&self.launch))
     }

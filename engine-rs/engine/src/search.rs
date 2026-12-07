@@ -63,6 +63,11 @@ pub trait Scorer {
     fn traps(&mut self, _l: &[Bld], _launch: Option<&Launch>) -> bool {
         false
     }
+    /// WEDGE LOCK: when the first worker of `launch` reaches top speed on l, within `secs` (-1: not within them)
+    /// (layout::first_t100). None: this scorer has no context to fly it (the lock's check is then off).
+    fn wedge_t100(&mut self, _l: &[Bld], _launch: &Launch, _secs: f64) -> Option<f64> {
+        None
+    }
     /// The path-aware moves' view of l's one exact run (sim::path_info). None: this scorer has none.
     fn path_info(&mut self, _l: &[Bld], _launch: Option<&Launch>) -> Option<crate::sim::PathInfo> {
         None
@@ -336,11 +341,14 @@ pub struct AnnealOpts {
     /// there: what the short clock leaves on the table (the Gold Mines' last hits, the houses' bonuses) is what the rest
     /// of the budget on the real clock is for.
     pub clock_until: f64,
+    /// WEDGE LOCK (zones::wedge_lock): the wedge building never moves and every launch the search tries stays in its
+    /// wedge (a step out of it is rejected, and a re-aim that leaves it too). None: as before.
+    pub lock: Option<crate::zones::WedgeLock>,
 }
 
 impl Default for AnnealOpts {
     fn default() -> Self {
-        AnnealOpts { seed: 1, iters: None, seconds: None, t0: 30.0, t1: 0.3, movable: None, progress_ms: 250.0, abort: None, tune: None, screen: None, keep_bests: 0, repair: None, keep_clean: 0, launch_rule: None, ruin: None, check_every: 0, draw_every: 0, draw_runs: 16, path_p: 0.0, compact_p: 0.0, fort: None, trade_p: 0.0 , exit_p: EXIT_P, clock_until: 0.0}
+        AnnealOpts { seed: 1, iters: None, seconds: None, t0: 30.0, t1: 0.3, movable: None, progress_ms: 250.0, abort: None, tune: None, screen: None, keep_bests: 0, repair: None, keep_clean: 0, launch_rule: None, ruin: None, check_every: 0, draw_every: 0, draw_runs: 16, path_p: 0.0, compact_p: 0.0, fort: None, trade_p: 0.0 , exit_p: EXIT_P, clock_until: 0.0, lock: None}
     }
 }
 
@@ -378,6 +386,8 @@ pub struct AnnealResult {
     /// launch red; re-aimed to the nearest legal launch when one is near, else rejected),
     /// whether it re-aimed the start's launch, and whether it was off (a red start with no legal launch to re-aim to).
     pub red_rejected: u64,
+    /// WEDGE LOCK: trial moves undone because the first worker no longer reached top speed in time.
+    pub wedge_rejected: u64,
     pub start_reaimed: bool,
     pub launch_rule_off: bool,
     /// How many of bests are the rule-clean ones (at the end).
@@ -469,7 +479,11 @@ pub fn anneal<'s>(
     let mut srnd = Rng::new(opts.seed ^ 0x5741_4646);
     let mut tl: Vec<i64> = tiles.iter().copied().collect();
     tl.sort_by(|a, b| tx(*a).cmp(&tx(*b)).then(ty(*a).cmp(&ty(*b))));
-    let mov: Vec<usize> = (0..cur.len()).filter(|&i| opts.movable.as_ref().map(|m| m.contains(&cur[i].id)).unwrap_or(true)).collect();
+    let lock = opts.lock.clone();
+    let mut wedge_rejected = 0u64;
+    let fixed_w: Vec<usize> = lock.as_ref().map(|k| k.fixed.clone()).unwrap_or_default();
+    let locked = |i: usize| fixed_w.contains(&i);
+    let mov: Vec<usize> = (0..cur.len()).filter(|&i| !locked(i) && opts.movable.as_ref().map(|m| m.contains(&cur[i].id)).unwrap_or(true)).collect();
     let part: Vec<Vec<usize>> = (0..cur.len()).map(|i| partners(gd, i, &cur)).collect();
     let home: FxHashMap<i64, (i64, i64)> = base.iter().map(|b| (b.id, (b.x, b.y))).collect();
     let saved: FxHashMap<i64, (i64, i64, i64)> = base.iter().map(|b| (b.id, (b.x, b.y, b.rot))).collect();
@@ -563,7 +577,7 @@ pub fn anneal<'s>(
     let thr_hit = rep_info.map(|r| r.thr_hit).unwrap_or(0.0);
     let thr_b = rep_info.map(|r| r.thr_b).unwrap_or(0.0);
     let hs_of: FxHashMap<usize, Vec<usize>> = pairs.iter().cloned().collect();
-    let mov_t: Vec<bool> = (0..cur.len()).map(|i| opts.movable.as_ref().map(|m| m.contains(&cur[i].id)).unwrap_or(true)).collect();
+    let mov_t: Vec<bool> = (0..cur.len()).map(|i| !locked(i) && opts.movable.as_ref().map(|m| m.contains(&cur[i].id)).unwrap_or(true)).collect();
     let tmpl: Option<Bld> = cur.first().cloned();
     let probe = |t: &str, x: i64, y: i64, rot: i64| -> Bld {
         let mut b = tmpl.clone().unwrap();
@@ -1034,18 +1048,27 @@ pub fn anneal<'s>(
                 }
             }
         }
-        let nl = match (&tune, &launch) {
-            (Some(t), Some(l)) => (t.mv)(&mut rnd, l, t.xr),
+        let nl = match (&tune, &launch, &lock) {
+            (Some(_), Some(l), Some(k)) => k.launch_move(&mut rnd, l),
+            (Some(t), Some(l), None) => (t.mv)(&mut rnd, l, t.xr),
             _ => None,
         };
         if let Some(mut nl) = nl {
+            if lock.as_ref().is_some_and(|k| !k.allows(&nl)) {
+                continue;
+            }
+            // the wedge on the layout as it now stands: the first worker still at top speed in time
+            if lock.as_ref().is_some_and(|k| scorer.wedge_t100(&cur, &nl, k.limit + 0.01).is_some_and(|t| !(0.0..=k.limit).contains(&t))) {
+                wedge_rejected += 1;
+                continue;
+            }
             if let Some(ok) = rule.as_mut() {
                 if !ok(gd, &cur, &nl) {
                     // the game disables this launch: the nearest legal one instead (never a red state)
                     red_rejected += 1;
                     let cl = launch.as_ref().unwrap();
                     match reaim_near(gd, &cur, &nl, tune.as_ref().unwrap().xr, &offs, ok) {
-                        Some(r) if !(r.x == cl.x && r.aim == cl.aim && r.order == cl.order) => nl = r,
+                        Some(r) if !(r.x == cl.x && r.aim == cl.aim && r.order == cl.order) && lock.as_ref().is_none_or(|k| k.allows(&r)) => nl = r,
                         _ => continue,
                     }
                 }
@@ -1438,6 +1461,10 @@ pub fn anneal<'s>(
         let moved: Vec<usize>;
         let old: Vec<(i64, i64, i64)>;
         if let Some(mv) = multi {
+            // the locked wedge building never moves (WEDGE LOCK)
+            if mv.iter().any(|e| locked(e.0)) {
+                continue;
+            }
             moved = mv.iter().map(|e| e.0).collect();
             old = moved.iter().map(|&k| (cur[k].x, cur[k].y, cur[k].rot)).collect();
             for &k in &moved {
@@ -1453,6 +1480,9 @@ pub fn anneal<'s>(
                 drop_(&mut owner, &cm, k);
             }
         } else if let Some((x, y, rot)) = rel {
+            if locked(ai) {
+                continue;
+            }
             let m = match mask(tix[ai], x, y, rot) {
                 Some(m) if fits(&owner, &m, ai, -1, None) => m,
                 _ => continue,
@@ -1468,6 +1498,9 @@ pub fn anneal<'s>(
             drop_(&mut owner, &cm, ai);
         } else {
             let bi = sbi.unwrap();
+            if locked(ai) || locked(bi) {
+                continue;
+            }
             // two alike resource tiles (same_kind) swapped give the same town up to ids: never
             // simulated (mltest, 7 Dec: 12-23 % of the harvest time went to them and none of the score gain). Like the
             // other draws that cannot be tried (bi == ai, no fit), it still counts as a move
@@ -1512,6 +1545,28 @@ pub fn anneal<'s>(
             drop_(&mut owner, &cm, ai);
             drop_(&mut owner, &cm, bi);
         }
+        // WEDGE LOCK: a building move after which the first worker no longer reaches top speed in time is undone
+        if lock.is_some() {
+            if let Some(ln) = launch.as_ref() {
+                if lock.as_ref().is_some_and(|k| scorer.wedge_t100(&cur, ln, k.limit + 0.01).is_some_and(|t| !(0.0..=k.limit).contains(&t))) {
+                    wedge_rejected += 1;
+                    for &k in &moved {
+                        lift(&mut owner, &cm, k);
+                    }
+                    for (j, &k) in moved.iter().enumerate() {
+                        let q = &mut cur[k];
+                        q.x = old[j].0;
+                        q.y = old[j].1;
+                        q.rot = old[j].2;
+                        cm[k] = mask(tix[k], q.x, q.y, q.rot);
+                    }
+                    for &k in &moved {
+                        drop_(&mut owner, &cm, k);
+                    }
+                    continue;
+                }
+            }
+        }
         // the game's launch rule: a move that turns the current launch red is scored at the nearest legal launch
         // (reaim_near), or rejected before it is scored when there is none near (or the launch is not tuned)
         let mut reaimed_from: Option<Launch> = None;
@@ -1521,7 +1576,9 @@ pub fn anneal<'s>(
             if red {
                 red_rejected += 1;
                 let near = match (&tune, &launch) {
-                    (Some(t), Some(cl)) => reaim_near(gd, &cur, cl, t.xr, &offs, ok),
+                    // under the wedge lock a move that turns the launch red is undone, not re-aimed (the wedge check above
+                    // flew the launch it had; a re-aimed one would not have been flown)
+                    (Some(t), Some(cl)) if lock.is_none() => reaim_near(gd, &cur, cl, t.xr, &offs, ok),
                     _ => None,
                 };
                 if let Some(r) = near {
@@ -1635,6 +1692,7 @@ pub fn anneal<'s>(
         full_evals: n_full + n_fort_full,
         clean: clean.len(),
         red_rejected,
+        wedge_rejected,
         start_reaimed,
         launch_rule_off,
         ruin: n_ruin,

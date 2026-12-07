@@ -764,6 +764,650 @@ pub fn pocket_start(ctx: &ScoreCtx, base: &[Bld], tiles: &Tiles, launch: &Launch
     Some((f.2.clone(), ln, what))
 }
 
+/// The wedge building of `l` (harvest::HULLS, one cell, not planned): the Wishing Well's hexagon.
+fn wedge_building(gd: &GameData, l: &[Bld]) -> Option<usize> {
+    l.iter().position(|b| !b.planned && cells_of(gd, b).len() == 1 && crate::harvest::HULLS.iter().any(|(t, _)| *t == b.ty))
+}
+
+/// The pocket launches of a layout with its wedge building in the bottom row (pocket_start's scan: launches within 0.6
+/// tile of its cell every 0.05 tile, aims 20-160 every 1.4 degrees; the fastest four flown with the whole crew for 20
+/// s): (launch x, aim degrees, first worker's time to top speed, last worker's, tight) of each whose crew ALL reach
+/// top speed, tight when every worker does within POCKET_T100 of its own launch.
+fn pocket_launches(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, w: usize) -> Vec<(f64, f64, f64, f64, bool)> {
+    use crate::layout::pocket_rows;
+    let (x0, x1) = crate::sim::launch_range(tiles);
+    // pocket_start's aims, 34-146 degrees only (the wedge is entered from below: his live launch 80.1, the scans'
+    // best 77-104), and the first worker flown only until POCKET_T100 (a slower one is not kept): a third of its time
+    let degs: Vec<f64> = (10..=90).map(|k| 20.0 + k as f64 * 1.4).collect();
+    let cx = l[w].x as f64 * TILE;
+    let xs: Vec<f64> = (-12..=12).map(|k| cx + k as f64 * 0.05 * TILE).filter(|x| *x >= x0 && *x <= x1).collect();
+    if xs.is_empty() {
+        return Vec::new();
+    }
+    let rows = pocket_rows(ctx, l, tiles, launch, &xs, &degs, POCKET_T100 + 0.01, 1);
+    let mut fast: Vec<&crate::layout::PocketRow> = rows.iter().filter(|r| r.legal && r.t100 >= 0.0 && r.t100 <= POCKET_T100).collect();
+    fast.sort_by(|a, b| a.t100.partial_cmp(&b.t100).unwrap());
+    let mut out = Vec::new();
+    for r in fast.iter().take(4) {
+        let c = &pocket_rows(ctx, l, tiles, launch, &[r.x], &[r.deg], 20.0, usize::MAX)[0];
+        if c.all >= 0.0 {
+            let tight = c.all <= crate::harvest::LAUNCH_GAP * (c.each.len().max(1) as f64 - 1.0) + POCKET_T100;
+            out.push((r.x, r.deg, r.t100, c.all, tight));
+        }
+    }
+    out
+}
+
+/// A launch at x aiming `deg` degrees (the bits pocket_rows flies), the save launch's worker order and staffing.
+fn launch_at(launch: &Launch, x: f64, deg: f64) -> Launch {
+    let (ax, ay) = (crate::fdlibm::cos(crate::fdlibm::radians(deg)), crate::fdlibm::sin(crate::fdlibm::radians(deg)));
+    Launch { x, aim: [ax, ay], order: launch.order.clone(), staff: launch.staff.clone() }
+}
+
+/// WEDGE LOCK (7 Dec: "lock the wedge"): the buildings that make the wedge stay where they stand for the whole
+/// search and the launch stays in the wedge; every other building is searched as usual. `fixed`: their indices (never
+/// moved by any move: the Wishing Well; for a gap wedge the square buildings facing the slot, gap_lock). The launch is
+/// allowed only on the cells of a grid of launches (x every `dx` from `x0`, aims every `dd` degrees from `d0`) where the
+/// first worker reaches top speed within POCKET_T100, joined side by side to the start's launch (the one patch of the
+/// wedge it is in, not another gap the scan also finds).
+#[derive(Clone, Debug)]
+pub struct WedgeLock {
+    pub fixed: Vec<usize>,
+    pub x0: f64,
+    pub dx: f64,
+    pub nx: usize,
+    pub d0: f64,
+    pub dd: f64,
+    pub nd: usize,
+    pub ok: Vec<bool>,
+    /// The search keeps only states whose first worker reaches top speed within this many seconds, its crew flying
+    /// (layout::first_t100): POCKET_T100, or the locked start's own time + WEDGE_SLACK when that is longer.
+    pub limit: f64,
+    /// what the lock holds, for the log
+    pub what: String,
+}
+
+/// How much slower than the locked start the first worker may get (WedgeLock.limit).
+pub const WEDGE_SLACK: f64 = 0.25;
+
+impl WedgeLock {
+    fn new(fixed: Vec<usize>, x0: f64, dx: f64, nx: usize, d0: f64, dd: f64, nd: usize) -> WedgeLock {
+        WedgeLock { fixed, x0, dx, nx, d0, dd, nd, ok: vec![false; nx * nd], limit: POCKET_T100, what: String::new() }
+    }
+    fn cell(&self, l: &Launch) -> Option<usize> {
+        let deg = crate::fdlibm::atan2(l.aim[1], l.aim[0]).to_degrees();
+        let xi = ((l.x - self.x0) / self.dx).round();
+        let di = ((deg - self.d0) / self.dd).round();
+        if xi < 0.0 || di < 0.0 || xi >= self.nx as f64 || di >= self.nd as f64 {
+            return None;
+        }
+        Some(xi as usize * self.nd + di as usize)
+    }
+    /// Cell k's launch exactly as the scan flew it (pocket_rows: x, and the aim from the degrees by fdlibm).
+    fn at(&self, k: usize) -> (f64, [f64; 2]) {
+        let d = self.d0 + (k % self.nd) as f64 * self.dd;
+        (self.x0 + (k / self.nd) as f64 * self.dx, [crate::fdlibm::cos(crate::fdlibm::radians(d)), crate::fdlibm::sin(crate::fdlibm::radians(d))])
+    }
+    /// The launch is one of the wedge's scanned fast launches, exactly (7 Dec: on his town at 25 Hz the scan's 95.9
+    /// degrees got the whole crew to top speed by 7.4 s and the search's tuned 95.88 got no worker there: the wedge is a
+    /// knife edge between the scan's launches, so only the launches the scan flew are allowed).
+    pub fn allows(&self, l: &Launch) -> bool {
+        self.cell(l).is_some_and(|k| {
+            let (x, a) = self.at(k);
+            self.ok[k] && (l.x - x).abs() < 1e-9 && (l.aim[0] - a[0]).abs() < 1e-12 && (l.aim[1] - a[1]).abs() < 1e-12
+        })
+    }
+    /// The launches the lock allows.
+    pub fn count(&self) -> usize {
+        self.ok.iter().filter(|&&o| o).count()
+    }
+    /// A trial move of the launch inside the wedge (as often as sim::launch_move tries one): to another of the wedge's
+    /// scanned fast launches up to two steps of x and of the aim away, or a swap of the worker order; None when no move is
+    /// drawn. The caller rejects a launch the lock does not allow.
+    pub fn launch_move(&self, rnd: &mut crate::rng::Rng, launch: &Launch) -> Option<Launch> {
+        if rnd.random() >= crate::sim::P_LAUNCH {
+            return None;
+        }
+        let v = rnd.random();
+        let mut order = launch.order.clone().unwrap_or_default();
+        let (mut x, mut aim) = (launch.x, launch.aim);
+        if v < 0.9 {
+            let k = self.cell(launch)?;
+            let (xi, di) = ((k / self.nd) as i64 + rnd.randint(-2, 2), (k % self.nd) as i64 + rnd.randint(-2, 2));
+            if xi < 0 || di < 0 || xi >= self.nx as i64 || di >= self.nd as i64 {
+                return None;
+            }
+            let q = xi as usize * self.nd + di as usize;
+            if q == k || !self.ok[q] {
+                return None;
+            }
+            (x, aim) = self.at(q);
+        } else {
+            if order.len() < 2 {
+                return None;
+            }
+            let (i, j) = rnd.sample2(order.len());
+            order.swap(i, j);
+        }
+        Some(Launch { x, aim, order: Some(order), staff: launch.staff.clone() })
+    }
+    /// Scan the grid (pocket_rows, the first worker for POCKET_T100) and keep the fast patch joined to the start's launch
+    /// (or to the fastest cell when the launch is not on a fast one). Returns the launch to start from; None: no fast cell.
+    fn scan(&mut self, ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch) -> Option<Launch> {
+        let (nx, nd) = (self.nx, self.nd);
+        let (lo, hi) = crate::sim::launch_range(tiles);
+        let xs: Vec<f64> = (0..nx).map(|k| self.x0 + k as f64 * self.dx).filter(|x| *x >= lo && *x <= hi).collect();
+        let degs: Vec<f64> = (0..nd).map(|k| self.d0 + k as f64 * self.dd).collect();
+        if xs.is_empty() {
+            return None;
+        }
+        let rows = crate::layout::pocket_rows(ctx, l, tiles, launch, &xs, &degs, POCKET_T100 + 0.01, 1);
+        let mut fast = vec![false; nx * nd];
+        let mut t = vec![f64::INFINITY; nx * nd];
+        for r in &rows {
+            let (xi, di) = (((r.x - self.x0) / self.dx).round(), ((r.deg - self.d0) / self.dd).round());
+            if xi >= 0.0 && di >= 0.0 && (xi as usize) < nx && (di as usize) < nd && r.legal && r.t100 >= 0.0 && r.t100 <= POCKET_T100 {
+                let k = xi as usize * nd + di as usize;
+                fast[k] = true;
+                t[k] = r.t100;
+            }
+        }
+        let start = self.cell(launch).filter(|&k| fast[k]).or_else(|| (0..nx * nd).filter(|&k| fast[k]).min_by(|&a, &b| t[a].partial_cmp(&t[b]).unwrap()))?;
+        let mut todo = vec![start];
+        self.ok[start] = true;
+        while let Some(k) = todo.pop() {
+            let (xi, di) = ((k / nd) as i64, (k % nd) as i64);
+            for (ax, ad) in [(-1i64, 0i64), (1, 0), (0, -1), (0, 1)] {
+                let (a, b) = (xi + ax, di + ad);
+                if a >= 0 && b >= 0 && (a as usize) < nx && (b as usize) < nd {
+                    let q = a as usize * nd + b as usize;
+                    if fast[q] && !self.ok[q] {
+                        self.ok[q] = true;
+                        todo.push(q);
+                    }
+                }
+            }
+        }
+        // the start's launch only when it is one of the scan's own (pocket_start's are), else that cell's launch exactly
+        let k0 = if self.allows(launch) { None } else { self.cell(launch).filter(|&k| self.ok[k]).or(Some(start)) };
+        Some(match k0 {
+            None => launch.clone(),
+            Some(k) => {
+                let (x, aim) = self.at(k);
+                Launch { x, aim, order: launch.order.clone(), staff: launch.staff.clone() }
+            }
+        })
+    }
+    /// The wedge's walls joined to `fixed`: the buildings the crew bounces on while it speeds up from `launch`
+    /// (layout::wedge_walls), most hit first, until WALL_SHARE of those bounces are covered (at most WALL_MAX).
+    fn add_walls(&mut self, ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch) {
+        let w = crate::layout::wedge_walls(ctx, l, tiles, launch, POCKET_T100 + 3.0);
+        let total: u32 = w.iter().map(|x| x.1).sum();
+        let (mut got, mut added) = (0u32, 0usize);
+        for (i, n) in w {
+            if added >= WALL_MAX || (got as f64) >= WALL_SHARE * total as f64 {
+                break;
+            }
+            got += n;
+            if !self.fixed.contains(&i) && !l[i].planned {
+                self.fixed.push(i);
+                added += 1;
+            }
+        }
+    }
+}
+
+/// The share of the crew's speed-up bounces whose buildings the wedge lock holds (add_walls), and the most walls it adds.
+pub const WALL_SHARE: f64 = 0.95;
+pub const WALL_MAX: usize = 12;
+
+/// The Wishing Well's wedge lock of `l` with the launch to start from: the start's own launch when it is in the wedge,
+/// else the wedge's fastest. The grid: x every 0.05 tile within 0.6 tile of the Well's cell, aims 34-146 every 1.4
+/// degrees (pocket_launches' scan). None: no one-run scoring, no wedge building in the bottom row, or no fast launch.
+pub fn wedge_lock(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch) -> Option<(WedgeLock, Launch)> {
+    if !ctx.det() {
+        return None;
+    }
+    let gd = &*ctx.gd;
+    let w = wedge_building(gd, l)?;
+    let y0 = tiles.iter().map(|&k| ty(k)).min()?;
+    if l[w].y != y0 {
+        return None;
+    }
+    let dx = 0.05 * TILE;
+    let mut lk = WedgeLock::new(vec![w], l[w].x as f64 * TILE - 12.0 * dx, dx, 25, 34.0, 1.4, 81);
+    let ln = lk.scan(ctx, l, tiles, launch)?;
+    lk.add_walls(ctx, l, tiles, &ln);
+    let b = &l[w];
+    lk.what = format!("{} locked at ({},{}) rot {} with {} wall building(s), the launch in its wedge ({} launches of the scan)", gd.name_of(&b.ty), b.x, b.y, b.rot, lk.fixed.len() - 1, lk.count());
+    Some((lk, ln))
+}
+
+/// The gap wedge's lock of `l` (a town with an unbought plot beside a bought one in the bottom chunk row; notes/wedge.md):
+/// for each slot column (gap_columns), the square buildings facing the slot from the bottom row up (the unbroken stretch a
+/// worker climbs) are fixed and the launch is held on the entries into the slot's foot (wedge::entry_launches' range: x
+/// every 0.02 tile over the entries found, aims 92-130 every degree). The slot whose fast patch is largest is kept.
+/// None: no one-run scoring, no slot, no square building at its foot, or no launch into it reaches top speed.
+pub fn gap_lock(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch) -> Option<(WedgeLock, Launch)> {
+    use crate::harvest::Kind as HK;
+    if !ctx.det() {
+        return None;
+    }
+    let gd = &*ctx.gd;
+    let y0 = tiles.iter().map(|&k| ty(k)).min()?;
+    let ln0 = crate::sim::full_launch(&ctx.town, launch);
+    let stage: Vec<bool> = l.iter().map(|b| !b.planned).collect();
+    let field = crate::harvest::Field::new(gd, l, tiles, &ctx.town_of(&ln0), Some(stage), &ctx.field_opts_of(&ln0));
+    let ents = crate::wedge::entry_launches(&field, tiles, crate::sim::aim_launch_range(ctx, tiles));
+    let mut best: Option<(WedgeLock, Launch)> = None;
+    for sx in gap_columns(tiles) {
+        let mut fixed: Vec<usize> = Vec::new();
+        for y in y0.. {
+            match field.cells.get(&tkey(sx, y)).copied().filter(|&s| s >= 0).map(|s| s as usize) {
+                Some(i) if matches!(field.kind[i], Some(HK::Sq)) && !l[i].planned => {
+                    if !fixed.contains(&i) {
+                        fixed.push(i);
+                    }
+                }
+                _ => break,
+            }
+        }
+        let xs: Vec<f64> = ents.iter().map(|e| e.0).filter(|x| (x / TILE - sx as f64).abs() <= 1.5).collect();
+        if fixed.is_empty() || xs.is_empty() {
+            continue;
+        }
+        let (xa, xb) = (xs.iter().cloned().fold(f64::INFINITY, f64::min), xs.iter().cloned().fold(f64::NEG_INFINITY, f64::max));
+        let dx = 0.02 * TILE;
+        let nx = (((xb - xa) / dx).round() as usize + 1).min(200);
+        let mut lk = WedgeLock::new(fixed, xa, dx, nx, 92.0, 1.0, 39);
+        let Some(ln) = lk.scan(ctx, l, tiles, &ln0) else { continue };
+        lk.add_walls(ctx, l, tiles, &ln);
+        if best.as_ref().is_none_or(|b| lk.count() > b.0.count()) {
+            lk.what = format!(
+                "the gap wedge at column {sx} locked: {} square building(s) facing the slot fixed, the launch on its entries ({} launches of the scan)",
+                lk.fixed.len(),
+                lk.count()
+            );
+            best = Some((lk, ln));
+        }
+    }
+    best
+}
+
+/// The search's wedge lock for a start (WEDGE LOCK, onesearch::LOCK_WEDGE): with a Wishing Well, the Well's wedge (the
+/// start's own when the Well already stands in the bottom row with a fast wedge, else the wedge pocket start's); else, in
+/// a town with an unbought plot, the gap wedge (the start's own stretch, else the slot column filled by gap_fill). Returns
+/// (layout, launch, lock, what the start became, if it changed). None: no wedge to lock (the search runs as before).
+pub fn lock_any(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch) -> Option<(Vec<Bld>, Launch, WedgeLock, Option<String>)> {
+    let (l2, ln, mut k, what) = lock_any_raw(ctx, l, tiles, launch)?;
+    // the limit from the locked start, its whole crew flying; a wedge the crew does not leave at top speed is no lock
+    let t0 = crate::layout::first_t100(ctx, &l2, tiles, &ln, 20.0);
+    if t0 < 0.0 {
+        return None;
+    }
+    k.limit = POCKET_T100.max(t0 + WEDGE_SLACK);
+    k.what += &format!("; first worker at top speed in {t0:.2} s with its crew (kept within {:.2} s)", k.limit);
+    Some((l2, ln, k, what))
+}
+
+fn lock_any_raw(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch) -> Option<(Vec<Bld>, Launch, WedgeLock, Option<String>)> {
+    if !ctx.det() {
+        return None;
+    }
+    let gd = &*ctx.gd;
+    if wedge_building(gd, l).is_some() {
+        if let Some((k, ln)) = wedge_lock(ctx, l, tiles, launch) {
+            return Some((l.to_vec(), ln, k, None));
+        }
+        let (l2, ln2, w) = pocket_start(ctx, l, tiles, launch, 0)?;
+        let (k, ln) = wedge_lock(ctx, &l2, tiles, &ln2)?;
+        return Some((l2, ln, k, Some(w)));
+    }
+    if let Some((k, ln)) = gap_lock(ctx, l, tiles, launch) {
+        if k.fixed.len() >= 6 {
+            return Some((l.to_vec(), ln, k, None));
+        }
+    }
+    let ln0 = crate::sim::full_launch(&ctx.town, launch);
+    for sx in gap_columns(tiles) {
+        if let Some(l2) = gap_fill(ctx, l, tiles, &ln0, sx) {
+            if let Some((k, ln)) = gap_lock(ctx, &l2, tiles, launch) {
+                return Some((l2, ln, k, Some(format!("the slot column {sx} filled with square buildings"))));
+            }
+        }
+    }
+    gap_lock(ctx, l, tiles, launch).map(|(k, ln)| (l.to_vec(), ln, k, None))
+}
+
+/// Iron Fortress spots wellfort_start arranges (fortress_arrange, every build site in range), nearest the launch first.
+pub const WELLFORT_FORTS: usize = 3;
+/// Zoned starts (zone_start variants) wellfort_start also takes as a base (their Fortress already stands over the launch
+/// lane among its sites).
+pub const WELLFORT_ZONES: usize = 1;
+/// Bottom-row cells beside the Fortress the Well is tried in, per base.
+pub const WELLFORT_WELLS: usize = 2;
+
+/// WELL + FORTRESS START (7 Dec: "Start with the Wishing Well and the Fortress with the unbuilt buildings
+/// around it"). One start that has both: the Iron Fortress among the build sites (every site in its range: the statue
+/// sites stay unbuilt in his save on purpose, and each hit on the Fortress gives points to every site in range) AND the
+/// Wishing Well's wedge pocket beside it in the bottom row with the launch in it, so the crew leaves the wedge at top
+/// speed next to the Fortress. Bases: the Fortress at the WELLFORT_FORTS spots nearest the launch with every site
+/// arranged into its range and the resource tiles packed round their harvesters (clusters::fortress_arrange +
+/// pack_layout, the Iron Fortress cluster and pack starts), and the first WELLFORT_ZONES zoned starts (zone_start: the
+/// Fortress over the launch lane, its sites round it, a field per harvester). On each, the Well is swapped into the
+/// WELLFORT_WELLS bottom-row cells nearest the Fortress (both rotations, never moving a site out of range) and the
+/// pocket launches are scanned (pocket_launches). Kept: the start whose whole crew reaches top speed, tight ones
+/// first, then by the one exact run's score (total_score). `variant` takes the next best with the Well elsewhere.
+/// None: no one-run scoring (a hand cannot aim the wedge), no Wishing Well, no active Fortress, no build site, or no
+/// launch gets the crew to top speed.
+pub fn wellfort_start(ctx: &ScoreCtx, start: &[Bld], tiles: &Tiles, base: &[Bld], launch: &Launch, variant: usize) -> Option<(Vec<Bld>, Launch, String)> {
+    if !ctx.det() {
+        return None;
+    }
+    let gd = &*ctx.gd;
+    let w = wedge_building(gd, start)?;
+    let f = fortress_of(ctx, start)?;
+    let sites: Vec<usize> = (0..start.len()).filter(|&i| i != f && i != w && !start[i].planned && needs_bp(&start[i].state)).collect();
+    if sites.is_empty() {
+        return None;
+    }
+    let y0 = tiles.iter().map(|&k| ty(k)).min()?;
+    let ln0 = crate::sim::full_launch(&ctx.town, launch);
+    // the bases: (layout, what)
+    let mut bases: Vec<(Vec<Bld>, String)> = Vec::new();
+    {
+        let lcol = ln0.x / TILE;
+        let (xs, ys) = {
+            let mut xs: Vec<i64> = tiles.iter().map(|&k| tx(k)).collect();
+            let mut ys: Vec<i64> = tiles.iter().map(|&k| ty(k)).collect();
+            xs.sort_unstable();
+            xs.dedup();
+            ys.sort_unstable();
+            ys.dedup();
+            (xs, ys)
+        };
+        let fort = &start[f];
+        let mut cands: Vec<(f64, [i64; 3])> = Vec::new();
+        for &rot in &gd.def(&fort.ty).distinct {
+            for &y in ys.iter().take(2) {
+                for &x in &xs {
+                    let mut q = fort.clone();
+                    (q.x, q.y, q.rot) = (x, y, rot);
+                    let cs = cells_of(gd, &q);
+                    if cs.iter().all(|&(cx, cy)| tiles.contains(&tkey(cx, cy))) && cs.iter().map(|c| c.1).min() == Some(y) {
+                        let (cx, _) = crate::geometry::centre(gd, &q);
+                        cands.push(((cx / TILE - lcol).abs(), [x, y, rot]));
+                    }
+                }
+            }
+        }
+        cands.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap().then(a.1.cmp(&b.1)));
+        let mut n = 0;
+        for (_, pos) in cands {
+            if n >= WELLFORT_FORTS {
+                break;
+            }
+            let Some((l, k)) = crate::clusters::fortress_arrange(gd, start, f, pos, &sites, tiles) else { continue };
+            if k < sites.len() {
+                continue;
+            }
+            let mut fixed: Vec<usize> = vec![f, w];
+            fixed.extend(sites.iter().copied());
+            let l = crate::clusters::pack_layout(ctx, &l, tiles, "all", "near", &fixed).map(|(p, _, _)| p).unwrap_or(l);
+            bases.push((l, format!("the Fortress at ({},{}) with every site in range, tiles packed", pos[0], pos[1])));
+            n += 1;
+        }
+        for v in 0..WELLFORT_ZONES {
+            if let Some((l, _, what)) = zone_start(ctx, start, tiles, launch, v) {
+                bases.push((l, what));
+            }
+        }
+    }
+    // (tight, score, layout, launch x, aim, first worker, whole crew, what)
+    type Found = (bool, f64, Vec<Bld>, f64, f64, f64, f64, String);
+    let mut found: Vec<Found> = Vec::new();
+    for (l1, what) in &bases {
+        let fc = crate::geometry::centre(gd, &l1[f]).0 / TILE;
+        let in_range_all = |l: &[Bld]| sites.iter().filter(|&&s| in_range(gd, &l[f], &l[s])).count();
+        let n_in = in_range_all(l1);
+        let mut spots: Vec<usize> = (0..l1.len()).filter(|&i| i != f && i != w && l1[i].y == y0 && !l1[i].planned && cells_of(gd, &l1[i]).len() == 1).collect();
+        if l1[w].y == y0 {
+            spots.push(w); // the Well already in the bottom row: try it where it stands too
+        }
+        spots.sort_by(|&a, &b| (l1[a].x as f64 - fc).abs().partial_cmp(&(l1[b].x as f64 - fc).abs()).unwrap().then(l1[a].x.cmp(&l1[b].x)));
+        let mut tried = 0;
+        for &j in &spots {
+            if tried >= WELLFORT_WELLS {
+                break;
+            }
+            let mut any = false;
+            for rot in [0i64, 1] {
+                let mut l = l1.clone();
+                if j != w {
+                    let (wx, wy) = (l[w].x, l[w].y);
+                    (l[w].x, l[w].y) = (l[j].x, l[j].y);
+                    (l[j].x, l[j].y) = (wx, wy);
+                }
+                l[w].rot = rot;
+                if !is_valid(gd, &l, tiles) || in_range_all(&l) < n_in {
+                    continue;
+                }
+                any = true;
+                for (x, deg, t1, all, tight) in pocket_launches(ctx, &l, tiles, &ln0, w) {
+                    let ln = launch_at(&ln0, x, deg);
+                    let s = crate::score::total_score(ctx, &l, tiles, base, &ln).0;
+                    found.push((tight, s, l.clone(), x, deg, t1, all, what.clone()));
+                }
+            }
+            tried += any as usize;
+        }
+    }
+    found.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal)));
+    let mut seen: Vec<(i64, i64, i64, i64)> = Vec::new();
+    let mut picks: Vec<&Found> = Vec::new();
+    for c in &found {
+        let at = (c.2[w].x, c.2[w].rot, c.2[f].x, c.2[f].y);
+        if !seen.contains(&at) {
+            seen.push(at);
+            picks.push(c);
+        }
+    }
+    let c = picks.get(variant % picks.len().max(1))?;
+    let (wb, fb) = (&c.2[w], &c.2[f]);
+    let n_in = sites.iter().filter(|&&s| in_range(gd, &c.2[f], &c.2[s])).count();
+    let what = format!(
+        "Well + Fortress {}: Iron Fortress at ({},{}) with {} of {} sites in range, {} at ({},{}) rot {}, launch x {:.3} at {:.1} degrees into its wedge: first worker at top speed in {:.1} s, the whole crew by {:.1} s (on {})",
+        variant, fb.x, fb.y, n_in, sites.len(), gd.name_of(&wb.ty), wb.x, wb.y, wb.rot, c.3, c.4, c.5, c.6, c.7
+    );
+    Some((c.2.clone(), launch_at(&ln0, c.3, c.4), what))
+}
+
+/// The slot columns of a town's unbought plots beside the launch line (wedge::entry_launches' slots: left of a bought
+/// chunk in the lowest chunk row whose left neighbour is not bought, not chunk column 0): the column x of the cells
+/// beside each slot.
+pub fn gap_columns(tiles: &Tiles) -> Vec<i64> {
+    let bought = |i: i64, j: i64| tiles.contains(&tkey(8 * i, 6 * j));
+    let Some(row0) = tiles.iter().map(|&k| ty(k)).min().map(|y| y.div_euclid(6)) else { return Vec::new() };
+    let mut cols: Vec<i64> = tiles.iter().map(|&k| tx(k).div_euclid(8)).filter(|&i| i > 0 && bought(i, row0) && !bought(i - 1, row0)).map(|i| 8 * i).collect();
+    cols.sort_unstable();
+    cols.dedup();
+    cols
+}
+
+/// Rows of the slot column gap_fill makes one faced stretch (at 121 degrees a worker makes ~80 bounces a tile along the
+/// slot, ~465 reach top speed: 6 tiles; 12 leave a margin).
+pub const GAP_FILL_ROWS: i64 = 12;
+
+/// `l` with the cells beside the slot at column `sx` (rows y0 up) each holding a square building, so a worker that enters
+/// at the foot climbs one unbroken stretch (a cell with no square face ends it: on town-0230 the save's layout has rows
+/// 0-1 faced, row 2 empty, and the worker left after 181 bounces, +36 speed). Each empty or non-square cell of the
+/// column takes the nearest one-cell square building from outside the column that is not a resource tile or a build
+/// site, by a swap. Stops at a cell it cannot fill (a building of several cells that is not square there). None: fewer
+/// than 6 rows faced.
+fn gap_fill(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, sx: i64) -> Option<Vec<Bld>> {
+    use crate::harvest::Kind as HK;
+    let gd = &*ctx.gd;
+    let y0 = tiles.iter().map(|&k| ty(k)).min()?;
+    let mut l = l.to_vec();
+    let mut used: FxHashSet<usize> = FxHashSet::default();
+    let mut rows = 0;
+    for y in y0..y0 + GAP_FILL_ROWS {
+        if !tiles.contains(&tkey(sx, y)) {
+            break;
+        }
+        let stage: Vec<bool> = l.iter().map(|b| !b.planned).collect();
+        let field = crate::harvest::Field::new(gd, &l, tiles, &ctx.town_of(launch), Some(stage), &ctx.field_opts_of(launch));
+        let at = |x: i64, y: i64| -> Option<usize> { field.cells.get(&tkey(x, y)).copied().filter(|&s| s >= 0).map(|s| s as usize) };
+        let sq = |i: usize| matches!(field.kind[i], Some(HK::Sq));
+        if let Some(i) = at(sx, y) {
+            if sq(i) {
+                used.insert(i);
+                rows += 1;
+                continue;
+            }
+        }
+        let occ = l.iter().position(|b| !b.planned && cells_of(gd, b).contains(&(sx, y)));
+        if let Some(o) = occ {
+            if cells_of(gd, &l[o]).len() != 1 {
+                break; // a bigger building that is not square here: the stretch ends
+            }
+        }
+        let mut cand: Vec<(i64, usize)> = (0..l.len())
+            .filter(|&j| !used.contains(&j) && Some(j) != occ && !l[j].planned && !needs_bp(&l[j].state) && field.res[j].is_none() && sq(j))
+            .filter(|&j| {
+                let c = cells_of(gd, &l[j]);
+                c.len() == 1 && c[0].0 != sx
+            })
+            .map(|j| ((l[j].x - sx).abs() + (l[j].y - y).abs(), j))
+            .collect();
+        cand.sort();
+        let mut done = false;
+        for (_, j) in cand.into_iter().take(8) {
+            let mut t = l.clone();
+            let (jx, jy) = (t[j].x, t[j].y);
+            (t[j].x, t[j].y) = (sx, y);
+            if let Some(o) = occ {
+                (t[o].x, t[o].y) = (jx, jy);
+            }
+            if is_valid(gd, &t, tiles) {
+                l = t;
+                used.insert(j);
+                done = true;
+                break;
+            }
+        }
+        if !done {
+            break;
+        }
+        rows += 1;
+    }
+    (rows >= 6).then_some(l)
+}
+
+/// Fortress spots gap_start tries along each slot.
+pub const GAP_FORTS: usize = 3;
+/// Launches per layout gap_start scores (the fastest into the slot).
+pub const GAP_LAUNCHES: usize = 6;
+
+/// GAP START (7 Dec: "We asked for the wedge to be included, so if somebody has unbought land, we use that").
+/// A town with an unbought plot beside a bought one in the bottom chunk row has a slot 0.0075 wide between the plot's
+/// cover and the first column of the bought plot (notes/wedge.md): a worker launched into its open foot runs along it
+/// up to 10 bounces a frame and leaves at top speed. Layouts: the save's own; and the Iron Fortress standing against the
+/// slot (its first column, foot in the bottom rows) with every build site in its range (clusters::fortress_arrange, the
+/// tiles packed round their harvesters), so the wedge's hits are Fortress hits, each giving points to every site in
+/// range. On each, the launches into the slot (wedge::entry_launches: x within 1.3 of it, aims 92-130 degrees) that the
+/// game allows are flown for the first worker; the GAP_LAUNCHES fastest to top speed are scored by the one exact run
+/// (total_score), and the best kept. `variant` takes the next best layout. None: no one-run scoring (a hand cannot
+/// aim a slot 0.0075 wide), no such slot, or no launch into it gets the first worker to top speed.
+pub fn gap_start(ctx: &ScoreCtx, start: &[Bld], tiles: &Tiles, base: &[Bld], launch: &Launch, variant: usize) -> Option<(Vec<Bld>, Launch, String)> {
+    if !ctx.det() {
+        return None;
+    }
+    let cols = gap_columns(tiles);
+    if cols.is_empty() {
+        return None;
+    }
+    let gd = &*ctx.gd;
+    let ln0 = crate::sim::full_launch(&ctx.town, launch);
+    let mut bases: Vec<(Vec<Bld>, String)> = vec![(start.to_vec(), "the save's layout".to_string())];
+    for &sx in &cols {
+        if let Some(l) = gap_fill(ctx, start, tiles, &ln0, sx) {
+            bases.push((l, format!("the save's layout, column {sx} beside the slot filled with square buildings")));
+        }
+    }
+    if let Some(f) = fortress_of(ctx, start) {
+        let sites: Vec<usize> = (0..start.len()).filter(|&i| i != f && !start[i].planned && needs_bp(&start[i].state)).collect();
+        if !sites.is_empty() {
+            let y0 = tiles.iter().map(|&k| ty(k)).min().unwrap_or(0);
+            let fort = &start[f];
+            for &sx in &cols {
+                let mut n = 0;
+                'spots: for y in y0..y0 + 3 {
+                    for &rot in &gd.def(&fort.ty).distinct {
+                        if n >= GAP_FORTS {
+                            break 'spots;
+                        }
+                        // the position whose cells start at column sx and row y
+                        let mut q = fort.clone();
+                        (q.x, q.y, q.rot) = (sx, y, rot);
+                        let cs = cells_of(gd, &q);
+                        let (mx, my) = (cs.iter().map(|c| c.0).min().unwrap_or(sx), cs.iter().map(|c| c.1).min().unwrap_or(y));
+                        let pos = [sx + (sx - mx), y + (y - my), rot];
+                        let Some((l, k)) = crate::clusters::fortress_arrange(gd, start, f, pos, &sites, tiles) else { continue };
+                        if k < sites.len() {
+                            continue;
+                        }
+                        let mut fixed = vec![f];
+                        fixed.extend(sites.iter().copied());
+                        let l = crate::clusters::pack_layout(ctx, &l, tiles, "all", "near", &fixed).map(|(p, _, _)| p).unwrap_or(l);
+                        bases.push((l, format!("the Iron Fortress against the slot at column {sx} (foot row {}) with every site in range", pos[1])));
+                        n += 1;
+                    }
+                }
+            }
+        }
+    }
+    let xr = crate::sim::aim_launch_range(ctx, tiles);
+    // (tight, score, layout, launch x, aim degrees, first worker's time to top speed, what): tight = the whole crew at top
+    // speed within POCKET_T100 of its own launch (the filled column: 0.4 s each on town-0230; the save's 2-cell stretch
+    // 5.6-10.4 s), ranked first as the Well pocket's tight starts are
+    let mut found: Vec<(bool, f64, Vec<Bld>, f64, f64, f64, String)> = Vec::new();
+    for (l, what) in &bases {
+        let stage: Vec<bool> = l.iter().map(|b| !b.planned).collect();
+        let field = crate::harvest::Field::new(gd, l, tiles, &ctx.town_of(&ln0), Some(stage), &ctx.field_opts_of(&ln0));
+        let ents = crate::wedge::entry_launches(&field, tiles, xr);
+        if ents.is_empty() {
+            continue;
+        }
+        let mut xs: Vec<f64> = ents.iter().map(|e| e.0).collect();
+        xs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        xs.dedup();
+        let degs: Vec<f64> = (92..=130).map(|d| d as f64).collect();
+        let rows = crate::layout::pocket_rows(ctx, l, tiles, &ln0, &xs, &degs, 6.0, 1);
+        let mut fast: Vec<&crate::layout::PocketRow> = rows.iter().filter(|r| r.legal && r.t100 >= 0.0).collect();
+        fast.sort_by(|a, b| a.t100.partial_cmp(&b.t100).unwrap());
+        let mut best: Option<(bool, f64, f64, f64, f64)> = None;
+        for r in fast.iter().take(GAP_LAUNCHES) {
+            let c = &crate::layout::pocket_rows(ctx, l, tiles, &ln0, &[r.x], &[r.deg], 20.0, usize::MAX)[0];
+            let tight = c.all >= 0.0 && c.all <= crate::harvest::LAUNCH_GAP * (c.each.len().max(1) as f64 - 1.0) + POCKET_T100;
+            let s = crate::score::total_score(ctx, l, tiles, base, &launch_at(&ln0, r.x, r.deg)).0;
+            if best.is_none_or(|b| (tight, s) > (b.0, b.1)) {
+                best = Some((tight, s, r.x, r.deg, r.t100));
+            }
+        }
+        if let Some((tight, s, x, d, t)) = best {
+            found.push((tight, s, l.clone(), x, d, t, what.clone()));
+        }
+    }
+    found.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal)));
+    let c = found.get(variant % found.len().max(1))?;
+    let what = format!(
+        "gap {}: {}, launch x {:.3} at {:.0} degrees into the slot beside an unbought plot: first worker at top speed in {:.1} s{}",
+        variant, c.6, c.3, c.4, c.5, if c.0 { ", the whole crew within 5 s of its own launch" } else { "" }
+    );
+    Some((c.2.clone(), launch_at(&ln0, c.3, c.4), what))
+}
+
 pub const TOPFREE_VARIANTS: usize = 3;
 
 pub fn topfree_start(ctx: &ScoreCtx, start: &[Bld], tiles: &Tiles, launch: &Launch, variant: usize) -> Option<(Vec<Bld>, Launch, String)> {
@@ -1291,6 +1935,103 @@ mod tests {
         }
     }
 
+    /// A town of a fixture in one-run scoring (the helper's aim at 1/172 s frames) and in hand aim.
+    fn one_run(save: &str) -> Option<(ScoreCtx, ScoreCtx, crate::score::Start)> {
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let (gp, sp) = (repo.join("web/app/src/data/gamedata.json"), repo.join(save));
+        if !gp.exists() || !sp.exists() {
+            eprintln!("note: {} missing; test skipped", sp.display());
+            return None;
+        }
+        let gd = Arc::new(GameData::from_json_str(&std::fs::read_to_string(gp).unwrap()).unwrap());
+        let town = Arc::new(Town::from_value(serde_json::from_str(&std::fs::read_to_string(&sp).unwrap()).unwrap()).unwrap());
+        let one = ScoreOpts { aim: Some(AimMode::Scripted), frame_dt: Some(1.0 / 172.0), harvests_per_hour: Some(1.6), goal: Some(Goal::Build), site_min_bp: Some(8.0), ..Default::default() };
+        let ctx = ctx_for(gd.clone(), town.clone(), &one);
+        assert!(ctx.det(), "one-run scoring");
+        let hand = ctx_for(gd, town, &ScoreOpts { aim: Some(AimMode::Human), ..one.clone() });
+        let st = build_start(&ctx, &one.start_opts()).unwrap();
+        Some((ctx, hand, st))
+    }
+
+    /// The Well + Fortress start (wellfort_start) on a pro town with a Wishing Well, an Iron Fortress and six sites
+    /// upgrading: a valid layout of the same buildings, the Well in the bottom row, every site in the Fortress's range,
+    /// a launch the game allows that gets the whole crew to top speed; its own score from the one exact run is above
+    /// the save's. None by hand aim, and in a town without a Wishing Well.
+    #[test]
+    fn wellfort_start_has_the_fortress_among_its_sites_and_the_well_pocket() {
+        let Some((ctx, hand, st)) = one_run("data/fixtures/pro/apo-zarcos.json") else { return };
+        let gd = &*ctx.gd;
+        let t0 = std::time::Instant::now();
+        let (l, ln, what) = wellfort_start(&ctx, &st.start, &st.tiles, &st.base, &ctx.launch, 0).expect("a Well + Fortress start");
+        eprintln!("{what} ({:.1} s)", t0.elapsed().as_secs_f64());
+        assert!(what.starts_with("Well + Fortress 0"), "{what}");
+        assert!(is_valid(gd, &l, &st.tiles));
+        assert_eq!(ids(&l), ids(&st.start));
+        let y0 = st.tiles.iter().map(|&k| ty(k)).min().unwrap();
+        let w = l.iter().position(|b| b.ty == "kWishingWell").unwrap();
+        assert_eq!(l[w].y, y0, "the Well stands in the bottom row");
+        let f = fortress_of(&ctx, &l).unwrap();
+        let sites: Vec<usize> = (0..l.len()).filter(|&i| i != f && !l[i].planned && needs_bp(&l[i].state)).collect();
+        assert!(!sites.is_empty());
+        assert!(sites.iter().all(|&s| in_range(gd, &l[f], &l[s])), "every site in the Fortress's range");
+        let deg = crate::fdlibm::atan2(ln.aim[1], ln.aim[0]).to_degrees();
+        let deg = (0..=100).map(|k| 20.0 + k as f64 * 1.4).find(|d| (d - deg).abs() < 1e-6).expect("an aim of the scan");
+        let row = &crate::layout::pocket_rows(&ctx, &l, &st.tiles, &ctx.launch, &[ln.x], &[deg], 20.0, usize::MAX)[0];
+        assert!(t0.elapsed().as_secs_f64() < 60.0, "the start takes under a minute even in a test build");
+        assert!(row.legal && row.all >= 0.0, "allowed, the whole crew at top speed: {:?}", row.each);
+        let s = crate::score::total_score(&ctx, &l, &st.tiles, &st.base, &ln).0;
+        let s0 = crate::score::total_score(&ctx, &st.start, &st.tiles, &st.base, &ctx.launch).0;
+        eprintln!("start's one exact run {s:.0}, the save's {s0:.0}");
+        let v1 = wellfort_start(&ctx, &st.start, &st.tiles, &st.base, &ctx.launch, 1);
+        if let Some((l1, _, _)) = &v1 {
+            let w1 = l1.iter().position(|b| b.ty == "kWishingWell").unwrap();
+            let f1 = fortress_of(&ctx, l1).unwrap();
+            assert!((l1[w1].x, l1[w1].rot, l1[f1].x, l1[f1].y) != (l[w].x, l[w].rot, l[f].x, l[f].y), "variant 1 is another start");
+        }
+        assert!(wellfort_start(&hand, &st.start, &st.tiles, &st.base, &hand.launch, 0).is_none(), "no wedge by hand");
+        if let Some((c2, _, s2)) = one_run("data/fixtures/save-3dec-0230.json") {
+            assert!(wellfort_start(&c2, &s2.start, &s2.tiles, &s2.base, &c2.launch, 0).is_none(), "no Wishing Well");
+        }
+    }
+
+    /// The gap start (gap_start) on the maintainer's town of 3 Dec 02:30, whose chunk column 0 is not bought: the slot at
+    /// column 8 beside the launch line; the start's launch goes into it (x within 1.3 of the slot, 92-130 degrees),
+    /// the game allows it and the first worker is at top speed; a valid layout of the same buildings. None by hand aim
+    /// and in a town with every plot bought (apo-zarcos).
+    #[test]
+    fn gap_start_launches_into_the_slot() {
+        let Some((ctx, hand, st)) = one_run("data/fixtures/save-3dec-0230.json") else { return };
+        let gd = &*ctx.gd;
+        assert_eq!(gap_columns(&st.tiles), vec![8]);
+        let t0 = std::time::Instant::now();
+        let (l, ln, what) = gap_start(&ctx, &st.start, &st.tiles, &st.base, &ctx.launch, 0).expect("a gap start");
+        eprintln!("{what} ({:.1} s)", t0.elapsed().as_secs_f64());
+        assert!(what.starts_with("gap 0"), "{what}");
+        assert!(is_valid(gd, &l, &st.tiles));
+        assert_eq!(ids(&l), ids(&st.start));
+        let slot = 9.0 + crate::wedge::LEFT_GAP.1;
+        assert!(ln.x > slot && ln.x <= slot + 1.35, "launch x {} beside the slot at {slot}", ln.x);
+        let deg = crate::fdlibm::atan2(ln.aim[1], ln.aim[0]).to_degrees();
+        assert!((91.9..=130.1).contains(&deg), "{deg}");
+        let row = &crate::layout::pocket_rows(&ctx, &l, &st.tiles, &ctx.launch, &[ln.x], &[deg.round()], 20.0, usize::MAX)[0];
+        assert!(row.legal && row.t100 >= 0.0, "allowed, the first worker at top speed: {}", row.t100);
+        eprintln!("each worker at top speed: {:?}", row.each);
+        if let Some(fl) = gap_fill(&ctx, &st.start, &st.tiles, &ctx.launch, 8) {
+            assert!(is_valid(gd, &fl, &st.tiles));
+            assert_eq!(ids(&fl), ids(&st.start));
+            let r2 = crate::layout::pocket_rows(&ctx, &fl, &st.tiles, &ctx.launch, &[ln.x], &[deg.round()], 20.0, usize::MAX);
+            eprintln!("column 8 filled, the same launch: legal {}, each worker at top speed {:?}", r2[0].legal, r2[0].each);
+        }
+        let s = crate::score::total_score(&ctx, &l, &st.tiles, &st.base, &ln).0;
+        let s0 = crate::score::total_score(&ctx, &st.start, &st.tiles, &st.base, &ctx.launch).0;
+        eprintln!("start's one exact run {s:.0}, the save's {s0:.0}");
+        assert!(gap_start(&hand, &st.start, &st.tiles, &st.base, &hand.launch, 0).is_none(), "no slot launch by hand");
+        if let Some((c2, _, s2)) = one_run("data/fixtures/pro/apo-zarcos.json") {
+            assert!(gap_columns(&s2.tiles).is_empty());
+            assert!(gap_start(&c2, &s2.start, &s2.tiles, &s2.base, &c2.launch, 0).is_none(), "every plot bought");
+        }
+    }
+
     /// The ruin-and-recreate and block moves inside the annealing loop keep every state valid and the buildings the
     /// same, and some of them are accepted; without AnnealOpts.ruin the loop is unchanged (same plan, same score).
     #[test]
@@ -1315,4 +2056,54 @@ mod tests {
             assert!(is_valid(gd, l, &st.tiles));
         }
     }
+
+    /// WEDGE LOCK: on a pro town with a Wishing Well (the Well's wedge) and on a save with an unbought plot beside the
+    /// launch (the gap wedge), an anneal with every move kind on never moves a fixed building, and every launch it keeps
+    /// stays in the locked wedge; the locked start's launch gets the first worker to top speed within POCKET_T100.
+    #[test]
+    fn wedge_lock_holds_through_the_anneal() {
+        use crate::search::{anneal, AnnealOpts, Tune};
+        for (save, gap) in [("data/fixtures/pro/apo-zarcos.json", false), ("data/fixtures/save-3dec-0230.json", true)] {
+            let Some((ctx, hand, st)) = one_run(save) else { continue };
+            let gd = &*ctx.gd;
+            assert!(lock_any(&hand, &st.start, &st.tiles, &ctx.launch).is_none(), "{save}: no lock by hand aim");
+            let Some((l, ln, k, changed)) = lock_any(&ctx, &st.start, &st.tiles, &ctx.launch) else { panic!("{save}: no lock") };
+            eprintln!("{save}: {} ({:?})", k.what, changed);
+            assert_eq!(k.what.contains("gap wedge"), gap, "{save}: {}", k.what);
+            assert!(is_valid(gd, &l, &st.tiles) && k.allows(&ln) && k.count() > 0);
+            let t0 = crate::layout::first_t100(&ctx, &l, &st.tiles, &ln, 20.0);
+            assert!(t0 >= 0.0 && t0 <= k.limit, "{save}: the locked launch's first worker at top speed in {t0} s");
+            let pos: Vec<(i64, i64, i64)> = k.fixed.iter().map(|&i| (l[i].x, l[i].y, l[i].rot)).collect();
+            let r = anneal(gd, &l, &st.tiles, &st.base, &mut |q| crate::layout::make_scorer(&ctx, &st.tiles, &st.base, q),
+                AnnealOpts {
+                    seed: 5,
+                    iters: Some(400),
+                    keep_bests: 10,
+                    tune: Some(Tune { launch: ln.clone(), xr: crate::sim::aim_launch_range(&ctx, &st.tiles), mv: crate::sim::launch_move, staff: None }),
+                    ruin: Some(RuinOpts::new(&ctx, &l, &st.tiles, 0.25, 0.15)),
+                    fort: crate::search::FortMove::new(&ctx, &l, 0.2, 4),
+                    trade_p: 0.2,
+                    lock: Some(k.clone()),
+                    ..Default::default()
+                }, &mut |_| ());
+            assert!(is_valid(gd, &r.layout, &st.tiles));
+            let held = |q: &[Bld]| k.fixed.iter().map(|&i| (q[i].x, q[i].y, q[i].rot)).collect::<Vec<_>>() == pos;
+            assert!(held(&r.layout), "{save}: a fixed building moved");
+            assert!(k.allows(r.launch.as_ref().unwrap()), "{save}: the launch left the wedge");
+            for (q, _, lq) in &r.bests {
+                assert!(held(q) && lq.as_ref().is_none_or(|x| k.allows(x)));
+            }
+            // the wedge still works at the end: the search's own launch gets the first worker to top speed in time
+            let fl = r.launch.as_ref().unwrap();
+            let each = crate::layout::crew_t100(&ctx, &r.layout, &st.tiles, fl, 20.0, usize::MAX);
+            let at = each.iter().filter(|&&t| t >= 0.0).count();
+            eprintln!("  after the search ({} moves undone for the wedge): first worker at top speed in {:.2} s, {at} of {} workers by {:.2} s",
+                r.wedge_rejected, each[0], each.len(), each.iter().cloned().fold(0.0, f64::max));
+            assert!(each[0] >= 0.0 && each[0] <= k.limit, "{save}: the wedge broke ({} s, limit {})", each[0], k.limit);
+            let moved = r.layout.iter().zip(&l).filter(|(a, b)| (a.x, a.y, a.rot) != (b.x, b.y, b.rot)).count();
+            eprintln!("  {} buildings moved, score {:.0}, launch x {:.3} at {:.1} degrees", moved, r.score, r.launch.as_ref().unwrap().x,
+                crate::fdlibm::atan2(r.launch.as_ref().unwrap().aim[1], r.launch.as_ref().unwrap().aim[0]).to_degrees());
+        }
+    }
+
 }

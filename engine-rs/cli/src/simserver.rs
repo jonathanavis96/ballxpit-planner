@@ -191,27 +191,20 @@ fn score_call(ctx: &bxp_engine::score::ScoreCtx, q: &Value, l: &[Bld], tiles: &T
         }
         // the one search's seeds (onesearch.rs): {"seeds": [{"kind", "variant", "hand"}]} for "n" searches
         "one_search_seeds" => {
-            use bxp_engine::onesearch::Kind::*;
+            // with the request's layout (layout.py sends the save's), the starts only some towns can use are in the list
+            // where they fit (onesearch::facts); "force": a kind's name put first (layout.py --force-start)
             let n = q["n"].as_u64().unwrap_or(1) as usize;
             let scripted = q["scripted"].as_bool().unwrap_or(true);
-            let seeds: Vec<Value> = bxp_engine::onesearch::seeds(n, scripted)
+            let facts = if l.is_empty() { bxp_engine::onesearch::Facts::default() } else { bxp_engine::onesearch::facts(ctx, l, tiles) };
+            let force = q["force"].as_str().and_then(bxp_engine::onesearch::Kind::named);
+            let seeds: Vec<Value> = bxp_engine::onesearch::seeds_for(n, scripted, facts, force)
                 .iter()
                 .map(|s| {
-                    let (k, v) = match s.kind {
-                        Pack(v) => ("pack", v),
-                        Cluster(v) => ("cluster", v),
-                        Save => ("save", 0),
-                        Random => ("random", 0),
-                        Hub(v) => ("hub", v),
-                        Zone(v) => ("zone", v),
-                        Funnel(v) => ("funnel", v),
-                        TopFree(v) => ("topfree", v),
-                        Polish(v) => ("polish", v),
-                    };
-                    json!({"kind": k, "variant": v, "hand": s.hand})
+                    let (k, v) = s.kind.name();
+                    json!({"kind": k, "variant": v, "hand": s.hand, "pocket": s.pocket})
                 })
                 .collect();
-            json!({"seeds": seeds})
+            json!({"seeds": seeds, "facts": {"wellfort": facts.wellfort, "gap": facts.gap}})
         }
         // one harvester-pack recipe (clusters.rs PackSeq::pack): {"start": {"pos", "launch", "origin"} or null}
         "pack_start" => {
