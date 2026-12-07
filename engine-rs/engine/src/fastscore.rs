@@ -577,7 +577,7 @@ impl<'a> FastScore<'a> {
         let sv = structure_value(entry as i64 as f64, reach as i64 as f64, first as i64 as f64, row0 as f64, walls as f64, empty as f64, self.lane_w[st], self.sim);
         // the same operations in the same order as relations(): value = val + sv - pen
         let mut pen = wheat_penalty(ctx, l, &built, bs);
-        pen += site_penalty(&self.m, &built, hv.map(|h| &h.bp_by[..]));
+        pen += site_penalty(&self.m, &built, hv.map(|h| &h.bp_by[..]), hv.map(|h| h.bp_own()));
         pen += dead_penalty(&self.m, &self.src_k[st], &self.hk, &built, hv, &self.reached);
         if on(self.m.opts.site_job_penalty) {
             pen += site_job_penalty(&self.m, &self.src_k[st], &self.hk, &built, &info, &self.reached);

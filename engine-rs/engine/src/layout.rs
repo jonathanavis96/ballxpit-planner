@@ -866,6 +866,8 @@ pub fn search(
                 ruin,
                 // FORTRESS TO THE SITES (search.rs FortMove): the browser search gets the same move as layout.py's
                 fort: crate::search::FortMove::new(sctx, &l0, crate::search::FORT_P, crate::search::FORT_START_SPOTS),
+                // TRADE MOVES (search.rs): the browser and helper search get the same move as layout.py's
+                trade_p: crate::search::TRADE_P,
                 draw_every: crate::search::draw_every(sctx),
                 ..Default::default()
             },

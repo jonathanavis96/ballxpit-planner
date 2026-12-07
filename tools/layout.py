@@ -1324,6 +1324,10 @@ RUIN = {"ruin_p": 0.0, "block_p": 0.0}
 # put a tile still holding stock after the exact run on a cell the workers' paths cross most, or move a building a path
 # dead-ends on (sim::path_info)
 PATH_P = {"p": 0.0, "compact": 0.0}
+# trade moves (engine-rs search.rs TRADE_P; caps trade_moves): the share of trial moves where a building of several cells
+# takes a spot whose occupants fit wholly inside its footprint, they moving into the cells it left. None: engine-rs's
+# default (search.rs TRADE_P); main() sets it from --trade-moves.
+TRADE = {"p": None}
 # The defaults (zones2, 3 Dec: tools/bench_towns.py --iters 2000 --jobs 6 --seed 1, every town at or above the old seed
 # mix, big gains on most; notes/search-research-zones.md "zones2"): 3 zoned seeds on top of the usual ones, with ruin
 # and recreate on 5 % and block moves on 2 % of their trial moves. --zone-seeds 0 runs the old mix alone.
@@ -1612,6 +1616,8 @@ def _rust_request(tiles, base, launch, seconds, iters, movable=None, tune_launch
         opts["path_p"] = PATH_P["p"]
     if PATH_P["compact"] > 0 and rust_caps().get("compact_moves"):
         opts["compact_p"] = PATH_P["compact"]
+    if TRADE["p"] is not None and rust_caps().get("trade_moves"):
+        opts["trade_p"] = TRADE["p"]
     if screen is False:
         opts["screen"] = False
     # the staffing moves (engine-rs staffing.rs), on every seed, from a random stream of their own (search.rs)
@@ -4729,6 +4735,10 @@ def main():
     ap.add_argument("--compact-moves", type=float, default=PATH_P["compact"], metavar="P",
                     help="share of building moves that step a building one cell toward the buildings' centre (engine-rs "
                          f"compact_p; tighter layouts bounce faster) (default {PATH_P['compact']:g})")
+    ap.add_argument("--trade-moves", type=float, default=None, metavar="P",
+                    help="share of trial moves that trade a building of several cells for the smaller buildings on a "
+                         "spot it covers (engine-rs trade_p; in a full town the only way a 2x2 harvester reaches a block "
+                         "of tiles) (default: off, engine-rs search.rs TRADE_P = 0; 0.05 to measure it)")
     ap.add_argument("--no-trap-rules", action="store_true",
                     help="the search's score without the trap check and cover slots (engine-rs opts trap_bounces, "
                          "cover_slot_share; the final pick keeps both)")
@@ -4892,8 +4902,13 @@ def main():
             raise SystemExit(f"--assess {a.assess}: {why}")
         ln = plan_launch(plan, full_launch(launch))
         fa = assess(L, tiles, base, ln)
-        print(f"{'OK ' if fa['ok'] else 'NO '} check {fa['check']:.1f}; sites unreached {fa['sites_unreached']}, "
+        # helper aim: also the search's own measure, one exact run at the planned aim (what the pick ranks by)
+        orow = {"layout": L, "launch": ln, "ok": fa["ok"], "check": fa["check"]}
+        one_run_scores([orow], tiles, base, log=lambda m: None)
+        one = f"; one exact run {orow['one_run']:.1f}" if orow.get("one_run") is not None else ""
+        print(f"{'OK ' if fa['ok'] else 'NO '} check {fa['check']:.1f}{one}; sites unreached {fa['sites_unreached']}, "
               f"unlocks open {fa['unlock_open']}, dead tiles {fa['n_dead']}; {fa['pocket']}", flush=True)
+        plan.update(one_run=orow.get("one_run"), one_run_detail=orow.get("one_detail"))
         plan.update(acceptable=fa["ok"], check_score=fa["check"], pocket_text=fa["pocket"],
                     sites_unreached=fa["sites_unreached"], dead_tiles=fa["dead"], aim_mode=aim_mode(), goal=a.goal)
         json.dump(plan, open(a.out, "w"), indent=1, default=str)
@@ -4985,6 +5000,7 @@ def main():
         RUIN["ruin_p"], RUIN["block_p"] = a.ruin, a.block_move
         PATH_P["p"] = min(max(a.path_moves, 0.0), 0.5)
         PATH_P["compact"] = min(max(a.compact_moves, 0.0), 0.5)
+        TRADE["p"] = None if a.trade_moves is None else min(max(a.trade_moves, 0.0), 0.5)
         if ZONE_SEEDS and (a.ruin or a.block_move) and not rust_caps().get("ruin"):
             print("note: --ruin / --block-move: this bxp has no ruin-and-recreate moves (caps ruin); the search runs "
                   "without them", flush=True)

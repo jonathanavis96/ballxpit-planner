@@ -3597,9 +3597,16 @@ pub struct Ensemble {
     pub slow: Vec<f64>,
     /// The town's part of the first run with Pack.tick (the one exact run's), None otherwise.
     pub town: Option<std::sync::Arc<TownRun>>,
+    /// The harvest's own build points per building when bp_by also holds a Gatherer's Hut's (gatherer::merge_huts);
+    /// None: bp_by is the harvest's own.
+    pub bp_harvest: Option<Vec<f64>>,
 }
 
 impl Ensemble {
+    /// Build points per building from the harvest itself, a Gatherer's Hut's left out (what the replay shows).
+    pub fn bp_own(&self) -> &[f64] {
+        self.bp_harvest.as_deref().unwrap_or(&self.bp_by)
+    }
     pub fn to_json(&self) -> Value {
         let mut v = json!({"collected": self.collected, "bp": self.bp, "gold": self.gold, "bounces": self.bounces,
                "took": self.took, "bp_by": self.bp_by, "runs": self.runs, "hit": self.hit});
@@ -3809,6 +3816,7 @@ pub fn aggregate_runs<'r>(res_of: &[Option<String>], n: usize, results: impl Ite
         wedge: acc_w.iter().map(|v| v / m).collect(),
         slow: acc_s.iter().map(|v| v / m).collect(),
         town,
+        bp_harvest: None,
     }
 }
 

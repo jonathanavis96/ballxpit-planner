@@ -2130,10 +2130,32 @@ pub fn site_shortfall(m: &Model, built: &[u32], bp_by: Option<&[f64]>) -> (f64, 
     (short, n)
 }
 
-/// layout.site_penalty: site_penalty x site_shortfall (0 unless site_min_bp > 0).
-pub fn site_penalty(m: &Model, built: &[u32], bp_by: Option<&[f64]>) -> f64 {
+/// BUILD FIRST, ALL OF IT (7 Dec: "the layout must still get those sites fully built (all 5,700 of 5,700)"):
+/// with the build goal, every build point a site still needs and the harvest does not give it costs this many gold
+/// equivalents per harvest (x harvests per hour), about 31 times what a build point is worth to the build goal (8 x 4),
+/// so the search finishes its sites before it trades a point for anything else. On his town of 7 Dec the search traded
+/// 164 of the six statues' 5,700 points for production; the soft target (site_min_bp, 8 a harvest) never minded.
+pub const BUILD_FULL_W: f64 = 1000.0;
+
+/// Build points the stage's build sites still need after this harvest (sum over sites of points left - points got).
+pub fn bp_short(m: &Model, built: &[u32], bp_by: Option<&[f64]>) -> f64 {
+    let Some(hv) = bp_by else { return 0.0 };
+    let mut s = 0.0;
+    for (i, &left) in m.bp_left.iter().enumerate() {
+        if left > 0.0 && bit(built, i) {
+            s += (left - hv.get(i).copied().unwrap_or(0.0)).max(0.0);
+        }
+    }
+    s
+}
+
+/// layout.site_penalty: site_penalty x site_shortfall (0 unless site_min_bp > 0), and with the build goal BUILD_FULL_W
+/// per build point the harvest itself leaves short (bp_short of bp_own: a Gatherer's Hut's points left out, as the
+/// replay shows the harvest) per harvest.
+pub fn site_penalty(m: &Model, built: &[u32], bp_by: Option<&[f64]>, bp_own: Option<&[f64]>) -> f64 {
     if m.opts.site_min_bp != 0.0 && !m.opts.site_min_bp.is_nan() {
-        m.opts.site_penalty * site_shortfall(m, built, bp_by).0
+        let full = if m.opts.goal == Goal::Build { BUILD_FULL_W * m.opts.harvests_per_hour * bp_short(m, built, bp_own) } else { 0.0 };
+        m.opts.site_penalty * site_shortfall(m, built, bp_by).0 + full
     } else {
         0.0
     }

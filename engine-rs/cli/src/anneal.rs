@@ -55,7 +55,7 @@ use std::time::Instant;
 /// opts frame_dt, a fixed frame time (ScoreCtx.frame_dt). one_run: opts deterministic in the game's f32, and `bxp rescore`.
 pub(crate) fn cmd_caps() -> i32 {
     println!("{}", json!({"protocol": PROTOCOL, "rules": RULES, "multi_seed": true, "strategy_seeds": seed_hook::AVAILABLE, "named_seeds": seed_hook::AVAILABLE,
-        "frame_rate": true, "frame_dt": true, "one_run": true, "sim": 2, "zone_seeds": seed_hook::AVAILABLE, "funnel_seeds": seed_hook::AVAILABLE, "topfree_seeds": seed_hook::AVAILABLE, "launch_stock": true, "ruin": true, "path_moves": true, "compact_moves": true, "tick_in_flight": true, "seed_temp": true, "preview": 1, "fort_move": true, "web_search": 1,
+        "frame_rate": true, "frame_dt": true, "one_run": true, "sim": 2, "zone_seeds": seed_hook::AVAILABLE, "funnel_seeds": seed_hook::AVAILABLE, "topfree_seeds": seed_hook::AVAILABLE, "launch_stock": true, "ruin": true, "path_moves": true, "compact_moves": true, "trade_moves": true, "tick_in_flight": true, "seed_temp": true, "preview": 1, "fort_move": true, "web_search": 1,
         "plan_tick_phase": bxp_engine::harvest::plan_tick_phase()}));
     0
 }
@@ -259,6 +259,8 @@ fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog
             path_p: if ctx.det() { o.get("path_p").and_then(|x| x.as_f64()).unwrap_or(0.0) } else { 0.0 },
             // compacting moves: opts compact_p, the share of building moves
             compact_p: o.get("compact_p").and_then(|x| x.as_f64()).unwrap_or(0.0),
+            // trade moves (search.rs TRADE_P): opts trade_p, the share of trial moves (0: off)
+            trade_p: f("trade_p").unwrap_or(bxp_engine::search::TRADE_P),
             // the game's launch rule inside the search (no red aim preview), the same check as the final pick's
             launch_rule: if sim { Some(bxp_engine::rules::launch_rule(&ctx, &start, &tiles, Some(launch.clone()))) } else { None },
             ruin: {
@@ -311,6 +313,9 @@ fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog
     if r.path[0] > 0 {
         extra += &format!("; path moves {} tried, {} accepted ({} traced runs)", r.path[0], r.path[1], r.path[2]);
     }
+    if r.trade[0] + r.trade[2] > 0 {
+        extra += &format!("; trade moves {} tried, {} accepted ({} draws found no trade)", r.trade[0], r.trade[1], r.trade[2]);
+    }
     if r.start_reaimed || r.red_rejected > 0 {
         extra += &format!("; red-preview launch rule: {} trials met a red launch (re-aimed or rejected){}", r.red_rejected, if r.start_reaimed { ", start launch re-aimed" } else { "" });
     }
@@ -341,6 +346,7 @@ fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog
         "ruin": r.ruin,
         "fort": r.fort,
         "path": r.path,
+        "trade": r.trade,
         "bests": r.bests.iter().map(|(l, s, ln)| json!({"pos": pos_json(l), "score": s, "launch": launch_json(ln)})).collect::<Vec<_>>(),
         "staff": ctx.staff.borrow().iter().map(|(k, v)| (k.to_string(), Value::from(v.clone()))).collect::<Map<String, Value>>(),
     });
@@ -469,6 +475,8 @@ pub(crate) fn cmd_rescore(args: &[String]) -> i32 {
                 let (one_run, r_one, _) = bxp_engine::score::total_score(&one, &l, &tiles, &base, &launch);
                 let one_detail = json!({
                     "bounces": r_one.harvest.as_ref().map(|h| h.bounces.clone()),
+                    "bp_by": r_one.harvest.as_ref().map(|h| h.bp_by.clone()),
+                    "bp_own": r_one.harvest.as_ref().map(|h| h.bp_own().to_vec()),
                     "gold": r_one.harvest.as_ref().map(|h| h.gold),
                     "collected": r_one.harvest.as_ref().map(|h| h.collected.clone()),
                     "metrics": Value::Object(r_one.metrics.iter().map(|(k, v)| (k.clone(), v.clone())).collect()),

@@ -562,10 +562,16 @@ pub fn proxies(ctx: &ScoreCtx, field: &Field, l: &[Bld], bmask: &[u32], sp: &[St
 }
 
 /// merge_huts: the main harvest's result with each hut's income added per harvest (a Gold Mine's budget shared: the
-/// main harvest's bounces first, then each hut in turn).
+/// main harvest's bounces first, then each hut in turn). A build site takes at most the points it still needs
+/// (Field.bp_need) from the main harvest and the huts together (reach, 7 Dec: the hut's proxy runs each start from the
+/// site's whole need, so at 6 runs an hour his hut added ~5,000 points a harvest to six statues the harvest had already
+/// finished, 10,292 against the 5,700 they need, and build points were 40 % of the search's score).
 pub fn merge_huts(field: &Field, main: &Ensemble, huts: &[(usize, Proxy)], hph: f64) -> Ensemble {
     let mut r = main.clone();
     let n = field.n;
+    if r.bp_harvest.is_none() {
+        r.bp_harvest = Some(main.bp_by.clone());
+    }
     if r.bounces.len() < n {
         r.bounces = vec![0.0; n];
     }
@@ -586,8 +592,16 @@ pub fn merge_huts(field: &Field, main: &Ensemble, huts: &[(usize, Proxy)], hph: 
             *r.collected.entry(res.clone()).or_insert(0.0) += u / hph;
         }
         r.gold += inc.gold / hph;
-        r.bp += inc.bp / hph;
     }
+    let mut bp = 0.0;
+    for i in 0..n {
+        let need = field.bp_need.get(i).copied().unwrap_or(0.0).max(0.0);
+        if r.bp_by[i] > need {
+            r.bp_by[i] = need;
+        }
+        bp += r.bp_by[i];
+    }
+    r.bp = bp;
     r
 }
 
@@ -663,9 +677,34 @@ mod tests {
             wedge: vec![],
             slow: vec![],
             town: None,
+            bp_harvest: None,
         };
         let r = merge_huts(&field, &main, &[(hi, px)], 2.0);
+        // a site never takes more than it still needs, the main harvest's points and the hut's together (reach, 7 Dec)
+        for i in 0..n {
+            assert!(r.bp_by[i] <= field.bp_need[i] + 1e-9, "site {} got {} of {}", i, r.bp_by[i], field.bp_need[i]);
+        }
+        assert!((r.bp - r.bp_by.iter().sum::<f64>()).abs() < 1e-9);
         let px = hut_proxy(&gd, &field, &l, hi, &w, 90.0, &[], HutPlan::of_mode(AimMode::Human), 1.0);
+        let one_site = |pts: f64| -> Vec<f64> {
+            let mut v = vec![0.0; n];
+            v[0] = pts;
+            v
+        };
+        // the hut's worker would add 100 points an hour to site 0
+        let px_bp = |rph: f64| Proxy { rph, pass2: HutRuns { bp_by: one_site(100.0 / rph), ..px.pass2.clone() }, sp: vec![] };
+        let mut field = field;
+        let saved_need = field.bp_need[0];
+        field.bp_need[0] = 950.0;
+        // finished by the harvest: the hut's points are worth nothing
+        let full = Ensemble { bp_by: one_site(950.0), bp: 950.0, ..main.clone() };
+        let r2 = merge_huts(&field, &full, &[(hi, px_bp(6.0))], 2.0);
+        assert_eq!((r2.bp_by[0], r2.bp), (950.0, 950.0));
+        // 50 short: the hut's 50 a harvest (100 an hour at 2 harvests an hour) all count
+        let short = Ensemble { bp_by: one_site(900.0), bp: 900.0, ..main.clone() };
+        let r3 = merge_huts(&field, &short, &[(hi, px_bp(6.0))], 2.0);
+        assert!((r3.bp_by[0] - 950.0).abs() < 1e-9 && (r3.bp - 950.0).abs() < 1e-9, "{}", r3.bp_by[0]);
+        field.bp_need[0] = saved_need;
         for i in 0..n {
             assert!((r.took[i] - px.pass2.took[i] * 6.0 / 2.0).abs() < 1e-9);
             assert!((r.bounces[i] - px.pass2.bounces[i] * 6.0 / 2.0).abs() < 1e-9);

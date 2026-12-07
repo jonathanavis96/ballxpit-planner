@@ -704,8 +704,10 @@ pub fn relations(ctx: &ScoreCtx, layout: &[Bld], tiles: &Tiles, build_all: bool,
         m.insert("v_wheat_penalty".into(), Value::from(py_round_to(-pen, 3)));
         if mm.opts.site_min_bp != 0.0 && !mm.opts.site_min_bp.is_nan() {
             let bpb = hv.as_ref().map(|h| &h.bp_by[..]);
-            let sp = site_penalty(&mm, &bmask, bpb);
+            let own = hv.as_ref().map(|h| h.bp_own());
+            let sp = site_penalty(&mm, &bmask, bpb, own);
             m.insert("sites_short".into(), Value::from(site_shortfall(&mm, &bmask, bpb).1));
+            m.insert("bp_short".into(), Value::from(py_round_to(crate::economy::bp_short(&mm, &bmask, own), 1)));
             m.insert("v_site_penalty".into(), Value::from(py_round_to(-sp, 3)));
             pen += sp;
         }

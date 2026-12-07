@@ -132,6 +132,21 @@ pub struct FortMove {
 pub const FORT_P: f64 = 0.02;
 pub const FORT_START_SPOTS: usize = 32;
 
+/// TRADE MOVES (reach, 7 Dec: his town of 7 Dec is full, 1,200 of 1,200 cells, after he bought a block of 286 forests,
+/// slabs and wheat fields that no harvester reaches). A building of several cells can only relocate onto free cells
+/// or swap with a building whose spot it fits, so in a full town a Stone Mine (2 x 2) never moves into a block of
+/// 1 x 1 tiles; moved there by hand, his six Stone Mines raised the one exact run by 5.0 % (390,503 -> 409,912). The
+/// trade: a building of several cells takes a spot whose occupants all lie wholly inside its footprint there, and they
+/// move by the same offset into the cells it left (its rotation kept, so the shapes match cell for cell). A harvester
+/// or a regrowth booster aims at a tile of its resource (TRADE_AIM of its draws), anything else at a random cell.
+/// AnnealOpts.trade_p is the share of trial moves that try one, on a random stream of their own: a draw that finds no
+/// trade falls through to the usual move, so 0 searches exactly as before.
+/// Off by default (0.0; director, 7 Dec): the regression benchmark (seed 1, 12 towns + his 7 Dec save, one exact run)
+/// with 0.05 averaged +0.71 % but town-1741-pickbest fell 1.46 %, past the 1 % tolerance. layout.py --trade-moves 0.05
+/// turns it on to measure it again.
+pub const TRADE_P: f64 = 0.0;
+pub const TRADE_AIM: f64 = 0.8;
+
 impl FortMove {
     /// The move for this stage: None without an active Iron Fortress or without an open build site.
     pub fn new(ctx: &crate::score::ScoreCtx, l: &[Bld], p: f64, start: usize) -> Option<FortMove> {
@@ -293,11 +308,13 @@ pub struct AnnealOpts {
     /// Compacting moves (the maintainer's "tighter layouts bounce faster", 4 Dec): the share of building moves that step a
     /// building one cell toward the buildings' centre. 0: off (the loop's draws as before).
     pub compact_p: f64,
+    /// Trade moves (TRADE_P): the share of trial moves that try one. 0: off (the loop's draws as before).
+    pub trade_p: f64,
 }
 
 impl Default for AnnealOpts {
     fn default() -> Self {
-        AnnealOpts { seed: 1, iters: None, seconds: None, t0: 30.0, t1: 0.3, movable: None, progress_ms: 250.0, abort: None, tune: None, screen: None, keep_bests: 0, repair: None, keep_clean: 0, launch_rule: None, ruin: None, check_every: 0, draw_every: 0, draw_runs: 16, path_p: 0.0, compact_p: 0.0, fort: None }
+        AnnealOpts { seed: 1, iters: None, seconds: None, t0: 30.0, t1: 0.3, movable: None, progress_ms: 250.0, abort: None, tune: None, screen: None, keep_bests: 0, repair: None, keep_clean: 0, launch_rule: None, ruin: None, check_every: 0, draw_every: 0, draw_runs: 16, path_p: 0.0, compact_p: 0.0, fort: None, trade_p: 0.0 }
     }
 }
 
@@ -349,6 +366,8 @@ pub struct AnnealResult {
     pub fort: [u64; 4],
     /// Path-aware moves made and accepted, and the traced runs they read (0 without AnnealOpts.path_p).
     pub path: [u64; 3],
+    /// Trade moves made, accepted, and draws that found no trade (0 without AnnealOpts.trade_p).
+    pub trade: [u64; 3],
 }
 
 /// Buildings b wants to be near (layout.partners).
@@ -681,6 +700,28 @@ pub fn anneal<'s>(
     let mut n_fort = [0u64; 4];
     let mut n_fort_full = 0u64; // the start trials' full evaluations (judge holds n_full)
     let mut frnd = Rng::new(opts.seed ^ 0x5f07_7a11);
+    // TRADE MOVES: the movable buildings of several cells, each with the movable tiles of the resource it harvests or
+    // boosts (empty: it aims at a random cell); their own stream
+    let mut trnd = Rng::new(opts.seed ^ 0x7ade_0b1d);
+    let mut n_trade = [0u64; 3];
+    let trade_c: Vec<(usize, Vec<usize>)> = if opts.trade_p > 0.0 {
+        (0..cur.len())
+            .filter(|&i| mov_t[i] && gd.def_ix(tix[i]).fp[cur[i].rot.rem_euclid(4) as usize].cells.len() > 1)
+            .map(|i| {
+                let ro = gd.roles(&cur[i].ty);
+                let want = ro.harvest.as_ref().map(|h| h.0.clone()).or_else(|| ro.regrow.clone());
+                let ts = match want {
+                    Some(r) => (0..cur.len())
+                        .filter(|&j| mov_t[j] && gd.roles(&cur[j].ty).has_resource && gd.roles(&cur[j].ty).resource.as_deref() == Some(r.as_str()))
+                        .collect(),
+                    None => Vec::new(),
+                };
+                (i, ts)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     if let Some(fm) = &fort {
         let f = fm.fort;
         if fm.start > 0 && !covers(&cur, f) {
@@ -989,7 +1030,64 @@ pub fn anneal<'s>(
             }
         }
         let is_fm = fmv.is_some();
-        if let (Some(ru), false) = (&ruin, is_fm) {
+        // TRADE MOVES (TRADE_P): a building of several cells onto a spot whose occupants fit wholly inside its footprint
+        // there, they into the cells it left (a draw that finds none falls through to the usual move)
+        let mut tmv: Option<Vec<(usize, i64, i64, i64)>> = None;
+        if !is_fm && !trade_c.is_empty() && trnd.random() < opts.trade_p {
+            let (ai, ts) = &trade_c[trnd.randint(0, trade_c.len() as i64 - 1) as usize];
+            let ai = *ai;
+            let rot = cur[ai].rot;
+            let fp = &gd.def_ix(tix[ai]).fp[rot.rem_euclid(4) as usize];
+            let (fw, fh) = (fp.w, fp.h);
+            let (x, y) = if !ts.is_empty() && trnd.random() < TRADE_AIM {
+                // round a tile of its resource: the footprint overlapping or touching it
+                let t = &cur[*trnd.choice(ts)];
+                (t.x + trnd.randint(-fw, 1), t.y + trnd.randint(-fh, 1))
+            } else {
+                let k = *trnd.choice(&tl);
+                (tx(k), ty(k))
+            };
+            let dx = cur[ai].x - x;
+            let dy = cur[ai].y - y;
+            let mut found: Option<Vec<(usize, i64, i64, i64)>> = None;
+            if (dx, dy) != (0, 0) {
+                if let (Some(m), Some(old)) = (mask(tix[ai], x, y, rot), cm[ai].clone()) {
+                    if !m.iter().any(|c| old.contains(c)) {
+                        let mut occ: Vec<usize> = Vec::new();
+                        for &c in m.iter() {
+                            let o = owner[c];
+                            if o >= 0 && !occ.contains(&(o as usize)) {
+                                occ.push(o as usize);
+                            }
+                        }
+                        let fit = occ.iter().all(|&o| mov_t[o] && cm[o].as_ref().map(|co| co.iter().all(|c| m.contains(c))).unwrap_or(false));
+                        if fit {
+                            let mut out = vec![(ai, x, y, rot)];
+                            for &o in &occ {
+                                let (ox, oy, orot) = (cur[o].x + dx, cur[o].y + dy, cur[o].rot);
+                                if mask(tix[o], ox, oy, orot).is_none() {
+                                    out.clear();
+                                    break;
+                                }
+                                out.push((o, ox, oy, orot));
+                            }
+                            if !out.is_empty() {
+                                found = Some(out);
+                            }
+                        }
+                    }
+                }
+            }
+            match found {
+                Some(mv) => {
+                    n_trade[0] += 1;
+                    tmv = Some(mv);
+                }
+                None => n_trade[2] += 1,
+            }
+        }
+        let is_tm = tmv.is_some();
+        if let (Some(ru), false) = (&ruin, is_fm || is_tm) {
             let u = rnd.random();
             if u < ru.p() {
                 let lx = launch.as_ref().map(|l| l.x).unwrap_or((gx0 + wd / 2) as f64 * crate::decode::TILE);
@@ -1050,6 +1148,9 @@ pub fn anneal<'s>(
             ai = mv[0].0;
             multi = Some(mv);
         } else if let Some(mv) = fmv {
+            ai = mv[0].0;
+            multi = Some(mv);
+        } else if let Some(mv) = tmv {
             ai = mv[0].0;
             multi = Some(mv);
         } else if (!broken.is_empty() || !weak.is_empty()) && rnd.random() < REPAIR_P {
@@ -1352,6 +1453,9 @@ pub fn anneal<'s>(
         if ok && is_fm {
             n_fort[2] += 1;
         }
+        if ok && is_tm {
+            n_trade[1] += 1;
+        }
         if ok && is_rr {
             n_ruin[rr_kind + 1] += 1;
         }
@@ -1436,6 +1540,7 @@ pub fn anneal<'s>(
         checks: (n_checks, cb_score),
         fort: n_fort,
         path: n_path,
+        trade: n_trade,
         bests: bests.into_iter().chain(clean).collect(),
     }
 }
