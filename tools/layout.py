@@ -54,6 +54,7 @@ import os
 import random
 import re
 import sys
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(__file__))
@@ -1359,6 +1360,32 @@ BP_UNTIL = {"f": None, "all": False}
 # pocket: the Wishing Well into the bottom row and the launch into the wedge under it; notes/wedge-pocket.md). auto: the
 # engine's own choice (a full town's top-block seed starts from it).
 POCKET = {"all": False}
+# ROUNDS (rounds, 7 Dec; the maintainer: "make the default search do those rounds by itself"; notes/search-rounds.md): in one-run
+# scoring with the aim written a search can run in two rounds inside its budget. Round 1 is the usual seed list on a share
+# of the budget. Hand-over: every round-1 best gets its one exact run on the real clock, and the best layout and the best
+# of another seed go on. Round 2: the seeds start from those layouts on the real clock (ROUND_PLAN). The final pick is over
+# the rows of both rounds, by the one exact run on the real clock. Two presets (ROUND_PRESETS):
+#   long   last night's hand rounds: the seeds that rebuild the town (zoned, funnel, top block) spend half the budget on
+#          half the harvest clock (it rewards a crew that is fast early and a town cleared early), then restart from their
+#          two best layouts; the other seeds search their whole budget beside both rounds, so their rows are the ones the
+#          search without rounds gives. It needs about 60,000 moves a round to ripen a rebuilt town (his 7 Dec save, the
+#          numbers in notes/search-rounds.md), so "auto" runs it for a time budget of ROUNDS_LONG_SECONDS or more.
+#   quick  every seed takes part; round 1 has a third of the budget, then every seed restarts from the leader. Measured and
+#          NOT chosen by "auto": on his save its gain is inside the noise (+3,900 at 12,000 moves over 6 seeds, 3 better and
+#          3 worse) and 4 of 10 benchmark towns fell 1 to 2.6 %. Kept as --rounds quick for measuring.
+# ROUNDS["mode"] (--rounds): "auto" (long from ROUNDS_LONG_SECONDS of time budget on, else one round), "long", "quick", "off".
+ROUNDS = {"mode": "auto"}
+ROUND_PRESETS = {"quick": {"share": 1 / 3, "k": None, "keep": False}, "long": {"share": 0.5, "k": 0.5, "keep": True}}
+ROUNDS_LONG_SECONDS = 1200.0
+ROUND_TOP = 2  # the hand-over's layouts: the best one, and the best of another line (the round-1 seed a layout descends from)
+ROUND_SEED = 1000  # a round-2 seed's number: its round-1 seed + this
+# round 2's starts, seed by seed in turn: (which of the hand-over's layouts, at the polish seeds' low temperature, the
+# wedge pocket put in). From the leader at the usual temperature gave the best restarts (his save, 28 of them at 12,000
+# moves: mean 582,654; at low temperature 584,387; with the pocket 572,590, and some of those never recover), and 2 of 8
+# picks came from the second line.
+ROUND_PLAN = ((0, False, False), (0, True, False), (1, False, False), (0, False, True), (0, False, False), (1, True, False),
+              (0, True, False), (1, False, True))
+SEED_OPTS = {}  # {seed: bxp anneal opts} a round sets for its seeds (_run_searches_rust)
 # The defaults (zones2, 3 Dec: tools/bench_towns.py --iters 2000 --jobs 6 --seed 1, every town at or above the old seed
 # mix, big gains on most; notes/search-research-zones.md "zones2"): 3 zoned seeds on top of the usual ones, with ruin
 # and recreate on 5 % and block moves on 2 % of their trial moves. --zone-seeds 0 runs the old mix alone.
@@ -1400,7 +1427,7 @@ LAUNCH_AT = {}
 ONE_RUN = {"on": False, "check": True, "report": None, "written": True}
 ONE_RUN_DRAWS = 16       # one-run scores at the planned aim on this many other stocks (later harvests find the tiles otherwise)
 ONE_RUN_EPOCH = 500      # moves a search walks on one exact run before its best is confirmed as launched against the incumbent
-ONE_RUN_ROWS = 24        # at most this many candidates of the final pick are scored that way (the best by check)
+ONE_RUN_ROWS = 24        # without a written aim, at most this many candidates of the final pick are scored that way (the best by check)
 ONE_RUN_AUTO = True      # --one-run auto: on for scripted aim with a fixed frame time
 
 
@@ -1684,6 +1711,10 @@ def _rust_stats(r, start, launch):
     return placed(r["layout"]), r["score"], st
 
 
+_REQUEST_LOCK = threading.Lock()  # building a `bxp anneal` request (_run_searches_rust)
+_RUST_PROCS = set()  # the `bxp anneal` processes running now (run_rounds runs two at a time and ends both when one fails)
+
+
 def _rust_run(req, log=print, timeout=None, nice=False):
     """Run `bxp anneal` on a protocol-2 request: its events are logged as layout.search logs (one "[seed N]" line per
     progress tick and seed) while it runs. Returns ({seed: result}, {seed: error}); a seed with neither did not finish
@@ -1704,6 +1735,7 @@ def _rust_run(req, log=print, timeout=None, nice=False):
                 json.dump(req, fh, default=str)
         p = subprocess.Popen([RUST_BIN, "anneal", "--request", rq], cwd=ROOT, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, text=True, preexec_fn=_worker_init if nice and os.name == "posix" else None)
+        _RUST_PROCS.add(p)
         err = []
         te = threading.Thread(target=lambda: err.append(p.stderr.read()), daemon=True)
         te.start()
@@ -1739,6 +1771,7 @@ def _rust_run(req, log=print, timeout=None, nice=False):
                     log(f"{pre}  FAILED in engine-rs: {ev['error']}")
         finally:
             rc = p.wait()
+            _RUST_PROCS.discard(p)
             if timer:
                 timer.cancel()
             te.join(5)
@@ -1764,12 +1797,15 @@ def bp_until_seed(seeds, s):
 def _run_searches_rust(start, tiles, base, launch, seconds, seeds, jobs, iters, starts, aims, timeout):
     """run_searches on engine-rs: every seed's whole search in one `bxp anneal` (jobs rayon threads), streamed (run_searches
     screens the bests after: screen_seeds). A seed that cannot search or fails there ends the run with the reason."""
-    for s in seeds:
-        with _aim_for(aims.get(s)):
-            why = rust_engine_problem(starts.get(s, (start, launch))[0])
-            if why is not None:
-                raise SystemExit("NO PLAN: engine-rs cannot run this search: " + f"seed {s}: {why}")
-    req = _rust_request(tiles, base, launch, seconds, iters, jobs=jobs)
+    # _aim_for sets CONF["opts"] for a moment and _rust_request reads it: one search at a time through here (run_rounds
+    # builds two requests at once, on two threads; review of the rounds, 7 Dec)
+    with _REQUEST_LOCK:
+        for s in seeds:
+            with _aim_for(aims.get(s)):
+                why = rust_engine_problem(starts.get(s, (start, launch))[0])
+                if why is not None:
+                    raise SystemExit("NO PLAN: engine-rs cannot run this search: " + f"seed {s}: {why}")
+        req = _rust_request(tiles, base, launch, seconds, iters, jobs=jobs)
     strat = STRATEGY_SEEDS and rust_caps().get("strategy_seeds")
     if STRATEGY_SEEDS and not strat:
         print("note: --strategy-seeds: this bxp has no seed source (an older build or --no-default-features; "
@@ -1806,6 +1842,8 @@ def _run_searches_rust(start, tiles, base, launch, seconds, seeds, jobs, iters, 
                 spec["opts"]["clock_until"] = SHORT["until"]
         if bp_until_seed(seeds, s):
             spec.setdefault("opts", {}).update(bp_until=BP_UNTIL["f"])
+        if SEED_OPTS.get(s):  # a round's own options for this seed (run_rounds)
+            spec.setdefault("opts", {}).update(SEED_OPTS[s])
         req["seeds"].append(spec)
     # the zoned and polish seeds are extra seeds: a thread each on top of --jobs, so a timed search keeps its wall time
     n = min(max(1, jobs) + sum(1 for s in seeds if named.get(s) in ("zone", "funnel", "topfree") or s in POLISH_SEEDS or s in SAVE_EXTRA),
@@ -2250,6 +2288,7 @@ def _selftest():
     ok &= selftest_shortfall_wording()
     ok &= selftest_trap_pick()
     ok &= selftest_one_run()
+    ok &= selftest_rounds()
     ok &= selftest_staff()
     ok &= selftest_pack()
     ok &= selftest_pick_untrapped()
@@ -2571,6 +2610,78 @@ def selftest_one_run():
     print(("OK   " if g else "FAIL ") + "one-run scoring: scripted aim with a fixed frame time only; the pick ranks by the one-run "
           "score (its own run when the aim is written, else its mean over other stocks); the 64-harvest net, without a written "
           "aim, is loud only past its noise")
+    return g
+
+
+def selftest_rounds(iters=40):
+    """Rounds (run_rounds). long: the rebuild seeds search half the budget on the short clock, then as many seeds start
+    round 2 from a round-1 best on the real clock, and a seed that does not rebuild searches as it does without rounds
+    (the same best, layout and bests as run_searches_only alone gives it). quick: every seed takes part, round 1 a third.
+    The same request twice gives the same rows; auto (rounds_preset) is long from 20 minutes of time budget, else one round."""
+    global RUST_CAPS_OVERRIDE
+    saved = (dict(ONE_RUN), dict(FRAME), CONF["opts"], RUST_CAPS_OVERRIDE, dict(ROUNDS), os.environ.get(RUST_GAP_ENV))
+    os.environ[RUST_GAP_ENV] = "1"
+    g, why = True, ""
+    try:
+        CONF["opts"], FRAME["dt"] = {**saved[2], "aim": "scripted"}, 1 / 240
+        ONE_RUN.update(on=True, check=False, report=None, written=True)
+        launch = launch_params()
+        base, start, tiles, _ = build_start(argparse.Namespace(scaffold="", start_from="", extra_chunk=[],
+                                                               no_reserve=False, plan=""))
+        seeds, rebuild = [3, 4, 5], [3, 4]
+        key = lambda r: (r[1], [b.pos() for b in r[0]], r[2]["launch"], r[2]["iters"])  # noqa: E731
+        runs = []
+        with contextlib.redirect_stdout(open(os.devnull, "w")):
+            for preset in ("long", "long", "quick"):
+                mix = {sd: (start, launch, "the save") for sd in seeds}
+                all_seeds, out = run_rounds(preset, start, tiles, base, launch, 0, seeds, rebuild, iters, {}, {}, mix)
+                runs.append((all_seeds, out, mix))
+            alone = run_searches_only(start, tiles, base, launch, 0, [5], 1, iters, {}, {})
+        all_seeds, out, mix = runs[0]
+        by = dict(zip(all_seeds, out))
+        r2 = [sd + ROUND_SEED for sd in rebuild]
+        bests1 = {tuple(b.pos() for b in L) for sd in rebuild for L, _, _ in by[sd][2]["bests"] + [(by[sd][0], 0, 0)]}
+        q_seeds, q_out, _ = runs[2]
+        qby = dict(zip(q_seeds, q_out))
+        it1 = int(round(iters / 3))
+        ROUNDS["mode"] = "auto"
+        pick = lambda sec, it: rounds_preset(sec, it, seeds, rebuild, {})  # noqa: E731
+        checks = (("long: round 2's seeds follow the others", all_seeds == seeds + r2),
+                  ("long: round 1 has half the moves", all(by[sd][2]["iters"] == iters // 2 for sd in rebuild)),
+                  ("long: round 2 has the rest", all(by[sd][2]["iters"] == iters - iters // 2 for sd in r2)),
+                  ("long: round 2 starts from a round-1 best", all(tuple(b.pos() for b in mix[sd][0]) in bests1 for sd in r2)),
+                  ("long: a seed that does not rebuild is unchanged", key(by[5]) == key(alone[0])),
+                  ("every seed is screened", all(isinstance(st.get("screened"), list) for _, _, st in out + q_out)),
+                  ("the same twice", [key(r) for r in out] == [key(r) for r in runs[1][1]]),
+                  ("quick: every seed takes part", q_seeds == seeds + [sd + ROUND_SEED for sd in seeds]),
+                  ("quick: a third, then the rest", all(qby[sd][2]["iters"] == it1 for sd in seeds)
+                   and all(qby[sd + ROUND_SEED][2]["iters"] == iters - it1 for sd in seeds)),
+                  ("auto: one round under 20 minutes and with --iters, long from 20 minutes",
+                   (pick(120.0, None), pick(ROUNDS_LONG_SECONDS, None), pick(0, 500000)) == (None, "long", None)),
+                  ("no seed option left behind", not SEED_OPTS))
+        ROUNDS["mode"] = "quick"
+        checks += (("quick: a hand-aim seed takes no part", rounds_preset(120.0, None, [3, 4], [], {3: "human"}) is None),)
+        ROUNDS["mode"] = "off"
+        checks += (("off", pick(5000.0, None) is None),)
+        why = ", ".join(name for name, ok_ in checks if not ok_)
+        g = not why
+    finally:
+        ONE_RUN.clear()
+        ONE_RUN.update(saved[0])
+        FRAME.clear()
+        FRAME.update(saved[1])
+        ROUNDS.clear()
+        ROUNDS.update(saved[4])
+        SEED_OPTS.clear()
+        CONF["opts"], RUST_CAPS_OVERRIDE = saved[2], saved[3]
+        RUST_GAP[:] = []
+        if saved[5] is None:
+            os.environ.pop(RUST_GAP_ENV, None)
+        else:
+            os.environ[RUST_GAP_ENV] = saved[5]
+    print(("OK   " if g else "FAIL ") + f"rounds: long (seeds 3, 4 search {iters // 2} moves on half the clock, seeds 1003, 1004 go on "
+          f"from their bests, seed 5 searches as without rounds), quick (every seed: a third, then the rest from the bests), "
+          f"auto by the budget" + (f" (FAILED: {why})" if why else ""))
     return g
 
 
@@ -3220,7 +3331,7 @@ def mixed_starts(seeds, known, start, tiles, launch, base=None, log=print):
 # Start kinds (Director, 4 Dec): every search records per kind of start its best and which kind won, and adds one line to a
 # tally kept across searches and benchmark towns (tools/start_tally.py reads it and names the kinds that never win).
 START_TALLY = os.environ.get("BXP_START_TALLY") or os.path.expanduser("~/.local/state/bxp/start-kinds.jsonl")
-START_KINDS = (("funnel", "funnel"), ("top block", "top block"), ("zoned", "zoned"), ("polished", "polish"), ("district", "district"),
+START_KINDS = (("round 2: ", "round 2"), ("funnel", "funnel"), ("top block", "top block"), ("zoned", "zoned"), ("polished", "polish"), ("district", "district"),
                ("Iron Fortress", "fortress"), ("harvester-pack", "pack"), ("pack", "pack"), ("earlier plan", "earlier plan"),
                ("random", "fresh (random)"), ("strategy", "strategy"), ("the save", "current layout"))
 
@@ -4066,7 +4177,9 @@ def one_run_scores(rows, tiles, base, log=print):
     if not ONE_RUN["on"]:
         return
     todo = [r for r in rows if "launched" not in r and r.get("layout")]
-    todo = sorted(todo, key=lambda r: (not r["ok"], -_pick_check(r)))[:ONE_RUN_ROWS]
+    # with the aim written a row costs one run, so every row gets it (rounds, 7 Dec: with 14 seeds' rows the 24 best by
+    # the check left out a from-the-save row whose one run was the best of all, 594,617 against the pick's 567,489)
+    todo = sorted(todo, key=lambda r: (not r["ok"], -_pick_check(r)))[:None if ONE_RUN["written"] else ONE_RUN_ROWS]
     if not todo:
         return
     req = _rust_request(tiles, base, todo[0]["launch"], 0, 0, jobs=max(1, os.cpu_count() or 1))
@@ -4699,19 +4812,189 @@ def run_searches(start, tiles, base, launch, seconds, seeds, jobs=1, iters=None,
     t0 = time.time()
     out = run_searches_only(start, tiles, base, launch, seconds, seeds, jobs, iters, starts, aims, timeout)
     if assess_bests:
-        starts = starts or {}
-        # stats' "screened" is first the search's count of screen-rejected trials, then the screened rows (below)
-        todo = [None if sc == -math.inf or "error" in st else
-                (st.get("bests") or [(L, sc, st.get("launch") or starts.get(sd, (start, launch))[1])])
-                for sd, (L, sc, st) in zip(seeds, out)]
-        t = time.time()
-        deadline = None if pick_slack is None else max(t, t0 + (0 if iters else seconds)) + pick_slack
-        for (_, _, st), scr in zip(out, screen_seeds(todo, tiles, base, pick_jobs, deadline)):
-            if scr is not None:
-                st["screened"] = scr
-        print(f"final pick: screened {sum(len(st.get('screened') or []) for _, _, st in out)} candidates of "
-              f"{sum(1 for x in todo if x is not None)} seeds in {time.time() - t:.1f}s", flush=True)
+        screen_results(out, seeds, start, tiles, base, launch, starts, t0 + (0 if iters else seconds), pick_slack, pick_jobs)
     return out
+
+
+def screen_results(out, seeds, start, tiles, base, launch, starts, t_budget, pick_slack=None, pick_jobs=None):
+    """Each seed's bests screened for the final pick into its stats' "screened" (screen_seeds). t_budget: when the search
+    budget ended (time.time()); the screen stops pick_slack seconds after it (None: no limit)."""
+    starts = starts or {}
+    # stats' "screened" is first the search's count of screen-rejected trials, then the screened rows (below)
+    todo = [None if sc == -math.inf or "error" in st else
+            (st.get("bests") or [(L, sc, st.get("launch") or starts.get(sd, (start, launch))[1])])
+            for sd, (L, sc, st) in zip(seeds, out)]
+    t = time.time()
+    deadline = None if pick_slack is None else max(t, t_budget) + pick_slack
+    for (_, _, st), scr in zip(out, screen_seeds(todo, tiles, base, pick_jobs, deadline)):
+        if scr is not None:
+            st["screened"] = scr
+    print(f"final pick: screened {sum(len(st.get('screened') or []) for _, _, st in out)} candidates of "
+          f"{sum(1 for x in todo if x is not None)} seeds in {time.time() - t:.1f}s", flush=True)
+
+
+def rounds_handover(cands, tiles, base, top, jobs=1, log=print):
+    """The layouts round 2 starts from: every candidate ({"layout", "launch", "seed"}: a round-1 best) gets its one exact
+    run on the real clock (`bxp rescore`, as the final pick's one_run_scores) and the engine's red-launch answer; the best
+    one the game fires, then the best of each other seed, `top` in all. Returns [(layout, launch, one-run score, seed)]."""
+    import subprocess
+    import tempfile
+    if not cands:
+        return []
+    with _REQUEST_LOCK:  # (the other thread may still be building its request: _run_searches_rust)
+        req = _rust_request(tiles, base, cands[0]["launch"], 0, 0, jobs=max(1, jobs))
+    req.update(aim_err_deg=[], stock_draws=0, items=[{"layout": _blds_json(r["layout"]), "launch": _launch_json(r["launch"])} for r in cands])
+    with tempfile.TemporaryDirectory(prefix="bxp-") as td:
+        p = os.path.join(td, "rescore.json")
+        with open(p, "w") as fh:
+            json.dump(req, fh, default=str)
+        q = subprocess.run([RUST_BIN, "rescore", "--request", p], cwd=ROOT, capture_output=True, text=True)
+    if q.returncode:
+        raise SystemExit(f"bxp rescore failed ({q.returncode}) at the rounds' hand-over: {q.stderr[-800:]}")
+    rows = json.loads(q.stdout)["rows"]
+    if len(rows) != len(cands):
+        raise SystemExit(f"bxp rescore gave {len(rows)} rows for {len(cands)} layouts at the rounds' hand-over")
+    for r, o in zip(cands, rows):
+        r["one_run"], r["red"] = o["one_run"], bool(o.get("red"))
+    out, used = [], set()
+    for r in sorted((r for r in cands if not r["red"]), key=lambda r: -r["one_run"]):
+        if r["seed"] not in used:
+            used.add(r["seed"])
+            out.append((r["layout"], r["launch"], r["one_run"], r["seed"]))
+        if len(out) >= top:
+            break
+    log(f"rounds: hand-over: {len(cands)} round-1 layouts scored on the one exact run on the real clock; round 2 starts from "
+        + ", ".join(f"seed {sd}'s ({v:.1f})" for _, _, v, sd in out))
+    return out
+
+
+def _round_cands(res, seeds, launch):
+    """Round 1's bests as hand-over candidates: [{"layout", "launch", "seed"}], each layout and launch once."""
+    out, seen = [], set()
+    for sd, (L, sc, st) in zip(seeds, res):
+        if sc == -math.inf or "error" in st:
+            continue
+        for L2, _, ln in (st.get("bests") or []) + [(L, sc, st.get("launch") or launch)]:
+            key = (tuple(b.pos() for b in L2), ln[0], tuple(ln[1]), tuple(ln[2]) if len(ln) > 2 else ())
+            if key not in seen:
+                seen.add(key)
+                out.append({"layout": L2, "launch": ln, "seed": sd})
+    return out
+
+
+def rounds_preset(seconds, iters, seeds, rebuild, aims):
+    """The rounds this search runs (ROUNDS["mode"]): a ROUND_PRESETS name, or None (off, not one-run scoring with the aim
+    written, an engine without the short clock, or too few seeds for the preset)."""
+    mode = ROUNDS["mode"]
+    if mode == "off" or not (ONE_RUN["on"] and ONE_RUN["written"] and rust_caps().get("clock_scale")) or STRATEGY_SEEDS:
+        return None
+    if mode == "auto":  # a fixed number of moves (--iters: benchmarks, tests) says nothing about the time: one round
+        if iters or seconds < ROUNDS_LONG_SECONDS:
+            return None
+        mode = "long"
+    relay = [s for s in seeds if s not in aims and (s in rebuild or not ROUND_PRESETS[mode]["keep"])]
+    return mode if len(relay) >= 2 else None  # (long needs two seeds that rebuild the town: not a run of very few searches)
+
+
+def run_rounds(preset, start, tiles, base, launch, seconds, seeds, rebuild, iters, starts, aims, mix, pick_slack=None,
+               pick_jobs=None):
+    """The search in two rounds (ROUNDS, preset a ROUND_PRESETS name): round 1 is the usual seed list on a share of the
+    budget (the seeds in `rebuild` on the short clock when the preset has one); round 2 starts as many seeds from the best
+    layouts round 1 found (rounds_handover, ROUND_PLAN). With the preset's "keep" the seeds not in `rebuild` search their
+    whole budget beside both rounds, as a hand-aim seed (`aims`) always does. Returns (seeds, results) like run_searches
+    with assess_bests, round 2's seeds added (their starts and origins are added to `mix`)."""
+    import threading
+    t0 = time.time()
+    pre = ROUND_PRESETS[preset]
+    sh, k = pre["share"], pre["k"]
+    cont = [s for s in seeds if s in aims or (pre["keep"] and s not in rebuild)]
+    relay = [s for s in seeds if s not in cont]
+    got, errs = {}, []
+
+    def run_cont():
+        try:
+            got["cont"] = run_searches_only(start, tiles, base, launch, seconds, cont, len(cont), iters, starts, aims)
+        except BaseException as e:  # (SystemExit too: the main thread ends the run with it)
+            errs.append(e)
+    th = threading.Thread(target=run_cont, daemon=True) if cont else None
+    if th:
+        th.start()
+    it1 = max(1, int(round(iters * sh))) if iters else None
+    short = [s for s in relay if s in rebuild] if k and k < 1.0 else []
+    for s in short:
+        SEED_OPTS[s] = {"clock_scale": k}
+    print(f"rounds ({preset}): round 1: seeds {', '.join(map(str, relay))} for " + (f"{it1} moves" if iters else f"{seconds * sh:.0f} s")
+          + (f", seeds {', '.join(map(str, short))} on {k:g} of the harvest clock" if short else "")
+          + (f"; seeds {', '.join(map(str, cont))} search the whole budget beside both rounds" if cont else ""), flush=True)
+    def stop_all():  # a round failed: the searches beside it (the other thread's) end with it, not a budget later
+        for p in list(_RUST_PROCS):
+            with contextlib.suppress(OSError):
+                p.kill()
+    try:
+        r1 = run_searches_only(start, tiles, base, launch, seconds * sh, relay, len(relay), it1, starts, aims)
+    except BaseException:
+        stop_all()
+        raise
+    finally:
+        for s in short:
+            SEED_OPTS.pop(s, None)
+    by = dict(zip(relay, r1))
+    for s in short:
+        mix[s] = (mix[s][0], mix[s][1], mix[s][2] + f" (round 1, on {k:g} of the clock)")
+        if by[s][2].get("origin"):  # (the engine's own origin text, when it built the start)
+            by[s][2]["origin"] += f" (round 1, on {k:g} of the clock)"
+    try:
+        tops = rounds_handover(_round_cands(r1, relay, launch), tiles, base, ROUND_TOP, jobs=len(relay), log=lambda m: print(m, flush=True))
+    except BaseException:
+        stop_all()
+        raise
+    all_seeds = list(seeds)
+    starts = dict(starts or {})
+    if tops:
+        now, st2, opts2 = [], {}, {}
+        for i, s in enumerate(relay):
+            which, polish, pocket = ROUND_PLAN[i % len(ROUND_PLAN)]
+            L, ln, v, sd1 = tops[min(which, len(tops) - 1)]
+            s2 = s + ROUND_SEED
+            now.append(s2)
+            st2[s2] = ([b.copy() for b in L], ln)
+            o, what = {}, f"round 2: seed {sd1}'s layout ({v:.1f})"
+            if polish and rust_caps().get("seed_temp"):
+                o.update(t0=POLISH_TEMP[0], t1=POLISH_TEMP[1])
+                what += f", at temperature {POLISH_TEMP[0]:g} down to {POLISH_TEMP[1]:g}"
+            if pocket and rust_caps().get("pocket"):
+                o["pocket"] = True
+                what += ", the wedge pocket put in (a town with a Wishing Well)"
+            opts2[s2] = o
+            mix[s2] = (st2[s2][0], ln, what)
+            print(f"seed {s2} starts from {what}", flush=True)
+        it2 = max(1, iters - it1) if iters else None
+        left = max(5.0, t0 + seconds - time.time()) if not iters else 0
+        print(f"rounds ({preset}): round 2: seeds {', '.join(map(str, now))} on the real clock for "
+              + (f"{it2} moves" if iters else f"{left:.0f} s"), flush=True)
+        SEED_OPTS.update(opts2)
+        try:
+            r2 = run_searches_only(start, tiles, base, launch, left, now, len(now), it2, st2, {})
+        except BaseException:
+            stop_all()
+            raise
+        finally:
+            for s in now:
+                SEED_OPTS.pop(s, None)
+        for s, r in zip(now, r2):
+            by[s] = r
+            if r[2].get("origin"):  # the engine's text for the pocket it put in
+                r[2]["origin"] = mix[s][2].split(", the wedge pocket")[0] + ", " + r[2]["origin"]
+        starts.update(st2)
+        all_seeds += now
+    if th:
+        th.join()
+    if errs:
+        raise errs[0]
+    by.update(zip(cont, got.get("cont") or []))
+    out = [by[s] for s in all_seeds]
+    screen_results(out, all_seeds, start, tiles, base, launch, starts, t0 + (0 if iters else seconds), pick_slack, pick_jobs)
+    return all_seeds, out
 
 
 def run_searches_only(start, tiles, base, launch, seconds, seeds, jobs=1, iters=None, starts=None, aims=None,
@@ -4921,6 +5204,13 @@ def main():
                     help="with --short-clock: a short-clock seed spends the first F of its budget on the short clock, "
                          "then goes on from its best layout on the real clock (engine-rs clock_until; 0: the whole "
                          "budget on the short clock)")
+    ap.add_argument("--rounds", choices=("auto", "off", "long", "quick"), default="auto",
+                    help="the search in two rounds inside its budget (one-run scoring with the aim written; ROUNDS, "
+                         "notes/search-rounds.md): long (the seeds that rebuild the town: half the budget on half the "
+                         "harvest clock, then restarts from their best layouts; the other seeds search the whole budget), "
+                         "quick (every seed: a third of the budget, then restarts from the best layouts; measured, no "
+                         "gain), off (one round), auto (default: long for a time budget of %d s or more, else one round). "
+                         "Any of --short-clock, --bp-until and --pocket-seeds all switches rounds off" % ROUNDS_LONG_SECONDS)
     ap.add_argument("--bp-until", type=float, default=1.0, metavar="F",
                     help="early build points: every second seed's search counts only the build points given in the first F "
                          "of the harvest clock (0-1; engine-rs bp_until, one-run scoring only); the harvest, its resources "
@@ -5206,6 +5496,7 @@ def main():
         BP_UNTIL["f"] = None if a.bp_until is None or not a.bp_until < 1.0 else max(a.bp_until, 0.0) or None
         BP_UNTIL["all"] = a.bp_until_seeds == "all"
         POCKET["all"] = a.pocket_seeds == "all"
+        ROUNDS["mode"] = "off" if a.bench or SHORT["k"] is not None or BP_UNTIL["f"] is not None or POCKET["all"] else a.rounds
         if ZONE_SEEDS and (a.ruin or a.block_move) and not rust_caps().get("ruin"):
             print("note: --ruin / --block-move: this bxp has no ruin-and-recreate moves (caps ruin); the search runs "
                   "without them", flush=True)
@@ -5229,9 +5520,16 @@ def main():
             search_s = max(10.0, a.seconds - (t_wall - _STAGE["t0"]) - (slack or SCREEN_RESERVE) - REPORT_RESERVE)
             print(f"search: {search_s:.1f}s of the {a.seconds:g} s budget ({t_wall - _STAGE['t0']:.1f} s before it, "
                   f"{slack:g} s for the screen and {REPORT_RESERVE:g} s for the reports after it)", flush=True)
-        results = run_searches(start, tiles, base, launch, search_s, seeds, a.jobs, a.iters or None, starts,
-                               assess_bests=bool(known), aims=aims, pick_slack=slack or None,
-                               pick_jobs=a.pick_jobs or None)
+        rebuild = [sd for sd, q in zip(seeds, plan) if q["kind"] in ("zone", "funnel", "topfree") and not q["hand"]]
+        # (auto goes by the budget asked for, a.seconds: the search's own share is some seconds less)
+        preset = rounds_preset(a.seconds, a.iters or None, seeds, rebuild, aims) if known else None
+        if preset:
+            seeds, results = run_rounds(preset, start, tiles, base, launch, search_s, seeds, rebuild, a.iters or None, starts,
+                                        aims, mix, pick_slack=slack or None, pick_jobs=a.pick_jobs or None)
+        else:
+            results = run_searches(start, tiles, base, launch, search_s, seeds, a.jobs, a.iters or None, starts,
+                                   assess_bests=bool(known), aims=aims, pick_slack=slack or None,
+                                   pick_jobs=a.pick_jobs or None)
         # the final pick's repairs end with the screen's budget, pick_seconds after the search budget (at least
         # PICK_MIN_REPAIR s each when they run); 3 Dec: this was taken after the screen had used the slack, so the
         # repairs got a second pick_seconds (the game PC: 17.6 s screen + 16.1 s pocket repair after a 120 s search)
