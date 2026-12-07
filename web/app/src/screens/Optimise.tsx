@@ -17,7 +17,7 @@ import { useAsync } from '../lib/useAsync';
 import { forgetFound, type StoredFound } from '../lib/foundStore';
 import { groupSteps, stepReasons } from '../lib/steps';
 import { savePositions } from '../lib/saveCheck';
-import { aimMode, econ, evaluation, keptFound, lastResult, map, noReserve, proposal, proposalLaunch, rateShort, rateText, reducedMotion, runSearch, saveLayout, scaffold, scoredRateNow, scoreOpts, optimiseTab, readyHelper, scoring, searching, searchScoreOpts, selected, showKeptFound, simFps, staleRate, stopSearch, searchAgain, town } from '../state';
+import { aimMode, econ, evaluation, keptFound, lastResult, map, noReserve, proposal, proposalLaunch, rateShort, reducedMotion, runSearch, saveLayout, scaffold, scoredRateNow, scoreOpts, optimiseTab, readyHelper, scoring, searching, searchScoreOpts, selected, showKeptFound, simFps, staleRate, stopSearch, searchAgain, town } from '../state';
 import { FastHarvestSwitch } from '../components/FixedFrameSwitch';
 import { LaunchPanel } from '../components/Launch';
 import { ResultActions } from '../components/ResultActions';
@@ -69,7 +69,7 @@ function SearchRate({ running }: { running: boolean }) {
   return (
     <div class="field search-rate">
       {hp && !running ? <FastHarvestSwitch h={hp} /> : null}
-      {r ? <p class="muted search-rate-line">This search scores every layout at <b>{rateText(r)}</b>.</p> : null}
+      {r ? <p class="muted search-rate-line">Scored at <b>{rateShort(r)}</b>.</p> : null}
     </div>
   );
 }

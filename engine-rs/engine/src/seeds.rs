@@ -1180,7 +1180,8 @@ pub fn strategy_named(name: &str) -> Option<Strategy> {
 }
 
 /// Starts for seeds that each name their strategy (layout.py's default path asks for Fortress hubs this way, the
-/// other seeds keeping layout.py's own starts): the k-th seed naming a strategy takes its variant k; the piece table
+/// other seeds keeping layout.py's own starts): the k-th seed naming a strategy takes its variant k, unless `given`
+/// names that seed's own (layout.py --chain: one seed of a longer list takes the variant it has there); the piece table
 /// is measured once, for `table_ms`, before the first. None for a seed whose strategy does not fit this town (its
 /// search then starts from the request's start) and the log says why.
 #[allow(clippy::too_many_arguments)]
@@ -1191,6 +1192,8 @@ pub fn named_starts(
     base: &[Bld],
     launch: &Launch,
     kinds: &[(u32, Strategy)],
+    given: &[(u32, usize)],
+    table_seed: Option<u32>,
     table_ms: f64,
     table_trials: usize,
     log: &mut dyn FnMut(String),
@@ -1201,7 +1204,7 @@ pub fn named_starts(
     for &(seed, s) in kinds {
         if s == Strategy::Zone || s == Strategy::Funnel || s == Strategy::TopFree {
             let v = nvar.entry(s.name()).or_insert(0);
-            let variant = *v;
+            let variant = given.iter().find(|g| g.0 == seed).map_or(*v, |g| g.1);
             *v += 1;
             let z = if s == Strategy::Zone {
                 crate::zones::zone_start(ctx, start, tiles, launch, variant)
@@ -1224,12 +1227,14 @@ pub fn named_starts(
             continue;
         }
         if tab.is_none() {
-            let t = piece_table(ctx, start, tiles, base, launch, table_ms, table_trials, seed, 2);
+            // the table is measured once, with the first seed needing it; `table_seed` names that seed when this request
+            // holds only part of the list (layout.py --chain)
+            let t = piece_table(ctx, start, tiles, base, launch, table_ms, table_trials, table_seed.unwrap_or(seed), 2);
             log(format!("piece values: {} spots scored in {:.0} ms on {} (baseline {:.1})", t.evals, t.ms, t.base, t.baseline));
             tab = Some(t);
         }
         let v = nvar.entry(s.name()).or_insert(0);
-        let variant = *v;
+        let variant = given.iter().find(|g| g.0 == seed).map_or(*v, |g| g.1);
         *v += 1;
         match strategy_start(ctx, s, start, tiles, base, launch, tab.as_ref().unwrap(), variant) {
             Some((l, origin)) => {
@@ -1357,7 +1362,7 @@ mod tests {
         assert!(ord.windows(2).all(|w| m.bp_left[w[0]] >= m.bp_left[w[1]] || m.site_w[w[0]] > m.site_w[w[1]]));
         let launch = crate::sim::full_launch(&ctx.town, &ctx.launch);
         let mut logs = Vec::new();
-        let ns = named_starts(&ctx, start, tiles, &st.base, &launch, &[(2, Strategy::Hub), (3, Strategy::Hub)], 1500.0, 0, &mut |m| logs.push(m));
+        let ns = named_starts(&ctx, start, tiles, &st.base, &launch, &[(2, Strategy::Hub), (3, Strategy::Hub)], &[], None, 1500.0, 0, &mut |m| logs.push(m));
         assert_eq!(ns.len(), 2);
         for s in ns.iter().flatten() {
             assert!(s.origin.starts_with("strategy Fortress hub"), "{}", s.origin);
@@ -1368,8 +1373,8 @@ mod tests {
         assert!(ns[0].is_some(), "{logs:?}");
         // a fixed trial count (layout.py --iters) gives the same hub starts whatever the machine's speed
         let pos = |v: &[Option<SeedStart>]| -> Vec<Vec<[i64; 3]>> { v.iter().flatten().map(|s| s.layout.iter().map(|b| b.pos()).collect()).collect() };
-        let a = named_starts(&ctx, start, tiles, &st.base, &launch, &[(2, Strategy::Hub)], 1.0, 60, &mut |_| ());
-        let b = named_starts(&ctx, start, tiles, &st.base, &launch, &[(2, Strategy::Hub)], 1.0e6, 60, &mut |_| ());
+        let a = named_starts(&ctx, start, tiles, &st.base, &launch, &[(2, Strategy::Hub)], &[], None, 1.0, 60, &mut |_| ());
+        let b = named_starts(&ctx, start, tiles, &st.base, &launch, &[(2, Strategy::Hub)], &[], None, 1.0e6, 60, &mut |_| ());
         assert_eq!(pos(&a), pos(&b));
         assert!(!pos(&a).is_empty());
     }

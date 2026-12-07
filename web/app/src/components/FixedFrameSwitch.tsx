@@ -28,8 +28,8 @@ export function FastHarvestSwitch({ h }: { h: Helper }) {
       <div class="ah-head">
         <div>
           <h3 id="fast-h">Fast harvest</h3>
-          <p class="ah-lede">{on ? <>Harvests run{x ? <> about <b>{x}x</b></> : null} faster than real time, just as exact. Plans are scored the same way.</>
-            : 'Run the harvest faster than real time, just as exact. Off: real time.'}</p>
+          <p class="ah-lede">{on ? <>{x ? <>About <b>{x}x</b> faster</> : 'Faster'} harvests.</>
+            : 'Real-time harvests.'}</p>
         </div>
         <button type="button" role="switch" aria-checked={on} aria-labelledby="fast-h" class={`ah-switch${on ? ' is-on' : ''}`} disabled={saving} onClick={toggle}>
           <span class="ah-knob" aria-hidden="true" /><span class="ah-state">{on ? 'On' : 'Off'}</span>

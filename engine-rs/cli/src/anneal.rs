@@ -54,7 +54,7 @@ use std::time::Instant;
 /// before choosing Rust). frame_rate: the request's opts fps / frame_jitter are scored with (ScoreCtx.fps); frame_dt:
 /// opts frame_dt, a fixed frame time (ScoreCtx.frame_dt). one_run: opts deterministic in the game's f32, and `bxp rescore`.
 pub(crate) fn cmd_caps() -> i32 {
-    println!("{}", json!({"protocol": PROTOCOL, "rules": RULES, "multi_seed": true, "strategy_seeds": seed_hook::AVAILABLE, "named_seeds": seed_hook::AVAILABLE,
+    println!("{}", json!({"protocol": PROTOCOL, "rules": RULES, "multi_seed": true, "strategy_seeds": seed_hook::AVAILABLE, "named_seeds": seed_hook::AVAILABLE, "named_variant": seed_hook::AVAILABLE,
         "frame_rate": true, "frame_dt": true, "one_run": true, "sim": 2, "zone_seeds": seed_hook::AVAILABLE, "funnel_seeds": seed_hook::AVAILABLE, "topfree_seeds": seed_hook::AVAILABLE, "launch_stock": true, "ruin": true, "path_moves": true, "compact_moves": true, "trade_moves": true, "exit_moves": true, "clock_scale": true, "clock_until": true, "bp_until": true,"rescore_red": true, "pocket": true, "edge_safe": true, "tick_in_flight": true, "seed_temp": true, "preview": 1, "fort_move": true, "web_search": 1,
         "plan_tick_phase": bxp_engine::harvest::plan_tick_phase()}));
     0
@@ -431,12 +431,21 @@ fn named_specs(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, specs: &mut [Va
     let start = blds_of(&rq["start"]);
     let base = blds_of(&rq["base"]);
     let tiles: Tiles = rq["tiles"].as_array().unwrap().iter().map(|t| tkey(t[0].as_i64().unwrap(), t[1].as_i64().unwrap())).collect();
-    let named: Vec<(u32, String)> =
-        todo.iter().map(|&k| (specs[k]["seed"].as_i64().unwrap_or(1) as u32, specs[k]["strategy"].as_str().unwrap().to_string())).collect();
+    // a seed's own "variant" (layout.py --chain: one seed of a longer list) wins over its place among the seeds naming
+    // the same strategy (caps named_variant)
+    let named: Vec<(u32, String, Option<usize>)> = todo
+        .iter()
+        .map(|&k| {
+            (specs[k]["seed"].as_i64().unwrap_or(1) as u32, specs[k]["strategy"].as_str().unwrap().to_string(),
+             specs[k]["variant"].as_u64().map(|v| v as usize))
+        })
+        .collect();
     let tms = rq["strategy_table_ms"].as_f64().unwrap_or(seed_hook::TABLE_MS);
     let ttr = rq["strategy_table_trials"].as_u64().unwrap_or(0) as usize;
     let say = |m: String| println!("{}", json!({"ev": "log", "text": m}));
-    match seed_hook::named_starts(&ctx, &start, &tiles, &base, &launch, &named, tms, ttr, &mut |m| say(m)) {
+    // the seed the piece table is measured with (layout.py --chain: the full list's first seed needing it)
+    let tseed = rq["strategy_table_seed"].as_u64().map(|v| v as u32);
+    match seed_hook::named_starts(&ctx, &start, &tiles, &base, &launch, &named, tseed, tms, ttr, &mut |m| say(m)) {
         Ok(ss) => {
             for (&k, s) in todo.iter().zip(ss) {
                 let Some(s) = s else { continue };

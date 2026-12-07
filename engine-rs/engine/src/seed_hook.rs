@@ -63,7 +63,7 @@ pub fn strategy_starts(
     Err("this bxp is built without strategy seeds (cargo feature strategy-seeds, engine-rs/engine/src/seeds.rs)".into())
 }
 
-/// seeds::named_starts: a start for each (seed, strategy name) of a request (None: that strategy does not fit, or an
+/// seeds::named_starts: a start for each (seed, strategy name, its own variant if given) of a request (None: that strategy does not fit, or an
 /// unknown name); Err when this build has no seed source.
 #[allow(clippy::too_many_arguments)]
 #[cfg(feature = "strategy-seeds")]
@@ -73,14 +73,16 @@ pub fn named_starts(
     tiles: &Tiles,
     base: &[Bld],
     launch: &Launch,
-    named: &[(u32, String)],
+    named: &[(u32, String, Option<usize>)],
+    table_seed: Option<u32>,
     table_ms: f64,
     table_trials: usize,
     log: &mut dyn FnMut(String),
 ) -> Result<Vec<Option<SeedStartOut>>, String> {
     let mut kinds = Vec::new();
     let mut at = Vec::new();
-    for (k, (seed, name)) in named.iter().enumerate() {
+    let given: Vec<(u32, usize)> = named.iter().filter_map(|(seed, _, v)| v.map(|v| (*seed, v))).collect();
+    for (k, (seed, name, _)) in named.iter().enumerate() {
         match crate::seeds::strategy_named(name) {
             Some(s) => {
                 kinds.push((*seed, s));
@@ -89,7 +91,7 @@ pub fn named_starts(
             None => log(format!("seed {}: no strategy {:?} (hub, pocket, stone, table, zone); it starts from the request's start", seed, name)),
         }
     }
-    let ss = crate::seeds::named_starts(ctx, start, tiles, base, launch, &kinds, table_ms, table_trials, log);
+    let ss = crate::seeds::named_starts(ctx, start, tiles, base, launch, &kinds, &given, table_seed, table_ms, table_trials, log);
     let mut out: Vec<Option<SeedStartOut>> = vec![None; named.len()];
     for (k, s) in at.into_iter().zip(ss) {
         out[k] = s.map(|s| SeedStartOut { seed: s.seed, layout: s.layout, launch: s.launch, origin: s.origin });
@@ -106,7 +108,8 @@ pub fn named_starts(
     _tiles: &Tiles,
     _base: &[Bld],
     _launch: &Launch,
-    _named: &[(u32, String)],
+    _named: &[(u32, String, Option<usize>)],
+    _table_seed: Option<u32>,
     _table_ms: f64,
     _table_trials: usize,
     _log: &mut dyn FnMut(String),
