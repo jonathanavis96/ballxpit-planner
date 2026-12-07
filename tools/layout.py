@@ -3331,7 +3331,7 @@ def mixed_starts(seeds, known, start, tiles, launch, base=None, log=print):
 # Start kinds (Director, 4 Dec): every search records per kind of start its best and which kind won, and adds one line to a
 # tally kept across searches and benchmark towns (tools/start_tally.py reads it and names the kinds that never win).
 START_TALLY = os.environ.get("BXP_START_TALLY") or os.path.expanduser("~/.local/state/bxp/start-kinds.jsonl")
-START_KINDS = (("round 2: ", "round 2"), ("funnel", "funnel"), ("top block", "top block"), ("zoned", "zoned"), ("polished", "polish"), ("district", "district"),
+START_KINDS = (("elite ", "elite"), ("round 2: ", "round 2"), ("funnel", "funnel"), ("top block", "top block"), ("zoned", "zoned"), ("polished", "polish"), ("district", "district"),
                ("Iron Fortress", "fortress"), ("harvester-pack", "pack"), ("pack", "pack"), ("earlier plan", "earlier plan"),
                ("random", "fresh (random)"), ("strategy", "strategy"), ("the save", "current layout"))
 
@@ -3581,12 +3581,13 @@ def _retune_current(start, tiles, cur):
         return str(e) or type(e).__name__
 
 
-def known_plans(start, tiles, base, launch, specs, exclude=(), log=print, jobs=None, retune=True):
+def known_plans(start, tiles, base, launch, specs, exclude=(), log=print, jobs=None, retune=True, extra=()):
     """Every earlier plan that still fits this town, scored on this save: [{path, layout, launch, score, check}],
     best check score first. The save's own layout and launch is one of them (path 'current (save)'); with retune, the
-    current layout at its re-tuned launch too (else the caller adds it: start_retune / finish_retune)."""
+    current layout at its re-tuned launch too (else the caller adds it: start_retune / finish_retune). extra: more rows
+    {path, layout, launch, ...} to score alike (the elite archive's)."""
     cur = start_launch(launch, tiles)
-    rows = [{"path": "current (save)", "layout": [b.copy() for b in start], "launch": cur}]
+    rows = [{"path": "current (save)", "layout": [b.copy() for b in start], "launch": cur}] + [dict(r) for r in extra]
     t0 = time.time()
     jobs = jobs or os.cpu_count() or 1
     pool = None
@@ -3632,12 +3633,157 @@ def known_plans(start, tiles, base, launch, specs, exclude=(), log=print, jobs=N
             pool.terminate()
     log(f"earlier plans: {len(rows)} rows scored in {time.time() - t0:.1f}s on {jobs if pool else 1} process(es)")
     rows.sort(key=lambda r: (not r["ok"], -r["check"]))
-    log(f"earlier plans: {sum(not r['path'].startswith('current (save)') for r in rows)} fit this town, {len(skipped)} do not (other buildings or no room); "
+    log(f"earlier plans: {sum(not r['path'].startswith('current (save)') and 'elite_kind' not in r for r in rows)} fit this town, "
+        f"{len(skipped)} do not (other buildings or no room)" + (f"; {len(extra)} from the elite archive" if extra else "") + "; "
         f"scored on this save ({aim_mode()} aim; check = {CHECK_RUNS} harvests over the aim spread):")
     for r in rows[:8]:
         log(f"  {'OK ' if r['ok'] else 'NO '} check {r['check']:8.1f}  score {r['score']:8.1f}  sites unreached "
             f"{r['sites_unreached']}, pocket runs {r['trapped']}, dead tiles {r['n_dead']}  {r['path']}")
     return rows
+
+
+# ---------------------------------------------------------------- the elite archive (chainfast, director 7 Dec 16:3x)
+# The best layout of each kind of start, kept across searches (one small JSON per town), so a layout matured over tens of
+# thousands of moves is not rebuilt from scratch by every search: its entries go into the final pick as rows (scored on
+# this save like every row) and the best of them start some of the search's chains (ELITE["seeds"]). After the pick every
+# kind's best row on this save becomes that kind's entry. Read and written by timed searches only (--seconds); --iters
+# runs (benchmarks, tests, A/Bs) leave it alone unless --elite names a file, so they stay reproducible.
+ELITE = {"path": None, "seeds": None, "entries": [], "seeded": {}}
+ELITE_MAX = 8  # entries kept (one per kind, the best first)
+ELITE_MIN_OVERLAP = 0.8  # an entry whose built buildings are less than this share of the save's is another town's: skipped
+
+
+def elite_default_path():
+    """data/elite/<town>.json under the checkout (git-ignored): BXP_TOWN names the town, else "town" (his own)."""
+    town = re.sub(r"[^A-Za-z0-9_.-]+", "-", os.environ.get("BXP_TOWN") or "town")
+    return os.path.join(ROOT, "data", "elite", f"{town}.json")
+
+
+def elite_load(path):
+    try:
+        d = json.load(open(path))
+    except (OSError, ValueError):
+        return []
+    return [e for e in (d.get("entries") or []) if e.get("final") and e.get("kind")]
+
+
+def elite_repair(start, entry, tiles):
+    """An archive entry's layout on this town: (layout, None) or (None, reason). Like plan_layout, but a town that changed
+    since (a building bought, sold or upgraded) is repaired rather than refused: a building of this save the entry has
+    (same id and type) takes the entry's position when it fits; one it does not have, or whose position no longer fits,
+    keeps its spot in the save if free, else the first free one; the entry's buildings this save does not have are dropped."""
+    fin = {f["id"]: f for f in entry.get("final") or []}
+    built = [b for b in start if not b.planned]
+    same = sum(1 for b in built if b.id in fin and fin[b.id]["type"] == b.type and not fin[b.id].get("planned"))
+    if not built or same < ELITE_MIN_OVERLAP * len(built):
+        return None, f"another town ({same} of this save's {len(built)} buildings in it)"
+    L, loose, occ = [], [], set()
+    for b in start:
+        f = fin.get(b.id)
+        c = b.copy()
+        if f and f["type"] == b.type:
+            c.x, c.y, c.rot = f["pos"]
+            cs = c.cells()
+            if all(x in tiles and x not in occ for x in cs):
+                L.append(c)
+                occ |= set(cs)
+                continue
+        loose.append(b.copy())
+    for c in loose:  # keep its spot in the save if free, else the first free one
+        if not all(x in tiles and x not in occ for x in c.cells()):
+            p = place_free(L, tiles, c.type, c.id)
+            if p is None:
+                return None, f"no room for {c.name} #{c.id}"
+            c.x, c.y, c.rot = p.x, p.y, p.rot
+        L.append(c)
+        occ |= set(c.cells())
+    order = {b.id: i for i, b in enumerate(start)}
+    L.sort(key=lambda b: order[b.id])
+    probs = validate(L, tiles)
+    if probs:
+        return None, "does not fit: " + probs[0]
+    return L, f"{len(loose)} building(s) put back" if loose else None
+
+
+def elite_rows(start, tiles, launch, log=print):
+    """The archive's entries as earlier-plan rows {path, layout, launch, elite_kind} (not yet scored), best first."""
+    cur = start_launch(launch, tiles)
+    out = []
+    for e in ELITE["entries"]:
+        L, why = elite_repair(start, e, tiles)
+        if L is None:
+            log(f"elite archive: {e['kind']} ({e.get('value', 0):.1f} on {e.get('save_tag', '?')}) left out: {why}")
+            continue
+        pl = plan_launch(e, cur)
+        ln = start_launch(pl[:3], tiles) + tuple(pl[3:])  # (its staffing, when it still fits this save: plan_staff)
+        out.append({"path": f"elite {e['kind']} ({e.get('value', 0):.1f} on {e.get('save_tag', '?')}"
+                            + (f"; {why}" if why else "") + ")", "layout": L, "launch": ln, "elite_kind": e["kind"]})
+    return out
+
+
+def elite_value(r):
+    """What the archive ranks a row by, as the final pick does: the one exact run (or one-run score over the stocks), else
+    the check."""
+    if ONE_RUN["on"]:
+        v = r.get("one_run" if ONE_RUN["written"] else "launched")
+        if v is not None:
+            return v
+    return _pick_check(r)
+
+
+def elite_update(rows, tiles, log=print):
+    """After the final pick: every kind's best acceptable row on this save (this search's rows and the archive's own,
+    scored alike) becomes that kind's entry; the best ELITE_MAX kinds are kept. Writes ELITE["path"]."""
+    best = {}
+    for r in rows:
+        k = r.get("lineage")
+        if not k or not r.get("ok") or launch_red(r, tiles):
+            continue
+        v = elite_value(r)
+        if v is None or not math.isfinite(v):
+            continue
+        if k not in best or v > best[k][0]:
+            best[k] = (v, r)
+    if not best:
+        return
+    tag = os.path.basename(os.path.dirname(os.path.abspath(SAVE_PATH))) + "/" + os.path.basename(SAVE_PATH) if SAVE_PATH else "?"
+    entries = []
+    for k, (v, r) in sorted(best.items(), key=lambda kv: -kv[1][0])[:ELITE_MAX]:
+        ln = full_launch(r["launch"])
+        staffing = {**{str(bid): c for bid, c in worker_map(SAVE).items()},
+                    **{str(bid): c for bid, c in launch_staff(r["launch"])}}
+        entries.append({"kind": k, "value": v, "label": r.get("label", ""), "save_tag": tag, "aim_mode": aim_mode(),
+                        "frame_dt": FRAME.get("dt"), "updated": time.strftime("%Y-%m-%d %H:%M:%S"),
+                        "final": [{"id": b.id, "type": b.type, "pos": [b.x, b.y, b.rot], "planned": bool(b.planned)}
+                                  for b in r["layout"]],
+                        "launch_exact": {"x_world": ln[0], "aim": list(ln[1]), "order": list(ln[2] or ())},
+                        "staffing": {k_: c for k_, c in staffing.items() if c}})
+    import tempfile
+    d = os.path.dirname(ELITE["path"])
+    os.makedirs(d, exist_ok=True)
+    # a temp file of its own (two searches of one town at once never write into each other's), then one rename
+    fd, tmp = tempfile.mkstemp(prefix=".elite-", suffix=".tmp", dir=d)
+    try:
+        with os.fdopen(fd, "w") as fh:
+            json.dump({"version": 1, "entries": entries}, fh)
+        os.replace(tmp, ELITE["path"])
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+    log(f"elite archive ({paths.rel(ELITE['path'], ROOT)}): " + ", ".join(f"{e['kind']} {e['value']:.1f}" for e in entries))
+
+
+def elite_seed_plan(seeds, plan, aims):
+    """{seed: archive row index}: the archive's best entries (rows from elite_rows, best first) take over the zoned seeds
+    (the rebuilds that need the most maturing; 7 Dec, his save at 172 Hz: zoned chains ended at 88,800-90,200 at 12,000
+    moves and never gave the pick, while the top-block seed's wedge pocket gave it, so funnel and top block keep their
+    own starts), at most ELITE["seeds"] of them, never a hand-aim seed."""
+    n = ELITE["seeds"]
+    if n is None:
+        n = len(seeds) // 2
+    cand = [sd for sd, q in zip(seeds, plan) if q["kind"] == "zone" and sd not in aims]
+    return {sd: i for i, sd in enumerate(cand[:n])}
 
 
 def site_rows(L, hv, M):
@@ -5211,6 +5357,15 @@ def main():
                          "quick (every seed: a third of the budget, then restarts from the best layouts; measured, no "
                          "gain), off (one round), auto (default: long for a time budget of %d s or more, else one round). "
                          "Any of --short-clock, --bp-until and --pocket-seeds all switches rounds off" % ROUNDS_LONG_SECONDS)
+    ap.add_argument("--elite", default="auto", metavar="PATH|auto|off",
+                    help="the elite archive (ELITE: every kind of start's best layout, kept across searches; its entries are "
+                         "final-pick rows and start some seeds): auto (default) = data/elite/<BXP_TOWN or town>.json for a "
+                         "timed search, none for an --iters or --bench run; a PATH uses (and updates) that file for any run; off")
+    ap.add_argument("--elite-seeds", type=int, default=None, metavar="N",
+                    help="with the elite archive: how many seeds that rebuild the town start from its best entries instead "
+                         "(default half the seeds)")
+    ap.add_argument("--elite-read-only", action="store_true",
+                    help="use the elite archive's entries but do not update the file (A/B runs from a frozen archive)")
     ap.add_argument("--bp-until", type=float, default=1.0, metavar="F",
                     help="early build points: every second seed's search counts only the build points given in the first F "
                          "of the harvest clock (0-1; engine-rs bp_until, one-run scoring only); the harvest, its resources "
@@ -5425,8 +5580,19 @@ def main():
     if not a.bench and (a.seconds > 0 or a.iters):
         # always (3 Dec: a run without --known took the best raw score, unassessed: 6 of 12 runs trapped a worker):
         # the save's own layout is a row even with no earlier plan, so the final pick (rules, pockets, repair) runs
+        # the elite archive (ELITE): a timed search's own file by default; an --iters run only with --elite PATH
+        ELITE.update(path=None, entries=[], seeded={}, seeds=a.elite_seeds)
+        if a.elite not in ("off", "auto"):
+            ELITE["path"] = os.path.abspath(a.elite)
+        elif a.elite == "auto" and not a.iters:
+            ELITE["path"] = elite_default_path()
+        ELITE["entries"] = elite_load(ELITE["path"]) if ELITE["path"] else []
+        erows = elite_rows(start, tiles, launch, log=lambda m: print(m, flush=True)) if ELITE["entries"] else []
+        if ELITE["path"]:
+            print(f"elite archive: {paths.rel(ELITE['path'], ROOT)}: {len(ELITE['entries'])} entries, {len(erows)} fit this "
+                  f"town" + (" (read only)" if a.elite_read_only else ""), flush=True)
         known = known_plans(start, tiles, base, launch, a.known, exclude=[a.out], jobs=a.pick_jobs or None,
-                            retune=False)
+                            retune=False, extra=erows)
         stage_time(f"earlier plans ({len(known)} fit)")
     if a.seconds <= 0 and not a.iters:
         best, best_s = [b.copy() for b in start], total_score(start, tiles, base, launch)[0]
@@ -5473,6 +5639,18 @@ def main():
                 mix[sd] = (start, cur, "the save")
             if kind not in named or STRATEGY_SEEDS:
                 starts[sd] = (mix[sd][0], mix[sd][1])
+        # the elite archive's best entries take over some of the seeds that rebuild the town (elite_seed_plan)
+        erows_ok = sorted((r for r in (known or []) if "elite_kind" in r), key=lambda r: -elite_value(r))
+        if erows_ok:
+            for sd, i in elite_seed_plan(seeds, plan, aims).items():
+                if i >= len(erows_ok):
+                    break
+                r = erows_ok[i]
+                for d in (HUB_SEEDS, ZONE_SEEDS, POLISH_SEEDS):
+                    d.pop(sd, None)
+                mix[sd] = ([b.copy() for b in r["layout"]], r["launch"], f"elite {r['elite_kind']}: {r['path']}")
+                starts[sd] = (mix[sd][0], mix[sd][1])
+                ELITE["seeded"][sd] = r["elite_kind"]
         if HUB_SEEDS and not rust_caps().get("named_seeds"):
             raise SystemExit("NO PLAN: this bxp has no named seeds (caps named_seeds): rebuild it (tools/build_engine.sh)")
         if ONE_RUN["on"]:
@@ -5520,7 +5698,8 @@ def main():
             search_s = max(10.0, a.seconds - (t_wall - _STAGE["t0"]) - (slack or SCREEN_RESERVE) - REPORT_RESERVE)
             print(f"search: {search_s:.1f}s of the {a.seconds:g} s budget ({t_wall - _STAGE['t0']:.1f} s before it, "
                   f"{slack:g} s for the screen and {REPORT_RESERVE:g} s for the reports after it)", flush=True)
-        rebuild = [sd for sd, q in zip(seeds, plan) if q["kind"] in ("zone", "funnel", "topfree") and not q["hand"]]
+        rebuild = [sd for sd, q in zip(seeds, plan) if q["kind"] in ("zone", "funnel", "topfree") and not q["hand"]
+                   and sd not in ELITE["seeded"]]
         # (auto goes by the budget asked for, a.seconds: the search's own share is some seconds less)
         preset = rounds_preset(a.seconds, a.iters or None, seeds, rebuild, aims) if known else None
         if preset:
@@ -5565,6 +5744,9 @@ def main():
                 for r in scr:
                     r["label"] = f"seed {sd} (from {origin}): score {r['score']:.1f}"
                     r["start_kind"] = start_kind(origin)
+                    # the archive's kind: an elite seed carries on its entry's kind, a round-2 seed (sd >= ROUND_SEED)
+                    # is "round 2", every other seed its start's kind
+                    r["lineage"] = ELITE["seeded"].get(sd) or r["start_kind"]
                 rows += scr
                 # a start engine-rs builds (zoned, funnel, top block) is not mix[sd]'s: its own score is not known here
                 s0 = None if sd in ZONE_SEEDS and st.get("origin") else total_score(mix[sd][0], tiles, base, mix[sd][1])[0]
@@ -5585,7 +5767,8 @@ def main():
                       f"bests acceptable" + (f", best acceptable check {max(okc):.1f}" if okc else ""), flush=True)
             for r in known:
                 rows.append({**r, "label": f"earlier: {r['path']}",
-                             "start_kind": "current layout, unsearched" if r["path"].startswith("current (save)") else "earlier plan, unsearched"})
+                             "start_kind": "current layout, unsearched" if r["path"].startswith("current (save)") else "earlier plan, unsearched",
+                             **({"lineage": r["elite_kind"]} if "elite_kind" in r else {})})
             one_run_scores(rows, tiles, base)
             next_harvest_scores(rows, tiles, base)
             pick, acceptable = pick_final(rows, tiles)
@@ -5652,6 +5835,11 @@ def main():
                     rows = rows + [guard]
                 stage_time("staffing")
             write_candidates(rows, pick, a.out)
+            if ELITE["path"] and not a.elite_read_only:
+                try:  # (the archive is a help: a disk or permission error there never costs the plan)
+                    elite_update(rows, tiles, log=lambda m: print(m, flush=True))
+                except OSError as e:
+                    print(f"note: the elite archive was not updated ({e})", flush=True)
             one_run_net(pick, rows, tiles=tiles)
             start_kind_report(rows, pick, town=os.environ.get("BXP_TOWN"))
             INCOME.clear()

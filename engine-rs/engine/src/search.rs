@@ -439,6 +439,16 @@ pub fn now_ms() -> f64 {
     }
 }
 
+/// Whether swapping a and b leaves the town as it was, up to building ids: two resource tiles alike in type, level,
+/// state and rotation. Only resource tiles: a workstation's worker (Launch.staff, the save's WorkerChar) and a Gatherer's
+/// Hut's aim are kept by building id, so two alike Gold Mines, one staffed, are a different town after a swap (review of
+/// #347), and so is a scaffold's saved build progress (not skipped either). A tile's stock is kept by id too; such swaps
+/// change the score in under 1 % of cases (mltest).
+fn same_kind(gd: &GameData, a: &Bld, b: &Bld) -> bool {
+    a.ty == b.ty && a.lvl == b.lvl && a.state == b.state && a.planned == b.planned && a.rot == b.rot
+        && gd.roles(&a.ty).has_resource && !crate::economy::needs_bp(&a.state)
+}
+
 /// Simulated annealing from `start` over the owned `tiles`; `base` is the save's town (the "back home" move).
 #[allow(clippy::type_complexity)]
 pub fn anneal<'s>(
@@ -1458,6 +1468,12 @@ pub fn anneal<'s>(
             drop_(&mut owner, &cm, ai);
         } else {
             let bi = sbi.unwrap();
+            // two alike resource tiles (same_kind) swapped give the same town up to ids: never
+            // simulated (mltest, 7 Dec: 12-23 % of the harvest time went to them and none of the score gain). Like the
+            // other draws that cannot be tried (bi == ai, no fit), it still counts as a move
+            if same_kind(gd, &cur[ai], &cur[bi]) {
+                continue;
+            }
             let (ax, ay, arot) = (cur[ai].x, cur[ai].y, cur[ai].rot);
             let (bx, by, brot) = (cur[bi].x, cur[bi].y, cur[bi].rot);
             let mut found: Option<(i64, i64, std::rc::Rc<Vec<usize>>, std::rc::Rc<Vec<usize>>)> = None;
