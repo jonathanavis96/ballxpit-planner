@@ -60,7 +60,8 @@ impl HarvestModel {
 /// code, verified live 3 Dec 06:22). WorldTimeMgr.AddWorldSeconds clears DidHarvestToday once WorldTime -
 /// LastHarvestWorldTime >= this (checked every second in town); BuildingMgr.OnSaveLoaded credits the gap g = min(real
 /// seconds since the save, 86400) of world time on load in 125 steps of max(1, g / 125) s, at most g (helper/harvest.py
-/// idle_credit: 244 s earn 125 s), and runs the same check; OnWorkersClicked tests only that bool and
+/// idle_credit: 244 s earn 125 s), or whole from 7,500 s with a Worker's Guild (towntick::idle_harvest_pass), and runs
+/// the same check; OnWorkersClicked tests only that bool and
 /// PassDay has no call site, so there is no per-day cap. Offline time therefore never banks more than one harvest.
 pub const HARVEST_REFRESH_SECS: f64 = 600.0;
 

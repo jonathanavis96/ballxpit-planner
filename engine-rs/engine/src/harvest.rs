@@ -1235,17 +1235,46 @@ pub fn pack(field: &Field, crew: &[Worker], stock: Option<&Stock>, clock_extra: 
             p.w_off[(gy * gw + gx + 1) as usize] = p.w_idx.len();
         }
     }
+    let clock_sum = set_crew(&mut p, crew, speed_mult);
+    p.clock0 = BASE_CLOCK + clock_extra + clock_sum;
+    if field.clock_scale != 1.0 {
+        p.clock0 *= field.clock_scale;
+    }
+    if field.bp_until < 1.0 {
+        // early build points (Field.bp_until): the points of this run's first bp_until x clock0 seconds count
+        p.bp_cut = field.bp_until * p.clock0;
+    }
+    p
+}
+
+/// pack()'s crew part: the per-worker arrays, the town's speed multiplier and the character list of `crew` (sized to it,
+/// so a pack's crew can be swapped: a Gatherer's Hut's mini pack from a harvest's pack, gatherer::mini_pack_from).
+/// Returns the crew's clock seconds (CLOCK_PER_WORKER + each worker's bonus), for clock0.
+pub fn set_crew(p: &mut Pack, crew: &[Worker], speed_mult: f64) -> f64 {
+    let nw = crew.len();
+    p.nw = nw;
+    p.town_mult = speed_mult;
+    p.chars = crew.iter().map(|w| w.ch.clone()).collect();
+    p.w_speed = vec![0.0; nw];
+    p.w_mult = vec![0.0; nw];
+    p.w_pick = vec![0.0; nw];
+    p.w_fast = vec![0; nw * 5];
+    p.w_mast = vec![0; nw * 5];
+    p.w_build = vec![0; nw];
+    p.w_pierce = vec![0; nw * 5];
+    p.w_pierceb = vec![0; nw];
+    let exact_f32 = p.exact32;
     let mut clock_sum = 0.0;
     for (q, w) in crew.iter().enumerate() {
         let up = &w.upg;
         let g = |k: &str| up.get(k).copied().unwrap_or(0.0);
-        p.w_speed[q] = if field.exact_f32 {
+        p.w_speed[q] = if exact_f32 {
             launch_speed32(speed_mult, w.speed_mult)
         } else {
             BASE_SPEED * speed_mult * w.speed_mult
         };
         p.w_mult[q] = w.speed_mult;
-        p.w_pick[q] = w.pickup + if field.exact_f32 { PICKUP_SKIN } else { 0.0 };
+        p.w_pick[q] = w.pickup + if exact_f32 { PICKUP_SKIN } else { 0.0 };
         for c in 1..=4 {
             let f = faster(c);
             let fb = hu_bonus(f, g(f));
@@ -1258,15 +1287,7 @@ pub fn pack(field: &Field, crew: &[Worker], stock: Option<&Stock>, clock_extra: 
         p.w_pierceb[q] = (g("kPierceBuildings") != 0.0) as i32;
         clock_sum += CLOCK_PER_WORKER + w.clock_bonus;
     }
-    p.clock0 = BASE_CLOCK + clock_extra + clock_sum;
-    if field.clock_scale != 1.0 {
-        p.clock0 *= field.clock_scale;
-    }
-    if field.bp_until < 1.0 {
-        // early build points (Field.bp_until): the points of this run's first bp_until x clock0 seconds count
-        p.bp_cut = field.bp_until * p.clock0;
-    }
-    p
+    clock_sum
 }
 
 /// JS Math.min of two numbers (NaN when either is NaN).

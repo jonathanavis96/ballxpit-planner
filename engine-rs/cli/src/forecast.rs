@@ -211,7 +211,9 @@ pub fn cmd_forecast(args: &[String]) -> i32 {
     // the splits a run may draw: only what the game can credit (towntick::creditable: under 125 s, or whole 125-call
     // steps), the given split always among them. 5 Dec 23:52 (n-20261205-2352): the two-clock range 4835-4888 holds one,
     // 4875 (125 x 39), the game's own; drawing every second of it moved the workers' path (wood 1098-1218 for 1180).
-    let offs: Vec<i64> = (off_lo..=off_hi).filter(|&o| o == offline || towntick::creditable(o)).collect();
+    // With a Worker's Guild a gap from 7,500 s is credited whole (towntick::creditable_in, the idle-harvest pass).
+    let guild = plan.idle_scale > 0.0;
+    let offs: Vec<i64> = (off_lo..=off_hi).filter(|&o| o == offline || towntick::creditable_in(o, guild)).collect();
     let given = offs.iter().position(|&o| o == offline).expect("the given offline split is in its range");
     // one Pack per offline split (the stock and timers at the launch differ); [given] is the given split
     let mut packs: Vec<hs::Pack> = Vec::new();

@@ -3,6 +3,7 @@ import { batch, computed, effect, signal } from '@preact/signals';
 import { engine } from './engine';
 import { setNativeSearch } from './engine/local';
 import type { AimMode, EconInfo, Evaluation, LaunchExact, Layout, MapInfo, PlannedBuilding, Plan, PlayerGoal, SearchOpts, SearchProgress, SearchResult, StaffPlan, Town, WorldLaunch } from './engine';
+import type { ScoredRate } from './engine/types';
 import { HARVEST_NOW, HelperError, helperBase, mockHelper, pairHelper, readPairLink, realHelper, updateNews, type HarvestOptions, type Helper, type HelperStatus, type Job } from './helper/client';
 import { localNetworkState, offlineMessage, type LocalNetworkState } from './lib/localNetwork';
 import { FAST_HZ, fixedFrameDt, measureRefreshRate, snapRate } from './lib/framerate';
@@ -294,6 +295,30 @@ export function proposalLaunch(p: SearchResult): TunedLaunch | null {
     ...staffPlanOf(p.staffing ? p : p.evaluation.sim) };
 }
 
+/** The rate the search scores at right now (simFps): the Fast harvest's 25 Hz, the exact rate the helper fixes, or the
+ *  player's. Null when none is known yet (the engine's own default). */
+export function scoredRateNow(): ScoredRate | null {
+  const f = simFps.value;
+  return f ? { fps: f.fps, ...(f.dt ? { dt: f.dt } : {}), fast: f.from === 'fast' } : null;
+}
+/** One short phrase for a rate: "25 Hz, the Fast harvest's rate" or "172 Hz, the exact rate your harvests run at". */
+export function rateText(r: ScoredRate): string {
+  if (r.fast) return `${FAST_HZ} Hz, the Fast harvest's rate`;
+  return `${Math.round(r.fps)} Hz${r.dt ? ', the exact rate your harvests run at' : ', your frame rate'}`;
+}
+/** The rate in a few words: "25 Hz (Fast harvest)" or "172 Hz". */
+export function rateShort(r: ScoredRate): string {
+  return r.fast ? `${FAST_HZ} Hz (Fast harvest)` : `${Math.round(r.fps)} Hz`;
+}
+/** The rate a result was scored at, when the search would score at another one now (the Fast harvest switched since):
+ *  its numbers are for harvests that will not run that way (trapdrop, 7 Dec). Null when they match or either is unknown. */
+export function staleRate(p: SearchResult | null): { then: ScoredRate; now: ScoredRate } | null {
+  const then = p?.scoredAt, now = scoredRateNow();
+  if (!then || !now) return null;
+  const same = then.fast === now.fast && (then.dt && now.dt ? Math.abs(then.dt - now.dt) < 1e-9 : Math.round(then.fps) === Math.round(now.fps));
+  return same ? null : { then, now };
+}
+
 let searchRun: AbortController | null = null;
 /** A search is running (or the best layout of a stopped one is being scored), whatever sheet is open. */
 export const searching = signal(false);
@@ -313,12 +338,14 @@ export async function runSearch(opts: SearchOpts, onProgress: (p: SearchProgress
   launchAt.value = launchSecsOf(town.value?.saved);
   opts = { ...opts, launchSecs: undefined, ...launchSecsOpt(opts.aim) };
   const keeper = demo.value ? null : foundKeeper(originalSha1, opts);
+  const scoredAt = scoredRateNow();
   try {
-    const res = await engine.search(layout.value, planned.value, opts, (p) => {
+    const found = await engine.search(layout.value, planned.value, opts, (p) => {
       if (searchRun !== ac) return; // dropped: another save or another search
       keeper?.progress(p);
       onProgress(p);
     }, ac.signal);
+    const res: SearchResult = scoredAt ? { ...found, scoredAt } : found;
     if (searchRun !== ac || (ac.signal.aborted && ac.signal.reason !== KEEP_BEST)) return null;
     keeper?.result(res);
     showResult(res);

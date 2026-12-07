@@ -2342,6 +2342,21 @@ class IdleCreditTests(unittest.TestCase):
         self.assertEqual([hv.idle_credit(g) for g in (-5, 0, 41, 124, 125, 244, 250, 300, 100000)],
                          [0, 0, 41, 124, 125, 125, 250, 250, 86375])
 
+    def test_idle_credit_long_gap_with_guild(self):
+        """From 7500 s with a built Worker's Guild the load runs its idle-harvest pass and credits the whole gap (7 Dec
+        12:56: Earning 43997 seconds, WorldTime +43997, where the 125 steps give 43875)."""
+        from . import harvest as hv
+        self.assertEqual([hv.idle_credit(g, True) for g in (300, 7499, 7500, 43997, 100000)],
+                         [250, 7375, 7500, 43997, 86400])
+        self.assertEqual(hv.idle_credit(43997), 43875)
+        guild = {"Buildings": {"$array": [{"Type": 78, "CurState": 0}, {"Type": hv.IDLE_MANAGEMENT, "CurState": 0}]}}
+        scaffold = {"Buildings": {"$array": [{"Type": hv.IDLE_MANAGEMENT, "CurState": hv.SCAFFOLD}]}}
+        self.assertTrue(hv.has_guild(guild))
+        self.assertFalse(hv.has_guild(scaffold) or hv.has_guild({}) or hv.has_guild(None))
+        before = dict(guild, WorldTime=0, SecondsSince2040=1000)
+        self.assertEqual(hv.forecast_secs(before, {"LastHarvestWorldTime": 44006}, 0, None, earning=43997)[1], 43997.0)
+        self.assertEqual(hv.offline_range(44006, 43997, False, True), [43994, 44000])
+
     def test_forecast_offline_is_the_credit(self):
         import datetime
         from . import harvest as hv

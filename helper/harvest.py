@@ -1439,7 +1439,8 @@ def _run(game, job, plan, o):
     secs, offline, timing = forecast_secs(s0["root"], s1["root"], secs_before, reload_at,
                                           job.result.get("load_earning_secs"))
     fc = _forecast(job, data_before, (s1["x"], tuple(s1["aim"])), s0["order"], secs, offline, timing,
-                   offline_range(secs, offline, job.result.get("load_earning_secs") is not None or reload_at is None),
+                   offline_range(secs, offline, job.result.get("load_earning_secs") is not None or reload_at is None,
+                                 has_guild(s0["root"])),
                    new, job.result.get("load_earning_secs") is not None)
     job.ok("save after the harvest", f"the game recorded x {s1['x']:.4f} ({dx:+.3f} tile), {s1['angle']:.3f} "
                                      f"degrees ({da:+.3f} from the plan"
@@ -2199,17 +2200,30 @@ def _num(v):
 IDLE_STEPS = 125         # BuildingMgr.OnSaveLoaded: at most 125 AddWorldSeconds(max(1, gap // 125)) steps
 IDLE_CAP = 86400        # the gap is capped at one day
 IDLE_LONG = 7500        # from this gap, with an Idle Management building, the load runs its own idle-harvest pass
+IDLE_MANAGEMENT = 31    # BuildingType.kIdleManagement (the Worker's Guild)
+SCAFFOLD = 1            # BuildingInst.CurState kScaffold
 
 
-def idle_credit(gap):
+def has_guild(root):
+    """Whether the save (its decoded root) holds a built Worker's Guild: BuildingMgr.OnSaveLoaded's idleScale is then
+    above 0 (a scaffold does not count)."""
+    b = (root or {}).get("Buildings")
+    b = b.get("$array", []) if isinstance(b, dict) else (b or [])
+    return any(isinstance(x, dict) and x.get("Type") == IDLE_MANAGEMENT and x.get("CurState") != SCAFFOLD for x in b)
+
+
+def idle_credit(gap, guild=False):
     """The world seconds a load credits for `gap` real seconds since the save (Player.log "Earning <gap> seconds"):
     BuildingMgr.OnSaveLoaded adds at most 125 steps of max(1, gap // 125) s, so 244 s earn 125 s and 300 s earn 250 s.
     Each step is WorldTimeMgr.AddWorldSeconds(step, isIdle=True): WorldTime and resource tiles get all of it, other
-    buildings get step x (100 - Idle Management bonus) / 100, nothing without Idle Management. (From 7500 s with an
-    Idle Management building the load computes idle harvests instead: not modelled.)"""
+    buildings get step x (100 - Idle Management bonus) / 100, nothing without Idle Management. From 7500 s with an
+    Idle Management building (`guild`) the load runs its idle-harvest pass instead, which adds the whole gap to
+    WorldTime (engine-rs towntick.rs idle_harvest_pass; 7 Dec 12:56: Earning 43997 seconds, credited 43997)."""
     gap = int(min(max(0, gap), IDLE_CAP))
     if gap <= 0:
         return 0
+    if guild and gap >= IDLE_LONG:
+        return gap
     step = max(1, gap // IDLE_STEPS)
     return min(gap, step * IDLE_STEPS)
 
@@ -2230,14 +2244,15 @@ def forecast_secs(root_before, root_after, wall_secs, reload_at=None, earning=No
         secs, how = max(0.0, float(wall_secs)), "wall clock from reading the save to the launch"
     offline = 0.0
     s2040 = _num(root_before.get("SecondsSince2040"))
+    guild = has_guild(root_before)
     if earning is not None:
-        offline = min(float(idle_credit(earning)), secs)
+        offline = min(float(idle_credit(earning, guild)), secs)
         how += (f"; {offline:.0f} s of it offline (the game's Player.log: Earning {earning} seconds, credited as "
                 f"BuildingMgr.OnSaveLoaded does)")
     elif reload_at is not None and s2040 is not None:
         gap = (reload_at - datetime.datetime(2040, 1, 1)).total_seconds() + GAME_CLOCK_AHEAD - s2040
         if -120 <= gap <= 86400:
-            offline = min(float(idle_credit(gap)), secs)
+            offline = min(float(idle_credit(gap, guild)), secs)
             how += (f"; {offline:.0f} s of it offline (the reload: {max(0.0, gap):.0f} s since the save's own timestamp, "
                     f"credited as BuildingMgr.OnSaveLoaded does)")
     return secs, offline, how
@@ -2344,15 +2359,16 @@ def _too_few_dots(d):
 OFFLINE_ESTIMATE_ERR = 3
 
 
-def offline_range(secs, offline, known):
+def offline_range(secs, offline, known, guild=False):
     """None when the offline seconds are known (the game's own Earning line, or no reload); else [lo, hi] around the
     two-clock estimate, kept within the town seconds: bxp forecast then draws each run's split from it, and a harvester
     or regrowth that hangs on it is no longer called exact (3 Dec 08:55: Lumberyard #29 fired at +20.9 s in the game,
     a few town seconds after the forecast's estimate let it). A long gap is credited in steps of gap // 125 s
-    (idle_credit), so the range is at least one step."""
+    (idle_credit), so the range is at least one step; with a Worker's Guild a gap from IDLE_LONG is credited whole."""
     if known:
         return None
-    err = max(OFFLINE_ESTIMATE_ERR, int(offline) // 125 + 1)
+    long_ = guild and offline >= IDLE_LONG
+    err = OFFLINE_ESTIMATE_ERR if long_ else max(OFFLINE_ESTIMATE_ERR, int(offline) // 125 + 1)
     return [max(0, int(offline) - err), min(int(secs), int(offline) + err)]
 
 

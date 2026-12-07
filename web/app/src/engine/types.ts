@@ -459,7 +459,13 @@ export interface SearchResult extends StaffPlan {
   /** what the layout leaves unbuilt by its check (engine-rs keep.rs): build sites never reached, character unlocks not
    *  finished in one harvest; the result and Apply say so in one line (leavesLine) */
   leaves?: Leaves;
+  /** the frame rate its harvests were simulated at (state.ts scoredRateNow, at the search's start): a result scored at
+   *  25 Hz (Fast harvest) and shown after the switch went off, or the other way round, says so (trapdrop, 7 Dec) */
+  scoredAt?: ScoredRate;
 }
+
+/** The rate a search simulated its harvests at: the Fast harvest's 25 Hz, else the fixed exact rate, else the player's. */
+export interface ScoredRate { fps: number; dt?: number; fast: boolean }
 
 /** Build sites a layout's check leaves unreached and character unlocks it leaves unfinished, by building name. */
 export interface Leaves { sites: string[]; unlocks: string[] }

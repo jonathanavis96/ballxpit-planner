@@ -82,7 +82,7 @@ def make_parser():
     ap.add_argument("--no-relaunch", action="store_true", help="buy: leave the game closed after the write")
     ap.add_argument("--no-trim", action="store_true", help="harvest/now: keep only the untrimmed recording")
     ap.add_argument("--no-downloads", action="store_true", help="harvest/now: do not copy the trimmed recording to "
-                                                                "Downloads (both PCs, ~/bin/to-downloads)")
+                                                                "Downloads (the game PC's, ~/bin/to-downloads --gamepc-only)")
     ap.add_argument("--no-agent", action="store_true", help="harvest/now: one ssh per call (the old path)")
     ap.add_argument("--search", action="store_true", help="now: search a layout on the saved town first")
     ap.add_argument("--force", nargs="?", const=True, default=False, type=_force_arg, metavar="RULE[,RULE]",

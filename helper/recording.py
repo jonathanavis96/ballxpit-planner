@@ -92,21 +92,34 @@ def window_from_freeze(src, ffmpeg=None, pad=PAD):
     return max(0.0, launch - pad), end + pad
 
 
+SMALL_W = 1280  # the trimmed copy's width at most (7 Dec: 25 MB instead of 515 MB for a 95 s harvest)
+SMALL_X264 = "-c:v libx264 -preset veryfast -crf 28 -pix_fmt yuv420p"
+SMALL_MF = "-c:v h264_mf -rate_control quality -quality 50 -pix_fmt nv12"   # the helper's own ffmpeg has no libx264
+
+
 def trim(src, dst, a, b, ffmpeg=None):
-    """Cut [a, b] seconds of src into dst without re-encoding (it starts at the keyframe at or before a)."""
+    """Cut [a, b] seconds of src into dst, scaled to at most SMALL_W wide (the full recording stays as it was).
+    Falls back to a cut without re-encoding (from the keyframe at or before a) when the encoder will not run."""
     flags = {"creationflags": 0x08000000} if sys.platform == "win32" else {}   # CREATE_NO_WINDOW: no console flashes up
-    subprocess.run([ffmpeg or ffmpeg_here(), "-y", "-loglevel", "error", "-ss", f"{a:.3f}", "-i", src, "-t", f"{b - a:.3f}", "-c",
-                    "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", dst], check=True,
-                   capture_output=True, timeout=300, **flags)
+    ff = ffmpeg or ffmpeg_here()
+    venc = SMALL_MF if (own_ffmpeg() and ff == own_ffmpeg()) else SMALL_X264
+    head = [ff, "-y", "-loglevel", "error", "-ss", f"{a:.3f}", "-i", src, "-t", f"{b - a:.3f}"]
+    tail = ["-avoid_negative_ts", "make_zero", "-movflags", "+faststart", dst]
+    try:
+        subprocess.run(head + ["-an", "-vf", f"scale='min({SMALL_W},iw)':-2"] + venc.split() + tail, check=True,
+                       capture_output=True, timeout=600, **flags)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        subprocess.run(head + ["-c", "copy"] + tail, check=True, capture_output=True, timeout=300, **flags)
     return dst
 
 
 def to_downloads(path):
-    """~/bin/to-downloads (both PCs' Downloads); returns its output, or None when the script is not here."""
+    """~/bin/to-downloads, the game PC's Downloads only (7 Dec: harvest videos on the game PC only); returns its
+    output, or None when the script is not here."""
     exe = shutil.which("to-downloads") or os.path.expanduser("~/bin/to-downloads")
     if not os.path.exists(exe):
         return None
-    r = subprocess.run([exe, path], capture_output=True, text=True, timeout=600)
+    r = subprocess.run([exe, "--gamepc-only", path], capture_output=True, text=True, timeout=600)
     return (r.stdout + r.stderr).strip()
 
 

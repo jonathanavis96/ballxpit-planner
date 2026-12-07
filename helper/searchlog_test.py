@@ -1,0 +1,77 @@
+"""helper/searchlog.py: the page's pick rule, the moves, and the one capped file.  python3 -m unittest helper.searchlog_test"""
+import json
+import os
+import tempfile
+import unittest
+
+from . import searchlog
+
+
+def res(check, nxt=None, rank01=(0, 0)):
+    r = {"rank": [rank01[0], rank01[1], -check], "score": {"total": check}}
+    if nxt is not None:
+        r["nextMean"] = nxt
+    return r
+
+
+class PickRule(unittest.TestCase):
+    """web/app/src/engine/nearTie.ts pickKeys / pickIndex, the rule the page picks by."""
+
+    def test_best_check(self):
+        self.assertEqual(searchlog.pick_index([res(100), res(120), res(90)]), 1)
+
+    def test_build_first_beats_any_check(self):
+        self.assertEqual(searchlog.pick_index([res(500, rank01=(1, 0)), res(100)]), 1)
+
+    def test_near_tie_goes_to_the_next_harvests(self):
+        # 1000 and 996 are within 0.5 %: the better next harvests win
+        self.assertEqual(searchlog.pick_index([res(1000, nxt=10), res(996, nxt=20), res(900, nxt=99)]), 1)
+
+    def test_none_answered(self):
+        self.assertIsNone(searchlog.pick_index([None, None]))
+        self.assertEqual(searchlog.pick_index([None, res(1)]), 1)
+
+
+class Moves(unittest.TestCase):
+    def test_only_what_moves(self):
+        town = {"buildings": [{"id": 1, "x": 0, "y": 0, "rotation": 4}, {"id": 2, "x": 3, "y": 3, "rotation": 1}]}
+        r = {"layout": {"1": {"x": 0, "y": 0, "rot": 0}, "2": {"x": 4, "y": 3, "rot": 1}}}
+        self.assertEqual(searchlog.moves_of(town, r), {"2": [4, 3, 1]})
+
+
+class OneCappedFile(unittest.TestCase):
+    def test_last_lines_kept(self):
+        d = tempfile.mkdtemp()
+        for k in range(searchlog.LINES_KEPT + 7):
+            p = searchlog.append(d, {"n": k})
+        with open(p) as f:
+            lines = [json.loads(x) for x in f]
+        self.assertEqual([x["n"] for x in lines], list(range(7, searchlog.LINES_KEPT + 7)))
+        self.assertEqual(os.listdir(d), ["searches.jsonl"])
+
+    def test_under_max_bytes(self):
+        d = tempfile.mkdtemp()
+        big = "x" * (searchlog.MAX_BYTES // 5)
+        for k in range(12):
+            p = searchlog.append(d, {"n": k, "pad": big})
+        self.assertLessEqual(os.path.getsize(p), searchlog.MAX_BYTES)
+        with open(p) as f:
+            self.assertEqual(json.loads(f.read().splitlines()[-1])["n"], 11)
+
+    def test_entry_of_a_real_shape(self):
+        town = {"buildings": [{"id": 309, "x": 27, "y": 0, "rotation": 1}]}
+        runs = [{"seed": 1, "aim": "scripted", "launchSecs": 180.0}, {"seed": 2}]
+        seeds = [{"result": dict(res(519299.5), seedOrigin="current layout", keptCurrent=True,
+                                 layout={"309": {"x": 27, "y": 0, "rot": 1}}), "current_rank": [0, 0, -519299.5]},
+                 {"result": dict(res(419850.2), seedOrigin="zoned", keptCurrent=False,
+                                 layout={"309": {"x": 31, "y": 0, "rot": 0}})}]
+        e = searchlog.entry(town, runs, seeds, started=0.0, now=120.0)
+        self.assertEqual(e["pick"]["seed"], 1)
+        self.assertEqual(e["pick"]["moves"], {})
+        self.assertEqual(e["current"], [0, 0, -519299.5])
+        self.assertEqual(e["seeds"][1]["from"], "zoned")
+        self.assertEqual(e["opts"], {"aim": "scripted", "launchSecs": 180.0})
+
+
+if __name__ == "__main__":
+    unittest.main()

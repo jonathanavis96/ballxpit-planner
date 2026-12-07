@@ -182,6 +182,22 @@ pub fn mini_pack(gd: &GameData, field: &Field, l: &[Bld], hi: usize, w: &Worker,
     p
 }
 
+/// mini_pack from `base`, a pack of the same layout and stage with any crew (the run cache's PackBuilder pack: no new
+/// Field per try): the same Pack as mini_pack(field of that layout) field by field, as pack() takes its crew part last
+/// (harvest::set_crew) and every other part from the field alone.
+pub fn mini_pack_from(gd: &GameData, base: &Pack, l: &[Bld], hi: usize, w: &Worker, speed_mult: f64, b0: &[i32]) -> Pack {
+    let mut p = base.clone();
+    crate::harvest::set_crew(&mut p, std::slice::from_ref(w), speed_mult);
+    p.tick = None;
+    p.clock0 = hut_timing(gd, l[hi].lvl).1;
+    p.bp_cut = f64::INFINITY;
+    p.ly = centre(gd, &l[hi]).1;
+    p.own = hi as i32;
+    p.mini = true;
+    p.b0 = b0.to_vec();
+    p
+}
+
 /// Per-run means of a hut's runs (hut_runs).
 #[derive(Clone, Debug, Default)]
 pub struct HutRuns {
@@ -279,13 +295,18 @@ pub struct Proxy {
 
 #[allow(clippy::too_many_arguments)]
 pub fn hut_proxy(gd: &GameData, field: &Field, l: &[Bld], hi: usize, w: &Worker, deg: f64, sp: &[StockParam], plan: HutPlan, speed_mult: f64) -> Proxy {
+    let p = mini_pack(gd, field, l, hi, w, speed_mult, &limits_b0(field));
+    hut_proxy_p(gd, field, l, hi, &p, deg, sp, plan)
+}
+
+/// hut_proxy on the hut's mini pack `p` (mini_pack or mini_pack_from): the same result.
+#[allow(clippy::too_many_arguments)]
+pub fn hut_proxy_p(gd: &GameData, field: &Field, l: &[Bld], hi: usize, p: &Pack, deg: f64, sp: &[StockParam], plan: HutPlan) -> Proxy {
     let rph = 3600.0 / hut_timing(gd, l[hi].lvl).0;
-    let b0 = limits_b0(field);
-    let p = mini_pack(gd, field, l, hi, w, speed_mult, &b0);
     let mut sc = RunScratch::default();
-    let r1 = hut_runs_p(gd, field, l, hi, &p, deg, sp, plan.proxy, plan.spec, 0, &mut sc);
+    let r1 = hut_runs_p(gd, field, l, hi, p, deg, sp, plan.proxy, plan.spec, 0, &mut sc);
     let sp2 = drained_params(sp, &r1, rph);
-    let r2 = hut_runs_p(gd, field, l, hi, &p, deg, &sp2, plan.proxy, plan.spec, 1, &mut sc);
+    let r2 = hut_runs_p(gd, field, l, hi, p, deg, &sp2, plan.proxy, plan.spec, 1, &mut sc);
     Proxy { rph, pass2: r2, sp: sp2 }
 }
 
@@ -560,6 +581,32 @@ pub fn proxies(ctx: &ScoreCtx, field: &Field, l: &[Bld], bmask: &[u32], sp: &[St
         out.push((hi, px));
     }
     (out, cur)
+}
+
+/// proxies for the run cache (reuse.rs): each hut's mini pack from `base`, the stage's pack of this layout
+/// (mini_pack_from), and `field` read only for what does not move with the buildings (n, res, effects' limits,
+/// expected). None when a hut has no direction while the save's values are known: best_aim then needs the layout's own
+/// Field (the caller scores that harvest through harvest_fn).
+#[allow(clippy::type_complexity)]
+pub fn proxies_on(ctx: &ScoreCtx, field: &Field, base: &Pack, l: &[Bld], bmask: &[u32], sp: &[StockParam], speed_mult: f64) -> Option<(Vec<(usize, Proxy)>, Vec<StockParam>)> {
+    let gd = &*ctx.gd;
+    let mut cur = sp.to_vec();
+    let mut out = Vec::new();
+    let plan = HutPlan::of(ctx);
+    let b0 = limits_b0(field);
+    for (hi, ch, deg) in huts_in(ctx, l, bmask) {
+        let deg = match deg {
+            Some(d) => d,
+            None if ctx.values_cache.borrow().is_some() => return None,
+            None => continue,
+        };
+        let w = worker_of(&ctx.town, &ch);
+        let p = mini_pack_from(gd, base, l, hi, &w, speed_mult, &b0);
+        let px = hut_proxy_p(gd, field, l, hi, &p, deg, &cur, plan);
+        cur = px.sp.clone();
+        out.push((hi, px));
+    }
+    Some((out, cur))
 }
 
 /// merge_huts: the main harvest's result with each hut's income added per harvest (a Gold Mine's budget shared: the

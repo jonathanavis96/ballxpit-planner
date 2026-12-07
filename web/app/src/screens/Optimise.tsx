@@ -17,7 +17,8 @@ import { useAsync } from '../lib/useAsync';
 import { forgetFound, type StoredFound } from '../lib/foundStore';
 import { groupSteps, stepReasons } from '../lib/steps';
 import { savePositions } from '../lib/saveCheck';
-import { aimMode, econ, evaluation, keptFound, lastResult, map, noReserve, proposal, proposalLaunch, reducedMotion, runSearch, saveLayout, scaffold, scoreOpts, optimiseTab, readyHelper, scoring, searching, searchScoreOpts, selected, showKeptFound, simFps, stopSearch, searchAgain, town } from '../state';
+import { aimMode, econ, evaluation, keptFound, lastResult, map, noReserve, proposal, proposalLaunch, rateShort, rateText, reducedMotion, runSearch, saveLayout, scaffold, scoredRateNow, scoreOpts, optimiseTab, readyHelper, scoring, searching, searchScoreOpts, selected, showKeptFound, simFps, staleRate, stopSearch, searchAgain, town } from '../state';
+import { FastHarvestSwitch } from '../components/FixedFrameSwitch';
 import { LaunchPanel } from '../components/Launch';
 import { ResultActions } from '../components/ResultActions';
 import { BuildingPicker } from '../components/BuildingPicker';
@@ -61,6 +62,18 @@ export function ScaffoldPicker() {
   );
 }
 
+/** The Fast harvest switch right before the search, and the rate the search scores at (the maintainer's idea, 7 Dec: a layout
+ *  scored at one rate and harvested at the other is not the layout it was scored as; trapdrop). */
+function SearchRate({ running }: { running: boolean }) {
+  const hp = readyHelper.value, r = scoredRateNow();
+  return (
+    <div class="field search-rate">
+      {hp && !running ? <FastHarvestSwitch h={hp} /> : null}
+      {r ? <p class="muted search-rate-line">This search scores every layout at <b>{rateText(r)}</b>.</p> : null}
+    </div>
+  );
+}
+
 function SearchForm({ running, run }: { running: boolean; run: () => void }) {
   const m = map.value!;
   const [pickTop, pickRest] = useMemo(() => pickOrder(town.value, m.plannable), [town.value, m.plannable]);
@@ -95,6 +108,7 @@ function SearchForm({ running, run }: { running: boolean; run: () => void }) {
           </ul>
         ) : null}
       </div>
+      <SearchRate running={running} />
       <div class="row">
         {/* while it runs, Stop sits on the live stats above */}
         <button type="submit" class="btn btn-primary btn-l search-go" disabled={running}><UIIcon name="bolt" /> {running ? 'Searching…' : `Search for ${timeLong(seconds.value)}`}</button>
@@ -429,6 +443,8 @@ export function Optimise() {
   const gain = saveEval.value ? townOf(pe.score) - townOf(pe.save) : null;
   const guide = repAfter.value ? aimGuide(repAfter.value) : null;
   const propLaunch = proposalLaunch(prop);
+  // the Fast harvest switched since the search: its own score is at the other rate (the strip's figures follow simFps)
+  const stale = staleRate(prop);
 
   return (
     <div class="proposal-view">
@@ -441,6 +457,13 @@ export function Optimise() {
             : gain != null && gain > 0.05 ? <>A better town: <span class="up">{signedScore(gain)}</span> {pe.econ ? 'gold equivalents an hour' : 'points'}</>
             : 'A better layout'}</h1>
           {townByAim.error || repAfter.error || repBefore.error ? <p class="error">{townByAim.error ?? repAfter.error ?? repBefore.error}</p> : null}
+          {stale ? (
+            <p class="warn-bar rate-stale" role="status">
+              This layout was scored at {rateShort(stale.then)}; your harvests now run at {rateShort(stale.now)}, so its numbers
+              may not hold.{' '}
+              <button type="button" class="btn btn-s" onClick={() => { searchAgain.value = true; }}>Search again at {Math.round(stale.now.fps)} Hz</button>
+            </p>
+          ) : null}
         </div>
         <ResultActions prop={prop} />
       </header>

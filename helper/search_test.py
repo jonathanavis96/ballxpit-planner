@@ -29,12 +29,17 @@ def watch():
     stop.set()
 threading.Thread(target=watch, daemon=True).start()
 t0, n = time.time(), 0
+print(json.dumps({"progress": {"iters": 0, "best": 0.0, "current": 0.0, "elapsedMs": 0.0, "phase": 1, "harvests": 0,
+                               "changed": [], "currentRank": [0, 0, -100.0], "start": {"layout": {}}}}), flush=True)
 while time.time() - t0 < o.get("seconds", 0.2) and not stop.is_set():
     n += 1
     print(json.dumps({"progress": {"iters": n, "best": float(n), "current": 0.0, "elapsedMs": 1.0, "phase": 1,
                                    "harvests": n, "changed": []}}), flush=True)
     time.sleep(0.02)
-print(json.dumps({"result": {"seed": o["seed"], "reports": n, "town": req["town"]["name"], "stopped": stop.is_set()}}), flush=True)
+print(json.dumps({"result": {"seed": o["seed"], "reports": n, "town": req["town"]["name"], "stopped": stop.is_set(),
+                             "rank": [0, 0, -100.0 - o["seed"]], "score": {"total": 1.0}, "seedOrigin": "zoned",
+                             "keptCurrent": False, "layout": {"7": {"x": o["seed"], "y": 0, "rot": 0}},
+                             "launchExact": {"x_world": 1.5, "aim": [0.0, 1.0]}}}), flush=True)
 ''' % sys.executable
 
 
@@ -49,7 +54,8 @@ class SearchTests(unittest.TestCase):
                   mock.patch.object(search, "available", lambda: True)):
             p.start()
             self.addCleanup(p.stop)
-        self.s = search.Searches()
+        self.logs = tempfile.mkdtemp()
+        self.s = search.Searches(log_dir=self.logs)
         self.addCleanup(self.s.stop_all)
 
     def wait(self, sid, n, since=None, limit=10.0):
@@ -72,7 +78,41 @@ class SearchTests(unittest.TestCase):
         for k, sd in enumerate(r["seeds"]):
             self.assertEqual(sd["result"]["town"], "t")
             # every report reaches the page once, in order, however the polls fall
-            self.assertEqual([p["iters"] for p in got[k]], list(range(1, sd["result"]["reports"] + 1)))
+            self.assertEqual([p["iters"] for p in got[k]], list(range(0, sd["result"]["reports"] + 1)))
+
+    def log_lines(self, n=1, limit=5.0):
+        p, t0 = os.path.join(self.logs, "searches.jsonl"), time.time()
+        while time.time() - t0 < limit:
+            if os.path.exists(p):
+                with open(p) as f:
+                    lines = [json.loads(x) for x in f if x.strip()]
+                if len(lines) >= n:
+                    return lines
+            time.sleep(0.05)
+        self.fail("no line in searches.jsonl")
+
+    def test_a_finished_search_is_logged_with_the_pages_pick(self):
+        town = {"name": "t", "buildings": [{"id": 7, "x": 1, "y": 0, "rotation": 0}]}
+        sid = self.s.start(town, [{"seed": 1, "seconds": 0.1, "aim": "scripted"}, {"seed": 2, "seconds": 0.1}])
+        self.wait(sid, 2)
+        e = self.log_lines()[0]
+        self.assertEqual(e["current"], [0, 0, -100.0])
+        self.assertEqual([r["seed"] for r in e["seeds"]], [1, 2])
+        self.assertEqual(e["opts"]["aim"], "scripted")
+        self.assertFalse(e["stopped"])
+        # seed 2's check is better (rank -102 < -101): the page takes it; its one move, building 7 from x 1 to x 2
+        self.assertEqual(e["pick"]["seed"], 2)
+        self.assertEqual(e["pick"]["moves"], {"7": [2, 0, 0]})
+        self.assertEqual(e["pick"]["launch"]["x"], 1.5)
+
+    def test_an_ended_search_is_logged_as_stopped(self):
+        sid = self.s.start({"name": "t"}, [{"seed": 1, "seconds": 30}])
+        time.sleep(0.2)
+        self.s.stop(sid)
+        e = self.log_lines()[0]
+        self.assertTrue(e["stopped"])
+        self.assertNotIn("pick", e)
+        self.assertIn("error", e["seeds"][0])
 
     def test_soft_stop_answers_with_what_it_has(self):
         sid = self.s.start({"name": "t"}, [{"seed": 1, "seconds": 30}])
@@ -149,6 +189,9 @@ class RouteTests(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         self.addCleanup(search.SEARCHES.stop_all)
+        p = mock.patch.object(search.SEARCHES, "log_dir", tempfile.mkdtemp())  # never the real jobs folder
+        p.start()
+        self.addCleanup(p.stop)
         self.srv = make_server(FakeGame(), "tok", port=0, quiet=True)
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
         self.addCleanup(self.srv.server_close)

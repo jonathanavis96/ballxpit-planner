@@ -15,6 +15,9 @@ use crate::town::Launch;
 use rustc_hash::FxHashMap;
 use std::rc::Rc;
 
+/// harvest_fn's callback (sim.rs): stock params to the simulated harvest.
+type HarvestFn<'a> = Box<dyn FnMut(&[StockParam]) -> Rc<Ensemble> + 'a>;
+
 pub struct FastScore<'a> {
     pub supported: bool,
     /// Stage 0's simulated harvest: of the last full evaluation, and of the last accepted state (the bounce repair).
@@ -80,6 +83,8 @@ pub struct FastScore<'a> {
     presence: String,
     /// Per stage: the simulated harvest reused run by run (reuse.rs); None: harvest_fn as before.
     pub sh: Option<Vec<StageHarvest>>,
+    /// The layout has a Gatherer's Hut: the run cache scores it, but the search's screen stays off (can_screen).
+    hut: bool,
 }
 
 impl<'a> FastScore<'a> {
@@ -163,6 +168,7 @@ impl<'a> FastScore<'a> {
             mb: vec![],
             presence: String::new(),
             sh: None,
+            hut: false,
         };
         if !ok {
             return fs;
@@ -270,8 +276,10 @@ impl<'a> FastScore<'a> {
         fs.queue = vec![0; size];
         let all: Vec<usize> = (0..n).collect();
         fs.update_impl(l, &all);
-        // a Gatherer's Hut's runs join the harvest in harvest_fn (gatherer.rs), not in the run cache
-        if fs.sim && ctx.reuse && !crate::gatherer::has_hut(l) {
+        // a Gatherer's Hut's runs join the cached harvest too (StageHarvest::evaluate: its proxies first, on a mini pack
+        // of the layout's pack); the screen stays off for such a town (can_screen), as when it went through harvest_fn
+        fs.hut = crate::gatherer::has_hut(l);
+        if fs.sim && ctx.reuse {
             let mut v = vec![StageHarvest::new(ctx, l, tiles, &fs.built[0])];
             if fs.has2 {
                 v.push(StageHarvest::new(ctx, l, tiles, &fs.built[1]));
@@ -560,7 +568,13 @@ impl<'a> FastScore<'a> {
             let peers: Vec<Rc<crate::reuse::Rec>> = if st == 1 { sh[0].last.iter().cloned().collect() } else { vec![] };
             let h = &mut sh[st];
             let (tiles, cm) = (self.tiles, &self.cm);
-            let mut hf = |p: &[StockParam]| h.evaluate(ctx, l, tiles, cm, &launch, p, subset, &peers);
+            // None: a Gatherer's Hut needs this layout's own Field (gatherer::proxies_on), so this harvest is harvest_fn's
+            let (bm, ln) = (&built, &launch);
+            let mut fb: Option<HarvestFn<'_>> = None;
+            let mut hf = |p: &[StockParam]| match h.evaluate(ctx, l, tiles, cm, ln, p, subset, &peers) {
+                Some(e) => e,
+                None => fb.get_or_insert_with(|| harvest_fn(ctx, l, tiles, bm, ln).expect("the run cache runs in sim mode"))(p),
+            };
             evaluate(&self.m, &self.src_k[st], &self.hk, &self.reached, &built, Some(&self.v), false, false, Some(&mut hf))
         } else {
             match harvest_fn(ctx, l, self.tiles, &built, &launch) {
@@ -664,7 +678,7 @@ impl<'a> Scorer for FastScore<'a> {
         }
     }
     fn can_screen(&self) -> bool {
-        self.sh.is_some()
+        self.sh.is_some() && !self.hut
     }
     fn harvest_stats(&self) -> Option<HarvestStats> {
         Some(self.stats())

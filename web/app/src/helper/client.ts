@@ -466,11 +466,21 @@ export function mockHelper(bytes: () => Uint8Array | null, fallback?: () => Prom
     jobs.set(id, { t0: Date.now(), kind, steps, ms });
     return id;
   };
+  // the demo PC's fixed frame time, only with ?fixedframe in the address (screenshots and checks of the Fast harvest
+  // switch; the demo itself stays as it was): on, the helper's pick 172 Hz, the Fast harvest off until switched (in memory)
+  const withFrame = typeof location !== 'undefined' && new URLSearchParams(location.search).has('fixedframe');
+  const frame: FixedFrameStatus = { available: true, on: true, fps: 172, fast: false, fast_hz: 25,
+    rate: { fps: 172, dt: 0.005813952535390854, source: 'refresh', refresh_hz: 175 } };
   return {
     mock: true,
     status: async () => ({ version: 'demo', mode: 'local', game_running: true, cpu: true, save_path: 'C:\\Users\\you\\AppData\\LocalLow\\Kenny Sun\\BALL x PIT\\meta1.yankai',
       save_mtime: 1796203124, save_sha1: 'demo', cloud_synced: true, backups: backups.length, job: null,
-      controls: { new_layout: true, auto_harvest: true, video: false, buy: true } }),
+      controls: { new_layout: true, auto_harvest: true, video: false, buy: true }, ...(withFrame ? { fixed_frame: { ...frame } } : {}) }),
+    setFixedFrame: async (change) => {
+      if (change.fast !== undefined) frame.fast = change.fast;
+      if (change.on !== undefined) frame.on = change.on;
+      return { ...frame };
+    },
     // a plausible busy PC while a search runs: wanders around 70-95 %
     cpu: async () => ({ percent: Math.round((82 + 12 * Math.sin(Date.now() / 1700) + 4 * Math.sin(Date.now() / 530)) * 10) / 10, cores: 8, at: Date.now() / 1000 }),
     save: async () => { const b = bytes() ?? (fallback ? await fallback() : null); if (!b) throw new HelperError('No save in the demo yet.', 'other'); return b; },

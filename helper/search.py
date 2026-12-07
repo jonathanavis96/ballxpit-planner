@@ -7,6 +7,8 @@ reports (GET /api/search/<id>?since=...) and stops them (POST /api/search/<id>/s
 
 Nothing here touches the game, its files or the save: the town comes from the page in the request. Only one search
 runs at a time (a new one ends the last); a search whose page stops asking for 60 s is ended (the tab was closed).
+When a search's seeds have all answered (or it ended), one line goes to searches.jsonl in the jobs folder, beside the
+job logs and harvests.jsonl (helper/searchlog.py: the current layout's rank, each seed's best, the page's pick and its moves; the last 50 kept).
 """
 import json
 import os
@@ -15,8 +17,8 @@ import subprocess
 import threading
 import time
 
-from . import engine
-from .config import ROOT
+from . import engine, searchlog
+from .config import HOME_DIR, ROOT
 
 MAX_SEEDS = 64
 # s without a poll before a search is ended: a page in a background tab polls about once a minute (the browser's timer
@@ -48,6 +50,8 @@ class _Seed:
         self.result = None
         self.error = None
         self.done = False
+        self.current_rank = None  # the current layout's rank, from the report the search sends before it starts
+        self.finished = threading.Event()
         try:
             self.proc.stdin.write(req_line)
             self.proc.stdin.flush()
@@ -65,6 +69,8 @@ class _Seed:
                 with self.lock:
                     if "progress" in msg:
                         self.reports.append(msg["progress"])
+                        if self.current_rank is None and isinstance(msg["progress"], dict):
+                            self.current_rank = msg["progress"].get("currentRank")
                     elif "result" in msg:
                         self.result = msg["result"]
                     elif "error" in msg:
@@ -80,6 +86,7 @@ class _Seed:
                 if self.result is None and self.error is None:
                     self.error = f"the engine stopped without an answer (exit {self.proc.returncode})"
                 self.done = True
+            self.finished.set()
 
     def take(self, since):
         """Reports from index `since` on, and the answer once there is one. Asking from `since` acknowledges the ones
@@ -112,7 +119,8 @@ class _Seed:
 
 
 class Searches:
-    def __init__(self):
+    def __init__(self, log_dir=os.path.join(HOME_DIR, "jobs")):
+        self.log_dir = log_dir  # searches.jsonl goes here (None: no log)
         self.lock = threading.Lock()
         self.starting = threading.Lock()  # one start at a time: two at once would both outlive the other's stop_all
         self.runs = {}  # id -> {"seeds": [_Seed], "seen": monotonic time of the last poll}
@@ -139,9 +147,27 @@ class Searches:
                 for s in seeds:  # the ones already running would otherwise go on with nobody to stop them
                     s.stop()
                 raise SearchError(f"the engine did not start: {e}")
+            run = {"seeds": seeds, "seen": time.monotonic(), "stopped": False}
             with self.lock:
-                self.runs[sid] = {"seeds": seeds, "seen": time.monotonic()}
+                self.runs[sid] = run
+            threading.Thread(target=self._log_when_done, args=(town, runs, run, time.time()), daemon=True).start()
             return sid
+
+    def _log_when_done(self, town, runs, run, started):
+        """Once every seed has answered or ended: the search's line in searches.jsonl (helper/searchlog.py). A log that
+        cannot be written never touches the search."""
+        for s in run["seeds"]:
+            s.finished.wait()
+        if not self.log_dir:
+            return
+        try:
+            seeds = []
+            for s in run["seeds"]:
+                with s.lock:
+                    seeds.append({"result": s.result, "error": s.error, "current_rank": s.current_rank})
+            searchlog.append(self.log_dir, searchlog.entry(town, runs, seeds, started, stopped=run["stopped"]))
+        except Exception:  # noqa: BLE001 (the log is a record, never a reason for a search to fail)
+            pass
 
     def poll(self, sid, since):
         with self.lock:
@@ -157,11 +183,15 @@ class Searches:
         if soft:
             with self.lock:
                 run = self.runs.get(sid)
+            if run:
+                run["stopped"] = True
             for s in (run or {}).get("seeds", []):
                 s.ask_stop()
             return run is not None
         with self.lock:
             run = self.runs.pop(sid, None)
+        if run and not all(s.done for s in run["seeds"]):
+            run["stopped"] = True
         for s in (run or {}).get("seeds", []):
             s.stop()
         return run is not None

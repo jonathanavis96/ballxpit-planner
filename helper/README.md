@@ -211,7 +211,7 @@ task. Each step's time is in the job's `timings`; `notes/harvest-speed.md` has t
 saved through the pause menu and closed. Then the save is copied (`data/now/<time>/`), optionally searched
 (`--search`, on that exact save, while the cloud check and backup run beside it), written (layout, launch, worker
 order), the game started and the harvest run as above. The recording is cut to 1 s before the launch .. 1 s after the
-summary (`recordings/<job>-trimmed.mp4`, the full one beside it) and copied to Downloads (`--no-downloads`: not).
+summary (`recordings/<job>-trimmed.mp4`, the full one beside it) and copied to the game PC's Downloads at most 1280 wide (`--no-downloads`: not).
 
 ## Security
 
