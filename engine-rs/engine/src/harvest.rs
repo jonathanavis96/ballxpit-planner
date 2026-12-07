@@ -19,7 +19,7 @@ const CLOCK_PER_WORKER: f64 = 1.0;
 pub const LAUNCH_GAP: f64 = 0.3;
 const BASE_SPEED: f64 = 5.0;
 const ACCEL: f64 = 0.2;
-const MAX_SPEED: f64 = 100.0;
+pub const MAX_SPEED: f64 = 100.0;
 pub const PICKUP: f64 = 0.125;
 /// The pickup circle reaches this much further (Box2D's polygon skin, b2TestOverlap with radii): two fixed-dt harvests
 /// graze a wheat tile between 0.125 and 0.135 and the game takes it, or stays in touch with it (notes/sim-trace.md).
@@ -489,6 +489,11 @@ pub struct FieldOpts {
     pub expected: bool,
     /// With expected: the stock of this draw (ScoreCtx.draw) instead of the median (0).
     pub draw: u32,
+    /// The harvest clock times this (ScoreCtx.clock_scale: a search on a shorter clock). None: 1.
+    pub clock_scale: Option<f64>,
+    /// Build points given after this share of the harvest clock are not counted in RunResult.bp (ScoreCtx.bp_until: early
+    /// build points; the flight is unchanged). None or >= 1: every point counts.
+    pub bp_until: Option<f64>,
 }
 
 /// harvest_sim.circle_overlay_cells: cells outside b's footprint its circle collider reaches into (the Guild Hall's and
@@ -539,6 +544,10 @@ pub struct Field {
     pub exact_f32: bool,
     /// FieldOpts.wedge
     pub wedge: bool,
+    /// FieldOpts.clock_scale (1: the game's clock)
+    pub clock_scale: f64,
+    /// FieldOpts.bp_until (1: every build point counts)
+    pub bp_until: f64,
     pub minx: i64,
     pub maxx: i64,
     pub miny: i64,
@@ -625,6 +634,8 @@ impl Field {
             frame_triple,
             exact_f32: opts.exact_f32,
             wedge: opts.wedge,
+            clock_scale: opts.clock_scale.filter(|k| k.is_finite() && *k > 0.0).unwrap_or(1.0),
+            bp_until: opts.bp_until.filter(|k| k.is_finite() && *k >= 0.0).unwrap_or(1.0).min(1.0),
             expected: opts.expected,
             draw: opts.draw,
             minx,
@@ -955,6 +966,9 @@ pub struct Pack {
     /// leaving the grid): a wall it reaches within its distance lies in a cell it crosses.
     pub wcell: Vec<u8>,
     pub clock0: f64,
+    /// Field.bp_until in seconds of this run (bp_until x clock0): a build point given later is not added to RunResult.bp
+    /// (the site still takes it: need, completion and its effects are the game's). INFINITY: every point counts.
+    pub bp_cut: f64,
     pub dt: f64,
     /// Field.physics_t0 (with a fixed frame time only): the launches by the game's f32 _physicsTime from this value
     pub pt0: Option<f64>,
@@ -1124,6 +1138,7 @@ pub fn pack(field: &Field, crew: &[Worker], stock: Option<&Stock>, clock_extra: 
             })
             .collect(),
         clock0: 0.0,
+        bp_cut: f64::INFINITY,
         dt: field.frame_dt.unwrap_or(1.0 / field.fps),
         pt0: if field.frame_dt.is_some() { field.physics_t0 } else { None },
         // a fixed frame time (frame_dt) has no jitter and no missed vsyncs, whatever the shares asked
@@ -1244,6 +1259,13 @@ pub fn pack(field: &Field, crew: &[Worker], stock: Option<&Stock>, clock_extra: 
         clock_sum += CLOCK_PER_WORKER + w.clock_bonus;
     }
     p.clock0 = BASE_CLOCK + clock_extra + clock_sum;
+    if field.clock_scale != 1.0 {
+        p.clock0 *= field.clock_scale;
+    }
+    if field.bp_until < 1.0 {
+        // early build points (Field.bp_until): the points of this run's first bp_until x clock0 seconds count
+        p.bp_cut = field.bp_until * p.clock0;
+    }
     p
 }
 
@@ -2269,6 +2291,8 @@ pub fn run_full(
     let mut bounces = p.b0.clone();
     let mut took = vec![0i32; n];
     let mut bp = vec![0i32; n];
+    // Pack.bp_cut (ScoreCtx.bp_until): a build point given after it still builds the site, but bp does not count it
+    let bp_cut = p.bp_cut;
     let mut gold: i64 = 0;
     let mut gold_half: i64 = 0; // Pack.expected: twice the expected gold (a roll of 1..=m averages (m + 1) / 2)
     let mut wallb: i64 = 0;
@@ -2944,7 +2968,9 @@ pub fn run_full(
                                         add = need[su];
                                     }
                                     need[su] -= add;
-                                    bp[su] += add;
+                                    if t <= bp_cut {
+                                        bp[su] += add;
+                                    }
                                     if let Some(ev) = events.as_deref_mut() {
                                         ev.push((t, wi, s, 2, add as f64));
                                     }
@@ -2969,7 +2995,9 @@ pub fn run_full(
                                         add = need[su];
                                     }
                                     need[su] -= add;
-                                    bp[su] += add;
+                                    if t <= bp_cut {
+                                        bp[su] += add;
+                                    }
                                     if let Some(ev) = events.as_deref_mut() {
                                         ev.push((t, wi, s, 2, add as f64));
                                     }
@@ -3043,7 +3071,9 @@ pub fn run_full(
                                             if bst[j] != 0 {
                                                 let add = if a_ < need[j] { a_ } else { need[j] };
                                                 need[j] -= add;
-                                                bp[j] += add;
+                                                if t <= bp_cut {
+                                                    bp[j] += add;
+                                                }
                                                 if let Some(ev) = events.as_deref_mut() {
                                                     ev.push((t, wi, j as i32, 2, add as f64));
                                                 }
@@ -4715,6 +4745,189 @@ mod frame_dt_tests {
         for bad in [0.0, 0.5, -60.0, f64::NAN, f64::INFINITY] {
             assert_eq!(fixed_frame_dt(bad), None, "{bad}");
         }
+    }
+}
+
+#[cfg(test)]
+mod clock_scale_tests {
+    use super::*;
+    use crate::layout::{ctx_for, ScoreOpts};
+    use crate::score::build_start;
+    use std::sync::Arc;
+
+    /// The bench town of 02:30 packed for one exact run (fixed 1/172 s frame time, f32 physics, no jitter) with
+    /// FieldOpts.clock_scale `scale`; with `tick` the town's idle tick runs in the harvest too (the save's timers, a fixed
+    /// phase). Returns the pack and the launch x (the bottom row's middle). None: a fixture is missing.
+    fn packed(scale: Option<f64>, tick: bool) -> Option<(Pack, f64)> {
+        let repo = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let g = std::fs::read_to_string(repo.join("web/app/src/data/gamedata.json")).ok()?;
+        let sv = std::fs::read_to_string(repo.join("data/fixtures/bench/town-0230.json")).ok()?;
+        let gd = Arc::new(GameData::from_json_str(&g).unwrap());
+        let town = Arc::new(Town::from_value(serde_json::from_str(&sv).unwrap()).unwrap());
+        let o = ScoreOpts::default();
+        let ctx = ctx_for(gd.clone(), town.clone(), &o);
+        let st = build_start(&ctx, &o.start_opts()).unwrap();
+        let l = st.start.clone();
+        let crew = crew_from_save(&town, &[], None);
+        let (ce, sm) = town_bonuses(&gd, &l, None);
+        let dt = fixed_frame_dt(172.0).unwrap();
+        let fo = FieldOpts { frame_dt: Some(dt), fps: Some(1.0 / dt), frame_jitter: Some(0.0), frame_double: Some(0.0),
+                             frame_triple: Some(0.0), exact_f32: true, clock_scale: scale, ..ctx.field_opts() };
+        let mut p = pack(&Field::new(&gd, &l, &st.tiles, &town, None, &fo), &crew, None, ce, sm);
+        if tick {
+            let plan = crate::towntick::idle_plan(&gd, &l, &town, None, &Default::default());
+            let timer = crate::towntick::TownTimers::from_save(&plan, &l, &town).timer;
+            p.tick = Some(Arc::new(TickPack { plan, timer, phase: Some(0.25), prev_dt: p.dt }));
+        }
+        let xr = crate::sim::launch_range(&st.tiles);
+        Some((p, (xr.0 + xr.1) / 2.0))
+    }
+
+    #[test]
+    fn clock_scale_halves_only_the_clock() {
+        let Some((one, _)) = packed(None, false) else { return };
+        let (unit, _) = packed(Some(1.0), false).unwrap();
+        let (half, _) = packed(Some(0.5), false).unwrap();
+        assert!(one.clock0 > 0.0);
+        assert_eq!(unit.clock0, one.clock0, "clock_scale 1 is the game's clock");
+        assert_eq!(half.clock0, one.clock0 * 0.5, "clock_scale 0.5: half the clock, exactly");
+        assert_eq!((half.nw, &half.w_speed, &half.held), (one.nw, &one.w_speed, &one.held));
+        assert_eq!((&half.need, &half.w_pierce, half.dt, half.town_mult), (&one.need, &one.w_pierce, one.dt, one.town_mult));
+        // a scale that is not a positive finite number is the game's clock
+        for bad in [0.0, -0.5, f64::NAN, f64::INFINITY] {
+            assert_eq!(packed(Some(bad), false).unwrap().0.clock0, one.clock0, "clock_scale {bad}");
+        }
+        // the context's default (ScoreCtx.clock_scale 1) packs the game's clock
+        assert_eq!(unit.clock0, one.clock0);
+    }
+
+    /// A harvest on the game's clock is the short-clock harvest and then more of the same flight: the same launch on half
+    /// the clock ends no later, and takes no more from any building and adds no more build points to any, than on the
+    /// whole clock (without and with the town's idle tick).
+    #[test]
+    fn half_clock_harvest_is_a_prefix_of_the_full_one() {
+        for tick in [false, true] {
+            let Some((full, lx)) = packed(None, tick) else { return };
+            let (half, _) = packed(Some(0.5), tick).unwrap();
+            for deg in [55.0, 70.0, 101.0] {
+                let t = radians(deg);
+                let run = |p: &Pack| run_full(p, lx, cos(t), sin(t), 1, false, None, &mut RunScratch::default(), None, None);
+                let (a, b) = (run(&half), run(&full));
+                let what = format!("tick {tick}, aim {deg} deg");
+                assert!(a.duration <= b.duration, "{what}: half-clock run ends at {} s, full at {} s", a.duration, b.duration);
+                assert!(a.duration < b.duration, "{what}: the half clock ended no sooner ({} s)", a.duration);
+                for i in 0..full.n {
+                    assert!(a.took[i] <= b.took[i], "{what}: building {i} took {} on half the clock, {} on all of it", a.took[i], b.took[i]);
+                    assert!(a.bp[i] <= b.bp[i], "{what}: building {i} {} build points on half the clock, {} on all of it", a.bp[i], b.bp[i]);
+                }
+                eprintln!("{what}: duration {:.2} / {:.2} s, took {} / {}, bp {} / {}", a.duration, b.duration,
+                          a.took.iter().sum::<i32>(), b.took.iter().sum::<i32>(), a.bp.iter().sum::<i32>(), b.bp.iter().sum::<i32>());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod bp_until_tests {
+    use super::*;
+    use crate::layout::{ctx_for, ScoreOpts};
+    use crate::score::build_start;
+    use std::sync::Arc;
+
+    const FIXTURE: &str = "data/fixtures/bench/town-1741-reference.json";
+
+    /// The score's own one exact run of the bench town's start (helper aim; sim::path_info's pack, stock and launch) with
+    /// ScoreCtx.bp_until `until`: the pack, the stock and the launch. None: a fixture is missing.
+    fn packed(until: Option<f64>) -> Option<(Pack, Vec<i32>, (f64, f64, f64))> {
+        let repo = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let g = std::fs::read_to_string(repo.join("web/app/src/data/gamedata.json")).ok()?;
+        let sv = std::fs::read_to_string(repo.join(FIXTURE)).ok()?;
+        let gd = Arc::new(GameData::from_json_str(&g).unwrap());
+        let town = Arc::new(Town::from_value(serde_json::from_str(&sv).unwrap()).unwrap());
+        let o = ScoreOpts { aim: Some(AimMode::Scripted), ..ScoreOpts::default() };
+        let mut ctx = ctx_for(gd.clone(), town.clone(), &o);
+        if let Some(u) = until {
+            ctx.bp_until = u;
+        }
+        let st = build_start(&ctx, &o.start_opts()).unwrap();
+        let (l, tiles, launch) = (&st.start, &st.tiles, ctx.launch.clone());
+        let bmask = crate::sim::stage_mask(l, false);
+        let stage = crate::sim::stage_of(l, &bmask);
+        let field = crate::sim::field_for(&ctx, l, tiles, &stage, &launch);
+        let crew = crate::sim::stage_crew(&ctx, l, &bmask, &launch);
+        let (ce, sm) = town_bonuses(&gd, l, Some(&stage));
+        let stock = sample_stock(&crate::sim::stock_model(&ctx, l, tiles, false), None);
+        let p = crate::sim::tick_pack(&ctx, l, &stage, &field, &crew, ce, sm, false).unwrap_or_else(|| pack(&field, &crew, None, ce, sm));
+        let held: Vec<i32> = (0..field.n).map(|i| stock.get(&i).map(|v| v.trunc().max(0.0) as i32).unwrap_or(p.held[i])).collect();
+        let (lx, [ax, ay]) = crate::sim::score_launches(&ctx, &launch, Some(1))[0];
+        Some((p, held, (lx, ax, ay)))
+    }
+
+    /// bp_until 1 (or unset, or out of range) packs no cut: the run is the run as before, point for point. A small bp_until
+    /// changes nothing in the flight (bounces, takes, gold, end) and counts exactly the build points the run's own
+    /// timeline gives by bp_until x the clock: never more than the whole run, and fewer where points come later.
+    #[test]
+    fn bp_until_counts_only_the_early_points() {
+        let Some((full, held, (lx, ax, ay))) = packed(None) else { return };
+        assert_eq!(full.bp_cut, f64::INFINITY, "the default: every point counts");
+        for same in [Some(1.0), Some(1.5), Some(f64::NAN), Some(-0.2)] {
+            assert_eq!(packed(same).unwrap().0.bp_cut, f64::INFINITY, "bp_until {same:?}");
+        }
+        let run = |p: &Pack, ev: Option<&mut Vec<RunEvent>>| run_full(p, lx, ax, ay, 0, false, Some(&held), &mut RunScratch::default(), None, ev);
+        let mut ev: Vec<RunEvent> = Vec::new();
+        let a = run(&full, Some(&mut ev));
+        let one = run(&packed(Some(1.0)).unwrap().0, None);
+        assert_eq!((&one.bp, &one.took, one.gold, one.duration), (&a.bp, &a.took, a.gold, a.duration), "bp_until 1 is the run");
+        let mut fewer = 0;
+        for until in [0.02, 0.1, 0.4] {
+            let (early, h2, _) = packed(Some(until)).unwrap();
+            assert_eq!((early.clock0, &h2), (full.clock0, &held), "the clock and the stock are the game's");
+            assert_eq!(early.bp_cut, until * full.clock0);
+            let b = run(&early, None);
+            let what = format!("bp_until {until}");
+            assert_eq!((&b.bounces, &b.took, b.gold, b.duration, &b.ends), (&a.bounces, &a.took, a.gold, a.duration, &a.ends), "{what}: the flight");
+            let mut want = vec![0i32; full.n];
+            for &(te, _, s, k, amt) in &ev {
+                if k == 2 && te <= early.bp_cut {
+                    want[s as usize] += amt as i32;
+                }
+            }
+            assert_eq!(b.bp, want, "{what}: the points given by {} s", early.bp_cut);
+            for i in 0..full.n {
+                assert!(b.bp[i] <= a.bp[i], "{what}: building {i} {} early points, {} in the whole run", b.bp[i], a.bp[i]);
+            }
+            let (sa, sb) = (a.bp.iter().sum::<i32>(), b.bp.iter().sum::<i32>());
+            fewer += (sb < sa) as usize;
+            eprintln!("{what}: cut {:.2} of {:.2} s, build points {sb} of {sa}", early.bp_cut, a.duration);
+        }
+        assert!(fewer > 0, "the fixture gives no build point late: the test shows nothing");
+    }
+
+    /// The score: bp_until 1 scores as the default context, and a score made with a small bp_until is never served from the
+    /// cache to the default (sim.rs harvest cache key), nor the other way round.
+    #[test]
+    fn bp_until_score_and_cache() {
+        let repo = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let (Ok(g), Ok(sv)) = (std::fs::read_to_string(repo.join("web/app/src/data/gamedata.json")), std::fs::read_to_string(repo.join(FIXTURE))) else { return };
+        let gd = Arc::new(GameData::from_json_str(&g).unwrap());
+        let town = Arc::new(Town::from_value(serde_json::from_str(&sv).unwrap()).unwrap());
+        let o = ScoreOpts { aim: Some(AimMode::Scripted), ..ScoreOpts::default() };
+        let mut ctx = ctx_for(gd.clone(), town.clone(), &o);
+        let st = build_start(&ctx, &o.start_opts()).unwrap();
+        let ln = ctx.launch.clone();
+        let score = |c: &crate::score::ScoreCtx| crate::score::total_score(c, &st.start, &st.tiles, &st.base, &ln).0;
+        let s0 = score(&ctx);
+        ctx.bp_until = 1.0;
+        assert_eq!(score(&ctx), s0, "bp_until 1 is the default");
+        ctx.bp_until = 0.02;
+        let s_early = score(&ctx);
+        ctx.bp_until = 1.0;
+        assert_eq!(score(&ctx), s0, "back on 1: the default's score, not the early one's");
+        // a fresh context on the early setting scores as the one that switched (no cached default score was reused)
+        let mut c2 = ctx_for(gd.clone(), town.clone(), &o);
+        c2.bp_until = 0.02;
+        assert_eq!(score(&c2), s_early);
+        eprintln!("score: every point {s0}, the first 2 % of the clock's points {s_early}");
     }
 }
 

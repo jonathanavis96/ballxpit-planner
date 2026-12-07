@@ -174,6 +174,7 @@ pub fn limits_b0(field: &Field) -> Vec<i32> {
 pub fn mini_pack(gd: &GameData, field: &Field, l: &[Bld], hi: usize, w: &Worker, speed_mult: f64, b0: &[i32]) -> Pack {
     let mut p = pack(field, std::slice::from_ref(w), None, 0.0, speed_mult);
     p.clock0 = hut_timing(gd, l[hi].lvl).1;
+    p.bp_cut = f64::INFINITY; // a hut's run is not the harvest: early build points (ScoreCtx.bp_until) leave it alone
     p.ly = centre(gd, &l[hi]).1;
     p.own = hi as i32;
     p.mini = true;

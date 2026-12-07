@@ -55,7 +55,7 @@ use std::time::Instant;
 /// opts frame_dt, a fixed frame time (ScoreCtx.frame_dt). one_run: opts deterministic in the game's f32, and `bxp rescore`.
 pub(crate) fn cmd_caps() -> i32 {
     println!("{}", json!({"protocol": PROTOCOL, "rules": RULES, "multi_seed": true, "strategy_seeds": seed_hook::AVAILABLE, "named_seeds": seed_hook::AVAILABLE,
-        "frame_rate": true, "frame_dt": true, "one_run": true, "sim": 2, "zone_seeds": seed_hook::AVAILABLE, "funnel_seeds": seed_hook::AVAILABLE, "topfree_seeds": seed_hook::AVAILABLE, "launch_stock": true, "ruin": true, "path_moves": true, "compact_moves": true, "trade_moves": true, "tick_in_flight": true, "seed_temp": true, "preview": 1, "fort_move": true, "web_search": 1,
+        "frame_rate": true, "frame_dt": true, "one_run": true, "sim": 2, "zone_seeds": seed_hook::AVAILABLE, "funnel_seeds": seed_hook::AVAILABLE, "topfree_seeds": seed_hook::AVAILABLE, "launch_stock": true, "ruin": true, "path_moves": true, "compact_moves": true, "trade_moves": true, "exit_moves": true, "clock_scale": true, "clock_until": true, "bp_until": true,"rescore_red": true, "pocket": true, "edge_safe": true, "tick_in_flight": true, "seed_temp": true, "preview": 1, "fort_move": true, "web_search": 1,
         "plan_tick_phase": bxp_engine::harvest::plan_tick_phase()}));
     0
 }
@@ -151,6 +151,8 @@ pub(crate) fn ctx_of(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, o: &Value
     ctx.screen = o.get("screen").and_then(|x| x.as_bool()).unwrap_or(true);
     // the search's pocket guard (layout.py's CONF opts pocket_guard): search.rs Scorer::traps -> pocket::guard_traps
     ctx.pocket_guard = o.get("pocket_guard").and_then(|x| x.as_bool()).unwrap_or(false);
+    // the search's harvests on a share of the harvest clock (ScoreCtx.clock_scale; layout.py --short-clock seeds)
+    ctx.clock_scale.set(o.get("clock_scale").and_then(|x| x.as_f64()).filter(|k| k.is_finite() && *k > 0.0).unwrap_or(1.0).clamp(0.2, 1.0));
     // the player walks to the launch (nothing writes it): hand aim keeps x within sim::WALK_X (layout.py --walk-to-launch)
     ctx.walk_to_launch = o.get("walk_to_launch").and_then(|x| x.as_bool()).unwrap_or(false);
     // Gatherer's Huts (gatherer.rs): layout.py's CONF opts hut_aim {building id: degrees} and hut_aim_mode
@@ -196,12 +198,33 @@ fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog
         }
     }
     let o = Value::Object(opts);
-    let launch = launch_of(spec.get("launch").filter(|v| !v.is_null()).unwrap_or(&rq["launch"]));
-    let ctx = ctx_of(gd, town, rq, &o, &launch);
+    let mut launch = launch_of(spec.get("launch").filter(|v| !v.is_null()).unwrap_or(&rq["launch"]));
+    let mut ctx = ctx_of(gd, town, rq, &o, &launch);
     let f = |k: &str| o.get(k).and_then(|x| x.as_f64());
-    let start = blds_of(spec.get("start").filter(|v| !v.is_null()).unwrap_or(&rq["start"]));
+    let mut start = blds_of(spec.get("start").filter(|v| !v.is_null()).unwrap_or(&rq["start"]));
     let base = blds_of(&rq["base"]);
     let tiles: Tiles = rq["tiles"].as_array().unwrap().iter().map(|t| tkey(t[0].as_i64().unwrap(), t[1].as_i64().unwrap())).collect();
+    // opts pocket (zones::pocket_start, one-run scoring; layout.py --pocket-seeds all): the wedge pocket on this seed's
+    // own start, whatever it starts from: the Wishing Well into the bottom row and the launch into the wedge under it
+    let mut pocket_what: Option<String> = None;
+    if ctx.det() && o.get("pocket").and_then(|x| x.as_bool()).unwrap_or(false) {
+        if let Some((l2, ln2, what)) = bxp_engine::zones::pocket_start(&ctx, &start, &tiles, &launch, 0) {
+            start = l2;
+            launch = ln2;
+            ctx = ctx_of(gd, town, rq, &o, &launch);
+            pocket_what = Some(what);
+        }
+    }
+    // opts bp_until (ScoreCtx.bp_until, layout.py --bp-until seeds): this seed's search counts only the build points given
+    // in the first bp_until of the harvest clock. Read here and not in ctx_of, so only the seed's own search scores this
+    // way: the pocket start above, `bxp rescore` (the final pick and every report) and the other commands keep every point.
+    ctx.bp_until = f("bp_until").filter(|k| k.is_finite() && *k > 0.0).unwrap_or(1.0).min(1.0);
+    // opts edge_safe (seeds::edge_safe, one-run scoring): the start's pierced tiles off the town's edge
+    let edge_moved = if ctx.det() && o.get("edge_safe").and_then(|x| x.as_bool()).unwrap_or(false) {
+        bxp_engine::seeds::edge_safe(&ctx, &mut start, &tiles, &launch)
+    } else {
+        0
+    };
     let sim = sim_mode(&ctx);
     let tune = if sim && rq["tune_launch"].as_bool().unwrap_or(true) {
         let xr = bxp_engine::sim::aim_launch_range(&ctx, &tiles);
@@ -261,6 +284,9 @@ fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog
             compact_p: o.get("compact_p").and_then(|x| x.as_f64()).unwrap_or(0.0),
             // trade moves (search.rs TRADE_P): opts trade_p, the share of trial moves (0: off)
             trade_p: f("trade_p").unwrap_or(bxp_engine::search::TRADE_P),
+            exit_p: if ctx.det() { f("exit_p").unwrap_or(bxp_engine::search::EXIT_P) } else { 0.0 },
+            // a short-clock seed (opts clock_scale < 1) goes on on the game's clock once this share of its budget is spent
+            clock_until: if ctx.clock_scale.get() < 1.0 { f("clock_until").unwrap_or(0.0).clamp(0.0, 1.0) } else { 0.0 },
             // the game's launch rule inside the search (no red aim preview), the same check as the final pick's
             launch_rule: if sim { Some(bxp_engine::rules::launch_rule(&ctx, &start, &tiles, Some(launch.clone()))) } else { None },
             ruin: {
@@ -338,7 +364,11 @@ fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog
     let out = json!({
         "seed": seed,
         "ids": r.layout.iter().map(|b| b.id).collect::<Vec<_>>(),
-        "origin": spec.get("origin").cloned().unwrap_or(Value::Null),
+        "origin": match (&pocket_what, spec.get("origin").and_then(|v| v.as_str())) {
+            (Some(w), Some(og)) => json!(format!("{og} + {w}")),
+            (Some(w), None) => json!(format!("the save + {w}")),
+            (None, _) => spec.get("origin").cloned().unwrap_or(Value::Null),
+        },
         "layout": pos_json(&r.layout), "score": r.score, "launch": launch_json(&r.launch), "iters": r.iters, "seconds": secs,
         "harvest": {"runs": hs.runs, "reused": hs.reused, "evals": hs.evals}, "screened": r.screened, "full_evals": r.full_evals,
         "clean": r.clean,
@@ -347,6 +377,9 @@ fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog
         "fort": r.fort,
         "path": r.path,
         "trade": r.trade,
+        "exit": r.exit,
+        "edge_safe": edge_moved,
+        "clock_at": r.clock_at,
         "bests": r.bests.iter().map(|(l, s, ln)| json!({"pos": pos_json(l), "score": s, "launch": launch_json(ln)})).collect::<Vec<_>>(),
         "staff": ctx.staff.borrow().iter().map(|(k, v)| (k.to_string(), Value::from(v.clone()))).collect::<Map<String, Value>>(),
     });
@@ -504,7 +537,10 @@ pub(crate) fn cmd_rescore(args: &[String]) -> i32 {
                     }
                     _ => Vec::new(),
                 };
-                json!({"one_run": one_run, "one": one_detail, "next": next, "stock": stock, "stock_runs": runs, "aim": aim, "check": check, "harvest_check": hc, "metrics": metrics})
+                // whether the game disables this launch (a red aim preview: rules::FirstBounce on the engine's own
+                // colliders, the Wishing Well's hexagon included; layout.py's pick asks here, its Python ray has squares only)
+                let red = !bxp_engine::rules::FirstBounce::new(&one, &l, &tiles, None).ok(&gd, &l, &launch);
+                json!({"one_run": one_run, "one": one_detail, "red": red, "next": next, "stock": stock, "stock_runs": runs, "aim": aim, "check": check, "harvest_check": hc, "metrics": metrics})
             })
             .collect()
     });

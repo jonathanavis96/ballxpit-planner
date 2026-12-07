@@ -12,6 +12,11 @@
 //! class (tiles holding stock after the harvest): "never reached" (no worker touched it; `crossed`: a ray passed its
 //! cell), "reached when empty" (touched only while it held nothing, regrew after), "harvest ended first" (taken from
 //! and still holding stock when the clock ended every worker), "regrew after its last take" (emptied, then regrew).
+//! Each row also has "timeline" (the one-run score's own harvest, sim::harvest_fn's pack: the town ticking in flight
+//! when the request's opts have launch_secs and tick_in_flight; traced): what the harvest has done by 5, 10, 20, 40 and 60 s and
+//! by its end (units taken per resource, build points, tiles first taken from, distance the crew has travelled), and per
+//! worker its launch, launch speed, when it reached top speed, and how it ended: "clock", or "left" (out of the town:
+//! when, the last thing it bounced on, where it went out). `left` workers and their lost seconds are summed.
 
 use crate::anneal::{blds_of, ctx_of, launch_of};
 use crate::{game_data, opt, read_json};
@@ -22,6 +27,7 @@ use bxp_engine::town::Town;
 use bxp_engine::towntick;
 use rayon::prelude::*;
 use serde_json::{json, Value};
+use indexmap::IndexMap;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -156,6 +162,144 @@ fn run_json(l: &[Bld], field: &hs::Field, p: &hs::Pack, held: &[i32], r: &hs::Ru
            "cross": cells.iter().take(400).map(|c| json!([c.0, c.1, c.2])).collect::<Vec<_>>()})
 }
 
+/// The marks of the timeline (seconds from the first launch); the harvest's end is added after them.
+const MARKS: [f64; 5] = [5.0, 10.0, 20.0, 40.0, 60.0];
+
+/// "timeline" of one traced run (run_full with trace and events): see the module's header.
+fn timeline_json(gd: &bxp_engine::gamedata::GameData, l: &[Bld], field: &hs::Field, p: &hs::Pack, held: &[i32], r: &hs::RunResult, ev: &[hs::RunEvent]) -> Value {
+    let n = field.n;
+    let mut marks: Vec<f64> = MARKS.iter().copied().filter(|m| *m < r.duration).collect();
+    marks.push(r.duration);
+    let nm = marks.len();
+    let slot = |t: f64| marks.iter().position(|m| t <= *m + 1e-9).unwrap_or(nm - 1);
+    let mut taken: IndexMap<String, Vec<f64>> = IndexMap::new();
+    let mut held_res: IndexMap<String, i64> = IndexMap::new();
+    for i in 0..n {
+        if let Some(res) = field.res[i].as_ref().filter(|x| x.as_str() != "kGold") {
+            *held_res.entry(res.clone()).or_insert(0) += held[i].max(0) as i64;
+            taken.entry(res.clone()).or_insert_with(|| vec![0.0; nm]);
+        }
+    }
+    let (mut bp, mut tiles, mut path) = (vec![0.0f64; nm], vec![0.0f64; nm], vec![0.0f64; nm]);
+    let mut bp_by = vec![0.0f64; n];
+    let mut first = vec![false; n];
+    let nw = r.ends.len();
+    let mut t_top: Vec<Option<f64>> = vec![None; nw];
+    let mut last_shape: Vec<i32> = vec![hs::EMPTY; nw];
+    let mut nb = vec![0i64; nw];
+    for &(t, w, s, kind, a) in ev {
+        match kind {
+            0 if w < nw => {
+                nb[w] += 1;
+                last_shape[w] = s;
+                if t_top[w].is_none() && a >= hs::MAX_SPEED - 1e-6 {
+                    t_top[w] = Some(t);
+                }
+            }
+            1 if s >= 0 && (s as usize) < n => {
+                let j = s as usize;
+                if let Some(res) = field.res[j].as_ref() {
+                    if let Some(v) = taken.get_mut(res) {
+                        v[slot(t)] += a;
+                    }
+                }
+                if !first[j] {
+                    first[j] = true;
+                    tiles[slot(t)] += 1.0;
+                }
+            }
+            2 if s >= 0 && (s as usize) < n => {
+                // a site takes no more than it still needs (the points past it are lost)
+                let j = s as usize;
+                let room = (p.need.get(j).copied().unwrap_or(0) as f64 - bp_by[j]).max(0.0);
+                let add = a.min(room);
+                bp_by[j] += add;
+                bp[slot(t)] += add;
+            }
+            _ => {}
+        }
+    }
+    // when the crew had taken 50, 90, 95 and 99 % of every unit the tiles held at the launch, and when the last build
+    // point a site still needed was given (None: not in this harvest): "how much clock does this layout need"
+    let held_all: f64 = held_res.values().map(|&v| v as f64).sum();
+    let (mut acc, mut k_at) = (0.0f64, 0usize);
+    const SHARES: [f64; 4] = [0.5, 0.9, 0.95, 0.99];
+    let mut share_t: Vec<Option<f64>> = vec![None; SHARES.len()];
+    let mut bp_room: Vec<f64> = (0..n).map(|j| p.need.get(j).copied().unwrap_or(0).max(0) as f64).collect();
+    let mut bp_left: f64 = bp_room.iter().sum();
+    let mut bp_done: Option<f64> = if bp_left > 0.0 { None } else { Some(0.0) };
+    for &(t, _, sh, kind, a) in ev {
+        if kind == 1 && sh >= 0 && (sh as usize) < n && field.res[sh as usize].as_ref().is_some_and(|x| x != "kGold") {
+            acc += a;
+            while k_at < SHARES.len() && held_all > 0.0 && acc >= SHARES[k_at] * held_all - 1e-9 {
+                share_t[k_at] = Some(t);
+                k_at += 1;
+            }
+        } else if kind == 2 && sh >= 0 && (sh as usize) < n && bp_done.is_none() {
+            let j = sh as usize;
+            let add = a.min(bp_room[j]);
+            bp_room[j] -= add;
+            bp_left -= add;
+            if bp_left <= 1e-9 {
+                bp_done = Some(t);
+            }
+        }
+    }
+    let empty: Vec<Vec<[f64; 3]>> = Vec::new();
+    let paths = r.paths.as_ref().unwrap_or(&empty);
+    let mut workers = Vec::new();
+    let (mut left, mut lost) = (0usize, 0.0f64);
+    let tile = bxp_engine::decode::TILE;
+    for w in 0..nw {
+        let pts = paths.get(w).map(|v| v.as_slice()).unwrap_or(&[]);
+        for q in pts.windows(2) {
+            let d = ((q[1][0] - q[0][0]).powi(2) + (q[1][1] - q[0][1]).powi(2)).sqrt();
+            path[slot(q[1][2])] += d;
+        }
+        let t0 = pts.first().map(|q| q[2]).unwrap_or(0.0);
+        let gone = r.ends[w] < 0.0;
+        let t_end = r.ends[w].abs();
+        let mut o = json!({"char": p.chars.get(w), "launch": t0, "speed0": p.w_speed.get(w), "top": t_top[w], "bounces": nb[w],
+                           "end": if gone { "left" } else { "clock" }, "t_end": t_end});
+        if gone {
+            left += 1;
+            lost += (r.duration - t_end).max(0.0);
+            let s = last_shape[w];
+            let name = if s >= 0 && (s as usize) < n {
+                let b = &l[s as usize];
+                format!("{} #{} at ({},{})", gd.name_of(&b.ty), b.id, b.x, b.y)
+            } else if s == hs::BOTTOM {
+                "the floor".to_string()
+            } else {
+                "the town wall".to_string()
+            };
+            o["last"] = json!(name);
+            if let Some(q) = pts.last() {
+                o["exit"] = json!([q[0], q[1]]);
+                o["exit_tile"] = json!([(q[0] / tile).round(), (q[1] / tile).round()]);
+            }
+        }
+        workers.push(o);
+    }
+    let cum = |v: &[f64]| {
+        let mut acc = 0.0;
+        v.iter().map(|x| { acc += x; acc }).collect::<Vec<f64>>()
+    };
+    let taken_j: serde_json::Map<String, Value> = taken.iter().map(|(k, v)| (k.clone(), json!(cum(v)))).collect();
+    let held_j: serde_json::Map<String, Value> = held_res.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
+    let need: i64 = p.need.iter().map(|&x| x.max(0) as i64).sum();
+    let n_tiles = (0..n).filter(|&i| field.res[i].as_ref().is_some_and(|x| x != "kGold")).count();
+    let mut tops: Vec<f64> = t_top.iter().flatten().copied().collect();
+    tops.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    json!({"marks": marks, "taken": taken_j, "held": held_j, "bp": cum(&bp), "bp_need": need, "tiles": cum(&tiles), "n_tiles": n_tiles,
+           "path": cum(&path), "workers": workers, "left": left, "lost_secs": lost, "worker_secs": nw as f64 * r.duration,
+           "top_median": if tops.is_empty() { Value::Null } else { json!(tops[tops.len() / 2]) }, "top_never": nw - tops.len(),
+           "took": r.took.iter().map(|&x| x as i64).sum::<i64>(), "duration": r.duration,
+           "share_t": {"50": share_t[0], "90": share_t[1], "95": share_t[2], "99": share_t[3]}, "bp_done": bp_done,
+           // each building's bounces in this run, in layout order: equal to `bxp rescore`'s one.bounces when this is the scored run
+           "bounces": r.bounces})
+}
+
 /// A tighter variant of l: passes over the buildings (nearest the centre first), each moved one cell toward the
 /// buildings' centre while every cell it would cover is an owned tile no other building covers; until nothing moves.
 fn compacted(gd: &bxp_engine::gamedata::GameData, l: &[Bld], tiles: &Tiles) -> Vec<Bld> {
@@ -264,6 +408,19 @@ pub(crate) fn cmd_collect(args: &[String]) -> i32 {
             let mut sc2 = RunScratch::default();
             sc2.log = Some(Vec::new());
             let plain_ok = plain.took == hs::run_full(&p, lx, ax, ay, 0, false, Some(&held), &mut sc2, None, None).took;
+            // on the pack the one-run score itself runs (sim::harvest_fn): with the town ticking in flight when the
+            // request has it (opts launch_secs with tick_in_flight), else the plain pack
+            let ps = bxp_engine::sim::tick_pack(&ctx, &l, &stage, &field, &crew, ce, sm, false).unwrap_or_else(|| p.clone());
+            // ... and on the stock it finds (sim::harvest_fn): a staffed Gatherer's Hut harvests first, so the main
+            // harvest meets the tiles it drains drained (gatherer::proxies); a drained tile has no collider, so without
+            // this the workers of a layout with a hut fly another path than the scored run's
+            let (pxs, sp2) = if bxp_engine::gatherer::has_hut(&l) { bxp_engine::gatherer::proxies(&ctx, &field, &l, &bmask, &model, sm) } else { (Vec::new(), Vec::new()) };
+            let stock_t = if pxs.is_empty() { stock.clone() } else { hs::sample_stock(&sp2, None) };
+            let held_t: Vec<i32> = (0..field.n).map(|i| stock_t.get(&i).map(|v| v.trunc().max(0.0) as i32).unwrap_or(ps.held[i])).collect();
+            let mut sc3 = RunScratch::default();
+            let mut ev: Vec<hs::RunEvent> = Vec::new();
+            let rt = hs::run_full(&ps, lx, ax, ay, 0, true, Some(&held_t), &mut sc3, None, Some(&mut ev));
+            let timeline = timeline_json(&gd, &l, &field, &ps, &held_t, &rt, &ev);
             let staff = ctx.staff.borrow().clone();
             let plan = towntick::idle_plan(&gd, &l, &town, Some(&stage), &staff);
             let staff = &staff;
@@ -293,7 +450,7 @@ pub(crate) fn cmd_collect(args: &[String]) -> i32 {
             });
             let vv = bxp_engine::score::values(&ctx);
             let values: serde_json::Map<String, Value> = vv.0.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
-            json!({"score": score, "game": game, "values": values, "timing": timing, "plain_took": plain.took.iter().map(|&x| x as i64).sum::<i64>(), "trace_same": plain_ok})
+            json!({"score": score, "game": game, "timeline": timeline, "values": values, "timing": timing, "plain_took": plain.took.iter().map(|&x| x as i64).sum::<i64>(), "trace_same": plain_ok})
         })
         .collect();
     println!("{}", json!({"rows": rows}));

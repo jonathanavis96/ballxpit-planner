@@ -474,6 +474,110 @@ pub fn harvest_view_blds(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, base: &[Bld],
     })
 }
 
+/// One launch of a pocket scan (pocket_rows).
+#[derive(Clone, Debug)]
+pub struct PocketRow {
+    /// the launch: world x and aim in degrees; legal: the game allows it (no red aim preview)
+    pub x: f64,
+    pub deg: f64,
+    pub legal: bool,
+    /// when the first worker reached top speed (-1: not within the scan's seconds), and when the last of the crew did
+    /// (-1: one never did)
+    pub t100: f64,
+    pub all: f64,
+    /// the first worker's bounces and speed at the end
+    pub bounces: u64,
+    pub speed: f64,
+    /// build points given and units taken from resource tiles, by the whole crew
+    pub bp: f64,
+    pub took: f64,
+    /// the three shapes (layout index; < 0: a wall, harvest::BOTTOM the floor) the first worker bounced on most until t100
+    pub top: Vec<(i32, u32)>,
+    /// each worker's time to top speed, in launch order (-1: never)
+    pub each: Vec<f64>,
+}
+
+/// POCKET SCAN (optimal, 7 Dec; `bxp pocketscan`, zones::pocket_start): how fast a launch gets the crew to top speed.
+/// Every bounce adds 0.2 speed whatever it is on (harvest.rs ACCEL, cap MAX_SPEED), so a launch into a narrow gap is at
+/// top speed after about 465 bounces: 13.5 s x the gap. Squares on the 1.125 grid leave no gap under one tile (14 s);
+/// the Wishing Well's hexagon in the bottom row leaves a wedge 0.16 high between its slanted underside and the floor,
+/// which a worker launched from below enters through the floor (the floor only stops what comes from above): 1.2 s
+/// (the maintainer's town, 7 Dec: all 17 workers 1.2-1.4 s after their own launch). For each launch (x in `xs`, world units;
+/// aim in `degs`, degrees) the first `crew_n` workers fly `secs` seconds of the layout's own exact harvest (the
+/// context's frame time and physics, the save's stock, no town tick). Read-only: nothing is scored.
+#[allow(clippy::too_many_arguments)]
+pub fn pocket_rows(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, xs: &[f64], degs: &[f64], secs: f64, crew_n: usize) -> Vec<PocketRow> {
+    use crate::harvest::{pack, run_full, RunScratch, MAX_SPEED};
+    let gd = &*ctx.gd;
+    let full = full_launch(&ctx.town, launch);
+    let stage: Vec<bool> = l.iter().map(|b| !b.planned).collect();
+    let bmask = crate::sim::stage_mask(l, false);
+    let field = Field::new(gd, l, tiles, &ctx.town_of(launch), Some(stage.clone()), &ctx.field_opts_of(launch));
+    let mut crew = stage_crew(ctx, l, &bmask, &full);
+    crew.truncate(crew_n.max(1));
+    let nw = crew.len();
+    if nw == 0 {
+        return Vec::new(); // every character works a building: nobody to launch, so no pocket to find
+    }
+    let (ce, sm) = town_bonuses(gd, l, Some(&stage));
+    let stock = stock_from_save(l, &ctx.town);
+    let mut p = pack(&field, &crew, Some(&stock), ce, sm);
+    p.clock0 = secs;
+    let mut fb = crate::rules::FirstBounce::new(ctx, l, tiles, None);
+    let mut sc = RunScratch::default();
+    let mut ev: Vec<RunEvent> = Vec::new();
+    let mut out = Vec::with_capacity(xs.len() * degs.len());
+    for &x in xs {
+        for &d in degs {
+            let (ax, ay) = (crate::fdlibm::cos(crate::fdlibm::radians(d)), crate::fdlibm::sin(crate::fdlibm::radians(d)));
+            let legal = fb.ok(gd, l, &Launch { x, aim: [ax, ay], order: None, staff: None });
+            ev.clear();
+            run_full(&p, x, ax, ay, 0, false, None, &mut sc, None, Some(&mut ev));
+            let mut t100 = vec![-1.0f64; nw];
+            let (mut nb, mut sp, mut bp, mut took) = (0u64, 0.0f64, 0.0f64, 0.0f64);
+            let mut hits: BTreeMap<i32, u32> = BTreeMap::new();
+            for &(t, w, sh, k, a) in &ev {
+                if k == 0 {
+                    if w < nw && t100[w] < 0.0 && a >= MAX_SPEED - 1e-9 {
+                        t100[w] = t;
+                    }
+                    if w == 0 {
+                        nb += 1;
+                        sp = a;
+                        if t100[0] < 0.0 || t100[0] == t {
+                            *hits.entry(sh).or_insert(0) += 1;
+                        }
+                    }
+                } else if k == 1 {
+                    took += a;
+                } else if k == 2 {
+                    bp += a;
+                }
+            }
+            let all = if t100.iter().all(|&t| t >= 0.0) { t100.iter().cloned().fold(0.0, f64::max) } else { -1.0 };
+            let mut top: Vec<(i32, u32)> = hits.into_iter().collect();
+            top.sort_by(|a, b| b.1.cmp(&a.1));
+            top.truncate(3);
+            out.push(PocketRow { x, deg: d, legal, t100: t100[0], all, bounces: nb, speed: sp, bp, took, top, each: if nw > 1 { t100 } else { Vec::new() } });
+        }
+    }
+    out
+}
+
+/// pocket_rows as JSON rows: [x, deg, legal, t100, all, bounces, speed, build points, top hits (building id, "bottom" or
+/// "wall"; count), each worker's time to top speed (crew_n > 1), units taken].
+#[allow(clippy::too_many_arguments)]
+pub fn pocket_scan(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, xs: &[f64], degs: &[f64], secs: f64, crew_n: usize) -> Vec<Value> {
+    pocket_rows(ctx, l, tiles, launch, xs, degs, secs, crew_n)
+        .into_iter()
+        .map(|r| {
+            let top: Vec<Value> = r.top.iter().map(|&(sh, n)| json!([if sh >= 0 { json!(l[sh as usize].id) } else if sh == BOTTOM { json!("bottom") } else { json!("wall") }, n])).collect();
+            let each: Vec<f64> = r.each.iter().map(|t| (t * 100.0).round() / 100.0).collect();
+            json!([r.x, r.deg, r.legal, r.t100, r.all, r.bounces, r.speed, r.bp, top, each, r.took])
+        })
+        .collect()
+}
+
 pub fn harvest_view(gd: Arc<GameData>, town: Arc<Town>, layout: &Layout, opts: &ScoreOpts, build_all: bool) -> Result<Value, String> {
     let ctx = ctx_for(gd, town, opts);
     let b = layout_blds(&ctx, Some(layout), opts)?;
@@ -547,6 +651,11 @@ impl<'a> Scorer for FullScorer<'a> {
     fn set_draw(&mut self, k: u32) -> bool {
         self.ctx.draw.set(k);
         self.ctx.det()
+    }
+    fn set_clock(&mut self, k: f64) -> bool {
+        self.ctx.clock_scale.set(k);
+        self.ctx.hcache.borrow_mut().clear();
+        true
     }
     fn traps(&mut self, l: &[Bld], launch: Option<&Launch>) -> bool {
         crate::pocket::guard_traps(self.ctx, l, self.tiles, launch.or(self.launch.as_ref()))
@@ -868,6 +977,8 @@ pub fn search(
                 fort: crate::search::FortMove::new(sctx, &l0, crate::search::FORT_P, crate::search::FORT_START_SPOTS),
                 // TRADE MOVES (search.rs): the browser and helper search get the same move as layout.py's
                 trade_p: crate::search::TRADE_P,
+                exit_p: crate::search::EXIT_P,
+                clock_until: 0.0,
                 draw_every: crate::search::draw_every(sctx),
                 ..Default::default()
             },

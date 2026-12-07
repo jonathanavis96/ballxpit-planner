@@ -264,6 +264,8 @@ pub struct ZonePlan {
     pub aim_deg: f64,
     /// The Gold Mines are the launcher (first hit, over row-0 wheat); the Fortress stands beside them.
     pub mines: bool,
+    /// A lane pocket (lane_plan): the front stands side by side along row 1 over wheat in row 0, the launch at its end.
+    pub lane: bool,
     pub what: String,
 }
 
@@ -315,15 +317,62 @@ pub fn zone_plan(gd: &GameData, l: &[Bld], roles: &Roles, tiles: &Tiles, variant
     let mines = v >= 8;
     let what = format!("inert block {} ({}x{}){}, launch at column {}", kind, rect.2 - rect.0 + 1, rect.3 - rect.1 + 1,
         if mines { ", Gold Mines as the launcher" } else { "" }, launch_col);
-    ZonePlan { rect, block, front, launch_col, aim_deg, mines, what }
+    ZonePlan { rect, block, front, launch_col, aim_deg, mines, lane: false, what }
+}
+
+/// LANE POCKET starts (optimal, 7 Dec; 6 Dec: "3 buildings trap the worker in a single block ... it would
+/// bounce for 17 s and leave at max speed", and with the Iron Fortress and the statues round that pocket "the build
+/// points come almost free"). The mechanics, from BaseMgr.MoveBalls: every bounce adds 0.2 speed up to 100, whatever it
+/// bounces on, so a worker is at top speed after about 465 bounces, and how long that takes is the distance between
+/// bounces alone: 13.5 s x the leg in world units from 6.7 units/s. Between the floor (y -0.5) and the underside of a
+/// building standing on row 1 (y 0.5625) the leg is 1.06, 14 s, and while the walls are ordinary buildings every worker
+/// repeats the first one's path, 0.3 s apart, on every harvest whatever the tiles hold. The start: the zoned start with
+/// its inert block bottom left (even variants) or bottom right (odd), the front (the Iron Fortress first, then the
+/// Haunted House, Monastery and staffed Gold Mines) side by side along row 1 from the block outwards as the lane's
+/// ceiling, wheat under all of it (no bounce), the launch under the Fortress's near end, aimed 2 degrees (variants 0, 1)
+/// or 1 degree (2, 3) off straight up so the worker drifts along the ceiling one bounce at a time: the Fortress's hits
+/// build the sites in its range, the mines and the Monastery take their capped hits, and the worker leaves the far end
+/// at speed. On his 7 Dec town the workers of the search's pick reached top speed at a median of 29 s of 83.
+pub const LANE_VARIANTS: usize = 4;
+
+pub fn lane_plan(gd: &GameData, l: &[Bld], roles: &Roles, tiles: &Tiles, variant: usize) -> ZonePlan {
+    let v = variant % LANE_VARIANTS;
+    let right = v % 2 == 0; // the lane runs right from a block bottom left, else left from one bottom right
+    let mut p = zone_plan(gd, l, roles, tiles, if right { 1 } else { 0 });
+    let (x0, y0, x1, _) = bbox(tiles);
+    let dir = if right { 1.0 } else { -1.0 };
+    let fx0 = if right { p.rect.2 as f64 + 2.0 } else { p.rect.0 as f64 - 2.0 };
+    p.front = (0..8).map(|k| (fx0 + 3.0 * k as f64 * dir, y0 as f64 + 2.0)).collect();
+    p.launch_col = (fx0 - dir).round().max(x0 as f64 + 1.0).min(x1 as f64 - 1.0);
+    let off = if v < 2 { 2.0 } else { 1.0 };
+    p.aim_deg = 90.0 - off * dir;
+    p.mines = false;
+    p.lane = true;
+    p.what = format!("lane pocket {}: the Fortress, Haunted House, Monastery and Gold Mines as the ceiling of a wheat lane along row 1, {} from the inert block, launch at column {} aimed {} deg",
+        variant, if right { "right" } else { "left" }, p.launch_col, p.aim_deg);
+    p
+}
+
+/// A lane-pocket start (lane_plan). None when the buildings do not all fit.
+pub fn lane_start(ctx: &ScoreCtx, start: &[Bld], tiles: &Tiles, launch: &Launch, variant: usize) -> Option<(Vec<Bld>, Launch, String)> {
+    let roles = classify(ctx, start);
+    let plan = lane_plan(&ctx.gd, start, &roles, tiles, variant);
+    let what = plan.what.clone();
+    zone_layout(ctx, start, tiles, launch, &roles, plan).map(|(l, ln)| (l, ln, what))
 }
 
 /// A zoned start for `start`'s buildings on `tiles` (see the module text). None when they do not all fit.
 /// Returns (layout, launch, origin text).
 pub fn zone_start(ctx: &ScoreCtx, start: &[Bld], tiles: &Tiles, launch: &Launch, variant: usize) -> Option<(Vec<Bld>, Launch, String)> {
-    let gd = &*ctx.gd;
     let roles = classify(ctx, start);
-    let plan = zone_plan(gd, start, &roles, tiles, variant);
+    let plan = zone_plan(&ctx.gd, start, &roles, tiles, variant);
+    let what = format!("zoned {}: {}", variant, plan.what);
+    zone_layout(ctx, start, tiles, launch, &roles, plan).map(|(l, ln)| (l, ln, what))
+}
+
+/// The layout and launch of a zone plan (zone_start, lane_start). None when the buildings do not all fit.
+fn zone_layout(ctx: &ScoreCtx, start: &[Bld], tiles: &Tiles, launch: &Launch, roles: &Roles, plan: ZonePlan) -> Option<(Vec<Bld>, Launch)> {
+    let gd = &*ctx.gd;
     let (x0, y0, x1, y1) = bbox(tiles);
     let mut xs: Vec<i64> = tiles.iter().map(|&k| tx(k)).collect();
     let mut ys: Vec<i64> = tiles.iter().map(|&k| ty(k)).collect();
@@ -455,10 +504,16 @@ pub fn zone_start(ctx: &ScoreCtx, start: &[Bld], tiles: &Tiles, launch: &Launch,
         if front_users.first() == Some(&i) {
             let f = gd.footprint(&l[i].ty, l[i].rot);
             if l[i].y <= y0 + 2 {
-                launcher_x = Some(ctile(gd, &l[i]).0);
+                // a lane pocket launches under the launcher's near end (the worker drifts along the whole ceiling)
+                launcher_x = Some(if !plan.lane { ctile(gd, &l[i]).0 } else if plan.aim_deg < 90.0 { l[i].x as f64 } else { (l[i].x + f.w - 1) as f64 });
                 let (xa, xb) = (l[i].x - 1, l[i].x + f.w);
                 put_wheat(&mut l, &mut occ, &mut placed, xa, xb);
             }
+        } else if plan.lane && front_users.contains(&i) && l[i].y <= y0 + 2 {
+            // the lane's ceiling: wheat under every building of the front
+            let f = gd.footprint(&l[i].ty, l[i].rot);
+            let (xa, xb) = (l[i].x - 1, l[i].x + f.w);
+            put_wheat(&mut l, &mut occ, &mut placed, xa, xb);
         }
     }
     if !is_valid(gd, &l, tiles) {
@@ -469,7 +524,7 @@ pub fn zone_start(ctx: &ScoreCtx, start: &[Bld], tiles: &Tiles, launch: &Launch,
     ln.x = (launcher_x.unwrap_or(plan.launch_col) * TILE).max(lo).min(hi);
     ln.aim = [crate::fdlibm::cos(plan.aim_deg.to_radians()), crate::fdlibm::sin(plan.aim_deg.to_radians())];
     let _ = (x1, rx0, ry0, rx1, ry1);
-    Some((l, ln, format!("zoned {}: {}", variant, plan.what)))
+    Some((l, ln))
 }
 
 /// Funnel start variants (4 Dec: "if you funneled it with the gold you could collect every stone and get the max
@@ -626,6 +681,89 @@ pub fn funnel_start(ctx: &ScoreCtx, start: &[Bld], tiles: &Tiles, launch: &Launc
 /// Top-block starts (the maintainer's idea, 4 Dec): the empty cells gathered in one block along the top edge, where no worker
 /// goes, and the buildings packed into a dense harvest area below it. 0: each building as near its spot in `start` as the
 /// room below the block allows (the resource tiles in reach of their harvesters); 1, 2: the zoned starts 0, 1 below it.
+/// The bottom-row cells a wedge pocket start tries (nearest the Iron Fortress first, else the launch).
+pub const POCKET_SPOTS: usize = 24;
+/// A pocket launch must get the first worker to top speed within this many seconds (a one-tile lane takes 14).
+pub const POCKET_T100: f64 = 5.0;
+
+/// WEDGE POCKET START (optimal, 7 Dec; the maintainer: "max speed in 5 s with a polygon"). `base` with its one-cell building
+/// whose collider is not a square (harvest::HULLS: the Wishing Well's hexagon) swapped into the bottom row, and the
+/// launch into the wedge between its slanted underside and the floor (layout::pocket_rows has the mechanism: every
+/// worker at top speed 1.2-1.4 s after its own launch, against 14 s in a one-tile lane). For up to POCKET_SPOTS
+/// bottom-row cells that hold a one-cell building (nearest the Iron Fortress first, so the crew's first bounces can pay
+/// its sites), both rotations: the launches within 0.6 tile are scanned for the first worker (6 s), the fastest four
+/// flown with the whole crew for 20 s, and the start kept is the one whose crew ALL reach top speed, first those where
+/// every worker does within POCKET_T100 of its own launch, then by what the crew gives (build points + units taken in
+/// those 20 s: a crew that never leaves the wedge gives nothing). `variant` takes the next best. None: no such building, no one-run scoring (a hand cannot aim this), or no launch does it.
+pub fn pocket_start(ctx: &ScoreCtx, base: &[Bld], tiles: &Tiles, launch: &Launch, variant: usize) -> Option<(Vec<Bld>, Launch, String)> {
+    use crate::layout::pocket_rows;
+    if !ctx.det() {
+        return None;
+    }
+    let gd = &*ctx.gd;
+    let one = |b: &Bld| !b.planned && cells_of(gd, b).len() == 1;
+    let w = base.iter().position(|b| one(b) && crate::harvest::HULLS.iter().any(|(t, _)| *t == b.ty))?;
+    let (x0, x1) = crate::sim::launch_range(tiles);
+    let y0 = tiles.iter().map(|&k| ty(k)).min()?;
+    let near = match fortress_of(ctx, base) {
+        Some(f) => base[f].x as f64,
+        None => launch.x / TILE,
+    };
+    let mut spots: Vec<usize> = (0..base.len()).filter(|&i| i != w && one(&base[i]) && base[i].y == y0).collect();
+    spots.sort_by(|&a, &b| (base[a].x as f64 - near).abs().partial_cmp(&(base[b].x as f64 - near).abs()).unwrap().then(base[a].x.cmp(&base[b].x)));
+    let degs: Vec<f64> = (0..=100).map(|k| 20.0 + k as f64 * 1.4).collect();
+    // (gain, last worker at top speed, layout, launch x, aim degrees, the first worker's time)
+    let mut found: Vec<(f64, f64, Vec<Bld>, f64, f64, f64)> = Vec::new();
+    for &j in spots.iter().take(POCKET_SPOTS) {
+        for rot in [0i64, 1] {
+            let mut l = base.to_vec();
+            let (wx, wy) = (l[w].x, l[w].y);
+            l[w].x = l[j].x;
+            l[w].y = l[j].y;
+            l[w].rot = rot;
+            l[j].x = wx;
+            l[j].y = wy;
+            if !is_valid(gd, &l, tiles) {
+                continue;
+            }
+            let cx = l[w].x as f64 * TILE;
+            let xs: Vec<f64> = (-12..=12).map(|k| cx + k as f64 * 0.05 * TILE).filter(|x| *x >= x0 && *x <= x1).collect();
+            let rows = pocket_rows(ctx, &l, tiles, launch, &xs, &degs, 6.0, 1);
+            let mut fast: Vec<&crate::layout::PocketRow> = rows.iter().filter(|r| r.legal && r.t100 >= 0.0 && r.t100 <= POCKET_T100).collect();
+            fast.sort_by(|a, b| a.t100.partial_cmp(&b.t100).unwrap());
+            for r in fast.iter().take(4) {
+                let c = &pocket_rows(ctx, &l, tiles, launch, &[r.x], &[r.deg], 20.0, usize::MAX)[0];
+                if c.all >= 0.0 {
+                    // tight: every worker at top speed within POCKET_T100 of its own launch (they launch LAUNCH_GAP apart);
+                    // a tight pocket's gain counts double the worst case of a loose one (the sort below)
+                    let tight = c.all <= crate::harvest::LAUNCH_GAP * (c.each.len().max(1) as f64 - 1.0) + POCKET_T100;
+                    found.push(((if tight { 1.0e9 } else { 0.0 }) + c.bp + c.took, c.all, l.clone(), r.x, r.deg, r.t100));
+                }
+            }
+        }
+    }
+    found.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap().then(a.1.partial_cmp(&b.1).unwrap()));
+    // a variant's own spot: the next best start whose wedge building stands elsewhere
+    let mut seen: Vec<(i64, i64)> = Vec::new();
+    let mut picks: Vec<&(f64, f64, Vec<Bld>, f64, f64, f64)> = Vec::new();
+    for f in &found {
+        let at = (f.2[w].x, f.2[w].rot);
+        if !seen.contains(&at) {
+            seen.push(at);
+            picks.push(f);
+        }
+    }
+    let f = picks.get(variant % picks.len().max(1))?;
+    let (ax, ay) = (crate::fdlibm::cos(crate::fdlibm::radians(f.4)), crate::fdlibm::sin(crate::fdlibm::radians(f.4)));
+    let ln = Launch { x: f.3, aim: [ax, ay], order: launch.order.clone(), staff: launch.staff.clone() };
+    let b = &f.2[w];
+    let what = format!(
+        "wedge pocket {}: {} at ({},{}) rot {}, launch x {:.3} at {:.1} degrees: first worker at top speed in {:.1} s, the whole crew by {:.1} s",
+        variant, gd.name_of(&b.ty), b.x, b.y, b.rot, f.3, f.4, f.5, f.1
+    );
+    Some((f.2.clone(), ln, what))
+}
+
 pub const TOPFREE_VARIANTS: usize = 3;
 
 pub fn topfree_start(ctx: &ScoreCtx, start: &[Bld], tiles: &Tiles, launch: &Launch, variant: usize) -> Option<(Vec<Bld>, Launch, String)> {
@@ -649,6 +787,13 @@ pub fn topfree_start(ctx: &ScoreCtx, start: &[Bld], tiles: &Tiles, launch: &Laun
                 return Some((l, ln, format!("top block {variant}: {keep} empty cells along the top, {what}")));
             }
         }
+    }
+    if free == 0 {
+        // a full town has no cells to gather (this seed searched from the save): the wedge pocket on the save's own
+        // layout in its place, when the town has a wedge building; else None as before (the seed starts from the save).
+        // The lane pocket start (lane_start) is not used here: on the maintainer's town of 7 Dec that seed reached 379,024
+        // against 595,276 from the save (60,000 moves, the same seed).
+        return pocket_start(ctx, start, tiles, launch, variant);
     }
     None
 }
@@ -1046,6 +1191,103 @@ mod tests {
                 }
             }
             assert!(ok > 0, "{save}: no zoned variant fits");
+        }
+    }
+
+    /// Lane-pocket starts: lane_plan marks its plan a lane (zone_plan does not) and aims 2 (variants 0, 1) or 1 (2, 3)
+    /// degrees off straight up, left of 90 for a lane running right (even variants), right of it for one running left;
+    /// every lane_start that fits is a valid layout of the same buildings with that aim. A town with no free cell and
+    /// no wedge pocket (pocket_start: these saves have no Wishing Well) has no top-block start (the seed starts from
+    /// the save, as before).
+    #[test]
+    fn lane_starts_are_valid_and_aim_along_the_lane() {
+        let mut fits = 0;
+        for save in ["data/fixtures/save-3dec-0230.json", "data/fixtures/save-3dec-1448.json", "data/fixtures/save-3dec-1522.json"] {
+            let Some((ctx, st)) = setup(save) else { continue };
+            let gd = &*ctx.gd;
+            let roles = classify(&ctx, &st.start);
+            for v in 0..ZONE_VARIANTS {
+                assert!(!zone_plan(gd, &st.start, &roles, &st.tiles, v).lane, "{save}: zone_plan {v} is not a lane");
+            }
+            for v in 0..LANE_VARIANTS + 1 {
+                let p = lane_plan(gd, &st.start, &roles, &st.tiles, v);
+                let want = match v % LANE_VARIANTS { 0 => 88.0, 1 => 92.0, 2 => 89.0, _ => 91.0 };
+                assert!(p.lane && !p.mines, "{save} lane {v}");
+                assert_eq!(p.aim_deg, want, "{save} lane {v}: aim");
+                match lane_start(&ctx, &st.start, &st.tiles, &ctx.launch, v) {
+                    Some((l, ln, what)) => {
+                        assert!(what.starts_with("lane pocket"), "{what}");
+                        assert!(is_valid(gd, &l, &st.tiles), "{save} {what}: invalid");
+                        assert_eq!(ids(&l), ids(&st.start));
+                        let deg = crate::fdlibm::atan2(ln.aim[1], ln.aim[0]).to_degrees();
+                        assert!((20.0..=160.0).contains(&deg));
+                        assert!((deg - want).abs() < 1e-6, "{save} {what}: aimed {deg} deg, want {want}");
+                        fits += 1;
+                    }
+                    None => eprintln!("{save}: lane {v} does not fit"),
+                }
+            }
+            // a town whose buildings cover every owned cell and has no wedge building: no top-block start
+            let full: Tiles = st.start.iter().flat_map(|b| cells_of(gd, b)).map(|(x, y)| tkey(x, y)).collect();
+            let used: usize = st.start.iter().map(|b| cells_of(gd, b).len()).sum();
+            if full.len() == used {
+                for v in 0..2 {
+                    assert!(topfree_start(&ctx, &st.start, &full, &ctx.launch, v).is_none(), "{save}: a full town without a wedge building has no top-block start {v}");
+                }
+            }
+        }
+        assert!(fits > 0, "no lane start fits any fixture");
+    }
+
+    /// The wedge pocket start (pocket_start) on a town with a Wishing Well (the pro town apo-zarcos), one-run scoring: a
+    /// valid layout of the same buildings, only the Well and the building it swapped with moved, the Well in the bottom
+    /// row, a launch the game allows inside the launch range that gets the first worker to top speed within POCKET_T100
+    /// and the whole crew there. No pocket start without one-run scoring (a hand cannot aim it) or without such a building.
+    #[test]
+    fn pocket_start_puts_the_well_at_the_launch() {
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let (gp, sp) = (repo.join("web/app/src/data/gamedata.json"), repo.join("data/fixtures/pro/apo-zarcos.json"));
+        if !gp.exists() || !sp.exists() {
+            eprintln!("note: {} missing; pocket start test skipped", sp.display());
+            return;
+        }
+        let gd = Arc::new(GameData::from_json_str(&std::fs::read_to_string(gp).unwrap()).unwrap());
+        let load = |p: &std::path::Path| Arc::new(Town::from_value(serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()).unwrap());
+        let one = ScoreOpts { aim: Some(AimMode::Scripted), frame_dt: Some(1.0 / 172.0), harvests_per_hour: Some(1.6), goal: Some(Goal::Build), site_min_bp: Some(8.0), ..Default::default() };
+        let ctx = ctx_for(gd.clone(), load(&sp), &one);
+        assert!(ctx.det(), "one-run scoring");
+        let st = build_start(&ctx, &one.start_opts()).unwrap();
+        let (l, ln, what) = pocket_start(&ctx, &st.start, &st.tiles, &ctx.launch, 0).expect("a town with a Wishing Well has a wedge pocket start");
+        eprintln!("{what}");
+        assert!(what.starts_with("wedge pocket 0: Wishing Well"), "{what}");
+        assert!(is_valid(&gd, &l, &st.tiles));
+        assert_eq!(ids(&l), ids(&st.start));
+        let moved = st.start.iter().zip(&l).filter(|(a, b)| (a.x, a.y, a.rot) != (b.x, b.y, b.rot)).count();
+        assert!((1..=2).contains(&moved), "{moved} buildings moved");
+        let y0 = st.tiles.iter().map(|&k| ty(k)).min().unwrap();
+        let w = l.iter().find(|b| b.ty == "kWishingWell").unwrap();
+        assert_eq!(w.y, y0, "the Well stands in the bottom row");
+        let (x0, x1) = crate::sim::launch_range(&st.tiles);
+        assert!(ln.x >= x0 && ln.x <= x1, "launch x {} in {x0}..{x1}", ln.x);
+        // the aim is one of the scan's own (20 + 1.4 k degrees): the same bits, so the same flight
+        let deg = (0..=100).map(|k| 20.0 + k as f64 * 1.4).find(|d| [crate::fdlibm::cos(crate::fdlibm::radians(*d)), crate::fdlibm::sin(crate::fdlibm::radians(*d))] == ln.aim).expect("an aim of the scan");
+        let row = &crate::layout::pocket_rows(&ctx, &l, &st.tiles, &ctx.launch, &[ln.x], &[deg], 20.0, usize::MAX)[0];
+        assert!(row.legal, "the game allows the launch");
+        assert!(row.t100 >= 0.0 && row.t100 <= POCKET_T100, "first worker at top speed at {} s", row.t100);
+        assert!(row.all >= 0.0 && row.each.len() > 1 && row.each.iter().all(|t| *t >= 0.0), "the whole crew reaches top speed: {:?}", row.each);
+        // the save's own launch is far slower: the pocket is what does it
+        let d0 = crate::fdlibm::atan2(ctx.launch.aim[1], ctx.launch.aim[0]).to_degrees();
+        let was = &crate::layout::pocket_rows(&ctx, &st.start, &st.tiles, &ctx.launch, &[ctx.launch.x], &[d0], 20.0, 1)[0];
+        assert!(was.t100 < 0.0 || was.t100 > row.t100 + 2.0, "the save's launch: {} s, the pocket: {} s", was.t100, row.t100);
+        // no pocket start by hand aim, nor for a town without a building of another shape than a square
+        let hand = ScoreOpts { aim: Some(AimMode::Human), ..one.clone() };
+        let ctx_h = ctx_for(gd.clone(), load(&sp), &hand);
+        assert!(pocket_start(&ctx_h, &st.start, &st.tiles, &ctx_h.launch, 0).is_none());
+        let p2 = repo.join("data/fixtures/save-3dec-0230.json");
+        if p2.exists() {
+            let ctx2 = ctx_for(gd.clone(), load(&p2), &one);
+            let st2 = build_start(&ctx2, &one.start_opts()).unwrap();
+            assert!(pocket_start(&ctx2, &st2.start, &st2.tiles, &ctx2.launch, 0).is_none(), "no Wishing Well, no wedge pocket");
         }
     }
 

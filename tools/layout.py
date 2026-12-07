@@ -914,6 +914,19 @@ class FirstBounce:
 
 
 
+def launch_red(row, tiles):
+    """Whether the game will not launch a candidate row (a red aim preview). The engine's answer when the row has one
+    (row["red"], bxp rescore: rules::FirstBounce on the engine's colliders), else FirstBounce here. They differ for a
+    building whose collider is not its cells' outline: harvest_sim has the Wishing Well as a square, the game and
+    engine-rs as a hexagon, so a launch at its slanted underside in the bottom row (the wedge pocket, zones.rs
+    pocket_start) is red here and allowed in the game (the normal's x is 0.37; the game's test is |x| <= 0.1)."""
+    if row.get("red") is not None:
+        return bool(row["red"])
+    if ONE_RUN["on"] and "launched" in row:  # a rescored row always carries the engine's answer (one_run_rescore)
+        raise SystemExit("a rescored candidate has no red-launch answer from the engine")
+    return FirstBounce(row["layout"], tiles).red(row["layout"], row["launch"])  # hand aim and rows never rescored
+
+
 def fortress_of(L, bmask=None):
     """Index of the Iron Fortress (kBrickHouse) built in this stage whose ability is active (its resident at the
     housing level that turns it on), else None."""
@@ -1328,6 +1341,24 @@ PATH_P = {"p": 0.0, "compact": 0.0}
 # takes a spot whose occupants fit wholly inside its footprint, they moving into the cells it left. None: engine-rs's
 # default (search.rs TRADE_P); main() sets it from --trade-moves.
 TRADE = {"p": None}
+# --exit-moves P: engine-rs opts exit_p (search.rs EXIT_P): the share of trial moves that take a tile a piercing worker
+# left the town through off the edge. None: engine-rs's default.
+EXIT = {"p": None, "edge_safe": False}  # --edge-safe: every seed starts with its pierced tiles off the edge (seeds.rs edge_safe)
+# --short-clock K: every second seed (the 2nd, 4th, ... of the run's list) searches with its harvests on K of the
+# harvest clock (engine-rs opts clock_scale, score.rs ScoreCtx.clock_scale); the pick is still made on the real clock.
+# None or 1: every seed on the real clock. --short-clock-until F (engine-rs opts clock_until, search.rs AnnealOpts): such a
+# seed spends the first F of its budget on the short clock, then goes on from its best layout on the real clock (0: the
+# whole budget on the short clock).
+SHORT = {"k": None, "until": 0.0, "all": False}  # all (--short-clock-seeds all): every seed, not every second one
+# --bp-until F (early build points, fp-a 7 Dec): every second seed (or all: --bp-until-seeds all) searches with a score
+# that counts only the build points given in the first F of the harvest clock (engine-rs opts bp_until, score.rs
+# ScoreCtx.bp_until); the harvest itself, its resources and gold stay on the whole clock, and the pick and every reported
+# score are the true run (bxp rescore never sees it). None or 1: every point counts. Independent of --short-clock.
+BP_UNTIL = {"f": None, "all": False}
+# --pocket-seeds all: every seed's own start gets the wedge pocket (engine-rs zones.rs pocket_start through opts
+# pocket: the Wishing Well into the bottom row and the launch into the wedge under it; notes/wedge-pocket.md). auto: the
+# engine's own choice (a full town's top-block seed starts from it).
+POCKET = {"all": False}
 # The defaults (zones2, 3 Dec: tools/bench_towns.py --iters 2000 --jobs 6 --seed 1, every town at or above the old seed
 # mix, big gains on most; notes/search-research-zones.md "zones2"): 3 zoned seeds on top of the usual ones, with ruin
 # and recreate on 5 % and block moves on 2 % of their trial moves. --zone-seeds 0 runs the old mix alone.
@@ -1618,6 +1649,10 @@ def _rust_request(tiles, base, launch, seconds, iters, movable=None, tune_launch
         opts["compact_p"] = PATH_P["compact"]
     if TRADE["p"] is not None and rust_caps().get("trade_moves"):
         opts["trade_p"] = TRADE["p"]
+    if EXIT["p"] is not None and rust_caps().get("exit_moves"):
+        opts["exit_p"] = EXIT["p"]
+    if EXIT["edge_safe"] and rust_caps().get("edge_safe"):
+        opts["edge_safe"] = True
     if screen is False:
         opts["screen"] = False
     # the staffing moves (engine-rs staffing.rs), on every seed, from a random stream of their own (search.rs)
@@ -1714,6 +1749,18 @@ def _rust_run(req, log=print, timeout=None, nice=False):
     return results, errors
 
 
+def short_clock_seed(seeds, s):
+    """Whether seed s of this run's list searches on the short clock (SHORT): every second one, in one-run scoring."""
+    k = SHORT["k"]
+    return bool(k and k < 1.0 and ONE_RUN["on"] and rust_caps().get("clock_scale") and s in seeds and (SHORT["all"] or seeds.index(s) % 2 == 1))
+
+
+def bp_until_seed(seeds, s):
+    """Whether seed s of this run's list counts only its early build points (BP_UNTIL): every second one, in one-run scoring."""
+    f = BP_UNTIL["f"]
+    return bool(f and f < 1.0 and ONE_RUN["on"] and rust_caps().get("bp_until") and s in seeds and (BP_UNTIL["all"] or seeds.index(s) % 2 == 1))
+
+
 def _run_searches_rust(start, tiles, base, launch, seconds, seeds, jobs, iters, starts, aims, timeout):
     """run_searches on engine-rs: every seed's whole search in one `bxp anneal` (jobs rayon threads), streamed (run_searches
     screens the bests after: screen_seeds). A seed that cannot search or fails there ends the run with the reason."""
@@ -1751,6 +1798,14 @@ def _run_searches_rust(start, tiles, base, launch, seconds, seeds, jobs, iters, 
             spec.setdefault("opts", {}).update(ruin)
         if s in POLISH_SEEDS and rust_caps().get("seed_temp") and not strat:
             spec.setdefault("opts", {}).update(t0=POLISH_SEEDS[s][0], t1=POLISH_SEEDS[s][1])
+        if POCKET["all"] and ONE_RUN["on"] and rust_caps().get("pocket"):
+            spec.setdefault("opts", {})["pocket"] = True
+        if short_clock_seed(seeds, s):
+            spec.setdefault("opts", {}).update(clock_scale=SHORT["k"])
+            if SHORT["until"] and rust_caps().get("clock_until"):
+                spec["opts"]["clock_until"] = SHORT["until"]
+        if bp_until_seed(seeds, s):
+            spec.setdefault("opts", {}).update(bp_until=BP_UNTIL["f"])
         req["seeds"].append(spec)
     # the zoned and polish seeds are extra seeds: a thread each on top of --jobs, so a timed search keeps its wall time
     n = min(max(1, jobs) + sum(1 for s in seeds if named.get(s) in ("zone", "funnel", "topfree") or s in POLISH_SEEDS or s in SAVE_EXTRA),
@@ -3180,6 +3235,7 @@ def start_kind(origin):
 
 
 INCOME = {}  # income_report's result, kept in the plan
+TIMELINE = {}  # timeline_report's result, kept in the plan
 MINE_CAP = 100  # a Gold Mine pays for its first 100 hits a harvest
 
 
@@ -3207,6 +3263,49 @@ def income_report(pick, rows, log=print):
             f"hits (cap {MINE_CAP}): " + (", ".join(f"#{i} {p:g}" + (f" ({h:g} hits)" if h > p else "") for i, p, h in mines)
                                          + f" = {sum(p for _, p, _ in mines):g} of {MINE_CAP * len(mines)}" if mines else "none"))
     return out
+
+
+def timeline_report(pick, rows, tiles, base, log=print):
+    """The current layout's and the pick's one exact run through time (timeline_rows, one-run scoring with the aim
+    written only): printed, and returned as {label: timeline} for the plan. {} when it does not apply or the engine
+    has no timeline."""
+    if not (exact_aim() and pick and pick.get("layout")):
+        return {}
+    cur = next((r for r in rows if r.get("label", "").startswith("earlier: current (save)") and r.get("layout")), None)
+    todo = [(n, r) for n, r in (("current", cur), ("pick", pick)) if r]
+    try:
+        tls = timeline_rows([{"layout": r["layout"], "launch": r["launch"]} for _, r in todo], tiles, base)
+    except SystemExit as e:
+        log(f"timeline: not available ({e})")
+        return {}
+    out = {}
+    for (name, r), tl in zip(todo, tls):
+        out[name] = tl
+        log(timeline_text(name, tl))
+        timeline_check(name, r, tl, log)
+    return out
+
+
+def timeline_check(name, row, tl, log=print):
+    """The traced run must be the scored run: each building's bounces in the timeline against the one exact run's (bxp
+    rescore's one.bounces, row["one_detail"]). Sets tl["same_run"] and says so; silent when either has no bounces."""
+    want, got = (row.get("one_detail") or {}).get("bounces"), tl.get("bounces")
+    if not (want and got and len(want) == len(got)):
+        return
+    off = sum(1 for x, y in zip(want, got) if abs(x - y) > 0.5)
+    # a staffed Gatherer's Hut's own harvest is merged into the score's bounces (gatherer::merge_huts: means, so
+    # fractions), never into the trace: with a hut the scored run may have more on a building, never fewer
+    more = sum(1 for x, y in zip(want, got) if y - x > 0.5)
+    hut = any(b.type == "kIdleLauncher" and not b.planned for b in row.get("layout") or [])
+    tl["same_run"] = off == 0 or (hut and more == 0)
+    if off == 0:
+        msg = "the traced run is the scored run (every building's bounces equal)"
+    elif tl["same_run"]:
+        msg = (f"the traced run is the scored run (no building has more bounces than in the score; the score also counts the "
+               f"Gatherer's Hut's own harvest on {off} buildings)")
+    else:
+        msg = f"NOT the scored run: {off} of {len(want)} buildings' bounces differ ({more} with more); read the timeline as another path"
+    log(f"timeline check, {name}: {msg}")
 
 
 def start_kind_report(rows, pick, town=None, log=print):
@@ -3858,7 +3957,7 @@ def screen_seeds(per_seed, tiles, base, jobs=None, deadline=None, want=SCREEN_WA
                     continue  # rows (or gave up as screen_bests does): speculative work, dropped
                 out[k].append(r)
                 nxt[k] += 1
-                if r["ok"] and not FirstBounce(r["layout"], tiles).red(r["layout"], r["launch"]):
+                if r["ok"] and not launch_red(r, tiles):
                     n_ok[k] += 1  # a row pick_final keeps (no red preview)
     finally:
         if pool:
@@ -3982,8 +4081,68 @@ def one_run_scores(rows, tiles, base, log=print):
     for r, o in zip(todo, json.loads(q.stdout)["rows"]):
         r.update(one_run=o["one_run"], launched=sum(o["stock"]) / len(o["stock"]) if o["stock"] else o["one_run"],
                  one_detail=o.get("one"))
+        if o.get("red") is None:  # every bxp rescore row has it: an engine without it is too old to pick with
+            raise SystemExit("bxp rescore gave no red-launch answer: rebuild engine-rs (the pick takes the engine's, never Python's)")
+        r["red"] = bool(o["red"])  # the engine's own answer (launch_red)
     log(f"one-run scoring: {len(todo)} candidates scored on one exact harvest at the planned aim"
         + ("" if ONE_RUN["written"] else f", and on {ONE_RUN_DRAWS} other stocks"))
+
+
+def timeline_rows(rows, tiles, base):
+    """`bxp collect`'s "timeline" of the one exact run of each row ({"layout", "launch"}): what the harvest has done by 5,
+    10, 20, 40 and 60 s and by its end, when each worker reached top speed, and which workers left the town (where and
+    when). The same request, stock and launch as the one exact run the pick ranks by (one_run_scores)."""
+    import subprocess
+    import tempfile
+    req = _rust_request(tiles, base, rows[0]["launch"], 0, 0, jobs=max(1, os.cpu_count() or 1))
+    req.update(items=[{"layout": _blds_json(r["layout"]), "launch": _launch_json(r["launch"])} for r in rows])
+    with tempfile.TemporaryDirectory(prefix="bxp-") as td:
+        p = os.path.join(td, "collect.json")
+        with open(p, "w") as fh:
+            json.dump(req, fh, default=str)
+        q = subprocess.run([RUST_BIN, "collect", "--request", p], cwd=ROOT, capture_output=True, text=True)
+    if q.returncode:
+        raise SystemExit(f"bxp collect failed ({q.returncode}): {q.stderr[-800:]}")
+    out = json.loads(q.stdout)["rows"]
+    if any("timeline" not in o for o in out):
+        raise SystemExit(f"{RUST_BIN} is older than this tool (no timeline in bxp collect): build it again")
+    return [o["timeline"] for o in out]
+
+
+def timeline_text(name, tl):
+    """The timeline as a table (plain numbers), then the workers' top-speed times and the ones that left the town."""
+    marks = tl["marks"]
+    head = "  " + f"{'by':<32}" + "".join(f"{m:6.0f} s" for m in marks)
+    lines = [f"timeline, {name}: one exact run, clock {tl['duration']:.1f} s, {len(tl['workers'])} workers", head]
+    for res, vals in tl["taken"].items():
+        held = tl["held"].get(res, 0)
+        label = f"{RES_KEY.get(res, res)} taken (of {held:,})"
+        lines.append("  " + f"{label:<32}" + "".join(f"{100.0 * v / held if held else 0.0:7.1f}%" for v in vals))
+    lines.append("  " + f"{'build points (of ' + format(tl['bp_need'], ',') + ')':<32}" + "".join(f"{v:8,.0f}" for v in tl["bp"]))
+    lines.append("  " + f"{'tiles taken from (of ' + str(tl['n_tiles']) + ')':<32}" + "".join(f"{v:8.0f}" for v in tl["tiles"]))
+    lines.append("  " + f"{'distance travelled (units)':<32}" + "".join(f"{v:8,.0f}" for v in tl["path"]))
+    st = tl.get("share_t")
+    if st is not None:
+        def at(v):
+            return "never" if v is None else f"{v:.0f} s"
+        lines.append(f"  of everything the tiles held: half taken by {at(st.get('50'))}, 90 % by {at(st.get('90'))}, 95 % by "
+                     f"{at(st.get('95'))}, 99 % by {at(st.get('99'))}; every build point given by {at(tl.get('bp_done'))}")
+    tops = sorted(w["top"] for w in tl["workers"] if w.get("top") is not None)
+    if tops:
+        lines.append(f"  top speed reached at {', '.join(f'{t:.0f}' for t in tops)} s (median {tl['top_median']:.0f} s)"
+                     + (f"; never: {tl['top_never']} workers" if tl["top_never"] else ""))
+    else:
+        lines.append("  no worker reached top speed")
+    gone = [w for w in tl["workers"] if w["end"] == "left"]
+    if gone:
+        lines.append(f"  left the town before the clock ended: {tl['left']} of {len(tl['workers'])} workers "
+                     f"({tl['lost_secs']:.0f} of {tl['worker_secs']:.0f} worker-seconds):")
+        for w in sorted(gone, key=lambda w: w["t_end"]):
+            ch = (w.get("char") or "?")[1:]
+            lines.append(f"    {ch} at {w['t_end']:.1f} s, after {w.get('last', '?')}")
+    else:
+        lines.append("  every worker stayed in the town until the clock ended")
+    return "\n".join(lines)
 
 
 TIE_SHARE = 0.005   # candidates within 0.5 % of the best one-run score are a near tie (Director, 4 Dec)
@@ -4101,7 +4260,7 @@ def pick_final(rows, tiles=None, log=print):
     Each candidate's trap rate, workers held, seconds and cost are printed.
     With `tiles`, a row whose launch the game will not fire (a red aim preview: preview_red) is no candidate at all."""
     if tiles is not None:
-        keep = [r for r in rows if not FirstBounce(r["layout"], tiles).red(r["layout"], r["launch"])]
+        keep = [r for r in rows if not launch_red(r, tiles)]
         for r in rows:
             if not any(r is k for k in keep):
                 log(f"  dropped {r['label']}: the game will not launch it (its aim preview is red: the first hit is a face "
@@ -4604,6 +4763,10 @@ def main():
                          "the final pick does (acceptable = every build site reached, no dead tile, 0 of 12 harvests "
                          "trap a worker) and write it to --out with acceptable, check_score, pocket_text, "
                          "sites_unreached and dead_tiles; exit 1 when it is not acceptable")
+    ap.add_argument("--timeline", action="store_true",
+                    help="with --report: the save's layout, with --assess: the plan too; print the one exact run's "
+                         "timeline (taken by 5/10/20/40/60 s and the end, top-speed times, workers that left the town); "
+                         "--assess also writes it to --out as 'timeline'")
     ap.add_argument("--launch-only", action="store_true",
                     help="no moves: the best launch x, aim and worker order for the layout as it stands")
     ap.add_argument("--start-from", default="", help="layout-moves.json whose final positions are the start")
@@ -4739,6 +4902,31 @@ def main():
                     help="share of trial moves that trade a building of several cells for the smaller buildings on a "
                          "spot it covers (engine-rs trade_p; in a full town the only way a 2x2 harvester reaches a block "
                          "of tiles) (default: off, engine-rs search.rs TRADE_P = 0; 0.05 to measure it)")
+    ap.add_argument("--exit-moves", type=float, default=None, metavar="P",
+                    help="share of trial moves that take a tile a piercing worker left the town through off the edge "
+                         "(engine-rs exit_p, one-run scoring only; default: engine-rs's EXIT_P)")
+    ap.add_argument("--edge-safe", action="store_true",
+                    help="every seed's start has its wood and stone tiles that a launched worker pierces moved off the "
+                         "town's edge cells (engine-rs seeds.rs edge_safe, one-run scoring only)")
+    ap.add_argument("--short-clock", type=float, default=None, metavar="K",
+                    help="every second seed searches with its harvests on K of the harvest clock (0.2-1; engine-rs "
+                         "clock_scale); every candidate is still ranked on the real clock (default: off)")
+    ap.add_argument("--pocket-seeds", choices=("auto", "all"), default="auto",
+                    help="which seeds start from a wedge pocket (the Wishing Well in the bottom row and the launch into the "
+                         "wedge under it, one-run scoring only; notes/wedge-pocket.md): auto (a full town's top-block seed) "
+                         "or all (every seed's own start gets it)")
+    ap.add_argument("--short-clock-seeds", choices=("alt", "all"), default="alt",
+                    help="with --short-clock: which seeds search on the short clock: every second one (alt) or all")
+    ap.add_argument("--short-clock-until", type=float, default=0.0, metavar="F",
+                    help="with --short-clock: a short-clock seed spends the first F of its budget on the short clock, "
+                         "then goes on from its best layout on the real clock (engine-rs clock_until; 0: the whole "
+                         "budget on the short clock)")
+    ap.add_argument("--bp-until", type=float, default=1.0, metavar="F",
+                    help="early build points: every second seed's search counts only the build points given in the first F "
+                         "of the harvest clock (0-1; engine-rs bp_until, one-run scoring only); the harvest, its resources "
+                         "and the pick stay on the whole clock (default 1: every point counts)")
+    ap.add_argument("--bp-until-seeds", choices=("alt", "all"), default="alt",
+                    help="with --bp-until: which seeds count only their early build points: every second one (alt) or all")
     ap.add_argument("--no-trap-rules", action="store_true",
                     help="the search's score without the trap check and cover slots (engine-rs opts trap_bounces, "
                          "cover_slot_share; the final pick keeps both)")
@@ -4894,6 +5082,9 @@ def main():
     print(txt, flush=True)
     stage_time("start and the current layout's report")
     if a.report:
+        if a.timeline:
+            tl = timeline_rows([{"layout": start, "launch": full_launch(launch)}], tiles, base)[0]
+            print(timeline_text("current (save)", tl), flush=True)
         return
     if a.assess:
         plan = json.load(open(a.assess))
@@ -4909,6 +5100,12 @@ def main():
         print(f"{'OK ' if fa['ok'] else 'NO '} check {fa['check']:.1f}{one}; sites unreached {fa['sites_unreached']}, "
               f"unlocks open {fa['unlock_open']}, dead tiles {fa['n_dead']}; {fa['pocket']}", flush=True)
         plan.update(one_run=orow.get("one_run"), one_run_detail=orow.get("one_detail"))
+        if a.timeline:
+            tls = timeline_rows([{"layout": start, "launch": full_launch(launch)}, {"layout": L, "launch": ln}], tiles, base)
+            print(timeline_text("current (save)", tls[0]), flush=True)
+            print(timeline_text("plan", tls[1]), flush=True)
+            timeline_check("plan", orow, tls[1], log=lambda m: print(m, flush=True))
+            plan.update(timeline=tls[1], timeline_current=tls[0])
         plan.update(acceptable=fa["ok"], check_score=fa["check"], pocket_text=fa["pocket"],
                     sites_unreached=fa["sites_unreached"], dead_tiles=fa["dead"], aim_mode=aim_mode(), goal=a.goal)
         json.dump(plan, open(a.out, "w"), indent=1, default=str)
@@ -5001,6 +5198,14 @@ def main():
         PATH_P["p"] = min(max(a.path_moves, 0.0), 0.5)
         PATH_P["compact"] = min(max(a.compact_moves, 0.0), 0.5)
         TRADE["p"] = None if a.trade_moves is None else min(max(a.trade_moves, 0.0), 0.5)
+        EXIT["p"] = None if a.exit_moves is None else min(max(a.exit_moves, 0.0), 0.5)
+        EXIT["edge_safe"] = bool(a.edge_safe)
+        SHORT["k"] = None if a.short_clock is None else min(max(a.short_clock, 0.2), 1.0)
+        SHORT["until"] = min(max(a.short_clock_until or 0.0, 0.0), 1.0)
+        SHORT["all"] = a.short_clock_seeds == "all"
+        BP_UNTIL["f"] = None if a.bp_until is None or not a.bp_until < 1.0 else max(a.bp_until, 0.0) or None
+        BP_UNTIL["all"] = a.bp_until_seeds == "all"
+        POCKET["all"] = a.pocket_seeds == "all"
         if ZONE_SEEDS and (a.ruin or a.block_move) and not rust_caps().get("ruin"):
             print("note: --ruin / --block-move: this bxp has no ruin-and-recreate moves (caps ruin); the search runs "
                   "without them", flush=True)
@@ -5091,7 +5296,7 @@ def main():
                 # (rows pick_final would not take are skipped)
                 cands = sorted((r for r in rows if r["n_dead"] == 0 and r["sites_unreached"] == 0
                                 and r["unlock_open"] == 0 and r["trapped"]
-                                and not FirstBounce(r["layout"], tiles).red(r["layout"], r["launch"])),
+                                and not launch_red(r, tiles)),
                                key=lambda r: (r["trapped"], -r["check"]))
                 t_end = time.time() + POCKET_REPAIR_SECONDS
                 if pick_end is not None:
@@ -5153,6 +5358,8 @@ def main():
             start_kind_report(rows, pick, town=os.environ.get("BXP_TOWN"))
             INCOME.clear()
             INCOME.update(income_report(pick, rows))
+            TIMELINE.clear()
+            TIMELINE.update(timeline_report(pick, rows, tiles, base))
             if pick is None:
                 raise SystemExit(f"NO PLAN: every candidate, the save's own layout included, traps a worker in a pocket "
                                  f"at the {aim_mode()} aim's error ({len(rows)} candidates); nothing is written")
@@ -5274,7 +5481,7 @@ def main():
            "pocket": pockets, "sequence_error": seq_error,
            "launch_exact": launch_exact(launch_best), "aim": aim_d, "staffing": st_jobs, "staffing_changes": st_changes,
            "crew": st_crew, "staff": CONF["opts"].get("staff") or {},
-           "one_run": ONE_RUN["report"] if ONE_RUN["on"] else None, "income": dict(INCOME) or None,   # one-run scoring's pick and its 64-harvest check
+           "one_run": ONE_RUN["report"] if ONE_RUN["on"] else None, "income": dict(INCOME) or None, "timeline": dict(TIMELINE) or None,   # one-run scoring's pick and its 64-harvest check
            "frame": {"fps": FRAME["fps"], "jitter": FRAME["jitter"]},  # the frame rate it was scored at (None: engine-rs's default)
            "frame_dt": FRAME["dt"],   # the fixed frame time the plan was scored at (None: the measured frame rate)
            # the world clock's phase at the launch its one exact run scored with (engine harvest::plan_tick_phase): the

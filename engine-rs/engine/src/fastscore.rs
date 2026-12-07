@@ -627,6 +627,13 @@ impl<'a> Scorer for FastScore<'a> {
         self.ctx.draw.set(k);
         self.ctx.det()
     }
+    fn set_clock(&mut self, k: f64) -> bool {
+        // the context's clock and its harvest cache; this scorer's own run cache is for the old clock, so the search
+        // makes a new scorer after this (search.rs, the clock_until switch)
+        self.ctx.clock_scale.set(k);
+        self.ctx.hcache.borrow_mut().clear();
+        true
+    }
     fn update(&mut self, l: &[Bld], idxs: &[usize]) {
         self.update_impl(l, idxs);
     }

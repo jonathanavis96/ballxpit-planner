@@ -11,6 +11,8 @@
 //!   search [--iters N | --seconds S] [--seed 1] [--jobs N] [--json] [--out FILE] [--strategy-seeds]
 //!   trace --request FILE [--out FILE]   simulated harvests with their event log (tools/trace_check.py; trace.rs)
 //!   harvest --fixture FILE [--out FILE] | aim [--layout PLAN] [--json] | launch-only [--json] | paths [--json]
+//!   pocketscan --x0 T --x1 T [--xstep 0.02] [--d0 20 --d1 160 --dstep 0.1] [--secs 8] [--crew 1] [--layout PLAN]
+//!                                       every launch's time to top speed (notes/wedge-pocket.md)
 //!   bench [--harvests N] [--iters N] [--jobs N]       harvests/s and trial moves/s, one thread and all threads
 //!   intro-search --save TOWN --start PLAN [--seconds S] [--seed N] [--out FILE] [--eval]   the start page's AFTER
 //!                                       scene: every resource tile emptied and every site finished (intro_cmd.rs)
@@ -1281,6 +1283,30 @@ fn cmd_launch_only(args: &[String]) -> i32 {
     0
 }
 
+/// `bxp pocketscan --save S [--layout PLAN] --x0 A --x1 B [--xstep T] [--d0 20 --d1 160 --dstep 0.1] [--secs 8] [--crew 1]`:
+/// layout::pocket_scan over launch x from tile A to tile B (tiles, as the plan's x_tile; step T tiles) and the aims; one
+/// JSON line: {"rows": [[x world, deg, legal, t100, t100 all, bounces, speed, build points, top hits, each worker's
+/// t100 (crew > 1), units taken], ...]} (layout::pocket_scan). notes/wedge-pocket.md.
+fn cmd_pocketscan(args: &[String]) -> i32 {
+    let gd = game_data();
+    let (town, _) = load_town(args);
+    let o = score_opts(args, &town);
+    let ctx = lay::ctx_for(gd, town, &o);
+    let b = lay::layout_blds(&ctx, plan_layout(args).as_ref(), &o).unwrap();
+    let launch = ctx.launch.clone();
+    let f = |k: &str, d: f64| opt(args, k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(d);
+    let tile = bxp_engine::decode::TILE;
+    let (x0, x1, xs) = (f("--x0", 0.0), f("--x1", 0.0), f("--xstep", 0.02).max(1e-4));
+    let (d0, d1, ds) = (f("--d0", 20.0), f("--d1", 160.0), f("--dstep", 0.1).max(1e-4));
+    // a tile x (the plan's x_tile, the map's column) to world x
+    let xw = |t: f64| t * tile;
+    let xv: Vec<f64> = (0..=(((x1 - x0) / xs).round().max(0.0) as usize)).map(|k| xw(x0 + k as f64 * xs)).collect();
+    let dv: Vec<f64> = (0..=(((d1 - d0) / ds).round().max(0.0) as usize)).map(|k| d0 + k as f64 * ds).collect();
+    let rows = lay::pocket_scan(&ctx, &b.l, &b.tiles, &launch, &xv, &dv, f("--secs", 8.0), f("--crew", 1.0) as usize);
+    println!("{}", serde_json::json!({"rows": rows, "launch": {"x": launch.x, "aim": launch.aim}}));
+    0
+}
+
 fn cmd_paths(args: &[String]) -> i32 {
     let gd = game_data();
     let (town, _) = load_town(args);
@@ -1291,7 +1317,7 @@ fn cmd_paths(args: &[String]) -> i32 {
     if b.l.iter().any(|x| x.planned && x.ty == "kGoldMine") {
         assign_staff(&ctx, &b.l, &b.tiles, &launch, &o.staff_types, &mut |_| {});
     }
-    let v = lay::harvest_view_blds(&ctx, &b.l, &b.tiles, &b.base, &launch, has(args, "--build-all"), None);
+    let v = lay::harvest_view_blds(&ctx, &b.l, &b.tiles, &b.base, &launch, has(args, "--build-all"), has(args, "--replay").then_some(true));
     if has(args, "--json") {
         println!("{}", v);
     } else {
@@ -1485,6 +1511,7 @@ fn main() {
         "aim" => cmd_aim(args),
         "launch-only" => cmd_launch_only(args),
         "paths" => cmd_paths(args),
+        "pocketscan" => cmd_pocketscan(args),
         "traps" => cmd_traps(args),
         "pocket" => cmd_pocket(args),
         "buy-next" => app_cmds::cmd_buy_next(args),

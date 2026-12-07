@@ -209,6 +209,12 @@ pub fn harvest_fn<'a>(
         }
         push_i(&mut key, runs as i64);
         push_i(&mut key, if ctx.det() { ctx.draw.get() as i64 } else { -1 });
+        push_f(&mut key, ctx.clock_scale.get());
+        if ctx.bp_until < 1.0 {
+            // early build points (ScoreCtx.bp_until): another bp in the same runs; the default's key stays as it was
+            key.push(0xfb);
+            push_f(&mut key, ctx.bp_until);
+        }
         for (id, c) in ctx.staff.borrow().iter() {
             push_i(&mut key, *id);
             push_s(&mut key, c);
@@ -1316,6 +1322,13 @@ pub struct PathInfo {
     pub dead_end: Vec<usize>,
     /// per layout index: no resource and not a Gold Mine (a swap partner the move may put on a busy cell)
     pub plain: Vec<bool>,
+    /// layout indices of the wood and stone tiles a worker hit last before it left the town. A worker with Pierce Wood /
+    /// Pierce Stone is moved the rest of its frame step through the tile it pierces (harvest.rs: `!bounce`), and in an
+    /// edge row or column that step ends inside the town wall, which no longer stops it (the game's traces of 5 and
+    /// 6 Dec: 2 to 6 of 17 workers a harvest, each a piercing one, each after a tile on the edge).
+    pub exits: Vec<usize>,
+    /// per layout index: a wood or stone tile (what a piercing worker goes through)
+    pub pierced: Vec<bool>,
 }
 
 /// The seconds a worker must go on hitting without a take for its path to count as held (dead-ended) there.
@@ -1400,10 +1413,15 @@ pub fn path_info(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch) -> O
             short.push(i);
         }
     }
+    let pierced: Vec<bool> = (0..n).map(|i| matches!(field.res[i].as_deref(), Some("kWood") | Some("kStone"))).collect();
+    let mut exits = Vec::new();
     let mut dead_end = Vec::new();
     for w in 0..nw {
         let end = r.ends[w];
         if end < 0.0 && last_hit[w] >= 0 {
+            if pierced[last_hit[w] as usize] {
+                exits.push(last_hit[w] as usize);
+            }
             dead_end.push(last_hit[w] as usize); // returned before the clock: the last building it hit sent it out
         } else if end.abs() - last_take[w] > HELD_SECS {
             // held: the building it hit most since its last take
@@ -1415,7 +1433,9 @@ pub fn path_info(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch) -> O
     dead_end.sort_unstable();
     dead_end.dedup();
     let plain = (0..n).map(|i| field.res[i].is_none() && l[i].ty != "kGoldMine").collect();
-    Some(PathInfo { busy, short, dead_end, plain })
+    exits.sort_unstable();
+    exits.dedup();
+    Some(PathInfo { busy, short, dead_end, plain, exits, pierced })
 }
 
 /// The `n` harvests after the coming one (bxp rescore next_harvests; the final pick's near tie, layout.py

@@ -296,6 +296,53 @@ fn field_of(gd: &GameData, l: &[Bld], tiles: &Tiles) -> FxIndexSet<i64> {
 
 // ---------------------------------------------------------------- moves that need no free space
 
+/// EDGE-SAFE START (optimal, 7 Dec; search.rs EXIT_P has the mechanics and the game's evidence): a worker with Pierce
+/// Wood / Pierce Stone that pierces a tile in an edge row or column ends that frame's step inside the town wall and is
+/// lost. Every wood or stone tile of one cell that some launched worker pierces and that stands on an edge cell (a cell
+/// with a side on the town wall or on the floor) swaps places with the nearest one-cell building nobody pierces (a wheat
+/// field, a 1 x 1 building) that is not on the edge, while there is one. Returns how many tiles moved (0: no launched
+/// worker pierces, or nothing to do); the layout stays valid (one cell for one cell).
+pub fn edge_safe(ctx: &ScoreCtx, l: &mut [Bld], tiles: &Tiles, launch: &Launch) -> usize {
+    let gd = &*ctx.gd;
+    let bmask = crate::sim::stage_mask(l, false);
+    let full = crate::sim::full_launch(&ctx.town, launch);
+    let crew = crate::sim::stage_crew(ctx, l, &bmask, &full);
+    let has = |k: &str| crew.iter().any(|w| w.upg.get(k).copied().unwrap_or(0.0) != 0.0);
+    let (pw, ps) = (has("kPierceWood"), has("kPierceStone"));
+    if !pw && !ps {
+        return 0;
+    }
+    let pierced = |b: &Bld| match gd.roles(&b.ty).resource.as_deref() {
+        Some("kWood") => pw,
+        Some("kStone") => ps,
+        _ => false,
+    };
+    let edge = |b: &Bld| [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dy)| !tiles.contains(&tkey(b.x + dx, b.y + dy)));
+    let one = |b: &Bld| !b.planned && cells_of(gd, b).len() == 1;
+    let at_edge: Vec<usize> = (0..l.len()).filter(|&i| one(&l[i]) && pierced(&l[i]) && edge(&l[i])).collect();
+    let mut inner: Vec<usize> = (0..l.len())
+        .filter(|&i| one(&l[i]) && !edge(&l[i]) && !matches!(gd.roles(&l[i].ty).resource.as_deref(), Some("kWood") | Some("kStone")))
+        .collect();
+    let mut moved = 0;
+    for i in at_edge {
+        let (x, y) = (l[i].x, l[i].y);
+        let Some(k) = (0..inner.len()).min_by_key(|&k| {
+            let b = &l[inner[k]];
+            ((b.x - x).abs() + (b.y - y).abs(), b.id)
+        }) else {
+            break;
+        };
+        let j = inner.swap_remove(k);
+        let (bx, by) = (l[j].x, l[j].y);
+        l[j].x = x;
+        l[j].y = y;
+        l[i].x = bx;
+        l[i].y = by;
+        moved += 1;
+    }
+    moved
+}
+
 /// Swap the spots of l[i] and l[j] in the first rotations that fit (each's own first); false and nothing changed
 /// when no pair fits (piece_values._swap).
 pub fn swap(gd: &GameData, l: &mut [Bld], i: usize, j: usize, tiles: &Tiles) -> bool {
@@ -1325,6 +1372,117 @@ mod tests {
         let b = named_starts(&ctx, start, tiles, &st.base, &launch, &[(2, Strategy::Hub)], 1.0e6, 60, &mut |_| ());
         assert_eq!(pos(&a), pos(&b));
         assert!(!pos(&a).is_empty());
+    }
+
+    /// setup's context from a save whose JSON `edit` changed first.
+    fn setup_edited(save: &str, edit: impl Fn(&mut serde_json::Value)) -> Option<(ScoreCtx, crate::score::Start)> {
+        let gp = repo().join("web/app/src/data/gamedata.json");
+        let sp = repo().join(save);
+        if !gp.exists() || !sp.exists() {
+            return None;
+        }
+        let gd = Arc::new(GameData::from_json_str(&std::fs::read_to_string(gp).unwrap()).unwrap());
+        let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(sp).unwrap()).unwrap();
+        edit(&mut v);
+        let town = Arc::new(Town::from_value(v).unwrap());
+        let o = ScoreOpts {
+            aim: Some(AimMode::Scripted),
+            harvests_per_hour: Some(1.69),
+            goal: Some(Goal::Build),
+            site_min_bp: Some(8.0),
+            ..Default::default()
+        };
+        let ctx = ctx_for(gd, town, &o);
+        let st = build_start(&ctx, &o.start_opts()).unwrap();
+        Some((ctx, st))
+    }
+
+    /// Every object key kPierceWood / kPierceStone removed (the crew's harvest upgrades without piercing).
+    fn strip_pierce(v: &mut serde_json::Value) {
+        match v {
+            serde_json::Value::Object(m) => {
+                m.remove("kPierceWood");
+                m.remove("kPierceStone");
+                m.values_mut().for_each(strip_pierce);
+            }
+            serde_json::Value::Array(a) => a.iter_mut().for_each(strip_pierce),
+            _ => {}
+        }
+    }
+
+    /// (pierces wood, pierces stone) of the crew the context launches on l (edge_safe's own crew).
+    fn piercing(ctx: &ScoreCtx, l: &[Bld]) -> (bool, bool) {
+        let full = crate::sim::full_launch(&ctx.town, &ctx.launch);
+        let crew = crate::sim::stage_crew(ctx, l, &crate::sim::stage_mask(l, false), &full);
+        let has = |k: &str| crew.iter().any(|w| w.upg.get(k).copied().unwrap_or(0.0) != 0.0);
+        (has("kPierceWood"), has("kPierceStone"))
+    }
+
+    fn on_edge(tiles: &Tiles, b: &Bld) -> bool {
+        [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dy)| !tiles.contains(&tkey(b.x + dx, b.y + dy)))
+    }
+
+    /// edge_safe on the fixtures whose crews pierce: it moves exactly min(edge tiles pierced, inner one-cell
+    /// non-wood/stone buildings) wood/stone tiles, each swapped with one such building; afterwards no pierced one-cell tile
+    /// is on an edge cell unless no inner one-cell building is left; the layout stays valid with the same buildings; a
+    /// second call has nothing to do; and a crew without piercing upgrades leaves the layout untouched.
+    #[test]
+    fn edge_safe_takes_pierced_tiles_off_the_edge() {
+        let mut moved_any = 0;
+        for save in ["data/fixtures/save-3dec-0230.json", "data/fixtures/save-3dec-1448.json", "data/fixtures/save-3dec-2129.json"] {
+            let Some((ctx, st)) = setup(save) else { return };
+            let gd = &*ctx.gd;
+            let tiles = &st.tiles;
+            let start = &st.start;
+            let (pw, ps) = piercing(&ctx, start);
+            assert!(pw || ps, "{save}: a launched worker pierces (the fixture's crew has kPierceWood / kPierceStone)");
+            let res = |b: &Bld| gd.roles(&b.ty).resource.clone();
+            let woodstone = |b: &Bld| matches!(res(b).as_deref(), Some("kWood") | Some("kStone"));
+            let pierced = |b: &Bld| match res(b).as_deref() {
+                Some("kWood") => pw,
+                Some("kStone") => ps,
+                _ => false,
+            };
+            let one = |b: &Bld| !b.planned && cells_of(gd, b).len() == 1;
+            let at_edge = |l: &[Bld]| l.iter().filter(|b| one(b) && pierced(b) && on_edge(tiles, b)).count();
+            let inner = |l: &[Bld]| l.iter().filter(|b| one(b) && !woodstone(b) && !on_edge(tiles, b)).count();
+            let (e0, i0) = (at_edge(start), inner(start));
+            let mut l = start.clone();
+            let n = edge_safe(&ctx, &mut l, tiles, &ctx.launch);
+            eprintln!("{save}: pierce wood {pw} stone {ps}; {e0} pierced tiles on the edge, {i0} inner one-cell buildings; moved {n}");
+            assert_eq!(n, e0.min(i0), "{save}: one move per edge tile while an inner building is left");
+            let changed: Vec<usize> = (0..l.len()).filter(|&i| (l[i].x, l[i].y) != (start[i].x, start[i].y)).collect();
+            assert_eq!(changed.iter().filter(|&&i| woodstone(&start[i])).count(), n, "{save}: the return value is the tiles that moved");
+            assert_eq!(changed.len(), 2 * n, "{save}: each tile swapped with one building");
+            for &i in &changed {
+                assert!(one(&start[i]), "{save}: only one-cell buildings move");
+                if woodstone(&start[i]) {
+                    assert!(pierced(&start[i]) && on_edge(tiles, &start[i]) && !on_edge(tiles, &l[i]), "{save}: #{} left the edge", start[i].id);
+                } else {
+                    assert!(!on_edge(tiles, &start[i]), "{save}: its partner #{} came from an inner cell", start[i].id);
+                }
+            }
+            assert!(at_edge(&l) == 0 || inner(&l) == 0, "{save}: {} pierced tiles left on the edge with {} inner buildings free", at_edge(&l), inner(&l));
+            assert!(l.iter().zip(start.iter()).all(|(a, b)| a.rot == b.rot && a.id == b.id && a.ty == b.ty));
+            let mut pa: Vec<(i64, i64)> = l.iter().map(|b| (b.x, b.y)).collect();
+            let mut pb: Vec<(i64, i64)> = start.iter().map(|b| (b.x, b.y)).collect();
+            pa.sort();
+            pb.sort();
+            assert_eq!(pa, pb, "{save}: the same cells occupied");
+            assert!(is_valid(gd, &l, tiles), "{save}: edge_safe left an invalid layout");
+            assert_eq!(ids(&l), ids(start));
+            let again = l.clone();
+            assert_eq!(edge_safe(&ctx, &mut l, tiles, &ctx.launch), 0, "{save}: a second call has nothing to do");
+            assert_eq!(l, again);
+            moved_any += n;
+            // the same town with no piercing upgrade: nothing to do
+            let (ctx0, st0) = setup_edited(save, strip_pierce).unwrap();
+            assert_eq!(piercing(&ctx0, &st0.start), (false, false), "{save}: the stripped crew still pierces");
+            let mut l0 = st0.start.clone();
+            assert_eq!(edge_safe(&ctx0, &mut l0, &st0.tiles, &ctx0.launch), 0, "{save}: no piercer, no move");
+            assert_eq!(l0, st0.start);
+        }
+        assert!(moved_any > 0, "no fixture had a pierced tile on the edge: the test proves little");
     }
 
     #[test]

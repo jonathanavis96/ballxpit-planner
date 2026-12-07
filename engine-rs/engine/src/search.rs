@@ -32,6 +32,11 @@ pub trait Scorer {
     fn set_draw(&mut self, _k: u32) -> bool {
         false
     }
+    /// The harvests run on share k of the harvest clock from now on (ScoreCtx.clock_scale). false: this scorer has no
+    /// clock to change. The search makes a new scorer after it (a scorer's cached runs are for the clock it was made on).
+    fn set_clock(&mut self, _k: f64) -> bool {
+        false
+    }
     /// The search accepted the last scored state (a scorer that reuses runs keeps them).
     fn accept(&mut self) {}
     /// True when total(subset) screens on reused runs (FastScore with the run cache).
@@ -77,6 +82,17 @@ pub const BOUNCE_PATH_P: f64 = 0.5;
 /// that (the rest move a dead-end building) when both kinds have candidates.
 pub const PATH_TOP: usize = 30;
 pub const PATH_SHORT_P: f64 = 0.7;
+/// EXIT MOVES (optimal, 7 Dec). A worker with Pierce Wood / Pierce Stone flies through the slab or tree it takes from:
+/// the game moves it the rest of that frame's step (up to 0.58 world units at top speed) without looking at what is in
+/// the way. In an edge row or column the town wall's face lies 0.14-0.19 inside the cells, so that step ends inside the
+/// wall, the wall no longer stops the worker and the game removes it once it is out of bounds (BaseMgr.MoveBalls). The
+/// game's own memory traces show it: 6 of 17 workers of the recorded harvest of 6 Dec 01:40 (two read at y 33.9 and
+/// 33.8, past the top wall's face at 33.025), 4, 4 and 2 of 17 on 5 Dec, each a piercing worker; on his 7 Dec town the
+/// one exact run of the save loses 4, the search's pick 4 (222 of 1,408 worker-seconds). The move: with `exit_p`, and
+/// only while the one exact run has such a tile (PathInfo.exits: the tile a worker pierced last before it left), that
+/// tile swaps places with a building of one cell that no worker pierces (a wheat field, a 1 x 1 building). Its own
+/// random stream, so a town whose workers all stay searches exactly as before. Scorer::path_info: one-run scoring only.
+pub const EXIT_P: f64 = 0.0;
 
 /// layout.search's occupants: ascending indices of the buildings other than k on the cells of mask m.
 fn occupants(owner: &[i32], m: &[usize], k: usize) -> Vec<usize> {
@@ -310,11 +326,21 @@ pub struct AnnealOpts {
     pub compact_p: f64,
     /// Trade moves (TRADE_P): the share of trial moves that try one. 0: off (the loop's draws as before).
     pub trade_p: f64,
+    /// Exit moves (EXIT_P): the share of trial moves that take a tile a piercing worker left the town through off the edge.
+    pub exit_p: f64,
+    /// SHORT CLOCK FIRST (ScoreCtx.clock_scale; optimal, 7 Dec): a search whose scorer starts on a share of the harvest
+    /// clock goes on on the game's own clock, from the short clock's best state, once this share of its budget is spent
+    /// (Scorer::set_clock(1)). 0 (the default) or 1: no switch. Measured on his 7 Dec town (60,000 moves a seed): on
+    /// half the clock the search reached 613,657 against 634,508 for the search on the whole clock, and that layout on
+    /// the whole clock had every statue and 88 % of the stone by 40 s (the whole-clock pick: 45 %), but scored 612,839
+    /// there: what the short clock leaves on the table (the Gold Mines' last hits, the houses' bonuses) is what the rest
+    /// of the budget on the real clock is for.
+    pub clock_until: f64,
 }
 
 impl Default for AnnealOpts {
     fn default() -> Self {
-        AnnealOpts { seed: 1, iters: None, seconds: None, t0: 30.0, t1: 0.3, movable: None, progress_ms: 250.0, abort: None, tune: None, screen: None, keep_bests: 0, repair: None, keep_clean: 0, launch_rule: None, ruin: None, check_every: 0, draw_every: 0, draw_runs: 16, path_p: 0.0, compact_p: 0.0, fort: None, trade_p: 0.0 }
+        AnnealOpts { seed: 1, iters: None, seconds: None, t0: 30.0, t1: 0.3, movable: None, progress_ms: 250.0, abort: None, tune: None, screen: None, keep_bests: 0, repair: None, keep_clean: 0, launch_rule: None, ruin: None, check_every: 0, draw_every: 0, draw_runs: 16, path_p: 0.0, compact_p: 0.0, fort: None, trade_p: 0.0 , exit_p: EXIT_P, clock_until: 0.0}
     }
 }
 
@@ -368,6 +394,10 @@ pub struct AnnealResult {
     pub path: [u64; 3],
     /// Trade moves made, accepted, and draws that found no trade (0 without AnnealOpts.trade_p).
     pub trade: [u64; 3],
+    /// Exit moves made and accepted, and the draws that found no worker leaving (0 without AnnealOpts.exit_p).
+    pub exit: [u64; 3],
+    /// The trial move at which the search went from the short clock to the game's (AnnealOpts.clock_until; 0: never).
+    pub clock_at: u64,
 }
 
 /// Buildings b wants to be near (layout.partners).
@@ -704,6 +734,9 @@ pub fn anneal<'s>(
     // boosts (empty: it aims at a random cell); their own stream
     let mut trnd = Rng::new(opts.seed ^ 0x7ade_0b1d);
     let mut n_trade = [0u64; 3];
+    // exit moves: their own stream too
+    let mut xrnd = Rng::new(opts.seed ^ 0x0e71_7ed9);
+    let mut n_exit = [0u64; 3];
     let trade_c: Vec<(usize, Vec<usize>)> = if opts.trade_p > 0.0 {
         (0..cur.len())
             .filter(|&i| mov_t[i] && gd.def_ix(tix[i]).fp[cur[i].rot.rem_euclid(4) as usize].cells.len() > 1)
@@ -899,6 +932,9 @@ pub fn anneal<'s>(
         h.finish()
     };
     let mut temp = t0;
+    // AnnealOpts.clock_until (not with one-run epochs: their incumbents are scored draw by draw)
+    let mut clock_switch = !epochs && opts.clock_until > 0.0 && opts.clock_until < 1.0;
+    let mut n_clock = 0u64;
     loop {
         if epochs && i >= ep_end {
             epoch!();
@@ -920,6 +956,26 @@ pub fn anneal<'s>(
         }
         if opts.abort.as_ref().map(|a| a.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(false) {
             break;
+        }
+        if clock_switch && frac >= opts.clock_until {
+            // AnnealOpts.clock_until: the rest of the search on the game's own clock, from the short clock's best state
+            clock_switch = false;
+            if scorer.set_clock(1.0) {
+                let (b, l) = (best.clone(), best_l.clone());
+                go_to!(&b, &l);
+                scorer = make_scorer(&cur);
+                if let Some(nl) = &launch {
+                    scorer.set_launch(nl);
+                }
+                cur_s = scorer.total(&cur, None);
+                scorer.accept();
+                best_s = cur_s;
+                bests.clear();
+                keep_best(&mut bests, &best, best_s, &best_l);
+                cbest = None; // its check score was made on the short clock
+                pinfo = None;
+                n_clock = i;
+            }
         }
         if el - last_report >= every {
             last_report = el;
@@ -1087,7 +1143,31 @@ pub fn anneal<'s>(
             }
         }
         let is_tm = tmv.is_some();
-        if let (Some(ru), false) = (&ruin, is_fm || is_tm) {
+        // EXIT_P: the tile a piercing worker left the town through swaps places with a one-cell building nobody pierces
+        let mut xmv: Option<(usize, usize)> = None;
+        if !is_fm && !is_tm && opts.exit_p > 0.0 && xrnd.random() < opts.exit_p {
+            let k = state_key(&cur, &launch);
+            if pinfo.as_ref().map(|p| p.0) != Some(k) {
+                n_path[2] += 1;
+                pinfo = Some((k, scorer.path_info(&cur, launch.as_ref()).map(std::rc::Rc::new)));
+            }
+            if let Some(pi) = pinfo.as_ref().and_then(|p| p.1.clone()) {
+                let exits: Vec<usize> = pi.exits.iter().copied().filter(|&i| mov_t[i]).collect();
+                let cand: Vec<usize> = if exits.is_empty() {
+                    Vec::new()
+                } else {
+                    mov.iter().copied().filter(|&i| !pi.pierced[i] && cells_of(gd, &cur[i]).len() == 1).collect()
+                };
+                if cand.is_empty() {
+                    n_exit[2] += 1;
+                } else {
+                    n_exit[0] += 1;
+                    xmv = Some((*xrnd.choice(&exits), *xrnd.choice(&cand)));
+                }
+            }
+        }
+        let is_xm = xmv.is_some();
+        if let (Some(ru), false) = (&ruin, is_fm || is_tm || is_xm) {
             let u = rnd.random();
             if u < ru.p() {
                 let lx = launch.as_ref().map(|l| l.x).unwrap_or((gx0 + wd / 2) as f64 * crate::decode::TILE);
@@ -1153,6 +1233,9 @@ pub fn anneal<'s>(
         } else if let Some(mv) = tmv {
             ai = mv[0].0;
             multi = Some(mv);
+        } else if let Some((a, b)) = xmv {
+            ai = a;
+            sbi = Some(b);
         } else if (!broken.is_empty() || !weak.is_empty()) && rnd.random() < REPAIR_P {
             let cand: Vec<usize> = broken.iter().chain(weak.iter()).copied().collect();
             let t = *rnd.choice(&cand);
@@ -1456,6 +1539,9 @@ pub fn anneal<'s>(
         if ok && is_tm {
             n_trade[1] += 1;
         }
+        if ok && is_xm {
+            n_exit[1] += 1;
+        }
         if ok && is_rr {
             n_ruin[rr_kind + 1] += 1;
         }
@@ -1541,6 +1627,8 @@ pub fn anneal<'s>(
         fort: n_fort,
         path: n_path,
         trade: n_trade,
+        exit: n_exit,
+        clock_at: n_clock,
         bests: bests.into_iter().chain(clean).collect(),
     }
 }
@@ -1548,6 +1636,195 @@ pub fn anneal<'s>(
 #[cfg(test)]
 mod tests {
     use super::screen_set;
+
+    #[test]
+    fn exit_p_default_is_the_const() {
+        assert_eq!(super::AnnealOpts::default().exit_p, super::EXIT_P);
+    }
+
+    /// A scorer with no path_info (the trait's default) and a cheap made-up total of the positions.
+    struct Toy;
+    impl super::Scorer for Toy {
+        fn update(&mut self, _l: &[crate::geometry::Bld], _idxs: &[usize]) {}
+        fn total(&mut self, l: &[crate::geometry::Bld], _subset: Option<&[usize]>) -> f64 {
+            l.iter().map(|b| ((b.x * 31 + b.y * 17 + b.id).rem_euclid(13)) as f64 - 0.25 * b.y as f64).sum()
+        }
+    }
+
+    /// The exit move draws from its own stream: with a scorer that reports no path (so no exit is ever found) an anneal
+    /// with exit_p 0.3 walks exactly as with exit_p 0, and counts no exit move.
+    #[test]
+    fn exit_moves_without_path_info_change_nothing() {
+        use super::{anneal, AnnealOpts};
+        use crate::geometry::{owned_tiles, town_from_save};
+        use crate::town::Town;
+        use crate::GameData;
+        let repo = |p: &str| std::fs::read_to_string(format!("{}/../../{}", env!("CARGO_MANIFEST_DIR"), p)).ok();
+        let (Some(g), Some(s)) = (repo("web/app/src/data/gamedata.json"), repo("data/fixtures/save-2dec-pre-harvest5.json")) else { return };
+        let gd = GameData::from_json_str(&g).unwrap();
+        let town = Town::from_json_str(&s).unwrap();
+        let tiles = owned_tiles(&town, &[]);
+        let l = town_from_save(&town, &[]);
+        let run = |exit_p: f64, seed: u32| {
+            anneal(&gd, &l, &tiles, &l, &mut |_| Box::new(Toy), AnnealOpts { seed, iters: Some(400), exit_p, ..Default::default() }, &mut |_| {})
+        };
+        for seed in [3, 11] {
+            let (a, b) = (run(0.0, seed), run(0.3, seed));
+            assert_eq!(b.exit, [0, 0, 0], "seed {seed}: no path, no exit move");
+            assert_eq!(a.exit, [0, 0, 0]);
+            assert_eq!(a.iters, b.iters);
+            assert_eq!(a.layout, b.layout, "seed {seed}: the exit draws moved the main stream");
+            assert_eq!(a.score, b.score);
+            assert_eq!(a.launch, b.launch);
+            assert_eq!(a.bests.len(), b.bests.len());
+            assert!(a.layout != l, "seed {seed}: the anneal moved nothing (the test proves little)");
+            eprintln!("seed {seed}: score {}, path counters {:?} vs {:?}", a.score, a.path, b.path);
+        }
+    }
+
+    #[test]
+    fn clock_until_default_is_off() {
+        assert_eq!(super::AnnealOpts::default().clock_until, 0.0);
+    }
+
+    /// A scorer that cannot change its clock (set_clock: the trait default, false): clock_until changes nothing.
+    #[test]
+    fn clock_until_without_set_clock_changes_nothing() {
+        use super::{anneal, AnnealOpts};
+        use crate::geometry::{owned_tiles, town_from_save};
+        use crate::town::Town;
+        use crate::GameData;
+        let repo = |p: &str| std::fs::read_to_string(format!("{}/../../{}", env!("CARGO_MANIFEST_DIR"), p)).ok();
+        let (Some(g), Some(s)) = (repo("web/app/src/data/gamedata.json"), repo("data/fixtures/save-2dec-pre-harvest5.json")) else { return };
+        let gd = GameData::from_json_str(&g).unwrap();
+        let town = Town::from_json_str(&s).unwrap();
+        let tiles = owned_tiles(&town, &[]);
+        let l = town_from_save(&town, &[]);
+        let run = |clock_until: f64| {
+            anneal(&gd, &l, &tiles, &l, &mut |_| Box::new(Toy), AnnealOpts { seed: 5, iters: Some(400), clock_until, ..Default::default() }, &mut |_| {})
+        };
+        let (a, b) = (run(0.0), run(0.5));
+        assert_eq!((a.clock_at, b.clock_at), (0, 0));
+        assert_eq!((a.iters, &a.layout, a.score, &a.launch), (b.iters, &b.layout, b.score, &b.launch));
+        assert_eq!(a.bests.len(), b.bests.len());
+    }
+
+    /// clock_until on a real one-run scorer (layout::make_scorer) whose context starts on half the clock: the search
+    /// switches at half its trial moves, leaves the context on the game's clock, and its best score is the game-clock
+    /// score of the layout and launch it returns (a fresh scorer's total).
+    #[test]
+    fn clock_until_ends_on_the_games_clock() {
+        use super::{anneal, AnnealOpts};
+        use crate::economy::HarvestModel;
+        use crate::harvest::{fixed_frame_dt, AimMode};
+        use crate::layout::{ctx_for, make_scorer, ScoreOpts};
+        use crate::score::build_start;
+        use crate::town::Town;
+        use crate::GameData;
+        use std::sync::Arc;
+        let repo = |p: &str| std::fs::read_to_string(format!("{}/../../{}", env!("CARGO_MANIFEST_DIR"), p)).ok();
+        let Some(g) = repo("web/app/src/data/gamedata.json") else { return };
+        let gd = Arc::new(GameData::from_json_str(&g).unwrap());
+        let o = ScoreOpts {
+            aim: Some(AimMode::Scripted),
+            harvest_model: Some(HarvestModel::Sim),
+            frame_dt: fixed_frame_dt(172.0),
+            one_run: Some(true),
+            ..Default::default()
+        };
+        // the first fixture whose start scores differently on half the clock (the switch has something to change)
+        let mut found = None;
+        for f in ["data/fixtures/save-3dec-0230.json", "data/fixtures/save-3dec-1448.json", "data/fixtures/save-3dec-2129.json"] {
+            let Some(s) = repo(f) else { continue };
+            let ctx = ctx_for(gd.clone(), Arc::new(Town::from_json_str(&s).unwrap()), &o);
+            assert!(ctx.det());
+            let st = build_start(&ctx, &o.start_opts()).unwrap();
+            ctx.clock_scale.set(0.5);
+            ctx.hcache.borrow_mut().clear();
+            let short = make_scorer(&ctx, &st.tiles, &st.base, &st.start).total(&st.start, None);
+            ctx.clock_scale.set(1.0);
+            ctx.hcache.borrow_mut().clear();
+            let whole = make_scorer(&ctx, &st.tiles, &st.base, &st.start).total(&st.start, None);
+            eprintln!("{f}: start scores {short} on half the clock, {whole} on the game's");
+            if short != whole {
+                found = Some((ctx, st, short, whole));
+                break;
+            }
+        }
+        let (ctx, st, short, whole) = found.expect("no fixture's start scores differently on half the clock");
+        let (tiles, base, l) = (&st.tiles, &st.base, &st.start);
+        ctx.clock_scale.set(0.5);
+        ctx.hcache.borrow_mut().clear();
+        let iters = 120;
+        let r = anneal(&gd, l, tiles, base, &mut |x| make_scorer(&ctx, tiles, base, x),
+                       AnnealOpts { seed: 7, iters: Some(iters), clock_until: 0.5, ..Default::default() }, &mut |_| {});
+        assert_eq!(r.clock_at, iters / 2, "switched at half the trial moves");
+        assert_eq!(ctx.clock_scale.get(), 1.0, "the context is left on the game's clock");
+        ctx.hcache.borrow_mut().clear();
+        let mut fresh = make_scorer(&ctx, tiles, base, &r.layout);
+        if let Some(ln) = &r.launch {
+            fresh.set_launch(ln);
+        }
+        let again = fresh.total(&r.layout, None);
+        eprintln!("short {short}, whole {whole}; best {} (fresh game-clock total {again}), clock_at {}", r.score, r.clock_at);
+        assert!((r.score - again).abs() <= 1e-9 * again.abs().max(1.0), "best {} is not the game-clock score {again}", r.score);
+    }
+
+    /// path_info's exits on the fixtures' one exact run (scripted aim, 1/172 s): every exit is a wood or stone tile
+    /// (`pierced`) with a cell on the town's edge. Prints how many fixtures lose a worker that way.
+    #[test]
+    fn path_info_exits_are_pierced_edge_tiles() {
+        use crate::economy::HarvestModel;
+        use crate::geometry::{cells_of, tkey};
+        use crate::harvest::{fixed_frame_dt, AimMode};
+        use crate::layout::{ctx_for, ScoreOpts};
+        use crate::score::build_start;
+        use crate::town::Town;
+        use crate::GameData;
+        use std::sync::Arc;
+        let repo = |p: &str| std::fs::read_to_string(format!("{}/../../{}", env!("CARGO_MANIFEST_DIR"), p)).ok();
+        let Some(g) = repo("web/app/src/data/gamedata.json") else { return };
+        let gd = Arc::new(GameData::from_json_str(&g).unwrap());
+        let mut with_exits = Vec::new();
+        for f in ["data/fixtures/save-3dec-0230.json", "data/fixtures/save-3dec-1448.json", "data/fixtures/save-3dec-1741.json",
+                  "data/fixtures/save-3dec-2129.json", "data/fixtures/bench/town-1819.json", "data/fixtures/save-2dec-2342.json"] {
+            let Some(s) = repo(f) else { continue };
+            let town = Arc::new(Town::from_json_str(&s).unwrap());
+            let o = ScoreOpts {
+                aim: Some(AimMode::Scripted),
+                harvest_model: Some(HarvestModel::Sim),
+                frame_dt: fixed_frame_dt(172.0),
+                one_run: Some(true),
+                ..Default::default()
+            };
+            let ctx = ctx_for(gd.clone(), town.clone(), &o);
+            assert!(ctx.det(), "{f}: one-run scoring");
+            let st = build_start(&ctx, &o.start_opts()).unwrap();
+            let launch = crate::sim::full_launch(&ctx.town, &ctx.launch);
+            let pi = crate::sim::path_info(&ctx, &st.start, &st.tiles, &launch).expect("one-run scoring has a path");
+            assert_eq!(pi.pierced.len(), st.start.len(), "{f}: pierced is per layout index");
+            for (i, b) in st.start.iter().enumerate() {
+                let ws = matches!(gd.roles(&b.ty).resource.as_deref(), Some("kWood") | Some("kStone"));
+                assert!(!pi.pierced[i] || ws, "{f}: pierced[{i}] ({}) is not a wood or stone tile", b.ty);
+                assert!(pi.pierced[i] || !ws || b.planned, "{f}: the wood/stone tile #{} ({}) is not marked pierced", b.id, b.ty);
+            }
+            assert!(pi.exits.windows(2).all(|w| w[0] < w[1]), "{f}: exits sorted, distinct");
+            for &i in &pi.exits {
+                let b = &st.start[i];
+                assert!(pi.pierced[i], "{f}: exit #{} ({}) is not a wood or stone tile", b.id, b.ty);
+                assert!(pi.dead_end.contains(&i), "{f}: exit #{} is a dead end too", b.id);
+                let edge = cells_of(&gd, b).iter().any(|&(x, y)| {
+                    [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dy)| !st.tiles.contains(&tkey(x + dx, y + dy)))
+                });
+                assert!(edge, "{f}: exit #{} ({}) at ({}, {}) is not on an edge cell", b.id, b.ty, b.x, b.y);
+            }
+            eprintln!("{f}: exits {:?}", pi.exits.iter().map(|&i| (st.start[i].id, st.start[i].ty.clone(), st.start[i].x, st.start[i].y)).collect::<Vec<_>>());
+            if !pi.exits.is_empty() {
+                with_exits.push(f);
+            }
+        }
+        eprintln!("fixtures whose one exact run loses a worker through a pierced tile: {with_exits:?}");
+    }
 
     #[test]
     fn screen_set_matches_layout_py() {

@@ -74,6 +74,23 @@ pub struct ScoreCtx {
     /// The search's pocket guard (layout.py CONF opts pocket_guard; opt-in, --pocket-guard): a new best that traps
     /// workers in more than pocket::GUARD_MAX_TRAPPED of the 12 runs is not recorded (pocket::guard_traps). Default false.
     pub pocket_guard: bool,
+    /// SHORT CLOCK (optimal, 7 Dec): the search's harvests run on this share of the game's harvest clock (1: all of
+    /// it). 6 Dec: "imagine if I had even less time, how would you achieve everything still?" On his 7 Dec
+    /// town the full-clock search's pick gathered 99 % of the stone only in the harvest's last seconds and only on its
+    /// one path (45 % at 40 s of 83; the same layout with any other path: 53 %). A harvest on the game's clock is the
+    /// short-clock harvest and then more of the same flight, so what a layout gathers on the short clock it gathers on
+    /// the real one too: the short-clock score is a floor, and the pick is still made on the real clock (layout.py).
+    /// A Cell: a search that starts on the short clock goes on on the game's own (search.rs AnnealOpts.clock_until,
+    /// Scorer::set_clock).
+    pub clock_scale: Cell<f64>,
+    /// EARLY BUILD POINTS (fp-a, 7 Dec; layout.py --bp-until): the harvest runs on the whole clock as ever, but the build
+    /// points a site is given after this share of that clock are not counted in what the score reads (RunResult.bp), so a
+    /// layout that gives its sites their points late scores as not finishing them; resources, gold and the rest still count
+    /// the whole clock. Accounting only: the flight is the same. On his 7 Dec town the search's pick gave its last point at
+    /// 76 s of 80 and the live harvest on that day's stock finished 5 of 6 sites (notes/wedge-pocket.md). 1 (the default):
+    /// every point counts. Set by `bxp anneal` for a seed's search only (opts bp_until); the final pick, `bxp rescore` and
+    /// every report score the true run.
+    pub bp_until: f64,
     /// --wedge (prototype, wedge.rs): the harvests move the balls in f32 as the game does (exact_f32) and count the hits
     /// inside wedges, which the inert-bounce rule then leaves out; best_launch also tries the slots' entry launches.
     /// Default false.
@@ -219,6 +236,8 @@ pub fn make_ctx(gd: Arc<GameData>, town: Arc<Town>, o: &CtxOpts) -> ScoreCtx {
         screen: true,
         px_per_tile: None,
         pocket_guard: false,
+        clock_scale: Cell::new(1.0),
+        bp_until: 1.0,
         wedge: false,
         walk_to_launch: false,
         check_runs: Cell::new(None),
@@ -292,6 +311,8 @@ impl ScoreCtx {
             draw: if self.det() { self.draw.get() } else { 0 },
             exact_f32: self.wedge || self.det(), // one run is the game's own run: its f32 physics
             wedge: self.wedge,
+            clock_scale: Some(self.clock_scale.get()),
+            bp_until: Some(self.bp_until),
             ..Default::default()
         }
     }
