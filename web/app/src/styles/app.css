@@ -82,14 +82,23 @@ p { margin: 0 0 var(--s3); max-width: 72ch; }
 .save-chip .dot { width: 3px; height: 3px; background: var(--bone-3); }
 .save-chip .is-on { color: var(--ok); }
 .screen { flex: 1; padding: var(--s5); width: 100%; max-width: 1680px; margin: 0 auto; }
-/* the footer: one thin full-width line where it fits (the fan-tool note, engine and source, the credits at the right) */
+/* the footer: one short line, its parts apart by dots; Privacy opens a small panel above the line (out of the flow:
+   opening it never makes the page longer) */
 .colophon {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 4px var(--s5); padding: var(--s2) var(--s5);
-  border-top: 1px solid var(--seam); color: var(--bone-3); font-size: var(--t-xs); line-height: 1.4;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 2px 0; padding: 6px var(--s4);
+  border-top: 1px solid var(--seam); color: var(--bone-3); font-size: var(--t-xs); line-height: 1.4; position: relative;
 }
-.colophon p { margin: 0; }
-@media (min-width: 1200px) { .colophon p { white-space: nowrap; } }
-.colophon .colophon-credit { margin-left: auto; }
+.colophon > * { white-space: nowrap; }
+.colophon > :not(:first-child):not(details)::before, .colophon-privacy summary::before { content: '·'; content: '·' / ''; padding: 0 0.6em; color: var(--bone-3); text-decoration: none; display: inline-block; }
+.colophon-privacy summary { display: inline; cursor: pointer; color: var(--bone-2); text-decoration: underline; text-underline-offset: 2px; list-style: none; }
+.colophon-privacy summary::-webkit-details-marker { display: none; }
+.colophon-privacy > div {
+  position: absolute; left: 50%; bottom: calc(100% + 6px); transform: translateX(-50%); z-index: 50;
+  width: min(34rem, calc(100vw - 2 * var(--s3))); white-space: normal; text-align: left;
+  display: grid; gap: 6px; padding: var(--s3); color: var(--bone-2);
+  background: var(--pit-2); border: 1px solid var(--seam-2); border-radius: var(--radius); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+.colophon-privacy p { margin: 0; }
 .colophon a { color: var(--bone-2, inherit); text-decoration: underline; text-underline-offset: 2px; }
 
 /* ---------------------------------------------------------------- controls */
@@ -860,8 +869,9 @@ span.guide-tag { font: 600 var(--t-xs) / 1 var(--f-label); color: var(--gold-2);
   .modes { grid-template-columns: 1fr; }
   .mode { grid-row: auto; grid-template-rows: none; display: flex; flex-direction: column; gap: var(--s3); }
   .sheet-index { grid-template-columns: 1fr 1fr; }
-  .colophon { padding: var(--s3); }
-  .colophon .colophon-credit { margin-left: 0; }
+  /* wrapped onto lines of its own: no dots (a line would start with one), plain gaps instead */
+  .colophon { padding: 6px var(--s3); gap: 2px 1.1em; }
+  .colophon > ::before, .colophon-privacy summary::before { content: none !important; }
   .rank-row { grid-template-columns: 2.4em 1fr; }
   .char-row { padding: 10px; }
   .rank-row > :nth-child(n + 3) { grid-column: 2; }

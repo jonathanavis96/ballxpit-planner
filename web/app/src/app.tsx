@@ -119,12 +119,20 @@ export function App() {
       {/* the live game window floats over every sheet */}
       <LiveFloat />
 
+      {/* one short line; the longer notes open from Privacy (a <details>, no script) */}
       <footer class="colophon">
-        <p title="Every icon and picture here is drawn for this site; only with your helper connected do character pictures come from your own copy of the game.">Unofficial fan tool. Not affiliated with the developers of BALL x PIT.</p>
-        <p title={`Engine: ${engineName.value}`}>Your save stays on your computer: the planner runs in this browser. <a href={SOURCE_URL} rel="noopener">Source code</a></p>
-        <p>With the helper, the layouts its searches find are shared anonymously (only your town's buildings and where they stand) so everyone's searches start better.</p>
-        <p class="colophon-privacy">{USAGE_LINE}</p>
-        <p class="colophon-credit">Made by <a href={AUTHOR_URL} rel="noopener">Jonathan Avis</a>. Hosted by <a href={HOST_URL} rel="noopener">alldonesites.com</a></p>
+        <span title="Every icon and picture here is drawn for this site; only with your helper connected do character pictures come from your own copy of the game.">Unofficial fan tool</span>
+        <span title={`Your save stays on your computer: the planner runs in this browser. Engine: ${engineName.value}`}>Your save stays on your PC</span>
+        <details class="colophon-privacy">
+          <summary>Privacy</summary>
+          <div>
+            <p>Not affiliated with the developers of BALL x PIT.</p>
+            <p>With the helper, the layouts its searches find are shared anonymously (only your town's buildings and where they stand) so everyone's searches start better.</p>
+            <p>{USAGE_LINE}</p>
+          </div>
+        </details>
+        <a href={SOURCE_URL} rel="noopener">Source code</a>
+        <span class="colophon-credit">Made by <a href={AUTHOR_URL} rel="noopener">Jonathan Avis</a> · Hosted by <a href={HOST_URL} rel="noopener">alldonesites.com</a></span>
       </footer>
     </div>
   );
