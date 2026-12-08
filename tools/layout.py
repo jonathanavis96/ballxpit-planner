@@ -1929,6 +1929,9 @@ def _rust_run(req, log=print, timeout=None, nice=False):
 # --chain K (tools/ab.py): the full --jobs seed list this one chain was cut from, so a seed's place in the list (every
 # second seed on the short clock or early build points) is the one it has in the full search
 SEED_LIST = {"full": None, "variant": {}, "table_seed": None}
+# the shared layout library's layouts (--library; helper/library.py): passed to the engine in every search request, which
+# maps them onto this town and starts zoned seeds from them (engine-rs anneal.rs library_specs, layout.rs library_pick)
+LIBRARY_LAYOUTS = []
 
 
 def short_clock_seed(seeds, s):
@@ -1977,6 +1980,8 @@ def _run_searches_rust(start, tiles, base, launch, seconds, seeds, jobs, iters, 
         req["strategy_table_trials"] = STRATEGY_TABLE_TRIALS
     if named and SEED_LIST["table_seed"] is not None:  # --chain: the seed the full search measures the piece table with
         req["strategy_table_seed"] = SEED_LIST["table_seed"]
+    if named and LIBRARY_LAYOUTS:  # the shared library (--library): the engine's to map, pick and repair
+        req["library"], req["library_runs"] = LIBRARY_LAYOUTS, len(SEED_LIST["full"] or seeds)
     for s in seeds:
         s0, l0 = starts.get(s, (start, launch))
         spec = ({"seed": s} if strat else {"seed": s, "strategy": named[s]} if s in named
@@ -5582,6 +5587,11 @@ def main():
     ap.add_argument("--elite-seeds", type=int, default=None, metavar="N",
                     help="with the elite archive: how many seeds that rebuild the town start from its best entries instead "
                          "(default half the seeds)")
+    ap.add_argument("--library", default="off", metavar="FILE|save|off",
+                    help="the shared layout library's layouts (a near answer {layouts: [...]}, a list, or one upload entry; "
+                         "save: the save JSON's own \"library\" key, for tools/ab.py): handed to the engine, whose zoned seeds "
+                         "start from them as the website's search does (engine-rs library_pick, library_start); "
+                         "tools/layout_now.py fetches them from the site (helper/library.py) and shares the plan")
     ap.add_argument("--elite-read-only", action="store_true",
                     help="use the elite archive's entries but do not update the file (A/B runs from a frozen archive)")
     ap.add_argument("--bp-until", type=float, default=1.0, metavar="F",
@@ -5942,6 +5952,19 @@ def main():
         elif a.elite == "auto" and not a.iters:
             ELITE["path"] = elite_default_path()
         ELITE["entries"] = elite_load(ELITE["path"]) if ELITE["path"] else []
+        # the shared library's layouts, as given (read here, used by the engine); one named that cannot be read stops the run
+        LIBRARY_LAYOUTS.clear()
+        if a.library != "off":
+            try:
+                d = SAVE.get("library") if a.library == "save" else json.load(open(a.library))
+            except (OSError, ValueError) as e:
+                raise SystemExit(f"--library {a.library}: unreadable ({e})")
+            d = d.get("layouts") if isinstance(d, dict) and "layouts" in d else [d] if isinstance(d, dict) else d
+            if not isinstance(d, list) or not d:
+                raise SystemExit(f"--library {a.library}: no layouts in it")
+            LIBRARY_LAYOUTS.extend(d)
+            print(f"shared library: {len(d)} layout(s) for the engine (" + ", ".join(
+                f"distance {e.get('dist', '?')}" for e in d if isinstance(e, dict)) + ")", flush=True)
         erows = elite_rows(start, tiles, launch, log=lambda m: print(m, flush=True)) if ELITE["entries"] else []
         if ELITE["path"]:
             print(f"elite archive: {paths.rel(ELITE['path'], ROOT)}: {len(ELITE['entries'])} entries, {len(erows)} fit this "

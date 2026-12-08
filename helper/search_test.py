@@ -12,8 +12,10 @@ import urllib.error
 import urllib.request
 from unittest import mock
 
-from . import engine, search
+from . import engine, library, search
 from .control_test import ORIGIN, FakeGame
+
+os.environ.setdefault("BXP_LIBRARY", "off")  # these tests never reach the site (the library's own are below, mocked)
 
 # reports every 20 ms until the time in its options is up or "stop" arrives, then answers with its seed and report count
 FAKE = r'''#!%s
@@ -39,7 +41,11 @@ while time.time() - t0 < o.get("seconds", 0.2) and not stop.is_set():
 print(json.dumps({"result": {"seed": o["seed"], "reports": n, "town": req["town"]["name"], "stopped": stop.is_set(),
                              "rank": [0, 0, -100.0 - o["seed"]], "score": {"total": 1.0}, "seedOrigin": "zoned",
                              "keptCurrent": False, "layout": {"7": {"x": o["seed"], "y": 0, "rot": 0}},
-                             "launchExact": {"x_world": 1.5, "aim": [0.0, 1.0]}}}), flush=True)
+                             "launchExact": {"x_world": 1.5, "aim": [0.0, 1.0]},
+                             "launch": {"x": 1.5, "aim": [0.0, 1.0], "staff": {"7": "kRepentant"}},
+                             "library": o.get("library"),
+                             "buildings": [{"id": 7, "type": "kGoldMine", "x": o["seed"], "y": 0, "rot": 0, "lvl": 1,
+                                            "state": "kNormal", "planned": False}]}}), flush=True)
 ''' % sys.executable
 
 
@@ -50,7 +56,13 @@ class SearchTests(unittest.TestCase):
         with open(self.exe, "w") as f:
             f.write(FAKE)
         os.chmod(self.exe, os.stat(self.exe).st_mode | stat.S_IEXEC)
+        # the fake engine runs the searches only; the page's pick (bxp pick, #361) is a stand-in here: the best rank
+        # (build first, unlock first, then the check), as the engine's rule puts it in the cases these tests use
+        def fake_pick(rows, by_total=False):
+            ok = [i for i, r in enumerate(rows) if r and isinstance(r.get("rank"), list)]
+            return {"pick": min(ok, key=lambda i: tuple(rows[i]["rank"])) if ok else None}
         for p in (mock.patch.object(engine, "path", lambda: self.exe),
+                  mock.patch.object(engine, "pick", fake_pick),
                   mock.patch.object(search, "available", lambda: True)):
             p.start()
             self.addCleanup(p.stop)
@@ -104,6 +116,58 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(e["pick"]["seed"], 2)
         self.assertEqual(e["pick"]["moves"], {"7": [2, 0, 0]})
         self.assertEqual(e["pick"]["launch"]["x"], 1.5)
+
+    def test_the_shared_librarys_starts_go_to_every_run(self):
+        town = {"name": "t", "buildings": [{"id": 7, "type": "kGoldMine", "x": 0, "y": 0, "rotation": 0}]}
+        stored = [{"id": 7, "type": "kGoldMine", "lvl": 0, "x": 4, "y": 5, "rot": 1}]
+        got = [{"layout": stored, "launch": {"x": 2.0, "aim": [0.0, 1.0]}, "label": "shared library, the same town",
+                "dist": 0.0, "value": 1.0}]
+        with mock.patch.object(library, "near", return_value=got) as near:
+            sid = self.s.start(town, [{"seed": 1, "seconds": 0.05, "frameDt": 0.04, "aim": "scripted"},
+                                      {"seed": 2, "seconds": 0.05}])
+            r, _ = self.wait(sid, 2)
+        self.assertEqual(near.call_args.kwargs["frame_dt"], 0.04)
+        self.assertEqual(near.call_args.kwargs["aim"], "scripted")
+        for sd in r["seeds"]:
+            self.assertEqual(sd["result"]["library"], [{"layout": stored, "launch": {"x": 2.0, "aim": [0.0, 1.0]},
+                                                        "label": "shared library, the same town", "dist": 0.0}])
+
+    def test_offline_or_off_the_runs_are_as_they_came(self):
+        with mock.patch.object(library, "near", return_value=[]):
+            sid = self.s.start({"name": "t"}, [{"seed": 1, "seconds": 0.05}])
+            r, _ = self.wait(sid, 1)
+        self.assertIsNone(r["seeds"][0]["result"]["library"])
+        with mock.patch.object(library, "near", side_effect=RuntimeError("boom")):
+            sid = self.s.start({"name": "t"}, [{"seed": 1, "seconds": 0.05}])
+            r, _ = self.wait(sid, 1)
+        self.assertIsNone(r["seeds"][0]["result"]["library"])
+        off = search.Searches(log_dir=None, share=False)
+        self.addCleanup(off.stop_all)
+        with mock.patch.object(library, "near") as near:
+            off.start({"name": "t"}, [{"seed": 1, "seconds": 0.05}])
+        near.assert_not_called()
+
+    def test_the_pages_pick_is_shared(self):
+        town = {"name": "t", "buildings": [{"id": 7, "type": "kGoldMine", "x": 0, "y": 0, "rotation": 0, "upgrade_lvl": 1}],
+                "chunks": [{"cx": 0, "cy": 0, "purchased": True}]}
+        sent = []
+        with mock.patch.object(library, "near", return_value=[]), \
+                mock.patch.object(library, "upload_async", side_effect=lambda e, cfg=None, log=None: sent.append(e)), \
+                mock.patch.object(search.config, "load", return_value={"library_id": "b" * 20}):
+            sid = self.s.start(town, [{"seed": 1, "seconds": 0.05, "frameDt": 0.04, "aim": "scripted", "goal": "gold"},
+                                      {"seed": 2, "seconds": 0.05}])
+            self.wait(sid, 2)
+            t0 = time.time()
+            while not sent and time.time() - t0 < 5:
+                time.sleep(0.02)
+        self.assertEqual(len(sent), 1)
+        e = sent[0]
+        self.assertEqual(e["value"], 102.0)  # seed 2's rank -102: the page's pick
+        self.assertEqual(e["layout"], [{"id": 7, "type": "kGoldMine", "lvl": 1, "x": 2, "y": 0, "rot": 0}])
+        self.assertEqual(e["launch"], {"x": 1.5, "aim": [0.0, 1.0]})  # no staffing: another town's ids mean nothing
+        self.assertEqual((e["frame_dt"], e["aim"], e["goal"], e["client"]), (0.04, "scripted", "gold", "b" * 20))
+        self.assertEqual(e["sig"], {"c:kGoldMine": 1.0, "l:kGoldMine": 0.5, "p:0,0": 4.0})
+        self.assertEqual(set(e), {"v", "sig", "frame_dt", "aim", "goal", "value", "layout", "launch", "helper", "client"})
 
     def test_an_ended_search_is_logged_as_stopped(self):
         sid = self.s.start({"name": "t"}, [{"seed": 1, "seconds": 30}])

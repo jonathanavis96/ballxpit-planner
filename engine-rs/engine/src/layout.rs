@@ -803,6 +803,74 @@ pub fn make_scorer<'a>(ctx: &'a ScoreCtx, tiles: &'a Tiles, base: &'a [Bld], l: 
     }
 }
 
+/// One start from the shared layout library (helper/library.py near: a layout another search found for a town like this
+/// one, mapped onto this town's buildings by type): {id: (x, y, rot)} and its launch. The zoned seeds of a mixed run
+/// start from them, the k-th zoned seed from the k-th (library_start), as layout.py's elite archive takes over its zoned
+/// seeds.
+#[derive(Clone, Debug, Default)]
+pub struct LibraryStart {
+    /// The stored layout as the town that searched it had it (its ids, types, levels, positions): library_layout maps it
+    /// onto this town's buildings.
+    pub stored: Vec<StoredBld>,
+    pub launch: Option<Launch>,
+    pub label: String,
+    /// The stored town's distance from this one (helper/library.py distance): 0 = the same buildings, levels and plots.
+    pub dist: f64,
+}
+
+/// One building of a stored layout: its id in the town that stored it, its type, level and place.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StoredBld {
+    pub id: i64,
+    pub ty: String,
+    pub lvl: i64,
+    pub x: i64,
+    pub y: i64,
+    pub rot: i64,
+}
+
+/// A stored layout on this town's built buildings, {id: (x, y, rot)}: a building with the same id and type as a stored one
+/// takes its place (the same town, or the same save searched again); the rest of a type take the type's remaining places,
+/// highest level to highest level (a level-3 farm where the other town had its level-3 farm). A building whose type the
+/// stored town has fewer of is left out (library_start keeps it where it is, or finds it a free spot).
+pub fn library_layout(l0: &[Bld], stored: &[StoredBld]) -> Layout {
+    let mut out = Layout::new();
+    let mut used = vec![false; stored.len()];
+    let by_id: std::collections::HashMap<i64, usize> = stored.iter().enumerate().map(|(i, s)| (s.id, i)).collect();
+    let mut rest: Vec<&Bld> = Vec::new();
+    for b in l0.iter().filter(|b| !b.planned) {
+        match by_id.get(&b.id) {
+            Some(&i) if stored[i].ty == b.ty && !used[i] => {
+                out.insert(b.id, (stored[i].x, stored[i].y, stored[i].rot.rem_euclid(4)));
+                used[i] = true;
+            }
+            _ => rest.push(b),
+        }
+    }
+    let mut free: BTreeMap<&str, Vec<&StoredBld>> = BTreeMap::new();
+    for (i, s) in stored.iter().enumerate() {
+        if !used[i] {
+            free.entry(s.ty.as_str()).or_default().push(s);
+        }
+    }
+    for q in free.values_mut() {
+        q.sort_by_key(|s| (-s.lvl, s.id));
+        q.reverse(); // popped from the end: the highest level first
+    }
+    rest.sort_by_key(|b| (-b.lvl, b.id));
+    for b in rest {
+        if let Some(s) = free.get_mut(b.ty.as_str()).and_then(|q| q.pop()) {
+            out.insert(b.id, (s.x, s.y, s.rot.rem_euclid(4)));
+        }
+    }
+    out
+}
+
+/// The last zoned seed (its variant) of a run of n searches (onesearch.rs seeds): where a similar town's layout goes.
+pub fn last_zone(n: usize, scripted: bool) -> Option<usize> {
+    crate::onesearch::seeds(n.max(1), scripted).iter().filter_map(|s| if let crate::onesearch::Kind::Zone(v) = s.kind { Some(v) } else { None }).max()
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct SearchOpts {
     pub score: ScoreOpts,
@@ -841,6 +909,8 @@ pub struct SearchOpts {
     pub site_swap: bool,
     /// GATHERER'S HUTS (gatherer::assign_huts before the search, retune_aims after it, as layout.py): default off.
     pub huts: bool,
+    /// Starts from the shared layout library (LibraryStart): the k-th zoned seed of a mixed run starts from the k-th.
+    pub library: Vec<LibraryStart>,
 }
 
 /// screen_bests: the best states the anneal keeps (its last ones, and the last ones with no tile breaking the rule; layout.py
@@ -903,6 +973,66 @@ pub const WALL_SWAP_SHARE: f64 = 0.05;
 /// The share of the wall time the steps after the anneal take out of it (screen_bests, site_swap), as they are on.
 pub fn post_share(o: &SearchOpts) -> f64 {
     (if o.screen_bests { WALL_SCREEN_SHARE } else { 0.0 }) + (if o.site_swap { WALL_SWAP_SHARE } else { 0.0 })
+}
+
+
+/// Which shared-library start the zoned seed Zone(v) takes, if any: the same town's layouts (dist 0) go to the first zoned
+/// seeds, one each (their win on his shuffled save: +23 % at 8 of 8); a similar town's layout only to the run's last zoned
+/// seed, the one worth least (8 Dec, his 7 Dec 04:38 save with the 19:45 save's pick on the first zoned seed: -0.55 %, the
+/// zoned start it took was the run's best in 1 of 8). tools/layout.py elite_seed_assign is the same rule.
+pub fn library_pick(lib: &[LibraryStart], v: usize, last_zone: Option<usize>) -> Option<&LibraryStart> {
+    let same: Vec<&LibraryStart> = lib.iter().filter(|s| s.dist <= 0.0).collect();
+    if let Some(s) = same.get(v) {
+        return Some(s);
+    }
+    if Some(v) == last_zone && v >= same.len() {
+        return lib.iter().find(|s| s.dist > 0.0);
+    }
+    None
+}
+
+/// A shared-library start on this town (tools/layout.py elite_repair, by position): a building takes its stored position
+/// when those cells are owned and free; the rest keep their own spot when it is free, else take the first free one. None
+/// when a building finds no room, or when fewer than half of the stored positions fit (a town too unlike this one).
+pub fn library_start(gd: &GameData, l0: &[Bld], tiles: &Tiles, s: &LibraryStart, launch: &Launch) -> Option<(Vec<Bld>, Launch, String)> {
+    use crate::geometry::{cells_of, tkey};
+    let map = library_layout(l0, &s.stored);
+    let mut occ: rustc_hash::FxHashSet<i64> = Default::default();
+    let fits = |b: &Bld, occ: &rustc_hash::FxHashSet<i64>| cells_of(gd, b).iter().all(|&(x, y)| tiles.contains(&tkey(x, y)) && !occ.contains(&tkey(x, y)));
+    let mut out: Vec<Option<Bld>> = vec![None; l0.len()];
+    let mut placed = 0usize;
+    for (i, b) in l0.iter().enumerate() {
+        let Some(&(x, y, rot)) = map.get(&b.id) else { continue };
+        let c = Bld { x, y, rot: rot.rem_euclid(4), ..b.clone() };
+        if fits(&c, &occ) {
+            occ.extend(cells_of(gd, &c).into_iter().map(|(x, y)| tkey(x, y)));
+            out[i] = Some(c);
+            placed += 1;
+        }
+    }
+    if map.is_empty() || placed * 2 < map.len() {
+        return None;
+    }
+    let mut moved_back = 0usize;
+    for (i, b) in l0.iter().enumerate() {
+        if out[i].is_some() {
+            continue;
+        }
+        let c = if fits(b, &occ) {
+            b.clone()
+        } else {
+            let now: Vec<Bld> = out.iter().flatten().cloned().collect();
+            let p = place_free(gd, &now, tiles, &b.ty, b.id)?;
+            moved_back += 1;
+            Bld { x: p.x, y: p.y, rot: p.rot, ..b.clone() }
+        };
+        occ.extend(cells_of(gd, &c).into_iter().map(|(x, y)| tkey(x, y)));
+        out[i] = Some(c);
+    }
+    let l: Vec<Bld> = out.into_iter().flatten().collect();
+    let ln = s.launch.clone().map(|x| Launch { staff: None, ..x }).unwrap_or_else(|| launch.clone());
+    let what = if s.label.is_empty() { "the shared library".to_string() } else { s.label.clone() };
+    Some((l, ln, format!("{what}: {placed} of {} buildings at their stored place, {moved_back} moved to a free spot", l0.len())))
 }
 
 /// With wall_seconds: the share of the time left that the search itself always gets, however slow the checks are.
@@ -1062,6 +1192,8 @@ pub fn search(
     });
     let kind = one.as_ref().map(|s| s.kind);
     let mut hand = one.as_ref().map(|s| s.hand).unwrap_or(false);
+    // the run's last zoned seed (library_pick: where a similar town's layout goes)
+    let last_zone = opts.mix.and_then(|k| last_zone(opts.mix_base.unwrap_or(k + 1).max(k + 1), scripted));
     if let Some(seed) = one {
         let named = |what: crate::seeds::Strategy, variant: usize| {
             let table_ms = opts.wall_seconds.map(|w| (w * 100.0).clamp(300.0, crate::seed_hook::TABLE_MS)).unwrap_or(crate::seed_hook::TABLE_MS);
@@ -1076,7 +1208,10 @@ pub fn search(
                 Some((l, launch.clone(), o))
             }
             Kind::Hub(v) => named(crate::seeds::Strategy::Hub, v),
-            Kind::Zone(v) => named(crate::seeds::Strategy::Zone, v),
+            // the shared library's v-th layout (LibraryStart), else (none, or too unlike this town) the zoned start
+            Kind::Zone(v) => library_pick(&opts.library, v, last_zone)
+                .and_then(|s| library_start(&gd, &l0, &tiles, s, &launch))
+                .or_else(|| named(crate::seeds::Strategy::Zone, v)),
             Kind::Funnel(v) => named(crate::seeds::Strategy::Funnel, v),
             Kind::TopFree(v) => named(crate::seeds::Strategy::TopFree, v),
             Kind::WellFort(v) => named(crate::seeds::Strategy::WellFort, v),
@@ -1837,6 +1972,82 @@ mod mix_tests {
             assert!(r.result["seedOrigin"].as_str().map(|s| !s.is_empty()).unwrap_or(false));
             assert!(r.result["rank"].as_array().map(|a| a.len() == 3).unwrap_or(false));
         }
+    }
+
+    /// A stored layout on another town's buildings (library_layout): same id and type first, the rest of a type by level.
+    #[test]
+    fn library_layout_maps_by_id_then_type_and_level() {
+        let b = |id: i64, ty: &str, lvl: i64| Bld { id, ty: ty.into(), x: 0, y: 0, rot: 0, lvl, state: "kNormal".into(), planned: false };
+        let st = |id: i64, ty: &str, lvl: i64, x: i64| StoredBld { id, ty: ty.into(), lvl, x, y: x + 1, rot: 5 };
+        let town = vec![b(1, "kFarm", 2), b(2, "kFarm", 0), b(3, "kMine", 1)];
+        // the same ids and types: their own places (rotation taken mod 4)
+        let same = library_layout(&town, &[st(1, "kFarm", 2, 10), st(2, "kFarm", 0, 20), st(3, "kMine", 1, 30)]);
+        assert_eq!(same, [(1, (10, 11, 1)), (2, (20, 21, 1)), (3, (30, 31, 1))].into_iter().collect());
+        // another player's ids: by type, highest level to highest level; a type this town lacks is left out; id 1 is a mine
+        // there, so it goes by type too
+        let other = library_layout(&town, &[st(50, "kFarm", 0, 20), st(51, "kFarm", 3, 10), st(1, "kMine", 1, 30), st(60, "kWell", 0, 40)]);
+        assert_eq!(other, [(1, (10, 11, 1)), (2, (20, 21, 1)), (3, (30, 31, 1))].into_iter().collect());
+        // fewer of a type stored: the highest level gets it, the rest are left out
+        assert_eq!(library_layout(&town, &[st(9, "kFarm", 0, 20)]), [(1, (20, 21, 1))].into_iter().collect());
+        assert_eq!(last_zone(8, true), Some(3));
+    }
+
+    /// A shared-library start (LibraryStart): the town's own layout comes back as it is; a stored layout with one building
+    /// on another's place puts it back on a free spot; one that fits less than half is refused; the zoned seed of a mixed
+    /// run starts from it and says so.
+    #[test]
+    fn library_start_repairs_and_seeds() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let gp = root.join("web/app/src/data/gamedata.json");
+        let sp = root.join("web/app/src/data/demo-town.yankai");
+        if !gp.exists() || !sp.exists() {
+            return;
+        }
+        let gd = Arc::new(GameData::from_json_str(&std::fs::read_to_string(gp).unwrap()).unwrap());
+        let (town, launch) = crate::decode::read_save_with_launch(&std::fs::read(sp).unwrap(), &gd, "demo").unwrap();
+        let town = Arc::new(Town::from_value(town).unwrap());
+        let tiles = crate::geometry::owned_tiles(&town, &[]);
+        let l0: Vec<Bld> = town.buildings.iter().map(|b| Bld { id: b.id, ty: b.ty.clone(), x: b.x, y: b.y, rot: b.rotation, lvl: b.upgrade_lvl, state: b.state.clone(), planned: false }).collect();
+        let ln = launch.clone().unwrap_or(Launch { x: 10.0, aim: [0.0, 1.0], order: None, staff: None });
+        let stored_of = |m: &Layout| -> Vec<StoredBld> {
+            l0.iter().filter_map(|b| m.get(&b.id).map(|&(x, y, rot)| StoredBld { id: b.id, ty: b.ty.clone(), lvl: b.lvl, x, y, rot })).collect()
+        };
+        let own: Layout = l0.iter().map(|b| (b.id, (b.x, b.y, b.rot))).collect();
+        let s = LibraryStart { stored: stored_of(&own), launch: None, label: "test".into(), dist: 0.0 };
+        let (l, _, what) = library_start(&gd, &l0, &tiles, &s, &ln).unwrap();
+        assert_eq!(l, l0, "the town's own layout comes back unchanged");
+        assert!(what.contains("moved to a free spot") && what.starts_with("test:"), "{what}");
+        // the second building stored on the first's place: the first keeps it, the second goes to a free spot
+        let mut clash = own.clone();
+        let (a, b) = (l0[0].clone(), l0[1].clone());
+        clash.insert(b.id, (a.x, a.y, a.rot));
+        let (l, _, what) = library_start(&gd, &l0, &tiles, &LibraryStart { stored: stored_of(&clash), ..s.clone() }, &ln).unwrap();
+        assert!(is_valid(&gd, &l, &tiles), "{what}");
+        assert_eq!(l.len(), l0.len());
+        // nothing of it fits (every building off the land): refused
+        let off: Layout = l0.iter().map(|b| (b.id, (-500, -500, 0))).collect();
+        assert!(library_start(&gd, &l0, &tiles, &LibraryStart { stored: stored_of(&off), ..s.clone() }, &ln).is_none());
+        // which zoned seed takes which: the same town's from Zone(0) on; a similar town's only on the run's last zoned seed
+        let far = LibraryStart { dist: 8.0, label: "far".into(), ..s.clone() };
+        let lib = vec![far.clone(), s.clone()];
+        assert_eq!(library_pick(&lib, 0, Some(3)).map(|x| x.label.as_str()), Some("test"));
+        assert_eq!(library_pick(&lib, 1, Some(3)).map(|x| x.label.as_str()), None);
+        assert_eq!(library_pick(&lib, 3, Some(3)).map(|x| x.label.as_str()), Some("far"));
+        assert!(library_pick(&[far], 0, Some(3)).is_none());
+        // the first zoned seed of a mixed run (mix 0: Zone(0)) starts from it
+        let o = SearchOpts {
+            score: ScoreOpts { launch: launch.clone(), save_launch: launch.clone(), ..Default::default() },
+            seed: 1,
+            iters: Some(20),
+            tune_launch: true,
+            mix: Some(0),
+            mix_base: Some(8),
+            library: vec![s],
+            ..Default::default()
+        };
+        let r = search(gd.clone(), town.clone(), None, &o, &mut |_| {}, &mut |_| {}).unwrap();
+        assert!(r.result["seedOrigin"].as_str().unwrap_or("").starts_with("test:"), "{:?}", r.result["seedOrigin"]);
+        assert!(is_valid(&gd, &r.buildings, &tiles));
     }
 
     /// The website's launchSecs (ScoreOpts) and `bxp anneal`'s opts launch_secs run one function

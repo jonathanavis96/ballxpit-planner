@@ -17,7 +17,7 @@ import subprocess
 import threading
 import time
 
-from . import engine, searchlog
+from . import config, engine, library, searchlog
 from .config import HOME_DIR, ROOT
 
 MAX_SEEDS = 64
@@ -119,8 +119,9 @@ class _Seed:
 
 
 class Searches:
-    def __init__(self, log_dir=os.path.join(HOME_DIR, "jobs")):
+    def __init__(self, log_dir=os.path.join(HOME_DIR, "jobs"), share=True):
         self.log_dir = log_dir  # searches.jsonl goes here (None: no log)
+        self.share = share  # the shared layout library (helper/library.py; its config switch share_layouts decides)
         self.lock = threading.Lock()
         self.starting = threading.Lock()  # one start at a time: two at once would both outlive the other's stop_all
         self.runs = {}  # id -> {"seeds": [_Seed], "seen": monotonic time of the last poll}
@@ -138,6 +139,7 @@ class Searches:
         with self.starting:
             self.stop_all()
             sid = secrets.token_hex(6)
+            runs = self._with_library(town, runs)
             town_json = json.dumps(town, separators=(",", ":"))
             seeds = []
             try:
@@ -153,18 +155,59 @@ class Searches:
             threading.Thread(target=self._log_when_done, args=(town, runs, run, time.time()), daemon=True).start()
             return sid
 
+    def _with_library(self, town, runs):
+        """The runs with the shared library's layouts for this town (helper/library.py near: the nearest towns' stored
+        layouts, as stored): the engine maps them onto this town and starts zoned seeds of the run from them (engine-rs
+        layout.rs library_layout, library_pick, library_start). Off, offline or nothing stored: the runs as they came."""
+        if not self.share:
+            return runs
+        try:
+            cfg = config.load()
+            o0 = runs[0] if runs else {}
+            got = library.near(town, frame_dt=o0.get("frameDt"), aim=o0.get("aim"), cfg=cfg)
+        except Exception:  # noqa: BLE001 (the library is a help, never a reason for a search to fail)
+            return runs
+        if not got:
+            return runs
+        starts = [{key: g[key] for key in ("layout", "launch", "label", "dist")} for g in got]
+        return [dict(o, library=starts) if isinstance(o, dict) else o for o in runs]
+
+    def _share(self, town, runs, seeds):
+        """The page's pick (searchlog.pick_index, the page's own rule) to the shared library, when it is an acceptable
+        layout (every site reached, every unlock taken). Never raises, never waits."""
+        if not self.share:
+            return
+        results = [s.get("result") if isinstance(s.get("result"), dict) else None for s in seeds]
+        k = searchlog.pick_index(results, any((o or {}).get("planned") for o in runs))
+        r = results[k] if k is not None else None
+        rk = (r or {}).get("rank")
+        if not r or not isinstance(rk, list) or len(rk) != 3 or rk[:2] != [0, 0] or not isinstance(rk[2], (int, float)):
+            return
+        o0 = runs[0] if runs else {}
+        ln = r.get("launch") if isinstance(r.get("launch"), dict) else {}
+        launch = {key: ln[key] for key in ("x", "aim", "order") if ln.get(key) is not None} or None
+        cfg = config.load()
+        e = library.entry(town, r.get("buildings"), launch, -rk[2], frame_dt=o0.get("frameDt"), aim=o0.get("aim"),
+                          goal=o0.get("goal"), cfg=cfg,
+                          save=lambda c: config.set_value("library_id", c["library_id"]))
+        library.upload_async(e, cfg=cfg)
+
     def _log_when_done(self, town, runs, run, started):
         """Once every seed has answered or ended: the search's line in searches.jsonl (helper/searchlog.py). A log that
         cannot be written never touches the search."""
         for s in run["seeds"]:
             s.finished.wait()
+        seeds = []
+        for s in run["seeds"]:
+            with s.lock:
+                seeds.append({"result": s.result, "error": s.error, "current_rank": s.current_rank})
+        try:
+            self._share(town, runs, seeds)
+        except Exception:  # noqa: BLE001 (sharing is a help, never a reason for a search to fail)
+            pass
         if not self.log_dir:
             return
         try:
-            seeds = []
-            for s in run["seeds"]:
-                with s.lock:
-                    seeds.append({"result": s.result, "error": s.error, "current_rank": s.current_rank})
             searchlog.append(self.log_dir, searchlog.entry(town, runs, seeds, started, stopped=run["stopped"]))
         except Exception:  # noqa: BLE001 (the log is a record, never a reason for a search to fail)
             pass

@@ -1,10 +1,12 @@
 // The only Worker code on the site: /download/ballxpit-helper.exe, joined from its parts (scripts/cf-output.mjs says
-// why), POST /api/bug-report (below), and the private /reports page with its /api/reports (scripts/reports-worker.mjs,
+// why), POST /api/bug-report (below), the shared layout library POST /api/library and /api/library/near
+// (scripts/library-worker.mjs, D1 database ballxpit-layouts), and the private /reports page with its /api/reports (scripts/reports-worker.mjs,
 // for the owner only, behind Cloudflare Access and its own token check). The parts are piped through untouched, so it costs next to no CPU time.
 // It also answers every request no asset matches (Cloudflare runs the Worker for those; a real asset runs no code).
 // public/_headers matches on the path alone, so without this a missing /assets/ file was a 404 browsers kept for a year.
 import { FILE } from './helper-file.mjs';
 import { isReportsPath, reports } from './reports-worker.mjs';
+import { isLibraryPath, library } from './library-worker.mjs';
 
 const HEADERS = {
   'Content-Type': 'application/vnd.microsoft.portable-executable',
@@ -114,6 +116,7 @@ export default {
     const url = new URL(req.url);
     if (url.pathname === '/api/bug-report') return bugReport(req, env);
     if (isReportsPath(url.pathname)) return reports(req, env);
+    if (isLibraryPath(url.pathname)) return library(req, env, ctx);
     if (url.pathname !== '/download/ballxpit-helper.exe') return asset(req, env);
     if (req.method !== 'GET' && req.method !== 'HEAD') return new Response(null, { status: 405, headers: { Allow: 'GET, HEAD', 'Cache-Control': 'no-store' } });
     const tags = (req.headers.get('If-None-Match') || '').split(',').map((t) => t.trim().replace(/^W\//, ''));

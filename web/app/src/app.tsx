@@ -102,7 +102,8 @@ export function App() {
 
       <footer class="colophon">
         <p title="Every icon and picture here is drawn for this site; only with your helper connected do character pictures come from your own copy of the game.">Unofficial fan tool. Not affiliated with the developers of BALL x PIT.</p>
-        <p title={`Engine: ${engineName.value}`}>Nothing is uploaded: the planner runs in this browser. <a href={SOURCE_URL} rel="noopener">Source code</a></p>
+        <p title={`Engine: ${engineName.value}`}>Your save stays on your computer: the planner runs in this browser. <a href={SOURCE_URL} rel="noopener">Source code</a></p>
+        <p>With the helper, the layouts its searches find are shared anonymously (only your town's buildings and where they stand) so everyone's searches start better.</p>
         <p class="colophon-credit">Made by <a href={AUTHOR_URL} rel="noopener">Jonathan Avis</a>. Hosted by <a href={HOST_URL} rel="noopener">alldonesites.com</a></p>
       </footer>
     </div>

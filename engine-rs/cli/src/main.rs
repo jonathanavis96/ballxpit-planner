@@ -880,6 +880,7 @@ fn search_opts(args: &[String], o: ScoreOpts, seed: u32) -> SearchOpts {
         check_only: false,
         site_swap: false,
         huts: false,
+        library: Vec::new(),
     }
 }
 
@@ -1459,6 +1460,7 @@ fn cmd_bench(args: &[String]) -> i32 {
         check_only: false,
         site_swap: false,
         huts: false,
+        library: Vec::new(),
     };
     let t0 = Instant::now();
     let r1 = lay::search(gd.clone(), town.clone(), None, &so(1), &mut |_| {}, &mut |_| {}).unwrap();

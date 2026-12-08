@@ -122,7 +122,7 @@ export function Start() {
               <span>the save you opened last time, read again from disk</span>
             </p>
           ) : null}
-          <p class="lede">Find a better layout, put it in your game, harvest more. Nothing is uploaded.</p>
+          <p class="lede">Find a better layout, put it in your game, harvest more. Your save stays on your computer.</p>
           {loadError.value ? <p class="error" role="alert">{loadError.value}</p> : null}
         </div>
         <Intro />

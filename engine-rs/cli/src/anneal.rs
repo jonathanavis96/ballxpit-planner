@@ -448,10 +448,12 @@ fn strategy_specs(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, specs: &mut 
 /// this way): the seed source gives each its start, launch and origin (seeds::named_starts); a seed whose strategy
 /// does not fit keeps the request's start, and a log line says so.
 fn named_specs(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, specs: &mut [Value]) {
-    let todo: Vec<usize> = (0..specs.len())
-        .filter(|&k| specs[k].get("strategy").and_then(|v| v.as_str()).is_some() && specs[k].get("start").is_none_or(|v| v.is_null()))
-        .collect();
-    if todo.is_empty() {
+    let open = |specs: &[Value]| -> Vec<usize> {
+        (0..specs.len())
+            .filter(|&k| specs[k].get("strategy").and_then(|v| v.as_str()).is_some() && specs[k].get("start").is_none_or(|v| v.is_null()))
+            .collect()
+    };
+    if open(specs).is_empty() {
         return;
     }
     let launch = launch_of(&rq["launch"]);
@@ -459,6 +461,11 @@ fn named_specs(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, specs: &mut [Va
     let start = blds_of(&rq["start"]);
     let base = blds_of(&rq["base"]);
     let tiles: Tiles = rq["tiles"].as_array().unwrap().iter().map(|t| tkey(t[0].as_i64().unwrap(), t[1].as_i64().unwrap())).collect();
+    library_specs(gd, &ctx, rq, specs, &start, &tiles, &launch);
+    let todo = open(specs);
+    if todo.is_empty() {
+        return;
+    }
     // a seed's own "variant" (layout.py --chain: one seed of a longer list) wins over its place among the seeds naming
     // the same strategy (caps named_variant)
     let named: Vec<(u32, String, Option<usize>)> = todo
@@ -485,6 +492,48 @@ fn named_specs(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, specs: &mut [Va
             }
         }
         Err(e) => say(format!("note: named strategy seeds off: {e}; those seeds start from the request's start")),
+    }
+}
+
+/// The shared library's layouts in the request (`library`, layout.py --library; the same list the website's search gets,
+/// websearch.rs library_starts): the zoned seeds start from them as the website's do (layout.rs library_pick: the same
+/// town's on the first zoned seeds, a similar town's on the run's last one; library_start maps and repairs). A seed's
+/// variant is its own `variant` (layout.py --chain) or its place among the zoned seeds; `library_runs` is the full
+/// search's seed count (default: this request's).
+fn library_specs(gd: &Arc<GameData>, ctx: &bxp_engine::score::ScoreCtx, rq: &Value, specs: &mut [Value], start: &[Bld], tiles: &Tiles, launch: &Launch) {
+    let lib = bxp_engine::websearch::library_starts(rq.get("library"));
+    if lib.is_empty() {
+        return;
+    }
+    let say = |m: String| println!("{}", json!({"ev": "log", "text": m}));
+    let scripted = ctx.aim.get() == bxp_engine::harvest::AimMode::Scripted;
+    let runs = rq["library_runs"].as_u64().map(|n| n as usize).unwrap_or(specs.len());
+    let last = bxp_engine::layout::last_zone(runs, scripted);
+    let mut place = 0usize;
+    for sp in specs.iter_mut() {
+        if sp.get("strategy").and_then(|v| v.as_str()) != Some("zone") {
+            continue;
+        }
+        let v = sp["variant"].as_u64().map(|v| v as usize).unwrap_or(place);
+        place += 1;
+        // its variant written down, so the zoned seeds left to named_specs keep their own (not 0, 1, ... among the rest)
+        sp.as_object_mut().unwrap().insert("variant".into(), json!(v));
+        if !sp.get("start").is_none_or(|v| v.is_null()) {
+            continue; // (it has a start of its own: the elite archive's)
+        }
+        let Some(ls) = bxp_engine::layout::library_pick(&lib, v, last) else { continue };
+        match bxp_engine::layout::library_start(gd, start, tiles, ls, launch) {
+            Some((l, ln, what)) if bxp_engine::geometry::is_valid(gd, &l, tiles) => {
+                say(format!("seed {} (zoned {}) starts from {}", sp["seed"], v, what));
+                let o = sp.as_object_mut().unwrap();
+                o.insert("start".into(), Value::Array(l.iter().map(|b| json!({"id": b.id, "type": b.ty, "x": b.x, "y": b.y,
+                    "rot": b.rot, "lvl": b.lvl, "state": b.state, "planned": b.planned})).collect()));
+                o.insert("launch".into(), launch_json(&Some(ln)));
+                o.insert("origin".into(), json!(what));
+                o.insert("library".into(), json!(true));
+            }
+            _ => say(format!("seed {} (zoned {}): the shared library's layout does not fit this town; its zoned start instead", sp["seed"], v)),
+        }
     }
 }
 

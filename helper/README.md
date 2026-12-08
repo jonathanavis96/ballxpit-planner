@@ -74,6 +74,16 @@ it as `ballxpit-helper.previous.exe`; if a new version does not start properly, 
 says so, and does not try that version again. Files it keeps next to itself: `update-state.json` and, while one is
 waiting, `ballxpit-helper.update.exe`.
 
+## Shared layouts
+
+When a "Find a better layout" search runs on the helper, it asks the site for the layouts other players' searches found
+for towns like yours, and some of its seeds start from them (your search still scores everything on your own town, so a
+shared layout is only ever a head start). When the search ends, it shares the layout it picked the same way. What goes
+up: your town's building types with their counts and levels and the plots you own, the layout (each building's type,
+level and position), the launch, the score and the frame rate it was scored at, the helper's version and a random id
+made on first use. Nothing else: not your save, names, folders or PC. No network, or the site down: the search runs as
+it would without it.
+
 ## Set up the helper (two PCs, advanced)
 
 If you plan on one PC and play on another, run the helper (from source) on the PC with the browser and let it

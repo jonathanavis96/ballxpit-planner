@@ -15,6 +15,8 @@ const APP = join(dirname(fileURLToPath(import.meta.url)), '..');
 const PART = 20 * 1024 * 1024;
 const MAX_ASSET = 25 * 1024 * 1024;
 const EXE = 'download/ballxpit-helper.exe';
+// the D1 database ballxpit-layouts (the shared layout library; scripts/library-db.sh made it and its tables)
+const LIBRARY_DB = '2decdb3c-f36f-4e7b-a1cd-3858deff98ee';
 
 const { default: config } = await import(join(APP, 'cloudflare.config.ts'));
 const out = join(APP, '.cloudflare', 'output', 'v1');
@@ -41,6 +43,7 @@ if (parts.some((p) => p.size > MAX_ASSET)) throw new Error('cf-output: a part is
 
 cpSync(join(APP, 'scripts', 'helper-worker.mjs'), join(worker, 'bundle', 'helper-worker.mjs'));
 cpSync(join(APP, 'scripts', 'reports-worker.mjs'), join(worker, 'bundle', 'reports-worker.mjs'));
+cpSync(join(APP, 'scripts', 'library-worker.mjs'), join(worker, 'bundle', 'library-worker.mjs'));
 // the private /reports page uses the site's own fonts: their hashed names in this build
 const fontFiles = readdirSync(join(assets, 'assets')).filter((f) => f.endsWith('.woff2'));
 const font = (re) => { const f = fontFiles.find((x) => re.test(x)); return f ? `/assets/${f}` : undefined; };
@@ -57,16 +60,19 @@ writeFileSync(join(out, 'config.json'), JSON.stringify({ producer: { name: 'cf-o
 writeFileSync(join(worker, 'worker.config.json'), JSON.stringify({
   ...config.worker,
   // /reports and /api/reports: the owner's private pages (scripts/reports-worker.mjs), never a static asset
-  assets: { runWorkerFirst: [`/${EXE}`, '/api/bug-report', '/reports', '/reports/*', '/api/reports', '/api/reports/*'] },
+  assets: { runWorkerFirst: [`/${EXE}`, '/api/bug-report', '/reports', '/reports/*', '/api/reports', '/api/reports/*',
+    '/api/library', '/api/library/near'] },
   // BUGS: the KV namespace ballxpit-bug-reports, where the Report a bug button's reports go (scripts/bug-reports.sh reads
   // them; R2 is not enabled on the account, KV is on the free plan)
-  env: { ASSETS: { type: 'assets' }, BUGS: { type: 'kv', id: '58d32372e5724d32931049cb4cfa5fc5' } },
+  // LIB: the D1 database ballxpit-layouts, the shared layout library (scripts/library-worker.mjs, scripts/library-db.sh)
+  env: { ASSETS: { type: 'assets' }, BUGS: { type: 'kv', id: '58d32372e5724d32931049cb4cfa5fc5' },
+    LIB: { type: 'd1', id: LIBRARY_DB } },
   manifest: {
     type: 'complete',
     mainModule: 'helper-worker.mjs',
     modules: {
       'helper-worker.mjs': { type: 'esm' }, 'helper-file.mjs': { type: 'esm' },
-      'reports-worker.mjs': { type: 'esm' }, 'reports-page.mjs': { type: 'esm' },
+      'reports-worker.mjs': { type: 'esm' }, 'reports-page.mjs': { type: 'esm' }, 'library-worker.mjs': { type: 'esm' },
     },
   },
 }, null, 1));

@@ -28,7 +28,42 @@ pub fn search_opts(ov: &Value, abort: Arc<AtomicBool>) -> Result<SearchOpts, Str
         check_only: ov.get("checkOnly").and_then(|v| v.as_bool()).unwrap_or(false),
         site_swap: ov.get("siteSwap").and_then(|v| v.as_bool()).unwrap_or(false),
         huts: ov.get("huts").and_then(|v| v.as_bool()).unwrap_or(false),
+        library: library_starts(ov.get("library")),
     })
+}
+
+/// The shared library's layouts the helper (helper/search.py) and layout.py (--library) add to a search's request:
+/// [{layout: [{id, type, lvl, x, y, rot}] as the town that stored it had it, launch: Launch JSON or null, label, dist}].
+/// The engine maps each onto this town (layout.rs library_layout), picks which zoned seed starts from which
+/// (library_pick) and repairs it (library_start). Anything malformed in it is left out, never an error: a search without
+/// them is today's search.
+pub fn library_starts(v: Option<&Value>) -> Vec<crate::layout::LibraryStart> {
+    let mut out = Vec::new();
+    for e in v.and_then(|v| v.as_array()).map(|a| a.as_slice()).unwrap_or(&[]) {
+        let Some(list) = e.get("layout").and_then(|m| m.as_array()) else { continue };
+        let mut stored = Vec::new();
+        for b in list.iter().take(5000) {
+            let i = |k: &str| b.get(k).and_then(|x| x.as_i64());
+            let (Some(id), Some(ty), Some(x), Some(y)) = (i("id"), b.get("type").and_then(|t| t.as_str()), i("x"), i("y")) else { continue };
+            // (a position far off the grid would alias another tile in geometry::tkey: such a building is left out)
+            if x.abs() > 1000 || y.abs() > 1000 || b.get("planned").and_then(|p| p.as_bool()).unwrap_or(false) {
+                continue;
+            }
+            stored.push(crate::layout::StoredBld { id, ty: ty.chars().take(48).collect(), lvl: i("lvl").unwrap_or(0), x, y, rot: i("rot").unwrap_or(0).rem_euclid(4) });
+        }
+        if stored.is_empty() {
+            continue;
+        }
+        // its launch only within the game's limits (x on the bottom row, aim 20-160 degrees, a unit vector); else the town's
+        let launch = e.get("launch").and_then(|l| serde_json::from_value::<crate::town::Launch>(l.clone()).ok()).filter(|l| {
+            let deg = l.aim[1].atan2(l.aim[0]).to_degrees();
+            l.x.is_finite() && (-10.0..=100.0).contains(&l.x) && (l.aim[0].hypot(l.aim[1]) - 1.0).abs() <= 0.01 && (19.99..=160.01).contains(&deg)
+        });
+        let label = e.get("label").and_then(|l| l.as_str()).unwrap_or("").chars().take(120).collect();
+        let dist = e.get("dist").and_then(|d| d.as_f64()).filter(|d| d.is_finite() && *d >= 0.0).unwrap_or(f64::INFINITY);
+        out.push(crate::layout::LibraryStart { stored, launch, label, dist });
+    }
+    out
 }
 
 /// One progress report as the page reads it (core.ts EngineProgress).
