@@ -361,6 +361,10 @@ pub struct AnnealOpts {
     /// stand outside the field (closed in by buildings) than before it is undone before it is scored. false: off (the loop
     /// exactly as before).
     pub enclosed: bool,
+    /// EVERY HARVESTER NEXT TO ITS RESOURCE (reach.rs; ScoreCtx.reach): per building, reach::marks (+r a ruled harvester of
+    /// r, -r a built tile of r); a trial move after which more harvesters have no tile of their resource in range than before
+    /// is undone before it is scored. Empty: off (the loop exactly as before).
+    pub reach: crate::reach::Marks,
     /// SHORT CLOCK FIRST (ScoreCtx.clock_scale; optimal, 7 Dec): a search whose scorer starts on a share of the harvest
     /// clock goes on on the game's own clock, from the short clock's best state, once this share of its budget is spent
     /// (Scorer::set_clock(1)). 0 (the default) or 1: no switch. Measured on his 7 Dec town (60,000 moves a seed): on
@@ -384,7 +388,7 @@ pub struct AnnealOpts {
 
 impl Default for AnnealOpts {
     fn default() -> Self {
-        AnnealOpts { seed: 1, iters: None, seconds: None, t0: 30.0, t1: 0.3, movable: None, progress_ms: 250.0, abort: None, tune: None, screen: None, keep_bests: 0, repair: None, keep_clean: 0, launch_rule: None, ruin: None, check_every: 0, draw_every: 0, draw_runs: 16, path_p: 0.0, compact_p: 0.0, fort: None, trade_p: 0.0 , exit_p: EXIT_P, held_p: HELD_P, edge_hard: vec![], edge_depth: 1, enclosed: false, clock_until: 0.0, lock: None, focus: vec![], trace: vec![], pairs: vec![]}
+        AnnealOpts { seed: 1, iters: None, seconds: None, t0: 30.0, t1: 0.3, movable: None, progress_ms: 250.0, abort: None, tune: None, screen: None, keep_bests: 0, repair: None, keep_clean: 0, launch_rule: None, ruin: None, check_every: 0, draw_every: 0, draw_runs: 16, path_p: 0.0, compact_p: 0.0, fort: None, trade_p: 0.0 , exit_p: EXIT_P, held_p: HELD_P, edge_hard: vec![], edge_depth: 1, enclosed: false, reach: crate::reach::Marks::default(), clock_until: 0.0, lock: None, focus: vec![], trace: vec![], pairs: vec![]}
     }
 }
 
@@ -428,6 +432,8 @@ pub struct AnnealResult {
     pub edge_rejected: u64,
     /// ENCLOSED RULE: trial moves undone because they closed one more resource tile in.
     pub enclosed_rejected: u64,
+    /// REACH RULE: trial moves undone because one more harvester was left with nothing of its resource in range.
+    pub reach_rejected: u64,
     pub start_reaimed: bool,
     pub launch_rule_off: bool,
     /// How many of bests are the rule-clean ones (at the end).
@@ -610,6 +616,10 @@ pub fn anneal<'s>(
     let mut enc_field = opts.enclosed.then(|| crate::enclosed::Field::new(tiles));
     let mut enc_cur: usize = enc_field.as_mut().map(|f| f.inside_owner(&owner, &enc_res)).unwrap_or(0);
     let mut enclosed_rejected = 0u64;
+    // EVERY HARVESTER NEXT TO ITS RESOURCE (reach.rs): the current state's stranded harvesters
+    let reach_on = crate::reach::active(&opts.reach) && opts.reach.res.len() == cur.len();
+    let mut reach_cur: usize = if reach_on { crate::reach::count(gd, &cur, tiles, &opts.reach) } else { 0 };
+    let mut reach_rejected = 0u64;
     let fits = |owner: &[i32], m: &[usize], a: usize, b: i64, extra: Option<&[usize]>| -> bool {
         for &c in m {
             let o = owner[c];
@@ -908,7 +918,12 @@ pub fn anneal<'s>(
                 if closed {
                     enclosed_rejected += 1;
                 }
-                if s > cur_s && (unwedged || closed || scorer.traps(&cur, launch.as_ref())) {
+                // ... and a spot that leaves one more harvester with nothing of its resource in range (REACH RULE)
+                let strands = s > cur_s && reach_on && opts.reach.res[f] != 0 && crate::reach::count(gd, &cur, tiles, &opts.reach) > reach_cur;
+                if strands {
+                    reach_rejected += 1;
+                }
+                if s > cur_s && (unwedged || closed || strands || scorer.traps(&cur, launch.as_ref())) {
                     put(&mut cur, &mut owner, &mut cm, home);
                     scorer.update(&cur, &[f]);
                 } else if s > cur_s {
@@ -920,6 +935,9 @@ pub fn anneal<'s>(
                     n_fort[0] = 1;
                     if let Some(f) = enc_field.as_mut() {
                         enc_cur = f.inside_owner(&owner, &enc_res);
+                    }
+                    if reach_on {
+                        reach_cur = crate::reach::count(gd, &cur, tiles, &opts.reach);
                     }
                     keep_clean(scorer.as_ref(), &cur, cur_s, &launch);
                     if cur_s > best_s {
@@ -977,6 +995,9 @@ pub fn anneal<'s>(
             scorer.update(&cur, &ch);
             if let Some(f) = enc_field.as_mut() {
                 enc_cur = f.inside_owner(&owner, &enc_res);
+            }
+            if reach_on {
+                reach_cur = crate::reach::count(gd, &cur, tiles, &opts.reach);
             }
         }};
     }
@@ -1704,6 +1725,30 @@ pub fn anneal<'s>(
                 continue;
             }
         }
+        // REACH RULE (reach.rs): a move after which more harvesters have no tile of their resource in range is undone (only a
+        // move of a harvester or of a resource tile can change that)
+        let mut reach_trial: Option<usize> = None;
+        if reach_on && moved.iter().any(|&k| opts.reach.res[k] != 0) {
+            let after = crate::reach::count(gd, &cur, tiles, &opts.reach);
+            if after > reach_cur {
+                reach_rejected += 1;
+                for &k in &moved {
+                    lift(&mut owner, &cm, k);
+                }
+                for (j, &k) in moved.iter().enumerate() {
+                    let q = &mut cur[k];
+                    q.x = old[j].0;
+                    q.y = old[j].1;
+                    q.rot = old[j].2;
+                    cm[k] = mask(tix[k], q.x, q.y, q.rot);
+                }
+                for &k in &moved {
+                    drop_(&mut owner, &cm, k);
+                }
+                continue;
+            }
+            reach_trial = Some(after);
+        }
         // ENCLOSED RULE (enclosed.rs): a move after which more resource tiles are closed in by buildings than before is undone
         // (one-cell resource tiles changing places among themselves change nothing: not counted. Tiles of more than one
         // cell are counted: a Forest and a wheat tile changing places keep the positions but not the cells)
@@ -1834,6 +1879,13 @@ pub fn anneal<'s>(
             if let Some(n) = enc_trial {
                 enc_cur = n;
             }
+            if let Some(n) = reach_trial {
+                reach_cur = n;
+            }
+            #[cfg(test)]
+            if reach_on {
+                assert_eq!(reach_cur, crate::reach::count(gd, &cur, tiles, &opts.reach), "the reach rule's running count is stale after an accepted move");
+            }
             #[cfg(test)]
             if let Some(f) = enc_field.as_mut() {
                 assert_eq!(enc_cur, f.inside_owner(&owner, &enc_res), "the enclosed rule's running count is stale after an accepted move");
@@ -1908,6 +1960,7 @@ pub fn anneal<'s>(
         wedge_rejected,
         edge_rejected,
         enclosed_rejected,
+        reach_rejected,
         start_reaimed,
         launch_rule_off,
         ruin: n_ruin,
@@ -2055,6 +2108,44 @@ mod tests {
                 assert!(on_edge(lay) <= n0 && near(lay) <= m0, "seed {seed}: a kept best of the two-cell rule has more near the wall than the start");
             }
             assert!(is_valid(&gd, &deep.layout, &tiles), "seed {seed}: the two-cell rule's undo left an invalid layout");
+        }
+    }
+
+    /// REACH RULE (AnnealOpts.reach, reach.rs): over a walk that moves many buildings the number of harvesters with nothing
+    /// of their resource in range never rises (not at the end, not in any kept best), moves are undone for it and the
+    /// layout stays valid; with the option off nothing is undone for it.
+    #[test]
+    fn reach_rule_never_strands_a_harvester() {
+        use super::{anneal, AnnealOpts};
+        use crate::geometry::{is_valid, owned_tiles, town_from_save};
+        use crate::town::Town;
+        use crate::GameData;
+        use std::sync::Arc;
+        let repo = |p: &str| std::fs::read_to_string(format!("{}/../../{}", env!("CARGO_MANIFEST_DIR"), p)).ok();
+        for save in ["data/fixtures/save-3dec-2129.json", "data/fixtures/save-3dec-0230.json"] {
+            let (Some(g), Some(s)) = (repo("web/app/src/data/gamedata.json"), repo(save)) else { return };
+            let gd = Arc::new(GameData::from_json_str(&g).unwrap());
+            let town = Arc::new(Town::from_json_str(&s).unwrap());
+            let tiles = owned_tiles(&town, &[]);
+            let l = town_from_save(&town, &[]);
+            let ctx = crate::layout::ctx_for(gd.clone(), town.clone(), &Default::default());
+            let mk = crate::reach::marks(&ctx, &l, &ctx.launch, true);
+            assert!(crate::reach::active(&mk), "{save}: no harvester to watch");
+            let n = |x: &[crate::geometry::Bld]| crate::reach::count(&gd, x, &tiles, &mk);
+            let n0 = n(&l);
+            for seed in [3, 11] {
+                let off = anneal(&gd, &l, &tiles, &l, &mut |_| Box::new(Toy), AnnealOpts { seed, iters: Some(3000), keep_bests: 8, ..Default::default() }, &mut |_| {});
+                let on = anneal(&gd, &l, &tiles, &l, &mut |_| Box::new(Toy), AnnealOpts { seed, iters: Some(3000), keep_bests: 8, reach: mk.clone(), ..Default::default() }, &mut |_| {});
+                eprintln!("{save} seed {seed}: stranded harvesters {n0} at the start, {} without the rule, {} with it ({} moves undone)", n(&off.layout), n(&on.layout), on.reach_rejected);
+                assert_eq!(off.reach_rejected, 0, "{save} seed {seed}: the rule acted with the option off");
+                assert!(on.reach_rejected > 0, "{save} seed {seed}: no move was undone (the test proves little)");
+                assert!(n(&on.layout) <= n0, "{save} seed {seed}: {} stranded harvesters, {n0} at the start", n(&on.layout));
+                for (lay, _, _) in &on.bests {
+                    assert!(n(lay) <= n0, "{save} seed {seed}: a kept best has more stranded harvesters than the start");
+                }
+                assert!(is_valid(&gd, &on.layout, &tiles), "{save} seed {seed}: the rule's undo left an invalid layout");
+                assert!(on.layout != l, "{save} seed {seed}: the anneal moved nothing");
+            }
         }
     }
 

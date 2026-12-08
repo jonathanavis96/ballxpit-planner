@@ -313,6 +313,8 @@ pub fn run(
                 edge_depth: ctx.edge_depth,
                 // ENCLOSED RULE (enclosed.rs): the tidy closes no resource tile in either
                 enclosed: ctx.enclosed,
+                // REACH RULE (reach.rs): nor strands a harvester
+                reach: if ctx.reach { crate::reach::marks(ctx, l, &launch, ctx.edge_hard && ctx.det()) } else { Default::default() },
                 focus: if focus_on { focus.clone() } else { vec![] },
                 pairs: if pairs_on() { s.pairs.clone() } else { vec![] },
                 trace: trace.clone(),

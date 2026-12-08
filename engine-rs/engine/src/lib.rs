@@ -35,6 +35,7 @@ pub mod pocket;
 pub mod polypieces;
 pub mod preview;
 pub mod py;
+pub mod reach;
 pub mod reuse;
 pub mod rng;
 pub mod rules;

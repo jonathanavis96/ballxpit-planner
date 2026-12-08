@@ -93,6 +93,8 @@ pub struct ScoreOpts {
     pub edge_depth: Option<i64>,
     /// (JSON enclosedRule) no resource tile inside the building cluster (ScoreCtx.enclosed); None: enclosed::RULE.
     pub enclosed_rule: Option<bool>,
+    /// (JSON reachRule) every harvester next to its resource (ScoreCtx.reach); None: reach::RULE.
+    pub reach_rule: Option<bool>,
     /// (JSON heldP) the share of trial moves that are held moves (search.rs HELD_P); None: HELD_P.
     pub held_p: Option<f64>,
     /// (JSON hutAim) each Gatherer's Hut's direction in degrees by building id (a search result's `hutAim`: the direction
@@ -145,6 +147,7 @@ impl ScoreOpts {
         o.hut_choose = g("hutChoose").and_then(|x| x.as_bool());
         o.edge_depth = g("edgeDepth").and_then(|x| x.as_i64()).filter(|d| (1..=6).contains(d));
         o.enclosed_rule = g("enclosedRule").and_then(|x| x.as_bool());
+        o.reach_rule = g("reachRule").and_then(|x| x.as_bool());
         o.held_p = g("heldP").and_then(|x| x.as_f64()).filter(|v| (0.0..=1.0).contains(v));
         o.strategy_table_ms = g("strategyTableMs").and_then(|x| x.as_f64());
         o.fps = g("fps").and_then(|x| x.as_f64()).filter(|v| v.is_finite() && *v > 0.0);
@@ -251,6 +254,9 @@ pub fn ctx_for(gd: Arc<GameData>, town: Arc<Town>, o: &ScoreOpts) -> ScoreCtx {
     }
     if let Some(e) = o.enclosed_rule {
         ctx.enclosed = e;
+    }
+    if let Some(e) = o.reach_rule {
+        ctx.reach = e;
     }
     if let Some(on) = o.one_run {
         if !on {
@@ -601,6 +607,19 @@ pub fn clear_start_checked(ctx: &ScoreCtx, l: &mut Vec<Bld>, tiles: &Tiles, laun
     let mut fb = crate::sim::sim_mode(ctx).then(|| crate::rules::FirstBounce::new(ctx, l, tiles, None));
     let legal = fb.as_mut().is_some_and(|f| f.ok(&ctx.gd, l, launch));
     crate::enclosed::clear_start(ctx, l, tiles, &keep, &mut |l2: &[Bld]| {
+        lock.is_none_or(|k| wedge_holds(ctx, l2, tiles, launch, k)) && (!legal || fb.as_mut().is_some_and(|f| f.ok(&ctx.gd, l2, launch)))
+    })
+}
+
+/// REACH RULE (reach::fix_start) on a seed's start, with the same checks as clear_start_checked (the wedge lock holds, a
+/// legal launch stays legal) and the edge rule as the search keeps it (`edge`: the search's edge rule is on for this seed).
+pub fn fix_start_checked(ctx: &ScoreCtx, l: &mut Vec<Bld>, tiles: &Tiles, launch: &Launch, lock: Option<&crate::zones::WedgeLock>, edge: bool) -> crate::reach::Fixed {
+    let keep: Vec<usize> = lock.map(|k| k.fixed.clone()).unwrap_or_default();
+    let mut fb = crate::sim::sim_mode(ctx).then(|| crate::rules::FirstBounce::new(ctx, l, tiles, None));
+    let legal = fb.as_mut().is_some_and(|f| f.ok(&ctx.gd, l, launch));
+    let pierced = if edge && ctx.edge_hard && ctx.det() { crate::seeds::edge_pierced(ctx, l, launch) } else { vec![] };
+    let mk = crate::reach::marks(ctx, l, launch, edge && ctx.edge_hard && ctx.det());
+    crate::reach::fix_start(ctx, l, tiles, &mk, &pierced, ctx.edge_depth, &keep, &mut |l2: &[Bld]| {
         lock.is_none_or(|k| wedge_holds(ctx, l2, tiles, launch, k)) && (!legal || fb.as_mut().is_some_and(|f| f.ok(&ctx.gd, l2, launch)))
     })
 }
@@ -1496,6 +1515,19 @@ pub fn search(
             log(format!("edge-safe start, {} cells deep: {near} pierced tiles left within that of a wall", ctx.edge_depth));
         }
     }
+    // EVERY HARVESTER NEXT TO ITS RESOURCE (reach.rs, mineedge 8 Dec): the start's stranded harvesters to the spot with
+    // the most tiles of their resource in range, keeping the edge rule, the enclosed rule, the wedge lock and a legal launch
+    let mut reached: Option<crate::reach::Fixed> = None;
+    if ctx.reach && !opts.check_only {
+        let f = fix_start_checked(&ctx, &mut l0, &tiles, &launch, lock.as_ref(), !hand);
+        if f.before > 0 {
+            log(f.text());
+            if let Some(o) = seed_origin.as_mut() {
+                *o += &format!("; {} of {} bad harvesters (nothing in range, or on the wall rows) moved next to their resource", f.moved.len(), f.before);
+            }
+        }
+        reached = Some(f);
+    }
     // ruin and recreate: on the zoned, funnel and top-block seeds only (layout.py: on every seed it changed the old seeds'
     // random streams and town-1819 lost)
     let ruin = match kind {
@@ -1638,6 +1670,8 @@ pub fn search(
                 edge_depth: sctx.edge_depth,
                 // ENCLOSED RULE (enclosed.rs): no move closes a resource tile in
                 enclosed: sctx.enclosed,
+                // REACH RULE (reach.rs): no move leaves one more harvester with nothing of its resource in range
+                reach: if sctx.reach { crate::reach::marks(sctx, &l0, &launch, sctx.edge_hard && !hand && sctx.det()) } else { Default::default() },
                 clock_until: 0.0,
                 draw_every: crate::search::draw_every(sctx),
                 ..Default::default()
@@ -1680,6 +1714,10 @@ pub fn search(
         if sctx.enclosed {
             log(format!("enclosed rule: {} trial moves undone; {} resource tiles inside the building cluster after the search",
                         res.enclosed_rejected, crate::enclosed::count(&gd, &best, &tiles)));
+        }
+        if sctx.reach {
+            log(format!("reach rule: {} trial moves undone; {} bad harvesters (nothing of their resource in range, or on the wall rows) after the search",
+                        res.reach_rejected, crate::reach::count(&gd, &best, &tiles, &crate::reach::marks(&ctx, &best, &launch_best, ctx.edge_hard && ctx.det()))));
         }
         iters = res.iters;
         ms = res.elapsed_ms;
@@ -2086,6 +2124,8 @@ pub fn search(
                     edge_depth: ctx.edge_depth,
                     // ENCLOSED RULE: a planned building closes no resource tile in either
                     enclosed: ctx.enclosed,
+                    // REACH RULE: nor strands a harvester
+                    reach: if ctx.reach { crate::reach::marks(&ctx, &best, &launch_best, ctx.edge_hard && ctx.det()) } else { Default::default() },
                     iters: opts.plan_iters.filter(|x| *x > 0),
                     seconds: if opts.plan_iters.unwrap_or(0) > 0 {
                         None
@@ -2303,6 +2343,18 @@ pub fn search(
             e["start"] = json!({"before": c.before, "left": c.left, "harvestersOut": c.out, "moved": c.moved, "turned": c.turned, "fillers": c.fillers, "nodes": c.nodes});
         }
         out.insert("enclosedRule".into(), e);
+    }
+    // REACH RULE (reach.rs): whether it was on, the pick's harvesters with nothing of their resource in range, each
+    // harvester's tiles in range, and what the start's fix did (the helper's searches.jsonl keeps the count)
+    {
+        let mk = crate::reach::marks(&ctx, &best, &launch_best, ctx.edge_hard && ctx.det());
+        let mut e = crate::reach::report(&gd, &best, &tiles, &mk);
+        log(format!("reach rule: {}, {}", if ctx.reach { "on" } else { "off" }, crate::reach::text(&e)));
+        e["on"] = json!(ctx.reach);
+        if let Some(f) = &reached {
+            e["start"] = json!({"before": f.before, "left": f.left, "moved": f.moved.len()});
+        }
+        out.insert("reachRule".into(), e);
     }
     if let Some(r) = restaffed {
         out.insert("restaff".into(), r); // the staffing and order climb on the pick (staffing::restaff)

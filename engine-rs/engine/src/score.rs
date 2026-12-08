@@ -110,6 +110,10 @@ pub struct ScoreCtx {
     /// cleared of them (enclosed::clear_start) and every search move that would close one more in is undone (search.rs
     /// AnnealOpts.enclosed). Every search, whatever the aim.
     pub enclosed: bool,
+    /// EVERY HARVESTER NEXT TO ITS RESOURCE (reach.rs RULE; ScoreOpts reachRule): every seed's start puts its stranded
+    /// harvesters beside their resource (reach::fix_start) and every search move that would strand one more is undone
+    /// (search.rs AnnealOpts.reach). Every search, whatever the aim.
+    pub reach: bool,
     /// layout.checking(): every score is the independent check's (this many simulated harvests, seed CHECK_SEED,
     /// launches not stratified); None: the score's own runs (score.ts checkRuns).
     pub check_runs: Cell<Option<usize>>,
@@ -253,6 +257,7 @@ pub fn make_ctx(gd: Arc<GameData>, town: Arc<Town>, o: &CtxOpts) -> ScoreCtx {
         edge_hard: crate::seeds::EDGE_HARD,
         edge_depth: crate::seeds::edge_depth_for(frame_dt_of(o)),
         enclosed: crate::enclosed::RULE,
+        reach: crate::reach::RULE,
         check_runs: Cell::new(None),
         runs_override: Cell::new(None),
         hut_aim: BTreeMap::new(),

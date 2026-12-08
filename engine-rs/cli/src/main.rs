@@ -46,6 +46,7 @@ use std::time::Instant;
 
 mod anneal;
 mod enclosed_cmd;
+mod reach_cmd;
 mod forecast;
 mod preview_cmd;
 mod simserver;
@@ -1593,6 +1594,7 @@ fn main() {
         "collect" => collect::cmd_collect(args),
         "caps" => anneal::cmd_caps(),
         "enclosed" => enclosed_cmd::cmd_enclosed(args),
+        "reach" => reach_cmd::cmd_reach(args),
         "aim" => cmd_aim(args),
         "launch-only" => cmd_launch_only(args),
         "paths" => cmd_paths(args),

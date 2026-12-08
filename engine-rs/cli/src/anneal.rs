@@ -247,6 +247,10 @@ fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog
     // Not with a `movable` list (layout.py's planned-building stage: only those buildings may move; the loop's own rule
     // still keeps every move from closing a tile in).
     let cleared = (ctx.enclosed && rq["movable"].is_null()).then(|| bxp_engine::layout::clear_start_checked(&ctx, &mut start, &tiles, &launch, lock.as_ref()));
+    // opts reach (reach.rs RULE when not given): every harvester next to its resource
+    if let Some(e) = o.get("reach").and_then(|x| x.as_bool()) {
+        ctx.reach = e;
+    }
     // opts edge_safe (seeds::edge_safe, one-run scoring; seeds::EDGE_SAFE when not given): the start's pierced tiles off the
     // town's edge
     let edge_moved = if ctx.det() && o.get("edge_safe").and_then(|x| x.as_bool()).unwrap_or(bxp_engine::seeds::EDGE_SAFE) {
@@ -255,6 +259,10 @@ fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog
     } else {
         0
     };
+    // REACH RULE (reach.rs; opts reach): the start's stranded harvesters next to their resource (not with a `movable` list,
+    // as the enclosed rule's start), keeping the edge rule as this search keeps it
+    let edge_on = ctx.det() && o.get("edge_hard").and_then(|x| x.as_bool()).unwrap_or(ctx.edge_hard);
+    let reached = (ctx.reach && rq["movable"].is_null()).then(|| bxp_engine::layout::fix_start_checked(&ctx, &mut start, &tiles, &launch, lock.as_ref(), edge_on));
     let sim = sim_mode(&ctx);
     let tune = if sim && rq["tune_launch"].as_bool().unwrap_or(true) {
         let xr = bxp_engine::sim::aim_launch_range(&ctx, &tiles);
@@ -331,6 +339,8 @@ fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog
             lock: lock.clone(),
             // ENCLOSED RULE (enclosed.rs; opts enclosed): no move closes a resource tile in
             enclosed: ctx.enclosed,
+            // REACH RULE (reach.rs; opts reach): no move leaves one more harvester with nothing of its resource in range
+            reach: if ctx.reach { bxp_engine::reach::marks(&ctx, &start, &launch, edge_on) } else { Default::default() },
             // EDGE RULE (seeds::EDGE_HARD; opts edge_hard): no move puts a pierced slab or tree on a wall-side cell
             edge_depth: ctx.edge_depth,
             edge_hard: if ctx.det() && o.get("edge_hard").and_then(|x| x.as_bool()).unwrap_or(ctx.edge_hard) {
@@ -435,6 +445,8 @@ fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog
         "edge_safe": edge_moved,
         "enclosed": {"on": ctx.enclosed, "inside": bxp_engine::enclosed::count(&ctx.gd, &r.layout, &tiles), "rejected": r.enclosed_rejected,
                      "start": cleared.as_ref().map(|c| json!({"before": c.before, "left": c.left, "harvestersOut": c.out, "moved": c.moved, "turned": c.turned, "fillers": c.fillers, "nodes": c.nodes}))},
+        "reach": {"on": ctx.reach, "bad": bxp_engine::reach::count(&ctx.gd, &r.layout, &tiles, &bxp_engine::reach::marks(&ctx, &r.layout, r.launch.as_ref().unwrap_or(&launch), edge_on)), "rejected": r.reach_rejected,
+                   "start": reached.as_ref().map(|f| json!({"before": f.before, "left": f.left, "moved": f.moved.len()}))},
         "clock_at": r.clock_at,
         "bests": r.bests.iter().map(|(l, s, ln)| json!({"pos": pos_json(l), "score": s, "launch": launch_json(ln)})).collect::<Vec<_>>(),
         "staff": ctx.staff.borrow().iter().map(|(k, v)| (k.to_string(), Value::from(v.clone()))).collect::<Map<String, Value>>(),
