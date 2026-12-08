@@ -2561,6 +2561,74 @@ public static class BxpAgent {
   }
   // a key goes to whatever window is in front, so always checked here (NeedFront only checks on a player's own PC)
   static void AwFront() { if (!FgIsGame(GameWin())) throw new GameNotFront("the game is not the foreground window: no key sent"); }
+  // The reads at the launch (read only), made the moment CurState is seen to leave kAimWorkers.
+  static void AwLaunchReads(AwObj o, long wt, long rngAt, Dictionary<string, object> r) {
+    // TimeMgr._physicsTime at the launch: the engine sums the launch gaps in f32 from it, as the game does
+    if (MemL.ContainsKey("TimeMgr_physicsTime")) r["physics_time_bits"] = AwI(o.Tm + L("TimeMgr_physicsTime"));
+    // WorldTimeMgr._timeProgress at the launch: when the town's ticks fall during the harvest (the forecast's clock
+    // phase). Between two reads of _physicsTime: unequal ones mean a frame passed in between (torn)
+    if (wt != 0) {
+      try {
+        int p0 = AwI(o.Tm + L("TimeMgr_physicsTime")); int wp = AwI(wt + L("WorldTimeMgr_timeProgress")); int p1 = AwI(o.Tm + L("TimeMgr_physicsTime"));
+        r["world_progress_bits"] = wp; r["world_physics_bits"] = p0; r["world_torn"] = p0 != p1;
+      } catch (Exception e) { r["world_why"] = e.Message; }
+    }
+    // UnityEngine.Random's state at the launch: the Gold Mine rolls' generator (helper/rngread.py)
+    if (rngAt != 0) {
+      try {
+        int g0 = AwI(o.Tm + L("TimeMgr_gameTime")); var rs = MemRead(rngAt, 16); int g1 = AwI(o.Tm + L("TimeMgr_gameTime"));
+        r["rng_at_launch"] = new string[] { Hex8(I(rs, 0)), Hex8(I(rs, 4)), Hex8(I(rs, 8)), Hex8(I(rs, 12)) };
+        r["rng_game_time_bits"] = g0; r["rng_torn"] = g0 != g1;
+      } catch (Exception e) { r["rng_why"] = e.Message; }
+    }
+  }
+  // After the release: the launch watched frame by frame (read only). A frame here is the time between two steps of
+  // WorldTimeMgr._timeProgress, and its last read between two equal reads of that clock is the frame's end, when
+  // everything of it has run: {_gameTime, the world clock, RemainingHarvestSecs, CurState} as bits and how many reads
+  // the frame had ("launch_frames", the last 12 frames; "launch_frames_key": "world clock"). The harvest clock stands
+  // at its full value until the launch's frame and loses one frame time in it and in every frame after, so the first
+  // frame that ends with less is the launch's, and its world clock is the phase the town's ticks fall at in the harvest
+  // (helper/harvest.py launch_phase). The frames are keyed on the world clock because it is the first of these the game
+  // moves in a frame (then _gameTime, the physics passes and _physicsTime, the launch, the harvest clock; live, 8 Dec):
+  // keyed on _gameTime a frame's last read can fall between the two and hold the next frame's world clock (12:32: the
+  // frame before the launch's read the launch's clock), keyed on _physicsTime it nearly always does (11:55). Before
+  // this the world clock was read after a Sleep(1) wait, which at a fixed frame time (a frame every ~6 ms) came up to 4
+  // frames late (8 Dec: every forecast that missed by hundreds had a late read). The reads at the launch
+  // (AwLaunchReads) are made the moment the state is seen to change, in the launch's own frame, where the sleeping
+  // wait's read came then or later. Spins for at most 250 ms before the launch and until two frames have ended after it
+  // (150 ms at most; LastControlType is put back after that, a few frames later than before); a launch later than that
+  // is waited for with a sleep between reads, as before. Returns CurState (4: not launched).
+  static int AwLaunchWatch(AwObj o, long wt, long rngAt, Dictionary<string, object> r, Stopwatch sw) {
+    var fr = new List<object>(); int[] cur = null; int st = 4, after = 0; bool read = false, slow = false; long seenAt = 0;
+    try {
+      int oGt = L("TimeMgr_gameTime"), oWp = L("WorldTimeMgr_timeProgress"), oRem = L("BaseMgr_RemainingHarvestSecs"), oSt = L("BaseMgr_CurState");
+      // the harvest clock still full (read before the key went up): a frame after the launch ends with less
+      int full = r.ContainsKey("clock_before_up_bits") ? (int)r["clock_before_up_bits"] : AwI(o.Mgr + oRem);
+      while (true) {
+        long ms = sw.ElapsedMilliseconds;
+        if (!read && ms >= 2000) break;                                   // not launched
+        if (read && (after >= 2 || ms - seenAt >= 150)) break;
+        int w0 = AwI(wt + oWp), g = AwI(o.Tm + oGt), rem = AwI(o.Mgr + oRem), s = AwI(o.Mgr + oSt), w1 = AwI(wt + oWp);
+        if (s != 4 && !read) { st = s; AwLaunchReads(o, wt, rngAt, r); read = true; seenAt = sw.ElapsedMilliseconds; r["launch_seen_ms"] = seenAt; }
+        if (w0 == w1) {
+          if (cur != null && cur[1] != w0) { AwFrameEnd(fr, cur, full, ref after); cur = null; }   // the frame before has ended
+          if (cur == null) cur = new int[] { g, w0, rem, s, 0 }; else { cur[0] = g; cur[2] = rem; cur[3] = s; }
+          cur[4]++;
+        } else if (cur != null) { AwFrameEnd(fr, cur, full, ref after); cur = null; }          // a frame began during the read
+        if (!read && ms >= 250) { slow = true; Thread.Sleep(1); }
+      }
+    } catch (Exception e) { r["launch_frames_why"] = e.Message; }
+    r["launch_frames"] = fr; r["launch_frames_key"] = "world clock"; if (slow) r["launch_frames_slow"] = true;
+    if (!read) {   // not launched within 2 s, or a read failed before the launch was seen: the wait and reads as before
+      while (sw.ElapsedMilliseconds < 2000 && (st = AwState(o)) == 4) Thread.Sleep(1);
+      AwLaunchReads(o, wt, rngAt, r);
+    }
+    return st;
+  }
+  static void AwFrameEnd(List<object> fr, int[] cur, int full, ref int after) {
+    fr.Add(cur); if (fr.Count > 12) fr.RemoveAt(0);
+    if (cur[3] != 4 && cur[2] != full) after++;   // launched and the harvest clock counting (its bits have left the full value)
+  }
   static byte[] AimWrite(Dictionary<string, object> q, Dictionary<string, object> r) {
     string action = Str(q, "action", "get");
     lock (AwLock) try {
@@ -2615,6 +2683,11 @@ public static class BxpAgent {
             catch (Exception e) { r["lock_why"] = e.Message; lockWt = 0; }
           } else if (lockPhase >= 0) r["lock_why"] = "no world clock in the layout, or no frame time";
           if (rngAt == 0) r["rng_why"] = RngWhy;
+          // WorldTimeMgr for the reads at the launch (read only), found before the key: nothing to resolve after the release
+          long wtAt = 0;
+          if (MemL.ContainsKey("slot_WorldTimeMgr") && MemL.ContainsKey("WorldTimeMgr_timeProgress") && MemL.ContainsKey("TimeMgr_physicsTime")) {
+            try { wtAt = AwSingleton("WorldTimeMgr"); } catch (Exception e) { r["world_why"] = e.Message; }
+          }
           KeyVk(vk, false, false); AwDown = vk; pressed = true; r["down_unix_ms"] = Now();
           AwFrames(o, 4);
           r["control_type_key_down"] = AwI(o.Im + AwTypeOff); r["state_key_down"] = AwState(o);
@@ -2629,6 +2702,8 @@ public static class BxpAgent {
           AwHolds(o, want);
           AwFront();
           r["aim_before_up"] = AwAim(o);
+          // the harvest clock before the release (read only): it stands at this until the launch's frame (AwLaunchWatch)
+          try { r["clock_before_up_bits"] = AwI(o.Mgr + L("BaseMgr_RemainingHarvestSecs")); } catch (Exception e) { r["launch_frames_why"] = e.Message; }
           if (lockWt != 0) {
             // spin (a Sleep(1) can oversleep a 15.6 ms timer tick and miss the frame), at most lockMs. A failed read
             // ends the wait and the launch goes ahead unlocked (the lock is an improvement, never a reason to abort);
@@ -2653,28 +2728,13 @@ public static class BxpAgent {
           }
           KeyVk(vk, true, false); AwDown = 0; up = true; r["up_unix_ms"] = Now();
           var sw = Stopwatch.StartNew(); int st = 4;
-          while (sw.ElapsedMilliseconds < 2000 && (st = AwState(o)) == 4) Thread.Sleep(1);
-          // TimeMgr._physicsTime at the launch (read-only): the engine sums the launch gaps in f32 from it, as the game does
-          if (MemL.ContainsKey("TimeMgr_physicsTime")) r["physics_time_bits"] = AwI(o.Tm + L("TimeMgr_physicsTime"));
-          // WorldTimeMgr._timeProgress at the launch (read-only): when the town's ticks fall during the harvest (the
-          // forecast's clock phase). Between two reads of _physicsTime: unequal ones mean a frame passed in between (torn)
-          if (MemL.ContainsKey("slot_WorldTimeMgr") && MemL.ContainsKey("WorldTimeMgr_timeProgress") && MemL.ContainsKey("TimeMgr_physicsTime")) {
-            try {
-              long wt = AwSingleton("WorldTimeMgr");
-              int p0 = AwI(o.Tm + L("TimeMgr_physicsTime")); int wp = AwI(wt + L("WorldTimeMgr_timeProgress")); int p1 = AwI(o.Tm + L("TimeMgr_physicsTime"));
-              r["world_progress_bits"] = wp; r["world_physics_bits"] = p0; r["world_torn"] = p0 != p1;
-            } catch (Exception e) { r["world_why"] = e.Message; }
-          }
-          // UnityEngine.Random's state at the launch (read only): the Gold Mine rolls' generator (helper/rngread.py)
-          if (rngAt != 0) {
-            try {
-              int g0 = AwI(o.Tm + L("TimeMgr_gameTime")); var rs = MemRead(rngAt, 16); int g1 = AwI(o.Tm + L("TimeMgr_gameTime"));
-              r["rng_at_launch"] = new string[] { Hex8(I(rs, 0)), Hex8(I(rs, 4)), Hex8(I(rs, 8)), Hex8(I(rs, 12)) };
-              r["rng_game_time_bits"] = g0; r["rng_torn"] = g0 != g1;
-            } catch (Exception e) { r["rng_why"] = e.Message; }
+          if (wtAt != 0) st = AwLaunchWatch(o, wtAt, rngAt, r, sw);
+          else {
+            while (sw.ElapsedMilliseconds < 2000 && (st = AwState(o)) == 4) Thread.Sleep(1);
+            AwLaunchReads(o, 0, rngAt, r);
           }
           r["state_after"] = st; r["aim_after"] = AwAim(o); r["control_type_after"] = AwI(o.Im + AwTypeOff);
-          AwNote("Shoot key up: CurState " + st + " after " + sw.ElapsedMilliseconds + " ms, _lastAimDir " + string.Join(" ", AwAim(o)) + ", LastControlType " + r["control_type_after"]);
+          AwNote("Shoot key up: CurState " + st + " after " + (r.ContainsKey("launch_seen_ms") ? r["launch_seen_ms"] : sw.ElapsedMilliseconds) + " ms, _lastAimDir " + string.Join(" ", AwAim(o)) + ", LastControlType " + r["control_type_after"]);
           r["launched"] = st == 5;
         } finally {
           try {

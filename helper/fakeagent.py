@@ -55,6 +55,7 @@ class FakeAgent(threading.Thread):
         self.control_type, self.aim_write_error, self.aim_write_stays = 0, None, False   # (error: (class, text))
         self.aim_written = []
         self.aim_write_actions = []          # every action asked, in order
+        self.aim_write_extra = {}            # more of the launch's answer (the lock, the world clock, launch_frames)
         self.aim_write_launch_anyway = False  # an error after the key whose release launched all the same
         self.restore_leaves = 0              # what LastControlType reads after a restore
         self.aim_write_wrote = False         # an error came after the rehearsal's write (the restore then reads)
@@ -501,6 +502,7 @@ class FakeAgent(threading.Thread):
                  state_after=4 if self.aim_write_stays else 5, control_type_after=1, control_type_end=0, restored=True,
                  launched=not self.aim_write_stays, down_unix_ms=1.0, up_unix_ms=2.0,
                  log=["wrote LastControlType 1", "restore: LastControlType 1 -> 0, read back 0"])
+        r.update(self.aim_write_extra)
         return None
 
     def _capture_dt(self, q, r):

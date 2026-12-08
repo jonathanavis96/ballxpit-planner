@@ -127,6 +127,27 @@ class AimWriteHarvestTests(FixedDtBase):
         self.assertTrue(ar["for_write"] and ar["quick"])
         self.assertFalse(ar["score"]["scored"])
 
+    def test_the_clock_phase_is_the_launch_frames_own(self):
+        """The agent watches the launch frame by frame (launch_frames); the forecast's clock phase is the world clock as
+        of the launch's own frame, not a read some frames after it (7 Dec 21:26: read 0.0201, the launch's frame had
+        0.9001; the forecast missed by 468, from 0.9001 it is exact)."""
+        from . import phaselock_test as pt
+        ph, d = pt.f32(0.9001), pt.f32(self.DT)
+        late = pt.f32(ph + 3 * d)
+        self.agent.aim_write_extra = {"launch_frames": pt.game_frames(40.0, ph, self.DT), "clock_before_up_bits": pt.bits(40.0),
+                                      "world_progress_bits": pt.bits(late), "world_torn": False, "lock_hit": True,
+                                      "lock_wait_ms": 12.0, "lock_progress_bits": pt.bits(pt.f32(ph - d))}
+        j = self.go()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        aw = j["result"]["aim_write"]
+        self.assertEqual((aw["launch_phase"]["phase"], aw["launch_phase"]["frames_after"], aw["launch_phase"]["read_frames_late"]),
+                         (ph, 0, 3))
+        self.assertEqual(aw["world_progress"], late, "the read at the launch is kept")
+        self.assertEqual(len(aw["launch_frames"]), 3)
+        pl = j["result"]["phase_lock"]
+        self.assertEqual((pl["got"], pl["got_from"]), (ph, "the launch's own frame, as read"))
+        self.assertTrue(any("the read at the launch was +3 frames from it" in ln for ln in j["log"]), j["log"])
+
     def test_screen_aim_with_the_write_reads_only_near_the_plan(self):
         # not quick (here: no launcher read for it): the cursor's aim is searched only to within NEAR_DEG of the plan
         def no_launcher(r):

@@ -1956,6 +1956,20 @@ def _write_aim_launch(job, h, tg, plan_aim, plan_deg):
         res["world_torn"] = bool(r.get("world_torn"))
     if r.get("world_why"):
         res["world_why"] = r.get("world_why")
+    # the launch watched frame by frame (BxpAgent.cs AwLaunchWatch): the world clock at the end of the launch's own frame
+    for k in ("launch_frames", "clock_before_up_bits", "launch_frames_slow", "launch_frames_why"):
+        if r.get(k) is not None:
+            res[k] = r.get(k)
+    if _job_dt(job) and r.get("launch_frames") is not None:
+        lp = res["launch_phase"] = launch_phase(r.get("launch_frames"), r.get("clock_before_up_bits"), _job_dt(job),
+                                                res.get("world_progress"))
+        if lp.get("phase") is None:
+            job.log(f"clock phase: the launch's frame is not confirmed ({lp.get('why')}): the forecast runs from the "
+                    "read at the launch, as before")
+        else:
+            late = lp.get("read_frames_late")
+            job.log(f"clock phase: {lp['phase']:.6f} ({lp['how']})"
+                    + (f"; the read at the launch was {late:+d} frames from it" if late else ""))
     phase_lock_landed(job)   # the phase the launch got against the plan's (job.json "phase_lock")
     if not r.get("restored") or r.get("control_type_end") != 0:
         job.log(f"AIM WRITE NOT PUT BACK: LastControlType reads {r.get('control_type_end')}; moving the mouse makes the "
@@ -2642,14 +2656,17 @@ def physics_time_at_launch(job):
     return None
 
 
-# Frames of the world clock between the forecast's phase and the agent's read at the launch: 0. The read lands in the
-# launch's own frame (the frame CurState turns to kBounceWorkers), after its WorldTimeMgr.Update, so it already is the
-# progress before the next frame, where the replay's first ball moves. Pinned by n-20261205-2216 (the first memory trace
-# with this read): it read 0.013309; its 14 regrowths all fall on a tick for phases 0.012-0.017 (one frame wide) and on
-# none at 0.0075 (one frame less); bxp forecast at the read gives wheat/wood/stone 631/1,129/1,627, the tiles' own takes
+# Frames of the world clock between the forecast's phase and the agent's read at the launch: 0. The read made the moment
+# CurState turns to kBounceWorkers lands in the launch's own frame after the world clock moved in it (the game moves the
+# world clock, then the balls, then takes the launch), so it is the progress before the next frame, where the replay's
+# first ball moves. Pinned by n-20261205-2216 (the first memory trace with this read): it read 0.013309; its 14
+# regrowths all fall on a tick for phases 0.012-0.017 (one frame wide) and on none at 0.0075 (one frame less); bxp
+# forecast at the read gives wheat/wood/stone 631/1,129/1,627, the tiles' own takes. Seen frame by frame live on 8 Dec
+# (launch_phase below, five launches): the read is the world clock of the frame the harvest clock takes its first step in.
 WORLD_READ_FRAMES = 0
 LOCK_LEAD_FRAMES = 1     # the key goes up this many frames before the plan's phase: the game reads the release in the
 #                          next frame's input, launches there, and that frame's Update adds one dt before the read
+#                          (8 Dec, live, five launches: each launch frame's clock was the release's read + one frame)
 
 
 def _job_dt(job):
@@ -2682,23 +2699,141 @@ def _phase_lock_result(job, r):
 
 def phase_lock_landed(job):
     """After the launch's world_progress is read: the phase the launch got and its distance from the plan's, in frames
-    (into job.result["phase_lock"]). 0 frames: the town's ticks fall as the plan's score had them."""
+    (into job.result["phase_lock"]). 0 frames: the town's ticks fall as the plan's score had them. "got_from": the
+    agent's frame-by-frame watch (launch_phase's "how") or the read at the launch."""
     pl = job.result.get("phase_lock")
     if not pl or not pl.get("dt"):
         return
     got = world_phase(job, pl["dt"])
     pl["got"] = got
+    lp = (job.result.get("aim_write") or {}).get("launch_phase") or {}
+    if got is not None:
+        pl["got_from"] = lp["how"] if lp.get("phase") == got else "the read at the launch"
     if got is not None and pl.get("plan_phase") is not None:
         d = (got - pl["plan_phase"] + 0.5) % 1.0 - 0.5
         pl["frames_off"] = round(d / pl["dt"], 2)
 
 
+def _f32(x):
+    return struct.unpack("<f", struct.pack("<f", x))[0]
+
+
+def _bits_f32(b):
+    return struct.unpack("<f", struct.pack("<i", b))[0]
+
+
+LAUNCH_FRAMES_MAX = 60   # a read this many frames after the launch is not counted back (2.4 game s at 25 Hz)
+
+
+def launch_phase(frames, full_bits, dt, read=None):
+    """The world clock's phase the forecast runs from: its value in the launch's own frame, from the agent's
+    frame-by-frame watch of the launch (BxpAgent.cs AwLaunchWatch). frames: [[_gameTime, WorldTimeMgr._timeProgress,
+    RemainingHarvestSecs (all f32 bits), CurState, reads], ...], each a frame's last read before the world clock moved
+    again, in order; full_bits: the harvest clock before the Shoot key went up; dt: the fixed frame time.
+
+    A frame here runs from one step of the world clock to the next: the world clock is the first of these the game
+    moves in a frame, then _gameTime, then the physics passes (the balls, _physicsTime), then it takes the launch, then
+    the launch coroutine's step counts the harvest clock down, then the frame waits. The harvest clock stands at its
+    full value until the launch's frame and loses one frame time in that frame and in every frame after (every memory
+    trace). So the first frame that ends with less than full is the launch's, its world clock is the phase, and a frame
+    that ends with full - (k + 1) dt is k frames after it.
+
+    Live, 8 Dec (Fast harvests, the game's counter at its first standstill), five launches, each forecast from the
+    launch frame's world clock the game's counter (wheat, wood, stone; one wheat off at 12:02, 23 at 12:37) and
+    hundreds off a frame either side. They also gave the order above: frames keyed on _physicsTime held the next frame's world clock (11:55);
+    keyed on _gameTime they held their own (12:02, 12:12: 0.85139 / clock 42, then 0.89139 / 41.96, forecast 1,889 /
+    1,278 / 2,855 = the game) until one read fell between the world clock's step and _gameTime's (12:32: the frame
+    before the launch's read the launch's 0.91447); so the agent keys them on the world clock itself.
+
+    Why not the read after the launch, as before: under a fixed frame time the game runs a frame every ~6 ms, and that
+    read came after a sleep, up to 4 frames late (the 22 harvests of 7-8 Dec: every exact one had it in the launch's
+    frame, every miss of hundreds 2 to 4 frames later).
+
+    The launch's frame is taken as read when the watch has it (it does unless the agent's thread lost the processor);
+    else the world clock of the first frame seen after it is counted back k frames in f32 (a subtraction does not always
+    undo the game's own additions to the last float step: near enough for the tick's frame, not the game's own bits).
+    Every neighbour the watch has must agree, and at least one must be there: the frame just before (one frame time of
+    _gameTime earlier, the harvest clock still full: its world clock one frame time less; or, when the watch's last
+    read of the launch's own frame came before the harvest clock's step (the agent's reads at the launch or a lost
+    time slice ran to the frame's end), the launch's own) and the frame after. A frame
+    that is not the one just before is not used. Returns {"phase", "frames_after", "how", "dt", "full",
+    "read_frames_late"} or {"phase": None, "why"}. read: the read made the moment the launch was seen
+    (aim_write.world_progress), only to say how many frames from the phase it was (0 unless the agent stalled)."""
+    def no(why):
+        return {"phase": None, "why": why}
+    isint = lambda v: isinstance(v, int) and not isinstance(v, bool)   # noqa: E731
+    if not dt or not isint(full_bits) or not isinstance(frames, list):
+        return no("no frame reads, harvest clock or frame time")
+    d, full = _f32(dt), _bits_f32(full_bits)
+    if not (math.isfinite(full) and full > 0 and d > 0):
+        return no(f"the harvest clock before the launch reads {full!r}")
+    rows = [(_bits_f32(f[0]), _bits_f32(f[1]), _bits_f32(f[2]), f[3]) for f in frames
+            if isinstance(f, list) and len(f) >= 4 and all(isint(v) for v in f[:4])]
+    near = lambda a, b: abs((a - b + 0.5) % 1.0 - 0.5)   # noqa: E731  (distance of two phases, around the wrap)
+
+    def back(row):
+        """(the launch frame's world clock from a frame's end k frames after it, k), or (None, why)."""
+        _, wp, rem, _ = row
+        if not (math.isfinite(wp) and 0.0 <= wp < 1.0 and math.isfinite(rem)):
+            return None, f"a read of {wp!r} / {rem!r}"
+        n = (full - rem) / d - 1.0
+        k = round(n)
+        if k < 0 or k > LAUNCH_FRAMES_MAX or abs(n - k) > 0.1:
+            return None, (f"the harvest clock reads {rem!r} after {full!r}: not a whole number of frames of {d!r} "
+                          "(a clock that something else changed)")
+        p = wp
+        for _ in range(k):
+            p = _f32(p - d)
+            if p < 0:
+                p = _f32(p + 1.0)
+        return (p if p < 1.0 else 0.0), k   # a hair under 0 plus 1 rounds to 1.0 in f32: the tick's own frame
+    # the first frame after the launch: the clock has started (and the game has left kAimWorkers)
+    i = next((n for n, r in enumerate(rows) if r[3] != 4 and r[2] < full - d / 2), None)
+    if i is None:
+        return no("no frame after the launch among the reads")
+    p, k = back(rows[i])
+    if p is None:
+        return no(k)
+    how = "the launch's own frame, as read" if k == 0 else f"counted back {k} frames by the harvest clock"
+    agreed = False
+    if i > 0:   # the frame just before, when the watch has it: its last read still aiming, the clock full
+        gt0, wp0, rem0, _ = rows[i - 1]
+        if abs((rows[i][0] - gt0) - d) < d / 4 and abs(rem0 - full) < d / 4:
+            if k > 1:   # a full clock one frame before one that has lost three frame times or more
+                return no(f"the harvest clock reads {rows[i][2]!r} one frame after {rem0!r}: more than two frame times")
+            ok0 = math.isfinite(wp0) and 0.0 <= wp0 < 1.0
+            if k == 1:   # that frame was the launch's, last read before the clock's step: its world clock is the phase
+                if not ok0 or near(wp0, p) > d / 4:
+                    return no(f"the frame before is not the launch's ({wp0!r}, the phase counted back {p!r})")
+            else:
+                w = _f32(wp0 + d) if ok0 else None
+                if w is None or near(w - 1.0 if w >= 1.0 else w, p) > d / 4:
+                    return no(f"the frame before the launch's does not lead to it ({wp0!r}, then {p!r})")
+            agreed = True
+    if i + 1 < len(rows):   # the next frame must say the same
+        p2, k2 = back(rows[i + 1])
+        if p2 is None or near(p2, p) > d / 4:
+            return no(f"two frames' reads disagree ({p!r} and {p2!r})" if p2 is not None else k2)
+        agreed = True
+    if not agreed:
+        return no("only one frame was read around the launch: nothing to check it against")
+    out = {"phase": p, "frames_after": k, "dt": d, "full": full, "how": how}
+    if isinstance(read, float) and math.isfinite(read):
+        out["read_frames_late"] = round(((read - p + 0.5) % 1.0 - 0.5) / d)
+    return out
+
+
 def world_phase(job, dt):
-    """The world clock's phase the forecast runs from (bxp forecast "phase"), from WorldTimeMgr._timeProgress read at
-    the launch (aim_write.world_progress): the read as it is (WORLD_READ_FRAMES 0, pinned by n-20261205-2216), in f32,
-    wrapped into [0, 1). None without a read, a torn read (a frame passed between it and _physicsTime's) or a frame
-    time."""
+    """The world clock's phase the forecast runs from (bxp forecast "phase"): WorldTimeMgr._timeProgress in the
+    launch's own frame, from the agent's frame-by-frame watch (aim_write.launch_phase, launch_phase above) when it
+    confirmed the frame; else the read at the launch as it is (aim_write.world_progress, WORLD_READ_FRAMES 0, pinned
+    by n-20261205-2216; up to 4 frames late under a fixed frame time with an agent that slept while waiting for the
+    launch), in f32, wrapped into [0, 1). None without a read, a torn read (a frame passed between it and
+    _physicsTime's) or a frame time."""
     aw = job.result.get("aim_write") or {}
+    lp = aw.get("launch_phase") or {}
+    if dt and isinstance(lp.get("phase"), float) and 0.0 <= lp["phase"] < 1.0 and abs((lp.get("dt") or 0) - dt) < 1e-7:
+        return lp["phase"]
     v = aw.get("world_progress")
     if not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v) or aw.get("world_torn") or not dt:
         return None
