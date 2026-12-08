@@ -14,6 +14,7 @@ import { foundKeeper, forgetFound, storedFound, type StoredFound } from './lib/f
 import { KEEP_BEST, staffPlanOf } from './engine/types';
 import { createSaveWatch, sameBuildings, startSaveWatch, type WatchSource } from './lib/saveWatch';
 import type { SaveHandle } from './lib/savePicker';
+import { checkSiteVersion } from './lib/siteVersion';
 
 export type Route = 'start' | 'town' | 'optimise' | 'apply' | 'upgrades' | 'characters' | 'harvest';
 /** The tabs: the three steps in order (numbered), then the rest after a gap. The harvest sheet has no tab of its own: the
@@ -327,6 +328,7 @@ export const searching = signal(false);
  *  proposal only while it is still the current search (no newer one, no other save loaded); a stopped search's result is
  *  the best layout it had found (an AbortError when it had none). */
 export async function runSearch(opts: SearchOpts, onProgress: (p: SearchProgress) => void): Promise<SearchResult | null> {
+  void checkSiteVersion(); // a page older than the site says so (the bar in app.tsx); the search itself does not wait
   dropSearch();
   const ac = new AbortController();
   searchRun = ac;

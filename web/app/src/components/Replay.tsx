@@ -3,7 +3,7 @@ import { useSignal, type Signal } from '@preact/signals';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { AimMode, AimViewResult, BuildingView, Evaluation, Layout, MapInfo, PlannedBuilding, ScoreOpts, Town } from '../engine';
 import { num1, score, signedScore, townOf } from '../lib/format';
-import { aimLine, evaluateOnce, ReplayCursor, sitesNeed, type Replay, type ReplayFrame } from '../lib/replay';
+import { aimLine, bpOutOf, evaluateOnce, ReplayCursor, sitesNeed, type Replay, type ReplayFrame } from '../lib/replay';
 import { TALLY_RATES, tallyShare } from '../lib/tally';
 import { bbox, farPoint, viewBox, WORKER_COLOURS, type AimGuide, type Layers } from '../lib/scene';
 import { drawMoving, fitOf, type MapFrame } from '../lib/introDraw';
@@ -13,6 +13,7 @@ import type { Overlays } from './MapView';
 import { aimLean, outOfReach, pastWalk } from '../lib/aimReach';
 import { AimDial } from './AimDial';
 import { Scene } from './Stage';
+import { checkSiteVersion } from '../lib/siteVersion';
 
 export interface ReplaySide { key: string; label: string; rep: Replay; buildings: BuildingView[] }
 
@@ -236,9 +237,10 @@ function SideCounters({ live, index, rep }: { live: Live; index: number; rep: Re
       {RES_ORDER.map(([k, label]) => {
         const end = k === 'kGold' ? rep.totals.gold : k === 'bp' ? rep.totals.bp : rep.totals.collected[k] ?? 0;
         const avail = k === 'kGold' || k === 'bp' ? undefined : rep.available?.[k];
-        const total = avail ?? end;
-        if (!total && !f.got[k]) return null;
+        // Build points count against what the sites still need at the launch (all of it, when it is known), else the harvest's own total
         const need = k === 'bp' ? sitesNeed(rep) : 0;
+        const total = avail ?? (k === 'bp' ? bpOutOf(rep) : end);
+        if (!total && !f.got[k]) return null;
         const why = k === 'kGold'
           ? `${num1(end)} by the end of this harvest: the Gold Mines' rolls, each hit counted at its average roll`
           : avail == null
@@ -247,8 +249,7 @@ function SideCounters({ live, index, rep }: { live: Live; index: number; rep: Re
         return (
           <div key={k} class={f.got[k] ? 'is-live' : ''} title={`${label}: ${num1(f.got[k] ?? 0)} gathered so far, ${why}`}>
             <dt><ResIcon res={k} size={16} /> <span class="counter-name">{label}</span></dt>
-            <dd><b>{num1(f.got[k] ?? 0)}</b><span class="of"> / {num1(total)}</span>
-              {need ? <span class="of need"> of {num1(need)} needed</span> : null}</dd>
+            <dd><b>{num1(f.got[k] ?? 0)}</b><span class="of"> / {num1(total)}</span></dd>
           </div>
         );
       })}
@@ -302,6 +303,8 @@ export function HarvestReplayView({ map, sides, overlays, gain, onNext }: {
   onNext?: { label: string; icon: string; go: () => void };
 }) {
   const dur = Math.max(...sides.map((s) => s.rep.duration), 0.1);
+  // a replay shown by a page older than the site is out of date (lib/siteVersion): say so now
+  useEffect(() => { void checkSiteVersion(); }, []);
   const [speed, setSpeed] = useState(1);
   const [playing, setPlaying] = useState(false);
   const [shown, setShown] = useState(sides.length - 1);

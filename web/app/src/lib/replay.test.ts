@@ -69,3 +69,13 @@ describe('sitesNeed', () => {
     expect(sitesNeed({ need: {} } as unknown as Parameters<typeof sitesNeed>[0])).toBe(0);
   });
 });
+
+describe('bpOutOf', () => {
+  it('is what the sites need when that is above 0 ("15 / 231"), else the harvest\'s own build points', async () => {
+    const { bpOutOf } = await import('./replay');
+    type R = Parameters<typeof bpOutOf>[0];
+    expect(bpOutOf({ need: { 33: 56, 38: 40, 47: 56, 189: 24, 197: 40, 305: 15 }, totals: { bp: 15 } } as unknown as R)).toBe(231);
+    expect(bpOutOf({ need: {}, totals: { bp: 15 } } as unknown as R)).toBe(15);
+    expect(bpOutOf({ totals: { bp: 6300 } } as unknown as R)).toBe(6300);
+  });
+});

@@ -10,6 +10,9 @@
   Cache-Control: public, max-age=0, must-revalidate, no-transform
 /index.html
   Cache-Control: public, max-age=0, must-revalidate, no-transform
+# The build's id (src/lib/siteVersion.ts): never kept, so a tab left open across a deploy sees the newest one.
+/version.json
+  Cache-Control: no-store
 # The helper itself (/download/ballxpit-helper.exe) is joined from these parts by scripts/helper-worker.mjs, which sets
 # its headers. The parts are named after the file's SHA-256.
 /download/parts/*

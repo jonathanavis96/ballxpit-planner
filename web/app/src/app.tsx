@@ -1,6 +1,6 @@
-import { useEffect } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { engineName } from './engine';
-import { autoNote, canRedo, canUndo, closeHelperNews, demo, go, helperNews, helperStatus, loading, map, playMode, redo, route, ROUTES, simHelper, town, undo } from './state';
+import { autoNote, canRedo, canUndo, closeHelperNews, demo, go, helperJob, helperNews, helperStatus, loading, map, playMode, redo, route, ROUTES, simHelper, town, undo } from './state';
 import { Start } from './screens/Start';
 import { lazyScreen } from './lib/lazyScreen';
 import { Glyph, UIIcon } from './components/Icon';
@@ -8,6 +8,7 @@ import { AUTHOR_URL, GA4_ID, HOST_URL, SOURCE_URL } from './lib/links';
 import { CrtToggle } from './components/CrtToggle';
 import { GameControls } from './components/GameControls';
 import { LiveFloat } from './components/LiveView';
+import { reloadForNewSite, siteStale } from './lib/siteVersion';
 
 // every sheet but the start page, and the demo's walk-through, in chunks of their own (lib/lazyScreen)
 const DemoTour = lazyScreen(() => import('./components/DemoTour'), (m) => m.DemoTour, { quiet: true });
@@ -50,9 +51,23 @@ export function App() {
   }, []);
 
   const t = town.value;
+
+  // A page older than the site (lib/siteVersion): with a town loaded a bar offers the reload; with nothing loaded there is
+  // nothing to lose, so the page reloads by itself, once a session (a reload the session already made shows the bar)
+  const stale = siteStale.value;
+  // (a helper job under way, with its question or its request, is something to lose: then the bar)
+  const nothingToLose = !t && !loaded && !loading.value && !helperJob.value;
+  const [noAutoReload, setNoAutoReload] = useState(false);
+  useEffect(() => { if (stale && nothingToLose && !reloadForNewSite()) setNoAutoReload(true); }, [stale, nothingToLose]);
   return (
     <div class="shell">
       <a class="skip" href="#main">Skip to the sheet</a>
+      {stale && (!nothingToLose || noAutoReload) ? (
+        <p class="helper-news site-stale" role="status">
+          <span>This page is older than the site: a newer version went live while it was open. Reload to get it.</span>
+          <button type="button" class="btn btn-s" onClick={() => location.reload()}>Reload</button>
+        </p>
+      ) : null}
       {/* One bar for every page, so the game controls keep their question, job and panel while a save loads. Before a save
           is loaded there are no sheets to list: the bar is one row of wordmark, CRT switch and game controls. */}
       <header class={loaded ? 'masthead' : 'masthead is-bare'}>

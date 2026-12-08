@@ -18,10 +18,13 @@ import { App } from './app';
 import { resumeDemo } from './lib/demo';
 import { repeatEarlyClick } from './lib/earlyClick';
 import { installStaleChunkReload } from './lib/staleChunk';
+import { installSiteVersionCheck } from './lib/siteVersion';
 import { startAnalytics } from './lib/analytics';
 import { countVisit } from './lib/usage';
 // a page opened before a deploy reloads once when the old build's chunks are gone (lib/staleChunk)
 installStaleChunkReload();
+// and a tab left open across a deploy is told its page is older than the site (lib/siteVersion, the bar in app.tsx)
+installSiteVersionCheck();
 // Buy next runs by itself a moment after a save loads
 void import('./lib/buyStore');
 

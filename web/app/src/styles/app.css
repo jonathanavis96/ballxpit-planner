@@ -31,6 +31,7 @@ p { margin: 0 0 var(--s3); max-width: 72ch; }
 .hint { color: var(--bone-3); font-size: var(--t-s); }
 .helper-news.is-error { color: var(--bad); }
 .helper-news { display: flex; align-items: center; justify-content: center; gap: 12px; margin: 0; padding: 6px 12px; font-size: var(--t-s); }
+.site-stale { background: var(--pit-3); border-bottom: 1px solid var(--gold-2); }
 .pad { padding: var(--s6); }
 .visually-hidden { position: absolute !important; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .error { color: var(--bad); }
@@ -645,7 +646,6 @@ span.guide-tag { font: 600 var(--t-xs) / 1 var(--f-label); color: var(--gold-2);
 .counters dd { margin: 0; }
 .counters b { font: 700 var(--t-m) / 1 var(--f-label); }
 .counters .of { color: var(--bone-3); font-size: var(--t-xs); }
-.counters .of.need { display: block; }
 .counters .is-live b { color: var(--gold-2); }
 .worker-chip { display: inline-flex; gap: 5px; align-items: center; margin: 0 8px 0 0; color: var(--bone-2); font-size: var(--t-s); white-space: nowrap; }
 .worker-chip i { width: 9px; height: 9px; border-radius: 50%; border: 1px solid #0a0705; }
