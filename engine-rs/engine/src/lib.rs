@@ -16,6 +16,7 @@ pub mod economy;
 pub mod elite;
 pub mod fastscore;
 pub mod finish;
+pub mod rounds;
 pub mod fdlibm;
 pub mod gamedata;
 pub mod gatherer;

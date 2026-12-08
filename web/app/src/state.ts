@@ -634,7 +634,8 @@ export const readyHelper = computed<Helper | null>(() => (helperStatus.value && 
 // else in this browser's Web Workers (engine/local.ts)
 effect(() => {
   const h = readyHelper.value;
-  setNativeSearch(h && helperStatus.value?.search && h.search ? h.search : null);
+  // (rounds: a helper whose engine runs them and whose searches can run beside each other, status search_rounds)
+  setNativeSearch(h && helperStatus.value?.search && h.search ? { ...h.search, rounds: helperStatus.value?.search_rounds === true } : null);
 });
 /** "Record this harvest" (components/RecordSwitch): off until the player turns it on; this browser remembers it. */
 export const recordHarvest = signal(localStorage.getItem('recordHarvest') === '1');

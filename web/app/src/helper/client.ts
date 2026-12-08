@@ -32,6 +32,9 @@ export interface HelperStatus {
   /** Find a better layout runs on this helper, natively on every core (POST /api/search, helper/search.py). Absent or
    *  false: an older helper, or one whose engine cannot; the page searches in WebAssembly. */
   search?: boolean;
+  /** that search runs the engine's rounds (engine-rs rounds.rs; a start can go beside the searches it runs). Absent: an
+   *  older helper, whose searches run without rounds. */
+  search_rounds?: boolean;
   /** the player's frame rate for the simulator (helper/framerate.py resolve): fps and frame-time jitter measured from
    *  the game's memory, else from its settings and the monitor; fps null: unknown. Absent: an older helper. */
   frame_rate?: HelperFrameRate | null;
@@ -363,7 +366,7 @@ export function realHelper(token: string, base = HELPER_URL): Helper {
       } catch { return null; }
     },
     search: {
-      start: async (town, runs) => (await post<{ id: string }>('/api/search', { town, runs })).id,
+      start: async (town, runs, beside) => (await post<{ id: string }>('/api/search', { town, runs, ...(beside ? { beside: true } : {}) })).id,
       poll: (id, since) => json(`/api/search/${encodeURIComponent(id)}?since=${since.join(',')}`, { signal: AbortSignal.timeout(POLL_TIMEOUT_MS) }),
       stop: async (id, soft) => { await post(`/api/search/${encodeURIComponent(id)}/stop`, { soft: !!soft }); },
     },

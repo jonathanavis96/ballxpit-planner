@@ -39,6 +39,15 @@ def available():
         return False
 
 
+def rounds_available():
+    """True when that search runs the engine's rounds (bxp caps rounds: engine-rs rounds.rs); the page then starts round 2
+    beside the searches that run the whole time (start's beside)."""
+    try:
+        return bool(engine.caps().get("rounds")) and available()
+    except engine.EngineError:
+        return False
+
+
 class _Seed:
     def __init__(self, req_line):
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
@@ -127,8 +136,9 @@ class Searches:
         self.runs = {}  # id -> {"seeds": [_Seed], "seen": monotonic time of the last poll}
         threading.Thread(target=self._reap, daemon=True).start()
 
-    def start(self, town, runs):
-        """runs: the options of each seed's search, as the page's WebAssembly search gets them. Ends any search before."""
+    def start(self, town, runs, beside=False):
+        """runs: the options of each seed's search, as the page's WebAssembly search gets them. Ends any search before, unless
+        beside (the rounds: round 2 runs beside the searches of the same Find a better layout that search the whole time)."""
         most = min(MAX_SEEDS, os.cpu_count() or MAX_SEEDS)
         if not isinstance(town, dict) or not isinstance(runs, list) or not runs or len(runs) > most:
             raise SearchError(f"a search needs a town and 1 to {most} runs (one per core)")
@@ -137,7 +147,8 @@ class Searches:
         if not available():
             raise SearchError("this helper's engine cannot run the website's search: update the helper")
         with self.starting:
-            self.stop_all()
+            if not beside:
+                self.stop_all()
             sid = secrets.token_hex(6)
             runs = self._with_library(town, runs)
             town_json = json.dumps(town, separators=(",", ":"))

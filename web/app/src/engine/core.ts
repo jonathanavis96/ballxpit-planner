@@ -450,6 +450,9 @@ export interface SearchArgs {
   mix?: number;
   /** The base searches of the run (layout.py --jobs): which seed `mix` is depends on it. */
   mixBase?: number;
+  /** Engine options passed on as they are, after every other (engine-rs rounds.rs: a round's clockScale, handover, a round-2
+   *  search's startLayout, ownStart, launch, t0, t1, pocket). */
+  engine?: Record<string, unknown>;
   /** Wall-clock ends (Date.now() ms) set by the page: the main search, and the planned-building search after it. The
    *  search stops on them, so worker start-up and set-up come out of the budget instead of adding to it. */
   endAt?: number;
@@ -470,7 +473,19 @@ export function searchOptions(S: Loaded, a: SearchArgs) {
   const budget = o.iters && o.iters > 0
     ? { iters: Math.round(o.iters), planIters: Math.max(1, Math.round(o.iters / 3)) }
     : { seconds: secs, planSeconds: Math.max(5, Math.round(secs / 3)) };
-  return { ...engineOpts(S, o), staffMoves: true, seed: o.seed, ...budget, planned: plan, noReserve: !!o.noReserve, startFrom, mix: a.mix, mixBase: a.mixBase };
+  return { ...engineOpts(S, o), staffMoves: true, seed: o.seed, ...budget, planned: plan, noReserve: !!o.noReserve, startFrom, mix: a.mix, mixBase: a.mixBase, ...(a.engine ?? {}) };
+}
+
+/** What engine-rs rounds.rs says about a search run as `jobs` searches (wasm roundsPlan). */
+export interface RoundsPlan { on: boolean; why: string; relay: number[]; cont: number[]; round1: Record<string, Record<string, unknown>>; share: number; iters2?: number | null }
+/** The rounds of the search these arguments start, run as `jobs` searches (engine-rs rounds.rs plan_json): auto goes by the
+ *  budget asked for (opts.seconds). */
+export function roundsPlan(S: Loaded, a: SearchArgs, jobs: number): RoundsPlan {
+  return S.eng.roundsPlan('', { ...searchOptions(S, a), budgetSeconds: a.opts.seconds }, jobs);
+}
+/** Round 2's searches from round 1's hand-over rows (engine-rs rounds.rs next_json). */
+export function roundsNext(S: Loaded, req: Parameters<Loaded['eng']['roundsNext']>[0]) {
+  return S.eng.roundsNext(req);
 }
 
 /** What engine-rs's search reports: `found` (the best layout so far) only when it changed since the last report with it. */

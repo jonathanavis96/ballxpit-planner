@@ -28,8 +28,30 @@ pub fn search_opts(ov: &Value, abort: Arc<AtomicBool>) -> Result<SearchOpts, Str
         check_only: ov.get("checkOnly").and_then(|v| v.as_bool()).unwrap_or(false),
         site_swap: ov.get("siteSwap").and_then(|v| v.as_bool()).unwrap_or(false),
         huts: ov.get("huts").and_then(|v| v.as_bool()).unwrap_or(false),
+        clock_scale: ov.get("clockScale").and_then(|v| v.as_f64()),
+        t0: ov.get("t0").and_then(|v| v.as_f64()),
+        t1: ov.get("t1").and_then(|v| v.as_f64()),
+        pocket: ov.get("pocket").and_then(|v| v.as_bool()).unwrap_or(false),
+        handover: ov.get("handover").and_then(|v| v.as_bool()).unwrap_or(false),
         library: library_starts(ov.get("library")),
     })
+}
+
+/// The layout a search starts from when its options carry one ("startLayout": {id: {x, y, rot}}; a round-2 search,
+/// rounds.rs), for `bxp web-search` and the WebAssembly search alike.
+pub fn start_layout(ov: &Value) -> Option<crate::town::Layout> {
+    let m = ov.get("startLayout")?.as_object()?;
+    Some(m.iter().filter_map(|(id, p)| Some((id.parse().ok()?, (p["x"].as_i64()?, p["y"].as_i64()?, p.get("rot").and_then(|r| r.as_i64()).unwrap_or(0))))).collect())
+}
+
+/// The rounds of a search the page runs as `jobs` searches (rounds.rs plan_json, on this town's seed list).
+pub fn rounds_plan(gd: Arc<crate::GameData>, town: Arc<crate::town::Town>, base: &Value, jobs: usize) -> Result<Value, String> {
+    let so = ScoreOpts::from_json(base)?;
+    let ctx = crate::layout::ctx_for(gd, town, &so);
+    let st = crate::score::build_start(&ctx, &so.start_opts())?;
+    let scripted = ctx.aim.get() == crate::harvest::AimMode::Scripted;
+    let seeds = crate::onesearch::seeds_for(jobs.max(1), scripted, crate::onesearch::facts(&ctx, &st.start, &st.tiles), None);
+    Ok(crate::rounds::plan_json(base, &seeds, &[]))
 }
 
 /// The shared library's layouts the helper (helper/search.py) and layout.py (--library) add to a search's request:

@@ -5762,9 +5762,15 @@ def main():
         import subprocess
         import websearch_repro  # the page's request (web/app/src/engine/core.ts searchOptions), as the repro sends it
         town_j = json.load(open(a.save))
+        if not town_j.get("last_harvest"):  # the launch this script found for the save (launch_params), the engine's too
+            lx_, la_ = launch_params()
+            town_j["last_harvest"] = {"x": lx_, "aim": list(la_)}
         ra = argparse.Namespace(**{**vars(a), "frame_dt": FRAME["dt"]})
         req = {"town": town_j, "opts": websearch_repro.request(town_j, ra, 0)["opts"], "jobs": max(1, a.jobs)}
         req["opts"]["huts"] = True  # the Gatherer's Huts assigned and aimed in the engine (gatherer::assign_huts), as here before
+        # the rounds (engine-rs rounds.rs, as run_rounds here): --rounds auto / long / off; quick is this script's only
+        req["opts"]["rounds"] = {"quick": "off"}.get(a.rounds, a.rounds)
+        req["opts"]["budgetSeconds"] = a.seconds
         for kv in a.one_search_opt:  # an option of the page's request, for A/B tests (e.g. screenBests=true)
             k_, v_ = kv.split("=", 1)
             req["opts"][k_] = json.loads(v_)
@@ -5806,11 +5812,13 @@ def main():
             seed_rows.append({"seed": a.seed + k, "start": r.get("seedOrigin"), "rank": r.get("rank"),
                               "best_score": (r.get("score") or {}).get("total"), "next_mean": r.get("nextMean"),
                               "kept_current": r.get("keptCurrent"), "iters": r.get("iters")})
-        for r in got.get("candidates") or []:
+        r2_ = got.get("round2") or []
+        for r in r2_ + (got.get("candidates") or []):
             print(f"  {r.get('seedOrigin') or r.get('error')}: rank {r.get('rank')}, total {(r.get('score') or {}).get('total', 0):.1f}",
                   flush=True)
         one_res = got["result"]
-        print("the pick: " + (f"seed {a.seed + seeds_k[got['pick']]}" if got["pick"] < len(seeds_k) else "the elite archive")
+        print("the pick: " + (f"seed {a.seed + seeds_k[got['pick']]}" if got["pick"] < len(seeds_k)
+                              else "round 2" if got["pick"] < len(seeds_k) + len(r2_) else "the elite archive")
               + f": {one_res.get('seedOrigin') or 'the save'}, rank {one_res.get('rank')}"
               + (f"; {one_res['assess']['best']}" if one_res.get("assess") else ""), flush=True)
         if el_path and got.get("elite"):

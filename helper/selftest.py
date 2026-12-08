@@ -2323,6 +2323,8 @@ from .gameart_test import GameArtTests  # noqa: E402,F401  (the art reader, on a
 from .gamemodels_test import LiveTests, ModelTests, RemoteTests  # noqa: E402,F401  (building models, the game PC, the live view)
 from .gamescene_test import CoverTests, EffectTests, SceneTests  # noqa: E402,F401  (town scene, covers, effects)
 from .control_test import CapabilityTests, ControlRecordingTests, ControlServerTests, SharedLockTests  # noqa: E402,F401  (site controls)
+from .search_test import RouteTests as SearchRouteTests, SearchTests  # noqa: E402,F401  (the site's search on this PC)
+from .searchlog_test import Moves as SearchLogMoves, OneCappedFile, PickRule  # noqa: E402,F401  (searches.jsonl)
 try:  # the site's Buy / Upgrade / Buy all; helper.autobuy_test run on its own imports this module first
     from .autobuy_test import BuyTests, StepBoughtTests  # noqa: E402,F401
 except ImportError as e:

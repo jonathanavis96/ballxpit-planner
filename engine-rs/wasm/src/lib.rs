@@ -255,7 +255,7 @@ impl WasmEngine {
         let town = self.town_of(town_json)?;
         let ov = parse(opts_json)?;
         let sv = parse(start_json)?;
-        let start = if sv.is_null() { None } else { Some(layout_from(&sv)) };
+        let start = if sv.is_null() { websearch::start_layout(&ov) } else { Some(layout_from(&sv)) };
         let abort = Arc::new(AtomicBool::new(false));
         let so = websearch::search_opts(&ov, abort.clone()).map_err(err)?;
         let this = JsValue::NULL;

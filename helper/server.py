@@ -292,6 +292,7 @@ class Handler(BaseHTTPRequestHandler):
                 st["harvests"] = True  # GET /api/harvests answers: harvests in real time (helper/harvestlog.py)
                 # "Find a better layout" runs here, natively, on every core (helper/search.py): bxp web-search
                 st["search"] = websearch.available()
+                st["search_rounds"] = websearch.rounds_available()
                 overlay = getattr(g, "overlay", None)
                 if overlay is not None and overlay.available:  # the panel on top of the game: a switch on the site
                     st["overlay"] = overlay.on
@@ -437,7 +438,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path == "/api/search":  # {"town": ..., "runs": [opts, ...]}: "Find a better layout" on this PC
                 try:
-                    return self.send(202, {"id": websearch.SEARCHES.start(body.get("town"), body.get("runs"))})
+                    return self.send(202, {"id": websearch.SEARCHES.start(body.get("town"), body.get("runs"), beside=body.get("beside") is True)})
                 except websearch.SearchError as e:
                     return self.error(400, str(e))
             if path.startswith("/api/search/") and path.endswith("/stop"):

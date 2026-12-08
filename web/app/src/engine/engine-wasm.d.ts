@@ -37,6 +37,9 @@ declare module '@ballxpit/engine-wasm' {
     buyNext(town: unknown, opts: unknown, onProgress?: (done: number, total: number, what: string) => void): J;
     reroll(town: unknown, opts: unknown, onProgress?: (done: number, total: number, what: string) => void): J;
     rankPlay(rows: unknown): J;
+    /** The rounds of a search run as `jobs` searches, and round 2's searches from round 1's hand-over (engine-rs rounds.rs). */
+    roundsPlan(town: '' | unknown, opts: Record<string, unknown>, jobs: number): import('./core').RoundsPlan;
+    roundsNext(req: { relay: { k: number; seed: number; handover?: unknown }[]; opts: { iters?: number } }): { note: string; round2: { k: number; seed: number; start: Record<string, { x: number; y: number; rot: number }>; opts: Record<string, unknown> }[] };
     /** The final pick between the searches' bests (engine-rs keep::pick_json): indices best first, the pick, the near tie. */
     pickRows(req: { rows: { rank?: [number, number, number]; total: number; nextMean?: number; red?: boolean }[]; byTotal: boolean }): { order: number[]; pick: number | null; tied: number[] };
     playOrder(town: unknown, opts: unknown, onProgress?: (done: number, total: number, what: string) => void): J;

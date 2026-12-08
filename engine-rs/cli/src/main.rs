@@ -880,6 +880,11 @@ fn search_opts(args: &[String], o: ScoreOpts, seed: u32) -> SearchOpts {
         check_only: false,
         site_swap: false,
         huts: false,
+        clock_scale: None,
+        t0: None,
+        t1: None,
+        pocket: false,
+        handover: false,
         library: Vec::new(),
     }
 }
@@ -1460,6 +1465,11 @@ fn cmd_bench(args: &[String]) -> i32 {
         check_only: false,
         site_swap: false,
         huts: false,
+        clock_scale: None,
+        t0: None,
+        t1: None,
+        pocket: false,
+        handover: false,
         library: Vec::new(),
     };
     let t0 = Instant::now();

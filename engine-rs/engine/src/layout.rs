@@ -909,6 +909,18 @@ pub struct SearchOpts {
     pub site_swap: bool,
     /// GATHERER'S HUTS (gatherer::assign_huts before the search, retune_aims after it, as layout.py): default off.
     pub huts: bool,
+    /// ROUNDS (rounds.rs, layout.py run_rounds): the anneal's harvests on share k of the harvest clock (round 1's rebuild
+    /// seeds; ScoreCtx.clock_scale). Everything after the anneal (the hand-over, the screen, the keep, the rank) is on the
+    /// game's clock. None: the game's clock.
+    pub clock_scale: Option<f64>,
+    /// The anneal's start and end temperatures (round 2's polish starts: layout.py POLISH_TEMP). None: the seed's own.
+    pub t0: Option<f64>,
+    pub t1: Option<f64>,
+    /// The wedge pocket on this search's own start (round 2; layout.py: bxp anneal's opts pocket).
+    pub pocket: bool,
+    /// THE ROUNDS' HAND-OVER (rounds.rs; layout.py rounds_handover): after the anneal its kept bests and its best get their
+    /// one exact run on the game's clock and the red-preview check; the best one the game fires is the result's "handover".
+    pub handover: bool,
     /// Starts from the shared layout library (LibraryStart): the k-th zoned seed of a mixed run starts from the k-th.
     pub library: Vec<LibraryStart>,
 }
@@ -1246,6 +1258,15 @@ pub fn search(
         }
         seed_origin = Some(origin);
     }
+    // round 2's start (rounds.rs; layout.py: bxp anneal's opts pocket): the wedge pocket on its own start
+    let mut pocket_note: Option<String> = None;
+    if opts.pocket && one.is_none() && ctx.det() {
+        if let Some((l2, ln2, w)) = crate::zones::pocket_start(&ctx, &l0, &tiles, &launch, 0) {
+            l0 = l2;
+            launch = ln2;
+            pocket_note = Some(w);
+        }
+    }
     // WEDGE LOCK (onesearch::LOCK_WEDGE, as bxp anneal's opts lock_wedge): the Wishing Well in its wedge and the launch in
     // it for the whole search; a start without the Well in a wedge gets the wedge pocket first. Helper aim only.
     // The hand-aim seed too: a hand cannot aim a wedge, so with a wedge to lock that seed is searched in helper aim with
@@ -1253,7 +1274,11 @@ pub fn search(
     let mut lock: Option<crate::zones::WedgeLock> = None;
     if one.is_none() {
         if let Some(o) = &opts.own_start {
-            seed_origin = Some(o.clone()); // an elite entry or earlier plan checked as it is (check_only)
+            // an elite entry or earlier plan checked as it is (check_only), or a round-2 start (with its wedge pocket)
+            seed_origin = Some(match &pocket_note {
+                Some(w) => format!("{o}, {w}"),
+                None => o.clone(),
+            });
         }
     }
     if crate::onesearch::LOCK_WEDGE && ctx.det() && !opts.check_only {
@@ -1324,13 +1349,21 @@ pub fn search(
         Some(k) if crate::onesearch::ruins(k) && opts.own_start.is_none() => Some(crate::zones::RuinOpts::new(&ctx, &l0, &tiles, MIX_RUIN.0, MIX_RUIN.1)),
         _ => None,
     };
-    let t0 = if matches!(kind, Some(Kind::Polish(_))) && opts.own_start.is_none() { POLISH_T0 } else { AnnealOpts::default().t0 };
+    let t0 = opts.t0.filter(|t| *t > 0.0).unwrap_or(if matches!(kind, Some(Kind::Polish(_))) && opts.own_start.is_none() { POLISH_T0 } else { AnnealOpts::default().t0 });
+    let t1 = opts.t1.filter(|t| *t > 0.0).unwrap_or(AnnealOpts::default().t1);
     // the hand-aim seed (layout.py: the last base seed in scripted aim) anneals on a hand-aim context; what it finds is
     // judged in the run's own aim below (the keep, the rank, the score)
-    let hctx = hand.then(|| {
-        let mut h = ctx_for(gd.clone(), town.clone(), &ScoreOpts { aim: Some(crate::harvest::AimMode::Human), ..so.clone() });
+    // ROUNDS: round 1's rebuild seeds anneal on a share of the harvest clock, on a context of their own like the hand-aim
+    // seed's: what the anneal caches on the short clock never reaches the checks after it, which are on the game's clock
+    let scaled = opts.clock_scale.filter(|k| k.is_finite() && *k > 0.0 && *k < 1.0).map(|k| k.clamp(0.2, 1.0));
+    let hctx = (hand || scaled.is_some()).then(|| {
+        let aim = if hand { Some(crate::harvest::AimMode::Human) } else { so.aim };
+        let mut h = ctx_for(gd.clone(), town.clone(), &ScoreOpts { aim, ..so.clone() });
         *h.staff.borrow_mut() = ctx.staff.borrow().clone();
         h.hut_aim = ctx.hut_aim.clone();
+        if let Some(k) = scaled {
+            h.clock_scale.set(k);
+        }
         h
     });
     let sctx: &ScoreCtx = hctx.as_ref().unwrap_or(&ctx);
@@ -1359,6 +1392,7 @@ pub fn search(
     let mut cur_assess: Option<crate::keep::Assess> = None;
     let mut screened_a: Option<crate::keep::Assess> = None; // the screen's assessment of the search's best (screen_bests)
     let mut tail_s = 0.0; // with a wall time: the checks after the screen and the site swap (the current layout's, timed)
+    let mut handover: Option<Value> = None; // the rounds' hand-over row (opts.handover)
     // the current layout at its re-tuned launch: a candidate beside the save's own (layout.py known_plans), weighed by one
     // search of a run (mix 0, or a lone search), as layout.py weighs it once
     // (not under the wedge lock: the current layout is weighed at its own wedge's launch only)
@@ -1427,13 +1461,14 @@ pub fn search(
                 repair: Some(repair_info(sctx, &l0)),
                 launch_rule: if sim { Some(crate::rules::launch_rule(sctx, &l0, &tiles, Some(launch.clone()))) } else { None },
                 t0,
+                t1,
                 ruin,
                 // FORTRESS TO THE SITES (search.rs FortMove): the browser search gets the same move as layout.py's
                 fort: crate::search::FortMove::new(sctx, &l0, crate::search::FORT_P, crate::search::FORT_START_SPOTS),
                 // TRADE MOVES (search.rs): the browser and helper search get the same move as layout.py's
                 trade_p: crate::search::TRADE_P,
-                keep_bests: if opts.screen_bests && sim { SCREEN_KEEP.0 } else { 0 },
-                keep_clean: if opts.screen_bests && sim { SCREEN_KEEP.1 } else { 0 },
+                keep_bests: if (opts.screen_bests || opts.handover) && sim { SCREEN_KEEP.0 } else { 0 },
+                keep_clean: if (opts.screen_bests || opts.handover) && sim { SCREEN_KEEP.1 } else { 0 },
                 exit_p: crate::search::EXIT_P,
                 clock_until: 0.0,
                 draw_every: crate::search::draw_every(sctx),
@@ -1456,6 +1491,11 @@ pub fn search(
                 on_progress(&last);
             },
         );
+        if let Some(k) = scaled {
+            if let Some(o) = seed_origin.as_mut() {
+                *o += &format!(" (round 1, on {k} of the clock)");
+            }
+        }
         // the search is over; what is left is checking its best layout (assess, score): say so
         last.found = None;
         last.phase = 3;
@@ -1466,7 +1506,14 @@ pub fn search(
         launch_best = res.launch.unwrap_or(launch.clone());
         iters = res.iters;
         ms = res.elapsed_ms;
-        main_score = if hand { total_score(&ctx, &best, &tiles, &base, &launch_best).0 } else { res.score };
+        main_score = if hand || scaled.is_some() { total_score(&ctx, &best, &tiles, &base, &launch_best).0 } else { res.score };
+        // THE ROUNDS' HAND-OVER (rounds.rs): this search's kept bests and its best, each on its one exact run on the game's
+        // clock; the best one the game fires goes on to round 2 (layout.py rounds_handover, per seed)
+        if opts.handover && sim && ctx.det() {
+            let mut cands: Vec<(Vec<Bld>, Launch)> = res.bests.iter().map(|(l, _, ln)| (l.clone(), ln.clone().unwrap_or_else(|| launch.clone()))).collect();
+            cands.push((best.clone(), launch_best.clone()));
+            handover = crate::rounds::handover_of(&gd, &ctx, &cands, &tiles, &base);
+        }
         // the screen of its bests (screen_bests): the best of the kept states by the pick's rule, judged in the run's aim
         let stopped = opts.abort.as_ref().is_some_and(|a| a.load(std::sync::atomic::Ordering::Relaxed));
         if opts.screen_bests && sim && !stopped && !res.bests.is_empty() {
@@ -1898,6 +1945,9 @@ pub fn search(
         }
     }
     out.insert("score".into(), sc);
+    if let Some(h) = handover {
+        out.insert("handover".into(), h);
+    }
     if let Some(o) = seed_origin {
         out.insert("seedOrigin".into(), json!(o));
     }

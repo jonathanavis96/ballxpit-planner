@@ -19,7 +19,7 @@ import type {
   PlannedBuilding, Rot, ScoreOpts, SearchOpts, SearchProgress, SearchResult, Town, UpgradeRow, WriteResult,
   BuyNextOut, BuyNextProgress, BuyNextRequest, BuyNextView, PlayOut, RerollOut, RerollProgress,
 } from './types';
-import type { BuyNextStep } from './core';
+import type { BuyNextStep, RoundsPlan, SearchArgs } from './core';
 import { BUY_PRIO, buyIn, buyLimit, buyOut, buyProgress, newBuyRun, type BuyTask } from './buyRun';
 import type { FoundLayout, HandRate, MoveOrder } from './types';
 import { KEEP_BEST, PlanRefused } from './types';
@@ -192,7 +192,10 @@ export function oneRunSeed(o: { aim?: string; frameDt?: number | null }, _k?: nu
 /** The helper's native search on this PC (helper/search.py, `bxp web-search`): the same request and answer as a search
  *  in a Web Worker, faster and on every core. state.ts sets it while the connected helper offers it (status.search). */
 export interface NativeSearch {
-  start(town: unknown, runs: Record<string, unknown>[]): Promise<string>;
+  /** beside: next to the searches it runs already (round 2 beside the whole-budget searches); else those end first */
+  start(town: unknown, runs: Record<string, unknown>[], beside?: boolean): Promise<string>;
+  /** the helper runs the engine's rounds (status search_rounds: its engine has rounds.rs and start takes beside) */
+  rounds?: boolean;
   poll(id: string, since: number[]): Promise<{ seeds: { reports: unknown[]; next: number; done: boolean; result?: unknown; error?: string | null }[] }>;
   /** soft: each search ends at its next report and answers with the best layout found so far; else they are ended */
   stop(id: string, soft?: boolean): Promise<void>;
@@ -212,6 +215,8 @@ interface SearchReply extends StaffPlan {
   faults?: string;
   /** the mean of its next harvests' one exact runs (helper aim at the coming harvest's stock): the pick's near-tie break (engine keep::pick_json) */
   nextMean?: number;
+  /** a round-1 search's hand-over row (engine-rs rounds.rs handover_of) */
+  handover?: unknown;
 }
 
 /** The searches of one Find a better layout on the helper (NativeSearch): each seed's request made by the service worker
@@ -219,10 +224,10 @@ interface SearchReply extends StaffPlan {
  *  Worker's. Past the last end time (hardEnd) they are asked to stop and answer with what they have, as a Web Worker's
  *  search stops on its reports. */
 async function nativeRuns<T>(nat: NativeSearch, jobs: number, argsOf: (k: number) => unknown, started: (id: string) => void,
-  onReport: (seed: number, p: unknown) => void, settled: (seed: number, r: SearchReply) => T, stale: () => boolean): Promise<T[]> {
+  onReport: (seed: number, p: unknown) => void, settled: (seed: number, r: SearchReply) => T, stale: () => boolean, beside = false): Promise<T[]> {
   const reqs = await Promise.all(Array.from({ length: jobs }, (_, k) => call<{ town: unknown; opts: Record<string, unknown>; hardEnd?: number }>('searchRequest', [argsOf(k)])));
   if (stale()) throw stopped();
-  const id = await nat.start(reqs[0].town, reqs.map((r) => r.opts));
+  const id = await nat.start(reqs[0].town, reqs.map((r) => r.opts), beside);
   started(id);
   const seeds = reqs.map((r) => r.opts.seed as number);
   const hardEnd = reqs[0].hardEnd;
@@ -324,7 +329,7 @@ export const engine: AppEngine = {
     const planEndAt = plan ? epoch0 + budgetMs - finish : undefined;
     running++;
     const where = nat ? 'helper' as const : 'browser' as const;
-    let natId: string | null = null;
+    const natIds: string[] = [];
     const used = nat ? [] : takeSearchers(jobs);
     type P = { iters: number; elapsedMs?: number; best: number; current: number; phase?: number; harvests?: number; changed?: number[]; found?: Omit<FoundLayout, 'total'>; currentRank?: [number, number, number]; currentLeaves?: Leaves; start?: Omit<FoundLayout, 'total'> };
     // per seed: the latest report, plus what phase 1 ended on (phase 2 counts from zero again)
@@ -332,7 +337,11 @@ export const engine: AppEngine = {
     // per seed: the best layout it has reported so far (a later phase's replaces an earlier one's)
     const found = new Map<number, FoundLayout & { phase: number }>();
     const results = new Map<number, SearchReply>();
+    // the searches whose results the search waits for (with rounds: known once round 2 is planned)
+    let expected = jobs;
     let startupMs = 0, searchMs = 0, stopping = false;
+    /** the engine's line on the rounds (rounds.rs): on or off and why, the hand-over once round 1 is done */
+    let roundsWhy: string | undefined;
     /** the current layout, which every search reports before it starts */
     let startFound: FoundLayout | null = null;
     /** how it ranks, once a search has checked it (each does before it starts) */
@@ -366,7 +375,7 @@ export const engine: AppEngine = {
         cores: typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || jobs : jobs,
         harvests: all.reduce((n, p) => n + p.off.harvests + (p.harvests ?? 0), 0),
         changed: top?.changed ?? [], phase: !all.length ? 1 : running.length || all.length < jobs ? Math.max(1, ...running) : 3,
-        finishing: results.size === jobs, stopping, found: bestFound(), hand, oneRun, where,
+        finishing: results.size >= expected, stopping, found: bestFound(), hand, oneRun, where,
         lines: [...prog.entries()].map(([sd, p]) => `[seed ${sd}] iter ${p.off.iters + p.iters} best ${p.best.toFixed(1)}${p.phase === 2 ? ' (placing planned buildings)' : ''}`),
       });
     };
@@ -376,7 +385,7 @@ export const engine: AppEngine = {
     const hand: HandRate | undefined = undefined;
     const endWorkers = () => {
       for (const s of used) s.w.terminate();
-      if (nat && natId) void nat.stop(natId).catch(() => undefined);
+      if (nat) for (const id of natIds) void nat.stop(id).catch(() => undefined);
     };
     const keep = () => signal.aborted && signal.reason === KEEP_BEST;
     // Stop: terminate every search worker (each is busy in its synchronous search loop) and settle at once; with
@@ -467,7 +476,7 @@ export const engine: AppEngine = {
     try {
       let ready = 0;
       // (oneRun for every helper-aim seed: each is judged on the same one exact run, so the ranks compare)
-      const argsOf = (k: number) => ({ start, planned, opts: { ...opts, seed: opts.seed + k, seconds, oneRun: oneRunSeed(opts, k) }, mix: k, mixBase: base, endAt, planEndAt });
+      const argsOf = (k: number): SearchArgs => ({ start, planned, opts: { ...opts, seed: opts.seed + k, seconds, oneRun: oneRunSeed(opts, k) }, mix: k, mixBase: base, endAt, planEndAt });
       const onReport = (seed: number, p: unknown) => {
         const q = p as P, was = prog.get(seed);
         // the current layout and how it ranks: every search reports the same, before it starts
@@ -479,17 +488,57 @@ export const engine: AppEngine = {
       };
       const settled = (seed: number, r: SearchReply) => {
         results.set(seed, r);
-        if (results.size === jobs) { searchMs = performance.now() - t0; report(); }
+        if (results.size === expected) { searchMs = performance.now() - t0; report(); }
         return { seed, r };
       };
-      const all = nat ? nativeRuns(nat, jobs, argsOf, (id) => { natId = id; startupMs = performance.now() - t0; }, onReport, settled, () => stale())
-        : Promise.all(used.map(async (sr, k) => {
-          await sr.ready;
+      type Run = { seed: number; args: SearchArgs; w?: Searcher };
+      // one group of searches side by side: on the helper (beside: next to the ones it runs already), else each on its
+      // own Web Worker
+      const group = (list: Run[], beside: boolean, up?: () => void): Promise<{ seed: number; r: SearchReply }[]> => nat
+        ? nativeRuns(nat, list.length, (i) => list[i].args, (id) => { natIds.push(id); if (!startupMs) startupMs = performance.now() - t0; up?.(); }, onReport, settled, () => stale(), beside)
+        : Promise.all(list.map(async (x) => {
+          await x.w!.ready;
           if (++ready === jobs) startupMs = performance.now() - t0;
-          const seed = opts.seed + k;
-          const { done: res } = sr.w.call<SearchReply>('search', [argsOf(k)], (p) => onReport(seed, p));
-          return settled(seed, await res);
+          const { done: res } = x.w!.w.call<SearchReply>('search', [x.args], (p) => onReport(x.seed, p));
+          return settled(x.seed, await res);
         }));
+      const seedRun = (k: number, a: SearchArgs = argsOf(k)): Run => ({ seed: opts.seed + k, args: a, w: used[k] });
+      // THE ROUNDS (engine-rs rounds.rs; layout.py's run_rounds before, 8 Dec): with 20 minutes or more in helper aim, the
+      // seeds that rebuild the town search half the time on half the harvest clock, then as many start again from their two
+      // best layouts on the game's clock (the hand-over is the engine's); the other seeds search the whole time beside them.
+      // The engine decides; this page only runs the searches it names.
+      const rp = plan ? null : await call<RoundsPlan>('roundsPlan', [argsOf(0), jobs]).catch(() => null);
+      if (stale()) throw stopped();
+      const rounds = !!rp?.on && (!nat || nat.rounds === true);
+      roundsWhy = !rp ? undefined : rp.on && !rounds ? 'rounds: off (the helper on this PC is older: update it)' : rp.why;
+      let all: Promise<{ seed: number; r: SearchReply }[]>;
+      if (!rounds || !rp) {
+        all = group(Array.from({ length: jobs }, (_, k) => seedRun(k)), false);
+      } else {
+        expected = Infinity;
+        const endAt1 = epoch0 + Math.round((endAt - epoch0) * rp.share);
+        const cont = rp.cont.map((k) => seedRun(k));
+        const relay = rp.relay.map((k) => seedRun(k, { ...argsOf(k), engine: rp.round1[String(k)], endAt: endAt1 }));
+        let up: () => void = () => undefined;
+        const contUp = new Promise<void>((res) => { up = res; });
+        const contRun = cont.length ? group(cont, false, up) : (up(), Promise.resolve([]));
+        const relayRun = (async () => {
+          if (nat) await contUp; // (the helper's first group ends any search before it; the others go beside it)
+          const r1 = await group(relay, !!nat && cont.length > 0);
+          if (stale()) throw stopped();
+          const next = await call<{ note: string; round2: { k: number; seed: number; start: Record<string, { x: number; y: number; rot: number }>; opts: Record<string, unknown> }[] }>('roundsNext',
+            [{ relay: r1.map((x, i) => ({ k: rp.relay[i], seed: x.seed, handover: x.r.handover })), opts: { iters: opts.iters } }]);
+          if (stale()) throw stopped();
+          roundsWhy = `${rp.why}; ${next.note}`;
+          const r2: Run[] = next.round2.map((q) => ({ seed: q.seed, w: used[q.k],
+            args: { start, planned, opts: { ...opts, seed: q.seed, seconds, oneRun: oneRunSeed(opts, 0) }, engine: { ...q.opts, startLayout: q.start }, endAt, planEndAt } }));
+          expected = jobs + r2.length;
+          if (results.size >= expected) { searchMs = performance.now() - t0; report(); }
+          return [...r1, ...(r2.length ? await group(r2, true) : [])];
+        })();
+        relayRun.catch(() => undefined);
+        all = Promise.all([contRun, relayRun]).then(([a, b]) => [...a, ...b]);
+      }
       all.catch(() => undefined);
       const runs = await Promise.race([all, aborted, late]);
       if (runs === 'late') {
@@ -524,7 +573,7 @@ export const engine: AppEngine = {
         layout: r.layout, planned: plannedOut, evaluation, iters, movesPerSec: iters ? Math.round(iters / secs) : 0,
         launch: r.launch, launchExact: r.launchExact, aim: r.aim, ...staffPlanOf(r),
         searches: runs.map((x) => ({ seed: x.seed, best: x.r.total, iters: x.r.iters, engine: 'rust' as const, origin: x.r.origin })),
-        timing: { budgetMs, elapsedMs, startupMs, searchMs, finishMs: elapsedMs - searchMs }, hand, where, leaves: r.leaves, faults: r.faults,
+        timing: { budgetMs, elapsedMs, startupMs, searchMs, finishMs: elapsedMs - searchMs }, hand, where, leaves: r.leaves, faults: r.faults, rounds: roundsWhy,
       } satisfies SearchResult;
     } catch (e) {
       // Stop, or a worker that failed on its own: the best layout found until then is kept all the same

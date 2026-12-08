@@ -440,6 +440,8 @@ export interface SearchTiming {
 }
 export interface SearchResult extends StaffPlan {
   layout: Layout; planned: PlannedBuilding[];
+  /** the engine's line on the rounds (rounds.rs): "rounds: on (...)" with the hand-over, or off and why */
+  rounds?: string;
   /** scored at the launch the search found (evaluation.sim.launch) */
   evaluation: Evaluation; iters: number; movesPerSec: number;
   /** the in-browser engine: the best search's launch, its exact form and the aim report (landmark, sensitivity) */

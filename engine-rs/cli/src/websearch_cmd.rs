@@ -45,7 +45,8 @@ pub fn cmd_web_search() -> i32 {
                 abort.store(true, Ordering::Relaxed);
             });
         }
-        let r = lay::search(super::game_data(), town, None, &so, &mut |p| say(json!({"progress": websearch::progress_json(p)})), &mut |_| {})?;
+        let start = req.get("opts").and_then(websearch::start_layout); // a round-2 search's own start (rounds.rs)
+        let r = lay::search(super::game_data(), town, start.as_ref(), &so, &mut |p| say(json!({"progress": websearch::progress_json(p)})), &mut |_| {})?;
         Ok(websearch::result_json(r))
     };
     match run() {
@@ -62,8 +63,9 @@ pub fn cmd_web_search() -> i32 {
 /// searches of the jobs. "elite": {"entries", "seeds", "update", "saveTag", "now"}: the elite archive (elite.rs, layout.py
 /// ELITE): its entries that fit the town are candidates of the pick (checked as they are) and the best ones start the
 /// zoned seeds (elite::seed_plan); with "update" the archive after the search comes back as "elite". stdout: one JSON line
-/// {"seeds": [each search's result, or {"error"}], "candidates": [the elite entries' results], "pick": index into seeds
-/// followed by candidates, or null, "result": the pick's result, "elite": [entries], "notes": [...]}. No progress lines.
+/// {"seeds": [each search's result, or {"error"}], "round2": [round 2's searches' results (rounds.rs; empty without
+/// rounds)], "candidates": [the elite entries' results], "pick": index into seeds, round2 and candidates in that order, or
+/// null, "rounds": whether the rounds ran (its line in "notes" says why or why not), "result": the pick's result, "elite": [entries], "notes": [...]}. No progress lines.
 pub fn cmd_one_search(args: &[String]) -> i32 {
     let text = match args.iter().position(|a| a == "--request").and_then(|i| args.get(i + 1)) {
         Some(p) => std::fs::read_to_string(p).unwrap_or_default(),
@@ -89,13 +91,22 @@ fn one_search(text: &str) -> Result<Value, String> {
     use bxp_engine::{elite, keep, onesearch};
     let req: Value = serde_json::from_str(text).map_err(|e| format!("one-search: the request is not JSON: {}", e))?;
     let town = Arc::new(Town::from_value(req.get("town").cloned().unwrap_or(Value::Null))?);
-    let base = req.get("opts").cloned().unwrap_or(Value::Null);
+    let mut base = req.get("opts").cloned().unwrap_or(Value::Null);
+    // the save's own launch, fixed for every search of the run (as the page sends saveLaunch): a search given its own
+    // launch (an elite entry, a round-2 start) must not make that the save's (its workers and order are the save's)
+    if base.is_object() && base.get("saveLaunch").is_none_or(|v| v.is_null()) {
+        let so = bxp_engine::layout::ScoreOpts::from_json(&base)?;
+        let sl = lay::ctx_for(super::game_data(), town.clone(), &so).save_launch.clone();
+        base["saveLaunch"] = serde_json::to_value(&sl).map_err(|e| e.to_string())?;
+    }
     let jobs = req.get("jobs").and_then(|v| v.as_u64()).unwrap_or(1).max(1) as usize;
     // "only": [k, ...]: just these of the jobs searches (layout.py --chain K: one chain of the whole search)
-    let only: Vec<usize> = match req.get("only").and_then(|v| v.as_array()) {
+    let mut only: Vec<usize> = match req.get("only").and_then(|v| v.as_array()) {
         Some(a) => a.iter().filter_map(|k| k.as_u64()).map(|k| k as usize).filter(|&k| k < jobs).collect(),
         None => (0..jobs).collect(),
     };
+    let mut seen = std::collections::HashSet::new();
+    only.retain(|k| seen.insert(*k)); // each search once (the rounds find a search by its place)
     let gd = super::game_data();
     let mut notes: Vec<String> = Vec::new();
     // THE ELITE ARCHIVE: the entries that fit this town, best first by their value here, as (kind, layout, launch, origin)
@@ -159,36 +170,135 @@ fn one_search(text: &str) -> Result<Value, String> {
         o["launch"] = ln.clone();
         tasks.push((o, Some(l.clone())));
     }
-    let results: Vec<Result<Value, String>> = std::thread::scope(|sc| {
-        let hs: Vec<_> = tasks
+    // THE ROUNDS (rounds.rs): with a budget of 20 minutes or more in helper aim, the seeds that rebuild the town relay through
+    // two rounds while the others search the whole budget (never for a part of the run: "only")
+    let rplan = if only.len() == jobs {
+        let so = bxp_engine::layout::ScoreOpts::from_json(&base)?;
+        let ctx = lay::ctx_for(gd.clone(), town.clone(), &so);
+        let st = lay::layout_blds(&ctx, None, &so)?;
+        let scripted = ctx.aim.get() == bxp_engine::harvest::AimMode::Scripted;
+        let seeds = onesearch::seeds_for(jobs, scripted, onesearch::facts(&ctx, &st.l, &st.tiles), None);
+        let skip: Vec<usize> = seeded.keys().copied().collect();
+        bxp_engine::rounds::plan_json(&base, &seeds, &skip)
+    } else {
+        json!({"on": false, "why": "rounds: off (a part of the run: only some of its searches)"})
+    };
+    notes.push(rplan["why"].as_str().unwrap_or("").to_string());
+    let run = |ov: &Value, start: &Option<bxp_engine::town::Layout>| -> Result<Value, String> {
+        let so = websearch::search_opts(ov, Arc::new(AtomicBool::new(false)))?;
+        let r = lay::search(gd.clone(), town.clone(), start.as_ref(), &so, &mut |_| {}, &mut |_| {})?;
+        Ok(websearch::result_json(r))
+    };
+    let run = &run;
+    let t0 = bxp_engine::search::now_ms();
+    let relay: Vec<usize> = if rplan["on"].as_bool() == Some(true) {
+        rplan["relay"].as_array().map(|a| a.iter().filter_map(|k| k.as_u64()).map(|k| k as usize).collect()).unwrap_or_default()
+    } else {
+        vec![]
+    };
+    let pos = |k: usize| only.iter().position(|&q| q == k).unwrap();
+    // round 1's searches: their share of the budget, the rebuild seeds on part of the harvest clock, the hand-over row
+    let share = rplan["share"].as_f64().unwrap_or(1.0);
+    for &k in &relay {
+        let o = &mut tasks[pos(k)].0;
+        if let Some(m) = rplan["round1"][k.to_string()].as_object() {
+            for (key, v) in m {
+                o[key] = v.clone();
+            }
+        }
+        if o.get("iters").and_then(|v| v.as_u64()).unwrap_or(0) == 0 {
+            for key in ["seconds", "wallSeconds"] {
+                if let Some(x) = o.get(key).and_then(|v| v.as_f64()) {
+                    o[key] = json!(x * share);
+                }
+            }
+        }
+    }
+    let tasks = &tasks;
+    let (results, r2_results): (Vec<Result<Value, String>>, Vec<Result<Value, String>>) = std::thread::scope(|sc| {
+        let hs: Vec<_> = tasks.iter().enumerate().filter(|(i, _)| !relay.iter().any(|&k| pos(k) == *i)).map(|(i, (ov, st))| (i, sc.spawn(move || run(ov, st)))).collect();
+        let r1: Vec<(usize, Result<Value, String>)> = relay
             .iter()
-            .map(|(ov, start)| {
-                let (gd, town) = (gd.clone(), town.clone());
-                sc.spawn(move || -> Result<Value, String> {
-                    let so = websearch::search_opts(ov, Arc::new(AtomicBool::new(false)))?;
-                    let r = lay::search(gd, town, start.as_ref(), &so, &mut |_| {}, &mut |_| {})?;
-                    Ok(websearch::result_json(r))
-                })
-            })
+            .map(|&k| (pos(k), &tasks[pos(k)]))
+            .map(|(i, (ov, st))| (i, sc.spawn(move || run(ov, st))))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|(i, h)| (i, h.join().unwrap_or_else(|_| Err("the search panicked".into()))))
             .collect();
-        hs.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("the search panicked".into()))).collect()
+        // the hand-over and round 2
+        let mut r2: Vec<Result<Value, String>> = Vec::new();
+        let mut r2_tasks: Vec<(Value, Option<bxp_engine::town::Layout>)> = Vec::new();
+        if !relay.is_empty() {
+            let rows: Vec<Value> = relay
+                .iter()
+                .zip(&r1)
+                .map(|(&k, (i, r))| json!({"k": k, "seed": tasks[*i].0["seed"], "handover": r.as_ref().ok().and_then(|v| v.get("handover").cloned())}))
+                .collect();
+            let next = bxp_engine::rounds::next_json(&json!({"relay": rows, "opts": base}));
+            let left = (base.get("wallSeconds").or(base.get("seconds")).and_then(|v| v.as_f64()).unwrap_or(0.0) - (bxp_engine::search::now_ms() - t0) / 1000.0).max(5.0);
+            for q in next["round2"].as_array().cloned().unwrap_or_default() {
+                let mut o = base.clone();
+                for key in ["mix", "mixBase"] {
+                    if let Some(m) = o.as_object_mut() {
+                        m.remove(key);
+                    }
+                }
+                if let Some(m) = q["opts"].as_object() {
+                    for (key, v) in m {
+                        o[key] = v.clone();
+                    }
+                }
+                o["oneRun"] = json!(base.get("aim").and_then(|v| v.as_str()) == Some("scripted"));
+                if o.get("iters").and_then(|v| v.as_u64()).unwrap_or(0) == 0 {
+                    for key in ["seconds", "wallSeconds"] {
+                        if o.get(key).is_some() {
+                            o[key] = json!(left);
+                        }
+                    }
+                }
+                let start: bxp_engine::town::Layout = q["start"]
+                    .as_object()
+                    .map(|m| m.iter().filter_map(|(id, p)| Some((id.parse().ok()?, (p["x"].as_i64()?, p["y"].as_i64()?, p["rot"].as_i64()?)))).collect())
+                    .unwrap_or_default();
+                r2_tasks.push((o, Some(start)));
+            }
+            notes.push(next["note"].as_str().unwrap_or("").to_string());
+            r2 = r2_tasks.into_iter().map(|(ov, st)| sc.spawn(move || run(&ov, &st))).collect::<Vec<_>>().into_iter().map(|h| h.join().unwrap_or_else(|_| Err("the search panicked".into()))).collect();
+        }
+        let mut out: Vec<Option<Result<Value, String>>> = (0..tasks.len()).map(|_| None).collect();
+        for (i, h) in hs {
+            out[i] = Some(h.join().unwrap_or_else(|_| Err("the search panicked".into())));
+        }
+        for (i, r) in r1 {
+            out[i] = Some(r);
+        }
+        (out.into_iter().map(|r| r.unwrap()).collect(), r2)
     });
+    // seeds, then round 2's searches, then the elite entries' checks
+    let n_seeds = only.len();
+    let n_r2 = r2_results.len();
+    let mut results = results;
+    let cands: Vec<Result<Value, String>> = results.split_off(n_seeds);
+    let results: Vec<Result<Value, String>> = results.into_iter().chain(r2_results).chain(cands).collect();
     let ok: Vec<Option<Value>> = results.iter().map(|r| r.as_ref().ok().cloned()).collect();
     let pick = websearch::pick_results(&ok, &base);
     let all: Vec<Value> = results.into_iter().map(|r| r.unwrap_or_else(|e| json!({"error": e}))).collect();
     let result = pick.map(|k| all[k].clone()).unwrap_or(Value::Null);
-    let mut out = json!({"seeds": all[..only.len()], "candidates": all[only.len()..], "pick": pick, "result": result, "notes": notes});
+    let mut out = json!({"seeds": all[..n_seeds], "round2": all[n_seeds..n_seeds + n_r2], "candidates": all[n_seeds + n_r2..],
+                         "pick": pick, "result": result, "notes": notes, "rounds": rplan["on"].as_bool() == Some(true)});
     // the archive after this search: every kind's best acceptable layout, the entries' own included (elite::update)
     if let Some(el) = el.filter(|e| e.get("update").and_then(|u| u.as_bool()).unwrap_or(false)) {
         let lin: Vec<String> = (0..all.len())
             .map(|i| {
-                if i < only.len() {
+                if i < n_seeds {
                     match seeded.get(&only[i]) {
                         Some(&e) => fit[e].0.clone(),
                         None => elite::lineage_of(all[i].get("seedOrigin").and_then(|o| o.as_str()).unwrap_or("the save")).to_string(),
                     }
+                } else if i < n_seeds + n_r2 {
+                    elite::lineage_of(all[i].get("seedOrigin").and_then(|o| o.as_str()).unwrap_or("round 2: ")).to_string()
                 } else {
-                    fit[i - only.len()].0.clone()
+                    fit[i - n_seeds - n_r2].0.clone()
                 }
             })
             .collect();

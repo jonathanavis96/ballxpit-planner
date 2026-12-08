@@ -20,6 +20,10 @@ class FakeWorker {
   static startRank: number[] = [0, 0, -0.5];
   /** a busy search's one progress report (with its best layout so far), by seed */
   static found: ((seed: number) => unknown) | null = null;
+  /** the engine's rounds (rounds.rs) as the service worker answers roundsPlan / roundsNext; null: no rounds */
+  static rounds: { plan: unknown; next: unknown } | null = null;
+  /** every roundsNext request */
+  static nexts: unknown[] = [];
   onmessage: ((e: { data: unknown }) => void) | null = null;
   onerror: ((e: { message: string }) => void) | null = null;
   terminated = false;
@@ -54,7 +58,13 @@ class FakeWorker {
 function answer(m: Msg): unknown {
   switch (m.op) {
     case 'load': return { town: {}, map: {}, econ: null };
-    case 'search': return { layout: { 1: { x: 2, y: 3, rot: 0 } }, planned: [], total: 10, iters: 5, movesPerSec: 1, aborted: false };
+    case 'search': {
+      const a = m.args[0] as { opts: { seed: number }; engine?: { handover?: boolean } };
+      return { layout: { 1: { x: 2, y: 3, rot: 0 } }, planned: [], total: 10, iters: 5, movesPerSec: 1, aborted: false,
+        ...(a.engine?.handover ? { handover: { oneRun: a.opts.seed } } : {}) };
+    }
+    case 'roundsPlan': return FakeWorker.rounds?.plan ?? { on: false, why: 'rounds: off (a budget under 20 minutes)', relay: [], cont: [], round1: {}, share: 1 };
+    case 'roundsNext': FakeWorker.nexts.push(m.args[0]); return FakeWorker.rounds?.next;
     case 'evaluate': return { score: { total: 10, metrics: [] } };
     // ranked by where the layout puts its building (the check score of a real one)
     case 'assess': return { rank: FakeWorker.rank(m.args[0] as Record<string, { x: number }>) };
@@ -87,7 +97,7 @@ beforeAll(async () => {
   ({ engine } = await import('./local'));
   await engine.load(new Uint8Array([1, 2, 3]));
 }, 3 * HUNG_MS);
-afterEach(() => { FakeWorker.searchMode = 'busy'; FakeWorker.evaluateMs = 1; FakeWorker.hold = null; FakeWorker.found = null; vi.useRealTimers(); vi.restoreAllMocks(); });
+afterEach(() => { FakeWorker.rounds = null; FakeWorker.nexts = []; FakeWorker.searchMode = 'busy'; FakeWorker.evaluateMs = 1; FakeWorker.hold = null; FakeWorker.found = null; vi.useRealTimers(); vi.restoreAllMocks(); });
 /** Replaces the wall clock (Date.now) for the rest of the test with one that starts at the returned time and moves
  * 5 ms on every read: the end times a search hands its workers are then exact, however long the machine takes (a test
  * that read Date.now itself and compared failed under load on 3 Dec when the millisecond ticked in between), and a
@@ -398,5 +408,51 @@ describe('local engine search: the budget', () => {
     expect(r.timing).toBeDefined();
     expect(r.timing!.budgetMs).toBe(5000);
     expect(r.timing!.elapsedMs).toBeGreaterThanOrEqual(r.timing!.searchMs);
+  });
+});
+
+describe('local engine search: the rounds (engine-rs rounds.rs)', () => {
+  // Director, 8 Dec (the maintainer's ask): the website's and the helper's search run the rounds by themselves from 20 minutes
+  // on. The engine plans them and makes the hand-over; the page runs the searches it names.
+  it('runs round 1 on half the time, then round 2 from the hand-over, beside the seeds that search the whole time', async () => {
+    FakeWorker.searchMode = 'answer';
+    FakeWorker.rounds = {
+      plan: { on: true, why: 'rounds: on (2 of 3 searches rebuild the town)', relay: [1, 2], cont: [0],
+        round1: { 1: { clockScale: 0.5, handover: true }, 2: { clockScale: 0.5, handover: true } }, share: 0.5 },
+      next: { note: 'rounds: hand-over: round 2 starts from seed 3\'s', round2: [
+        { k: 1, seed: 1002, start: { 1: { x: 5, y: 5, rot: 0 } }, opts: { seed: 1002, ownStart: 'round 2: seed 3', launch: { x: 1, aim: [0, 1] } } },
+        { k: 2, seed: 1003, start: { 1: { x: 5, y: 5, rot: 0 } }, opts: { seed: 1003, ownStart: 'round 2: seed 3', t0: 5, t1: 0.3 } }] },
+    };
+    const t0 = steppedClock();
+    const before = FakeWorker.searches.length;
+    const r = await engine.search({}, [], { seed: 1, seconds: 1200, jobs: 3 }, () => undefined, new AbortController().signal);
+    const sent = FakeWorker.searches.slice(before).map((m) => m.args[0] as { opts: { seed: number }; endAt: number; engine?: Record<string, unknown> });
+    expect(sent.map((a) => a.opts.seed).sort((a, b) => a - b)).toEqual([1, 2, 3, 1002, 1003]);
+    const by = new Map(sent.map((a) => [a.opts.seed, a]));
+    // round 1: the relay seeds on half the clock with the hand-over, ending at half the budget; seed 1 the whole time
+    expect(by.get(2)!.engine).toEqual({ clockScale: 0.5, handover: true });
+    expect(by.get(1)!.engine).toBeUndefined();
+    expect(by.get(2)!.endAt - t0).toBeLessThan(by.get(1)!.endAt - t0);
+    expect(Math.abs((by.get(2)!.endAt - t0) - (by.get(1)!.endAt - t0) / 2)).toBeLessThan(50);
+    // the hand-over goes to the engine with each round-1 search's row
+    expect(FakeWorker.nexts).toEqual([{ relay: [{ k: 1, seed: 2, handover: { oneRun: 2 } }, { k: 2, seed: 3, handover: { oneRun: 3 } }], opts: { iters: undefined } }]);
+    // round 2: from the hand-over's layout, with the engine's options, to the end of the budget
+    expect(by.get(1002)!.engine).toEqual({ seed: 1002, ownStart: 'round 2: seed 3', launch: { x: 1, aim: [0, 1] }, startLayout: { 1: { x: 5, y: 5, rot: 0 } } });
+    expect(by.get(1003)!.endAt).toBe(by.get(1)!.endAt);
+    // the pick is over every search, both rounds'
+    expect(r.searches!.map((x) => x.seed).sort((a, b) => a - b)).toEqual([1, 2, 3, 1002, 1003]);
+    expect(r.rounds).toContain('rounds: on');
+    expect(r.rounds).toContain('hand-over');
+  });
+
+  it('says why when the rounds are off, and runs every seed the whole time', async () => {
+    FakeWorker.searchMode = 'answer';
+    const before = FakeWorker.searches.length;
+    const r = await engine.search({}, [], { seed: 1, seconds: 60, jobs: 2 }, () => undefined, new AbortController().signal);
+    const sent = FakeWorker.searches.slice(before).map((m) => m.args[0] as { opts: { seed: number }; engine?: unknown });
+    expect(sent.map((a) => a.opts.seed).sort()).toEqual([1, 2]);
+    expect(sent.every((a) => a.engine === undefined)).toBe(true);
+    expect(r.rounds).toBe('rounds: off (a budget under 20 minutes)');
+    expect(FakeWorker.nexts).toEqual([]);
   });
 });

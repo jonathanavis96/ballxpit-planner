@@ -18,8 +18,15 @@ from .control_test import ORIGIN, FakeGame
 os.environ.setdefault("BXP_LIBRARY", "off")  # these tests never reach the site (the library's own are below, mocked)
 
 # reports every 20 ms until the time in its options is up or "stop" arrives, then answers with its seed and report count
+# (and, as a stand-in, `bxp caps` and `bxp pick`: the lowest rank wins; the real rule is engine-rs keep::pick_json)
 FAKE = r'''#!%s
 import json, sys, threading, time
+if sys.argv[1:] == ["caps"]:
+    print(json.dumps({"preview": 1, "web_search": 1, "pick": 1, "rounds": 1})); sys.exit(0)
+if sys.argv[1:] == ["pick"]:
+    rows = json.loads(sys.stdin.read())["rows"]
+    ks = sorted((i for i, r in enumerate(rows) if r.get("rank")), key=lambda i: rows[i]["rank"])
+    print(json.dumps({"order": ks, "pick": ks[0] if ks else None, "tied": []})); sys.exit(0)
 req = json.loads(sys.stdin.readline())
 o = req["opts"]
 if o.get("fail"):
@@ -228,6 +235,15 @@ class SearchTests(unittest.TestCase):
         for sd in made:
             sd.proc.wait(5)
         self.assertEqual(self.s.runs, {})
+
+    def test_a_new_search_ends_the_last_unless_beside(self):
+        """The rounds (engine-rs rounds.rs): round 2 starts beside the searches that run the whole time; any other start
+        ends every search before it."""
+        a = self.s.start({"name": "t"}, [{"seed": 1, "seconds": 30}])
+        b = self.s.start({"name": "t"}, [{"seed": 2, "seconds": 30}], beside=True)
+        self.assertEqual(set(self.s.runs), {a, b})
+        c = self.s.start({"name": "t"}, [{"seed": 3, "seconds": 30}])
+        self.assertEqual(set(self.s.runs), {c})
 
     def test_at_most_one_search_per_core(self):
         with mock.patch.object(search.os, "cpu_count", lambda: 2):

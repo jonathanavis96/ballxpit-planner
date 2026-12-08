@@ -391,6 +391,23 @@ impl WasmEngine {
         Ok(bxp_engine::keep::pick_json(&v).to_string())
     }
 
+    /// roundsPlan(town, opts, jobs): the rounds of a search run as `jobs` searches with these options (rounds.rs plan_json:
+    /// {on, why, relay, cont, round1: {k: options patch}, share, iters2}).
+    #[wasm_bindgen(js_name = roundsPlan)]
+    pub fn rounds_plan_js(&self, town_json: &str, opts_json: &str, jobs: u32) -> Result<String, JsValue> {
+        let town = self.town_of(town_json)?;
+        let v: serde_json::Value = serde_json::from_str(opts_json).map_err(err)?;
+        Ok(bxp_engine::websearch::rounds_plan(self.gd.clone(), town, &v, jobs as usize).map_err(err)?.to_string())
+    }
+
+    /// roundsNext({relay: [{k, seed, handover}], opts}): round 2's searches from round 1's hand-over rows (rounds.rs
+    /// next_json: {note, round2: [{k, seed, start, opts}]}).
+    #[wasm_bindgen(js_name = roundsNext)]
+    pub fn rounds_next_js(&self, req_json: &str) -> Result<String, JsValue> {
+        let v: serde_json::Value = serde_json::from_str(req_json).map_err(err)?;
+        Ok(bxp_engine::rounds::next_json(&v).to_string())
+    }
+
     /// rankPlay(rows): playOrder's rows from several workers merged, ranked again (buynext::play::rank).
     #[wasm_bindgen(js_name = rankPlay)]
     pub fn rank_play_js(&self, rows_json: &str) -> Result<String, JsValue> {
