@@ -103,6 +103,9 @@ pub struct ScoreCtx {
     /// EDGE RULE (seeds::EDGE_HARD; ScoreOpts edgeHard): every search move that would put one more pierced slab or tree on
     /// a wall-side cell is undone (search.rs AnnealOpts.edge_hard); one-run scoring only.
     pub edge_hard: bool,
+    /// EDGE RULE DEPTH (seeds::edge_depth_for; ScoreOpts edgeDepth): how many cells from a wall the rule and the
+    /// edge-safe start reach; 1, or seeds::EDGE_DEEP from Fast harvest's frame time.
+    pub edge_depth: i64,
     /// layout.checking(): every score is the independent check's (this many simulated harvests, seed CHECK_SEED,
     /// launches not stratified); None: the score's own runs (score.ts checkRuns).
     pub check_runs: Cell<Option<usize>>,
@@ -244,6 +247,7 @@ pub fn make_ctx(gd: Arc<GameData>, town: Arc<Town>, o: &CtxOpts) -> ScoreCtx {
         wedge: false,
         walk_to_launch: false,
         edge_hard: crate::seeds::EDGE_HARD,
+        edge_depth: crate::seeds::edge_depth_for(frame_dt_of(o)),
         check_runs: Cell::new(None),
         runs_override: Cell::new(None),
         hut_aim: BTreeMap::new(),

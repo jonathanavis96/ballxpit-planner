@@ -321,6 +321,7 @@ fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog
             launch_rule: if sim { Some(bxp_engine::rules::launch_rule(&ctx, &start, &tiles, Some(launch.clone()))) } else { None },
             lock: lock.clone(),
             // EDGE RULE (seeds::EDGE_HARD; opts edge_hard): no move puts a pierced slab or tree on a wall-side cell
+            edge_depth: ctx.edge_depth,
             edge_hard: if ctx.det() && o.get("edge_hard").and_then(|x| x.as_bool()).unwrap_or(ctx.edge_hard) {
                 bxp_engine::seeds::edge_pierced(&ctx, &start, &launch)
             } else {

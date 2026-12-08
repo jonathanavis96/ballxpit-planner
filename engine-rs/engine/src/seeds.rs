@@ -109,6 +109,35 @@ pub const EDGE_SAFE: bool = true;
 /// count stays 0 (a start with fewer inner wheat fields and 1 x 1 buildings than pierced edge tiles keeps the rest until
 /// a move takes them off; it never gains one). ScoreOpts edgeHard false turns it off (measurements).
 pub const EDGE_HARD: bool = true;
+/// EDGE RULE DEPTH (ScoreCtx.edge_depth, ScoreOpts edgeDepth): how many cells from a wall the rule reaches. A pierce
+/// carries the worker on for the rest of that frame's step whatever is in the way (search.rs EXIT_P), and the step grows
+/// with the frame time: at top speed 0.58 world units (half a cell) at 1/172 s, 4.0 (3.6 cells) at Fast harvest's 1/25 s.
+/// With the one-cell rule on, a 2-minute search on his save at 1/25 s (8 Dec) still lost 5 of 17 workers, every one right
+/// after piercing a tile in the second row from the wall. So from EDGE_DEEP_DT (Fast harvest) the rule is EDGE_DEEP cells
+/// deep (the director's decision, 8 Dec: two cells, at Fast harvest only), otherwise one. A building on the wall cell
+/// behind does not help: the step ignores it.
+pub const EDGE_DEEP: i64 = 2;
+pub const EDGE_DEEP_DT: f64 = 0.039;
+
+/// The edge rule's depth at a frame time (None: no fixed frame time, one cell).
+pub fn edge_depth_for(frame_dt: Option<f64>) -> i64 {
+    if frame_dt.is_some_and(|d| d >= EDGE_DEEP_DT) {
+        EDGE_DEEP
+    } else {
+        1
+    }
+}
+
+/// How far the cell (x, y) is from a wall, along a row or a column: 1 for a wall-side cell, 2 for the next one in, ...;
+/// `max` + 1 when no wall is within `max` cells.
+pub fn wall_dist(tiles: &Tiles, x: i64, y: i64, max: i64) -> i64 {
+    for d in 1..=max {
+        if [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dy)| !tiles.contains(&tkey(x + dx * d, y + dy * d))) {
+            return d;
+        }
+    }
+    max + 1
+}
 
 /// Per building of l: a one-cell wood or stone tile, built or planned, that some worker of the town pierces (Pierce Wood /
 /// Pierce Stone; crew_pierces). Empty when nobody pierces (the edge rule then has nothing to keep).
@@ -146,11 +175,13 @@ pub(crate) fn crew_pierces(ctx: &ScoreCtx, l: &[Bld], launch: &Launch) -> (bool,
 /// How many of l's pierced one-cell slabs and trees (edge_pierced) stand on a wall-side cell: what the edge rule keeps at
 /// 0 (the search's log and result say it for the pick).
 pub fn edge_count(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch) -> usize {
+    edge_count_within(ctx, l, tiles, launch, 1)
+}
+
+/// ... within `depth` cells of a wall (edge_count: depth 1; the rule's own count: ScoreCtx.edge_depth).
+pub fn edge_count_within(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, depth: i64) -> usize {
     let marked = edge_pierced(ctx, l, launch);
-    l.iter()
-        .enumerate()
-        .filter(|(i, b)| marked.get(*i).copied().unwrap_or(false) && [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dy)| !tiles.contains(&tkey(b.x + dx, b.y + dy))))
-        .count()
+    l.iter().enumerate().filter(|(i, b)| marked.get(*i).copied().unwrap_or(false) && wall_dist(tiles, b.x, b.y, depth) <= depth).count()
 }
 /// region_into moves at most this many buildings off the spot it takes.
 pub const REGION_MAX_DISPLACED: usize = 8;
@@ -383,28 +414,35 @@ pub fn edge_safe(ctx: &ScoreCtx, l: &mut [Bld], tiles: &Tiles, launch: &Launch, 
         Some("kStone") => ps,
         _ => false,
     };
-    let edge = |b: &Bld| [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dy)| !tiles.contains(&tkey(b.x + dx, b.y + dy)));
+    // the rule's depth (ScoreCtx.edge_depth; 1: the wall-side cells, as before): the wall-side cells are cleared first, then
+    // the cells behind them, each pierced tile swapping with the nearest unpierced one-cell building farther from the wall
+    // than it stands, so a town short of those still gets its walls clear
+    let depth = ctx.edge_depth.max(1);
     let one = |b: &Bld| !b.planned && cells_of(gd, b).len() == 1;
-    let at_edge: Vec<usize> = (0..l.len()).filter(|&i| !keep.contains(&i) && one(&l[i]) && pierced(&l[i]) && edge(&l[i])).collect();
-    let mut inner: Vec<usize> = (0..l.len())
-        .filter(|&i| !keep.contains(&i) && one(&l[i]) && !edge(&l[i]) && !matches!(gd.roles(&l[i].ty).resource.as_deref(), Some("kWood") | Some("kStone")))
-        .collect();
     let mut moved = 0;
-    for i in at_edge {
-        let (x, y) = (l[i].x, l[i].y);
-        let Some(k) = (0..inner.len()).min_by_key(|&k| {
-            let b = &l[inner[k]];
-            ((b.x - x).abs() + (b.y - y).abs(), b.id)
-        }) else {
-            break;
-        };
-        let j = inner.swap_remove(k);
-        let (bx, by) = (l[j].x, l[j].y);
-        l[j].x = x;
-        l[j].y = y;
-        l[i].x = bx;
-        l[i].y = by;
-        moved += 1;
+    for d in 1..=depth {
+        let dist = |b: &Bld| wall_dist(tiles, b.x, b.y, depth);
+        let at_edge: Vec<usize> = (0..l.len()).filter(|&i| !keep.contains(&i) && one(&l[i]) && pierced(&l[i]) && dist(&l[i]) == d).collect();
+        // (the cells out of the rule's reach first: a swap with one inside it only moves the tile one row in)
+        let mut inner: Vec<usize> = (0..l.len())
+            .filter(|&i| !keep.contains(&i) && one(&l[i]) && dist(&l[i]) > d && !matches!(gd.roles(&l[i].ty).resource.as_deref(), Some("kWood") | Some("kStone")))
+            .collect();
+        for i in at_edge {
+            let (x, y) = (l[i].x, l[i].y);
+            let Some(k) = (0..inner.len()).min_by_key(|&k| {
+                let b = &l[inner[k]];
+                (dist(b) <= depth, (b.x - x).abs() + (b.y - y).abs(), b.id)
+            }) else {
+                break;
+            };
+            let j = inner.swap_remove(k);
+            let (bx, by) = (l[j].x, l[j].y);
+            l[j].x = x;
+            l[j].y = y;
+            l[i].x = bx;
+            l[i].y = by;
+            moved += 1;
+        }
     }
     moved
 }

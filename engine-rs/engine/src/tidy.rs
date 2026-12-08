@@ -310,6 +310,7 @@ pub fn run(
                 lock: lock.clone(),
                 // EDGE RULE (seeds::EDGE_HARD): the tidy keeps it like the search
                 edge_hard: if ctx.edge_hard && ctx.det() { crate::seeds::edge_pierced(ctx, l, &launch) } else { vec![] },
+                edge_depth: ctx.edge_depth,
                 focus: if focus_on { focus.clone() } else { vec![] },
                 pairs: if pairs_on() { s.pairs.clone() } else { vec![] },
                 trace: trace.clone(),

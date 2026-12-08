@@ -354,6 +354,9 @@ pub struct AnnealOpts {
     /// move that leaves more of them on wall-side cells than before it is undone before it is scored. Empty: off (the
     /// loop exactly as before).
     pub edge_hard: Vec<bool>,
+    /// EDGE RULE DEPTH (ScoreCtx.edge_depth): the rule counts the marked tiles within this many cells of a wall, and those
+    /// on the wall-side cells apart: neither count may rise. 1: the wall-side cells only.
+    pub edge_depth: i64,
     /// SHORT CLOCK FIRST (ScoreCtx.clock_scale; optimal, 7 Dec): a search whose scorer starts on a share of the harvest
     /// clock goes on on the game's own clock, from the short clock's best state, once this share of its budget is spent
     /// (Scorer::set_clock(1)). 0 (the default) or 1: no switch. Measured on his 7 Dec town (60,000 moves a seed): on
@@ -377,7 +380,7 @@ pub struct AnnealOpts {
 
 impl Default for AnnealOpts {
     fn default() -> Self {
-        AnnealOpts { seed: 1, iters: None, seconds: None, t0: 30.0, t1: 0.3, movable: None, progress_ms: 250.0, abort: None, tune: None, screen: None, keep_bests: 0, repair: None, keep_clean: 0, launch_rule: None, ruin: None, check_every: 0, draw_every: 0, draw_runs: 16, path_p: 0.0, compact_p: 0.0, fort: None, trade_p: 0.0 , exit_p: EXIT_P, held_p: HELD_P, edge_hard: vec![], clock_until: 0.0, lock: None, focus: vec![], trace: vec![], pairs: vec![]}
+        AnnealOpts { seed: 1, iters: None, seconds: None, t0: 30.0, t1: 0.3, movable: None, progress_ms: 250.0, abort: None, tune: None, screen: None, keep_bests: 0, repair: None, keep_clean: 0, launch_rule: None, ruin: None, check_every: 0, draw_every: 0, draw_runs: 16, path_p: 0.0, compact_p: 0.0, fort: None, trade_p: 0.0 , exit_p: EXIT_P, held_p: HELD_P, edge_hard: vec![], edge_depth: 1, clock_until: 0.0, lock: None, focus: vec![], trace: vec![], pairs: vec![]}
     }
 }
 
@@ -1647,12 +1650,21 @@ pub fn anneal<'s>(
             drop_(&mut owner, &cm, ai);
             drop_(&mut owner, &cm, bi);
         }
-        // EDGE RULE (seeds::EDGE_HARD): a move that leaves more pierced slabs or trees on wall-side cells than before is undone
+        // EDGE RULE (seeds::EDGE_HARD): a move that leaves more pierced slabs or trees on wall-side cells than before is undone;
+        // with a depth (edge_depth > 1: Fast harvest) also one that leaves more of them within that many cells of a wall
         if !opts.edge_hard.is_empty() {
-            let at_edge = |x: i64, y: i64| [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dy)| !tiles.contains(&tkey(x + dx, y + dy)));
-            let after = moved.iter().filter(|&&k| opts.edge_hard[k] && at_edge(cur[k].x, cur[k].y)).count();
-            let before = moved.iter().enumerate().filter(|&(j, &k)| opts.edge_hard[k] && at_edge(old[j].0, old[j].1)).count();
-            if after > before {
+            let depth = opts.edge_depth.max(1);
+            let (mut after, mut before, mut after1, mut before1) = (0, 0, 0, 0);
+            for (j, &k) in moved.iter().enumerate() {
+                if opts.edge_hard[k] {
+                    let (da, db) = (crate::seeds::wall_dist(tiles, cur[k].x, cur[k].y, depth), crate::seeds::wall_dist(tiles, old[j].0, old[j].1, depth));
+                    after += (da <= depth) as u32;
+                    before += (db <= depth) as u32;
+                    after1 += (da == 1) as u32;
+                    before1 += (db == 1) as u32;
+                }
+            }
+            if after > before || after1 > before1 {
                 edge_rejected += 1;
                 for &k in &moved {
                     lift(&mut owner, &cm, k);
@@ -1968,6 +1980,17 @@ mod tests {
             assert!(on.layout != l, "seed {seed}: the anneal moved nothing");
             eprintln!("seed {seed}: on the edge {n0} at the start, {} without the rule, {} with it ({} moves undone)",
                       on_edge(&off.layout), on_edge(&on.layout), on.edge_rejected);
+            // two cells deep (edge_depth 2): neither the wall-side count nor the count within two cells of a wall rises
+            let near = |x: &[crate::geometry::Bld]| x.iter().zip(&marked).filter(|(b, m)| **m && crate::seeds::wall_dist(&tiles, b.x, b.y, 2) <= 2).count();
+            let m0 = near(&l);
+            let deep = anneal(&gd, &l, &tiles, &l, &mut |_| Box::new(Toy),
+                              AnnealOpts { seed, iters: Some(3000), edge_hard: marked.clone(), edge_depth: 2, ..Default::default() }, &mut |_| {});
+            assert!(deep.edge_rejected >= on.edge_rejected.min(1), "seed {seed}: the two-cell rule undid nothing");
+            assert!(on_edge(&deep.layout) <= n0 && near(&deep.layout) <= m0, "seed {seed}: two cells deep, {} on the wall ({n0} at the start), {} within two cells ({m0})", on_edge(&deep.layout), near(&deep.layout));
+            for (lay, _, _) in &deep.bests {
+                assert!(on_edge(lay) <= n0 && near(lay) <= m0, "seed {seed}: a kept best of the two-cell rule has more near the wall than the start");
+            }
+            assert!(is_valid(&gd, &deep.layout, &tiles), "seed {seed}: the two-cell rule's undo left an invalid layout");
         }
     }
 

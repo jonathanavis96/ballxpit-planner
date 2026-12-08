@@ -89,6 +89,8 @@ pub struct ScoreOpts {
     pub strategy_seeds: Option<bool>,
     /// (JSON edgeHard) the edge rule in the search's moves (ScoreCtx.edge_hard); None: seeds::EDGE_HARD.
     pub edge_hard: Option<bool>,
+    /// (JSON edgeDepth) the edge rule's depth in cells (ScoreCtx.edge_depth); None: seeds::edge_depth_for the frame time.
+    pub edge_depth: Option<i64>,
     /// (JSON heldP) the share of trial moves that are held moves (search.rs HELD_P); None: HELD_P.
     pub held_p: Option<f64>,
     /// ... and gives its table this many ms (default seed_hook::TABLE_MS).
@@ -129,6 +131,7 @@ impl ScoreOpts {
         o.px_per_tile = g("pxPerTile").and_then(|x| x.as_f64());
         o.strategy_seeds = g("strategySeeds").and_then(|x| x.as_bool());
         o.edge_hard = g("edgeHard").and_then(|x| x.as_bool());
+        o.edge_depth = g("edgeDepth").and_then(|x| x.as_i64()).filter(|d| (1..=6).contains(d));
         o.held_p = g("heldP").and_then(|x| x.as_f64()).filter(|v| (0.0..=1.0).contains(v));
         o.strategy_table_ms = g("strategyTableMs").and_then(|x| x.as_f64());
         o.fps = g("fps").and_then(|x| x.as_f64()).filter(|v| v.is_finite() && *v > 0.0);
@@ -227,6 +230,9 @@ pub fn ctx_for(gd: Arc<GameData>, town: Arc<Town>, o: &ScoreOpts) -> ScoreCtx {
     ctx.pocket_guard = o.pocket_guard;
     ctx.wedge = o.wedge;
     ctx.walk_to_launch = o.walk_to_launch;
+    if let Some(d) = o.edge_depth {
+        ctx.edge_depth = d;
+    }
     if let Some(e) = o.edge_hard {
         ctx.edge_hard = e;
     }
@@ -1377,6 +1383,10 @@ pub fn search(
         if n > 0 || left > 0 {
             log(format!("edge-safe start: {n} pierced tiles moved off the town's edge, {left} left on it"));
         }
+        if ctx.edge_depth > 1 {
+            let near = crate::seeds::edge_count_within(&ctx, &l0, &tiles, &launch, ctx.edge_depth);
+            log(format!("edge-safe start, {} cells deep: {near} pierced tiles left within that of a wall", ctx.edge_depth));
+        }
     }
     // ruin and recreate: on the zoned, funnel and top-block seeds only (layout.py: on every seed it changed the old seeds'
     // random streams and town-1819 lost)
@@ -1509,6 +1519,7 @@ pub fn search(
                 held_p: if sctx.det() { so.held_p.unwrap_or(crate::search::HELD_P) } else { 0.0 },
                 // EDGE RULE (seeds::EDGE_HARD): with the edge-safe start, no move puts a pierced slab or tree back on the edge
                 edge_hard: if sctx.edge_hard && !hand && sctx.det() { crate::seeds::edge_pierced(sctx, &l0, &launch) } else { vec![] },
+                edge_depth: sctx.edge_depth,
                 clock_until: 0.0,
                 draw_every: crate::search::draw_every(sctx),
                 ..Default::default()
@@ -1544,7 +1555,9 @@ pub fn search(
         best = res.layout;
         launch_best = res.launch.unwrap_or(launch.clone());
         if sctx.edge_hard && sctx.det() {
-            log(format!("edge rule: {} trial moves undone; {} pierced slabs or trees on wall-side cells after the search", res.edge_rejected, crate::seeds::edge_count(&ctx, &best, &tiles, &launch_best)));
+            log(format!("edge rule: {} trial moves undone; {} pierced slabs or trees on wall-side cells after the search, {} within {} cells of a wall",
+                        res.edge_rejected, crate::seeds::edge_count(&ctx, &best, &tiles, &launch_best),
+                        crate::seeds::edge_count_within(&ctx, &best, &tiles, &launch_best, ctx.edge_depth), ctx.edge_depth));
         }
         iters = res.iters;
         ms = res.elapsed_ms;
@@ -1858,6 +1871,7 @@ pub fn search(
                     movable: Some(ids),
                     // EDGE RULE: a planned slab or tree is not moved onto a wall-side cell either
                     edge_hard: if ctx.edge_hard && ctx.det() { crate::seeds::edge_pierced(&ctx, &best, &launch_best) } else { vec![] },
+                    edge_depth: ctx.edge_depth,
                     iters: opts.plan_iters.filter(|x| *x > 0),
                     seconds: if opts.plan_iters.unwrap_or(0) > 0 {
                         None
@@ -2005,8 +2019,9 @@ pub fn search(
     // edge-safe start; the helper's searches.jsonl keeps it)
     if ctx.det() {
         let n = crate::seeds::edge_count(&ctx, &best, &tiles, &launch_best);
-        log(format!("edge rule: {}, {n} pierced slabs or trees on wall-side cells in the pick", if ctx.edge_hard { "on" } else { "off" }));
-        out.insert("edgeRule".into(), json!({"on": ctx.edge_hard, "onWall": n}));
+        let near = crate::seeds::edge_count_within(&ctx, &best, &tiles, &launch_best, ctx.edge_depth);
+        log(format!("edge rule: {}, {n} pierced slabs or trees on wall-side cells in the pick, {near} within {} cells of a wall", if ctx.edge_hard { "on" } else { "off" }, ctx.edge_depth));
+        out.insert("edgeRule".into(), json!({"on": ctx.edge_hard, "onWall": n, "depth": ctx.edge_depth, "near": near}));
     }
     if let Some(r) = restaffed {
         out.insert("restaff".into(), r); // the staffing and order climb on the pick (staffing::restaff)
@@ -2457,7 +2472,12 @@ mod mix_tests {
                 let left: usize = logs.iter().find(|l| l.starts_with("edge-safe start:")).and_then(|l| l.rsplit(", ").next()).and_then(|t| t.split(' ').next()).and_then(|t| t.parse().ok()).unwrap_or(0);
                 let on_wall = crate::seeds::edge_count(&ctx, &r.buildings, &st.tiles, &ctx.launch);
                 assert!(on_wall <= left, "{save} search {k} ({:?}): {on_wall} pierced slabs or trees on wall-side cells, the start left {left}; {logs:?}", r.result["seedOrigin"]);
-                assert_eq!(r.result["edgeRule"], json!({"on": true, "onWall": on_wall}), "{save} search {k}");
+                // Fast harvest's frame time: the rule is two cells deep, and the pick has no more within two cells of a wall
+                // than its start left there
+                let near_left: usize = logs.iter().find(|l| l.starts_with("edge-safe start, 2 cells deep:")).and_then(|l| l.split(": ").nth(1)).and_then(|t| t.split(' ').next()).and_then(|t| t.parse().ok()).expect("no line for the two-cell start");
+                let near = crate::seeds::edge_count_within(&ctx, &r.buildings, &st.tiles, &ctx.launch, 2);
+                assert!(near <= near_left, "{save} search {k}: {near} pierced slabs or trees within two cells of a wall, the start left {near_left}; {logs:?}");
+                assert_eq!(r.result["edgeRule"], json!({"on": true, "onWall": on_wall, "depth": 2, "near": near}), "{save} search {k}");
                 if enough {
                     assert_eq!(on_wall, 0, "{save} search {k} ({:?}): a town with wheat enough for its walls keeps {on_wall} on them; {logs:?}", r.result["seedOrigin"]);
                     clean_picks += 1;
@@ -2470,7 +2490,11 @@ mod mix_tests {
         assert!(left_cases > 0, "the 5 Dec town's start left nothing on the wall (that case is not tested)");
         let sp = root.join("data/fixtures/harvests/n-20261208-0457/before.json");
         let town = Arc::new(Town::from_value(serde_json::from_str(&std::fs::read_to_string(&sp).unwrap()).unwrap()).unwrap());
-        assert!(!ctx_for(gd.clone(), town, &ScoreOpts { edge_hard: Some(false), ..so.clone() }).edge_hard, "edgeHard false is not read");
+        assert!(!ctx_for(gd.clone(), town.clone(), &ScoreOpts { edge_hard: Some(false), ..so.clone() }).edge_hard, "edgeHard false is not read");
+        // the depth follows the frame time: two cells at Fast harvest's 1/25 s, one at 1/172 s; edgeDepth sets it
+        assert_eq!(ctx_for(gd.clone(), town.clone(), &so).edge_depth, 2);
+        assert_eq!(ctx_for(gd.clone(), town.clone(), &ScoreOpts { frame_dt: Some(0.005813952535390854), ..so.clone() }).edge_depth, 1);
+        assert_eq!(ctx_for(gd.clone(), town, &ScoreOpts { edge_depth: Some(1), ..so.clone() }).edge_depth, 1);
     }
 
     /// The screen of a search's bests (screen_bests, layout.py screen_seeds): in helper aim the search with it offers a
