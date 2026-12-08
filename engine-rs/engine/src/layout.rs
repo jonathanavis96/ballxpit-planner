@@ -1346,6 +1346,9 @@ pub fn search(
             None
         }
     };
+    // THE TIDY PASS (tidy.rs) after the pick: helper aim (one exact run) only, as layout.py's final pick
+    let tidy_on = sim && ctx.det() && !hand && !opts.check_only;
+    let mut tidy_reserved = 0.0f64;
     let mut best: Vec<Bld>;
     let mut launch_best = launch.clone();
     let mut iters = 0u64;
@@ -1396,6 +1399,11 @@ pub fn search(
             // the screen and the site swap after it come out of the search's time too (their shares of the wall time)
             tail_s = check_s * WALL_CHECK_SLACK;
             seconds = Some(anneal_seconds(wall - elapsed_s() - wall * post_share(opts), check_s));
+            if tidy_on {
+                // the tidy pass after the pick gets its share of the search's own time (tidy.rs WALL_SHARE)
+                tidy_reserved = seconds.unwrap_or(0.0) * crate::tidy::WALL_SHARE;
+                seconds = seconds.map(|x| x * (1.0 - crate::tidy::WALL_SHARE));
+            }
         }
         let res = anneal(
             &gd,
@@ -1628,7 +1636,8 @@ pub fn search(
             } else if let Some(w) = opts.wall_seconds {
                 // the page ends a search this long past its time at the earliest (local.ts overdueMs: 5 s): the climb
                 // keeps well inside it (layout.py's RESTAFF_MIN of 10 s has no such watchdog; a climb takes 0.1-0.3 s)
-                (w - elapsed_s()).clamp(crate::staffing::RESTAFF_WALL_MIN, crate::staffing::RESTAFF_SECONDS)
+                // (the tidy pass's reserve after it is not the climb's to spend)
+                (w - elapsed_s() - tidy_reserved).clamp(crate::staffing::RESTAFF_WALL_MIN, crate::staffing::RESTAFF_SECONDS)
             } else {
                 crate::staffing::RESTAFF_SECONDS
             };
@@ -1672,6 +1681,70 @@ pub fn search(
                                     "totalSeconds": (crate::search::now_ms() - tr) / 1000.0}));
         }
     }
+    // THE TIDY PASS (tidy.rs; layout.py's final pick runs the same code through `bxp tidy`): from the pick at its launch,
+    // the stranded harvesters, the tiles nothing reaches and their partners move; a result is kept only when its one exact
+    // run (keep::assess pick) is strictly higher, it keeps every rule the pick keeps and reaches no fewer sites or unlocks
+    let mut tidied: Option<Value> = None;
+    let stopped = opts.abort.as_ref().is_some_and(|a| a.load(std::sync::atomic::Ordering::Relaxed));
+    if tidy_on && !stopped {
+        if let Some((ca, ba)) = kept.as_mut() {
+            let tt = crate::search::now_ms();
+            let k = crate::keep::keep_current(ca, ba);
+            let pa = if k { ca } else { ba };
+            let tctx = ctx_for(gd.clone(), town.clone(), &ScoreOpts { launch: Some(launch_best.clone()), ..so.clone() });
+            let n_seeds = if opts.wall_seconds.is_some() { crate::tidy::WALL_SEEDS } else { crate::tidy::SEEDS };
+            *tctx.staff.borrow_mut() = ctx.staff.borrow().clone();
+            // with a wall time: the share kept for it out of the search's seconds, never past what is left of the wall
+            // time less half a second for judging the results
+            let secs = opts.wall_seconds.map(|w| (tidy_reserved.min(w - elapsed_s() - 0.5) / n_seeds as f64).max(0.05));
+            let seeds: Vec<u32> = (0..n_seeds).map(|i| crate::tidy::SEED0 + i).collect();
+            let (st, runs, tried) = crate::tidy::run(&gd, &tctx, &best, &tiles, &base, screen_of(&tctx, so.screen_z), crate::tidy::ITERS,
+                                              &seeds, secs, opts.abort.clone(), pick_lock.clone());
+            let before = crate::tidy::text(&gd, &best, &st);
+            // the layout the tidy started from, [[id, x, y, rot]] (layout.py --assess runs the same tidy on it)
+            let start_pos: Vec<Value> = best.iter().map(|b| json!([b.id, b.x, b.y, b.rot])).collect();
+            log(format!("tidy: {before}"));
+            let mut won: Option<(Vec<Bld>, crate::keep::Assess, u32, usize)> = None;
+            for r in &runs {
+                let a = crate::keep::assess(&ctx, &r.layout, &tiles, &base, &launch_best);
+                let bar = won.as_ref().map(|w| &w.1).unwrap_or(pa);
+                // (the pick's wedge lock holds on the tidied layout too, #359)
+                let holds = pick_lock.as_ref().is_none_or(|k| wedge_holds(&ctx, &r.layout, &tiles, &launch_best, k));
+                if holds && a.ok() >= pa.ok() && a.pick > bar.pick + 1e-9 && (a.unreached, a.unlock_open) <= (pa.unreached, pa.unlock_open) {
+                    won = Some((r.layout.clone(), a, r.seed, r.moved));
+                }
+                log(format!("  tidy seed {}: {} buildings moved, score {:.1}", r.seed, r.moved, r.score));
+            }
+            let from = pa.pick;
+            if let Some((l2, a2, seed, moved)) = won {
+                log(format!("tidy kept: seed {seed}, {moved} buildings moved: {} (was {})", a2.text(), pa.text()));
+                best = l2;
+                *pa = a2;
+                pick_rank = Some(pa.rank());
+                main_score = total_score(&ctx, &best, &tiles, &base, &launch_best).0;
+                tidied = Some(json!({"kept": true, "seed": seed, "moved": moved, "from": from, "to": pa.pick, "stranded": crate::tidy::text(&gd, &best, &crate::tidy::stranded(&ctx, &best, &tiles, &launch_best)),
+                                     "before": before, "runs": runs.len(), "searches": tried.searches, "moves": tried.moves,
+                                     "seconds": (crate::search::now_ms() - tt) / 1000.0, "start": start_pos}));
+            } else {
+                tidied = Some(json!({"kept": false, "from": from, "before": before, "runs": runs.len(), "searches": tried.searches, "moves": tried.moves,
+                                     "seconds": (crate::search::now_ms() - tt) / 1000.0}));
+            }
+        }
+    }
+    // the fault report of the pick (tidy.rs faults_json; layout.py fault_check (1) and (2)): what stays stranded and why
+    let faults: Option<Value> = if tidy_on && kept.is_some() {
+        let st = crate::tidy::stranded(&ctx, &best, &tiles, &launch_best);
+        let why = match &tidied {
+            Some(t) if t["moves"].as_u64().unwrap_or(0) > 0 => format!(
+                "the tidy pass tried {} moves of them in {} searches and kept {}; no other layout it found scored higher",
+                t["moves"], t["searches"], if t["kept"].as_bool().unwrap_or(false) { "the best" } else { "none" }),
+            Some(_) => "the tidy pass had no time left for them".to_string(),
+            None => "the tidy pass did not run".to_string(),
+        };
+        Some(crate::tidy::faults_json(&gd, &best, &st, &why))
+    } else {
+        None
+    };
     if plan && !opts.check_only {
         let mut nid = 2100;
         for t in &late {
@@ -1827,6 +1900,12 @@ pub fn search(
     out.insert("score".into(), sc);
     if let Some(o) = seed_origin {
         out.insert("seedOrigin".into(), json!(o));
+    }
+    if let Some(t) = tidied {
+        out.insert("tidy".into(), t); // the tidy pass on the pick (tidy.rs)
+    }
+    if let Some(f) = faults {
+        out.insert("faults".into(), f); // what the pick leaves stranded, and why (tidy.rs faults_json)
     }
     if let Some(r) = restaffed {
         out.insert("restaff".into(), r); // the staffing and order climb on the pick (staffing::restaff)

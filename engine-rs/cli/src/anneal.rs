@@ -55,7 +55,7 @@ use std::time::Instant;
 /// opts frame_dt, a fixed frame time (ScoreCtx.frame_dt). one_run: opts deterministic in the game's f32, and `bxp rescore`.
 pub(crate) fn cmd_caps() -> i32 {
     println!("{}", json!({"protocol": PROTOCOL, "rules": RULES, "multi_seed": true, "strategy_seeds": seed_hook::AVAILABLE, "named_seeds": seed_hook::AVAILABLE, "named_variant": seed_hook::AVAILABLE,
-        "frame_rate": true, "frame_dt": true, "one_run": true, "sim": 2, "zone_seeds": seed_hook::AVAILABLE, "funnel_seeds": seed_hook::AVAILABLE, "topfree_seeds": seed_hook::AVAILABLE, "launch_stock": true, "ruin": true, "path_moves": true, "compact_moves": true, "trade_moves": true, "exit_moves": true, "clock_scale": true, "clock_until": true, "bp_until": true,"rescore_red": true, "pocket": true, "lock_wedge": true, "ruin_kinds": bxp_engine::onesearch::ruin_kind_names(), "edge_safe": true, "tick_in_flight": true, "seed_temp": true, "preview": 1, "fort_move": true, "web_search": 1, "pick": 1, "one_search": 1,
+        "frame_rate": true, "frame_dt": true, "one_run": true, "sim": 2, "zone_seeds": seed_hook::AVAILABLE, "funnel_seeds": seed_hook::AVAILABLE, "topfree_seeds": seed_hook::AVAILABLE, "launch_stock": true, "ruin": true, "path_moves": true, "compact_moves": true, "trade_moves": true, "exit_moves": true, "clock_scale": true, "clock_until": true, "bp_until": true,"rescore_red": true, "pocket": true, "lock_wedge": true, "ruin_kinds": bxp_engine::onesearch::ruin_kind_names(), "edge_safe": true, "tick_in_flight": true, "seed_temp": true, "tidy": 1, "preview": 1, "fort_move": true, "web_search": 1, "pick": 1, "one_search": 1,
         "plan_tick_phase": bxp_engine::harvest::plan_tick_phase()}));
     0
 }
@@ -680,11 +680,60 @@ fn run_restaff(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value) -> Value {
     json!({"launch": launch_json(&Some(r.launch)), "check": r.check, "from": r.from, "rounds": r.rounds, "evals": r.evals, "seconds": r.seconds})
 }
 
+/// The request's `tidy` (tidy.rs, the same code layout::search runs after its pick): from `start` at `launch` (kept: no
+/// launch moves), the tidy searches of `tidy_seeds` (default tidy::SEED0..+SEEDS), `iters` moves each (default
+/// tidy::ITERS), `jobs` at a time. The result: {"stranded" (the start's report), "results": [{seed, layout ([[x, y, rot]]
+/// in the start's order), score, moved}] of the searches that changed the layout, best score first}.
+fn run_tidy(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value) -> Value {
+    use bxp_engine::sim::full_launch;
+    use bxp_engine::tidy;
+    let launch = full_launch(town, &launch_of(&rq["launch"]));
+    let start = blds_of(&rq["start"]);
+    let base = blds_of(&rq["base"]);
+    let tiles: Tiles = rq["tiles"].as_array().unwrap().iter().map(|t| tkey(t[0].as_i64().unwrap(), t[1].as_i64().unwrap())).collect();
+    let iters = rq["iters"].as_u64().filter(|x| *x > 0).unwrap_or(tidy::ITERS);
+    let seeds: Vec<u32> = match rq.get("tidy_seeds").and_then(|v| v.as_array()) {
+        Some(a) => a.iter().map(|x| x.as_u64().unwrap() as u32).collect(),
+        None => (0..tidy::SEEDS).map(|i| tidy::SEED0 + i).collect(),
+    };
+    let jobs = (rq["jobs"].as_u64().unwrap_or(1) as usize).clamp(1, seeds.len().max(1));
+    let screen_z = rq["opts"].get("screen_z").and_then(|x| x.as_f64());
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(jobs).build().unwrap();
+    // one search per task, each on its own scoring context: the same result on 1 thread or many
+    let mut runs: Vec<tidy::TidyRun> = pool.install(|| {
+        seeds
+            .par_iter()
+            .with_max_len(1)
+            .flat_map_iter(|&sd| {
+                let ctx = ctx_of(gd, town, rq, &rq["opts"], &launch);
+                tidy::run(gd, &ctx, &start, &tiles, &base, lay::screen_of(&ctx, screen_z), iters, &[sd], None, None, None).1
+            })
+            .collect()
+    });
+    runs.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal).then(a.seed.cmp(&b.seed)));
+    let ctx = ctx_of(gd, town, rq, &rq["opts"], &launch);
+    let st = tidy::stranded(&ctx, &start, &tiles, &launch);
+    let ran = !seeds.is_empty();
+    json!({"stranded": tidy::text(gd, &start, &st),
+           "movable": tidy::movable(gd, &start, &st),
+           "faults": tidy::faults_json(gd, &start, &st, if ran { "before the tidy pass" } else { "the tidy pass did not run" }),
+           "results": runs.iter().map(|r| {
+               let s2 = tidy::stranded(&ctx, &r.layout, &tiles, &launch);
+               json!({"seed": r.seed, "layout": pos_json(&r.layout), "score": r.score, "moved": r.moved,
+                      "stranded": tidy::text(gd, &r.layout, &s2),
+                      "faults": tidy::faults_json(gd, &r.layout, &s2, "after this tidy search")})
+           }).collect::<Vec<_>>()})
+}
+
 /// `bxp anneal --request FILE [--out FILE]` (see the module comment).
 pub(crate) fn cmd_anneal(args: &[String]) -> i32 {
     let gd = game_data();
     let rq = read_json(opt(args, "--request").expect("--request FILE"));
     let town = Arc::new(Town::from_value(read_json(rq["save"].as_str().unwrap())).unwrap());
+    if rq["tidy"].as_bool().unwrap_or(false) {
+        println!("{}", json!({"ev": "tidy", "result": run_tidy(&gd, &town, &rq)}));
+        return 0;
+    }
     if rq["restaff"].as_bool().unwrap_or(false) {
         println!("{}", json!({"ev": "restaff", "result": run_restaff(&gd, &town, &rq)}));
         return 0;

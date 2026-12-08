@@ -208,6 +208,8 @@ interface SearchReply extends StaffPlan {
   layout: Layout; planned: PlannedBuilding[]; total: number; iters: number; movesPerSec: number;
   launch?: SearchResult['launch']; launchExact?: SearchResult['launchExact']; aim?: SearchResult['aim'];
   staff?: Record<number, string>; rank?: [number, number, number]; origin?: string; leaves?: Leaves; aborted: boolean;
+  /** engine-rs tidy.rs faults_json: what the layout leaves stranded after the tidy pass, and why ('none': nothing) */
+  faults?: string;
   /** the mean of its next harvests' one exact runs (helper aim at the coming harvest's stock): the pick's near-tie break (engine keep::pick_json) */
   nextMean?: number;
 }
@@ -522,7 +524,7 @@ export const engine: AppEngine = {
         layout: r.layout, planned: plannedOut, evaluation, iters, movesPerSec: iters ? Math.round(iters / secs) : 0,
         launch: r.launch, launchExact: r.launchExact, aim: r.aim, ...staffPlanOf(r),
         searches: runs.map((x) => ({ seed: x.seed, best: x.r.total, iters: x.r.iters, engine: 'rust' as const, origin: x.r.origin })),
-        timing: { budgetMs, elapsedMs, startupMs, searchMs, finishMs: elapsedMs - searchMs }, hand, where, leaves: r.leaves,
+        timing: { budgetMs, elapsedMs, startupMs, searchMs, finishMs: elapsedMs - searchMs }, hand, where, leaves: r.leaves, faults: r.faults,
       } satisfies SearchResult;
     } catch (e) {
       // Stop, or a worker that failed on its own: the best layout found until then is kept all the same

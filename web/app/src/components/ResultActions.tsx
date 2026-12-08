@@ -15,6 +15,7 @@ export function ResultActions({ prop }: { prop: SearchResult }) {
   return (
     <div class="result-actions">
       {leaves ? <p class="warn" role="note">{leaves}</p> : null}
+      {prop.faults && prop.faults !== 'none' ? <p class="muted" role="note">Left as it is: {prop.faults}</p> : null}
       {helper ? (
         <button type="button" data-track="send_and_harvest" class="btn btn-primary btn-l" onClick={() => apply('harvest')}><UIIcon name="harvest" /> Send to game and harvest</button>
       ) : (
