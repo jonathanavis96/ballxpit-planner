@@ -830,6 +830,9 @@ pub struct WedgeLock {
     pub limit_all: f64,
     /// what the lock holds, for the log
     pub what: String,
+    /// A gap wedge's rows faced from the slot's foot up, one unbroken stretch (gap_lock; 0 for the Well's lock). Not
+    /// `fixed.len()`: that counts buildings, and the wedge's walls with them (add_walls).
+    pub stretch: usize,
 }
 
 /// How much slower than the locked start the first worker may get (WedgeLock.limit).
@@ -844,7 +847,7 @@ pub fn wedge_crew_max(n: usize) -> f64 {
 
 impl WedgeLock {
     fn new(fixed: Vec<usize>, x0: f64, dx: f64, nx: usize, d0: f64, dd: f64, nd: usize) -> WedgeLock {
-        WedgeLock { fixed, x0, dx, nx, d0, dd, nd, ok: vec![false; nx * nd], limit: POCKET_T100, limit_all: POCKET_T100, what: String::new() }
+        WedgeLock { fixed, x0, dx, nx, d0, dd, nd, ok: vec![false; nx * nd], limit: POCKET_T100, limit_all: POCKET_T100, what: String::new(), stretch: 0 }
     }
     fn cell(&self, l: &Launch) -> Option<usize> {
         let deg = crate::fdlibm::atan2(l.aim[1], l.aim[0]).to_degrees();
@@ -926,6 +929,12 @@ impl WedgeLock {
     /// Scan the grid (pocket_rows, the first worker for POCKET_T100) and keep the fast patch joined to the start's launch
     /// (or to the fastest cell when the launch is not on a fast one). Returns the launch to start from; None: no fast cell.
     fn scan(&mut self, ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch) -> Option<Launch> {
+        self.scan_pick(ctx, l, tiles, launch, 1, &mut |_| true)
+    }
+    /// scan, the start being the first of up to `tries` fast cells (the start's launch's own, then the fastest first)
+    /// that `pick` takes (gap_lock: the whole crew at top speed in time; the fastest cell for the first worker alone
+    /// is often not one the crew behind it leaves fast). None: no fast cell, or none of them taken.
+    fn scan_pick(&mut self, ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, tries: usize, pick: &mut dyn FnMut(&Launch) -> bool) -> Option<Launch> {
         let (nx, nd) = (self.nx, self.nd);
         let (lo, hi) = crate::sim::launch_range(tiles);
         let xs: Vec<f64> = (0..nx).map(|k| self.x0 + k as f64 * self.dx).filter(|x| *x >= lo && *x <= hi).collect();
@@ -944,7 +953,16 @@ impl WedgeLock {
                 t[k] = r.t100;
             }
         }
-        let start = self.cell(launch).filter(|&k| fast[k]).or_else(|| (0..nx * nd).filter(|&k| fast[k]).min_by(|&a, &b| t[a].partial_cmp(&t[b]).unwrap()))?;
+        let mut order: Vec<usize> = (0..nx * nd).filter(|&k| fast[k]).collect();
+        order.sort_by(|&a, &b| t[a].partial_cmp(&t[b]).unwrap());
+        if let Some(k) = self.cell(launch).filter(|&k| fast[k]) {
+            order.retain(|&q| q != k);
+            order.insert(0, k);
+        }
+        let start = order.into_iter().take(tries.max(1)).find(|&k| {
+            let (x, aim) = self.at(k);
+            pick(&Launch { x, aim, order: launch.order.clone(), staff: launch.staff.clone() })
+        })?;
         let mut todo = vec![start];
         self.ok[start] = true;
         while let Some(k) = todo.pop() {
@@ -961,14 +979,11 @@ impl WedgeLock {
             }
         }
         // the start's launch only when it is one of the scan's own (pocket_start's are), else that cell's launch exactly
-        let k0 = if self.allows(launch) { None } else { self.cell(launch).filter(|&k| self.ok[k]).or(Some(start)) };
-        Some(match k0 {
-            None => launch.clone(),
-            Some(k) => {
-                let (x, aim) = self.at(k);
-                Launch { x, aim, order: launch.order.clone(), staff: launch.staff.clone() }
-            }
-        })
+        if self.cell(launch) == Some(start) && self.allows(launch) {
+            return Some(launch.clone());
+        }
+        let (x, aim) = self.at(start);
+        Some(Launch { x, aim, order: launch.order.clone(), staff: launch.staff.clone() })
     }
     /// The wedge's walls joined to `fixed`: the buildings the crew bounces on while it speeds up from `launch`
     /// (layout::wedge_walls), most hit first, until WALL_SHARE of those bounces are covered (at most WALL_MAX).
@@ -1019,7 +1034,10 @@ pub fn wedge_lock(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch) -> 
 /// for each slot column (gap_columns), the square buildings facing the slot from the bottom row up (the unbroken stretch a
 /// worker climbs) are fixed and the launch is held on the entries into the slot's foot (wedge::entry_launches' range: x
 /// every 0.02 tile over the entries found, aims 92-130 every degree). The slot whose fast patch is largest is kept.
-/// None: no one-run scoring, no slot, no square building at its foot, or no launch into it reaches top speed.
+/// The launch to start from is the first of the GAP_CREW_TRIES fastest whose whole crew is at top speed in time
+/// (crew_in_time): 8 Dec, on town-1741 and town-1819 the first worker's fastest launch lost a worker behind it and the
+/// town got no lock, with launches beside it that every worker left at top speed.
+/// None: no one-run scoring, no slot, no square building at its foot, or no launch into it gets the crew to top speed.
 pub fn gap_lock(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch) -> Option<(WedgeLock, Launch)> {
     use crate::harvest::Kind as HK;
     if !ctx.det() {
@@ -1034,9 +1052,11 @@ pub fn gap_lock(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch) -> Op
     let mut best: Option<(WedgeLock, Launch)> = None;
     for sx in gap_columns(tiles) {
         let mut fixed: Vec<usize> = Vec::new();
+        let mut stretch = 0;
         for y in y0.. {
             match field.cells.get(&tkey(sx, y)).copied().filter(|&s| s >= 0).map(|s| s as usize) {
                 Some(i) if matches!(field.kind[i], Some(HK::Sq)) && !l[i].planned => {
+                    stretch += 1;
                     if !fixed.contains(&i) {
                         fixed.push(i);
                     }
@@ -1052,11 +1072,14 @@ pub fn gap_lock(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch) -> Op
         let dx = 0.02 * TILE;
         let nx = (((xb - xa) / dx).round() as usize + 1).min(200);
         let mut lk = WedgeLock::new(fixed, xa, dx, nx, 92.0, 1.0, 39);
-        let Some(ln) = lk.scan(ctx, l, tiles, &ln0) else { continue };
+        lk.stretch = stretch;
+        // the start: a launch the WHOLE crew leaves at top speed (lock_checked's own test), not the first worker's fastest
+        let mut crew = |ln: &Launch| crew_in_time(&crate::layout::crew_t100(ctx, l, tiles, ln, 20.0, usize::MAX));
+        let Some(ln) = lk.scan_pick(ctx, l, tiles, &ln0, GAP_CREW_TRIES, &mut crew) else { continue };
         lk.add_walls(ctx, l, tiles, &ln);
         if best.as_ref().is_none_or(|b| lk.count() > b.0.count()) {
             lk.what = format!(
-                "the gap wedge at column {sx} locked: {} square building(s) facing the slot fixed, the launch on its entries ({} launches of the scan)",
+                "the gap wedge at column {sx} locked: {stretch} row(s) faced from the slot's foot, {} building(s) fixed with the wedge's walls, the launch on its entries ({} launches of the scan)",
                 lk.fixed.len(),
                 lk.count()
             );
@@ -1065,6 +1088,9 @@ pub fn gap_lock(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch) -> Op
     }
     best
 }
+
+/// Fast launches of a gap wedge's scan gap_lock flies with the whole crew to find its start.
+pub const GAP_CREW_TRIES: usize = 8;
 
 /// The search's wedge lock for a start (WEDGE LOCK, onesearch::LOCK_WEDGE): with a Wishing Well, the Well's wedge (the
 /// start's own when the Well already stands in the bottom row with a fast wedge, else the wedge pocket start's); else, in
@@ -1084,7 +1110,13 @@ pub fn lock_any(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch) -> Op
         let (k, ln) = wedge_lock(ctx, &l2, tiles, &ln2)?;
         return lock_checked(ctx, tiles, (l2, ln, k, Some(w)));
     }
-    lock_checked(ctx, tiles, gap_lock_any(ctx, l, tiles, launch)?)
+    gap_lock_any(ctx, l, tiles, launch)
+}
+
+/// A crew's times to top speed (crew_t100, in launch order) are a wedge's: the first worker and every other there, the
+/// last within wedge_crew_max.
+fn crew_in_time(each: &[f64]) -> bool {
+    !each.is_empty() && each.iter().all(|t| *t >= 0.0) && each.iter().cloned().fold(0.0, f64::max) <= wedge_crew_max(each.len())
 }
 
 /// A lock's limits from its start, the whole crew flying 20 s from the lock's launch: None unless the first worker AND
@@ -1094,7 +1126,7 @@ fn lock_checked(ctx: &ScoreCtx, tiles: &Tiles, c: (Vec<Bld>, Launch, WedgeLock, 
     let each = crate::layout::crew_t100(ctx, &l2, tiles, &ln, 20.0, usize::MAX);
     let t0 = each.first().copied().unwrap_or(-1.0);
     let all = each.iter().cloned().fold(0.0, f64::max);
-    if t0 < 0.0 || each.iter().any(|t| *t < 0.0) || all > wedge_crew_max(each.len()) {
+    if !crew_in_time(&each) {
         return None;
     }
     k.limit = POCKET_T100.max(t0 + WEDGE_SLACK);
@@ -1108,22 +1140,106 @@ fn lock_checked(ctx: &ScoreCtx, tiles: &Tiles, c: (Vec<Bld>, Launch, WedgeLock, 
     Some((l2, ln, k, what))
 }
 
-/// The gap wedge of a town without a Wishing Well (lock_any): the start's own stretch, else the slot column filled.
+/// The gap wedge of a town without a Wishing Well (lock_any), checked (lock_checked): the start's own stretch when it
+/// faces 6 rows or more, else the slot column filled (gap_fill), else the start's own shorter stretch; the first of
+/// them whose whole crew leaves the wedge at top speed.
+/// 8 Dec: the 6 was counted on `fixed`, which holds the wedge's walls too (add_walls), so a start with 2-3 faced rows
+/// and a few walls was taken as it stood: town-1448's 3 rows (the crew at top speed by 15.6 s, over the lock's limit)
+/// gave no lock at all, with the filled column's crew there by 3.5 s; town-0230 was locked on its 2 rows (first worker
+/// 6.7 s, the crew 8.4 s) instead of the filled column (1.0 s, 3.2 s). And only the first candidate was checked.
 fn gap_lock_any(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch) -> Option<(Vec<Bld>, Launch, WedgeLock, Option<String>)> {
-    if let Some((k, ln)) = gap_lock(ctx, l, tiles, launch) {
-        if k.fixed.len() >= 6 {
-            return Some((l.to_vec(), ln, k, None));
+    let own = gap_lock(ctx, l, tiles, launch);
+    if let Some((k, ln)) = own.clone().filter(|c| c.0.stretch >= 6) {
+        if let Some(c) = lock_checked(ctx, tiles, (l.to_vec(), ln, k, None)) {
+            return Some(c);
         }
     }
     let ln0 = crate::sim::full_launch(&ctx.town, launch);
     for sx in gap_columns(tiles) {
         if let Some(l2) = gap_fill(ctx, l, tiles, &ln0, sx) {
             if let Some((k, ln)) = gap_lock(ctx, &l2, tiles, launch) {
-                return Some((l2, ln, k, Some(format!("the slot column {sx} filled with square buildings"))));
+                if let Some(c) = lock_checked(ctx, tiles, (l2, ln, k, Some(format!("slot column {sx} filled with square buildings")))) {
+                    return Some(c);
+                }
             }
         }
     }
-    gap_lock(ctx, l, tiles, launch).map(|(k, ln)| (l.to_vec(), ln, k, None))
+    let (k, ln) = own.filter(|c| c.0.stretch < 6)?;
+    lock_checked(ctx, tiles, (l.to_vec(), ln, k, None))
+}
+
+/// GAP REPORT (`bxp pocketscan --gaps`; brogap, 8 Dec): what the gap wedge's lock sees in a town, slot column by slot
+/// column, on the layout as it stands and on gap_fill's: the cells beside the slot from the foot up (the occupant and
+/// whether it has a square face there), the faced stretch, the launches of the lock's own grid (gap_lock: x every 0.02
+/// tile over the entries, aims 92-130 every degree) whose first worker reaches top speed within POCKET_T100 flying
+/// alone, and for the `top` fastest of them the whole crew's times (crew_t100, 20 s). Nothing is searched or changed.
+pub fn gap_report(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, top: usize) -> serde_json::Value {
+    use crate::harvest::Kind as HK;
+    use serde_json::json;
+    let gd = &*ctx.gd;
+    let Some(y0) = tiles.iter().map(|&k| ty(k)).min() else { return json!({"columns": []}) };
+    let ln0 = crate::sim::full_launch(&ctx.town, launch);
+    let mut cols = Vec::new();
+    for sx in gap_columns(tiles) {
+        let mut lays: Vec<(String, Vec<Bld>)> = vec![("as it stands".to_string(), l.to_vec())];
+        if let Some(l2) = gap_fill_cells(ctx, l, tiles, &ln0, sx) {
+            lays.push(("slot column filled with one-cell buildings (gap_fill)".to_string(), l2));
+        } else if let Some(l2) = gap_fill_pieces(ctx, l, tiles, &ln0, sx) {
+            lays.push(("slot column filled with box buildings of any size (gap_fill)".to_string(), l2));
+        }
+        let mut out = Vec::new();
+        for (what, l) in &lays {
+            let stage: Vec<bool> = l.iter().map(|b| !b.planned).collect();
+            let field = crate::harvest::Field::new(gd, l, tiles, &ctx.town_of(&ln0), Some(stage), &ctx.field_opts_of(&ln0));
+            let mut cells = Vec::new();
+            let (mut stretch, mut open) = (0, true);
+            for y in y0..y0 + GAP_FILL_ROWS {
+                if !tiles.contains(&tkey(sx, y)) {
+                    break;
+                }
+                let occ = l.iter().position(|b| !b.planned && cells_of(gd, b).contains(&(sx, y)));
+                let shape = field.cells.get(&tkey(sx, y)).copied().filter(|&s| s >= 0).map(|s| s as usize);
+                let face = match shape.map(|i| &field.kind[i]) {
+                    Some(Some(HK::Sq)) => "square",
+                    Some(Some(HK::Circ)) => "circle",
+                    Some(Some(HK::Wheat)) => "wheat (no face)",
+                    Some(None) => "no collider",
+                    None => "nothing to bounce on",
+                };
+                open = open && face == "square";
+                stretch += open as i64;
+                cells.push(json!({"y": y, "building": occ.map(|o| gd.name_of(&l[o].ty)), "id": occ.map(|o| l[o].id), "cells": occ.map(|o| cells_of(gd, &l[o]).len()), "face": face}));
+            }
+            let ents = crate::wedge::entry_launches(&field, tiles, crate::sim::aim_launch_range(ctx, tiles));
+            let xs: Vec<f64> = ents.iter().map(|e| e.0).filter(|x| (x / TILE - sx as f64).abs() <= 1.5).collect();
+            let mut scan = json!(null);
+            if !xs.is_empty() {
+                let (xa, xb) = (xs.iter().cloned().fold(f64::INFINITY, f64::min), xs.iter().cloned().fold(f64::NEG_INFINITY, f64::max));
+                let dx = 0.02 * TILE;
+                let nx = (((xb - xa) / dx).round() as usize + 1).min(200);
+                let (lo, hi) = crate::sim::launch_range(tiles);
+                let gx: Vec<f64> = (0..nx).map(|k| xa + k as f64 * dx).filter(|x| *x >= lo && *x <= hi).collect();
+                let degs: Vec<f64> = (0..39).map(|k| 92.0 + k as f64).collect();
+                let rows = crate::layout::pocket_rows(ctx, l, tiles, &ln0, &gx, &degs, POCKET_T100 + 0.01, 1);
+                let legal = rows.iter().filter(|r| r.legal).count();
+                let mut fast: Vec<&crate::layout::PocketRow> = rows.iter().filter(|r| r.legal && r.t100 >= 0.0 && r.t100 <= POCKET_T100).collect();
+                fast.sort_by(|a, b| a.t100.partial_cmp(&b.t100).unwrap());
+                let mut best = Vec::new();
+                for r in fast.iter().take(top) {
+                    let each = crate::layout::crew_t100(ctx, l, tiles, &launch_at(&ln0, r.x, r.deg), 20.0, usize::MAX);
+                    let at = each.iter().filter(|t| **t >= 0.0).count();
+                    let all = if at == each.len() { each.iter().cloned().fold(0.0, f64::max) } else { -1.0 };
+                    best.push(json!({"x": r.x, "x_tile": r.x / TILE, "deg": r.deg, "first_alone": r.t100, "first": each.first().copied().unwrap_or(-1.0), "all": all,
+                        "at_top_speed": at, "crew": each.len(), "crew_max": wedge_crew_max(each.len()), "each": each}));
+                }
+                scan = json!({"x_from_tile": xa / TILE, "x_to_tile": xb / TILE, "launches": rows.len(), "legal": legal, "fast": fast.len(),
+                    "fast_launches": fast.iter().map(|r| json!([r.x / TILE, r.deg, r.t100])).collect::<Vec<_>>(), "best": best});
+            }
+            out.push(json!({"layout": what, "cells": cells, "faced_rows_from_the_foot": stretch, "entry_x": xs.len() / 39, "scan": scan}));
+        }
+        cols.push(json!({"column": sx, "layouts": out}));
+    }
+    json!({"columns": cols, "det": ctx.det()})
 }
 
 /// Iron Fortress spots wellfort_start arranges (fortress_arrange, every build site in range), nearest the launch first.
@@ -1292,6 +1408,128 @@ pub const GAP_FILL_ROWS: i64 = 12;
 /// site, by a swap. Stops at a cell it cannot fill (a building of several cells that is not square there). None: fewer
 /// than 6 rows faced.
 fn gap_fill(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, sx: i64) -> Option<Vec<Bld>> {
+    gap_fill_cells(ctx, l, tiles, launch, sx).or_else(|| gap_fill_pieces(ctx, l, tiles, launch, sx))
+}
+
+/// Candidates gap_fill_pieces tries for one row of the slot column.
+pub const GAP_PIECE_TRIES: usize = 16;
+
+/// gap_fill for a town whose slot column the one-cell fill cannot face (8 Dec, a town of 69 buildings with plots 0 and
+/// 1 unbought: the slot's foot held a 2x2 Wheat Field, which workers pass through, and the town has two one-cell
+/// buildings that are not resource tiles, so the fill stopped at row 0 and the town got no wedge at all). From the foot
+/// up, each row of the column that has no square face takes a box building of ANY size, standing with its left column
+/// on the slot and its lowest cell there on that row; whatever stood on its cells goes to the nearest free spot outside
+/// the column (the piece's old cells among them). Pieces: built, no build site, no resource tile (an emptied one has no
+/// collider); a building nobody harvests with and that is not the Fortress first, then the fewest buildings displaced,
+/// then the nearest. Stops at a row it cannot face. None: fewer than 6 rows faced.
+fn gap_fill_pieces(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, sx: i64) -> Option<Vec<Bld>> {
+    use crate::harvest::Kind as HK;
+    let gd = &*ctx.gd;
+    let y0 = tiles.iter().map(|&k| ty(k)).min()?;
+    let mut l = l.to_vec();
+    let fort = fortress_of(ctx, &l);
+    let field_of = |l: &[Bld]| {
+        let stage: Vec<bool> = l.iter().map(|b| !b.planned).collect();
+        crate::harvest::Field::new(gd, l, tiles, &ctx.town_of(launch), Some(stage), &ctx.field_opts_of(launch))
+    };
+    let face = |f: &crate::harvest::Field, y: i64| -> Option<usize> {
+        f.cells.get(&tkey(sx, y)).copied().filter(|&s| s >= 0).map(|s| s as usize).filter(|&i| matches!(f.kind[i], Some(HK::Sq)))
+    };
+    // the column's rows the fill may face: no displaced building is put there
+    let kept = |c: &(i64, i64)| c.0 == sx && c.1 >= y0 && c.1 < y0 + GAP_FILL_ROWS;
+    let mut used: FxHashSet<usize> = FxHashSet::default();
+    let mut rows = 0;
+    let mut y = y0;
+    while y < y0 + GAP_FILL_ROWS && tiles.contains(&tkey(sx, y)) {
+        let field = field_of(&l);
+        if let Some(i) = face(&field, y) {
+            if l[i].planned {
+                break;
+            }
+            used.insert(i);
+            rows += 1;
+            y += 1;
+            continue;
+        }
+        // (a harvester or the Fortress, buildings displaced, distance, piece, its position)
+        let mut cand: Vec<(bool, usize, i64, usize, [i64; 3])> = Vec::new();
+        for j in 0..l.len() {
+            if used.contains(&j) || l[j].planned || needs_bp(&l[j].state) || field.res[j].is_some() || !matches!(field.kind[j], Some(HK::Sq)) {
+                continue;
+            }
+            for &rot in &gd.def(&l[j].ty).distinct {
+                let fp = &gd.footprint(&l[j].ty, rot).cells;
+                let Some(a0) = fp.iter().map(|c| c.0).min() else { continue };
+                let Some(c0) = fp.iter().filter(|c| c.0 == a0).map(|c| c.1).min() else { continue };
+                let mut q = l[j].clone();
+                (q.x, q.y, q.rot) = (sx - a0, y - c0, rot);
+                let cs = cells_of(gd, &q);
+                if !cs.iter().all(|c| tiles.contains(&tkey(c.0, c.1))) {
+                    continue;
+                }
+                // the buildings on its cells: none of the stretch below, no build site, nothing planned
+                let hit: Vec<usize> = (0..l.len()).filter(|&o| o != j && cells_of(gd, &l[o]).iter().any(|c| cs.contains(c))).collect();
+                if hit.iter().any(|&o| used.contains(&o) || l[o].planned || needs_bp(&l[o].state)) {
+                    continue;
+                }
+                let busy = gd.roles(&l[j].ty).harvest.is_some() || Some(j) == fort;
+                cand.push((busy, hit.len(), (l[j].x - q.x).abs() + (l[j].y - q.y).abs(), j, q.pos()));
+            }
+        }
+        cand.sort();
+        let mut done = false;
+        'cands: for (_, _, _, j, pos) in cand.into_iter().take(GAP_PIECE_TRIES) {
+            let mut t = l.clone();
+            (t[j].x, t[j].y, t[j].rot) = (pos[0], pos[1], pos[2]);
+            let cs = cells_of(gd, &t[j]);
+            let moved: Vec<usize> = (0..t.len()).filter(|&o| o != j && cells_of(gd, &t[o]).iter().any(|c| cs.contains(c))).collect();
+            // each displaced building to the nearest free spot outside the column, the biggest first
+            let mut occ: FxHashSet<(i64, i64)> = (0..t.len()).filter(|o| !moved.contains(o)).flat_map(|o| cells_of(gd, &t[o])).collect();
+            let mut order = moved.clone();
+            order.sort_by_key(|&o| (std::cmp::Reverse(cells_of(gd, &t[o]).len()), o));
+            for o in order {
+                let (ox, oy) = (t[o].x, t[o].y);
+                // (distance, turned, y, x) -> position
+                let mut best: Option<([i64; 4], [i64; 3])> = None;
+                for &rot in &gd.def(&t[o].ty).distinct {
+                    // every position with a cell on an owned tile (a footprint need not hold its own corner)
+                    let mut q = t[o].clone();
+                    q.rot = rot;
+                    let fp = &gd.footprint(&q.ty, rot).cells;
+                    let mut at: FxHashSet<(i64, i64)> = FxHashSet::default();
+                    for &k in tiles.iter() {
+                        at.extend(fp.iter().map(|c| (tx(k) - c.0, ty(k) - c.1)));
+                    }
+                    for (x, y) in at {
+                        (q.x, q.y) = (x, y);
+                        let qc = cells_of(gd, &q);
+                        if qc.iter().all(|c| tiles.contains(&tkey(c.0, c.1)) && !occ.contains(c) && !kept(c)) {
+                            let d = [(x - ox).abs() + (y - oy).abs(), (rot != t[o].rot) as i64, y, x];
+                            if best.as_ref().is_none_or(|b| d < b.0) {
+                                best = Some((d, q.pos()));
+                            }
+                        }
+                    }
+                }
+                let Some((_, p)) = best else { continue 'cands };
+                (t[o].x, t[o].y, t[o].rot) = (p[0], p[1], p[2]);
+                occ.extend(cells_of(gd, &t[o]));
+            }
+            if is_valid(gd, &t, tiles) && face(&field_of(&t), y) == Some(j) {
+                l = t;
+                done = true;
+                break;
+            }
+        }
+        if !done {
+            break;
+        }
+    }
+    (rows >= 6).then_some(l)
+}
+
+/// gap_fill with one-cell square buildings only (the first fill; gap_fill_pieces when it cannot face 6 rows).
+fn gap_fill_cells(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, sx: i64) -> Option<Vec<Bld>> {
     use crate::harvest::Kind as HK;
     let gd = &*ctx.gd;
     let y0 = tiles.iter().map(|&k| ty(k)).min()?;
@@ -1984,6 +2222,10 @@ mod tests {
 
     /// A town of a fixture in one-run scoring (the helper's aim at 1/172 s frames) and in hand aim.
     fn one_run(save: &str) -> Option<(ScoreCtx, ScoreCtx, crate::score::Start)> {
+        one_run_at(save, 1.0 / 172.0)
+    }
+    /// one_run at a frame time (1/25 s: the website's Fast harvest).
+    fn one_run_at(save: &str, dt: f64) -> Option<(ScoreCtx, ScoreCtx, crate::score::Start)> {
         let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         let (gp, sp) = (repo.join("web/app/src/data/gamedata.json"), repo.join(save));
         if !gp.exists() || !sp.exists() {
@@ -1992,7 +2234,7 @@ mod tests {
         }
         let gd = Arc::new(GameData::from_json_str(&std::fs::read_to_string(gp).unwrap()).unwrap());
         let town = Arc::new(Town::from_value(serde_json::from_str(&std::fs::read_to_string(&sp).unwrap()).unwrap()).unwrap());
-        let one = ScoreOpts { aim: Some(AimMode::Scripted), frame_dt: Some(1.0 / 172.0), harvests_per_hour: Some(1.6), goal: Some(Goal::Build), site_min_bp: Some(8.0), ..Default::default() };
+        let one = ScoreOpts { aim: Some(AimMode::Scripted), frame_dt: Some(dt), harvests_per_hour: Some(1.6), goal: Some(Goal::Build), site_min_bp: Some(8.0), ..Default::default() };
         let ctx = ctx_for(gd.clone(), town.clone(), &one);
         assert!(ctx.det(), "one-run scoring");
         let hand = ctx_for(gd, town, &ScoreOpts { aim: Some(AimMode::Human), ..one.clone() });
@@ -2101,6 +2343,89 @@ mod tests {
         assert_eq!(ids(&r.layout), ids(&st.start));
         for (l, _, _) in &r.bests {
             assert!(is_valid(gd, l, &st.tiles));
+        }
+    }
+
+    /// The rows of column `sx` faced by a square building from the bottom row up, one unbroken stretch.
+    fn faced_rows(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, sx: i64) -> usize {
+        let stage: Vec<bool> = l.iter().map(|b| !b.planned).collect();
+        let field = crate::harvest::Field::new(&ctx.gd, l, tiles, &ctx.town_of(&ctx.launch), Some(stage), &ctx.field_opts_of(&ctx.launch));
+        let y0 = tiles.iter().map(|&k| ty(k)).min().unwrap();
+        (y0..).take_while(|&y| field.cells.get(&tkey(sx, y)).is_some_and(|&s| s >= 0 && matches!(field.kind[s as usize], Some(crate::harvest::Kind::Sq)))).count()
+    }
+
+    /// GAP FILL WITH BOX BUILDINGS OF ANY SIZE (8 Dec, a player's town of 69 buildings with unbought plots: no wedge
+    /// lock at all, his searched launch went straight up and the crew stayed at 5.7 tiles a second). The slot's foot
+    /// held a 2x2 Wheat Field and the town has two one-cell buildings that are not resource tiles, so the one-cell
+    /// fill faced 0 rows. save-2dec-1531 is the same case in a public town: nothing faces the slot at its foot (a 2x2
+    /// Wheat Field in rows 0-1) and the one-cell fill gives up. The fill now stacks box buildings of any size: the
+    /// column is faced for 6 rows or more by the town's own buildings, the layout stays valid, and the lock holds a
+    /// launch into the slot that the whole crew leaves at top speed, at both frame times.
+    #[test]
+    fn gap_fill_stacks_box_buildings_when_one_cell_ones_cannot_face_the_slot() {
+        for dt in [1.0 / 25.0, 1.0 / 172.0] {
+            let Some((ctx, _, st)) = one_run_at("data/fixtures/save-2dec-1531.json", dt) else { return };
+            let gd = &*ctx.gd;
+            assert_eq!(gap_columns(&st.tiles), vec![8]);
+            assert_eq!(faced_rows(&ctx, &st.start, &st.tiles, 8), 0, "nothing faces the slot's foot in the save");
+            assert!(gap_fill_cells(&ctx, &st.start, &st.tiles, &ctx.launch, 8).is_none(), "one-cell buildings cannot face it");
+            let fl = gap_fill(&ctx, &st.start, &st.tiles, &ctx.launch, 8).expect("box buildings of any size can");
+            assert!(is_valid(gd, &fl, &st.tiles));
+            assert_eq!(ids(&fl), ids(&st.start));
+            assert!(faced_rows(&ctx, &fl, &st.tiles, 8) >= 6, "{} rows faced", faced_rows(&ctx, &fl, &st.tiles, 8));
+            // no build site and no resource tile was put on the slot, and none of them was moved for it
+            for (a, b) in fl.iter().zip(&st.start) {
+                let res = gd.roles(&b.ty).has_resource;
+                assert!((a.x, a.y, a.rot) == (b.x, b.y, b.rot) || !(a.x == 8 && (res || needs_bp(&b.state))), "{} #{} on the slot", b.ty, b.id);
+            }
+            let (l, ln, k, changed) = lock_any(&ctx, &st.start, &st.tiles, &ctx.launch).expect("the town has a gap wedge to lock");
+            eprintln!("1/{:.0} s: {} ({changed:?})", 1.0 / dt, k.what);
+            assert!(k.what.contains("gap wedge") && changed.is_some() && k.stretch >= 6 && k.allows(&ln) && is_valid(gd, &l, &st.tiles));
+            let each = crate::layout::crew_t100(&ctx, &l, &st.tiles, &ln, 20.0, usize::MAX);
+            let tight = crate::harvest::LAUNCH_GAP * (each.len() as f64 - 1.0) + POCKET_T100;
+            assert!(each[0] >= 0.0 && each[0] <= POCKET_T100 && each.iter().all(|t| *t >= 0.0 && *t <= tight), "the crew at top speed: {each:?}");
+        }
+    }
+
+    /// ONE PRICE TABLE (score::values, 8 Dec). The table of what each resource is worth is cached for the context's
+    /// life. Asked first from inside the independent check (64 harvests) it was derived from 64 hand-aim harvests of the
+    /// save's town, asked first by the search from 12: on a town of 8 Dec stone was worth 160 or 297, and the same layout
+    /// scored 3,150 or 5,400 by which call came first (one seed of eight "won" a timed search by 2,289 points on the
+    /// table alone). It is the search's own table whoever asks first, and the check's run count is put back.
+    #[test]
+    fn the_price_table_does_not_depend_on_who_asks_first() {
+        let Some((ctx, _, _)) = one_run_at("data/fixtures/save-2dec-1531.json", 0.04) else { return };
+        let search = crate::score::values(&ctx).0.clone();
+        ctx.clear_caches();
+        let check = crate::sim::with_runs(&ctx, Some(crate::sim::CHECK_RUNS), None, || {
+            let v = crate::score::values(&ctx).0.clone();
+            assert_eq!(ctx.check_runs.get(), Some(crate::sim::CHECK_RUNS), "the check's runs are put back");
+            v
+        });
+        assert_eq!(search, check, "the price table depends on who asked first");
+        assert_eq!(ctx.check_runs.get(), None);
+    }
+
+    /// THE GAP LOCK COUNTS FACED ROWS, AND CHECKS EVERY CANDIDATE (8 Dec). "The start's own stretch when it has 6 or
+    /// more" was counted on the lock's fixed buildings, which hold the wedge's walls too: town-1448 (3 rows faced, 10
+    /// walls) was taken as it stood, its crew was at top speed only by 15.6 s, and the town got no lock; town-0230 (2
+    /// rows) was locked on a wedge its first worker left after 6.7 s. Both now get the filled column (the crew at top
+    /// speed within 5 s of each worker's own launch). And the start is a launch the whole crew leaves at top speed,
+    /// not the first worker's fastest: town-1741 had no lock because a worker behind the first never got there from
+    /// that launch, with launches beside it that all 11 leave at top speed.
+    #[test]
+    fn gap_lock_counts_faced_rows_and_starts_where_the_whole_crew_is_fast() {
+        for (save, tight) in [("data/fixtures/bench/town-1448.json", true), ("data/fixtures/bench/town-0230.json", true), ("data/fixtures/bench/town-1741.json", false)] {
+            let Some((ctx, _, st)) = one_run_at(save, 1.0 / 25.0) else { continue };
+            let own = gap_lock(&ctx, &st.start, &st.tiles, &ctx.launch);
+            assert!(own.as_ref().is_none_or(|c| c.0.stretch < 6), "{save}: the save's own stretch is short");
+            let (l, ln, k, changed) = lock_any(&ctx, &st.start, &st.tiles, &ctx.launch).unwrap_or_else(|| panic!("{save}: no lock"));
+            eprintln!("{save}: {} ({changed:?})", k.what);
+            assert!(changed.is_some() && k.stretch >= 6 && k.allows(&ln), "{save}: the slot column filled");
+            let each = crate::layout::crew_t100(&ctx, &l, &st.tiles, &ln, 20.0, usize::MAX);
+            assert!(crew_in_time(&each), "{save}: {each:?}");
+            let lim = crate::harvest::LAUNCH_GAP * (each.len() as f64 - 1.0) + POCKET_T100;
+            assert!(!tight || each.iter().all(|t| *t <= lim), "{save}: every worker at top speed within 5 s of its own launch: {each:?}");
         }
     }
 

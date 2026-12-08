@@ -1324,6 +1324,11 @@ fn cmd_pocketscan(args: &[String]) -> i32 {
     let xw = |t: f64| t * tile;
     let xv: Vec<f64> = (0..=(((x1 - x0) / xs).round().max(0.0) as usize)).map(|k| xw(x0 + k as f64 * xs)).collect();
     let dv: Vec<f64> = (0..=(((d1 - d0) / ds).round().max(0.0) as usize)).map(|k| d0 + k as f64 * ds).collect();
+    if has(args, "--gaps") {
+        // what the gap wedge's lock sees: every slot column, its cells and its launches (zones::gap_report)
+        println!("{}", bxp_engine::zones::gap_report(&ctx, &b.l, &b.tiles, &launch, f("--top", 8.0) as usize));
+        return 0;
+    }
     if has(args, "--lock") {
         // the wedge lock (zones::lock_any) on this layout as the search makes it, and its launch flown exactly with the
         // whole crew: each worker's time to top speed (layout::crew_t100)

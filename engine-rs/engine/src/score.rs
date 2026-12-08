@@ -454,9 +454,16 @@ pub fn values(ctx: &ScoreCtx) -> Arc<(Values, ValuesWhy)> {
     let base = town_from_save(&ctx.town, &[]);
     let tiles = owned_tiles(&ctx.town, &[]);
     let sl = ctx.save_launch.clone();
+    // The table is cached for the context's life, so it must not depend on who asks first: asked first from inside the
+    // independent check (sim::with_runs, CHECK_RUNS harvests) it was derived from 64 hand-aim harvests of the save's
+    // town, asked first by the search from 12, and a scarce resource's price differed by half between the two (stone
+    // 160 or 297 on an 8 Dec town with 0.5 or 1.0 stone an hour by hand): the same layout then scored 3,150 or 5,400
+    // by the order of two calls. Always the search's own runs.
+    let check = ctx.check_runs.replace(None);
     let r = with_aim(ctx, AimMode::Human, Some(AimSpecOverride { deg: Some(None), x: Some(None), dist: Some(None) }), || {
         relations(ctx, &base, &tiles, false, VArg::None, &sl, false)
     });
+    ctx.check_runs.set(check);
     let rates = rates_per_hour(&r.economy, r.model.opts.harvests_per_hour);
     let v = Arc::new(derive_values(&ctx.gd, &ctx.town, &rates, &r.model.opts, &ctx.values));
     *ctx.values_cache.borrow_mut() = Some(v.clone());
