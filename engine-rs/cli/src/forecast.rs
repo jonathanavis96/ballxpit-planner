@@ -483,24 +483,28 @@ mod tests {
             // neighbours give wood 54-58 (an_open_launch_moves_by_a_few_units): the one exact run's own single-bit spread
             ("data/fixtures/harvests/n-20261205-0116/forecast-request.json", [51.0, 57.0, 223.0]),
             // 8 Dec 01:20 (the .exe, Fast harvest, aim written, phase lock hit): the game's counter 2,294 / 1,417 / 3,622.
-            // Not explained yet (no memory trace): none of the launch's 343 float neighbours, no clock phase +-2 frames and
-            // no offline split gives the game's three numbers; the tiles in the save after differ from worker 16's first
-            // take at 15.8 s on (exact2). Held so that a fix shows here
-            ("data/fixtures/forecast/j0120-20261208-0120/request.json", [2340.0, 1493.0, 3702.0]),
+            // 2,340 / 1,493 / 3,702 until a ray inside one box stopped on another box reaching into its cell (the
+            // Exorcist's box inside the Clinic's cell, harvest.rs; found on 8 Dec 04:57's trace): wood and stone to the
+            // unit, wheat 2 over
+            ("data/fixtures/forecast/j0120-20261208-0120/request.json", [2296.0, 1417.0, 3622.0]),
             // 7 Dec 13:51: Gatherer's Hut #529 sent its worker out 51 s into the harvest. The game's counter 2,056 /
             // 1,163 / 2,646, to the unit; without the hut's worker in the run 2,075 / 1,139 / 2,642 (exact3, 8 Dec)
             ("data/fixtures/forecast/j1351-20261207-1351/request.json", [2056.0, 1163.0, 2646.0]),
             // 7 Dec 14:44: the hut's worker went out 17 town ticks BEFORE the launch and stayed for the harvest (a
             // launch does not clear the balls). The game's counter 2,237 / 1,643 / 3,861; without it 2,270 / 1,615 /
-            // 3,896. The frames before a launch are the game's own, so this is held, not exact
-            ("data/fixtures/forecast/j1444-20261207-1444/request.json", [2236.0, 1659.0, 3907.0]),
+            // 3,896. The frames before a launch are the game's own, so this is held, not exact (2,236 / 1,659 / 3,907
+            // before a box stopped a ray that starts inside another box: the pre-launch part is the model's own path,
+            // and one changed bounce on it moves all three, here away from the game's)
+            ("data/fixtures/forecast/j1444-20261207-1444/request.json", [2227.0, 1682.0, 3929.0]),
             // 8 Dec 04:57 and 05:02 (traced, one save): the game's counters 2,458 / 1,600 / 3,940 and 2,447 / 1,682 /
             // 4,106 (of the 1,682 wood 38 are the Lumberyard's, landed after the workers' last unit). 04:57: the hut's
             // worker goes out 26.08 s in, in the game's frame, and the run follows every ball of the trace to 39.2 s
-            // (without it to 27.3 s), where a ball inside the Clinic's box meets the Exorcist's box (not modelled
-            // yet). 05:02: with the game's own 11,221 offline seconds every ball follows the trace to the end and
-            // the forecast is 2,446 / 1,644 / 4,106; the request holds the helper's estimate, 11,223
-            ("data/fixtures/harvests/n-20261208-0457/forecast-request.json", [2439.0, 1699.0, 4047.0]),
+            // (without it to 27.3 s), where a ball inside the Clinic's box meets the Exorcist's box: with that
+            // bounce every ball of the trace, the hut's 112 bounces included, is followed to the end, and only one
+            // wheat is missing (2,439 / 1,699 / 4,047 before it). 05:02: with the game's own 11,221 offline seconds
+            // every ball follows the trace to the end and the forecast is 2,446 / 1,644 / 4,106; the request holds
+            // the helper's estimate, 11,223
+            ("data/fixtures/harvests/n-20261208-0457/forecast-request.json", [2457.0, 1600.0, 3940.0]),
             ("data/fixtures/harvests/n-20261208-0502/forecast-request.json", [2460.0, 1654.0, 4124.0]),
         ] {
             assert!(root.join(req).exists(), "{req} is missing (repo {})", root.display());

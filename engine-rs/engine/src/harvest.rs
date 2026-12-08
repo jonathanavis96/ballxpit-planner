@@ -2261,6 +2261,17 @@ fn free_flight(p: &Pack, alive: &[u8], wlive: &[u16], x: f64, y: f64, dx: f64, d
                 return (0.0, 0.0);
             }
         }
+        if !p.cred.is_empty() && p.cred[ci] >= 0 {
+            // a box covers this cell beside its own building (Pack.cred): the cast decides which of the two stops
+            // the ray here, so the free flight ends where the ray comes into the cell (in it: no free flight)
+            if first {
+                return (0.0, 0.0);
+            }
+            if t_in < lim {
+                lim = t_in;
+            }
+            break;
+        }
         if s != EMPTY && (s < 0 || alive[s as usize] != 0) {
             if s >= 0 && p.kind[s as usize] == 2 {
                 let c = circle(s as usize);
@@ -2976,10 +2987,14 @@ pub fn run_full(
                     // cell (audit #1); a circle does this through tt >= 0
                     let mut near_wall = false;
                     let mut skip: i32 = -1000;
+                    // and the box whose footprint holds the origin's cell while another building has the cell
+                    // (Pack.cred): the origin is inside both colliders, and Box2D ignores both
+                    let mut skip2: i32 = -1000;
                     if !flying {
                         let (gx, gy) = (cx - gx0, cy - gy0);
                         if gx >= 0 && gx < gw && gy >= 0 && gy < gh {
-                            let s0 = grid[(gy * gw + gx) as usize];
+                            let ci0 = (gy * gw + gx) as usize;
+                            let s0 = grid[ci0];
                             if s0 >= 0 && kind[s0 as usize] != 2 && hull_of(p, s0 as usize).is_none() {
                                 skip = s0;
                                 if alive[s0 as usize] != 0 {
@@ -2988,6 +3003,9 @@ pub fn run_full(
                                     }
                                 }
                             }
+                            if !p.cred.is_empty() && p.cred[ci0] >= 0 {
+                                skip2 = p.cred[ci0];
+                            }
                         }
                     }
                     while !flying && t_in <= dist {
@@ -2995,10 +3013,15 @@ pub fn run_full(
                         let gy = cy - gy0;
                         let s: i32;
                         let mut o: i32 = -1;
+                        // the box that covers this cell while another building has it (Pack.cred), or -1
+                        let mut cb: i32 = -1;
                         if gx >= 0 && gx < gw && gy >= 0 && gy < gh {
                             let ci = (gy * gw + gx) as usize;
                             s = grid[ci];
                             o = ovl[ci];
+                            if !p.cred.is_empty() {
+                                cb = p.cred[ci];
+                            }
                             near_wall |= p.wcell[ci] != 0;
                             if let Some(sn) = seen.as_deref_mut() {
                                 if sn.ray[ci] == 0 {
@@ -3019,7 +3042,31 @@ pub fn run_full(
                         }
                         let mut found = false;
                         let t_out = if tmx < tmy { tmx } else { tmy };
-                        if s != EMPTY && s != skip && (s < 0 || alive[s as usize] != 0) {
+                        // the cell box's face the ray came in by, in f32 as the game's collider: cell x 1.125 -+ 0.5625
+                        macro_rules! cell_face {
+                            () => {{
+                                const T32: f32 = TILE as f32;
+                                const H32: f32 = (TILE / 2.0) as f32;
+                                if axis == 1 {
+                                    hnx = -(sx as f64);
+                                    hny = 0.0;
+                                    hface = ((cx as f32) * T32 - (sx as f32) * H32) as f64;
+                                } else {
+                                    hnx = 0.0;
+                                    hny = -(sy as f64);
+                                    hface = ((cy as f32) * T32 - (sy as f32) * H32) as f64;
+                                }
+                                hkind = 1;
+                                hedge = if p.exact32 && !p.redge.is_empty() {
+                                    let face = if axis == 1 { if sx > 0 { 0 } else { 1 } } else if sy > 0 { 2 } else { 3 };
+                                    p.redge.get(&(cx, cy, face)).copied()
+                                } else {
+                                    None
+                                };
+                            }};
+                        }
+                        let own = s != EMPTY && s != skip && s != skip2 && (s < 0 || alive[s as usize] != 0);
+                        if own {
                             if s >= 0 && kind[s as usize] == 2 {
                                 let su = s as usize;
                                 let ox = x - p.cx[su];
@@ -3059,25 +3106,26 @@ pub fn run_full(
                             } else if !first {
                                 hit_s = credit_of(p, s, cx, cy, axis, sx, sy);
                                 th = t_in;
-                                // the cell box's face, in f32 as the game's collider: cell x 1.125 -+ 0.5625
-                                const T32: f32 = TILE as f32;
-                                const H32: f32 = (TILE / 2.0) as f32;
-                                if axis == 1 {
-                                    hnx = -(sx as f64);
-                                    hny = 0.0;
-                                    hface = ((cx as f32) * T32 - (sx as f32) * H32) as f64;
-                                } else {
-                                    hnx = 0.0;
-                                    hny = -(sy as f64);
-                                    hface = ((cy as f32) * T32 - (sy as f32) * H32) as f64;
-                                }
-                                hkind = 1;
-                                hedge = if p.exact32 && !p.redge.is_empty() {
-                                    let face = if axis == 1 { if sx > 0 { 0 } else { 1 } } else if sy > 0 { 2 } else { 3 };
-                                    p.redge.get(&(cx, cy, face)).copied()
-                                } else {
-                                    None
-                                };
+                                cell_face!();
+                                found = true;
+                            }
+                        }
+                        // The covering box is its own collider: when the ray did not start inside it, it stops the ray
+                        // where the ray comes into its footprint, also when the cell's own building does not (the ray
+                        // started inside that one, or it is an emptied tile, or the ray passes outside its HULLS
+                        // shape). 8 Dec 04:57, 39.2 s: a pierce through Granite Slab #156 left the ball inside the
+                        // Clinic #13; the game bounced on the top face of the Exorcist #302's box, which reaches into
+                        // the Clinic's cell (21,9), and the run flew on to the Lab below
+                        if !found && !first && cb >= 0 && cb != skip && cb != skip2 && alive[cb as usize] != 0 {
+                            let (qx, qy) = if axis == 1 { (cx - sx - gx0, cy - gy0) } else { (cx - gx0, cy - sy - gy0) };
+                            let from_box = qx >= 0 && qx < gw && qy >= 0 && qy < gh && {
+                                let q = (qy * gw + qx) as usize;
+                                grid[q] == cb || p.cred[q] == cb
+                            };
+                            if !from_box {
+                                hit_s = cb;
+                                th = t_in;
+                                cell_face!();
                                 found = true;
                             }
                         }
@@ -4762,15 +4810,14 @@ fn dda(p: &Pack, alive: &[u8], x: f64, y: f64, dx: f64, dy: f64, dist: f64) -> O
     let mut axis = 0;
     let mut first = true;
     let walls = !p.wl.is_empty();
-    // the building the origin is inside is ignored for the whole ray (QueriesStartInColliders = false, audit #1)
-    let skip: i32 = {
+    // the building the origin is inside is ignored for the whole ray (QueriesStartInColliders = false, audit #1), and
+    // so is the box whose footprint holds the origin's cell beside that building (Pack.cred)
+    let (skip, skip2): (i32, i32) = {
         let (gx, gy) = (cx - p.gx0, cy - p.gy0);
-        let s0 = if gx >= 0 && gx < p.gw && gy >= 0 && gy < p.gh { p.grid[(gy * p.gw + gx) as usize] } else { -1 };
-        if s0 >= 0 && p.kind[s0 as usize] != 2 && hull_of(p, s0 as usize).is_none() {
-            s0
-        } else {
-            -1000
-        }
+        let c0 = (gx >= 0 && gx < p.gw && gy >= 0 && gy < p.gh).then(|| (gy * p.gw + gx) as usize);
+        let s0 = c0.map(|c| p.grid[c]).unwrap_or(-1);
+        let b0 = c0.filter(|_| !p.cred.is_empty()).map(|c| p.cred[c]).filter(|&b| b >= 0).unwrap_or(-1000);
+        (if s0 >= 0 && p.kind[s0 as usize] != 2 && hull_of(p, s0 as usize).is_none() { s0 } else { -1000 }, b0)
     };
     let circ = |s: usize, t_in: f64, t_out: f64| -> Option<(f64, f64, f64, i32)> {
         let (ox, oy, r) = (x - p.cx[s], y - p.cy[s], p.cr[s]);
@@ -4793,9 +4840,10 @@ fn dda(p: &Pack, alive: &[u8], x: f64, y: f64, dx: f64, dy: f64, dist: f64) -> O
         }
         let s = if inside { p.grid[(gy * p.gw + gx) as usize] } else { WALL };
         let o = if inside { p.ov[(gy * p.gw + gx) as usize] } else { -1 };
+        let cb = if inside && !p.cred.is_empty() { p.cred[(gy * p.gw + gx) as usize] } else { -1 };
         let t_out = tmx.min(tmy);
         let mut h: Option<(f64, f64, f64, i32)> = None;
-        if s != EMPTY && s != skip && (s < 0 || alive[s as usize] != 0) {
+        if s != EMPTY && s != skip && s != skip2 && (s < 0 || alive[s as usize] != 0) {
             if s >= 0 && p.kind[s as usize] == 2 {
                 h = circ(s as usize, t_in, t_out);
             } else if let Some(hl) = if s >= 0 { hull_of(p, s as usize) } else { None } {
@@ -4803,6 +4851,17 @@ fn dda(p: &Pack, alive: &[u8], x: f64, y: f64, dx: f64, dy: f64, dist: f64) -> O
             } else if !first {
                 let s = credit_of(p, s, cx, cy, axis, sx, sy);
                 h = Some(if axis == 1 { (t_in, -(sx as f64), 0.0, s) } else { (t_in, 0.0, -(sy as f64), s) });
+            }
+        }
+        // the covering box stops a ray that did not start inside it where the ray comes into its footprint (run_full)
+        if h.is_none() && !first && cb >= 0 && cb != skip && cb != skip2 && alive[cb as usize] != 0 {
+            let (qx, qy) = if axis == 1 { (cx - sx - p.gx0, cy - p.gy0) } else { (cx - p.gx0, cy - sy - p.gy0) };
+            let from_box = qx >= 0 && qx < p.gw && qy >= 0 && qy < p.gh && {
+                let q = (qy * p.gw + qx) as usize;
+                p.grid[q] == cb || p.cred[q] == cb
+            };
+            if !from_box {
+                h = Some(if axis == 1 { (t_in, -(sx as f64), 0.0, cb) } else { (t_in, 0.0, -(sy as f64), cb) });
             }
         }
         if o >= 0 && o != s && alive[o as usize] != 0 {
@@ -5695,6 +5754,44 @@ mod tests {
         let mut p = q.clone();
         pb.build_ray(&gd, &l, &mut p);
         assert_eq!((&p.grid, &p.cred), (&q.grid, &q.cred), "build_ray");
+    }
+
+    /// A ray that starts inside one box stops on another box that reaches into the first one's cell (Box2D ignores only
+    /// the colliders that hold the ray's origin). 8 Dec 04:57 (n-20261208-0457), 39.2 s: worker 0 pierced Granite Slab
+    /// #156 and stood inside the Clinic #13 (cells 21..22 x 9..10) at (23.259, 11.534), heading (0.482, -0.876). The
+    /// Exorcist #302's box (cells 20..21 x 7..9: it covers its grid gaps) reaches into the Clinic's cell (21, 9). The
+    /// game's ball bounced on the Exorcist's top face there (y = 10.6875; its next sample stood at (23.798, 10.820),
+    /// heading up); the run flew on through the Clinic to the Lab's top (y = 9.5625).
+    #[test]
+    fn a_ray_inside_one_box_stops_on_another_box_reaching_into_it() {
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let read = |f: &str| std::fs::read_to_string(repo.join(f)).unwrap();
+        let gd = GameData::from_json_str(&read("web/app/src/data/gamedata.json")).unwrap();
+        let town = Town::from_json_str(&read("data/fixtures/harvests/n-20261208-0457/before.json")).unwrap();
+        let l = crate::geometry::town_from_save(&town, &[]);
+        let tiles = crate::geometry::owned_tiles(&town, &[]);
+        let field = Field::new(&gd, &l, &tiles, &town, None, &FieldOpts { staff: Some(Default::default()), exact_f32: true, ..Default::default() });
+        let crew = crew_from_save(&town, &[], None);
+        let p = pack(&field, &crew, None, 0.0, 1.0);
+        let alive = alive_of(&p);
+        let at = |id: i64| l.iter().position(|b| b.id == id).unwrap() as i32;
+        let (clinic, exorcist, lab) = (at(13), at(302), at(306));
+        let (dx, dy) = (0.48218509554862976, -0.8760693669319153);
+        // from inside the Clinic's upper row: the Exorcist's top face, its normal up
+        let h = raycast_pack(&p, &alive, 23.259035110473633, 11.534326553344727, dx, dy, 5.0).expect("a hit");
+        assert_eq!((h.3, h.1, h.2), (exorcist, 0.0, 1.0), "{h:?}");
+        assert!((11.534326553344727 + dy * h.0 - 10.6875).abs() < 1e-9, "{h:?}");
+        // from inside both boxes (the shared cell): neither stops the ray; the Lab below does
+        let h = raycast_pack(&p, &alive, 23.9, 10.3, dx, dy, 5.0).expect("a hit");
+        assert_eq!(h.3, lab, "{h:?}");
+        // from inside the Exorcist alone (its own cell 20, 8), up through its cell (20, 9) and right into the shared
+        // cell: the Clinic's left face there (x = 23.0625), as before
+        let h = raycast_pack(&p, &alive, 22.6, 9.3, 0.6, 0.8, 5.0).expect("a hit");
+        assert_eq!((h.3, h.1, h.2), (clinic, -1.0, 0.0), "{h:?}");
+        assert!((22.6 + 0.6 * h.0 - 23.0625).abs() < 1e-9, "{h:?}");
+        // from outside both, down onto the Exorcist's own cell (20, 9): its top face, as before
+        let h = raycast_pack(&p, &alive, 22.2, 11.2, 0.8, -0.6, 5.0).expect("a hit");
+        assert_eq!((h.3, h.1, h.2), (exorcist, 0.0, 1.0), "{h:?}");
     }
 
     #[test]

@@ -1070,7 +1070,12 @@ mod tests {
         assert_eq!(h.i, hi);
         // the game: 26.08 s after the first launch's frame (the trace's B lines)
         assert!((h.t - 26.08).abs() < 0.1, "went out at {}", h.t);
-        assert!(h.bounces > 50 && h.end > 0.0, "out to the harvest's end: {h:?}");
+        // the game's ball: 112 bounces, then out of bounds and straight back to its hut (state kReturning, last seen
+        // 50.7 s in beside the hut; no bounce and no take on the way). The run's: the same 112, gone at the bounds 49.72 s
+        // in (it follows the game's path since a ray inside one box stops on another box reaching into it, harvest.rs),
+        // with the game's 27 wheat, 58 wood, 30 stone
+        assert_eq!((h.bounces, h.took), (112, [0, 27, 58, 30, 0]), "{h:?}");
+        assert!((h.end + 49.72).abs() < 0.05, "left at the bounds: {h:?}");
         // its launch in the log: worker crew + 0, from the hut, at the harvest's launch speed (5 x the Road Keeper's 1.3)
         let launch = log.iter().find(|e| e.kind == 0 && e.w as usize == crew.len()).expect("the hut worker's launch");
         assert_eq!((launch.s as usize, launch.a), (hi, 6.5));
