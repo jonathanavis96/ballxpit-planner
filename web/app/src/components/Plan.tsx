@@ -1,6 +1,6 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import type { AimMode, BuildingView, Evaluation, HarvestCheck, MapInfo, Relations } from '../engine';
+import type { AimMode, BuildingView, Evaluation, HarvestCheck, MapInfo, Relations, WorldLaunch } from '../engine';
 import type { MoveStep } from '../engine';
 import { bdef } from '../lib/appdata';
 import { score, signedScore, townOf } from '../lib/format';
@@ -231,9 +231,11 @@ export function StepList({ groups, active, onPick, steps, top }: { groups: StepG
 
 // ---------------------------------------------------------------- before / after
 
-export function BeforeAfter({ map, before, after, beforeRel, afterRel, overlays, callouts, guide, labels }: {
+export function BeforeAfter({ map, before, after, beforeRel, afterRel, overlays, callouts, guide, labels, afterLaunch }: {
   map: MapInfo; before: BuildingView[]; after: BuildingView[]; beforeRel?: Relations | null; afterRel?: Relations | null;
   overlays: Overlays; callouts?: Callout[]; labels: [string, string];
+  /** the new layout's own launch (world units): its launcher and "launch, aim" label, as the launch card shows them */
+  afterLaunch?: WorldLaunch | null;
   /** the aim cone on the new layout, for a player aiming by hand */
   guide?: AimGuide | null;
 }) {
@@ -244,7 +246,10 @@ export function BeforeAfter({ map, before, after, beforeRel, afterRel, overlays,
     const r = box.current!.getBoundingClientRect();
     setSplit(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)));
   };
-  const afterLayers: Layers = { callouts, guide };
+  // each side's launcher at its own launch, its label at that launch's own aim (the save's on the left; 1.125 world
+  // units a tile, the launcher in tile units as MapInfo.launch)
+  const beforeLayers: Layers = { launchX: map.launch.x, launchAim: map.launch.aim };
+  const afterLayers: Layers = { callouts, guide, ...(afterLaunch ? { launchX: afterLaunch.x / 1.125 + 0.5, launchAim: afterLaunch.aim } : {}) };
   const [touched, setTouched] = useState(false);
   const three = view.value === '3d';
   return (
@@ -259,7 +264,7 @@ export function BeforeAfter({ map, before, after, beforeRel, afterRel, overlays,
       ) : (
         <>
           <div class="compare-layer">
-            <MapView map={map} buildings={before} relations={beforeRel} overlays={overlays} label={labels[0]} />
+            <MapView map={map} buildings={before} relations={beforeRel} overlays={overlays} layers={beforeLayers} label={labels[0]} />
           </div>
           <div class="compare-layer is-after" style={{ clipPath: `inset(0 0 0 ${split * 100}%)` }}>
             <MapView map={map} buildings={after} relations={afterRel} overlays={overlays} layers={afterLayers} label={labels[1]} />

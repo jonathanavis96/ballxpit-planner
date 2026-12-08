@@ -491,7 +491,9 @@ export function MapView(p: SceneProps) {
         {!L.guide && (L.launchX != null || map.launch) ? (() => {
           const lx = L.launchX ?? map.launch.x;
           const ray = rel?.rays.find((r) => !r.alt);
-          const launchDeg = L.aim ? L.aim.angleDeg : ray ? Math.atan2(ray.to[1] - ray.from[1], ray.to[0] - ray.from[0]) * 180 / Math.PI : null;
+          const launchDeg = L.aim ? L.aim.angleDeg
+            : L.launchAim ? Math.atan2(L.launchAim[1], L.launchAim[0]) * 180 / Math.PI
+            : ray ? Math.atan2(ray.to[1] - ray.from[1], ray.to[0] - ray.from[0]) * 180 / Math.PI : null;
           const y = Y(view.y0) + (p.compact ? 0.15 : 0.62);
           return (
             <g class="launcher" aria-hidden="true">

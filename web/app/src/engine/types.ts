@@ -459,6 +459,9 @@ export interface SearchResult extends StaffPlan {
   /** what the layout leaves unbuilt by its check (engine-rs keep.rs): build sites never reached, character unlocks not
    *  finished in one harvest; the result and Apply say so in one line (leavesLine) */
   leaves?: Leaves;
+  /** what the layout leaves stranded after the tidy pass (harvesters with none of their resource in range, tiles nothing
+   *  reaches), with the reason: engine-rs tidy.rs faults_json's text, 'none' when nothing; the result says it in one line */
+  faults?: string;
   /** the frame rate its harvests were simulated at (state.ts scoredRateNow, at the search's start): a result scored at
    *  25 Hz (Fast harvest) and shown after the switch went off, or the other way round, says so (trapdrop, 7 Dec) */
   scoredAt?: ScoredRate;
