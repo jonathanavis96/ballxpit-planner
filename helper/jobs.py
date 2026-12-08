@@ -59,20 +59,51 @@ MENU_NO_RESPONSE = ("the game did not respond to the scripted click. Please clic
 
 
 def load_earning(text, nth=None):
-    """The idle credit of one load from Player.log: the "Earning <gap> seconds" line BuildingMgr.OnSaveLoaded logs just
-    before its "OnSaveLoaded" line (4 lines before it in every Player.log kept in data/backups, 2-3 Dec). `nth`: this load is the nth OnSaveLoaded in the log (1-based; None: the last one).
-    Only a line after the previous load's OnSaveLoaded counts, so an older load's line is never taken for this one's.
-    None when this load has none (or the log does not show the load yet)."""
+    """The idle credit of one load from Player.log: the "Earning <gap> seconds" line BuildingMgr.OnSaveLoaded logs, whose
+    own stack trace names OnSaveLoaded 4 lines below it (every Player.log kept in data/backups, 2-3 Dec). `nth`: this
+    load starts at the nth "OnSaveLoaded" in the log (1-based: the count before the click on Continue, plus one);
+    None: the log's last load. Only a line after the previous load counts, so an older load's line is never taken
+    for this one's. None when this load has none (or the log does not show it yet).
+    Other messages logged inside OnSaveLoaded name it in their stack traces too and are not loads (since 7 Dec 16:49
+    his town logs "kWheelwright (33: ...) is off screen" from RegisterBuilding, several times BEFORE the Earning line
+    and hundreds after: 882 "OnSaveLoaded" in one log of one load. Counting those as loads lost every Earning line
+    from then on, and the forecast fell back to the two-clock estimate: 8 Dec 05:02 11,223 s where the line said
+    11,221, enough to move a tile's regrowth by two ticks)."""
     text = text or ""
     loads = [m.start() for m in re.finditer(r"OnSaveLoaded", text)]
     if not loads:
         return None
-    k = len(loads) if nth is None else nth
-    if k < 1 or k > len(loads):
+    if nth is not None and (nth < 1 or nth > len(loads)):
         return None
-    lo = loads[k - 2] if k >= 2 else 0
-    earn = re.findall(r"Earning (\d+) seconds", text[lo:loads[k - 1]])
-    return int(earn[-1]) if earn else None
+
+    def entry(k):
+        """What the kth OnSaveLoaded (0-based) belongs to: ("earning", seconds), ("load", None) for a line of its
+        own, ("other", None) for another message's stack trace (a Debug.Log from inside the load)."""
+        lo = loads[k - 1] if k >= 1 else 0
+        between = text[lo:loads[k]]
+        cut = between.rfind("\n\n")          # this log entry only: Unity parts its entries with an empty line
+        if cut >= 0:
+            between = between[cut:]
+        earn = re.findall(r"Earning (\d+) seconds", between)
+        if earn:
+            return "earning", int(earn[-1])
+        return ("other", None) if "UnityEngine.Debug:Log" in between else ("load", None)
+
+    if nth is None:
+        for k in range(len(loads) - 1, -1, -1):   # the last load: its Earning line, or its own line without one
+            kind, v = entry(k)
+            if kind != "other":
+                return v
+        return None
+    for k in range(nth - 1, len(loads)):          # this load: from its first OnSaveLoaded on
+        kind, v = entry(k)
+        if kind != "other":
+            return v
+    return None
+
+
+EARNING_WAIT_S = 3   # seconds the load step waits for the game's Earning line when the load's first lines are others
+
 
 class Refused(Exception):
     pass
@@ -952,6 +983,13 @@ class Game:
         # the idle credit this load passed (BuildingMgr.OnSaveLoaded logs "Earning <gap> seconds"): the forecast's offline
         # seconds, exact (helper.harvest.forecast_secs); only a line between the previous OnSaveLoaded and this load's
         earn = load_earning(text, int(res.get("log_count") or 0) + 1 if fast else None)
+        if earn is None and fast and found:
+            # the load's first lines can be other messages (load_earning): its Earning line follows within the same
+            # call, so look once more when the log holds one more of them (a short wait, only when it is missing)
+            more, text2, _ = h.wait_text(logp, "Earning ", EARNING_WAIT_S, min_count=text.count("Earning ") + 1)
+            if more:
+                text = text2
+                earn = load_earning(text, int(res.get("log_count") or 0) + 1)
         if earn is not None:
             job.result["load_earning_secs"] = earn
         else:

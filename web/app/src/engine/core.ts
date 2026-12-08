@@ -444,9 +444,10 @@ export interface SearchArgs {
    *  same seed then gives the same result on every machine (scripts/engine-check.mjs). */
   opts: ScoreOpts & { seed: number; seconds: number; iters?: number; startFromEdits?: boolean };
   /** This search's place among the ones run side by side: the one search's k-th seed (engine-rs onesearch.rs, as layout.py
-   *  builds its seeds: harvester packs and Iron Fortress clusters, Fortress hubs, random layouts, the current layout, zoned,
-   *  funnel and top-block starts with ruin-and-recreate, polish seeds, one base seed by hand in helper aim). Left out: the
-   *  current layout, the usual moves. */
+   *  builds its seeds: the win-rate list of zoned, funnel, top-block, pack, Fortress-hub, random and polish starts and the
+   *  current layout; ScoreOpts strategySeeds true: the strategy seeds in turn, the Iron Fortress hub, the Gold Mine pocket,
+   *  compact stone, the piece table, the current layout, a random layout; off, notes/search-options-off.md). Left out:
+   *  the current layout, the usual moves. */
   mix?: number;
   /** The base searches of the run (layout.py --jobs): which seed `mix` is depends on it. */
   mixBase?: number;

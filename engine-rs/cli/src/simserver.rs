@@ -197,14 +197,16 @@ fn score_call(ctx: &bxp_engine::score::ScoreCtx, q: &Value, l: &[Bld], tiles: &T
             let scripted = q["scripted"].as_bool().unwrap_or(true);
             let facts = if l.is_empty() { bxp_engine::onesearch::Facts::default() } else { bxp_engine::onesearch::facts(ctx, l, tiles) };
             let force = q["force"].as_str().and_then(bxp_engine::onesearch::Kind::named);
-            let seeds: Vec<Value> = bxp_engine::onesearch::seeds_for(n, scripted, facts, force)
+            // "strategy": the strategy seeds (true) or the win-rate list (false); absent: onesearch::STRATEGY_SEEDS
+            let strategy = q["strategy"].as_bool().unwrap_or(bxp_engine::onesearch::STRATEGY_SEEDS);
+            let seeds: Vec<Value> = bxp_engine::onesearch::seeds_with(n, scripted, facts, force, strategy)
                 .iter()
                 .map(|s| {
                     let (k, v) = s.kind.name();
                     json!({"kind": k, "variant": v, "hand": s.hand, "pocket": s.pocket})
                 })
                 .collect();
-            json!({"seeds": seeds, "facts": {"wellfort": facts.wellfort, "gap": facts.gap}})
+            json!({"seeds": seeds, "strategy": strategy, "facts": {"wellfort": facts.wellfort, "gap": facts.gap}})
         }
         // one harvester-pack recipe (clusters.rs PackSeq::pack): {"start": {"pos", "launch", "origin"} or null}
         "pack_start" => {

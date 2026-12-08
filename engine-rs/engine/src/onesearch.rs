@@ -28,6 +28,12 @@ pub enum Kind {
     WellFort(usize),
     /// the launch into the slot beside an unbought plot (zones.rs gap_start), only in a town with one (Facts.gap)
     Gap(usize),
+    /// strategy seeds (seeds.rs strategy_start, STRATEGY_SEEDS): the Gold Mines into dead-end pockets by the piece table
+    Pocket(usize),
+    /// ... the stone boulders onto the bounce area's wall, the harvesters packed
+    Stone(usize),
+    /// ... every piece where the piece table values it most
+    Table(usize),
 }
 
 impl Kind {
@@ -46,6 +52,9 @@ impl Kind {
             Polish(v) => ("polish", v),
             WellFort(v) => ("wellfort", v),
             Gap(v) => ("gap", v),
+            Pocket(v) => ("pocket", v),
+            Stone(v) => ("stone", v),
+            Table(v) => ("table", v),
         }
     }
 
@@ -64,6 +73,9 @@ impl Kind {
             "polish" => Polish(0),
             "wellfort" => WellFort(0),
             "gap" => Gap(0),
+            "pocket" => Pocket(0),
+            "stone" => Stone(0),
+            "table" => Table(0),
             _ => return None,
         })
     }
@@ -126,6 +138,17 @@ pub const LOCK_WEDGE: bool = true;
 /// harvest), and there it lost: 1 of 8 picks better, -10,642 (se 4,485) at 12,000 moves. Rate 0: an option only
 /// (layout.py --force-start wellfort), not in the list.
 pub const WELLFORT_RATE: f64 = 0.0;
+
+/// STRATEGY SEEDS (seeds.rs seed_starts' rotation, layout.py --strategy-seeds before 8 Dec): the run's k-th seed starts
+/// from STRATEGY_ROTATION[k % 6], the k / 6-th variant of its kind (the Iron Fortress hub, the Gold Mine pocket, compact
+/// stone, the piece table, the save, a random layout), instead of the win-rate list (kinds_for). One list for layout.py
+/// (`bxp sim` ask "one_search_seeds"), the helper's and the website's search (layout.rs search, SearchOpts.mix); ScoreOpts
+/// strategySeeds overrides it (layout.py `--one-search-opt strategySeeds=true`, A/B tests). OFF: his town -0.19 % and the
+/// 12 towns -16 % at whole-search level (8 Dec; no zoned starts, which some towns need): notes/search-options-off.md.
+pub const STRATEGY_SEEDS: bool = false;
+
+/// The strategy seeds' kinds in turn (seeds.rs ROTATION).
+pub const STRATEGY_ROTATION: [&str; 6] = ["hub", "pocket", "stone", "table", "save", "random"];
 pub const GAP_RATE: f64 = 0.0;
 
 pub fn kinds(scripted: bool) -> Vec<(f64, Vec<Seed>)> {
@@ -177,7 +200,12 @@ pub fn seeds(n: usize, scripted: bool) -> Vec<Seed> {
 /// first, ahead of the list (which then loses its last seed). A forced kind the town cannot use is still asked for: its
 /// start says why it does not fit and the seed starts from the save.
 pub fn seeds_for(n: usize, scripted: bool, facts: Facts, force: Option<Kind>) -> Vec<Seed> {
-    let mut out = seeds_list(n, scripted, facts);
+    seeds_with(n, scripted, facts, force, STRATEGY_SEEDS)
+}
+
+/// seeds_for() with the list chosen: `strategy` the strategy seeds (STRATEGY_SEEDS), else the win-rate list.
+pub fn seeds_with(n: usize, scripted: bool, facts: Facts, force: Option<Kind>, strategy: bool) -> Vec<Seed> {
+    let mut out = if strategy { strategy_list(n) } else { seeds_list(n, scripted, facts) };
     if let Some(k) = force {
         out.retain(|x| x.kind != k || x.hand);
         out.insert(0, Seed { kind: k, hand: false, pocket: false });
@@ -187,6 +215,25 @@ pub fn seeds_for(n: usize, scripted: bool, facts: Facts, force: Option<Kind>) ->
         x.pocket = POCKET_ALL && scripted && !x.hand;
     }
     out
+}
+
+/// The strategy seeds' first n (STRATEGY_SEEDS): seed k takes STRATEGY_ROTATION[k % 6], variant k / 6 (as seeds.rs
+/// seed_starts numbers a strategy's variants), so a run's list is the start of a longer run's.
+fn strategy_list(n: usize) -> Vec<Seed> {
+    (0..n.max(1))
+        .map(|k| {
+            let v = k / STRATEGY_ROTATION.len();
+            let kind = match STRATEGY_ROTATION[k % STRATEGY_ROTATION.len()] {
+                "hub" => Kind::Hub(v),
+                "pocket" => Kind::Pocket(v),
+                "stone" => Kind::Stone(v),
+                "table" => Kind::Table(v),
+                "save" => Kind::Save,
+                _ => Kind::Random,
+            };
+            Seed { kind, hand: false, pocket: false }
+        })
+        .collect()
 }
 
 fn seeds_list(n: usize, scripted: bool, facts: Facts) -> Vec<Seed> {
@@ -221,7 +268,7 @@ pub fn ruins(k: Kind) -> bool {
 /// The names of the kinds that get ruin-and-recreate and block moves (ruins), for layout.py (bxp anneal's caps
 /// "ruin_kinds"): it passes them on and keeps no table of its own.
 pub fn ruin_kind_names() -> Vec<&'static str> {
-    ["pack", "cluster", "save", "random", "hub", "zone", "funnel", "topfree", "polish", "wellfort", "gap"]
+    ["pack", "cluster", "save", "random", "hub", "zone", "funnel", "topfree", "polish", "wellfort", "gap", "pocket", "stone", "table"]
         .into_iter()
         .filter(|n| Kind::named(n).is_some_and(ruins))
         .collect()
@@ -231,6 +278,33 @@ pub fn ruin_kind_names() -> Vec<&'static str> {
 mod tests {
     use super::*;
     use Kind::*;
+
+    /// the win-rate list (kinds_for), whatever STRATEGY_SEEDS says
+    fn seeds(n: usize, scripted: bool) -> Vec<Seed> {
+        seeds_with(n, scripted, Facts::default(), None, false)
+    }
+    fn seeds_for(n: usize, scripted: bool, facts: Facts, force: Option<Kind>) -> Vec<Seed> {
+        seeds_with(n, scripted, facts, force, false)
+    }
+
+    #[test]
+    fn strategy_seeds_in_turn() {
+        let s: Vec<Kind> = seeds_with(13, true, Facts::default(), None, true).iter().map(|x| x.kind).collect();
+        assert_eq!(s, vec![Hub(0), Pocket(0), Stone(0), Table(0), Save, Random, Hub(1), Pocket(1), Stone(1), Table(1), Save, Random, Hub(2)]);
+        // every seed in helper aim gets the wedge pocket, as in the win-rate list
+        assert!(seeds_with(6, true, Facts::default(), None, true).iter().all(|x| x.pocket && !x.hand));
+        assert_eq!(seeds_with(40, true, Facts { wellfort: true, gap: true }, None, true)[..9], seeds_with(9, true, Facts::default(), None, true)[..]);
+        // forced first, the same length
+        let g = seeds_with(6, true, Facts::default(), Some(Zone(0)), true);
+        assert_eq!(g[0].kind, Zone(0));
+        assert_eq!(g.len(), 6);
+        // the default list is the one STRATEGY_SEEDS names
+        assert_eq!(super::seeds_for(8, true, Facts::default(), None), seeds_with(8, true, Facts::default(), None, STRATEGY_SEEDS));
+        for k in [Pocket(0), Stone(0), Table(0)] {
+            assert_eq!(Kind::named(k.name().0), Some(k));
+            assert!(!ruins(k));
+        }
+    }
 
     #[test]
     fn seeds_in_proportion_to_win_rates() {

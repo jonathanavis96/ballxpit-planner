@@ -251,7 +251,8 @@ fn score_opts(args: &[String], town: &Town) -> ScoreOpts {
     }
     o.no_screen = has(args, "--no-screen");
     o.no_reuse = has(args, "--no-reuse");
-    o.strategy_seeds = has(args, "--strategy-seeds"); // the search's seed source (seed_hook.rs; off by default)
+    // the seed list of a run's searches (onesearch::STRATEGY_SEEDS); a single search: the seed source's first start
+    o.strategy_seeds = if has(args, "--strategy-seeds") { Some(true) } else if has(args, "--no-strategy-seeds") { Some(false) } else { None };
     if let Some(v) = opt(args, "--strategy-table-ms").filter(|s| !s.is_empty()) {
         o.strategy_table_ms = Some(pf(v));
     }

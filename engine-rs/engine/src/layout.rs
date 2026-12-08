@@ -83,8 +83,10 @@ pub struct ScoreOpts {
     pub screen_z: Option<f64>,
     /// --px-per-tile: screen pixels per tile in the harvest view, for the aim report's cursor error (default 78).
     pub px_per_tile: Option<f64>,
-    /// --strategy-seeds: the search starts from the seed source's start for its seed (seed_hook.rs; off by default).
-    pub strategy_seeds: bool,
+    /// --strategy-seeds / --no-strategy-seeds (JSON strategySeeds): which seed list a search of a run (SearchOpts.mix) takes
+    /// its start from, the strategy seeds (onesearch::STRATEGY_SEEDS, off) or the win-rate list; None: STRATEGY_SEEDS.
+    /// A single search (no mix) with Some(true) starts from the seed source's first start (seed_hook.rs) as before.
+    pub strategy_seeds: Option<bool>,
     /// ... and gives its table this many ms (default seed_hook::TABLE_MS).
     pub strategy_table_ms: Option<f64>,
     /// The tile rule's settings, the rules of 3 Dec and the Market (economy.DEFAULT_OPTS keys, snake_case; the
@@ -121,7 +123,7 @@ impl ScoreOpts {
         o.no_screen = g("noScreen").and_then(|x| x.as_bool()).unwrap_or(false);
         o.screen_z = g("screenZ").and_then(|x| x.as_f64());
         o.px_per_tile = g("pxPerTile").and_then(|x| x.as_f64());
-        o.strategy_seeds = g("strategySeeds").and_then(|x| x.as_bool()).unwrap_or(false);
+        o.strategy_seeds = g("strategySeeds").and_then(|x| x.as_bool());
         o.strategy_table_ms = g("strategyTableMs").and_then(|x| x.as_f64());
         o.fps = g("fps").and_then(|x| x.as_f64()).filter(|v| v.is_finite() && *v > 0.0);
         o.frame_jitter = g("frameJitter").and_then(|x| x.as_f64()).filter(|v| v.is_finite() && *v >= 0.0);
@@ -1177,7 +1179,7 @@ pub fn search(
     let mut launch = ctx.launch.clone();
     // the seed source (seed_hook.rs, off by default): this seed's start layout and the tuned launch's start
     let mut seed_origin: Option<String> = None;
-    if so.strategy_seeds {
+    if so.strategy_seeds == Some(true) && opts.mix.is_none() {
         let tms = so.strategy_table_ms.unwrap_or(crate::seed_hook::TABLE_MS);
         match crate::seed_hook::strategy_starts(&ctx, &l0, &tiles, &base, &launch, &[opts.seed], tms, 0, log) {
             Ok(mut v) if !v.is_empty() => {
@@ -1200,7 +1202,8 @@ pub fn search(
     let one = opts.mix.map(|k| {
         // the run's searches (the page's cores); without it, at least this one's place
         let n = opts.mix_base.unwrap_or(k + 1).max(k + 1);
-        crate::onesearch::seeds_for(n, scripted, crate::onesearch::facts(&ctx, &l0, &tiles), None)[k]
+        let strategy = so.strategy_seeds.unwrap_or(crate::onesearch::STRATEGY_SEEDS);
+        crate::onesearch::seeds_with(n, scripted, crate::onesearch::facts(&ctx, &l0, &tiles), None, strategy)[k]
     });
     let kind = one.as_ref().map(|s| s.kind);
     let mut hand = one.as_ref().map(|s| s.hand).unwrap_or(false);
@@ -1220,6 +1223,9 @@ pub fn search(
                 Some((l, launch.clone(), o))
             }
             Kind::Hub(v) => named(crate::seeds::Strategy::Hub, v),
+            Kind::Pocket(v) => named(crate::seeds::Strategy::Pocket, v),
+            Kind::Stone(v) => named(crate::seeds::Strategy::Stone, v),
+            Kind::Table(v) => named(crate::seeds::Strategy::Table, v),
             // the shared library's v-th layout (LibraryStart), else (none, or too unlike this town) the zoned start
             Kind::Zone(v) => library_pick(&opts.library, v, last_zone)
                 .and_then(|s| library_start(&gd, &l0, &tiles, s, &launch))
@@ -2293,7 +2299,8 @@ mod mix_tests {
         let st = build_start(&ctx, &so.start_opts()).unwrap();
         let seeds = crate::onesearch::seeds_for(n, true, crate::onesearch::facts(&ctx, &st.start, &st.tiles), None);
         assert!(seeds.iter().all(|x| !x.hand), "a hand-aim seed in a helper-aim run");
-        // zoned, funnel, top block, pack, the save and the run's last seed
+        // the win-rate list (onesearch::STRATEGY_SEEDS off): zoned, funnel, top block, pack, the save and the run's last seed;
+        // with the strategy seeds: Fortress hub, compact stone, piece table, random, hub 1 and the last
         for k in [0usize, 2, 3, 5, 6, n - 1] {
             let o = SearchOpts { score: so.clone(), seed: 1 + k as u32, iters: Some(60), plan_iters: Some(20), tune_launch: true, mix: Some(k), mix_base: Some(n), ..Default::default() };
             let mut logs = Vec::new();

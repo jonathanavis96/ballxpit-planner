@@ -50,7 +50,7 @@ pub fn rounds_plan(gd: Arc<crate::GameData>, town: Arc<crate::town::Town>, base:
     let ctx = crate::layout::ctx_for(gd, town, &so);
     let st = crate::score::build_start(&ctx, &so.start_opts())?;
     let scripted = ctx.aim.get() == crate::harvest::AimMode::Scripted;
-    let seeds = crate::onesearch::seeds_for(jobs.max(1), scripted, crate::onesearch::facts(&ctx, &st.start, &st.tiles), None);
+    let seeds = crate::onesearch::seeds_with(jobs.max(1), scripted, crate::onesearch::facts(&ctx, &st.start, &st.tiles), None, so.strategy_seeds.unwrap_or(crate::onesearch::STRATEGY_SEEDS));
     Ok(crate::rounds::plan_json(base, &seeds, &[]))
 }
 

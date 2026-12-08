@@ -138,7 +138,7 @@ fn one_search(text: &str) -> Result<Value, String> {
         v.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
         fit = v.into_iter().map(|(_, k, l, ln, o)| (k, l, ln, o)).collect();
         let scripted = ctx.aim.get() == bxp_engine::harvest::AimMode::Scripted;
-        let seeds = onesearch::seeds_for(jobs, scripted, onesearch::facts(&ctx, &st.l, &st.tiles), None);
+        let seeds = onesearch::seeds_with(jobs, scripted, onesearch::facts(&ctx, &st.l, &st.tiles), None, so.strategy_seeds.unwrap_or(onesearch::STRATEGY_SEEDS));
         let n = el.get("seeds").and_then(|x| x.as_u64()).map(|x| x as usize);
         for (i, k) in elite::seed_plan(&seeds, n).into_iter().enumerate() {
             if i < fit.len() {
@@ -200,7 +200,7 @@ fn one_search(text: &str) -> Result<Value, String> {
         let ctx = lay::ctx_for(gd.clone(), town.clone(), &so);
         let st = lay::layout_blds(&ctx, None, &so)?;
         let scripted = ctx.aim.get() == bxp_engine::harvest::AimMode::Scripted;
-        let seeds = onesearch::seeds_for(jobs, scripted, onesearch::facts(&ctx, &st.l, &st.tiles), None);
+        let seeds = onesearch::seeds_with(jobs, scripted, onesearch::facts(&ctx, &st.l, &st.tiles), None, so.strategy_seeds.unwrap_or(onesearch::STRATEGY_SEEDS));
         let skip: Vec<usize> = seeded.keys().copied().collect();
         bxp_engine::rounds::plan_json(&base, &seeds, &skip)
     } else {

@@ -2400,6 +2400,36 @@ class LoadEarningTests(unittest.TestCase):
         self.assertIsNone(load_earning(log, 2))                         # nor the second one
         self.assertIsNone(load_earning(""))
 
+    # one message of Player.log as Unity writes it: the text, its stack trace, an empty line
+    OFF = ("kWheelwright (33: 43.3125, 14.625) is off screen 5, 2\nUnityEngine.DebugLogHandler:Internal_Log(LogType, LogOption, String, Object)\n"
+           "UnityEngine.Logger:Log(LogType, Object)\nUnityEngine.Debug:Log(Object)\nBaseChunkInst:RegisterBuilding(BuildingInst, Boolean, Boolean)\n"
+           "BuildingMgr:RegisterBuildingToChunk(BuildingInst, Boolean)\nBuildingMgr:OnSaveLoaded()\nSaveMgr:OnSaveSlotChanged()\n"
+           "PlayerPrefsMgr:SetSaveSlot(Int32)\nMainMenuUIMgr:LoadSaveSlot(Int32)\n\n")
+    EARN = ("Earning %d seconds of resources (3 hours)\nUnityEngine.DebugLogHandler:Internal_Log(LogType, LogOption, String, Object)\n"
+            "UnityEngine.Logger:Log(LogType, Object)\nUnityEngine.Debug:Log(Object)\nBuildingMgr:OnSaveLoaded()\n"
+            "SaveMgr:OnSaveSlotChanged()\nPlayerPrefsMgr:SetSaveSlot(Int32)\nMainMenuUIMgr:LoadSaveSlot(Int32)\n\n")
+
+    def test_other_messages_inside_the_load_are_not_loads(self):
+        """8 Dec 05:02 (his Player.log after that job, read back from the game PC): the load logs five "is off screen"
+        messages from inside OnSaveLoaded before "Earning 11221 seconds", and hundreds after; each stack trace names
+        OnSaveLoaded. The line was not found (the job's forecast used the estimate, 11223) from 7 Dec 16:49 on."""
+        from .jobs import load_earning
+        log = "boot\n\n" + self.OFF * 5 + self.EARN % 11221 + self.OFF * 40 + "play\n"
+        self.assertEqual(log.count("OnSaveLoaded"), 46)
+        self.assertEqual(load_earning(log, 1), 11221)      # the fast path: no OnSaveLoaded before the click
+        self.assertEqual(load_earning(log), 11221)         # the last load of the log
+        # read at the load's first line (the fast path reacts at once): the Earning line is not written yet
+        early = "boot\n\n" + self.OFF * 2
+        self.assertIsNone(load_earning(early, 1))
+        self.assertIsNone(load_earning(early))
+        # a second load in the same log: its own line, not the first load's (46 OnSaveLoaded before its click)
+        two = log + self.OFF * 3 + self.EARN % 7 + self.OFF * 2
+        self.assertEqual(load_earning(two, 47), 7)
+        self.assertEqual(load_earning(two), 7)
+        self.assertEqual(load_earning(two, 1), 11221)
+        # the second load's first messages only: not the first load's 11221
+        self.assertIsNone(load_earning(log + self.OFF * 3, 47))
+
     def test_offline_range(self):
         from . import harvest as hv
         self.assertIsNone(hv.offline_range(20, 11, True))
