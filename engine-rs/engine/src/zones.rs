@@ -860,6 +860,26 @@ impl WedgeLock {
         let d = self.d0 + (k % self.nd) as f64 * self.dd;
         (self.x0 + (k / self.nd) as f64 * self.dx, [crate::fdlibm::cos(crate::fdlibm::radians(d)), crate::fdlibm::sin(crate::fdlibm::radians(d))])
     }
+    /// The launches the lock allows, nearest to `l` first (x in tiles plus degrees / 5, as search::nearest_legal weighs
+    /// them; ties in cell order), each with l's order and staff: the launch gate's (rules::firing_launch) first choices.
+    pub fn allowed_near(&self, l: &Launch) -> Vec<Launch> {
+        let deg = crate::fdlibm::atan2(l.aim[1], l.aim[0]).to_degrees();
+        let mut v: Vec<(f64, usize)> = (0..self.ok.len())
+            .filter(|&k| self.ok[k])
+            .map(|k| {
+                let d = self.d0 + (k % self.nd) as f64 * self.dd;
+                let x = self.x0 + (k / self.nd) as f64 * self.dx;
+                ((x - l.x).abs() / crate::decode::TILE + (d - deg).abs() / 5.0, k)
+            })
+            .collect();
+        v.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        v.into_iter()
+            .map(|(_, k)| {
+                let (x, aim) = self.at(k);
+                Launch { x, aim, order: l.order.clone(), staff: l.staff.clone() }
+            })
+            .collect()
+    }
     /// The launch is one of the wedge's scanned fast launches, exactly (7 Dec: on his town at 25 Hz the scan's 95.9
     /// degrees got the whole crew to top speed by 7.4 s and the search's tuned 95.88 got no worker there: the wedge is a
     /// knife edge between the scan's launches, so only the launches the scan flew are allowed).

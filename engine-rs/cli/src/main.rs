@@ -924,7 +924,11 @@ fn cmd_search(args: &[String]) -> i32 {
                 }
             },
         )
-        .unwrap()
+        // (a search with no plan says why, e.g. the launch gate's "no launch the game fires", never a panic)
+        .unwrap_or_else(|e| {
+            eprintln!("search failed: {e}");
+            std::process::exit(1)
+        })
     };
     // --jobs N: N searches (seeds seed..seed+N-1) on N threads, like layout.py --jobs; the best one is reported. With --mix
     // the one search's first N seeds (onesearch.rs), a thread each

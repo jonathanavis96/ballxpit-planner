@@ -1272,11 +1272,22 @@ pub fn search(
         }
     }
     // (the context as an argument, not captured: the choice of the huts' directions after the pick writes to it)
-    let found_of = |ctx: &ScoreCtx, f: &Option<(Vec<Bld>, Option<Launch>)>, dflt: &Launch| {
-        f.as_ref().map(|(l, ln)| {
+    // (a layout the page may offer, a stopped search's best or its start: at a launch the game fires, never a red one;
+    // re-aimed by the launch gate, rules::firing_launch, or not offered when none fires)
+    let found_of = |ctx: &ScoreCtx, f: &Option<(Vec<Bld>, Option<Launch>)>, dflt: &Launch, tiles: &Tiles| {
+        f.as_ref().and_then(|(l, ln)| {
             let launch = full_launch(&ctx.town, ln.as_ref().unwrap_or(dflt));
+            let launch = if !crate::sim::sim_mode(ctx) {
+                launch
+            } else {
+                match crate::rules::firing_launch(ctx, l, tiles, &launch, None) {
+                    Ok(None) => launch,
+                    Ok(Some((near, _))) => near,
+                    Err(_) => return None,
+                }
+            };
             let staffing = so.staff_moves.then(|| crate::staffing::plan_json(ctx, l, &crate::sim::stage_mask(l, false), &launch));
-            Found { layout: l.clone(), launch, staff: ctx.staff.borrow().iter().map(|(k, v)| (*k, v.clone())).collect(), staffing }
+            Some(Found { layout: l.clone(), launch, staff: ctx.staff.borrow().iter().map(|(k, v)| (*k, v.clone())).collect(), staffing })
         })
     };
     let base = st.base;
@@ -1568,7 +1579,7 @@ pub fn search(
             score_s = (now - ts) / 1000.0;
             // with planned buildings to place, the score comes after their own search
             let check_s = if plan { (ts - t) / 1000.0 } else { (now - t) / 1000.0 };
-            let c = found_of(&ctx, &Some((current.clone(), Some(cur_ln))), &launch);
+            let c = found_of(&ctx, &Some((current.clone(), Some(cur_ln))), &launch, &tiles);
             on_progress(&SearchProgress {
                 start: c,
                 current_rank: cur_assess.as_ref().map(|a| a.rank()),
@@ -1640,7 +1651,7 @@ pub fn search(
                     phase: 1,
                     harvests: p.harvests,
                     changed: p.changed.clone(),
-                    found: found_of(&ctx, &p.found, &launch),
+                    found: found_of(&ctx, &p.found, &launch, &tiles),
                     current_rank: cur_assess.as_ref().map(|a| a.rank()),
                     current_leaves: None,
                     start: None,
@@ -1714,6 +1725,21 @@ pub fn search(
     let mut pick_rank: Option<(usize, usize, f64)> = None;
     let mut restaffed: Option<Value> = None;
     if sim && (iters > 0 || ms > 0.0 || opts.check_only) {
+        // THE LAUNCH GATE on the pick, before it is weighed (8 Dec, bug report 20261208-202214-harvest-5ae21c): an entry
+        // checked as it is (check_only: one-search's elite entries and earlier plans, at their own stored launch, never
+        // annealed or screened) can carry a launch the game draws red on this town; it is weighed, staffed, kept or not and
+        // ranked at the launch the game fires (rules::firing_launch, the wedge lock's own launches first), never at the red one
+        match crate::rules::firing_launch(&ctx, &best, &tiles, &full_launch(&town, &launch_best), lock.as_ref()) {
+            Ok(None) => {}
+            Ok(Some((near, why))) => {
+                log(why);
+                launch_best = near;
+                screened_a = None;
+                main_score = total_score(&ctx, &best, &tiles, &base, &launch_best).0;
+            }
+            // (no launch fires on it: the keep below may still keep the current layout; if not, the gate at the end says why)
+            Err(why) => log(format!("launch gate on the pick: {why}")),
+        }
         let mut ba = screened_a.take().unwrap_or_else(|| crate::keep::assess(&ctx, &best, &tiles, &base, &launch_best));
         if launch_best.staff.is_some() {
             // the staffing guard (layout.py staffing_guard): the search's workers stay only if they beat the save's own on the
@@ -2092,7 +2118,7 @@ pub fn search(
                         phase: 2,
                         harvests: p.harvests,
                         changed: p.changed.clone(),
-                        found: found_of(&ctx, &p.found, &launch_best),
+                        found: found_of(&ctx, &p.found, &launch_best, &tiles),
                         current_rank: None,
                         current_leaves: None,
                         start: None,
@@ -2148,6 +2174,19 @@ pub fn search(
         hut_aims = crate::gatherer::retune_aims(&mut ctx, &best, &tiles, &sl);
         for (id, d, v) in &hut_aims {
             log(format!("Gatherer's Hut #{id}: aim {d:.1} degrees on the final layout ({v:.1} gold eq./h from its own runs)"));
+        }
+    }
+    // THE LAUNCH GATE (8 Dec, bug report 20261208-202214-harvest-5ae21c): whatever step chose it (the anneal, the screen,
+    // the staffing guard, the wedge lock, the current layout, the tidy pass, the planned buildings), the plan's launch is
+    // one the game fires on the plan's layout whatever the resource tiles hold (rules::firing_launch); a layout with no
+    // such launch is no plan at all (the error says why, for the helper and the page)
+    // (the same gate ran on the pick before it was weighed; this one catches every step after it: the site swap, the
+    // staffing climb, the tidy pass, the planned buildings)
+    if sim {
+        if let Some((near, why)) = crate::rules::firing_launch(&ctx, &best, &tiles, &full_launch(&town, &launch_best), pick_lock.as_ref())? {
+            log(why);
+            launch_best = near;
+            main_score = total_score(&ctx, &best, &tiles, &base, &launch_best).0;
         }
     }
     let mut layout = Map::new();
@@ -2914,6 +2953,53 @@ mod mix_tests {
                 assert!(got <= a.rank(), "the search offered {got:?}, below the re-tuned current layout {:?}", a.rank());
             }
         }
+    }
+
+    /// 8 Dec, bug report 20261208-202214-harvest-5ae21c (a player's plan kept the layout as it was at a launch the helper
+    /// then refused as red): an entry checked as it is (one-search's elite entries and earlier plans: check_only, at their
+    /// own stored launch, never annealed or screened) at a launch the game draws red on this town never comes out at a red
+    /// launch: the launch gate on the pick (rules::firing_launch) re-aims it before it is weighed and ranked.
+    #[test]
+    fn a_checked_entry_at_a_red_launch_comes_out_firing() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let gd = Arc::new(GameData::from_json_str(&std::fs::read_to_string(root.join("web/app/src/data/gamedata.json")).unwrap()).unwrap());
+        let (town, launch) =
+            crate::decode::read_save_with_launch(&std::fs::read(root.join("web/app/src/data/demo-town.yankai")).unwrap(), &gd, "demo").unwrap();
+        let town = Arc::new(Town::from_value(town).unwrap());
+        let so0 = ScoreOpts { launch: launch.clone(), save_launch: launch.clone(), aim: Some(AimMode::Scripted), frame_dt: Some(1.0 / 172.0), ..Default::default() };
+        let ctx = ctx_for(gd.clone(), town.clone(), &so0);
+        let st = build_start(&ctx, &so0.start_opts()).unwrap();
+        let mut fb = crate::rules::FirstBounce::new(&ctx, &st.start, &st.tiles, None);
+        let (xlo, xhi) = crate::sim::launch_range(&st.tiles);
+        let own = full_launch(&town, launch.as_ref().unwrap());
+        let red = (0..=100)
+            .flat_map(|i| (0..=28).map(move |k| (xlo + (xhi - xlo) * i as f64 / 100.0, 20.0 + 5.0 * k as f64)))
+            .map(|(x, d)| Launch { x, aim: [crate::fdlibm::cos(crate::fdlibm::radians(d)), crate::fdlibm::sin(crate::fdlibm::radians(d))], ..own.clone() })
+            .find(|ln| !fb.ok(&gd, &st.start, ln))
+            .expect("a red launch on the demo town");
+        let so = ScoreOpts { launch: Some(red.clone()), ..so0.clone() };
+        let o = SearchOpts { score: so, seed: 1, check_only: true, own_start: Some("earlier plan (test)".into()), ..Default::default() };
+        let mut lines = Vec::new();
+        let r = search(gd.clone(), town.clone(), None, &o, &mut |_| {}, &mut |l| lines.push(l)).unwrap();
+        // the gate on the pick re-aimed it before the keep weighed it (not the keep's own re-aim of the save's launch)
+        assert!(lines.iter().any(|l| l.starts_with("launch gate:")), "no launch gate line in {lines:#?}");
+        let got: Launch = serde_json::from_value(r.result["launch"].clone()).unwrap();
+        assert!(fb.ok(&gd, &r.buildings, &got), "the plan's launch x {} {:?} is red", got.x, got.aim);
+        // the rank the one-search pick compares is the plan's at the launch it goes out at, not at the red one
+        let sctx = ctx_for(gd.clone(), town.clone(), &o.score);
+        let a = crate::keep::assess(&sctx, &r.buildings, &st.tiles, &st.base, &full_launch(&town, &got)).rank();
+        let ar = crate::keep::assess(&sctx, &r.buildings, &st.tiles, &st.base, &red).rank();
+        let rank: Vec<f64> = serde_json::from_value(r.result["rank"].clone()).unwrap();
+        // (re-scored here in a fresh context, without the search's own staffing of planned buildings and huts, so not to the
+        // digit: on this town 495.7 in the search, 504.8 here, 290.1 here at the red launch)
+        assert!(
+            (rank[2] - a.2).abs() < (rank[2] - ar.2).abs() && (rank[2] - a.2).abs() <= 0.05 * a.2.abs(),
+            "rank {rank:?} vs {a:?} at the plan's launch ({ar:?} at the red one); log {lines:#?}"
+        );
+        assert_ne!((got.x, got.aim), (red.x, red.aim));
+        let pt = crate::preview::PreviewTown::new(&gd, &town);
+        let deg = crate::fdlibm::degrees(crate::fdlibm::atan2(got.aim[1], got.aim[0]));
+        assert!(!pt.preview(got.x, deg).red, "bxp preview draws the plan's launch red");
     }
 
     /// WEDGE LOCK through the pick (8 Dec: his v0.2.60 search picked a launch out of any wedge). On a town with a Wishing

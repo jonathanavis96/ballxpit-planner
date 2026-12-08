@@ -254,6 +254,66 @@ pub fn launch_rule(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, fixed: Option<Launc
     crate::search::LaunchRule { ok: Box::new(move |gd, l, ln| fb.ok(gd, l, ln)), fixed }
 }
 
+/// How many of the wedge lock's launches that fire the launch gate weighs (layout::wedge_holds) before it leaves the wedge.
+const LOCK_TRIES: usize = 8;
+
+/// The search's launch gate (layout::search, on its pick and again before its plan goes out): None when the game fires
+/// `launch` on layout l (FirstBounce.ok); else the nearest launch it fires and the log line that says so: with a wedge
+/// lock, the nearest of the lock's own launches the game fires (zones::WedgeLock::allowed_near), then the nearest on
+/// search::nearest_legal's grid over the aim range; Err (the reason, for the player) when no launch on that grid fires.
+pub fn firing_launch(
+    ctx: &ScoreCtx,
+    l: &[Bld],
+    tiles: &Tiles,
+    launch: &Launch,
+    lock: Option<&crate::zones::WedgeLock>,
+) -> Result<Option<(Launch, String)>, String> {
+    use crate::fdlibm::{atan2, degrees};
+    let gd = ctx.gd.clone();
+    let mut fb = FirstBounce::new(ctx, l, tiles, None);
+    if fb.ok(&gd, l, launch) {
+        return Ok(None);
+    }
+    let deg = |ln: &Launch| degrees(atan2(ln.aim[1], ln.aim[0]));
+    let why = |near: &Launch, how: &str| {
+        format!(
+            "launch gate: the pick's launch (x {:.4}, {:.3} degrees) would draw the game's aim preview red (its first hit a face \
+             looking straight down right at the launcher): re-aimed to {how}, x {:.4}, {:.3} degrees",
+            launch.x,
+            deg(launch),
+            near.x,
+            deg(near)
+        )
+    };
+    if let Some(k) = lock {
+        // (a launch of the lock that fires AND still gets the crew to top speed on this layout (layout::wedge_holds), as
+        // every other step under the lock asks; the nearest few that fire only: each check is a short flight)
+        let near = k.allowed_near(launch).into_iter().filter(|c| fb.ok(&gd, l, c)).take(LOCK_TRIES).find(|c| crate::layout::wedge_holds(ctx, l, tiles, c, k));
+        if let Some(near) = near {
+            let w = why(&near, "the nearest launch of its wedge lock the game fires");
+            return Ok(Some((near, w)));
+        }
+    }
+    let xr = crate::sim::aim_launch_range(ctx, tiles);
+    let mut ok: crate::search::LaunchOk = Box::new(move |gd, l, ln| fb.ok(gd, l, ln));
+    match crate::search::nearest_legal(&gd, l, launch, xr, &mut ok) {
+        Some(near) => {
+            let how = if lock.is_some() { "the nearest launch the game fires (none of its wedge lock's fires)" } else { "the nearest launch the game fires" };
+            let w = why(&near, how);
+            Ok(Some((near, w)))
+        }
+        None => Err(format!(
+            "no launch the game fires on the planned layout: every launch from x {:.2} to {:.2} tiles at {}-{} degrees would draw \
+             the game's aim preview red (its first hit a face looking straight down right at the launcher), and the game does not \
+             launch then; nothing planned",
+            xr.0 / crate::decode::TILE,
+            xr.1 / crate::decode::TILE,
+            crate::sim::AIM_MIN_DEG,
+            crate::sim::AIM_MAX_DEG
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -412,4 +472,102 @@ mod tests {
         occ.insert(tkey(2, 1), 0);
         assert_eq!(frag_cells(&occ, &tiles), 1); // (2, 0) alone
     }
+
+    fn fixture_towns() -> (crate::GameData, Vec<(String, crate::town::Town)>) {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let gd = crate::GameData::from_json_str(&std::fs::read_to_string(root.join("web/app/src/data/gamedata.json")).unwrap()).unwrap();
+        let mut files = vec![];
+        for d in ["data/fixtures", "data/fixtures/bench", "data/fixtures/pro"] {
+            for e in std::fs::read_dir(root.join(d)).unwrap() {
+                let p = e.unwrap().path();
+                if p.extension().is_some_and(|x| x == "json") {
+                    files.push(p);
+                }
+            }
+        }
+        files.sort();
+        let towns = files
+            .iter()
+            .filter_map(|f| Some((f.display().to_string(), crate::town::Town::from_json_str(&std::fs::read_to_string(f).ok()?).ok()?)))
+            .collect();
+        (gd, towns)
+    }
+
+    fn fb_of(gd: &crate::GameData, town: &crate::town::Town) -> (FirstBounce, Vec<Bld>, Tiles) {
+        use crate::geometry::{owned_tiles, town_from_save};
+        let tiles = owned_tiles(town, &[]);
+        let l = town_from_save(town, &[]);
+        let stage: Vec<bool> = l.iter().map(|b| !b.planned).collect();
+        let field = Field::new(gd, &l, &tiles, town, Some(stage), &FieldOpts { staff: Some(Default::default()), ..Default::default() });
+        let pb = PackBuilder::new(gd, &field, &l, &[], 0.0, 1.0);
+        let fb = FirstBounce { alive: alive_of(&pb.p0), ray: pb.p0.clone(), pb, last: None, cover: Default::default(), moved: Vec::new(), last_leg: f64::INFINITY, last_red: false };
+        (fb, l, tiles)
+    }
+
+    fn launch_at(x: f64, deg: f64) -> Launch {
+        use crate::fdlibm::{cos, radians, sin};
+        Launch { x, aim: [cos(radians(deg)), sin(radians(deg))], order: None, staff: None }
+    }
+
+    /// Every launch the search allows (FirstBounce.ok) draws white in the game's preview (preview::PreviewTown, bxp preview:
+    /// the helper's check before a harvest) on every fixture town, with the tiles as its save has them and with every
+    /// resource tile emptied (8 Dec, bug report 20261208-202214-harvest-5ae21c: a search planned a launch the helper
+    /// then refused as red).
+    #[test]
+    fn allowed_launches_draw_white_whatever_the_tiles_hold() {
+        use crate::preview::PreviewTown;
+        let (gd, towns) = fixture_towns();
+        assert!(towns.len() >= 20, "{} fixture towns", towns.len());
+        let (mut n, mut red_seen) = (0usize, 0usize);
+        for (name, town) in towns {
+            let (mut fb, l, tiles) = fb_of(&gd, &town);
+            let mut empty = town.clone();
+            for b in empty.buildings.iter_mut() {
+                b.held_resources = Some(Default::default());
+            }
+            let (pt, pe) = (PreviewTown::new(&gd, &town), PreviewTown::new(&gd, &empty));
+            let (xlo, xhi) = crate::sim::launch_range(&tiles);
+            for xi in 0..=60 {
+                let x = xlo + (xhi - xlo) * xi as f64 / 60.0;
+                for deg in (20..=160).step_by(2) {
+                    let ok = fb.ok(&gd, &l, &launch_at(x, deg as f64));
+                    let (r1, r2) = (pt.preview(x, deg as f64).red, pe.preview(x, deg as f64).red);
+                    assert!(!ok || (!r1 && !r2), "{name}: x {x}, {deg} degrees allowed but red (save's tiles {r1}, empty tiles {r2})");
+                    red_seen += (r1 || r2) as usize;
+                    n += 1;
+                }
+            }
+        }
+        assert!(red_seen > 0 && n > red_seen, "{red_seen} red of {n}");
+    }
+
+    /// The launch gate (firing_launch, layout::search's last step): a launch the game draws red on the demo town is
+    /// re-aimed to the nearest one it fires (which bxp preview, the helper's check, draws white) and the log line says
+    /// so; a launch it fires is left as it is.
+    #[test]
+    fn firing_launch_reaims_a_red_launch_and_keeps_a_white_one() {
+        use crate::geometry::{owned_tiles, town_from_save};
+        use crate::preview::PreviewTown;
+        use crate::score::{make_ctx, CtxOpts};
+        use std::sync::Arc;
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let gd = Arc::new(crate::GameData::from_json_str(&std::fs::read_to_string(root.join("web/app/src/data/gamedata.json")).unwrap()).unwrap());
+        let town = Arc::new(crate::town::Town::from_json_str(&std::fs::read_to_string(root.join("data/fixtures/save-2dec-pre-harvest5.json")).unwrap()).unwrap());
+        let ctx = make_ctx(gd.clone(), town.clone(), &CtxOpts { staff: Some(Default::default()), ..Default::default() });
+        let (l, tiles) = (town_from_save(&town, &[]), owned_tiles(&town, &[]));
+        let pt = PreviewTown::new(&gd, &town);
+        // layout.selftest_red_preview's launch: red in this town (preview::tests::red_and_white_launches)
+        let red = launch_at(16.93125, 20.0);
+        assert!(pt.preview(red.x, 20.0).red);
+        let (near, why) = firing_launch(&ctx, &l, &tiles, &red, None).unwrap().expect("re-aimed");
+        assert!(why.starts_with("launch gate:"), "{why}");
+        let nd = crate::fdlibm::degrees(crate::fdlibm::atan2(near.aim[1], near.aim[0]));
+        assert!(!pt.preview(near.x, nd).red, "re-aimed x {}, {nd} degrees is red", near.x);
+        assert!((near.x - red.x).abs() <= 2.0 * crate::decode::TILE, "re-aimed nearby: x {}", near.x);
+        assert!(firing_launch(&ctx, &l, &tiles, &near, None).unwrap().is_none(), "the re-aimed launch passes the gate");
+        let white = launch_at(16.93125, 90.0);
+        assert!(!pt.preview(white.x, 90.0).red);
+        assert!(firing_launch(&ctx, &l, &tiles, &white, None).unwrap().is_none());
+    }
+
 }
