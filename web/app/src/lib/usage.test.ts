@@ -1,6 +1,7 @@
 // The page's anonymous usage counts (usage.ts) and the GA4 id check (analytics.ts).
 import { describe, expect, it, vi } from 'vitest';
-import { body, countSearch, send, visitorId } from './usage';
+import { body, countable, countSearch, send, visitorId } from './usage';
+import { SITE_HOST } from './links';
 import { measurementId, startAnalytics, track } from './analytics';
 
 function store(): Storage {
@@ -45,6 +46,13 @@ describe('usage counts', () => {
     send('visit');
     expect(f).not.toHaveBeenCalled();
     vi.unstubAllGlobals();
+  });
+  it('only the site itself, and never an automated browser (our own headless checks)', () => {
+    expect(countable({ hostname: SITE_HOST }, { webdriver: false })).toBe(true);
+    expect(countable({ hostname: SITE_HOST }, {})).toBe(true);
+    expect(countable({ hostname: SITE_HOST }, { webdriver: true })).toBe(false);
+    expect(countable({ hostname: 'localhost' }, { webdriver: false })).toBe(false);
+    expect(countable(undefined, undefined)).toBe(false);
   });
   it('a send that fails is dropped without a word', async () => {
     const f = vi.fn().mockRejectedValue(new Error('offline'));

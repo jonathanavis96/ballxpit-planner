@@ -17,6 +17,9 @@ on:
 # runs for a pull request, so a fork never reaches the signing key or a write token.
 permissions:
   contents: read
+# no anonymous usage counts from these runs (helper/usage.py why_off; the .exe also stops counting on any CI runner)
+env:
+  BXP_USAGE: "off"
 jobs:
   # the recorder's ffmpeg.exe (packaging/ffmpeg/build.sh: gdigrab, Windows' H.264 encoder, mp4; LGPL, ~3 MB), cross-built
   # once per change of its script

@@ -42,14 +42,18 @@ class Usage(unittest.TestCase):
         self.dir = tempfile.mkdtemp()
         self.path = os.path.join(self.dir, "config.json")
         config.save({"token": "t", "mode": "local"}, self.path)
-        self.env = os.environ.get("BXP_USAGE")
-        os.environ.pop("BXP_USAGE", None)
+        # counted as a player's .exe would be (why_off): no off switch, no CI runner
+        self.env = {k: os.environ.pop(k) for k in ("BXP_USAGE",) + usage.CI_VARS if k in os.environ}
+        self.frozen = config.FROZEN
+        config.FROZEN = True
 
     def tearDown(self):
         usage.stop()
         self.site.close()
-        if self.env is not None:
-            os.environ["BXP_USAGE"] = self.env
+        config.FROZEN = self.frozen
+        for k in ("BXP_USAGE",) + usage.CI_VARS:
+            os.environ.pop(k, None)
+        os.environ.update(self.env)
 
     def cfg(self, **kw):
         return {**config.load(self.path), "usage_url": self.site.url, **kw}
@@ -85,6 +89,51 @@ class Usage(unittest.TestCase):
         usage.job_ended("harvest", "done")
         self.assertEqual(self.kinds(), [])
         self.assertNotIn("install_id", config.load(self.path))
+
+    def test_ci_sends_nothing(self):
+        """The release's .exe smoke test on a GitHub runner counted as a new player per release (8 Dec)."""
+        for var in usage.CI_VARS:
+            os.environ[var] = "true"
+            try:
+                self.assertEqual(usage.why_off(self.cfg()), "ci")
+                self.assertFalse(usage.start(self.cfg(), self.path))
+            finally:
+                del os.environ[var]
+        os.environ["CI"] = "false"   # said off is off
+        try:
+            self.assertIsNone(usage.why_off(self.cfg()))
+        finally:
+            del os.environ["CI"]
+        self.assertEqual(self.kinds(), [])
+        self.assertNotIn("install_id", config.load(self.path))
+
+    def test_from_source_only_the_owners_own_remote_helper(self):
+        """A checkout's helper (version 0.2.0): our test suites and agents' worktree runs are not players."""
+        main = tempfile.mkdtemp()
+        os.mkdir(os.path.join(main, ".git"))          # the main clone
+        wt = tempfile.mkdtemp()
+        open(os.path.join(wt, ".git"), "w").close()   # a git worktree: .git is a file
+        home = tempfile.mkdtemp()
+        os.makedirs(os.path.join(home, "bin"))
+        open(os.path.join(home, "bin", "bxp-game"), "w").close()
+        remote = {"mode": "remote"}
+        self.assertTrue(usage.own_checkout(remote, main, home))
+        self.assertFalse(usage.own_checkout({"mode": "local"}, main, home))   # the test suites' helpers
+        self.assertFalse(usage.own_checkout(remote, wt, home))                 # a worktree
+        self.assertFalse(usage.own_checkout(remote, home, home))               # a copy without git (the game PC's mirror)
+        self.assertFalse(usage.own_checkout(remote, main, main))               # not the owner's PC
+        self.assertEqual(usage.why_off({"mode": "local"}, frozen=False), "source")
+        self.assertIsNone(usage.why_off({"mode": "local"}, frozen=True))      # the .exe counts whatever its mode
+        config.FROZEN = False
+        self.assertFalse(usage.start(self.cfg(), self.path))
+        self.assertEqual(self.kinds(), [])
+
+    def test_the_selftest_switches_counting_off_for_everything_it_starts(self):
+        from . import selftest
+        self.assertTrue(callable(selftest.counting_off))
+        selftest.counting_off()
+        self.assertEqual(os.environ.get("BXP_USAGE"), "off")
+        self.assertFalse(usage.start(self.cfg(), self.path))
 
     def test_never_started_sends_nothing(self):
         """Tests, selftests and anything that never calls start(): no counts."""

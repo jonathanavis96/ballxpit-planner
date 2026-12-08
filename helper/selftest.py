@@ -2721,9 +2721,17 @@ def default_jobs():
     return n
 
 
+def counting_off():
+    """No anonymous usage counts from the tests (helper/usage.py why_off): BXP_USAGE=off in this process's environment,
+    which every worker and every helper a test starts inherits. On 8 Dec the suites' served helpers counted as about
+    twenty installs with dozens of harvests each."""
+    os.environ["BXP_USAGE"] = "off"
+
+
 def main(argv=None, jobs=None):
     """Every test, in worker processes (default_jobs(); jobs=1: all in this process, as unittest runs them)."""
     import sys
+    counting_off()
     tests = all_tests()
     jobs = jobs or default_jobs()
     if jobs <= 1:

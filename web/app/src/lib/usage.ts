@@ -1,8 +1,8 @@
 // Anonymous usage counts from the page (the site's Worker keeps them: scripts/usage-worker.mjs; the helper sends its own,
 // helper/usage.py): one 'visit' per browser session, and each search this browser runs itself (a search the helper runs
 // is counted by the helper). What goes: a random id this browser keeps (localStorage), the kind, and for a search its
-// seconds, aim and frame rate. No name, no save, no town. Only on the site itself (never in development or tests), fire and
-// forget: a blocked or failed send changes nothing on the page.
+// seconds, aim and frame rate. No name, no save, no town. Only on the site itself (never in development, tests or an
+// automated browser: countable), fire and forget: a blocked or failed send changes nothing on the page.
 import { SITE_HOST } from './links';
 
 const URL_ = '/api/usage';
@@ -11,8 +11,15 @@ const VISIT_KEY = 'bxp-usage-visit';
 
 type Value = string | number | boolean;
 
+/** Counted only on the site itself, and never from an automated browser (navigator.webdriver: Playwright, Selenium,
+ *  headless Chrome; on 8 Dec our own checks were 12 of the day's 13 visits). */
+export function countable(loc: { hostname: string } | undefined = globalThis.location,
+  nav: { webdriver?: boolean } | undefined = globalThis.navigator): boolean {
+  return !!loc && loc.hostname === SITE_HOST && !nav?.webdriver;
+}
+
 function onSite(): boolean {
-  return typeof location !== 'undefined' && location.hostname === SITE_HOST;
+  try { return countable(); } catch { return false; }
 }
 
 function newId(): string {

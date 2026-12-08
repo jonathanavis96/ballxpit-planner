@@ -9,6 +9,9 @@ on:
         required: true
 permissions:
   contents: read
+# no anonymous usage counts from these runs (helper/usage.py why_off; the .exe also stops counting on any CI runner)
+env:
+  BXP_USAGE: "off"
 jobs:
   update:
     runs-on: windows-latest

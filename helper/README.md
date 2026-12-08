@@ -70,7 +70,8 @@ switch (or `"auto_update": false` in `config.json`) stops it, and "Install now" 
 Anonymous usage counts: the helper tells the site when it is installed and started, and when it ran a search, a harvest
 or wrote a layout, under a random id it makes once (`install_id` in `config.json`), with its version and a few small
 numbers (a search's seconds, aim and frame rate). No name, no paths, no save; the site keeps no IP address. A failed or
-blocked send changes nothing. `"usage_stats": false` in `config.json` turns it off.
+blocked send changes nothing. `"usage_stats": false` in `config.json` (or `BXP_USAGE=off` in the environment) turns it
+off. Test runs, CI and a helper run from source (`python3 -m helper`) send nothing.
 
 Safety: an update is used only when it is signed with the project's release key, which the helper has built in and
 which only the release build holds; whoever controls the website alone cannot make the helper run anything else. The

@@ -11,7 +11,11 @@ Fire and forget: each event goes on a thread of its own with a short timeout, an
 blocked or slow site, a refused request) is dropped without a word. A search, a harvest or a start never waits for it.
 
 Off: "usage_stats": false in config.json, or BXP_USAGE=off in the environment. Counting starts only where a real run
-starts it (start(): the served helper, the command line's jobs, the auto-harvest), so tests and selftests send nothing.
+starts it (start(): the served helper, the command line's jobs, the auto-harvest), and never from our own runs
+(why_off): CI (the release's .exe smoke test ran as nine "players" on 8 Dec), BXP_USAGE=off (the selftest, CI and the
+release set it, and every process they start inherits it), and a helper run from source unless it is the owner's own
+remote helper (remote mode, the main clone, ~/bin/bxp-game there): our test suites and agents' worktree runs counted
+as about twenty installs a day.
 """
 import json
 import os
@@ -49,10 +53,42 @@ def install_id(cfg, cfg_path=None):
     return cid, True
 
 
+OFF_WORDS = ("off", "0", "false", "no")
+CI_VARS = ("CI", "GITHUB_ACTIONS")   # set by GitHub Actions (and most CI): the release's checks run the .exe there
+
+
+def own_checkout(cfg, root=None, home=None):
+    """A helper run from source (not the .exe) that is the owner's own remote helper: remote mode, run from the main
+    clone (a .git folder; a git worktree has a .git file, a mirror or a copy none), on the PC with ~/bin/bxp-game (the
+    owner's game lock). Development happens in worktrees, so agents' test and harvest runs are not counted; the main
+    clone is the owner's own helper, whoever starts it."""
+    from . import config
+    root = config.ROOT if root is None else root
+    home = os.path.expanduser("~") if home is None else home
+    return ((cfg or {}).get("mode") == "remote" and os.path.isdir(os.path.join(root, ".git"))
+            and os.path.exists(os.path.join(home, "bin", "bxp-game")))
+
+
+def why_off(cfg, frozen=None):
+    """None when this process may count, else why not: "env" (BXP_USAGE=off), "config" ("usage_stats": false), "ci"
+    (a CI runner) or "source" (run from source and not the owner's own remote helper)."""
+    from . import config
+    frozen = config.FROZEN if frozen is None else frozen
+    if os.environ.get("BXP_USAGE", "").lower() in OFF_WORDS:
+        return "env"
+    if not (cfg or {}).get("usage_stats", True):
+        return "config"
+    if any(os.environ.get(v, "").lower() not in ("",) + OFF_WORDS for v in CI_VARS):
+        return "ci"
+    if not frozen and not own_checkout(cfg):
+        return "source"
+    return None
+
+
 def start(cfg, cfg_path=None, what: "str | None" = "start", **data):
-    """Turn the counts on for this process (unless switched off) and send `what` ("start" for the served helper, None
-    for a one-job run that only counts its job). The first run of an install also sends "install"."""
-    if os.environ.get("BXP_USAGE", "").lower() in ("off", "0", "false", "no") or not (cfg or {}).get("usage_stats", True):
+    """Turn the counts on for this process (unless switched off: why_off) and send `what` ("start" for the served
+    helper, None for a one-job run that only counts its job). The first run of an install also sends "install"."""
+    if why_off(cfg) is not None:
         return False
     with _lock:
         cid, new = install_id(cfg, cfg_path)

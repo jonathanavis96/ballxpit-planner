@@ -22,7 +22,8 @@ export function track(name: string, params: Record<string, string | number | boo
 
 export function startAnalytics(): void {
   const id = measurementId();
-  if (started || !id || typeof window === 'undefined' || location.hostname !== SITE_HOST) return;
+  // the site itself, and never an automated browser (our own checks: navigator.webdriver), as lib/usage counts
+  if (started || !id || typeof window === 'undefined' || location.hostname !== SITE_HOST || navigator.webdriver) return;
   started = true;
   window.dataLayer = window.dataLayer || [];
   // gtag must push the arguments object itself (gtag.js reads it as such), not an array
