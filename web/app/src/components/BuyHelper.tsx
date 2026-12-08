@@ -10,8 +10,10 @@ import { costsByItem, netText, sumCost, type Rm } from '../lib/autobuy';
 import { basketRequest, stepLines, type BasketEntry } from '../lib/basket';
 import { RES, RES_NAME } from '../lib/appdata';
 import { num } from '../lib/format';
+import { helperError } from '../lib/jobError';
 import { HELPER_EXE_URL } from '../lib/links';
 import { demo, helperJob, map, setPlayMode, trackJob } from '../state';
+import { ErrorLine } from './ErrorLine';
 import { toConnect } from './GameControls';
 import { HarvestJob } from './HarvestJob';
 import { HelperSteps } from './HelperSteps';
@@ -179,7 +181,7 @@ export function BuySheet({ h, control, ask: live, clash, auto = false, onRemove,
           </div>
         </>
       )}
-      {error ? <p class="error buy-sheet-err" role="alert">{error}</p> : null}
+      {error ? (helperError(error).help ? <ErrorLine h={h} message={error} /> : <p class="error buy-sheet-err" role="alert">{error}</p>) : null}
     </div>
   );
 }

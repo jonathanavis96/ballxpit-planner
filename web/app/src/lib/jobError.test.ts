@@ -56,6 +56,12 @@ describe('helperError', () => {
     expect(e.what).toMatch(/mouse or keyboard was used/);
     expect(e.technical).toBe('game PC: aim_write: AimStop: someone moved the mouse');
   });
+  it('a helper lost mid-job: the antivirus line and its help', () => {
+    const e = helperError('Lost touch with the helper while it harvested: The helper is not answering on this PC. Start it, then try again.');
+    expect(e.line).toMatch(/antivirus may have stopped it: allow ballxpit-helper\.exe/);
+    expect(e.help).toMatch(/faq\.md#my-antivirus-stopped-the-helper$/);
+    expect(helperError('Lost touch with the helper: The helper is slow to answer: no answer in time.').help).toBeUndefined();
+  });
   it('an unknown one still says what to do', () => {
     expect(helperError('???').line).toMatch(/Try again; if it stops again, press Report a bug\./);
   });

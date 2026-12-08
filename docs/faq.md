@@ -26,6 +26,20 @@ The site runs in any modern browser. The helper `.exe` is for Windows; its sourc
 Windows SmartScreen may warn the first time, because the program is not code-signed: choose **More info**, then
 **Run anyway**. The helper updates itself, and only takes an update signed with the project's release key.
 
+## My antivirus stopped the helper
+
+An antivirus may stop or quarantine `ballxpit-helper.exe`: it is not code-signed, and it presses keys in the game and
+reads its memory. In Bitdefender (menu names can differ a little between versions):
+
+1. If the file was removed: **Protection**, **Settings**, **Manage quarantine**, select it and **Restore**; or download
+   it again from the site.
+2. **Protection**, **Antivirus**, **Settings**, **Manage Exceptions**, **Add an Exception**: pick
+   `ballxpit-helper.exe`, turn on **Antivirus**, **Save**.
+3. Do the same under **Protection**, **Advanced Threat Defense**, with the **Advanced Threat Defense** switch.
+4. Start the helper again.
+
+In another antivirus, add `ballxpit-helper.exe` to its exceptions (allowed apps) the same way.
+
 ## Is any of the game's art or text in here?
 
 The site's icons and pictures are drawn for the planner, and the data files hold only the numbers and names it computes

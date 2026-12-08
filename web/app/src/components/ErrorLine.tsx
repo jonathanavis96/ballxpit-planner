@@ -19,7 +19,7 @@ export function ErrorLine({ h, job, message, err }: {
   if (!e) return null;
   return (
     <div class="error herr" role="alert">
-      <p class="herr-line">{e.line}</p>
+      <p class="herr-line">{e.line}{e.help ? <> <a href={e.help} target="_blank" rel="noreferrer">How to allow it</a></> : null}</p>
       <details class="herr-more">
         <summary>More info</summary>
         <p class="herr-tech">{e.technical}</p>

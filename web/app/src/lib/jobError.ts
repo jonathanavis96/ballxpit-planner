@@ -2,6 +2,7 @@
 // happened, what it means for the game and what to do, with the helper's own words kept for "More info".
 import type { Job } from '../helper/client';
 import { stepWords } from './jobWords';
+import { HELPER_ANTIVIRUS_URL } from './links';
 
 export interface PlainError {
   /** what happened, in plain words */
@@ -14,6 +15,8 @@ export interface PlainError {
   line: string;
   /** the helper's own words, for More info */
   technical: string;
+  /** a help page, linked after the line */
+  help?: string;
 }
 
 const RETRY = 'Try again; if it stops again, press Report a bug.';
@@ -80,6 +83,12 @@ export function jobError(job: Job): PlainError | null {
 
 /** Any other helper error (a request the helper refused or did not answer) in plain words. */
 export function helperError(message: string): PlainError {
+  // the helper stopped answering in the middle of a job: seen from an antivirus stopping the .exe (Bitdefender, 8 Dec)
+  if (/^Lost touch with the helper[^:]*: The helper is not answering/.test(message)) {
+    const what = 'Lost touch with the helper';
+    const todo = 'Your antivirus may have stopped it: allow ballxpit-helper.exe in it, then start the helper again.';
+    return { what, means: '', todo, line: join(what, '', todo), technical: message, help: HELPER_ANTIVIRUS_URL };
+  }
   const k = known(message);
   const what = k?.what ?? 'The helper could not do that';
   const todo = k?.todo ?? RETRY;
