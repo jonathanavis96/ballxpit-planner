@@ -17,7 +17,7 @@ import subprocess
 import threading
 import time
 
-from . import config, engine, library, searchlog
+from . import config, engine, library, searchlog, usage
 from .config import HOME_DIR, ROOT
 
 MAX_SEEDS = 64
@@ -201,6 +201,10 @@ class Searches:
         for s in run["seeds"]:
             with s.lock:
                 seeds.append({"result": s.result, "error": s.error, "current_rank": s.current_rank})
+        try:
+            usage.search_ended(runs, time.time() - started, run["stopped"])   # the anonymous usage counts: nothing when off
+        except Exception:  # noqa: BLE001 (a count never stops the search's log line)
+            pass
         try:
             self._share(town, runs, seeds)
         except Exception:  # noqa: BLE001 (sharing is a help, never a reason for a search to fail)

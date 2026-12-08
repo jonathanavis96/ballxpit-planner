@@ -12,6 +12,7 @@
 // Read-only: there is no write or delete route. Every word in a report came from someone's browser, so the page draws
 // text with textContent only, and a report's file is always a download (never shown inline by the browser).
 import { page } from './reports-page.mjs';
+import { summary } from './usage-worker.mjs';
 
 const JWT_HEADER = 'cf-access-jwt-assertion';
 const LEEWAY = 60;        // seconds of clock difference allowed on exp and nbf
@@ -143,9 +144,13 @@ export async function reports(req, env, fetcher = fetch) {
     console.log(`reports: refused (${why})`);
     return new Response('Forbidden', { status: 403, headers: { 'Content-Type': 'text/plain', ...NO_STORE, ...SECURITY } });
   }
-  if (!env.BUGS) return json({ error: 'reports are not kept here' }, 503);
   const url = new URL(req.url);
   const path = url.pathname.replace(/\/+$/, '') || '/';
+  if (path === '/api/reports/usage') {   // the anonymous usage counts (scripts/usage-worker.mjs)
+    if (!env.STATS) return json({ error: 'usage is not counted here' }, 503);
+    return json(await summary(env.STATS));
+  }
+  if (!env.BUGS) return json({ error: 'reports are not kept here' }, 503);
   if (path === '/reports') {
     const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
     return new Response(page(nonce), {

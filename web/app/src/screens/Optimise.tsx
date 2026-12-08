@@ -111,7 +111,7 @@ function SearchForm({ running, run }: { running: boolean; run: () => void }) {
       <SearchRate running={running} />
       <div class="row">
         {/* while it runs, Stop sits on the live stats above */}
-        <button type="submit" class="btn btn-primary btn-l search-go" disabled={running}><UIIcon name="bolt" /> {running ? 'Searching…' : `Search for ${timeLong(seconds.value)}`}</button>
+        <button type="submit" data-track="search" class="btn btn-primary btn-l search-go" disabled={running}><UIIcon name="bolt" /> {running ? 'Searching…' : `Search for ${timeLong(seconds.value)}`}</button>
       </div>
       <details class="fold-inline">
         <summary>More options</summary>

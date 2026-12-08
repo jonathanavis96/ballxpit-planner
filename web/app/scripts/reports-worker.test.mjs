@@ -145,6 +145,17 @@ describe('/reports and /api/reports', () => {
     }
   });
 
+  it('the usage counts: refused without a good token, served with one, 503 without their store', async () => {
+    const STATS = { prepare: (sql) => ({ bind() { return this; }, sql }), async batch(sts) { return sts.map(() => ({ results: [] })); } };
+    expect((await reports(get('/api/reports/usage'), { ...ENV0, STATS }, fetcher)).status).toBe(403);
+    const r = await reports(get('/api/reports/usage', await token(good)), { ...ENV0, STATS }, fetcher);
+    expect(r.status).toBe(200);
+    expect(r.headers.get('Cache-Control')).toMatch(/no-store/);
+    expect(await r.json()).toMatchObject({ installs: [], days: [], totals: [] });
+    // the usage counts do not need the bug reports' store, nor the other way round
+    expect((await reports(get('/api/reports/usage', await token(good)), ENV0, fetcher)).status).toBe(503);
+  });
+
   it('reads only: any other method is refused', async () => {
     const r = await reports(get('/api/reports', await token(good), { method: 'DELETE' }), { ...ENV0, BUGS: bugs() }, fetcher);
     expect(r.status).toBe(405);

@@ -43,6 +43,7 @@ if (parts.some((p) => p.size > MAX_ASSET)) throw new Error('cf-output: a part is
 
 cpSync(join(APP, 'scripts', 'helper-worker.mjs'), join(worker, 'bundle', 'helper-worker.mjs'));
 cpSync(join(APP, 'scripts', 'reports-worker.mjs'), join(worker, 'bundle', 'reports-worker.mjs'));
+cpSync(join(APP, 'scripts', 'usage-worker.mjs'), join(worker, 'bundle', 'usage-worker.mjs'));
 cpSync(join(APP, 'scripts', 'library-worker.mjs'), join(worker, 'bundle', 'library-worker.mjs'));
 // the private /reports page uses the site's own fonts: their hashed names in this build
 const fontFiles = readdirSync(join(assets, 'assets')).filter((f) => f.endsWith('.woff2'));
@@ -60,19 +61,21 @@ writeFileSync(join(out, 'config.json'), JSON.stringify({ producer: { name: 'cf-o
 writeFileSync(join(worker, 'worker.config.json'), JSON.stringify({
   ...config.worker,
   // /reports and /api/reports: the owner's private pages (scripts/reports-worker.mjs), never a static asset
-  assets: { runWorkerFirst: [`/${EXE}`, '/api/bug-report', '/reports', '/reports/*', '/api/reports', '/api/reports/*',
+  assets: { runWorkerFirst: [`/${EXE}`, '/api/bug-report', '/api/usage', '/reports', '/reports/*', '/api/reports', '/api/reports/*',
     '/api/library', '/api/library/near'] },
   // BUGS: the KV namespace ballxpit-bug-reports, where the Report a bug button's reports go (scripts/bug-reports.sh reads
   // them; R2 is not enabled on the account, KV is on the free plan)
   // LIB: the D1 database ballxpit-layouts, the shared layout library (scripts/library-worker.mjs, scripts/library-db.sh)
+  // STATS: the D1 database ballxpit-stats, the anonymous usage counts (scripts/usage-worker.mjs, scripts/usage-db.sh)
   env: { ASSETS: { type: 'assets' }, BUGS: { type: 'kv', id: '58d32372e5724d32931049cb4cfa5fc5' },
-    LIB: { type: 'd1', id: LIBRARY_DB } },
+    LIB: { type: 'd1', id: LIBRARY_DB }, STATS: { type: 'd1', id: 'df4a900b-2278-4994-992d-2e8c8e90810a' } },
   manifest: {
     type: 'complete',
     mainModule: 'helper-worker.mjs',
     modules: {
       'helper-worker.mjs': { type: 'esm' }, 'helper-file.mjs': { type: 'esm' },
       'reports-worker.mjs': { type: 'esm' }, 'reports-page.mjs': { type: 'esm' }, 'library-worker.mjs': { type: 'esm' },
+      'usage-worker.mjs': { type: 'esm' },
     },
   },
 }, null, 1));

@@ -336,6 +336,8 @@ def main(argv=None):
     first = True
     if not restart_now:
         updater.start()
+        from . import usage  # the anonymous usage counts (helper/usage.py): "start", and "install" on the first run
+        usage.start(cfg, args.config, "start", mode=cfg.get("mode"), exe=config.FROZEN, win=os.name == "nt")
     while True:
         if restart_now:
             srv.server_close()
@@ -409,7 +411,9 @@ def run_harvest_cli(args):
     if os.environ.get("BALLXPIT_REMOTE_DIR"):
         cfg["remote_work_dir"] = os.environ["BALLXPIT_REMOTE_DIR"]
     from .jobs import Game, save_layout
-    from . import harvest
+    from . import harvest, usage
+    if not args.dry_run:   # the job is counted (anonymous usage counts, helper/usage.py; off in the config or BXP_USAGE=off)
+        usage.start(cfg, args.config if os.path.exists(args.config) else None, what=None)
     t_host = time.monotonic()
     if cfg["mode"] == "remote" and not args.no_agent:
         from .agent import make_agent_host
@@ -470,6 +474,7 @@ def run_harvest_cli(args):
     finally:
         if hasattr(host, "close"):
             host.close()
+        usage.flush()   # the job's count, if any, on its way before the process ends
 
 
 def run_newday_cli(args):

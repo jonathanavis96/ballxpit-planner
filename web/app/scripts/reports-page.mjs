@@ -1,4 +1,5 @@
-// The /reports page (scripts/reports-worker.mjs serves it, after the Access check): every bug report newest first, open
+// The /reports page (scripts/reports-worker.mjs serves it, after the Access check): the anonymous usage counts first
+// (scripts/usage-worker.mjs: every helper install, the last days, the totals), then every bug report newest first, open
 // one to see its screenshots, log and job.json, download it. One self-contained page in the site's pit theme
 // (DESIGN.md). Every word in a report came from someone's browser: text goes in through textContent only, pictures
 // only as JPEG or PNG blobs.
@@ -57,6 +58,23 @@ h3{font:600 .8125rem var(--label);text-transform:uppercase;letter-spacing:.08em;
 pre{margin:0;max-height:360px;overflow:auto;background:var(--pit-0);border:1px solid var(--seam);border-radius:4px;padding:10px 12px;
 font:.8125rem/1.45 ui-monospace,SFMono-Regular,Consolas,monospace;color:var(--bone-2);white-space:pre-wrap;word-break:break-word}
 .empty{color:var(--bone-3);padding:40px 16px;text-align:center;font:600 .9375rem var(--label)}
+.usage{padding:16px 24px 0}
+.usage h2{font:700 1.125rem/1 var(--display);margin:0 0 12px;letter-spacing:.02em}
+.usage h3{margin:18px 0 8px}
+.stats{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
+.stat{padding:10px 12px}
+.stat b{display:block;font:700 1.5rem/1.1 var(--display);color:var(--gold-2)}
+.stat span{font:600 .8125rem var(--label);color:var(--bone-3)}
+.tablewrap{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font:400 .875rem/1.35 var(--body)}
+th{font:600 .75rem var(--label);text-transform:uppercase;letter-spacing:.06em;color:var(--bone-3);text-align:left;padding:8px 10px;
+border-bottom:1px solid var(--seam);white-space:nowrap}
+td{padding:7px 10px;border-bottom:1px solid var(--seam);white-space:nowrap}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+tr.mine td{color:var(--bone-3)}
+.who{font:600 .875rem var(--label)}
+.who.named{color:var(--gold-2)}
+.id{font:.75rem ui-monospace,SFMono-Regular,Consolas,monospace;color:var(--bone-3)}
 .err{color:var(--bad)}
 `;
 
@@ -162,6 +180,61 @@ async function open(r, btn) {
   } catch (err) { wait.className = 'empty err'; wait.textContent = 'Could not open it: ' + err.message; }
 }
 
+// the usage counts: totals, every helper install (the owner's own named, as labelled with scripts/usage-db.sh), the days
+const usageEl = document.getElementById('usage');
+const num = (v) => v == null ? '0' : String(Math.round(Number(v)));
+const hours = (s) => !s ? '0' : s < 3600 ? Math.round(s / 60) + ' min' : (s / 3600).toFixed(1) + ' h';
+const day = (t) => t ? new Date(t).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) : '?';
+function table(heads, rows) {
+  const w = $('div', 'tablewrap'), t = $('table'), hr = $('tr');
+  for (const [h, n] of heads) { const th = $('th', n ? 'n' : '', h); hr.append(th); }
+  const thead = $('thead'); thead.append(hr); t.append(thead);
+  const tb = $('tbody'); for (const r of rows) tb.append(r); t.append(tb); w.append(t); return w;
+}
+function cells(tr, vals) { for (const [v, n] of vals) { const td = $('td', n ? 'n' : ''); if (v instanceof Node) td.append(v); else td.textContent = v; tr.append(td); } return tr; }
+(async () => {
+  try {
+    const res = await fetch('/api/reports/usage', { credentials: 'same-origin' });
+    if (!res.ok) throw new Error('the site answered ' + res.status);
+    const u = await res.json();
+    const tot = (src, kind, f = 'n') => u.totals.filter((r) => r.src === src && r.kind === kind).reduce((a, r) => a + (r[f] || 0), 0);
+    const week = new Date(Date.now() - 7 * 86400e3).toISOString();
+    const people = u.installs.filter((i) => !i.label);
+    const stats = $('div', 'stats');
+    for (const [v, what] of [
+      [u.installs.length, 'helper installs (' + people.length + ' not named)'],
+      [u.installs.filter((i) => i.last >= week).length, 'helpers used in 7 days'],
+      [tot('helper', 'search') + tot('site', 'search'), 'searches (' + tot('site', 'search') + ' in the browser)'],
+      [tot('helper', 'harvest'), 'harvests (' + tot('helper', 'harvest', 'auto') + ' auto)'],
+      [tot('helper', 'apply'), 'layouts written'],
+      [tot('site', 'download') - tot('site', 'download', 'updates'), 'helper downloads (+' + tot('site', 'download', 'updates') + ' self-updates)'],
+      [tot('site', 'visit', 'ids'), 'site visitors (' + tot('site', 'visit') + ' visits)'],
+    ]) { const c = $('div', 'panel stat'); c.append($('b', '', num(v)), $('span', '', what)); stats.append(c); }
+    usageEl.append(stats);
+    usageEl.append($('h3', '', 'Helper installs'));
+    usageEl.append(u.installs.length ? table(
+      [['Who'], ['Version'], ['First seen'], ['Last seen'], ['Starts', 1], ['Searches', 1], ['Search time', 1], ['Harvests', 1], ['Auto', 1], ['Applied', 1]],
+      u.installs.map((i) => {
+        const who = $('span', i.label ? 'who named' : 'who id', i.label || i.id.slice(0, 8));
+        who.title = i.id + (i.mode ? ' (' + i.mode + ' mode)' : '');
+        return cells($('tr', i.label ? 'mine' : ''), [[who], [i.version ? 'v' + i.version : '?'], [day(i.first)], [when(i.last)], [num(i.starts), 1],
+          [num(i.searches), 1], [hours(i.searchSecs), 1], [num(i.harvests), 1], [num(i.autoHarvests), 1], [num(i.applies), 1]]);
+      })) : $('p', 'empty', 'No helper has counted anything yet'));
+    const byDay = new Map();
+    for (const r of u.days) {
+      const d = byDay.get(r.day) || {}; byDay.set(r.day, d);
+      const k = r.src + ':' + r.kind; d[k] = (d[k] || 0) + r.n; d[k + ':ids'] = r.ids; d[k + ':auto'] = r.auto; d[k + ':updates'] = r.updates;
+    }
+    usageEl.append($('h3', '', 'Last days (UTC)'));
+    usageEl.append(byDay.size ? table(
+      [['Day'], ['Visitors', 1], ['Downloads', 1], ['Helpers', 1], ['Searches', 1], ['Harvests', 1], ['Auto', 1], ['Applied', 1]],
+      [...byDay.entries()].slice(0, 21).map(([k, d]) => cells($('tr'), [[k], [num(d['site:visit:ids']), 1],
+        [num((d['site:download'] || 0) - (d['site:download:updates'] || 0)), 1], [num(d['helper:start:ids']), 1],
+        [num((d['helper:search'] || 0) + (d['site:search'] || 0)), 1], [num(d['helper:harvest']), 1], [num(d['helper:harvest:auto']), 1],
+        [num(d['helper:apply']), 1]]))) : $('p', 'empty', 'Nothing counted yet'));
+  } catch (err) { usageEl.append($('p', 'empty err', 'Could not load the usage counts: ' + err.message)); }
+})();
+
 (async () => {
   try {
     const res = await fetch('/api/reports', { credentials: 'same-origin' });
@@ -188,9 +261,10 @@ async function open(r, btn) {
 export function page(nonce) {
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="robots" content="noindex,nofollow"><title>Bug reports · BALL x PIT Planner</title>
+<meta name="robots" content="noindex,nofollow"><title>Usage and bug reports · BALL x PIT Planner</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml"><style nonce="${nonce}">${CSS}</style></head>
-<body><header><h1>Bug reports</h1><span class="count" id="count">…</span><span class="sub">newest first · private</span></header>
+<body><section class="usage" id="usage" aria-label="Usage"><h2>Usage</h2></section>
+<header><h1>Bug reports</h1><span class="count" id="count">…</span><span class="sub">newest first · private</span></header>
 <main><section class="panel"><ol id="list"><li class="empty">Loading…</li></ol></section>
 <section class="panel detail" id="detail" aria-live="polite"><p class="empty">Pick a report</p></section></main>
 <script nonce="${nonce}">${JS}</script></body></html>`;

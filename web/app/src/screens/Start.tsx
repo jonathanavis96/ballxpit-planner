@@ -96,13 +96,13 @@ export function Start() {
                     <UIIcon name="download" /> Install helper
                   </a>
                 )}
-                <button type="button" class="btn btn-l btn-second hero-open" disabled={loading.value} onClick={(e) => void openSave(e)}>
+                <button type="button" data-track="load_save" class="btn btn-l btn-second hero-open" disabled={loading.value} onClick={(e) => void openSave(e)}>
                   <Glyph name="scroll" size={18} /> {loading.value ? 'Reading the save…' : 'Load save'}
                 </button>
               </>
             )}
             {noDemo ? (
-              <span class="demo-cta"><button type="button" class="btn btn-l btn-demo" disabled={demoBusy.value || loading.value}
+              <span class="demo-cta"><button type="button" data-track="try_demo" class="btn btn-l btn-demo" disabled={demoBusy.value || loading.value}
                 title="A sample town, no file needed" onClick={() => void startDemo(playMode.value)}>
                 <UIIcon name="play" /> {demoBusy.value ? 'Opening the sample town…' : 'Try the demo'}
               </button></span>
@@ -154,7 +154,7 @@ export function Start() {
               <p class="helper-pairing" role="status">Connecting to the helper on this PC…{lnaHint ? ' If the browser asks to let this site access apps on this device, click Allow.' : ''}</p>
             ) : (
               <div class="helper-get">
-                <a class="btn btn-l" href={HELPER_EXE_URL} download="ballxpit-helper.exe" onClick={(e) => { e.stopPropagation(); pick('auto'); }}>
+                <a class="btn btn-l" data-track="download_helper" href={HELPER_EXE_URL} download="ballxpit-helper.exe" onClick={(e) => { e.stopPropagation(); pick('auto'); }}>
                   <UIIcon name="download" /> Download the helper (.exe, Windows)
                 </a>
                 {lnaHint && !helperError.value ? <p class="hint helper-lna">{lnaHint}</p> : null}

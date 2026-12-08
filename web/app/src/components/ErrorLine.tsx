@@ -47,7 +47,7 @@ function ReportBug({ h, job, e }: { h: Helper | null; job: Job | null; e: PlainE
   if (state.id) return <p class="ok herr-sent" role="status">Sent, thank you. Report {state.id}.</p>;
   return (
     <div class="herr-report">
-      <button type="button" class="btn btn-s" disabled={state.busy} onClick={send}>{state.busy ? 'Sending…' : 'Report a bug'}</button>
+      <button type="button" data-track="report_bug" class="btn btn-s" disabled={state.busy} onClick={send}>{state.busy ? 'Sending…' : 'Report a bug'}</button>
       {job ? <label class="herr-save"><input type="checkbox" checked={save} onChange={(x) => setSave((x.target as HTMLInputElement).checked)} /> Include my save file</label> : null}
       {state.error ? <span class="herr-err"> {state.error}</span> : null}
     </div>

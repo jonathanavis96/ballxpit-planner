@@ -50,6 +50,8 @@ DEFAULTS = {
     "auto_update": True,         # the .exe downloads a newer signed version and restarts into it between jobs
                                  # (helper/update.py); false: it only says one is available
     "update_url": None,          # null: https://ballxpit.alldonesites.com/download/helper.json
+    "usage_stats": True,         # the anonymous usage counts (helper/usage.py): installed, started, searched, harvested,
+                                 # wrote a layout, under a random install_id; false: nothing is sent
 }
 
 

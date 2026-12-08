@@ -1,11 +1,13 @@
 // The only Worker code on the site: /download/ballxpit-helper.exe, joined from its parts (scripts/cf-output.mjs says
-// why), POST /api/bug-report (below), the shared layout library POST /api/library and /api/library/near
+// why, and each download is counted: scripts/usage-worker.mjs), POST /api/bug-report (below), POST /api/usage (the
+// anonymous usage counts, scripts/usage-worker.mjs), the shared layout library POST /api/library and /api/library/near
 // (scripts/library-worker.mjs, D1 database ballxpit-layouts), and the private /reports page with its /api/reports (scripts/reports-worker.mjs,
 // for the owner only, behind Cloudflare Access and its own token check). The parts are piped through untouched, so it costs next to no CPU time.
 // It also answers every request no asset matches (Cloudflare runs the Worker for those; a real asset runs no code).
 // public/_headers matches on the path alone, so without this a missing /assets/ file was a 404 browsers kept for a year.
 import { FILE } from './helper-file.mjs';
 import { isReportsPath, reports } from './reports-worker.mjs';
+import { countDownload, usage } from './usage-worker.mjs';
 import { isLibraryPath, library } from './library-worker.mjs';
 
 const HEADERS = {
@@ -115,6 +117,7 @@ export default {
   async fetch(req, env, ctx) {
     const url = new URL(req.url);
     if (url.pathname === '/api/bug-report') return bugReport(req, env);
+    if (url.pathname === '/api/usage') return usage(req, env);
     if (isReportsPath(url.pathname)) return reports(req, env);
     if (isLibraryPath(url.pathname)) return library(req, env, ctx);
     if (url.pathname !== '/download/ballxpit-helper.exe') return asset(req, env);
@@ -123,6 +126,7 @@ export default {
     if (tags.includes(HEADERS.ETag)) return new Response(null, { status: 304, headers: HEADERS });
     const length = { ...HEADERS, 'Content-Length': String(FILE.size) };
     if (req.method === 'HEAD') return new Response(null, { headers: length });
+    ctx.waitUntil(countDownload(req, env));   // after the answer: a count that fails or is slow never holds the download
     let first;
     try {
       first = await part(env, url, FILE.parts[0]); // a missing first part is an error answer, not half a file

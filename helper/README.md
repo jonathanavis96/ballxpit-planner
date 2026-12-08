@@ -67,6 +67,11 @@ web app keeps working with the same token after a few seconds. A job (writing a 
 interrupted. The web app shows the version and "updated to vX" or "update available"; its "Turn automatic updates off"
 switch (or `"auto_update": false` in `config.json`) stops it, and "Install now" installs an available one anyway.
 
+Anonymous usage counts: the helper tells the site when it is installed and started, and when it ran a search, a harvest
+or wrote a layout, under a random id it makes once (`install_id` in `config.json`), with its version and a few small
+numbers (a search's seconds, aim and frame rate). No name, no paths, no save; the site keeps no IP address. A failed or
+blocked send changes nothing. `"usage_stats": false` in `config.json` turns it off.
+
 Safety: an update is used only when it is signed with the project's release key, which the helper has built in and
 which only the release build holds; whoever controls the website alone cannot make the helper run anything else. The
 file must also have the signed size and SHA-256, and only a newer version is taken. The version before stays next to

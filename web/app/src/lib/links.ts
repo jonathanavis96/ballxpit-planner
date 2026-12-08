@@ -9,3 +9,9 @@ export const HELPER_DOCS_URL = `${SOURCE_URL}/blob/main/helper/README.md`;
 // The footer's credits.
 export const AUTHOR_URL = 'https://jonathan.alldonesites.com';
 export const HOST_URL = 'https://alldonesites.com';
+// The site's own host: the anonymous usage counts (lib/usage.ts) and Google Analytics (lib/analytics.ts) run only there,
+// never in development, a preview or a fork's own deploy.
+export const SITE_HOST = 'ballxpit.alldonesites.com';
+// Google Analytics 4: the site's web stream (property "BALL x PIT Planner", stream 16501228737, made 8 Dec 2026). '' takes
+// it out of the page; the footer's line follows it.
+export const GA4_ID = 'G-MFVPNKPZDK';

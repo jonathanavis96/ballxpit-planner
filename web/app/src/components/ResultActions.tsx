@@ -16,7 +16,7 @@ export function ResultActions({ prop }: { prop: SearchResult }) {
     <div class="result-actions">
       {leaves ? <p class="warn" role="note">{leaves}</p> : null}
       {helper ? (
-        <button type="button" class="btn btn-primary btn-l" onClick={() => apply('harvest')}><UIIcon name="harvest" /> Send to game and harvest</button>
+        <button type="button" data-track="send_and_harvest" class="btn btn-primary btn-l" onClick={() => apply('harvest')}><UIIcon name="harvest" /> Send to game and harvest</button>
       ) : (
         <button type="button" class="btn btn-primary btn-l" onClick={() => { optimiseTab.value = 'steps'; }}><UIIcon name="steps" /> Show me the moves</button>
       )}

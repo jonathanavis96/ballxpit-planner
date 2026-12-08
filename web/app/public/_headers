@@ -4,7 +4,8 @@
 /*
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
-# The page itself: always revalidated, and no-transform so the edge injects nothing (no analytics beacon).
+# The page itself: always revalidated, and no-transform so the edge injects nothing (Cloudflare's own beacon; the page
+# loads Google Analytics itself: src/lib/analytics.ts).
 /
   Cache-Control: public, max-age=0, must-revalidate, no-transform
 /index.html

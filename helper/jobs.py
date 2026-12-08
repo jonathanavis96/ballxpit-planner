@@ -30,7 +30,7 @@ import threading
 import time
 import traceback
 
-from . import APP_ID, steps
+from . import APP_ID, steps, usage
 from .config import HOME_DIR, ROOT, backup_dir, menu_opts
 from .harvestlog import HarvestLog, stamp_time
 from .host import HostError, sha1_bytes, wait_until
@@ -292,11 +292,15 @@ class Job:
             t = time.time()
             self._ran(t)
             self.now = dict(self.now, since=t) if self.now else None   # counted once, even if end() comes twice
+            first = not getattr(self, "_ended", False)
+            self._ended = True
             self.status = status
             self.finished = t
         if status == "done":
             self._keep_times()
         self.save()
+        if first:
+            usage.job_ended(self.kind, status)   # the anonymous usage counts (helper/usage.py): nothing when off
 
 
 def load_job(job_id, jobs_dir=JOBS_DIR):

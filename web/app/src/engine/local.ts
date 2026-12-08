@@ -26,6 +26,7 @@ import { KEEP_BEST, PlanRefused } from './types';
 import { upgradeRows } from '../lib/upgrades';
 import { signal } from '@preact/signals';
 import { freshImport, isStaleChunk, reloadOnce } from '../lib/staleChunk';
+import { countSearch } from '../lib/usage';
 
 /** The footer's "Engine: ..." text. */
 export const engineName = signal('engine-rs (Rust, WebAssembly) in this browser');
@@ -515,6 +516,8 @@ export const engine: AppEngine = {
       if (stale()) throw stopped();
       const elapsedMs = performance.now() - t0;
       const secs = elapsedMs / 1000;
+      // the anonymous usage count of a search this browser ran (lib/usage; the helper counts the ones it runs)
+      if (!nat) try { countSearch(secs, opts.aim, (opts as { frameDt?: number | null }).frameDt ?? undefined, jobs); } catch { /* never in the way */ }
       return {
         layout: r.layout, planned: plannedOut, evaluation, iters, movesPerSec: iters ? Math.round(iters / secs) : 0,
         launch: r.launch, launchExact: r.launchExact, aim: r.aim, ...staffPlanOf(r),

@@ -16,5 +16,6 @@
   "confirm_wait": 20,
   "menu": null,
   "auto_update": true,
+  "usage_stats": true,
   "update_url": null
 }

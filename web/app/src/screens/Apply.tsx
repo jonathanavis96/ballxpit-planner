@@ -110,7 +110,7 @@ export function Apply() {
         <section class="apply-download" aria-labelledby="dl-h">
           <h2 id="dl-h">Without the helper: download and swap the file</h2>
           <div class="row">
-            <button type="button" class="btn btn-primary" disabled={!check?.ok || nothing || busy} onClick={downloadNew}>{busy ? 'Writing…' : 'Download new save'}</button>
+            <button type="button" data-track="download_new_save" class="btn btn-primary" disabled={!check?.ok || nothing || busy} onClick={downloadNew}>{busy ? 'Writing…' : 'Download new save'}</button>
             <button type="button" class="btn" disabled={!original.value} onClick={() => download(original.value!, `meta1-backup-${stamp()}.yankai`)}>Download my original (backup)</button>
           </div>
           {done ? <p class="ok" role="status">{done}</p> : null}
@@ -221,7 +221,7 @@ function HelperApply({ h, ok }: { h: Helper; ok: boolean }) {
           </div>
         </div>
       ) : (
-        <div class="row"><button type="button" class="btn" disabled={blocked} onClick={() => setConfirm('send')}>Send to game</button>
+        <div class="row"><button type="button" data-track="send_to_game" class="btn" disabled={blocked} onClick={() => setConfirm('send')}>Send to game</button>
           <span class="hint">Writes the layout and starts the game, without harvesting.</span></div>
       )}
       {sendWalk ? <p class="warn" role="note">{sendWalk}</p> : null}

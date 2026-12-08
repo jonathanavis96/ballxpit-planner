@@ -269,7 +269,7 @@ export function BuyNextPanel() {
           {!prog && <button type="button" class="btn btn-s" onClick={() => ensureBuyNext(true)}>{s ? 'Run again' : 'Run'}</button>}
           {out && (
             <button type="button" class="btn btn-s btn-primary buy-all" disabled={!!allWhy} title={allWhy ?? 'Buys every recommended purchase you can afford, in order, through the helper on your game PC'}
-              aria-haspopup="dialog" onClick={pressAll}>Buy all{all && all.steps.length > 0 ? <span class="buy-all-n">{all.steps.length}</span> : null}</button>
+              aria-haspopup="dialog" data-track="buy_all" onClick={pressAll}>Buy all{all && all.steps.length > 0 ? <span class="buy-all-n">{all.steps.length}</span> : null}</button>
           )}
         </div>
       </div>

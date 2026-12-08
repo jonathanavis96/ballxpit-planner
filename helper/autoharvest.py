@@ -524,6 +524,12 @@ def job_main(dry_run=False, host=None, game=None):
     if game is None:
         cfg = dict(config.DEFAULTS, mode="remote", ssh_host=ssh_host(),
                    remote_work_dir=os.environ.get("BALLXPIT_REMOTE_DIR") or "ballxpit-helper")
+        if not dry_run and os.path.exists(config.CONFIG_PATH):   # counted under this checkout's helper (helper/usage.py)
+            from . import usage
+            try:
+                usage.start(config.load(config.CONFIG_PATH), config.CONFIG_PATH, what=None)
+            except Exception:  # noqa: BLE001 (an unreadable config.json costs the count, never the harvest)
+                pass
         if host is None:
             from .agent import make_agent_host
             host = make_agent_host(cfg)
@@ -728,7 +734,11 @@ def main(argv):
     if a.what == "status":
         return status(a.json)
     if a.what == "job":
-        return job_main(dry_run=a.dry_run)
+        try:
+            return job_main(dry_run=a.dry_run)
+        finally:
+            from . import usage
+            usage.flush()   # the harvest's count, if any, on its way before the process ends
     t0 = time.monotonic()
     reason = tick(dry_run=a.dry_run, force=a.force)
     print(f"autoharvest tick: {reason} ({time.monotonic() - t0:.2f} s)")

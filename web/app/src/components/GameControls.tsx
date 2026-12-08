@@ -229,13 +229,13 @@ export function GameControls() {
   return (
     <div class={`game-controls${job && !open ? ' has-job' : ''}`} role="group" aria-label="Game controls">
       {/* one gold button a page: the page's own on Start, Town, Optimise and Apply */}
-      <button type="button" class={`gc-btn gc-harvest${h && !['start', 'town', 'optimise', 'apply'].includes(route.value) ? ' gc-primary' : ''}`} disabled={running} aria-haspopup="dialog" aria-expanded={open && (ask === 'harvest' || info === 'harvest')}
+      <button type="button" data-track="harvest_now" class={`gc-btn gc-harvest${h && !['start', 'town', 'optimise', 'apply'].includes(route.value) ? ' gc-primary' : ''}`} disabled={running} aria-haspopup="dialog" aria-expanded={open && (ask === 'harvest' || info === 'harvest')}
         onClick={() => press('harvest')}>
         <UIIcon name="harvest" size={18} />
         <span>{!running ? 'Harvest now' : starting ? 'Starting…' : job?.kind === 'now' ? 'New layout…' : job?.kind === 'harvest' ? 'Harvesting…' : job?.kind === 'buy' ? 'Buying…' : 'Helper busy…'}</span>
         {total != null ? <span class="gc-clock">{fmtSecs(total)}</span> : null}
       </button>
-      <button type="button" class="gc-btn" disabled={running} aria-haspopup="dialog" aria-expanded={open && (ask === 'newlayout' || info === 'newlayout')} onClick={() => press('newlayout')}>
+      <button type="button" data-track="new_layout_harvest" class="gc-btn" disabled={running} aria-haspopup="dialog" aria-expanded={open && (ask === 'newlayout' || info === 'newlayout')} onClick={() => press('newlayout')}>
         <UIIcon name="bolt" size={18} /><span class="gc-long">New layout + harvest</span><span class="gc-short">New layout</span>
       </button>
       {/* Auto-harvest, one button like its neighbours: off, a thin gold bar on its left edge; on, the gold slides across
@@ -263,7 +263,7 @@ export function GameControls() {
               <p>{cs[info === 'newlayout' ? 'newLayout' : info] === 'not-offered' ? WHAT[info].does : WHAT[info].short}</p>
               {cs[info === 'newlayout' ? 'newLayout' : info] === 'not-offered' ? <p class="hn-why">{info === 'auto' && auto && !auto.supported ? autoHarvestLine(auto) : WHAT[info].notOffered}</p> : (
                 <>
-                  <p><a class="btn btn-primary" href={HELPER_EXE_URL} download="ballxpit-helper.exe" onClick={() => { if (!demo.value) setPlayMode('auto'); }}>
+                  <p><a class="btn btn-primary" data-track="download_helper" href={HELPER_EXE_URL} download="ballxpit-helper.exe" onClick={() => { if (!demo.value) setPlayMode('auto'); }}>
                     <UIIcon name="download" /> Download the helper (.exe, Windows)</a></p>
                   <HelperSteps />
                   <p class="hint">Already have it? <a href="#/start" onClick={(e) => { e.preventDefault(); close(); toConnect(); }}>Connect it</a>.</p>

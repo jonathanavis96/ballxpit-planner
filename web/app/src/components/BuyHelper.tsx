@@ -113,7 +113,7 @@ export function BuySheet({ h, control, ask: live, clash, auto = false, onRemove,
           <button type="button" class="icon-btn buy-sheet-x" aria-label="Close" onClick={onClose}><UIIcon name="close" /></button>
           <h3 id="buy-sheet-h">Buy it from here</h3>
           <p>The free helper on your game PC buys what this list recommends with your own resources, in the order shown, after a full backup of your save.</p>
-          <p><a class="btn btn-primary" href={HELPER_EXE_URL} download="ballxpit-helper.exe" onClick={() => { if (!demo.value) setPlayMode('auto'); }}>
+          <p><a class="btn btn-primary" data-track="download_helper" href={HELPER_EXE_URL} download="ballxpit-helper.exe" onClick={() => { if (!demo.value) setPlayMode('auto'); }}>
             <UIIcon name="download" /> Download the helper (.exe, Windows)</a></p>
           <HelperSteps />
           <p class="hint">Already have it? <a href="#/start" onClick={(e) => { e.preventDefault(); onClose(); toConnect(); }}>Connect it</a>.</p>

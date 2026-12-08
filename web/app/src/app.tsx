@@ -4,7 +4,7 @@ import { autoNote, canRedo, canUndo, closeHelperNews, demo, go, helperNews, help
 import { Start } from './screens/Start';
 import { lazyScreen } from './lib/lazyScreen';
 import { Glyph, UIIcon } from './components/Icon';
-import { AUTHOR_URL, HOST_URL, SOURCE_URL } from './lib/links';
+import { AUTHOR_URL, GA4_ID, HOST_URL, SOURCE_URL } from './lib/links';
 import { CrtToggle } from './components/CrtToggle';
 import { GameControls } from './components/GameControls';
 import { LiveFloat } from './components/LiveView';
@@ -24,6 +24,10 @@ const preloadScreens = () => {
 const ROUTE_ICON: Record<string, string> = {
   town: 'map', optimise: 'bolt', apply: 'download', upgrades: 'steps', characters: 'info', harvest: 'harvest',
 };
+
+// The footer's privacy line: the anonymous counts (lib/usage, helper/usage.py) and, while GA4_ID is set, Google Analytics.
+export const USAGE_LINE = 'We count visits, searches and harvests anonymously: a random id, never your name or your save.'
+  + (GA4_ID ? ' Google Analytics also counts page views and clicks, with cookies, under Google\'s own privacy policy.' : '');
 
 export function App() {
   const r = route.value;
@@ -104,6 +108,7 @@ export function App() {
         <p title="Every icon and picture here is drawn for this site; only with your helper connected do character pictures come from your own copy of the game.">Unofficial fan tool. Not affiliated with the developers of BALL x PIT.</p>
         <p title={`Engine: ${engineName.value}`}>Your save stays on your computer: the planner runs in this browser. <a href={SOURCE_URL} rel="noopener">Source code</a></p>
         <p>With the helper, the layouts its searches find are shared anonymously (only your town's buildings and where they stand) so everyone's searches start better.</p>
+        <p class="colophon-privacy">{USAGE_LINE}</p>
         <p class="colophon-credit">Made by <a href={AUTHOR_URL} rel="noopener">Jonathan Avis</a>. Hosted by <a href={HOST_URL} rel="noopener">alldonesites.com</a></p>
       </footer>
     </div>
