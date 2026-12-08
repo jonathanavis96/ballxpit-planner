@@ -553,7 +553,7 @@ pub(crate) fn cmd_collect(args: &[String]) -> i32 {
             let staff = &staff;
             let timer: Vec<i32> = l.iter().map(|b| timer_by_id.get(&b.id).copied().unwrap_or(0)).collect();
             let mut pt = p.clone();
-            pt.tick = Some(Arc::new(hs::TickPack { plan, timer, phase: None, prev_dt: p.dt }));
+            pt.tick = Some(Arc::new(hs::TickPack { plan, timer, phase: None, prev_dt: p.dt, pre_ticks: 0 }));
             let game = run(&pt);
             // "bench": N: the time of one run without and with the tick (no log), N runs each
             let bench = rq["bench"].as_u64().unwrap_or(0);

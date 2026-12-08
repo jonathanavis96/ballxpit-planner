@@ -267,7 +267,7 @@ pub fn tick_pack(ctx: &ScoreCtx, l: &[Bld], stage: &[bool], field: &Field, crew:
     let plan = crate::towntick::idle_plan(&ctx.gd, l, &ctx.town, Some(stage), &ctx.staff.borrow());
     let timer: Vec<i32> = l.iter().map(|b| tt.get(&b.id).copied().unwrap_or(0)).collect();
     let mut p = pack(field, crew, None, ce, sm);
-    p.tick = Some(std::sync::Arc::new(crate::harvest::TickPack { plan, timer, phase: None, prev_dt: p.dt }));
+    p.tick = Some(std::sync::Arc::new(crate::harvest::TickPack { plan, timer, phase: None, prev_dt: p.dt, pre_ticks: 0 }));
     Some(p)
 }
 

@@ -458,7 +458,7 @@ fn tick_pack(in_stage: &[u8], gd: &crate::gamedata::GameData, ctx: &ScoreCtx, l:
     let plan = crate::towntick::idle_plan(gd, l, &ctx.town, Some(&st), &ctx.staff.borrow());
     let tt = ctx.tick_timers.as_ref().unwrap();
     let timer: Vec<i32> = l.iter().map(|b| tt.get(&b.id).copied().unwrap_or(0)).collect();
-    std::sync::Arc::new(crate::harvest::TickPack { plan, timer, phase: None, prev_dt: dt })
+    std::sync::Arc::new(crate::harvest::TickPack { plan, timer, phase: None, prev_dt: dt, pre_ticks: 0 })
 }
 
 #[cfg(test)]

@@ -494,6 +494,11 @@ pub struct FieldOpts {
     /// Build points given after this share of the harvest clock are not counted in RunResult.bp (ScoreCtx.bp_until: early
     /// build points; the flight is unchanged). None or >= 1: every point counts.
     pub bp_until: Option<f64>,
+    /// A Gatherer's Hut's worker flies in this field's runs when the hut's timer comes round (Field.huts): the
+    /// forecast's and the trace's runs (bxp forecast, bxp trace). Off everywhere else: the search values a hut by its
+    /// proxy (gatherer.rs: its income an hour, its tiles drained before the main run), so its worker flying in the
+    /// scored run too would count a fire twice.
+    pub fly_huts: bool,
 }
 
 /// harvest_sim.circle_overlay_cells: cells outside b's footprint its circle collider reaches into (the Guild Hall's and
@@ -526,6 +531,50 @@ pub fn partial_circle(gd: &GameData, ty: &str) -> bool {
     let rec = gd.def(ty);
     let ts = rec.tile_size.unwrap_or([1, 1]);
     rec.collider == Some(2) && (gd.footprint(ty, 0).cells.len() as i64) < ts[0] * ts[1]
+}
+
+/// A staffed Gatherer's Hut's worker (BaseMgr.LaunchIdleLauncher 0x180487B10: CreateWorker(worker, inst.LauncherAimDir),
+/// the harvest's own, then the ball put at the hut's position and added at the end of ActiveBalls): when the hut's
+/// timer reaches its target during a harvest (towntick TickEv::Fire; BuildingInst.AddTaskSecs 0x1804AE530 never reads
+/// the harvest state) the worker leaves the hut's centre along `aim` and bounces like a harvest worker until the
+/// harvest ends. In kBounceWorkers neither end of a hut run applies: BallObj.IsWorkerAtHarvestLength (0x1806BDC70) is
+/// false, and MoveBalls / WorkerHitBuilding skip the bounce-on-its-own-hut rule (`BaseMgr.CurState != 5`), so its own
+/// hut is a building like any other. Its takes go through the same WorkerHarvestResource -> CompleteResourceNum into
+/// ResourcesGathered, its Master upgrades add to the harvest clock (IncreaseHarvestClock, counted per character and
+/// resource), its hits count in NumBouncesThisHarvest. Not modelled: past the bounds it flies back to its hut
+/// (kReturning, no bounces or takes) instead of being removed at once, and stays in ActiveBalls for that flight.
+/// The per-resource arrays are indexed by resource code (1 wheat, 2 wood, 3 stone, 4 gem), as Pack.w_fast's rows.
+#[derive(Clone, Debug)]
+pub struct HutShot {
+    /// the hut's layout index (its circle's centre, Pack.cx / cy, is the launch point)
+    pub i: usize,
+    pub ch: String,
+    /// LauncherAimDir as the save holds it (f32 values)
+    pub aim: [f64; 2],
+    pub mult: f64,
+    pub pick: f64,
+    pub fast: [i32; 5],
+    pub mast: [i32; 5],
+    pub build: i32,
+    pub pierce: [i32; 5],
+    pub pierceb: i32,
+    /// its run's length in seconds outside a harvest (GetHarvestLength: 10 / 15 / 20 by level): a run that began before
+    /// the launch (TickPack.pre_ticks) ends there unless the launch comes first
+    pub len: f64,
+}
+
+/// One hut worker's part of a harvest (RunResult.huts).
+#[derive(Clone, Debug)]
+pub struct HutRun {
+    /// the hut's layout index
+    pub i: usize,
+    /// seconds from the harvest's first frame to its launch (negative: it went out before the harvest's launch)
+    pub t: f64,
+    pub bounces: i32,
+    /// units it took per resource code
+    pub took: [i32; 5],
+    /// as RunResult.ends: negative when it left before the harvest ended (its own hut, the bounds)
+    pub end: f64,
 }
 
 /// Static geometry and per-building rules of one stage of a layout (harvest_sim.Field).
@@ -590,6 +639,8 @@ pub struct Field {
     /// FieldOpts.expected
     pub expected: bool,
     pub draw: u32,
+    /// The staffed, built Gatherer's Huts with a direction, in layout order (HutShot; Pack.huts).
+    pub huts: Vec<HutShot>,
 }
 
 impl Field {
@@ -673,6 +724,7 @@ impl Field {
             rk1: vec![0.0; n],
             bp_need: vec![0.0; n],
             bp_state: vec![0; n],
+            huts: Vec::new(),
         };
         let workers: FxHashMap<i64, &Value> = town.buildings.iter().map(|sb| (sb.id, &sb.worker_char)).collect();
         let empty = std::collections::BTreeMap::new();
@@ -789,6 +841,46 @@ impl Field {
                 continue;
             }
             f.effect[i] = effect_at(b, b.lvl);
+        }
+        // the Gatherer's Huts that can send a worker out during the harvest (FieldOpts.fly_huts): built, staffed (the
+        // save's worker, else the staff given, as a Gold Mine's), with a direction (the save's LauncherAimDir, where the
+        // helper writes a plan's hut_aim before the harvest)
+        for (i, b) in layout.iter().enumerate() {
+            if !opts.fly_huts || !f.stage[i] || b.ty != crate::gatherer::HUT || b.state == "kScaffold" || f.kind[i] != Some(Kind::Circ) {
+                continue;
+            }
+            let who: Option<String> = match workers.get(&b.id).copied() {
+                Some(v) if truthy(v) => Some(crate::town::js_str(v)),
+                _ => staff.get(&b.id).cloned().filter(|s| !s.is_empty()),
+            };
+            let Some(who) = who else { continue };
+            let aim = by_id.get(&b.id).and_then(|sb| sb.launcher_aim).filter(|v| v[0].abs() > 1e-9 || v[1].abs() > 1e-9);
+            let Some(aim) = aim else { continue };
+            let w = crate::gatherer::worker_of(town, &who);
+            let g = |k: &str| w.upg.get(k).copied().unwrap_or(0.0);
+            let (mut fast, mut mast) = ([0i32; 5], [0i32; 5]);
+            for c in 1..=4usize {
+                let fname = faster(c as i32);
+                let fb = hu_bonus(fname, g(fname));
+                fast[c] = if fb != 0.0 && !fb.is_nan() { i32_of(fb) } else { 1 };
+                mast[c] = master(c as i32).map(|m| i32_of(g(m))).unwrap_or(0);
+            }
+            let mut pierce = [0i32; 5];
+            pierce[2] = (g("kPierceWood") != 0.0) as i32;
+            pierce[3] = (g("kPierceStone") != 0.0) as i32;
+            f.huts.push(HutShot {
+                i,
+                ch: who,
+                aim,
+                mult: w.speed_mult,
+                pick: w.pickup + if opts.exact_f32 { PICKUP_SKIN } else { 0.0 },
+                fast,
+                mast,
+                build: i32_of(1.0 + g("kMoreBuildPts")),
+                pierce,
+                pierceb: (g("kPierceBuildings") != 0.0) as i32,
+                len: crate::gatherer::hut_timing(gd, b.lvl).1,
+            });
         }
         for (k, i) in box_cover {
             // the box shadows an empty cell or a circle inside it (a Boulder: the ball meets the box's face first); a
@@ -1002,6 +1094,8 @@ pub struct Pack {
     /// The town's idle tick during the harvest (towntick.rs): regrowth and harvester takes on the world clock. None: the
     /// stock only changes by the workers (as before 3 Dec; the search and Python's harvest_sim).
     pub tick: Option<std::sync::Arc<TickPack>>,
+    /// Field.huts: the Gatherer's Huts whose worker a town tick (or RunScratch.hut_frames) can send out in this harvest.
+    pub huts: std::sync::Arc<Vec<HutShot>>,
 }
 
 /// What the town tick needs in a harvest: the plan, the timers at the launch (towntick::project from the save), and the
@@ -1012,6 +1106,13 @@ pub struct TickPack {
     pub timer: Vec<i32>,
     pub phase: Option<f64>,
     pub prev_dt: f64,
+    /// The pack's stock and `timer` are those of this many town seconds before the launch, and the run plays them first
+    /// (towntick::project_to_launch: a Gatherer's Hut's timer runs out in them, so its worker is out, or has just been,
+    /// when the harvest launches: BaseMgr's launch does not clear ActiveBalls, and a hut worker out at the launch stays
+    /// for the whole harvest). The town ticks and the hut's worker flies by a run's own rules (home after HutShot.len
+    /// or on a bounce on its hut) at the pack's frame time; the game's frames before the launch are its own, unrecorded
+    /// ones, so this part is the model's best single path, not a replay. 0: the pack starts at the launch.
+    pub pre_ticks: i32,
 }
 
 /// The tick-phase stream is splitmix64 seeded with (run seed XOR this).
@@ -1161,6 +1262,7 @@ pub fn pack(field: &Field, crew: &[Worker], stock: Option<&Stock>, clock_extra: 
         redge: field.redge.clone(),
         poly: field.poly.clone(),
         tick: None,
+        huts: std::sync::Arc::new(field.huts.clone()),
     };
     for (&k, &i) in &field.ov {
         let gx = tx(k) - gx0;
@@ -1863,6 +1965,10 @@ pub struct RunResult {
     /// Pack.tick: each tile's and idle harvester's timer when the harvest ended (the next harvest's projection starts
     /// there). Empty without Pack.tick.
     pub timer_end: Vec<i32>,
+    /// The Gatherer's Hut workers that went out during this harvest (Pack.huts; their takes, hits, gold and build points
+    /// are in took, bounces, gold and bp with the crew's: the harvest's tally counts them). ends, wb, wt and paths hold
+    /// the crew only.
+    pub huts: Vec<HutRun>,
 }
 
 /// One event of a traced harvest for tools/trace_check.py (RunScratch.log): kind and fields as harvest_sim.run_py's
@@ -1911,6 +2017,9 @@ pub struct RunScratch {
     /// With alive_force: the replay frame the game's harvest clock reached 0 in (its F lines), in place of the
     /// replay's own clock (whose Master extensions follow the replay's takes).
     pub end_frame: Option<usize>,
+    /// A memory trace's own Gatherer's Hut launches: (frame index, index into Pack.huts), by frame; the hut's worker
+    /// goes out in that frame, as launch_frames does for the crew. With it the town tick's own launches are left out.
+    pub hut_frames: Vec<(usize, usize)>,
     bx: Vec<f64>,
     by: Vec<f64>,
     bdx: Vec<f64>,
@@ -2333,17 +2442,31 @@ pub fn run_full(
         (ax0 / an, ay0 / an)
     };
     let nw = p.nw;
+    // the Gatherer's Hut workers a town tick can send out (Pack.huts): worker nw + q is hut q's, after the crew. Without a
+    // tick (and without a trace's hut_frames) none goes out, and nothing here is sized for them
+    let huts: &[HutShot] = if p.tick.is_some() || !sc.hut_frames.is_empty() { &p.huts } else { &[] };
+    let nwt = nw + huts.len();
+    let w_fast = |wi: usize, c: usize| if wi < nw { p.w_fast[wi * 5 + c] } else { huts[wi - nw].fast[c] };
+    let w_mast = |wi: usize, c: usize| if wi < nw { p.w_mast[wi * 5 + c] } else { huts[wi - nw].mast[c] };
+    let w_pierce = |wi: usize, c: usize| if wi < nw { p.w_pierce[wi * 5 + c] } else { huts[wi - nw].pierce[c] };
+    let w_build = |wi: usize| if wi < nw { p.w_build[wi] } else { huts[wi - nw].build };
+    let w_pierceb = |wi: usize| if wi < nw { p.w_pierceb[wi] } else { huts[wi - nw].pierceb };
+    let w_pick = |wi: usize| if wi < nw { p.w_pick[wi] } else { huts[wi - nw].pick };
+    let mut hut_out: Vec<f64> = vec![f64::NAN; huts.len()];   // when each hut's worker went out (NaN: not yet)
+    let mut fired: Vec<usize> = Vec::new();
+    let hut_frames = &sc.hut_frames;
+    let mut hf_i = 0usize;
     // Pack.wedge: per worker its current run of short legs (last position, legs, a wall in it, the buildings hit)
     let mut wedge: Vec<i32> = if p.wedge { vec![0; n] } else { Vec::new() };
-    let mut w_last: Vec<(f64, f64)> = if p.wedge { vec![(f64::NAN, f64::NAN); nw] } else { Vec::new() };
-    let mut w_len: Vec<usize> = if p.wedge { vec![0; nw] } else { Vec::new() };
-    let mut w_wall: Vec<bool> = if p.wedge { vec![false; nw] } else { Vec::new() };
-    let mut w_hit: Vec<Vec<(i32, f64)>> = if p.wedge { vec![Vec::new(); nw] } else { Vec::new() };
-    let mut w_v0: Vec<f64> = if p.wedge { vec![0.0; nw] } else { Vec::new() };
+    let mut w_last: Vec<(f64, f64)> = if p.wedge { vec![(f64::NAN, f64::NAN); nwt] } else { Vec::new() };
+    let mut w_len: Vec<usize> = if p.wedge { vec![0; nwt] } else { Vec::new() };
+    let mut w_wall: Vec<bool> = if p.wedge { vec![false; nwt] } else { Vec::new() };
+    let mut w_hit: Vec<Vec<(i32, f64)>> = if p.wedge { vec![Vec::new(); nwt] } else { Vec::new() };
+    let mut w_v0: Vec<f64> = if p.wedge { vec![0.0; nwt] } else { Vec::new() };
     let mut slow: Vec<f64> = if p.wedge { vec![0.0; n] } else { Vec::new() };
     let mast_n = &mut sc.mast_n;
     mast_n.clear();
-    mast_n.resize(nw * 5, 0);
+    mast_n.resize(nwt * 5, 0);
     let (bx, by, bdx, bdy, bsp, bflag, bw, btouch) =
         (&mut sc.bx, &mut sc.by, &mut sc.bdx, &mut sc.bdy, &mut sc.bsp, &mut sc.bflag, &mut sc.bw, &mut sc.btouch);
     let (bfree, bextra, bwin, bslow) = (&mut sc.bfree, &mut sc.bextra, &mut sc.bwin, &mut sc.bslow);
@@ -2378,10 +2501,10 @@ pub fn run_full(
     bw.clear();
     btouch.clear();
     let now = &mut sc.now;
-    let mut ends = vec![0.0f64; nw];
-    let mut wb = vec![0i32; nw];
-    let mut wt = vec![0i32; nw * 5];
-    let mut paths: Option<Vec<Vec<[f64; 3]>>> = if trace { Some(vec![Vec::new(); nw]) } else { None };
+    let mut ends = vec![0.0f64; nwt];
+    let mut wb = vec![0i32; nwt];
+    let mut wt = vec![0i32; nwt * 5];
+    let mut paths: Option<Vec<Vec<[f64; 3]>>> = if trace { Some(vec![Vec::new(); nwt]) } else { None };
     let mut t = 0.0f64;
     let mut nxt = 0usize;
     let mut last = -999.0f64;
@@ -2425,11 +2548,51 @@ pub fn run_full(
         let phase = sc.tick_phase.or(tp.phase).unwrap_or_else(|| seed_tick_phase(seed));
         wclock = crate::towntick::WorldClock::new(phase, tp.prev_dt);
     }
+    // TickPack.pre_ticks: the town seconds before the launch that the run plays first (a Gatherer's Hut goes out in
+    // them). pre_left: the frames of them still to come; pre_done: their ticks made so far
+    let pre_ticks = p.tick.as_deref().map(|tp| tp.pre_ticks.max(0)).unwrap_or(0);
+    let mut pre_left: i64 = if pre_ticks > 0 { ((pre_ticks as f64 / dt0).round() as i64).max(1) } else { 0 };
+    let mut pre_done = 0i32;
+    if pre_left > 0 {
+        t = -(pre_left as f64) * dt0;
+        // NumBouncesThisHarvest is reset only at a launch: the harvest before used up the limits (a Gold Mine's paying
+        // hits, the Haunted House's and the Monastery's), as a hut's own run counts them (gatherer::limits_b0)
+        for i in 0..n {
+            if (1..=3).contains(&p.eff[i]) && bounces[i] < p.el[i] {
+                bounces[i] = p.el[i];
+            }
+        }
+    }
+    // a ball leaves every per-ball list (the lazy lists only when they are kept)
+    macro_rules! drop_ball {
+        ($k:expr) => {{
+            let k_ = $k;
+            bx.remove(k_);
+            by.remove(k_);
+            bdx.remove(k_);
+            bdy.remove(k_);
+            bsp.remove(k_);
+            bflag.remove(k_);
+            bw.remove(k_);
+            btouch.remove(k_);
+            bfree.remove(k_);
+            bextra.remove(k_);
+            bwin.remove(k_);
+            bslow.remove(k_);
+            if lazy {
+                bdue.remove(k_);
+                blast.remove(k_);
+            }
+        }};
+    }
     loop {
+        let pre = pre_left > 0;
         // TimeMgr.MyUpdate: the frame's own delta (the game's when a memory trace gives it); a frame of at least the
         // fixed step runs min(3, floor(frame / step)) fixed updates of frame / n each (audit #4)
         let mut dt = dt0;
-        if fi < frames.len() {
+        if pre {
+            // before the launch: the pack's frame time as it is (no recorded frame, no draw from the frame stream)
+        } else if fi < frames.len() {
             dt = frames[fi];
             fi += 1;
             if !forced.is_empty() {
@@ -2464,14 +2627,38 @@ pub fn run_full(
             }
         }
         if let Some(tp) = p.tick.as_deref() {
-            for _ in 0..wclock.frame(dt) {
-                ticks += 1;
+            let mut due = wclock.frame(dt);
+            if pre {
+                // exactly pre_ticks ticks before the launch, whatever the clock's rounding made of the last frame
+                due = if pre_left == 1 { pre_ticks - pre_done } else { due.min(pre_ticks - pre_done) };
+            }
+            for _ in 0..due {
+                if pre {
+                    if pre_done == pre_ticks - crate::towntick::IN_FLIGHT_TICKS as i32 {
+                        // what is taken from here on is still in flight to the tally at the launch, which clears
+                        // ResourcesGathered (towntick::IN_FLIGHT_TICKS): it counts in the harvest, the takes before do not
+                        took.iter_mut().for_each(|v| *v = 0);
+                        ttook.iter_mut().for_each(|v| *v = 0);
+                        regrown.iter_mut().for_each(|v| *v = 0);
+                        wt.iter_mut().for_each(|v| *v = 0);
+                        if let Some(ev) = events.as_deref_mut() {
+                            ev.clear();
+                        }
+                        if let Some(a) = at_log.as_mut() {
+                            a.clear();
+                        }
+                    }
+                    pre_done += 1;
+                } else {
+                    ticks += 1;
+                }
                 if let Some(lg) = log.as_mut() {
-                    lg.push(TraceEv { kind: 9, t, w: -1, s: -1, a: ticks as f64, b: 0.0 });
+                    lg.push(TraceEv { kind: 9, t, w: -1, s: -1, a: if pre { (pre_done - pre_ticks) as f64 } else { ticks as f64 }, b: 0.0 });
                 }
                 let done_ = &done;
                 let mut recast = false;
                 crate::towntick::tick(&tp.plan, held, &mut ttimer, true, &|i| done_[i] != 0, &mut |e| match e {
+                    crate::towntick::TickEv::Fire { hut } => fired.push(hut),
                     crate::towntick::TickEv::Take { h, tile: j, units: a, left } => {
                         ttook[j] += a;
                         if left <= 0 && (kind[j] == 1 || kind[j] == 2) {
@@ -2519,9 +2706,73 @@ pub fn run_full(
                 }
             }
         }
+        // ---- a Gatherer's Hut whose timer reached its target on this frame's tick sends its worker out (BuildingInst.
+        // AddTaskSecs -> BaseMgr.LaunchIdleLauncher), before the frame's movement: the ball moves in this frame. A
+        // memory trace's own hut launches (hut_frames) come in their frames instead
+        if !hut_frames.is_empty() {
+            fired.clear();
+            while hf_i < hut_frames.len() && hut_frames[hf_i].0 < fi {
+                if hut_frames[hf_i].1 < huts.len() {
+                    fired.push(huts[hut_frames[hf_i].1].i);
+                }
+                hf_i += 1;
+            }
+        }
+        for hi in fired.drain(..) {
+            let Some(q) = huts.iter().position(|h| h.i == hi) else { continue };
+            if !hut_out[q].is_nan() {
+                continue;   // its worker is out already (one launch a harvest: the timer's target is minutes)
+            }
+            let h = &huts[q];
+            hut_out[q] = t;
+            let (hx, hy) = (p.cx[hi], p.cy[hi]);
+            bx.push(if p.exact32 { hx as f32 as f64 } else { hx });
+            by.push(if p.exact32 { hy as f32 as f64 } else { hy });
+            let an = (h.aim[0] * h.aim[0] + h.aim[1] * h.aim[1]).sqrt();
+            // the direction as the save holds it (f32: InitWorker takes LauncherAimDir as it is); 64-bit: normalised
+            let (hax, hay) = if p.exact32 { (h.aim[0] as f32 as f64, h.aim[1] as f32 as f64) } else { (h.aim[0] / an, h.aim[1] / an) };
+            bdx.push(hax);
+            bdy.push(hay);
+            // CreateWorker: the harvest's own launch speed (the Road Keeper's bonus as it is now)
+            bsp.push(if p.exact32 { launch_speed32(town_mult, h.mult) } else { BASE_SPEED * town_mult * h.mult });
+            if p.wedge {
+                w_v0[nw + q] = *bsp.last().unwrap();
+            }
+            bflag.push(0);
+            bfree.push(0.0);
+            bextra.push(-1.0);
+            bwin.push(0.0);
+            bslow.push(1);
+            bdue.push(pass_no);
+            blast.push(pass_no);
+            min_due = pass_no;
+            btouch.push(Vec::new());
+            bw.push(nw + q);
+            if let Some(ps) = paths.as_mut() {
+                ps[nw + q].push([hx, hy, t]);
+            }
+            if let Some(lg) = log.as_mut() {
+                lg.push(TraceEv { kind: 0, t, w: (nw + q) as i32, s: hi as i32, a: *bsp.last().unwrap(), b: 0.0 });
+            }
+        }
+        if pre {
+            // a hut's run outside a harvest ends at its length (BallObj.IsWorkerAtHarvestLength, checked every frame)
+            let mut k = 0usize;
+            while k < bx.len() {
+                let wi = bw[k];
+                if wi >= nw && t - hut_out[wi - nw] >= huts[wi - nw].len {
+                    ends[wi] = -t.abs() - 1e-9;
+                    drop_ball!(k);
+                } else {
+                    k += 1;
+                }
+            }
+        }
         let npass = if dt >= FIXED_STEP { ((dt / FIXED_STEP).floor() as i64).min(MAX_PASSES) } else { 1 };
         let pdt = dt / npass as f64;
-        let launch = if nxt < launch_frames.len() && launch_frames[nxt] < frames.len() {
+        let launch = if pre {
+            false
+        } else if nxt < launch_frames.len() && launch_frames[nxt] < frames.len() {
             fi > launch_frames[nxt]
         } else if p.pt0.is_some() {
             pt32 - last32 >= LAUNCH_GAP as f32
@@ -2955,7 +3206,7 @@ pub fn run_full(
                             if rc != 0 {
                                 if held[su] > 0 {
                                     let ri = wi * 5 + rc as usize;
-                                    let mut amt = p.w_fast[ri];
+                                    let mut amt = w_fast(wi, rc as usize);
                                     if amt > held[su] {
                                         amt = held[su];
                                     }
@@ -2968,8 +3219,8 @@ pub fn run_full(
                                         lg.push(TraceEv { kind: 4, t, w: wi as i32, s, a: amt as f64, b: (wb[wi] + 1) as f64 });
                                     }
                                     wt[ri] += amt;
-                                    let ml = p.w_mast[ri];
-                                    if ml != 0 && !p.mini && mast_n[ri] < MASTER_MAX {
+                                    let ml = w_mast(wi, rc as usize);
+                                    if ml != 0 && !p.mini && !pre && mast_n[ri] < MASTER_MAX {
                                         mast_n[ri] += 1;
                                         clock = clock_add(clock, MASTER_SECS * ml as f64, p.exact32);
                                         clock_draws(&mut urng);
@@ -2984,7 +3235,7 @@ pub fn run_full(
                                 // WorkerHitBuilding -> BuildingObj.OnHit -> GetHitByWorker after the harvest: a tile being
                                 // upgraded (or a scaffold) takes 1 + Builder points on every hit, pierced ones too (audit #10)
                                 if bst[su] != 0 {
-                                    let mut add = p.w_build[wi];
+                                    let mut add = w_build(wi);
                                     if add > need[su] {
                                         add = need[su];
                                     }
@@ -3003,7 +3254,7 @@ pub fn run_full(
                                         }
                                     }
                                 }
-                                if p.w_pierce[wi * 5 + rc as usize] != 0 {
+                                if w_pierce(wi, rc as usize) != 0 {
                                     bounce = false;
                                 }
                             } else {
@@ -3011,7 +3262,7 @@ pub fn run_full(
                                 // complete); a scaffold only takes its points and is an ordinary building from the next hit on
                                 let st = bst[su];
                                 if st != 0 {
-                                    let mut add = p.w_build[wi];
+                                    let mut add = w_build(wi);
                                     if add > need[su] {
                                         add = need[su];
                                     }
@@ -3084,7 +3335,7 @@ pub fn run_full(
                                             };
                                         }
                                     } else if e == 3 {
-                                        if bounces[su] < el_ && !p.mini {
+                                        if bounces[su] < el_ && !p.mini && !pre {
                                             clock = clock_add(clock, ea_, p.exact32);
                                             if ea_ != 0.0 {
                                                 clock_draws(&mut urng);
@@ -3124,11 +3375,13 @@ pub fn run_full(
                                 }
                             }
                             // kPierceBuildings: no bounce on a building that is not a resource (audit #11)
-                            if rc == 0 && p.w_pierceb[wi] != 0 {
+                            if rc == 0 && w_pierceb(wi) != 0 {
                                 bounce = false;
                             }
                             bounces[su] += 1;
-                            if s == p.own {
+                            // (a hut's worker out during a harvest bounces on its own hut like on any building: MoveBalls
+                            // and WorkerHitBuilding skip the going-home rule while BaseMgr.CurState is kBounceWorkers)
+                            if s == p.own || (pre && wi >= nw && su == huts[wi - nw].i) {
                                 home = true;
                             }
                         }
@@ -3174,7 +3427,7 @@ pub fn run_full(
                     // ---- a mini-harvest worker that bounces on its own hut is removed (WorkerHitBuilding -> RemoveWorker)
                     if home {
                         removed = true;
-                        ends[wi] = -t - 1e-9;
+                        ends[wi] = -t.abs() - 1e-9;
                         if let Some(ps) = paths.as_mut() {
                             ps[wi].push([nx_, ny_, t]);
                         }
@@ -3184,7 +3437,7 @@ pub fn run_full(
                     // (MoveBalls 0x180488CD7..0x180488D45, audit #21)
                     if (bdy[k] < 0.0 && ny_ < p.player_y) || ny_ > p.top || nx_ < p.left || nx_ > p.right {
                         removed = true;
-                        ends[wi] = -t - 1e-9;
+                        ends[wi] = -t.abs() - 1e-9;
                         if let Some(ps) = paths.as_mut() {
                             ps[wi].push([nx_, ny_, t]);
                         }
@@ -3206,7 +3459,7 @@ pub fn run_full(
                         }
                     }
                     if (lo < hi && (!fly || wlive[ci as usize] != 0)) || !btouch[k].is_empty() {
-                        let pr = p.w_pick[wi];
+                        let pr = w_pick(wi);
                         now.clear();
                         for q in lo..hi {
                             let i = p.w_idx[q];
@@ -3236,7 +3489,7 @@ pub fn run_full(
                             if !btouch[k].contains(&i) || bflag[k] != 0 {
                                 bounces[i] += 1; // pickup touches of a field that holds stock (the game counts none)
                                 let ri = wi * 5 + 1;
-                                let mut amt = p.w_fast[ri];
+                                let mut amt = w_fast(wi, 1);
                                 if amt > held[i] {
                                     amt = held[i];
                                 }
@@ -3256,8 +3509,8 @@ pub fn run_full(
                                     lg.push(TraceEv { kind: 4, t, w: wi as i32, s: i as i32, a: amt as f64, b: wb[wi] as f64 });
                                 }
                                 wt[ri] += amt;
-                                let ml = p.w_mast[ri];
-                                if ml != 0 && !p.mini && mast_n[ri] < MASTER_MAX {
+                                let ml = w_mast(wi, 1);
+                                if ml != 0 && !p.mini && !pre && mast_n[ri] < MASTER_MAX {
                                     mast_n[ri] += 1;
                                     clock = clock_add(clock, MASTER_SECS * ml as f64, p.exact32);
                                     clock_draws(&mut urng);
@@ -3276,7 +3529,7 @@ pub fn run_full(
                         bwin[k] -= step;
                         let mut free = 0.0;
                         if bwin[k] <= 0.0 && btouch[k].is_empty() {
-                            let (enter, leave) = wheat_ahead(p, wheat, held, nx_, ny_, dx, dy, p.w_pick[wi]);
+                            let (enter, leave) = wheat_ahead(p, wheat, held, nx_, ny_, dx, dy, w_pick(wi));
                             if enter > 0.0 {
                                 free = enter.min(ray).max(0.0);
                             } else {
@@ -3323,22 +3576,7 @@ pub fn run_full(
                     sub += 1;
                 }
                 if removed {
-                    bx.remove(k);
-                    by.remove(k);
-                    bdx.remove(k);
-                    bdy.remove(k);
-                    bsp.remove(k);
-                    bflag.remove(k);
-                    bw.remove(k);
-                    btouch.remove(k);
-                    bfree.remove(k);
-                    bextra.remove(k);
-                    bwin.remove(k);
-                    bslow.remove(k);
-                    if lazy {
-                        bdue.remove(k);
-                        blast.remove(k);
-                    }
+                    drop_ball!(k);
                 } else {
                     if lazy {
                         // the passes it can fly: while the step is shorter than what is left of the flight
@@ -3355,6 +3593,24 @@ pub fn run_full(
             }
         }
         t += dt;
+        if pre {
+            pre_left -= 1;
+            if pre_left == 0 {
+                // the launch (<_LaunchWorkers>d__52, state 0): NumBouncesThisHarvest back to 0 for every building, the
+                // Masters' clock adds counted anew, the tally cleared (what was still in flight to it lands after: kept
+                // above). ActiveBalls is not cleared: a hut worker out now stays out, by the harvest's rules from here
+                t = 0.0;
+                bounces.copy_from_slice(&p.b0);
+                bp.iter_mut().for_each(|v| *v = 0);
+                (gold, gold_half, wallb) = (0, 0, 0);
+                mast_n.iter_mut().for_each(|v| *v = 0);
+                if let Some(tp) = p.tick.as_deref() {
+                    let phase = sc.tick_phase.or(tp.phase).unwrap_or_else(|| seed_tick_phase(seed));
+                    wclock = crate::towntick::WorldClock::new(phase, tp.prev_dt);
+                }
+            }
+            continue;
+        }
         if p.pt0.is_some() {
             // TimeMgr.MyUpdate: npass passes of dt / npass (f32), each added to _physicsTime (f32)
             let pp = (dt as f32) / (npass as f32);
@@ -3388,7 +3644,21 @@ pub fn run_full(
         wedge_flush(&mut wedge, &mut slow, &w_hit[w], w_len[w], w_wall[w]);
     }
     sc.unity_draws = urng.map(|u| u.draws).unwrap_or(0);
-    RunResult { bounces, took, bp, gold, wall_bounces: wallb, duration: t, ends, paths, wb, wt, wedge, slow, ttook, regrown, ticks, timer_end: ttimer }
+    // the hut workers that went out, apart from the crew: ends, wb, wt and paths stay the crew's
+    let mut hut_runs: Vec<HutRun> = Vec::new();
+    for (q, h) in huts.iter().enumerate() {
+        if !hut_out[q].is_nan() {
+            let w = nw + q;
+            hut_runs.push(HutRun { i: h.i, t: hut_out[q], bounces: wb[w], took: [wt[w * 5], wt[w * 5 + 1], wt[w * 5 + 2], wt[w * 5 + 3], wt[w * 5 + 4]], end: ends[w] });
+        }
+    }
+    ends.truncate(nw);
+    wb.truncate(nw);
+    wt.truncate(nw * 5);
+    if let Some(ps) = paths.as_mut() {
+        ps.truncate(nw);
+    }
+    RunResult { bounces, took, bp, gold, wall_bounces: wallb, duration: t, ends, paths, wb, wt, wedge, slow, ttook, regrown, ticks, timer_end: ttimer, huts: hut_runs }
 }
 
 /// A run of short legs is a wedge when it is MIN_LEGS long with a wall in it: its building hits go to `wedge` and come
@@ -4803,7 +5073,7 @@ mod clock_scale_tests {
         if tick {
             let plan = crate::towntick::idle_plan(&gd, &l, &town, None, &Default::default());
             let timer = crate::towntick::TownTimers::from_save(&plan, &l, &town).timer;
-            p.tick = Some(Arc::new(TickPack { plan, timer, phase: Some(0.25), prev_dt: p.dt }));
+            p.tick = Some(Arc::new(TickPack { plan, timer, phase: Some(0.25), prev_dt: p.dt, pre_ticks: 0 }));
         }
         let xr = crate::sim::launch_range(&st.tiles);
         Some((p, (xr.0 + xr.1) / 2.0))

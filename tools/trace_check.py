@@ -487,8 +487,10 @@ RUST_BIN = os.environ.get("TRACE_BXP") or os.path.join(ROOT, "engine-rs", "targe
 FAST_BIN = os.path.join(ROOT, "engine-rs", "target", "fastrelease", "bxp")   # exact --fast builds it (the verify loop only)
 
 
-def rust_runs(h, seeds, stock, trace=False, frames=None, rolls=None, setup_=None, extra=None):
-    """engine-rs (`bxp trace`) on this harvest: per seed (run tuple and log as harvest_sim.run_many's), and its crew."""
+def rust_runs(h, seeds, stock, trace=False, frames=None, rolls=None, setup_=None, extra=None, info=None):
+    """engine-rs (`bxp trace`) on this harvest: per seed (run tuple and log as harvest_sim.run_many's), and its crew.
+    info (a dict): filled with the case's "huts" (the Gatherer's Huts that can send a worker out, each with its worker
+    number after the crew)."""
     field, crew, ce, sm, L, save = setup_ or setup(h)
     if not os.access(RUST_BIN, os.X_OK):
         sys.exit(f"{os.path.relpath(RUST_BIN, ROOT)} is not built: cd engine-rs && cargo build --release -p bxp-cli")
@@ -511,6 +513,8 @@ def rust_runs(h, seeds, stock, trace=False, frames=None, rolls=None, setup_=None
         subprocess.run([RUST_BIN, "trace", "--request", req, "--out", out], check=True, cwd=ROOT)
         with open(out) as f:
             res = json.load(f)["cases"][0]
+    if info is not None:
+        info["huts"] = res.get("huts") or []
     runs = []
     for r in res["runs"]:
         log = [tuple(e) for e in r["log"]]
@@ -1113,6 +1117,11 @@ def stock_check(hid):
     return diff, len(game), tg, tb
 
 
+# The forced replay flies no Gatherer's Hut worker. With the game's stock forced, a ball that parts from the game goes on
+# taking that stock on its wrong path, and the hut's ball does part early on a Fast harvest (n-20261208-0457: after 3 of
+# its 112 bounces, the K lines seconds behind): it then emptied tiles under workers 1 and 6, which fell below their
+# floors (259 < 271, 140 < 189). The plain replay holds the hut's ball instead, by the hut's own timer.
+FORCED_HUT = False
 LAG_OFF = 2 / 240   # seconds a launch pick's bounces may lag the harvest's offset before an equal count with less lag wins
 
 
@@ -1124,6 +1133,27 @@ def _lag(g, sd, n=5):
     F = np.float32
     d = [s[3] - b[0] for b, s in zip(g["bounces"][:n], sd[:n]) if (s[0], s[1]) == (F(b[2][0]), F(b[2][1]))]
     return sorted(d)[len(d) // 2] if d else float("inf")
+
+
+def hut_launches(mt, gseq, dts):
+    """{hut id: the replay frames its worker's launch can be, the likeliest first} for the Gatherer's Hut workers of a
+    trace (game_sequences' "hut"): the frame whose dt first moves the ball, from how far its first sample stands from
+    the hut's centre (speed x dt per frame), then that frame's neighbours."""
+    out = {}
+    for g in gseq:
+        bid, f0, at = g.get("hut"), g.get("launch_frame"), g.get("at")
+        if bid is None or f0 is None or at is None:
+            continue
+        pos = (mt.get("building_pos") or {}).get(bid, {}).get("pos")
+        k = f0
+        if pos:
+            way, acc = math.dist(at[:2], pos), 0.0
+            k = f0 + 1
+            while k > 0 and acc + 0.5 * at[2] * dts[k - 1] < way:
+                acc += at[2] * dts[k - 1]
+                k -= 1
+        out[bid] = [x for x in (k, k + 1, k - 1) if x >= 0]
+    return out
 
 
 def exact_workers(hid, plain=False):
@@ -1151,12 +1181,23 @@ def exact_workers(hid, plain=False):
     _, dts, gseq, _ = game_sequences(mt, lead)
     bdata = json.load(open(os.path.join(ROOT, "data", "buildings.json")))
     extra = dict(replay_options(h, L, field, True, True, dts, None, lead), events=["dir"])   # only what is compared below
+    # a Gatherer's Hut's worker goes out in the frame the trace first shows it in (hut_launches); the engine numbers it
+    # after the crew (info["huts"])
+    info = {}
+    hut_at = hut_launches(mt, gseq, dts) if FORCED_HUT and not plain else {}
+    if hut_at:
+        extra["hut_frames"] = [[f[0], bid] for bid, f in hut_at.items()]
+
+    def widx(k):
+        """The replay's worker number of the game's ball k: the crew's own, a hut's worker by its hut."""
+        bid = gseq[k].get("hut")
+        return k if bid is None else next((x["worker"] for x in info.get("huts", []) if x["id"] == bid), -1)
 
     def replays(sets):
         """Per launch frame set ([None]: the engine's own launch gaps): (exact_count per worker, the replay's directions).
         One bxp run for all of them."""
         ex = extra if sets[0] is None else dict(extra, launch_sets=sets)
-        runs, _ = rust_runs(h, [0], stock, False, dts, rolls, set_up, ex)
+        runs, _ = rust_runs(h, [0], stock, False, dts, rolls, set_up, ex, info)
         if len(runs) != len(sets) or any(e[0] != "dir" for _, log in runs for e in log):
             sys.exit(f"{RUST_BIN} is older than this tool (no launch_sets / events in bxp trace): build it again")
         out = []
@@ -1167,8 +1208,8 @@ def exact_workers(hid, plain=False):
                 # a pierced hit is logged with the aim the ball keeps: no bounce, and BallObj.NumBounces does not count it
                 if not d or (F(e[4]), F(e[5])) != d[-1][:2]:
                     d.append((F(e[4]), F(e[5]), e[3], e[1]))
-            out.append(([exact_count(g, sdirs.get(k, [])) + (_lag(g, sdirs.get(k, [])),) for k, g in enumerate(gseq)],
-                        sdirs))
+            out.append(([exact_count(g, sdirs.get(widx(k), [])) + (_lag(g, sdirs.get(widx(k), [])),)
+                         for k, g in enumerate(gseq)], sdirs))
         return out
 
     # the launch frames: every worker's first option, then its second, ...; per worker the best (the earliest tried of
@@ -1210,14 +1251,29 @@ def exact_workers(hid, plain=False):
                 break
             k, v = moves[-i]
             pick[k] = v
+    # the hut's launch frame: the sample's position and time can be a frame apart, so its neighbours are tried too
+    for bid, tries in hut_at.items():
+        k = next(i for i, g in enumerate(gseq) if g.get("hut") == bid)
+        best_n = None
+        for f in tries:
+            extra["hut_frames"] = [[f if b == bid else hut_at[b][0], b] for b in hut_at]
+            n = replays([pick if open_ else None])[0][0][k][0]
+            if best_n is None or n > best_n:
+                best_n, hut_at[bid] = n, [f] + [x for x in tries if x != f]
+        extra["hut_frames"] = [[f[0], b] for b, f in hut_at.items()]
     if plain:
-        return plain_result(h, mt, gseq, L, field, save, dts, lead, set_up, extra, pick if open_ else None)
+        ex = {k: v for k, v in extra.items() if k != "hut_frames"}   # the plain replay's hut fires by its own timer
+        return plain_result(h, mt, gseq, L, field, save, dts, lead, set_up, ex, pick if open_ else None)
     res, sdirs = replays([pick if open_ else None])[0]
     sb = {b["id"]: b for b in save["buildings"]}
     out = {}
     for k, (g, (exact, miss, _l)) in enumerate(zip(gseq, res)):
-        sd = sdirs.get(k, [])
+        if g.get("hut") is not None and not FORCED_HUT:
+            continue   # not flown here (FORCED_HUT): no count to report
+        sd = sdirs.get(widx(k), [])
         rec = {"game": len(g["bounces"]), "exact": exact}
+        if g.get("hut") is not None:
+            rec["hut"] = g["hut"]
         if open_ and pick[k] != options[k][0]:
             rec["launch"] = pick[k] - options[k][0]
         if miss:
@@ -1496,6 +1552,17 @@ def _game_sequences(mt, lead):
     # after one bounce and the object went out again at 0.304 s at 7.8, The Itchy Finger's speed). Each run of counters
     # from 0 is its own worker, in launch order.
     raw = []
+    HUT_TYPE = 46   # BuildingType kIdleLauncher: the Gatherer's Hut
+    hut_pos = {bid: v["pos"] for bid, v in (mt.get("building_pos") or {}).items()
+               if v.get("pos") and (mt["buildings"].get(bid) or [{}])[0].get("type") == HUT_TYPE}
+
+    def hut_of(e):
+        """The Gatherer's Hut a ball's first sample (no bounce yet, v2 traces) stands in: BaseMgr.LaunchIdleLauncher puts
+        the hut's worker at the hut's centre, inside its circle (radius 1.125), far from the launcher. None: a crew ball."""
+        if not e.get("pos") or e["bounces"] or e["wall_bounces"]:
+            return None
+        d = sorted((math.dist(e["pos"], pos), bid) for bid, pos in hut_pos.items())
+        return d[0][1] if d and d[0][0] < 1.125 else None
 
     def unseen(e):
         """A ball's first sample taken after it had already bounced (the reader was behind: n-20261205-1934 saw The
@@ -1509,13 +1576,13 @@ def _game_sequences(mt, lead):
         ch = evs[0]["char"]
         name = CHAR_TYPE[ch] if 0 <= ch < len(CHAR_TYPE) else str(ch)
         cur = {"char": name, "start": evs[0]["t"], "bounces": unseen(evs[0]), "at": _first_at(evs[0]),
-               "late": evs[0]["bounces"]}
+               "late": evs[0]["bounces"], "hut": hut_of(evs[0])}
         pb, pw = evs[0]["bounces"], evs[0]["wall_bounces"]
         for e in evs[1:]:
             if e["bounces"] < pb or e["wall_bounces"] < pw:
                 raw.append(cur)
                 cur = {"char": "(pooled ball of %s)" % name, "start": e["t"], "bounces": unseen(e), "at": _first_at(e),
-                       "late": e["bounces"]}
+                       "late": e["bounces"], "hut": hut_of(e)}
                 pb, pw = e["bounces"], e["wall_bounces"]
                 continue
             db, dw = e["bounces"] - pb, e["wall_bounces"] - pw
@@ -1525,7 +1592,12 @@ def _game_sequences(mt, lead):
                 cur["bounces"].append([e["t"] - first, None, e["aim"], e["speed"], e["hit_col"], e["t"], e.get("pos")])
             pb, pw = e["bounces"], e["wall_bounces"]
         raw.append(cur)
-    raw.sort(key=lambda w: w["start"])
+    # the crew in launch order, then the Gatherer's Hut workers that went out during the harvest (n-20261208-0457: the
+    # hut fired 26 s in): worker k stays crew member k whenever a hut fires
+    raw.sort(key=lambda w: (w["hut"] is not None, w["start"]))
+    for w in raw:
+        if w["hut"] is not None:
+            w["char"] = "(Gatherer's Hut #%d)" % w["hut"]
     # each ball's launch: the replay frame of its first sample (the next one when that frame was lost)
     known = [(t, k) for k, t in enumerate(frame_t) if t is not None]
     for w in raw:
@@ -1599,7 +1671,7 @@ def _game_sequences(mt, lead):
             if b[0] == b[5] - first and b[5] in prev_of:
                 b[0] = prev_of[b[5]] - first
     seqs = [{"char": w["char"], "start": w["start"], "launch_frame": w["launch_frame"], "at": w["at"], "late": w["late"],
-             "bounces": [(b[0], b[1], b[2], b[3]) for b in w["bounces"]]}
+             "hut": w["hut"], "bounces": [(b[0], b[1], b[2], b[3]) for b in w["bounces"]]}
             for w in raw]
     return first, dts, seqs, hits
 

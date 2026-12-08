@@ -23,7 +23,10 @@
 //! (no "phase" ensemble), "raw": true adds every run's totals, "edge_check": the knife-edge runs (default: on with "frame_dt" and no
 //! "aim_deg"): the launch also at its float neighbours (EDGE_NUDGES); where they differ the key is not exact}.
 //!
-//! Result: {"runs", "ticks_before_launch", "keys": {gold|wheat|wood|stone|completed: {"total": q, "harvesters": q,
+//! Result: {"runs", "ticks_before_launch", "huts": [{"id", "t": seconds after the launch its worker went out (negative:
+//! before), "bounces", "took"}] (the Gatherer's Huts whose timer ran out in or shortly before the harvest: their worker's
+//! takes are in the totals), "pre_ticks": the town seconds before the launch the runs played for it,
+//! "keys": {gold|wheat|wood|stone|completed: {"total": q, "harvesters": q,
 //! "workers": q, "regrown": q, "exact": bool, "spread": {"rolls": q, "frames": q, "phase": q, "offline": q, "aim": q},
 //! "why": [text]}}, "raw": {key: [total per run]}}; q is {median, p10, p90, mean, min, max}. "spread" holds the
 //! ensembles with one source varying and the others fixed: Gold Mine rolls (Random.Range, never seeded from the
@@ -153,6 +156,7 @@ pub fn cmd_forecast(args: &[String]) -> i32 {
     let stage: Vec<bool> = l.iter().map(|b| !b.planned).collect();
     let staff = std::collections::BTreeMap::new();
     let fo = hs::FieldOpts {
+        fly_huts: true,   // the forecast flies a Gatherer's Hut's worker when its timer comes round (the search does not)
         staff: Some(staff.clone()),
         fps: req["fps"].as_f64(),
         frame_dt: req["frame_dt"].as_f64(),
@@ -222,9 +226,16 @@ pub fn cmd_forecast(args: &[String]) -> i32 {
     // per offline split: the takes of the last ticks before the launch, still in flight to the tally then
     // (towntick::IN_FLIGHT_TICKS), per resource
     let mut late: Vec<[i32; 5]> = Vec::new();
+    // a Gatherer's Hut that goes out shortly before the launch: the run plays those town seconds itself (pre_ticks)
+    let mut pre_given = 0;
     for &off in &offs {
         let mut st = towntick::TownTimers::from_save(&plan, &l, &town);
-        let (took_before, late_takes) = towntick::project_in_flight(&plan, &mut st, secs, off);
+        let (took_before, late_takes, pre) = if tick_on {
+            towntick::project_to_launch(&plan, &mut st, secs, off)
+        } else {
+            let (a, b) = towntick::project_in_flight(&plan, &mut st, secs, off);
+            (a, b, 0)
+        };
         let mut late_off = [0i32; 5];
         for &(_, tile, units) in &late_takes {
             if let Ok(r) = usize::try_from(plan.res[tile]) {
@@ -235,12 +246,13 @@ pub fn cmd_forecast(args: &[String]) -> i32 {
         let stock: hs::Stock = plan.tiles.iter().map(|t| (t.i, st.held[t.i] as f64)).collect();
         let mut p = hs::pack(&field, &crew, Some(&stock), ce, sm);
         if tick_on {
-            p.tick = Some(std::sync::Arc::new(hs::TickPack { plan: plan.clone(), timer: st.timer.clone(), phase: None, prev_dt: p.dt }));
+            p.tick = Some(std::sync::Arc::new(hs::TickPack { plan: plan.clone(), timer: st.timer.clone(), phase: None, prev_dt: p.dt, pre_ticks: pre }));
         }
         packs.push(p);
         if off == offline {
             st_given = Some(st);
             took_given = took_before;
+            pre_given = pre;
         }
     }
     let st = st_given.expect("the given offline split is in its range");
@@ -253,6 +265,8 @@ pub fn cmd_forecast(args: &[String]) -> i32 {
     // 4 only the offline split (with a range); 5 only the aim (with aim_deg)
     let n_off = offs.len() as u64;
     let mut rows: Vec<Vec<[[f64; 4]; 5]>> = vec![Vec::new(); 6];
+    // the Gatherer's Hut workers out in the first run with everything as given (RunResult.huts)
+    let mut hut_runs: Option<Vec<hs::HutRun>> = None;
     let mut sc = RunScratch::default();
     // UnityEngine.Random's state at the launch (read from the game, helper/rngread.py): every run's Gold Mine rolls are
     // then the game's own draws, the same in each, so the rolls no longer spread the gold
@@ -281,6 +295,9 @@ pub fn cmd_forecast(args: &[String]) -> i32 {
                 (ax, ay)
             };
             let r = hs::run_full(p, lx, rax, ray, s, false, None, &mut sc, None, None);
+            if hut_runs.is_none() && pi == given {
+                hut_runs = Some(r.huts.clone());
+            }
             let mut m = metrics(p, &r);
             // the harvesters' takes still in flight at the launch land in this harvest's tally
             for k in 1..4 {
@@ -390,6 +407,13 @@ pub fn cmd_forecast(args: &[String]) -> i32 {
             }
             sp.insert(src.into(), q);
         }
+        // a hut's worker that went out before the launch flew on the game's own frames then, which nothing recorded:
+        // its path, and what it left the crew, is the model's single best one, so no resource key is called exact
+        let hut_before = hut_runs.as_ref().is_some_and(|h| h.iter().any(|x| x.t < 0.0));
+        if hut_before && (1..4).contains(&ki) {
+            exact = false;
+            why.push("a Gatherer's Hut sent its worker out before the launch: its path until the launch is not the game's own (the game's frames before a launch are not recorded), so this harvest is an estimate".into());
+        }
         if exact {
             why.push("the same in every run: exact".into());
         } else if why.len() == why_before && !knife {
@@ -413,7 +437,10 @@ pub fn cmd_forecast(args: &[String]) -> i32 {
                          "offline_from": off_from, "offline_fit": timer_fit,
                          "aim_deg": aim_deg, "phase": known_phase, "ticks_before_launch": secs - offline,
                          "in_flight_at_launch": {"wheat": late[given][1], "wood": late[given][2], "stone": late[given][3]}, "town_tick": p0.tick.is_some(),
-                         "harvesters": harv, "keys": Value::Object(keys)});
+                         "harvesters": harv, "keys": Value::Object(keys),
+                         "pre_ticks": pre_given,
+                         "huts": hut_runs.unwrap_or_default().iter().map(|h| json!({"id": l[h.i].id, "t": h.t, "bounces": h.bounces,
+                             "took": {"wheat": h.took[1], "wood": h.took[2], "stone": h.took[3]}, "timer_at_launch_start": st.timer[h.i]})).collect::<Vec<_>>()});
     if req["raw"].as_bool().unwrap_or(false) {
         let raw: serde_json::Map<String, Value> =
             KEYS.iter().enumerate().map(|(ki, k)| (k.to_string(), json!(rows[0].iter().map(|m| m[ki][0]).collect::<Vec<f64>>()))).collect();
@@ -460,6 +487,21 @@ mod tests {
             // no offline split gives the game's three numbers; the tiles in the save after differ from worker 16's first
             // take at 15.8 s on (exact2). Held so that a fix shows here
             ("data/fixtures/forecast/j0120-20261208-0120/request.json", [2340.0, 1493.0, 3702.0]),
+            // 7 Dec 13:51: Gatherer's Hut #529 sent its worker out 51 s into the harvest. The game's counter 2,056 /
+            // 1,163 / 2,646, to the unit; without the hut's worker in the run 2,075 / 1,139 / 2,642 (exact3, 8 Dec)
+            ("data/fixtures/forecast/j1351-20261207-1351/request.json", [2056.0, 1163.0, 2646.0]),
+            // 7 Dec 14:44: the hut's worker went out 17 town ticks BEFORE the launch and stayed for the harvest (a
+            // launch does not clear the balls). The game's counter 2,237 / 1,643 / 3,861; without it 2,270 / 1,615 /
+            // 3,896. The frames before a launch are the game's own, so this is held, not exact
+            ("data/fixtures/forecast/j1444-20261207-1444/request.json", [2236.0, 1659.0, 3907.0]),
+            // 8 Dec 04:57 and 05:02 (traced, one save): the game's counters 2,458 / 1,600 / 3,940 and 2,447 / 1,682 /
+            // 4,106 (of the 1,682 wood 38 are the Lumberyard's, landed after the workers' last unit). 04:57: the hut's
+            // worker goes out 26.08 s in, in the game's frame, and the run follows every ball of the trace to 39.2 s
+            // (without it to 27.3 s), where a ball inside the Clinic's box meets the Exorcist's box (not modelled
+            // yet). 05:02: with the game's own 11,221 offline seconds every ball follows the trace to the end and
+            // the forecast is 2,446 / 1,644 / 4,106; the request holds the helper's estimate, 11,223
+            ("data/fixtures/harvests/n-20261208-0457/forecast-request.json", [2439.0, 1699.0, 4047.0]),
+            ("data/fixtures/harvests/n-20261208-0502/forecast-request.json", [2460.0, 1654.0, 4124.0]),
         ] {
             assert!(root.join(req).exists(), "{req} is missing (repo {})", root.display());
             let out = std::env::temp_dir().join(format!("bxp-forecast-test-{}.json", std::process::id()));

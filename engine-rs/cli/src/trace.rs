@@ -8,10 +8,13 @@
 //! state at the launch, read from the game; the rolls after "rolls" are then the game's own draws, helper/rngread.py), "launch_frames": [frame index per worker] (optional),
 //! "launch_sets": [launch_frames, ...] (optional: one run per set and seed, in parallel, instead of "launch_frames"),
 //! "events": [kind] (optional: only these log entries),
+//! "hut_frames": [[frame index, building id]] (optional: a memory trace's own Gatherer's Hut launches, each in that frame
+//! as "launch_frames" for the crew; a hut's worker is worker crew + its place among "huts"),
 //! "paths": bool (optional),
 //! "fps": f, "frame_dt": f (every frame exactly this long: a fixed frame time), "frame_jitter": f, "frame_double": f, "frame_triple": f, "grid_walls": bool, "exact_f32": bool
 //! (optional field options)}]}.
-//! Result: {"cases": [{"crew": [char], "clock0", "held": [units per index], "runs": [{"seed", "log": [[kind, ...]],
+//! Result: {"cases": [{"crew": [char], "huts": [{"id", "char", "worker"}] (the Gatherer's Huts that can send a worker out),
+//! "clock0", "held": [units per index], "runs": [{"seed", "log": [[kind, ...]],
 //! "bounces", "took", "bp", "gold", "wall_bounces", "duration", "ends", "wb", "wt", "paths"}]}]}; log entries are
 //! harvest_sim.run_py's tuples: ["launch", t, w, speed], ["hit", t, w, s], ["at", t, w, s, x, y], ["dir", t, w, s, dx, dy]
 //! (the direction after the bounce), ["complete", t, s],
@@ -82,6 +85,7 @@ pub fn cmd_trace(args: &[String]) -> i32 {
             .map(|o| o.iter().map(|(k, v)| (k.parse().unwrap(), v.as_str().unwrap_or("").to_string())).collect())
             .unwrap_or_default();
         let fo = hs::FieldOpts {
+            fly_huts: true,   // as bxp forecast: a hut's worker flies (by its timer, or by the trace's own hut_frames)
             staff: Some(staff),
             fps: c["fps"].as_f64(),
             frame_dt: c["frame_dt"].as_f64(),
@@ -108,11 +112,16 @@ pub fn cmd_trace(args: &[String]) -> i32 {
             let mut st = bxp_engine::towntick::TownTimers::from_save(&plan, &l, &town);
             let secs = tv["secs"].as_f64().unwrap_or(0.0) as i64;
             let offline = tv["offline"].as_f64().unwrap_or(0.0) as i64;
-            late = bxp_engine::towntick::project_in_flight(&plan, &mut st, secs, offline.min(secs)).1;
+            // a hut that goes out shortly before the launch is played by the run (pre_ticks), unless the stock is given:
+            // that is the launch's own
+            let mut pre = 0;
             if stock.is_none() {
+                (_, late, pre) = bxp_engine::towntick::project_to_launch(&plan, &mut st, secs, offline.min(secs));
                 stock = Some(plan.tiles.iter().map(|t| (t.i, st.held[t.i] as f64)).collect());
+            } else {
+                late = bxp_engine::towntick::project_in_flight(&plan, &mut st, secs, offline.min(secs)).1;
             }
-            hs::TickPack { timer: st.timer, plan, phase: tv["phase"].as_f64(), prev_dt: tv["prev_dt"].as_f64().unwrap_or(1.0 / 240.0) }
+            hs::TickPack { timer: st.timer, plan, phase: tv["phase"].as_f64(), prev_dt: tv["prev_dt"].as_f64().unwrap_or(1.0 / 240.0), pre_ticks: pre }
         });
         let mut p = hs::pack(&field, &crew, stock.as_ref(), ce, sm);
         p.tick = town_tick.map(std::sync::Arc::new);
@@ -134,6 +143,20 @@ pub fn cmd_trace(args: &[String]) -> i32 {
         for k in events.iter().flatten() {
             assert!(EV_KINDS.contains(&k.as_str()), "events: unknown kind {k}");
         }
+        // a trace's hut launches: (frame, index into the pack's huts), a building that is none of them refused
+        let mut hut_frames: Vec<(usize, usize)> = c["hut_frames"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|e| {
+                        let id = e[1].as_i64().expect("hut_frames: [frame, building id]");
+                        let q = p.huts.iter().position(|h| l[h.i].id == id).unwrap_or_else(|| panic!("hut_frames: #{id} is no staffed Gatherer's Hut with a direction"));
+                        (e[0].as_u64().expect("hut_frames: [frame, building id]") as usize, q)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        hut_frames.sort();
         let alive_force: Vec<(usize, usize, i32)> = c["alive_force"]
             .as_array()
             .map(|a| {
@@ -154,6 +177,7 @@ pub fn cmd_trace(args: &[String]) -> i32 {
                 sc.unity_rng = unity_rng;
                 sc.launch_frames = set.clone();
                 sc.alive_force = alive_force.clone();
+                sc.hut_frames = hut_frames.clone();
                 sc.end_frame = c["end_frame"].as_u64().map(|e| e as usize);
                 sc.log = Some(Vec::new());
                 let r = hs::run_full(&p, lx, ax, ay, seed, want_paths, None, &mut sc, None, None);
@@ -166,10 +190,13 @@ pub fn cmd_trace(args: &[String]) -> i32 {
                 json!({"seed": seed, "log": log, "bounces": r.bounces, "took": r.took, "bp": r.bp, "gold": r.gold,
                        "wall_bounces": r.wall_bounces, "duration": r.duration, "ends": r.ends, "wb": r.wb, "wt": r.wt,
                        "paths": r.paths, "ttook": r.ttook, "regrown": r.regrown, "ticks": r.ticks,
+                       "huts": r.huts.iter().map(|h| json!({"id": l[h.i].id, "t": h.t, "bounces": h.bounces, "took": h.took, "end": h.end})).collect::<Vec<_>>(),
                        "unity_draws": sc.unity_draws})
             })
             .collect();
-        out.push(json!({"crew": crew.iter().map(|w| w.ch.clone()).collect::<Vec<_>>(), "clock0": p.clock0, "held": p.held,
+        let huts: Vec<Value> =
+            p.huts.iter().enumerate().map(|(q, h)| json!({"id": l[h.i].id, "char": h.ch, "worker": crew.len() + q})).collect();
+        out.push(json!({"crew": crew.iter().map(|w| w.ch.clone()).collect::<Vec<_>>(), "huts": huts, "clock0": p.clock0, "held": p.held,
                         "need": p.need, "walls": field.walls, "runs": runs}));
     }
     super::out_or_print(args, &json!({"cases": out}).to_string());

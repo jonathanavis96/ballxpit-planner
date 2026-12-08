@@ -90,8 +90,11 @@ pub struct TickHarv {
 /// A house's store (BuildingUtl.GetResourceCapacity of the resource houses: 100 at every level, data/buildings.json).
 pub const HOUSE_STORE: i32 = 100;
 
-/// A staffed Gatherer's Hut (kIdleLauncher) during a reload's offline credit. In the town it sends its worker out
-/// (gatherer.rs); outside the town scene BuildingInst.AddTaskSecs replays its last run instead: at its target, every
+/// A staffed Gatherer's Hut (kIdleLauncher). In the town its timer runs with every world second (BuildingInst.AddTaskSecs,
+/// as a harvester's) and at its target it goes back to 0 and the hut sends its worker out (TickEv::Fire: BaseMgr.
+/// LaunchIdleLauncher; harvest.rs flies it, Pack.huts), also in the middle of a harvest (8 Dec, n-20261208-0457: the
+/// hut fired 26 s into the harvest and its worker bounced 112 times before the clock ran out). Outside the town scene
+/// (a reload's offline credit) AddTaskSecs replays its last run instead: at its target, every
 /// building in its LauncherHitBuildings (the save's launcher_hit_buildings, in order) that holds anything is harvested
 /// once by its worker (BuildingInst.Harvest(worker, isDirect): the worker's take per hit), into the hut's store while it
 /// has room (HOUSE_STORE: with none its task is not active). Not modelled: the replay's cut when the walk between the
@@ -101,7 +104,7 @@ pub const HOUSE_STORE: i32 = 100;
 pub struct TickHut {
     pub i: usize,
     pub tgt: i32,
-    /// (layout index, units per hit) of each hit on a resource tile, in the run's order
+    /// (layout index, units per hit) of each hit on a resource tile, in the run's order (empty: no last run to replay)
     pub hits: Vec<(usize, i32)>,
 }
 
@@ -325,7 +328,7 @@ pub fn idle_plan(gd: &GameData, l: &[Bld], town: &Town, stage: Option<&[bool]>, 
     IdlePlan { n, tiles, harv, order, res, idle_scale, huts }
 }
 
-/// The staffed, built Gatherer's Huts whose save holds a last run (TickHut).
+/// The staffed, built Gatherer's Huts (TickHut), each with the last run its save holds.
 fn huts_of(gd: &GameData, l: &[Bld], town: &Town, built: &[bool], tile_of: &[Option<usize>], tiles: &[TickTile]) -> Vec<TickHut> {
     let idx: BTreeMap<i64, usize> = l.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
     let mut out = Vec::new();
@@ -341,9 +344,6 @@ fn huts_of(gd: &GameData, l: &[Bld], town: &Town, built: &[bool], tile_of: &[Opt
         let upg = crate::gatherer::worker_of(town, ch).upg;
         let hits: Vec<(usize, i32)> = ids.iter().filter_map(|id| idx.get(id).copied())
             .filter_map(|j| tile_of[j].map(|q| (j, crate::harvest::hit_take(&upg, tiles[q].res)))).collect();
-        if hits.is_empty() {
-            continue;
-        }
         out.push(TickHut { i, tgt: crate::gatherer::hut_timing(gd, b.lvl).0 as i32, hits });
     }
     out
@@ -375,11 +375,13 @@ impl TownTimers {
     }
 }
 
-/// A change one tick made: harvester `h` took `units` from tile `tile`, which holds `left` now; tile `tile` regrew to `now`.
+/// A change one tick made: harvester `h` took `units` from tile `tile`, which holds `left` now; tile `tile` regrew to `now`;
+/// the Gatherer's Hut at layout index `hut` reached its target in the town and sends its worker out.
 #[derive(Clone, Copy, Debug)]
 pub enum TickEv {
     Take { h: usize, tile: usize, units: i32, left: i32 },
     Regrow { tile: usize, now: i32 },
+    Fire { hut: usize },
 }
 
 /// One AddTaskSecs(1) over the town, in index order, on `held` and `timer` (per layout index). `lvl1(i)`: building i's
@@ -413,9 +415,19 @@ pub fn tick_n(plan: &IdlePlan, held: &mut [i32], timer: &mut [i32], tile_secs: i
                 }
             }
         } else if k == 3 {
-            // a hut's offline replay: only outside the town (store given) and with the idle scale (harv_secs)
-            let (Some(hs), Some(st)) = (harv_secs, store.as_deref_mut()) else { continue };
+            // without the idle scale (offline with no Worker's Guild) a hut does nothing
+            let Some(hs) = harv_secs else { continue };
             let u = &plan.huts[q];
+            let Some(st) = store.as_deref_mut() else {
+                // in the town: the timer runs and at its target the worker goes out (the caller flies it)
+                timer[u.i] += hs;
+                if timer[u.i] >= u.tgt {
+                    timer[u.i] = 0;
+                    ev(TickEv::Fire { hut: u.i });
+                }
+                continue;
+            };
+            // a hut's offline replay: outside the town (store given), with the idle scale (harv_secs)
             if st[u.i] >= HOUSE_STORE {
                 continue;
             }
@@ -569,23 +581,58 @@ pub const IN_FLIGHT_TICKS: i64 = 2;
 /// project, and the takes on the last IN_FLIGHT_TICKS online ticks before the launch, (harvester, tile, units) by layout
 /// index: what lands in the harvest's tally after the launch.
 pub fn project_in_flight(plan: &IdlePlan, st: &mut TownTimers, secs: i64, offline: i64) -> (Vec<i32>, Vec<(usize, usize, i32)>) {
+    let (took, late, _) = project_ticks(plan, st, secs, offline, secs);
+    (took, late)
+}
+
+/// project_in_flight up to town second `stop` (at most `secs`, the launch), and the town seconds (counted from the save)
+/// of the online ticks on which a Gatherer's Hut's timer ran out (TickEv::Fire).
+fn project_ticks(plan: &IdlePlan, st: &mut TownTimers, secs: i64, offline: i64, stop: i64) -> (Vec<i32>, Vec<(usize, usize, i32)>, Vec<i64>) {
     let mut took = vec![0i32; plan.n];
     let mut late = Vec::new();
+    let mut fires = Vec::new();
     let secs = secs.max(0);
     let offline = offline.clamp(0, secs);
     offline_credit(plan, st, offline, &mut took);
-    for sec in offline..secs {
+    for sec in offline..stop.min(secs) {
         let counts = sec >= secs - IN_FLIGHT_TICKS;
-        tick(plan, &mut st.held, &mut st.timer, true, &|_| false, &mut |e| {
-            if let TickEv::Take { h, tile, units, .. } = e {
+        tick(plan, &mut st.held, &mut st.timer, true, &|_| false, &mut |e| match e {
+            TickEv::Take { h, tile, units, .. } => {
                 took[h] += units;
                 if counts {
                     late.push((h, tile, units));
                 }
             }
+            TickEv::Fire { .. } => fires.push(sec),
+            TickEv::Regrow { .. } => {}
         });
     }
-    (took, late)
+    (took, late, fires)
+}
+
+/// The longest a Gatherer's Hut's launch before the harvest's is still played (TickPack.pre_ticks), in town seconds. A
+/// hut's run lasts 20 s at most (level 3), so its worker is long home, and most of what it took has regrown, when it
+/// went out earlier than this; such a run is left out, as every hut run before the save is.
+pub const PRE_MAX: i64 = 60;
+
+/// project_in_flight for a harvest's pack, with the Gatherer's Hut that goes out shortly before the launch: when a
+/// hut's timer runs out on one of the last PRE_MAX online ticks before the launch, the projection stops that many town
+/// seconds short (at least IN_FLIGHT_TICKS, at most the online ticks there are) and the harvest's run plays them
+/// (returned as the third value, for TickPack.pre_ticks: the hut's worker out before the launch, still out at it or
+/// not; the takes in flight at the launch are then the run's own, and `late` holds only those of ticks before). 0: no
+/// hut goes out then, and the state is the launch's, as project_in_flight's.
+/// (7 Dec 14:44 and 16:19: the hut went out on the 17th and 19th tick before the launch; its level-3 run lasts 20 s, so its worker was
+/// out at the launch and stayed for the whole harvest: BaseMgr's launch does not clear ActiveBalls.)
+pub fn project_to_launch(plan: &IdlePlan, st: &mut TownTimers, secs: i64, offline: i64) -> (Vec<i32>, Vec<(usize, usize, i32)>, i32) {
+    let secs = secs.max(0);
+    let offline = offline.clamp(0, secs);
+    let fires = if plan.huts.is_empty() { Vec::new() } else { project_ticks(plan, &mut st.clone(), secs, offline, secs).2 };
+    let pre = match fires.iter().copied().filter(|f| secs - f <= PRE_MAX).min() {
+        Some(f) => (secs - f).max(IN_FLIGHT_TICKS).min(secs - offline),
+        None => 0,
+    };
+    let (took, late, _) = project_ticks(plan, st, secs, offline, secs - pre);
+    (took, late, pre as i32)
 }
 
 fn world_time(save: &serde_json::Value) -> Option<i64> {
@@ -778,7 +825,7 @@ mod tests {
         let (ce, sm) = hs::town_bonuses(&gd, &l, None);
         let stock: hs::Stock = plan.tiles.iter().map(|t| (t.i, st.held[t.i] as f64)).collect();
         let mut p = hs::pack(&field, &crew, Some(&stock), ce, sm);
-        p.tick = Some(Arc::new(hs::TickPack { plan: plan.clone(), timer: st.timer.clone(), phase: Some(0.773), prev_dt: 1.0 / 240.0 }));
+        p.tick = Some(Arc::new(hs::TickPack { plan: plan.clone(), timer: st.timer.clone(), phase: Some(0.773), prev_dt: 1.0 / 240.0, pre_ticks: 0 }));
         let mut sc = RunScratch::default();
         sc.log = Some(Vec::new());
         let r = hs::run_full(&p, 14.772899627685547, 0.6691612601280212, 0.7431172132492065, 1, false, None, &mut sc, None, None);
@@ -911,6 +958,180 @@ mod tests {
         assert!(!creditable_in(7499, true) && creditable_in(7375, true) && !creditable_in(86401, true));
     }
 
+    /// tiny() with a Gatherer's Hut at index 3 (target `tgt`), ticking last.
+    fn tiny_hut(tgt: i32) -> IdlePlan {
+        let mut plan = tiny(false, false);
+        plan.n = 4;
+        plan.res.push(-1);
+        plan.huts.push(TickHut { i: 3, tgt, hits: Vec::new() });
+        plan.order.push((3, 0));
+        plan
+    }
+
+    /// A Gatherer's Hut's timer runs with the town's online seconds and at its target goes back to 0 and sends the worker
+    /// out (TickEv::Fire), whatever the town is doing (BuildingInst.AddTaskSecs reads no harvest state). It stands still
+    /// while only the tiles tick, and offline without a Worker's Guild.
+    #[test]
+    fn a_huts_timer_runs_in_the_town_and_fires() {
+        let plan = tiny_hut(5);
+        let (mut held, mut timer) = (vec![5, 0, 0, 0], vec![0, 0, 0, 3]);
+        let mut fires = Vec::new();
+        for sec in 0..7 {
+            tick(&plan, &mut held, &mut timer, true, &|_| false, &mut |e| if let TickEv::Fire { hut } = e { fires.push((sec, hut)) });
+        }
+        assert_eq!((fires, timer[3]), (vec![(1, 3), (6, 3)], 0));
+        let mut timer = vec![0, 0, 0, 3];
+        for _ in 0..7 {
+            tick(&plan, &mut held, &mut timer, false, &|_| false, &mut |e| assert!(!matches!(e, TickEv::Fire { .. })));
+        }
+        assert_eq!(timer[3], 3, "the tiles alone: the hut stands still");
+        let mut st = TownTimers { held: vec![5, 0, 0, 0], timer: vec![0, 0, 0, 3] };
+        offline_credit(&plan, &mut st, 20, &mut vec![0; 4]);
+        assert_eq!(st.timer[3], 3, "offline without a Worker's Guild: nothing");
+    }
+
+    /// project_to_launch stops short of the launch when a hut goes out on one of the last online ticks, so that the run
+    /// plays them (TickPack.pre_ticks): the hut's timer is then one tick from its target (or more, when the stop is the
+    /// IN_FLIGHT_TICKS minimum). 7 Dec 14:44: the timer at 465 in the save, 31 town seconds to the launch, 3 offline: with
+    /// the Worker's Guild's level-3 idle scale an offline second ticks the hut too, so it went out 16 s before the launch.
+    #[test]
+    fn a_hut_out_before_the_launch_is_played_by_the_run() {
+        let mut plan = tiny_hut(480);
+        let at = |timer: i32| TownTimers { held: vec![5, 0, 0, 0], timer: vec![0, 0, 0, timer] };
+        // no Guild: 5 s offline do nothing, the 10th online tick fires (town second 14), 16 s before the launch
+        let mut st = at(470);
+        assert_eq!(project_to_launch(&plan, &mut st, 30, 5).2, 16);
+        assert_eq!(st.timer[3], 479);
+        // on the last tick before the launch: the two in-flight ticks are played
+        let mut st = at(455);
+        assert_eq!(project_to_launch(&plan, &mut st, 30, 5).2, 2);
+        assert_eq!(st.timer[3], 478);
+        // none in the lead: the launch's own state
+        let mut st = at(100);
+        assert_eq!(project_to_launch(&plan, &mut st, 30, 5).2, 0);
+        assert_eq!(st.timer[3], 125);
+        // longer ago than PRE_MAX: left out (the timer went round)
+        let mut st = at(400);
+        assert_eq!(project_to_launch(&plan, &mut st, 200, 0).2, 0);
+        assert_eq!(st.timer[3], 120);
+        // with a Guild at 0.7: RoundToInt(1 x 0.7) = 1 a call, so the 3 offline seconds tick the hut too (468), and it
+        // goes out on the 12th online tick, the 17th before the launch
+        plan.idle_scale = 0.7;
+        let mut st = at(465);
+        assert_eq!(project_to_launch(&plan, &mut st, 31, 3).2, 17);
+        // the same harvest's takes in flight are the run's own then: nothing of the last two ticks is reported twice
+        let mut st = at(465);
+        assert!(project_to_launch(&plan, &mut st, 31, 3).1.is_empty());
+    }
+
+    /// 8 Dec 04:57 (n-20261208-0457, the first memory trace with a hut launch in it): Gatherer's Hut #529 (level 3, target
+    /// 480 s; 456 in the save) fired 26.08 s after the first launch's frame, and its worker (speed 6.5, the save's
+    /// LauncherAimDir) bounced 112 times before the harvest ended, on its own hut too. The save's timer through the
+    /// reload's 10,893 s offline (the idle-harvest pass: 10,893 mod 480 = 333) and the 120 online seconds gives 453 at the
+    /// launch, so the 27th tick of the harvest sends the worker out; its takes are in the harvest's.
+    #[test]
+    fn the_hut_fires_during_the_0457_harvest() {
+        let gd = Arc::new(GameData::from_json_str(&repo("web/app/src/data/gamedata.json")).unwrap());
+        let town = Town::from_json_str(&repo("data/fixtures/harvests/n-20261208-0457/before.json")).unwrap();
+        let l = town_from_save(&town, &[]);
+        let plan = idle_plan(&gd, &l, &town, None, &BTreeMap::new());
+        let hi = l.iter().position(|b| b.id == 529).unwrap();
+        let hut = plan.huts.iter().find(|u| u.i == hi).expect("the hut in the plan");
+        assert_eq!(hut.tgt, 480);
+        let mut st = TownTimers::from_save(&plan, &l, &town);
+        assert_eq!(st.timer[hi], 456);
+        let pre = project_to_launch(&plan, &mut st, 11013, 10893).2;
+        assert_eq!((pre, st.timer[hi]), (0, 453));
+        let tiles = owned_tiles(&town, &[]);
+        let fo = FieldOpts { staff: Some(BTreeMap::new()), exact_f32: true, frame_dt: Some(hs::fast_frame_dt()), physics_t0: Some(120.95081329345703),
+                             frame_jitter: Some(0.0), frame_double: Some(0.0), frame_triple: Some(0.0), fly_huts: true, ..Default::default() };
+        let field = hs::Field::new(&gd, &l, &tiles, &town, None, &fo);
+        assert_eq!(field.huts.len(), 1);
+        let shot = &field.huts[0];
+        assert_eq!((shot.i, shot.ch.as_str(), shot.len), (hi, "kTactician", 20.0));
+        assert_eq!(shot.aim, [0.8524324297904968, 0.5228372812271118]);
+        let crew = hs::crew_from_save(&town, &[], None);
+        assert!(crew.iter().all(|w| w.ch != "kTactician"), "the hut's character stays out of the crew");
+        let (ce, sm) = hs::town_bonuses(&gd, &l, None);
+        let stock: hs::Stock = plan.tiles.iter().map(|t| (t.i, st.held[t.i] as f64)).collect();
+        let mut p = hs::pack(&field, &crew, Some(&stock), ce, sm);
+        let run = |p: &hs::Pack| {
+            let mut sc = RunScratch::default();
+            sc.log = Some(Vec::new());
+            let r = hs::run_full(p, 0.490033894777298, -0.1820654273033142, 0.983286440372467, 1, false, None, &mut sc, None, None);
+            (r, sc.log.unwrap())
+        };
+        let (plain, _) = run(&p);
+        assert!(plain.huts.is_empty(), "no town tick: no hut launch");
+        p.tick = Some(Arc::new(hs::TickPack { plan: plan.clone(), timer: st.timer.clone(), phase: Some(0.9143452048301697), prev_dt: p.dt, pre_ticks: 0 }));
+        let (r, log) = run(&p);
+        assert_eq!(r.huts.len(), 1, "the hut's worker went out");
+        let h = &r.huts[0];
+        assert_eq!(h.i, hi);
+        // the game: 26.08 s after the first launch's frame (the trace's B lines)
+        assert!((h.t - 26.08).abs() < 0.1, "went out at {}", h.t);
+        assert!(h.bounces > 50 && h.end > 0.0, "out to the harvest's end: {h:?}");
+        // its launch in the log: worker crew + 0, from the hut, at the harvest's launch speed (5 x the Road Keeper's 1.3)
+        let launch = log.iter().find(|e| e.kind == 0 && e.w as usize == crew.len()).expect("the hut worker's launch");
+        assert_eq!((launch.s as usize, launch.a), (hi, 6.5));
+        // the crew's results stay the crew's
+        assert_eq!((r.ends.len(), r.wb.len(), r.wt.len()), (crew.len(), crew.len(), crew.len() * 5));
+        // what it took is in the harvest's takes: with it the harvest takes more than without
+        let total = |r: &hs::RunResult| r.took.iter().sum::<i32>() + r.ttook.iter().sum::<i32>();
+        assert!(h.took.iter().sum::<i32>() > 0, "{h:?}");
+        let mut plan0 = plan.clone();
+        plan0.huts.clear();
+        plan0.order.retain(|o| o.0 != 3);
+        p.tick = Some(Arc::new(hs::TickPack { plan: plan0, timer: st.timer.clone(), phase: Some(0.9143452048301697), prev_dt: p.dt, pre_ticks: 0 }));
+        let (r0, _) = run(&p);
+        assert!(r0.huts.is_empty());
+        assert!(total(&r) > total(&r0), "with the hut {} units, without {}", total(&r), total(&r0));
+    }
+
+    /// A hut that goes out before the launch (TickPack.pre_ticks): the run plays the last town seconds first. Its worker
+    /// flies by a run's own rules there (home after its length), the launch finds it out or home, and only what was
+    /// taken on the last two ticks before the launch is in the harvest's tally. Same save as above, the timer moved.
+    #[test]
+    fn a_hut_run_before_the_launch_is_played_first() {
+        let gd = Arc::new(GameData::from_json_str(&repo("web/app/src/data/gamedata.json")).unwrap());
+        let town = Town::from_json_str(&repo("data/fixtures/harvests/n-20261208-0457/before.json")).unwrap();
+        let l = town_from_save(&town, &[]);
+        let plan = idle_plan(&gd, &l, &town, None, &BTreeMap::new());
+        let hi = l.iter().position(|b| b.id == 529).unwrap();
+        let tiles = owned_tiles(&town, &[]);
+        let fo = FieldOpts { staff: Some(BTreeMap::new()), exact_f32: true, frame_dt: Some(hs::fast_frame_dt()), frame_jitter: Some(0.0),
+                             frame_double: Some(0.0), frame_triple: Some(0.0), fly_huts: true, ..Default::default() };
+        let field = hs::Field::new(&gd, &l, &tiles, &town, None, &fo);
+        let crew = hs::crew_from_save(&town, &[], None);
+        let (ce, sm) = hs::town_bonuses(&gd, &l, None);
+        // the timer `left` town seconds from its target, `secs` online seconds before the launch
+        let run = |left: i32, secs: i64| {
+            let mut st = TownTimers::from_save(&plan, &l, &town);
+            st.timer[hi] = 480 - left;
+            let pre = project_to_launch(&plan, &mut st, secs, 0).2;
+            let stock: hs::Stock = plan.tiles.iter().map(|t| (t.i, st.held[t.i] as f64)).collect();
+            let mut p = hs::pack(&field, &crew, Some(&stock), ce, sm);
+            p.tick = Some(Arc::new(hs::TickPack { plan: plan.clone(), timer: st.timer.clone(), phase: Some(0.5), prev_dt: p.dt, pre_ticks: pre }));
+            let mut sc = RunScratch::default();
+            (pre, hs::run_full(&p, 0.490033894777298, -0.1820654273033142, 0.983286440372467, 1, false, None, &mut sc, None, None))
+        };
+        // out on the 17th tick before the launch (7 Dec 14:44's case), half a second into it by the clock's phase: its
+        // 20 s run is still going at the launch, so it stays for the harvest
+        let (pre, r) = run(14, 30);
+        assert_eq!(pre, 17);
+        assert_eq!(r.huts.len(), 1);
+        assert!(r.huts[0].t > -17.0 && r.huts[0].t < -16.0, "went out at {}", r.huts[0].t);
+        assert!(r.huts[0].end > 0.0, "still out when the harvest ended: {:?}", r.huts[0]);
+        // out 51 ticks before the launch: home (its length, or its own hut) long before it
+        let (pre, r) = run(10, 60);
+        assert_eq!(pre, 51);
+        assert!(r.huts[0].end < 0.0 && r.huts[0].t < -50.0, "{:?}", r.huts[0]);
+        // the harvest itself runs from its launch either way: the same clock and duration as with no hut out
+        let (pre0, r0) = run(400, 30);
+        assert_eq!((pre0, r0.huts.len()), (0, 0));
+        assert!(r.duration > 40.0 && (r.duration - r0.duration).abs() < 5.0, "{} vs {}", r.duration, r0.duration);
+    }
+
     #[test]
     fn clock_counts_doubled_frames_twice() {
         // 240 fps with every 10th frame doubled: the frame after a doubled one counts it again (max(prev, dt))
@@ -971,7 +1192,7 @@ mod tick_flight_tests {
             let mut p = hs::pack(&field, &crew, Some(&stock), ce, sm);
             for (k, deg) in [24.0f64, 41.5, 63.0, 88.8, 101.25, 117.0, 132.000949, 150.5].iter().enumerate() {
                 for phase in [0.1, 0.773] {
-                    p.tick = Some(Arc::new(hs::TickPack { plan: plan.clone(), timer: st.timer.clone(), phase: Some(phase), prev_dt: p.dt }));
+                    p.tick = Some(Arc::new(hs::TickPack { plan: plan.clone(), timer: st.timer.clone(), phase: Some(phase), prev_dt: p.dt, pre_ticks: 0 }));
                     let (ax, ay) = (deg.to_radians().cos(), deg.to_radians().sin());
                     let run = |no_fly: bool| {
                         let mut sc = RunScratch::default();
@@ -1006,6 +1227,8 @@ pub fn set_launch_secs(ctx: &mut crate::score::ScoreCtx, secs: f64, offline: f64
     let stage: Vec<bool> = l0.iter().map(|b| !b.planned).collect();
     let plan = idle_plan(&ctx.gd, &l0, &town, Some(&stage), &BTreeMap::new());
     let mut st = TownTimers::from_save(&plan, &l0, &town);
+    // (the search's runs fly no Gatherer's Hut worker, FieldOpts.fly_huts: nothing is played before the launch here,
+    // as bxp forecast's project_to_launch does)
     project(&plan, &mut st, secs, off.min(secs));
     if ctx.launch_stock.is_none() {
         let ls: rustc_hash::FxHashMap<i64, i32> = plan.tiles.iter().map(|t| (l0[t.i].id, st.held[t.i])).collect();
