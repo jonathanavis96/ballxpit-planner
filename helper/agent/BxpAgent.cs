@@ -605,6 +605,7 @@ public static class BxpAgent {
       case "mem_aim": return MemAim(q, r);
       case "mem_trace_start": return MemTraceStart(q, r);
       case "mem_trace_stop": return MemTraceStop(q, r);
+      case "counter_follow": return CounterFollow(q, r);
       case "rng_read": return RngRead(q, r);
       case "capture_dt": return CaptureDt(q, r);
       case "aim_write": return AimWrite(q, r);
@@ -1475,6 +1476,8 @@ public static class BxpAgent {
       if (run.T != null) run.T.Join(3000);
       if (run.FT != null) run.FT.Join(3000);
     }
+    var cf = CfCur;   // the counter's follower reads through the same handle and this process's addresses
+    if (cf != null) { cf.Stop = true; if (cf.T != null) cf.T.Join(2000); }
     if (MemH != IntPtr.Zero) { CloseHandle(MemH); MemH = IntPtr.Zero; AimPl = 0; }
   }
   static long[] ListItems(long list, string itemCls) {  // a List<T>'s items (checked by class name when itemCls)
@@ -2062,6 +2065,107 @@ public static class BxpAgent {
     string s = MemText(run);
     if (!run.Alive()) { run.Rec = null; run.DRec = null; run.RRec = null; }   // the buffers (~38 MB at 180 s, up to ~92 MB) once both threads ended
     return Encoding.UTF8.GetBytes(s);
+  }
+
+  // ----------------------------------------------------------------------- the counter after the clock (read only)
+  // The harvest's counter (BaseMgr.ResourcesGathered, as the clock probe reads it) followed from the frame the harvest
+  // clock reads 0: every change with its game time. The units the workers took last still fly to the store then (gaps
+  // under 0.83 game s until at most +2.9 s in 76 traced harvests); what the town's idle harvesters send lands later, after
+  // a longer gap (8 Dec 05:02: the Lumberyard's 38 wood at +8.1 s), and the forecast does not hold it. So the harvest's
+  // number is the counter at its first standstill of steady_s game seconds after the clock ran out ("settled"), and what
+  // lands after that is reported apart (helper/harvest.py _read_counter). op counter_follow, action start / get / stop.
+  // The thread sleeps between reads (Sleep(1): 1 to 15 ms, a frame or two at a fixed frame time), so it holds no core.
+  class CfRun {
+    public volatile bool Stop; public Thread T; public readonly object Lk = new object();
+    public string Err; public long Reads; public int State = -1; public float Rem = float.NaN;
+    public bool Armed, Ended; public float EndGt, LastGt, NowGt, SettledAt; public int[] AtEnd, Last, Settled;
+    public List<object> Changes = new List<object>(); public bool ChangesFull;
+  }
+  static CfRun CfCur;
+  const int CfMaxChanges = 600;
+  static int[] CfCounter(long bmgr, byte[] bb, int oGath, int oNum, int oLen, int oItems) {
+    long cost = P(bb, oGath); if (cost == 0) return null;
+    long arr = P(MemRead(cost + oNum, 8), 0); if (arr == 0) return null;
+    int ng = I(MemRead(arr + oLen, 4), 0); if (ng < 1 || ng > 8) return null;
+    var gb = MemRead(arr + oItems, 4 * ng); var g = new int[ng];
+    for (int i = 0; i < ng; i++) { g[i] = I(gb, 4 * i); if (g[i] < 0) return null; }
+    return g;
+  }
+  static bool CfSame(int[] a, int[] b) {
+    if (a == null || b == null || a.Length != b.Length) return false;
+    for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false;
+    return true;
+  }
+  static void CfLoop(CfRun run, long bmgr, long tmgr, double steady, int maxMs) {
+    int oState = L("BaseMgr_CurState"), oRem = L("BaseMgr_RemainingHarvestSecs"), oGath = L("BaseMgr_ResourcesGathered");
+    int oNum = L("Cost_Num"), oLen = L("arr_len"), oItems = L("arr_items"), oGt = L("TimeMgr_gameTime");
+    var sw = Stopwatch.StartNew(); int bad = 0;
+    while (!run.Stop && sw.ElapsedMilliseconds < maxMs) {
+      try {
+        int g0 = I(MemRead(tmgr + oGt, 4), 0);
+        var bb = MemRead(bmgr, 0x100);
+        int st = I(bb, oState); float rem = F(bb, oRem);
+        int[] c = CfCounter(bmgr, bb, oGath, oNum, oLen, oItems);
+        int g1 = I(MemRead(tmgr + oGt, 4), 0);
+        if (g0 != g1) continue;                       // a frame passed during the read: again at once
+        float gt = BitConverter.ToSingle(BitConverter.GetBytes(g0), 0);
+        if (c == null || float.IsNaN(rem) || float.IsNaN(gt)) throw new Exception("the counter is not readable");
+        bad = 0;
+        lock (run.Lk) {
+          run.Reads++; run.State = st; run.Rem = rem; run.NowGt = gt;
+          if (!run.Ended) {
+            // the clock ran out: 0 in a launched harvest (bouncing, or already its summary) whose clock this follower
+            // has seen running (never a 0 left from the harvest before); before the launch it reads full
+            if (rem > 0) run.Armed = true;
+            else if (run.Armed && st != 4) { run.Ended = true; run.EndGt = run.LastGt = gt; run.AtEnd = c; run.Last = c; }
+          } else {
+            if (!CfSame(c, run.Last)) {
+              if (run.Changes.Count < CfMaxChanges) {
+                var row = new List<object>(); row.Add((double)(gt - run.EndGt)); foreach (int v in c) row.Add(v);
+                run.Changes.Add(row);
+              } else run.ChangesFull = true;
+              run.Last = c; run.LastGt = gt;
+            } else if (run.Settled == null && gt - run.LastGt >= steady) { run.Settled = run.Last; run.SettledAt = run.LastGt; }
+          }
+        }
+      } catch (Exception e) {
+        if (++bad >= 50) { lock (run.Lk) run.Err = e.Message; return; }
+      }
+      Thread.Sleep(1);
+    }
+  }
+  static byte[] CounterFollow(Dictionary<string, object> q, Dictionary<string, object> r) {
+    string action = Str(q, "action", "get");
+    if (action == "start") {
+      var old = CfCur; if (old != null) { old.Stop = true; if (old.T != null) old.T.Join(2000); }
+      MemOpen(q);
+      if (!MemL.ContainsKey("BaseMgr_ResourcesGathered") || !MemL.ContainsKey("Cost_Num")) throw new Exception("the layout has no harvest counter");
+      long bmgr = Singleton("BaseMgr"), tmgr = Singleton("TimeMgr");
+      double steady = Math.Min(10, Math.Max(0.2, Dbl(q, "steady_s", 1.5)));
+      int maxMs = Math.Min(1800, Math.Max(1, Int(q, "max_secs", 600))) * 1000;
+      var run = new CfRun(); CfCur = run;
+      run.T = new Thread(delegate() {
+        try { CfLoop(run, bmgr, tmgr, steady, maxMs); } catch (Exception e) { lock (run.Lk) run.Err = e.GetType().Name + ": " + e.Message; }
+      });
+      run.T.IsBackground = true; run.T.Start();
+      r["following"] = true; r["steady_s"] = steady;
+      return null;
+    }
+    if (action != "get" && action != "stop") throw new Exception("action must be start, get or stop");
+    var cur = CfCur;
+    if (cur == null) throw new Exception("not following the counter");
+    if (action == "stop") { cur.Stop = true; if (cur.T != null) cur.T.Join(2000); }
+    lock (cur.Lk) {
+      r["following"] = cur.T != null && cur.T.IsAlive; r["reads"] = cur.Reads; r["error"] = cur.Err;
+      r["state"] = cur.State; if (!float.IsNaN(cur.Rem)) r["remaining_secs"] = cur.Rem; r["ended"] = cur.Ended;
+      if (cur.Ended) {
+        r["end_game_time"] = cur.EndGt; r["at_end"] = cur.AtEnd; r["last"] = cur.Last;
+        r["last_after_s"] = (double)(cur.LastGt - cur.EndGt); r["now_after_s"] = (double)(cur.NowGt - cur.EndGt);
+        r["changes"] = new List<object>(cur.Changes); r["changes_full"] = cur.ChangesFull;
+        if (cur.Settled != null) { r["settled"] = cur.Settled; r["settled_after_s"] = (double)(cur.SettledAt - cur.EndGt); }
+      }
+    }
+    return null;
   }
 
 

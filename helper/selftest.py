@@ -2213,6 +2213,14 @@ class ForecastActualTests(unittest.TestCase):
         self.assertEqual((r["wheat"]["actual"], r["wheat"]["source"], r["wheat"]["saves"]), (17, "counters", 53))
         r = now.forecast_vs_actual(fc, {"gathered": saves})  # no memory trace: the save difference, marked
         self.assertEqual((r["gold"]["actual"], r["gold"]["source"]), (971, "saves"))
+        # the job's own read of the counter (at its first standstill after the clock) comes first, with what the
+        # town's harvesters sent after it beside it
+        r = now.forecast_vs_actual(fc, {"harvest_gathered": {"kGold": 1075, "kStone": 2855, "kWheat": 1889, "kWood": 1278},
+                                        "harvest_gathered_later": {"kGold": 21}, "mem_trace": {"gathered": c},
+                                        "gathered": saves})
+        self.assertEqual((r["gold"]["actual"], r["gold"]["later"], r["gold"]["source"]), (1075, 21, "counters"))
+        self.assertEqual((r["wheat"]["actual"], r["wheat"]["saves"]), (1889, 53))
+        self.assertNotIn("later", r["wheat"])
 
 
 class MemTracePositionTests(unittest.TestCase):

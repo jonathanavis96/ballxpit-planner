@@ -318,11 +318,15 @@ SAVE_KEYS = {"gold": "kGold", "stone": "kStone", "wheat": "kWheat", "wood": "kWo
 
 
 def forecast_vs_actual(fc, result):
-    """{resource: {forecast, range, actual, source[, saves]}}. actual: the harvest's own counters when the job kept a
-    memory trace (helper/memtrace.counters: reset at the launch, so without the idle earnings the load credits, and
-    with the last Gold Mine payouts the save after misses); else the save difference, marked as such. The save
-    difference is kept beside the counters ("saves") for comparison."""
+    """{resource: {forecast, range, actual, source[, saves, later]}}. actual: the harvest's own counter as the job read
+    it (result.harvest_gathered: at its first standstill after the clock ran out, harvest.py _read_counter; "later":
+    what the town's harvesters sent after that, not part of the forecast); else the counters of the job's memory trace
+    (helper/memtrace.counters: reset at the launch, so without the idle earnings the load credits, and with the last
+    Gold Mine payouts the save after misses); else the save difference, marked as such. The save difference is kept
+    beside the counters ("saves") for comparison."""
     cnt = (result.get("mem_trace") or {}).get("gathered")
+    hg = result.get("harvest_gathered") or {}
+    later = result.get("harvest_gathered_later") or {}
     got = result.get("gathered") or {}
     out = {}
     for k, v in SAVE_KEYS.items():
@@ -331,7 +335,11 @@ def forecast_vs_actual(fc, result):
         f = fc[k]
         row = {"forecast": f.get("median") if isinstance(f, dict) else f,
                "range": [f.get("p10"), f.get("p90")] if isinstance(f, dict) else None}
-        if cnt is not None:
+        if hg.get(v) is not None:
+            row.update(actual=hg.get(v), source="counters", saves=got.get(v))
+            if later.get(v):
+                row["later"] = later[v]
+        elif cnt is not None:
             row.update(actual=cnt.get(k), source="counters", saves=got.get(v))
         else:
             row.update(actual=got.get(v), source="saves")
@@ -354,6 +362,8 @@ def report(job):
             src = ("the harvest's counters" + (f"; the save difference {v['saves']}" if v.get("saves") is not None
                                                else "") if v.get("source") == "counters" else
                    "the save difference: no memory trace, so it includes the idle earnings credited at the load")
+            if v.get("later"):
+                src += f"; {v['later']} more from the town's harvesters after the harvest"
             lines.append(f"  {k:6s} forecast {v['forecast']} [{rg[0]}-{rg[1]}]   actual {v['actual']} ({src})")
     for k in ("recording", "recording_trimmed", "downloads"):
         if res.get(k):

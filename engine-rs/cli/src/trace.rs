@@ -157,11 +157,15 @@ pub fn cmd_trace(args: &[String]) -> i32 {
             })
             .unwrap_or_default();
         hut_frames.sort();
-        let alive_force: Vec<(usize, usize, i32)> = c["alive_force"]
+        // [frame, building index, units held, the units the K line itself rose by in a clean sample (optional, else 0)]
+        let alive_force: Vec<(usize, usize, i32, i32)> = c["alive_force"]
             .as_array()
             .map(|a| {
                 a.iter()
-                    .map(|e| (e[0].as_u64().unwrap() as usize, e[1].as_u64().unwrap() as usize, e[2].as_i64().unwrap() as i32))
+                    .map(|e| {
+                        (e[0].as_u64().unwrap() as usize, e[1].as_u64().unwrap() as usize, e[2].as_i64().unwrap() as i32,
+                         e.get(3).and_then(|v| v.as_i64()).unwrap_or(0).max(0) as i32)
+                    })
                     .collect()
             })
             .unwrap_or_default();

@@ -178,6 +178,8 @@ def cmd_collect(a):
         "order_after": after.get("char_worker_order") if after else None,
         "world_time": {"before": wt_b, "launch": wt_l, "after": after["saved"]["world_time"] if after else None},
         "offline_secs": a.offline,
+        # (a caller that builds its own arguments, as the helper's Record this harvest does, has no phase)
+        **({"clock_phase": a.phase} if getattr(a, "phase", None) is not None else {}),
         "actual": json.loads(a.actual) if a.actual else None,
         "recording": {"file": os.path.basename(a.recording)} if a.recording else None,
         "sources": {"before": source_label(a.before), "after": source_label(a.after) if a.after else None},
@@ -572,6 +574,12 @@ def town_request(h, frames=None, lead=0):
             if fit:
                 town["phase"], town["prev_dt"] = fit[0], prev if prev is not None else dts[0]
                 town["fit"] = {"on_tick_frame": fit[1], "events": fit[2], "ticks": fit[3], "worst_lag": fit[4]}
+            # the phase the harvest job read from the game's own clock at the launch (collect --phase), when the
+            # fixture holds it: the fit above can be a frame off (a K line shows a tick's regrowth up to a frame late,
+            # TICK_MATCH; n-20261208-0502: fitted 0.937, read 0.899, the tick one frame apart and 1,333 bounces
+            # instead of 7,421)
+            if h.get("clock_phase") is not None:
+                town["phase"], town["prev_dt"] = h["clock_phase"], prev if prev is not None else dts[0]
     return town
 
 
@@ -883,10 +891,13 @@ FORCE_LATE = 2   # replay frames a K line's drop in stock waits: the reader can 
 
 
 def force_events(h, L, field, frames, lead=0):
-    """[(replay frame, layout index, units held)] from the memory trace's K lines, for bxp trace's alive_force: the
+    """[(replay frame, layout index, units held, rose)] from the memory trace's K lines, for bxp trace's alive_force: the
     stock a K line shows applies from the replay frame after the one it was read in (the frames as game_sequences
     gives them, from the first launch's frame), a drop FORCE_LATE frames later still: n-20261203-0640 worker 2's Boulder
-    #20 is empty in the trace a frame before the replay's ball takes its last stone."""
+    #20 is empty in the trace a frame before the replay's ball takes its last stone. rose: the units the K line itself
+    is higher by than the tile's line before it, when its sample was not torn (else 0): the tile regrew, and the engine
+    adds that to the replay's own count at once (no FORCE_RAISE_LAG after the replay's own take: n-20261208-0457 worker
+    8, Grand Tree #921)."""
     mt = load_memtrace(h)
     if not mt:
         return []
@@ -911,9 +922,11 @@ def force_events(h, L, field, frames, lead=0):
                 j = bisect.bisect_right(times, r["t"]) - 1
                 if j >= 0:
                     at = max(at, known[j][1])
-                    out.append((at, i, 1))
+                    # no rise reported (rose 0): inside the replay's own lag a row whose counter was read a frame
+                    # after its stock looks the same, and must not bring a unit back
+                    out.append((at, i, 1, 0))
                     at = max(at, known[j][1] + 1 + FORCE_LATE)
-                    out.append((at, i, 0))
+                    out.append((at, i, 0, 0))
             pb = r["bounces"]
             if a != prev:
                 drop = prev is not None and a < prev
@@ -923,7 +936,8 @@ def force_events(h, L, field, frames, lead=0):
                 late = FORCE_LATE if drop else 0
                 # never before this building's last event: a rise right after a drop waits with it
                 at = max(at, known[j][1] + 1 + late if j >= 0 else 0)
-                out.append((at, i, a))
+                rose = a - prev if prev is not None and a > prev and r["t"] not in mt["torn_to"] else 0
+                out.append((at, i, a, rose))
                 prev = a
     out.sort(key=lambda e: e[0])   # by frame only: a building's readings in one frame stay in time order (last wins)
     return [list(e) for e in out]
@@ -1263,7 +1277,15 @@ def exact_workers(hid, plain=False):
         extra["hut_frames"] = [[f[0], b] for b, f in hut_at.items()]
     if plain:
         ex = {k: v for k, v in extra.items() if k != "hut_frames"}   # the plain replay's hut fires by its own timer
-        return plain_result(h, mt, gseq, L, field, save, dts, lead, set_up, ex, pick if open_ else None)
+        got = plain_result(h, mt, gseq, L, field, save, dts, lead, set_up, ex, pick if open_ else None)
+        if open_:
+            # and with the engine's own launch schedule, kept when it reproduces more: the frames picked above are the
+            # forced replay's, which a Fast harvest's K lines mislead (the reader is ~7x slower against game time there;
+            # n-20261208-0457: most workers picked a frame late, 1,157 bounces; the engine's schedule, 8,461 of 8,461)
+            own = plain_result(h, mt, gseq, L, field, save, dts, lead, set_up, ex, None)
+            if own["bounces"] > got["bounces"]:
+                got = dict(own, launches="the engine's own schedule")
+        return got
     res, sdirs = replays([pick if open_ else None])[0]
     sb = {b["id"]: b for b in save["buildings"]}
     out = {}
@@ -1372,7 +1394,8 @@ def cmd_exact(a):
         with ProcessPoolExecutor(max_workers=a.jobs) as ex:
             got = dict(zip(big, ex.map(exact_workers, big)))
         res = {i: got[i] for i in ids}
-    floors = json.load(open(EXACT32))["workers"] if os.path.exists(EXACT32) else {}
+    store = json.load(open(EXACT32)) if os.path.exists(EXACT32) else {}
+    floors, pfloors = store.get("workers", {}), store.get("plain", {})
     low, total = [], 0
     for hid in ids:
         r = res[hid]
@@ -1387,12 +1410,29 @@ def cmd_exact(a):
                                                            if a.verbose and "miss_bounce" in v else ""))
         print(f"{hid}: {n} bit-exact | " + ", ".join(parts))
     print(f"total {total} bit-exact bounces over {len(ids)} traced harvests")
+    # the plain replay (nothing forced: the engine's own stock, town tick, launch schedule and end) of the harvests
+    # exact32.json holds a plain floor for (--plain: of every harvest asked for): all balls together
+    pres = {}
+    for hid in ids:
+        if a.plain or hid in pfloors:
+            p = pres[hid] = exact_workers(hid, plain=True)
+            print(f"{hid}: plain replay {p['bounces']} of {p['game']} bit-exact; "
+                  + ", ".join(f"{k} {v[0]}/{v[1]}" for k, v in p["res"].items()) + " (replay/game)")
+            if hid in pfloors and p["bounces"] < pfloors[hid]:
+                low.append(f"{hid} plain replay: {p['bounces']} < {pfloors[hid]}")
     if a.json:
-        json.dump(res, open(a.json, "w"), indent=1)
+        # the file keeps its shape (harvest id -> workers) unless --plain asks for the plain replays too
+        json.dump(dict(res, **({"plain": pres} if pres and a.plain else {})), open(a.json, "w"), indent=1)
     if a.record:
         compact({"about": "per worker of each traced harvest, the game bounces the f32 replay reproduces bit for bit "
-                          "(tools/trace_check.py exact --record); exact --check fails when one drops below",
-                 "workers": {f"{hid} {w}": v["exact"] for hid in ids for w, v in res[hid].items()}}, EXACT32)
+                          "(tools/trace_check.py exact --record); exact --check fails when one drops below. plain: "
+                          "the same for the plain replay of a harvest, all balls together (exact --record --plain)",
+                 # with --id only those harvests' floors are written again; the others' stay
+                 "workers": dict({k: v for k, v in floors.items() if a.id and k.split()[0] not in ids},
+                                 **{f"{hid} {w}": v["exact"] for hid in ids for w, v in res[hid].items()}),
+                 "plain": dict({k: v for k, v in pfloors.items() if a.id or k in ids},
+                               **{k: v["bounces"] for k, v in pres.items()})},
+                EXACT32)
         print(f"wrote {EXACT32}")
     if a.check:
         print("\n".join(low) if low else "exact --check: every worker at or above its floor")
@@ -2277,6 +2317,8 @@ def main():
     c.add_argument("--name")
     c.add_argument("--time")
     c.add_argument("--offline", type=float)
+    c.add_argument("--phase", type=float, help="the world clock's progress at the launch as the harvest job read it "
+                   "from the game (its forecast request's phase): the plain replay's town tick uses it")
     c.add_argument("--actual", help="JSON of the summary screen")
     c.add_argument("--note")
     c.add_argument("--camera", help="X,Y,Z: the camera recorded for this harvest (fit start)")
@@ -2303,6 +2345,8 @@ def main():
                                                        "results as release), and use it: the fix-verify loop")
     x.add_argument("--check", action="store_true", help="fail when a worker is below its floor in exact32.json")
     x.add_argument("--record", action="store_true", help="write exact32.json from this run")
+    x.add_argument("--plain", action="store_true", help="also the plain replay of each harvest (nothing forced); with "
+                   "--record its bounces become that harvest's plain floor")
     x.add_argument("--json")
     x.add_argument("-v", "--verbose", action="store_true")
     pl = sub.add_parser("plain", help="one f32 replay of a traced harvest, stock and end not forced: resources and bounces")

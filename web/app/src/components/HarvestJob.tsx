@@ -3,7 +3,7 @@
 // sheet's Harvest now card and the top bar's game controls (components/GameControls.tsx).
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { Helper, Job } from '../helper/client';
-import { actualOf, fmtPct, fmtSecs, forecastVsActual, jobSeconds, notFromHarvest, oneRun, recordingOf, replayOf } from '../lib/harvestJob';
+import { actualOf, fmtPct, fmtSecs, forecastVsActual, jobSeconds, laterOf, notFromHarvest, oneRun, recordingOf, replayOf } from '../lib/harvestJob';
 import { helperStatus } from '../state';
 import { currentWords, stepWords } from '../lib/jobWords';
 import { HandsOff } from './HandsOff';
@@ -82,6 +82,7 @@ export function HarvestJob({ h, job, loaded, title }: { h: Helper | null; job: J
   const rows = forecastVsActual(job);
   const src = actualOf(job)?.source ?? null;
   const extra = notFromHarvest(job);
+  const later = laterOf(job);
   const one = oneRun(job);
   const failed = job.status === 'failed' ? job.steps.find((s) => s.ok === false) : null;
   const rl = job.result?.recorded_launch;
@@ -117,7 +118,10 @@ export function HarvestJob({ h, job, loaded, title }: { h: Helper | null; job: J
             : 'Forecast: the simulator\'s median over 64 runs from the save before the launch, at the launch the game recorded.'}{' '}
             {src === 'saves'
               ? 'Saves after − before: this also counts what the town earned before the launch (While You Were Gone), so it is not the harvest alone.'
-              : 'This harvest: the game\'s own harvest counter, what its summary counts.'}{h?.mock ? ' The demo\'s numbers are made up.' : ''}</p>
+              : 'This harvest: the game\'s own harvest counter, once the workers\' last units have landed.'}{h?.mock ? ' The demo\'s numbers are made up.' : ''}</p>
+          {later.length ? (
+            <p class="hint">Town harvesters after the harvest: {later.map((x) => `+${x.amount.toLocaleString('en')} ${x.label.toLowerCase()}`).join(', ')}. These landed after the harvest's own units and are not part of the forecast.</p>
+          ) : null}
           {extra.length ? (
             <p class="hint">Not from this harvest, but in the saves: {extra.map((x) => `${x.units.toLocaleString('en')} ${x.label.toLowerCase()}`).join(', ')} the town earned before the launch.</p>
           ) : null}

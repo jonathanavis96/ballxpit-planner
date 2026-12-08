@@ -186,6 +186,93 @@ class AgentHarvestTests(DoneRunningMixin, AgentBase, st.HarvestTests):
         self.assertEqual(j["result"]["harvest_gathered_at_click"]["kStone"], 4195)
         self.assertTrue(any("after the units still flying" in ln for ln in j["log"]), j["log"])
 
+    def test_harvest_counter_at_its_first_standstill_after_the_clock(self):
+        """The agent follows the counter from the frame the harvest clock reads 0 (op counter_follow). The harvest's number
+        is the counter at its first standstill of COUNTER_STANDSTILL_S game seconds after that (the workers' last units
+        have landed); what the town's idle harvesters send while the summary is open lands later and is no part of the
+        forecast: reported apart (8 Dec 05:02: the workers' last unit at +2.6 s, wood 1,644; the Lumberyard's 38 wood at
+        +8.1 to +8.6 s, which the read at the summary had taken into the harvest's 1,682)."""
+        from . import harvest as hv
+        srv = self.game.host.server
+        srv.gathered = [9, 9, 9, 9, 9]   # the probe's read: not used while the follower answers
+        gets = []
+
+        def follow(action):
+            gets.append(action)
+            d = {"following": action != "stop", "ended": True, "error": None, "end_game_time": 78.0,
+                 "at_end": [1211, 2440, 1630, 4090, 0], "changes": [[0.4, 1211, 2444, 1640, 4100, 0], [2.6, 1213, 2447, 1644, 4106, 0]],
+                 "last": [1213, 2447, 1644, 4106, 0], "last_after_s": 2.6, "now_after_s": 3.0}
+            if len(gets) >= 2:   # the standstill is reached, then the Lumberyard's units land
+                d.update(settled=[1213, 2447, 1644, 4106, 0], settled_after_s=2.6, last=[1213, 2447, 1682, 4106, 0],
+                         last_after_s=8.6, now_after_s=9.0 if len(gets) == 2 else 11.0)
+                d["changes"] = d["changes"] + [[8.1, 1213, 2447, 1671, 4106, 0], [8.6, 1213, 2447, 1682, 4106, 0]]
+            return d
+        srv.counter_follow = follow
+        j = self.harvest()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertEqual(srv.counter_follow_actions[0], "start")
+        self.assertEqual(srv.counter_follow_actions[-1], "stop")
+        self.assertEqual(j["result"]["harvest_gathered"],
+                         {"kGold": 1213, "kWheat": 2447, "kWood": 1644, "kStone": 4106, "kGem": 0})
+        self.assertEqual(j["result"]["harvest_gathered_later"], {"kWood": 38})
+        hc = j["result"]["harvest_counter"]
+        self.assertEqual((hc["how"], hc["standstill_s"], hc["settled_after_s"], hc["last_after_s"]),
+                         ("standstill", hv.COUNTER_STANDSTILL_S, 2.6, 8.6))
+        self.assertEqual(hc["total"]["kWood"], 1682)
+        self.assertNotIn("harvest_gathered_at_click", j["result"])
+        self.assertTrue(any("town harvesters after the harvest" in ln for ln in j["log"]), j["log"])
+
+    def test_harvest_counter_nothing_lands_after_the_standstill(self):
+        srv = self.game.host.server
+        srv.counter_follow = lambda action: {
+            "following": action != "stop", "ended": True, "error": None, "at_end": [5, 60, 70, 80, 0],
+            "last": [5, 64, 70, 81, 0], "settled": [5, 64, 70, 81, 0], "settled_after_s": 1.9, "last_after_s": 1.9,
+            "now_after_s": 4.2, "changes": [[1.9, 5, 64, 70, 81, 0]]}
+        j = self.harvest()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertEqual(j["result"]["harvest_gathered"], {"kGold": 5, "kWheat": 64, "kWood": 70, "kStone": 81, "kGem": 0})
+        self.assertNotIn("harvest_gathered_later", j["result"])
+        self.assertEqual(srv.counter_follow_actions, ["start", "get", "stop"])
+
+    def test_harvest_counter_follower_that_fails_is_stopped_and_the_counter_read_as_before(self):
+        srv = self.game.host.server
+        srv.gathered = [1454, 564, 1180, 1635, 0]
+
+        def follow(action):
+            if action == "get":
+                raise RuntimeError("the counter is not readable")
+            return {"following": False, "ended": True, "error": "the counter is not readable"}
+        srv.counter_follow = follow
+        j = self.harvest()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertEqual(srv.counter_follow_actions, ["start", "get", "stop"])
+        self.assertEqual(j["result"]["harvest_gathered"]["kWheat"], 564)
+        self.assertNotIn("harvest_counter", j["result"])
+
+    def test_harvest_counter_later_holds_only_what_came_in(self):
+        """A counter that reads lower after the standstill (a town reloaded under the follower) is no harvester's unit."""
+        srv = self.game.host.server
+        srv.counter_follow = lambda action: {
+            "following": action != "stop", "ended": True, "error": None, "at_end": [5, 60, 70, 80, 0],
+            "last": [5, 60, 75, 81, 0], "settled": [5, 64, 70, 81, 0], "settled_after_s": 1.9, "last_after_s": 6.0,
+            "now_after_s": 9.0, "changes": []}
+        j = self.harvest()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertEqual(j["result"]["harvest_gathered_later"], {"kWood": 5})
+
+    def test_harvest_counter_follower_without_a_standstill_reads_as_before(self):
+        """A follower that never saw the clock run out (or a counter that never stood still) gives no number: the counter
+        is read as the summary closes, as an agent without the follower does."""
+        srv = self.game.host.server
+        srv.gathered = [1454, 564, 1180, 1635, 0]
+        srv.counter_follow = lambda action: {"following": False, "ended": False, "error": None}
+        j = self.harvest()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertEqual(j["result"]["harvest_gathered"],
+                         {"kGold": 1454, "kWheat": 564, "kWood": 1180, "kStone": 1635, "kGem": 0})
+        self.assertNotIn("harvest_counter", j["result"])
+        self.assertTrue(any("no standstill after the clock's end" in ln for ln in j["log"]), j["log"])
+
     def test_harvest_counter_from_an_older_agent(self):
         j = self.harvest()
         self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))

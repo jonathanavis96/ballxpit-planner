@@ -508,6 +508,10 @@ mod tests {
             // the helper's estimate, 11,223
             ("data/fixtures/harvests/n-20261208-0457/forecast-request.json", [2458.0, 1600.0, 3940.0]),
             ("data/fixtures/harvests/n-20261208-0502/forecast-request.json", [2460.0, 1654.0, 4124.0]),
+            // 05:02 with the game's own offline seconds (Player.log "Earning 11221 seconds"): wheat and stone are the
+            // game's counter to the unit (2,447 / 1,682 / 4,106); the 38 wood are the Lumberyard's own units, which
+            // landed in the counter after the harvest's end
+            ("data/fixtures/harvests/n-20261208-0502/forecast-request-earning.json", [2447.0, 1644.0, 4106.0]),
         ] {
             assert!(root.join(req).exists(), "{req} is missing (repo {})", root.display());
             let out = std::env::temp_dir().join(format!("bxp-forecast-test-{}.json", std::process::id()));

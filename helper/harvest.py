@@ -96,6 +96,13 @@ SAVE_AT_CLOSE_S = 3.0   # the game writes its save as the harvest summary closes
 COUNTER_POLL_S = 0.1     # the harvest counter read again this often after the Cool click (_read_counter) ...
 COUNTER_STEADY_S = 2.0   # ... until it has not moved for this many game seconds (the last takes fly ~1.7 s to the store) ...
 COUNTER_WAIT_S = 8.0     # ... or this many real seconds at most
+# The harvest's number is the counter at its first standstill of this many game seconds after the clock ran out (the
+# agent's follower, _counter_follow_start): the workers' own units land with gaps under 0.83 s until at most +2.9 s (76
+# traced harvests); what the town's idle harvesters send while the summary is open lands after a longer gap (8 Dec
+# 05:02: the Lumberyard's 38 wood at +8.1 s) and is no part of the forecast: reported apart (harvest_gathered_later)
+COUNTER_STANDSTILL_S = 1.5
+COUNTER_LATER_S = 2.0    # real seconds at most that the Cool click waits for the later arrivals to end, once the
+#                          harvest's own number stands (under a fixed frame time the harvesters fire ~8x as often)
 CLOSED_STATES = ("town", "harvest", "harvest-moved")
 
 DEFAULTS = {
@@ -1349,6 +1356,7 @@ def _run(game, job, plan, o):
     keep(job, "launched", (r.get("shots") or {}).get("launched"))
     t_launch = time.monotonic()
     if o.get("clock_read", True):
+        _counter_follow_start(game, job)   # the game's counter followed from the clock's end (read only)
         _harvest_eta(game, job)   # the harvest clock read from the game: the countdown from what is left of it
     if tg.get("aim_read"):
         job.result["aim_read"]["launched"] = True
@@ -1407,6 +1415,7 @@ def _run(game, job, plan, o):
             _read_counter(game, job)
     except Exception:
         job.log("the summary step failed: keeping the memory trace and the recording anyway")
+        _counter_follow_stop(game, job)
         try:
             _keep_harvest_evidence(game, job, o, mem, fast, rec)
         except Exception as e:  # never in place of the summary step's own failure
@@ -3118,17 +3127,111 @@ def _agent_rec_finish(game, job, o, fetch=True):
     job.rec_thread.start()
 
 
+def _counter_follow_start(game, job):
+    """Right after the launch: the agent follows the harvest's counter from the frame the clock reads 0 (memtrace
+    counter_follow, read only), so _read_counter can tell the harvest's own units from what the town's harvesters send
+    after it. Never stops the job: without it (no agent, an older one, a failed read) the counter is read as before."""
+    job.counter_follow = False
+    if not getattr(game.host, "agent", False):
+        return
+    try:
+        from . import memtrace
+        memtrace.counter_follow(game.host, "start", steady_s=COUNTER_STANDSTILL_S)
+        job.counter_follow = True
+    except Exception as e:
+        job.log(f"harvest counter not followed from the clock's end ({type(e).__name__}: {e}): read at the summary")
+
+
+def _counter_follow_stop(game, job):
+    """Stop the agent's follower (best effort, never raises): at the counter's read, and when the summary step fails
+    before it. Returns its last answer or None."""
+    if not getattr(job, "counter_follow", False):
+        return None
+    job.counter_follow = False
+    try:
+        from . import memtrace
+        return memtrace.counter_follow(game.host, "stop")
+    except Exception as e:
+        job.log(f"harvest counter: the follower did not stop ({type(e).__name__}: {e}); it ends with the job's agent")
+        return None
+
+
+def _counter_followed(game, job, t0):
+    """The follower's answer once the counter stood still (COUNTER_STANDSTILL_S after the clock ran out) and, after
+    that, has not moved for COUNTER_STEADY_S game seconds (what the town's harvesters sent meanwhile has landed; waited
+    for at most COUNTER_LATER_S real seconds), at most COUNTER_WAIT_S real seconds from t0 in all; the follower is
+    stopped on every path. None when it did not follow or gave no standstill."""
+    if not getattr(job, "counter_follow", False):
+        return None
+    from . import memtrace
+    f, settled_at = None, None
+    try:
+        while True:
+            f = memtrace.counter_follow(game.host, "get")
+            if f.get("error") or not f.get("following"):
+                break
+            if f.get("settled") is not None:
+                settled_at = settled_at if settled_at is not None else time.monotonic()
+                if (f.get("now_after_s", 0) - f.get("last_after_s", 0) >= COUNTER_STEADY_S
+                        or time.monotonic() - settled_at >= COUNTER_LATER_S):
+                    break
+            if time.monotonic() - t0 >= COUNTER_WAIT_S:
+                break
+            game.sleep(COUNTER_POLL_S)
+    except Exception as e:
+        job.log(f"harvest counter: the follower did not answer ({type(e).__name__}: {e}): read as the summary closes")
+        f = None
+    last = _counter_follow_stop(game, job)
+    f = last if last is not None else f
+    if f is None:
+        return None
+    if memtrace.counter_resources(f.get("settled")) is None or memtrace.counter_resources(f.get("last")) is None:
+        job.log("harvest counter: no standstill after the clock's end from the follower ("
+                + (f.get("error") or ("the clock did not run out" if not f.get("ended") else
+                                      f"still changing {f.get('last_after_s')} s after it")) + "): read as the summary closes")
+        return None
+    return f
+
+
 def _read_counter(game, job):
-    """The harvest's own gains as the game counts them: BaseMgr.ResourcesGathered, read once from memory (read only, the
-    harvest clock's probe) when the summary closes. The game resets it at the launch, so it holds only what this harvest
+    """The harvest's own gains as the game counts them: BaseMgr.ResourcesGathered, read from memory (read only, the
+    harvest clock's probe). The game resets it at the launch, so it holds only what this harvest
     brought in (workers, the town's harvesters, regrowth taken during it), never the load's idle earnings (While You
     Were Gone) that a difference of the saves includes (job 20261205-235215: the saves gave 2,148 wheat, the harvest
     564). The forecast is compared with this (the website's Forecast against what came in). Never stops the job.
 
-    The units a worker took in the harvest's last ~1.7 s are still flying to the store when the summary shows and land
-    after the Cool click (7 Dec 04:40, traced: stone 4,195 at the click, 4,197 a second later, the forecast's 4,197), so
-    the counter is read again until it has not moved for COUNTER_STEADY_S (at most COUNTER_WAIT_S)."""
+    With the agent's follower (_counter_follow_start): the counter at its first standstill of COUNTER_STANDSTILL_S game
+    seconds after the clock ran out, when the workers' last units have landed. What lands after that while the summary
+    is open is the town's idle harvesters' (8 Dec 05:02: the Lumberyard fired 6 s after the end, its 38 wood landed at
+    +8.1 s): not in the forecast, so reported apart as job.result["harvest_gathered_later"] ("town harvesters after
+    the harvest"); job.result["harvest_counter"] keeps the follower's record.
+
+    Without it, as before: the units a worker took in the harvest's last ~1.7 s are still flying to the store when the
+    summary shows and land after the Cool click (7 Dec 04:40, traced: stone 4,195 at the click, 4,197 a second later,
+    the forecast's 4,197), so the counter is read again until it has not moved for COUNTER_STEADY_S (at most
+    COUNTER_WAIT_S)."""
     from . import memtrace
+
+    t_read = time.monotonic()   # the follower and the read below share COUNTER_WAIT_S
+    f = _counter_followed(game, job, t_read)
+    if f is not None:
+        got, total = memtrace.counter_resources(f["settled"]), memtrace.counter_resources(f["last"])
+        later = {k: total[k] - got[k] for k in got if total[k] > got[k]}
+        job.result["harvest_gathered"] = got
+        job.result["harvest_counter"] = {
+            "how": "standstill", "standstill_s": COUNTER_STANDSTILL_S, "settled_after_s": round(f.get("settled_after_s") or 0.0, 2),
+            "at_end": memtrace.counter_resources(f.get("at_end")), "total": total,
+            "last_after_s": round(f.get("last_after_s") or 0.0, 2), "watched_s": round(f.get("now_after_s") or 0.0, 2),
+            "changes": [[round(c[0], 2), *c[1:]] for c in (f.get("changes") or []) if isinstance(c, list) and c][-80:]}
+        txt = (f"harvest counter (the game's own, this harvest only): {got}, at its first standstill of "
+               f"{COUNTER_STANDSTILL_S:g} game s after the clock ran out (the last unit landed "
+               f"{job.result['harvest_counter']['settled_after_s']:g} s after it)")
+        if later:
+            job.result["harvest_gathered_later"] = later
+            txt += (f"; town harvesters after the harvest: {later} landed later (to "
+                    f"{job.result['harvest_counter']['last_after_s']:g} s after the clock), not part of the forecast")
+        job.log(txt)
+        return
 
     def read():
         try:
@@ -3147,7 +3250,7 @@ def _read_counter(game, job):
     # steady: COUNTER_STEADY_S of the game's own time without a change (an agent without the game time: real seconds)
     first, t0 = got, time.monotonic()
     since = gt if gt is not None else t0
-    while time.monotonic() - t0 < COUNTER_WAIT_S:
+    while time.monotonic() - t_read < COUNTER_WAIT_S:
         game.sleep(COUNTER_POLL_S)
         now, ngt, _ = read()
         if now is None:

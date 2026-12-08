@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import type { Evaluation, PlanCheck } from '../engine';
 import type { Plan } from '../engine/types';
 import type { Helper, Job } from '../helper/client';
-import { actualOf, fmtPct, fmtSecs, forecastVsActual, harvestBlocker, harvestPlan, jobSeconds, launched, notFromHarvest, recordingOf, replayOf } from './harvestJob';
+import { actualOf, fmtPct, fmtSecs, forecastVsActual, harvestBlocker, harvestPlan, jobSeconds, launched, laterOf, notFromHarvest, recordingOf, replayOf } from './harvestJob';
 import { failureNote } from './jobOutcome';
 
 const LAUNCH = { x_world: 10.125, aim: [0.2, 0.98] as [number, number], angle_deg: 78.5, player_y_world: -1, order: [] };
@@ -25,6 +25,22 @@ describe('harvestBlocker', () => {
   });
   it('a layout that matches the save can still be harvested (only the launch is used)', () => {
     expect(harvestBlocker({ helper: h, mode: 'auto', plan, check: ok, running: false })).toBeNull();
+  });
+});
+
+describe('laterOf', () => {
+  it('is empty when the field is absent', () => {
+    expect(laterOf(null)).toEqual([]);
+    expect(laterOf(job({ result: { harvest_gathered: { kWood: 5 } } }))).toEqual([]);
+  });
+  it('gives one row for one resource', () => {
+    expect(laterOf(job({ result: { harvest_gathered_later: { kWood: 38 } } }))).toEqual([{ key: 'wood', label: 'Wood', amount: 38 }]);
+  });
+  it('orders gold, wheat, wood, stone and drops zero, negative, non-number, kGem and unknown keys', () => {
+    const later = { kStone: 4, kGem: 9, kWood: 0, kWheat: 7, kGold: 12, kPotion: 3 } as Record<string, number>;
+    expect(laterOf(job({ result: { harvest_gathered_later: later } })).map((x) => [x.key, x.amount])).toEqual([['gold', 12], ['wheat', 7], ['stone', 4]]);
+    const bad = { kGold: -1, kWheat: '5', kWood: NaN, kStone: Infinity } as unknown as Record<string, number>;
+    expect(laterOf(job({ result: { harvest_gathered_later: bad } }))).toEqual([]);
   });
 });
 
@@ -65,6 +81,17 @@ describe('forecastVsActual', () => {
       { key: 'gold', label: 'Gold', units: 500 }, { key: 'wheat', label: 'Wheat', units: 1584 },
       { key: 'wood', label: 'Wood', units: 880 }, { key: 'stone', label: 'Stone', units: 1370 },
     ]);
+  });
+  it('does not count the town harvesters\' later units again as earned before the launch', () => {
+    // 8 Dec 05:02: the counter stood at wood 1,644 once the workers' units had landed; the Lumberyard's 38 wood landed
+    // after, while the summary was open, so the save (written as it closes) holds them too
+    const result = {
+      gathered: { kGold: 1213, kWheat: 2447, kWood: 1682, kStone: 4206 },
+      harvest_gathered: { kGold: 1213, kWheat: 2447, kWood: 1644, kStone: 4106, kGem: 0 },
+      harvest_gathered_later: { kWood: 38 },
+    };
+    expect(laterOf(job({ result }))).toEqual([{ key: 'wood', label: 'Wood', amount: 38 }]);
+    expect(notFromHarvest(job({ result }))).toEqual([{ key: 'stone', label: 'Stone', units: 100 }]);
   });
   it('takes the memory trace\'s counter from an older helper, else the saves, and says which', () => {
     const saves = { kGold: 1954, kWheat: 2148, kWood: 2060, kStone: 3005 };

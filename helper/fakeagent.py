@@ -29,6 +29,9 @@ class FakeAgent(threading.Thread):
         self.harvest_clock, self.harvest_dt, self.clock_reads = 0.0, 0.004, 0
         self.gathered = None   # the harvest's counters the probe reads (gold .. gem), or a function giving them at each read;
         # None: an agent that does not read them
+        # the counter follower (op counter_follow): None is an agent without the op; a function giving the answer of
+        # each "get" / "stop" (a dict as BxpAgent.cs CounterFollow's); the actions asked are kept
+        self.counter_follow, self.counter_follow_actions = None, []
         self.guard, self.touched = False, False
         self.touch_at_op = None  # someone touches the PC when this op (counted from the guard) is served
         self.guarded_ops = 0
@@ -190,6 +193,15 @@ class FakeAgent(threading.Thread):
             now = self._exp_fails()
             if now:
                 r["now"] = now
+            return None
+        if op == "counter_follow":
+            if self.counter_follow is None:
+                raise ValueError(f"unknown op {op}")
+            self.counter_follow_actions.append(q.get("action"))
+            if q.get("action") == "start":
+                r.update(following=True, steady_s=q.get("steady_s"))
+            else:
+                r.update(self.counter_follow(q.get("action")))
             return None
         if op == "mem_probe":
             if self.base_state is None:

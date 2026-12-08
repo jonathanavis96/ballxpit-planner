@@ -2012,8 +2012,10 @@ pub struct RunScratch {
     /// The game's own resource stock (a memory trace's K lines), for checking each worker against the game on its own:
     /// (frame index, building index, units held), by frame. From that frame on the building holds that stock every
     /// frame (and is passed through when empty), whatever the replay's other workers took (their paths can already
-    /// differ from the game's). Empty: the replay's own stock.
-    pub alive_force: Vec<(usize, usize, i32)>,
+    /// differ from the game's). Empty: the replay's own stock. The fourth value: the units the K line itself rose by
+    /// (the tile regrew) in a sample that was not torn, else 0: a regrowth joins the replay's own count at once, also
+    /// right after the replay's own take (FORCE_RAISE_LAG).
+    pub alive_force: Vec<(usize, usize, i32, i32)>,
     /// With alive_force: the replay frame the game's harvest clock reached 0 in (its F lines), in place of the
     /// replay's own clock (whose Master extensions follow the replay's takes).
     pub end_frame: Option<usize>,
@@ -2535,7 +2537,14 @@ pub fn run_full(
     // two: the game's held is read mid-frame); for FORCE_LAG frames after it the K lines do not overwrite its stock
     const FORCE_LAG: usize = 10;
     // and longer before they may put a stone back: a torn sample (the reader read for up to 86 frames of r0413 while the
-    // game moved on) shows the stock before the replay's own take, so a higher K value would bring the stone back
+    // game moved on) shows the stock before the replay's own take, so a higher K value would bring the stone back.
+    // A K line that itself rose in a clean sample (alive_force's fourth value) is another matter: that is the tile
+    // regrowing. While the lag holds the replay's own count, the regrown units are added to that count (the K line's
+    // total may still miss a take the replay has already made: a Grand Tree at 3 of whose wood the replay took one a
+    // frame before the game regrows to 4 in the K line, 3 in the replay). Without it a tile emptied and regrown inside
+    // the 48 frames stayed empty in the replay, and a worker flew through where the game's bounced (8 Dec,
+    // n-20261208-0457 worker 8's 13th bounce: Grand Tree #921 regrew 7.08 s in, in the game and in the engine's own town
+    // tick alike; at 25 Hz the 48 frames are 1.9 s)
     const FORCE_RAISE_LAG: usize = 48;
     let mut own_take: Vec<usize> = if alive_force.is_empty() { Vec::new() } else { vec![usize::MAX; n] };
     let mut fi = 0usize;
@@ -2608,9 +2617,14 @@ pub fn run_full(
             fi += 1;
             if !forced.is_empty() {
                 while af_i < alive_force.len() && alive_force[af_i].0 < fi {
-                    let (_, j, a) = alive_force[af_i];
+                    let (_, j, a, rose) = alive_force[af_i];
                     if j < n {
                         forced[j] = a;
+                        if rose > 0 && own_take[j] != usize::MAX && fi <= own_take[j] + FORCE_RAISE_LAG {
+                            // the game's own regrowth inside the lag: onto the replay's own count
+                            held[j] += rose;
+                            alive[j] = u8::from(held[j] > 0);
+                        }
                     }
                     af_i += 1;
                 }

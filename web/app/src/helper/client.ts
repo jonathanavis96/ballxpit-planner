@@ -118,6 +118,13 @@ export interface Job {
     /** harvest: the harvest's own gains, the game's counter (BaseMgr.ResourcesGathered) read as the summary closed
      *  (kGold, kWheat, kWood, kStone, kGem; helper v0.2.53 on) */
     harvest_gathered?: Record<string, number>;
+    /** harvest: units the town's idle harvesters (e.g. the Lumberyard) sent after the harvest ended, which landed in the
+     *  game's counter while the summary was open (same keys as harvest_gathered, only non-zero amounts; absent when
+     *  nothing landed later). Not in harvest_gathered and not part of the forecast. */
+    harvest_gathered_later?: Record<string, number>;
+    /** harvest: diagnostic record of how the helper read the game's counter (the site only needs the type) */
+    harvest_counter?: { how: string; standstill_s: number; settled_after_s: number; last_after_s: number; watched_s: number;
+      at_end: Record<string, number> | null; total: Record<string, number>; changes: number[][] };
     /** harvest: the launch the game recorded, against the plan's */
     recorded_launch?: { x_world: number; angle_deg: number; dx_tiles: number; dangle: number };
     /** harvest: the recording, as a path on the helper's PC (relative to its folder) or a URL */

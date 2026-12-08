@@ -79,14 +79,29 @@ export function actualOf(job: Job | null): { values: Record<string, number>; sou
 }
 
 /** What the saves' difference holds beyond the harvest's own counter, per resource (only those above 0): the town's
- *  earnings before the launch. Empty unless the job has both. */
+ *  earnings before the launch. What the town's harvesters sent after the harvest (result.harvest_gathered_later) is in
+ *  the save too, and is shown on its own line (laterOf): not counted here again. Empty unless the job has both. */
 export function notFromHarvest(job: Job | null): { key: string; label: string; units: number }[] {
   const a = actualOf(job);
   const g = job?.result?.gathered;
   if (!a || a.source !== 'counter' || !g) return [];
+  const later = job?.result?.harvest_gathered_later as Record<string, unknown> | undefined;
   return RESOURCES.flatMap(({ key, save, label }) => {
-    const d = num(g[save]) && num(a.values[save]) ? g[save] - a.values[save] : 0;
+    const l = later && num(later[save]) && (later[save] as number) > 0 ? (later[save] as number) : 0;
+    const d = num(g[save]) && num(a.values[save]) ? g[save] - a.values[save] - l : 0;
     return d > 0 ? [{ key, label, units: d }] : [];
+  });
+}
+
+/** What the town's idle harvesters sent after the harvest ended (result.harvest_gathered_later), one entry per resource
+ *  with a positive amount, in the order gold, wheat, wood, stone (kGem and unknown keys are ignored). These landed while
+ *  the summary was open: not in "what came in" and not part of the forecast. Empty when the field is absent. */
+export function laterOf(job: Job | null): { key: string; label: string; amount: number }[] {
+  const g = job?.result?.harvest_gathered_later as Record<string, unknown> | undefined;
+  if (!g || typeof g !== 'object') return [];
+  return RESOURCES.flatMap(({ key, save, label }) => {
+    const v = g[save];
+    return num(v) && v > 0 ? [{ key, label, amount: v }] : [];
   });
 }
 

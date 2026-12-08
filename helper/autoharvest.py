@@ -482,7 +482,8 @@ def log_line(job, plan_desc, info, wall):
     for k, v in fva.items():
         rg = v.get("range") or [None, None]
         parts.append(f"{k} {v.get('actual')} (forecast {v.get('forecast')}"
-                     + (f" [{rg[0]}-{rg[1]}]" if rg[0] is not None else "") + ")")
+                     + (f" [{rg[0]}-{rg[1]}]" if rg[0] is not None else "") + ")"
+                     + (f" + {v['later']} from the town's harvesters after" if v.get("later") else ""))
     if not fva and res.get("gathered"):
         parts.append(f"gathered {res['gathered']}")
     rl = res.get("recorded_launch")

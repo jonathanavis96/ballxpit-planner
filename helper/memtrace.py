@@ -69,6 +69,17 @@ def counter_resources(gathered):
     return {k: int(v) for k, v in zip(SAVE_KEYS, gathered)}
 
 
+def counter_follow(h, action, **kw):
+    """The agent's counter follower (BxpAgent.cs CounterFollow, read only): from the frame the harvest clock reads 0 it
+    keeps every change of the harvest's counter with its game time. action "start" (after the launch), "get", "stop".
+    The answer: {"ended", "at_end", "last", "last_after_s", "now_after_s", "settled", "settled_after_s", "changes",
+    "following", "error", ...}; "settled" is the counter at its first standstill of steady_s game seconds after the
+    clock ran out (the workers' units have landed), absent until then. An agent without the op raises."""
+    args = {"layout": layout(), **kw} if action == "start" else kw
+    hd, _ = h.call("counter_follow", action=action, timeout=10, **args)
+    return hd
+
+
 def probe_positions(lines):
     """The probe's building positions ("id,X,Y,wx,wy"): how many were read, and the world -> tile fit."""
     if lines is None:
