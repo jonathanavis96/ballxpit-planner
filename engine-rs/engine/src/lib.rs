@@ -14,6 +14,7 @@ pub mod caps;
 pub mod decode;
 pub mod economy;
 pub mod elite;
+pub mod enclosed;
 pub mod fastscore;
 pub mod finish;
 pub mod rounds;

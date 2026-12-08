@@ -349,6 +349,11 @@ pub fn exposed(gd: &GameData, b: &Bld, field: &FxIndexSet<i64>) -> i64 {
 
 /// layout.place_free: a planned building of type t at the first free spot (top row first, then left).
 pub fn place_free(gd: &GameData, layout: &[Bld], tiles: &Tiles, t: &str, id: i64) -> Option<Bld> {
+    place_free_where(gd, layout, tiles, t, id, &mut |_| true)
+}
+
+/// place_free's first free spot that `ok` accepts (the same order: top row first, left to right, each rotation).
+pub fn place_free_where(gd: &GameData, layout: &[Bld], tiles: &Tiles, t: &str, id: i64, ok: &mut dyn FnMut(&Bld) -> bool) -> Option<Bld> {
     let mut occ: rustc_hash::FxHashSet<i64> = Default::default();
     for b in layout {
         for (x, y) in cells_of(gd, b) {
@@ -360,7 +365,7 @@ pub fn place_free(gd: &GameData, layout: &[Bld], tiles: &Tiles, t: &str, id: i64
     for k in order {
         for &r in &gd.def(t).distinct {
             let b = Bld { id, ty: t.into(), x: tx(k), y: ty(k), rot: r, lvl: 0, state: "kNormal".into(), planned: true };
-            if cells_of(gd, &b).iter().all(|&(x, y)| tiles.contains(&tkey(x, y)) && !occ.contains(&tkey(x, y))) {
+            if cells_of(gd, &b).iter().all(|&(x, y)| tiles.contains(&tkey(x, y)) && !occ.contains(&tkey(x, y))) && ok(&b) {
                 return Some(b);
             }
         }

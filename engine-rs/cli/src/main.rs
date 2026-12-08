@@ -45,6 +45,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 mod anneal;
+mod enclosed_cmd;
 mod forecast;
 mod preview_cmd;
 mod simserver;
@@ -91,7 +92,7 @@ fn opt_all(args: &[String], name: &str) -> Vec<String> {
 fn has(args: &[String], f: &str) -> bool {
     args.iter().any(|a| a == f)
 }
-const FLAGS: [&str; 8] = ["--json", "--classify", "--bench", "--no-reserve", "--build-all", "--no-screen", "--no-reuse", "--strategy-seeds"];
+const FLAGS: [&str; 9] = ["--clear", "--json", "--classify", "--bench", "--no-reserve", "--build-all", "--no-screen", "--no-reuse", "--strategy-seeds"];
 pub(crate) fn positional(args: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     let mut i = 0;
@@ -1582,6 +1583,7 @@ fn main() {
         "pick" => cmd_pick(args),
         "collect" => collect::cmd_collect(args),
         "caps" => anneal::cmd_caps(),
+        "enclosed" => enclosed_cmd::cmd_enclosed(args),
         "aim" => cmd_aim(args),
         "launch-only" => cmd_launch_only(args),
         "paths" => cmd_paths(args),

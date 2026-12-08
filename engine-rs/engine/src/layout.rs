@@ -91,6 +91,8 @@ pub struct ScoreOpts {
     pub edge_hard: Option<bool>,
     /// (JSON edgeDepth) the edge rule's depth in cells (ScoreCtx.edge_depth); None: seeds::edge_depth_for the frame time.
     pub edge_depth: Option<i64>,
+    /// (JSON enclosedRule) no resource tile inside the building cluster (ScoreCtx.enclosed); None: enclosed::RULE.
+    pub enclosed_rule: Option<bool>,
     /// (JSON heldP) the share of trial moves that are held moves (search.rs HELD_P); None: HELD_P.
     pub held_p: Option<f64>,
     /// (JSON hutAim) each Gatherer's Hut's direction in degrees by building id (a search result's `hutAim`: the direction
@@ -142,6 +144,7 @@ impl ScoreOpts {
             .map(|m| m.iter().filter_map(|(k, v)| Some((k.parse::<i64>().ok()?, v.as_f64().filter(|d| d.is_finite())?))).collect());
         o.hut_choose = g("hutChoose").and_then(|x| x.as_bool());
         o.edge_depth = g("edgeDepth").and_then(|x| x.as_i64()).filter(|d| (1..=6).contains(d));
+        o.enclosed_rule = g("enclosedRule").and_then(|x| x.as_bool());
         o.held_p = g("heldP").and_then(|x| x.as_f64()).filter(|v| (0.0..=1.0).contains(v));
         o.strategy_table_ms = g("strategyTableMs").and_then(|x| x.as_f64());
         o.fps = g("fps").and_then(|x| x.as_f64()).filter(|v| v.is_finite() && *v > 0.0);
@@ -245,6 +248,9 @@ pub fn ctx_for(gd: Arc<GameData>, town: Arc<Town>, o: &ScoreOpts) -> ScoreCtx {
     }
     if let Some(e) = o.edge_hard {
         ctx.edge_hard = e;
+    }
+    if let Some(e) = o.enclosed_rule {
+        ctx.enclosed = e;
     }
     if let Some(on) = o.one_run {
         if !on {
@@ -587,6 +593,18 @@ pub const WEDGE_REPORT_S: f64 = 20.0;
 /// WEDGE LOCK: `launch` is one of the lock's launches (its exact bits) and on l its first worker reaches top speed within
 /// the lock's limit and its whole crew within the lock's limit_all: what every state of a locked search keeps (search.rs), and every step after it
 /// that changes the launch, the order or who flies (layout::search: the staffing guard, the staffing and order climb).
+/// ENCLOSED RULE (enclosed::clear_start) on a seed's start, with the checks its result must pass: the wedge lock's
+/// buildings stay and the lock still holds, and a launch the game allows on the start (no red aim preview) is still
+/// allowed (else the anneal could find no legal launch near it and switch its launch rule off for the whole seed).
+pub fn clear_start_checked(ctx: &ScoreCtx, l: &mut Vec<Bld>, tiles: &Tiles, launch: &Launch, lock: Option<&crate::zones::WedgeLock>) -> crate::enclosed::Cleared {
+    let keep: Vec<usize> = lock.map(|k| k.fixed.clone()).unwrap_or_default();
+    let mut fb = crate::sim::sim_mode(ctx).then(|| crate::rules::FirstBounce::new(ctx, l, tiles, None));
+    let legal = fb.as_mut().is_some_and(|f| f.ok(&ctx.gd, l, launch));
+    crate::enclosed::clear_start(ctx, l, tiles, &keep, &mut |l2: &[Bld]| {
+        lock.is_none_or(|k| wedge_holds(ctx, l2, tiles, launch, k)) && (!legal || fb.as_mut().is_some_and(|f| f.ok(&ctx.gd, l2, launch)))
+    })
+}
+
 pub fn wedge_holds(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, k: &crate::zones::WedgeLock) -> bool {
     if !k.allows(launch) {
         return false;
@@ -1439,6 +1457,20 @@ pub fn search(
         Some((_, ln, k, None)) => Some((ln, k)),
         _ => None,
     });
+    // NO RESOURCE TILE INSIDE THE CLUSTER (enclosed.rs, the maintainer 8 Dec): this seed's start with its harvesters out in the
+    // field and its block of buildings packed with no hole, whatever the start's kind; the wedge lock's buildings stay
+    // and the result must still hold the lock. Before the edge-safe start, which then only swaps resource tiles.
+    let mut cleared: Option<crate::enclosed::Cleared> = None;
+    if ctx.enclosed && !opts.check_only {
+        let c = clear_start_checked(&ctx, &mut l0, &tiles, &launch, lock.as_ref());
+        if c.before > 0 || c.out > 0 {
+            log(c.text());
+            if let Some(o) = seed_origin.as_mut() {
+                *o += &format!("; block packed gap-free ({} buildings moved, {} harvesters out in the field, {} resource tiles left inside)", c.moved, c.out, c.left);
+            }
+        }
+        cleared = Some(c);
+    }
     // EDGE-SAFE START (seeds::EDGE_SAFE, as bxp anneal's opts edge_safe): the start's pierced slabs and trees off the town's
     // edge cells, where a piercing worker leaves the town. Helper aim only (one-run scoring), the hand-aim seed excepted.
     if crate::seeds::EDGE_SAFE && !hand && ctx.det() {
@@ -1593,6 +1625,8 @@ pub fn search(
                 // EDGE RULE (seeds::EDGE_HARD): with the edge-safe start, no move puts a pierced slab or tree back on the edge
                 edge_hard: if sctx.edge_hard && !hand && sctx.det() { crate::seeds::edge_pierced(sctx, &l0, &launch) } else { vec![] },
                 edge_depth: sctx.edge_depth,
+                // ENCLOSED RULE (enclosed.rs): no move closes a resource tile in
+                enclosed: sctx.enclosed,
                 clock_until: 0.0,
                 draw_every: crate::search::draw_every(sctx),
                 ..Default::default()
@@ -1631,6 +1665,10 @@ pub fn search(
             log(format!("edge rule: {} trial moves undone; {} pierced slabs or trees on wall-side cells after the search, {} within {} cells of a wall",
                         res.edge_rejected, crate::seeds::edge_count(&ctx, &best, &tiles, &launch_best),
                         crate::seeds::edge_count_within(&ctx, &best, &tiles, &launch_best, ctx.edge_depth), ctx.edge_depth));
+        }
+        if sctx.enclosed {
+            log(format!("enclosed rule: {} trial moves undone; {} resource tiles inside the building cluster after the search",
+                        res.enclosed_rejected, crate::enclosed::count(&gd, &best, &tiles)));
         }
         iters = res.iters;
         ms = res.elapsed_ms;
@@ -1753,6 +1791,19 @@ pub fn search(
             };
             (cur_launch, ca)
         };
+        // ENCLOSED RULE (enclosed.rs): the current layout is no candidate while it has more resource tiles inside its
+        // cluster than the search's best (the rule is hard: a result never has more than its start could clear)
+        let cur_launch = if ctx.enclosed && !opts.check_only && cur_launch.is_some() {
+            let (ci, bi) = (crate::enclosed::count(&gd, &current, &tiles), crate::enclosed::count(&gd, &best, &tiles));
+            if ci > bi {
+                log(format!("enclosed rule: the current layout has {ci} resource tiles inside its building cluster (the search's best: {bi}): not kept"));
+                None
+            } else {
+                cur_launch
+            }
+        } else {
+            cur_launch
+        };
         if cur_launch.is_some() && crate::keep::keep_current(&ca, &ba) {
             log(format!(
                 "kept the current layout: nothing the search found beats it (current: {}; the search's best: {})",
@@ -1789,6 +1840,8 @@ pub fn search(
                     .filter(|(_, a, _)| a.rank().partial_cmp(&pa.rank()) == Some(std::cmp::Ordering::Less))
                     // (WEDGE LOCK: a swap is kept only if its crew still leaves the wedge at top speed)
                     .filter(|(l2, _, _)| lock.as_ref().is_none_or(|k| wedge_holds(&ctx, l2, &tiles, &full, k)))
+                    // (ENCLOSED RULE: a site may change places with a resource tile; not when that closes one more in)
+                    .filter(|(l2, _, _)| !ctx.enclosed || crate::enclosed::count(&gd, l2, &tiles) <= crate::enclosed::count(&gd, &best, &tiles))
                     .min_by(|x, y| x.1.rank().partial_cmp(&y.1.rank()).unwrap_or(std::cmp::Ordering::Equal));
                 if let Some((l2, a2, txt)) = top {
                     log(format!("site swap kept: {txt} (was {})", pa.text()));
@@ -1963,7 +2016,27 @@ pub fn search(
     if plan && !opts.check_only {
         let mut nid = 2100;
         for t in &late {
-            let b = place_free(&gd, &best, &tiles, t, nid);
+            // (ENCLOSED RULE: the first free spot that closes no resource tile in; when every free spot closes one in, the
+            // first free spot as before, and the result says the count)
+            let n0 = if ctx.enclosed { crate::enclosed::count(&gd, &best, &tiles) } else { 0 };
+            let b = if ctx.enclosed {
+                let mut l2 = best.clone();
+                crate::geometry::place_free_where(&gd, &best, &tiles, t, nid, &mut |b: &Bld| {
+                    l2.push(b.clone());
+                    let ok = crate::enclosed::count(&gd, &l2, &tiles) <= n0;
+                    l2.pop();
+                    ok
+                })
+                .or_else(|| {
+                    let b = place_free(&gd, &best, &tiles, t, nid);
+                    if b.is_some() {
+                        log(format!("enclosed rule: every free spot for planned {} closes a resource tile in; it takes the first free spot", gd.def(t).name.clone().unwrap_or_default()));
+                    }
+                    b
+                })
+            } else {
+                place_free(&gd, &best, &tiles, t, nid)
+            };
             nid += 1;
             match b {
                 Some(b) => best.push(b),
@@ -1985,6 +2058,8 @@ pub fn search(
                     // EDGE RULE: a planned slab or tree is not moved onto a wall-side cell either
                     edge_hard: if ctx.edge_hard && ctx.det() { crate::seeds::edge_pierced(&ctx, &best, &launch_best) } else { vec![] },
                     edge_depth: ctx.edge_depth,
+                    // ENCLOSED RULE: a planned building closes no resource tile in either
+                    enclosed: ctx.enclosed,
                     iters: opts.plan_iters.filter(|x| *x > 0),
                     seconds: if opts.plan_iters.unwrap_or(0) > 0 {
                         None
@@ -2178,6 +2253,17 @@ pub fn search(
         let near = crate::seeds::edge_count_within(&ctx, &best, &tiles, &launch_best, ctx.edge_depth);
         log(format!("edge rule: {}, {n} pierced slabs or trees on wall-side cells in the pick, {near} within {} cells of a wall", if ctx.edge_hard { "on" } else { "off" }, ctx.edge_depth));
         out.insert("edgeRule".into(), json!({"on": ctx.edge_hard, "onWall": n, "depth": ctx.edge_depth, "near": near}));
+    }
+    // ENCLOSED RULE (enclosed.rs): whether it was on, the pick's resource tiles inside the building cluster (0 from a
+    // start the packer cleared; the helper's searches.jsonl keeps it) and what the start's clearing did
+    {
+        let n = crate::enclosed::count(&gd, &best, &tiles);
+        log(format!("enclosed rule: {}, {n} resource tiles inside the building cluster in the pick", if ctx.enclosed { "on" } else { "off" }));
+        let mut e = json!({"on": ctx.enclosed, "inside": n});
+        if let Some(c) = &cleared {
+            e["start"] = json!({"before": c.before, "left": c.left, "harvestersOut": c.out, "moved": c.moved, "turned": c.turned, "fillers": c.fillers, "nodes": c.nodes});
+        }
+        out.insert("enclosedRule".into(), e);
     }
     if let Some(r) = restaffed {
         out.insert("restaff".into(), r); // the staffing and order climb on the pick (staffing::restaff)
@@ -2952,6 +3038,66 @@ mod mix_tests {
         assert_eq!(ctx_for(gd.clone(), town.clone(), &so).edge_depth, 2);
         assert_eq!(ctx_for(gd.clone(), town.clone(), &ScoreOpts { frame_dt: Some(0.005813952535390854), ..so.clone() }).edge_depth, 1);
         assert_eq!(ctx_for(gd.clone(), town, &ScoreOpts { edge_depth: Some(1), ..so.clone() }).edge_depth, 1);
+    }
+
+    /// ENCLOSED RULE (enclosed.rs, on by default, the maintainer 8 Dec): whole searches of the helper's run on his town of 8 Dec
+    /// (start, moves, tidy pass and the keep included) end with no resource tile inside the building cluster, whatever
+    /// the seed starts from (a zoned start, a funnel, a pack, the save), never keep the town as it stands (which has
+    /// some), and say the count and what the start's clearing did in the result. By hand too. With enclosedRule false the
+    /// option is read and the result says the count without the rule.
+    #[test]
+    fn no_resource_tile_ends_inside_the_cluster() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let (gp, sp) = (root.join("web/app/src/data/gamedata.json"), root.join("data/fixtures/harvests/n-20261208-0457/before.json"));
+        if !gp.exists() || !sp.exists() {
+            return;
+        }
+        let gd = Arc::new(GameData::from_json_str(&std::fs::read_to_string(gp).unwrap()).unwrap());
+        let town = Arc::new(Town::from_value(serde_json::from_str(&std::fs::read_to_string(&sp).unwrap()).unwrap()).unwrap());
+        let so = ScoreOpts {
+            aim: Some(AimMode::Scripted),
+            frame_dt: Some(0.03999999910593033),
+            goal: Some(crate::economy::Goal::Build),
+            site_min_bp: Some(8.0),
+            staff_moves: true,
+            ..Default::default()
+        };
+        let ctx = ctx_for(gd.clone(), town.clone(), &so);
+        assert!(ctx.enclosed, "the enclosed rule is not on by default");
+        let st = build_start(&ctx, &so.start_opts()).unwrap();
+        let in_save = crate::enclosed::count(&gd, &st.start, &st.tiles);
+        eprintln!("the save: {in_save} resource tiles inside its building cluster");
+        assert!(in_save > 0, "the town as it stands has no resource tile inside its cluster (the test proves little)");
+        let n = 16;
+        for (k, hand) in [(0usize, false), (2, false), (5, false), (6, false), (0, true)] {
+            let score = if hand { ScoreOpts { aim: Some(AimMode::Human), frame_dt: None, ..so.clone() } } else { so.clone() };
+            let o = SearchOpts { score, seed: 1 + k as u32, iters: Some(300), plan_iters: Some(20), tune_launch: true, mix: Some(k), mix_base: Some(n), ..Default::default() };
+            let mut logs = Vec::new();
+            let r = search(gd.clone(), town.clone(), None, &o, &mut |_| {}, &mut |m| logs.push(m)).unwrap();
+            let e = &r.result["enclosedRule"];
+            eprintln!("search {k} (hand {hand}): {e} {:?}\n  {:?}", r.result["seedOrigin"], logs.iter().filter(|l| l.contains("cluster")).collect::<Vec<_>>());
+            assert!(is_valid(&gd, &r.buildings, &st.tiles), "search {k} ended on an invalid layout");
+            let inside = crate::enclosed::count(&gd, &r.buildings, &st.tiles);
+            assert_eq!(e["on"], json!(true), "search {k}");
+            assert_eq!(e["inside"], json!(inside), "search {k}: the count the result says");
+            // (by hand there is no wedge lock: the zoned start keeps the wheat lane under its launcher, which the launch
+            // needs, and the search adds none)
+            let left = e["start"]["left"].as_u64().unwrap() as usize;
+            if !hand {
+                assert_eq!(left, 0, "search {k} ({:?}): the start was not cleared; {logs:?}", r.result["seedOrigin"]);
+            }
+            assert!(inside <= left, "search {k} ({:?}): {inside} resource tiles inside the building cluster, the start left {left}; {logs:?}", r.result["seedOrigin"]);
+            assert_eq!(r.result["keptCurrent"], json!(false), "search {k}: the town as it stands ({in_save} inside) was kept");
+        }
+        // off: read, the start is not cleared and the result says the count
+        let off = ScoreOpts { enclosed_rule: Some(false), ..so.clone() };
+        assert!(!ctx_for(gd.clone(), town.clone(), &off).enclosed, "enclosedRule false is not read");
+        let o = SearchOpts { score: off, seed: 1, iters: Some(60), plan_iters: Some(20), tune_launch: true, mix: Some(0), mix_base: Some(n), ..Default::default() };
+        let r = search(gd.clone(), town, None, &o, &mut |_| {}, &mut |_| {}).unwrap();
+        let e = &r.result["enclosedRule"];
+        assert_eq!(e["on"], json!(false));
+        assert!(e["start"].is_null(), "the start was cleared with the rule off");
+        assert_eq!(e["inside"], json!(crate::enclosed::count(&gd, &r.buildings, &st.tiles)));
     }
 
     /// The screen of a search's bests (screen_bests, layout.py screen_seeds): in helper aim the search with it offers a

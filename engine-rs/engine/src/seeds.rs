@@ -424,8 +424,11 @@ pub fn edge_safe(ctx: &ScoreCtx, l: &mut [Bld], tiles: &Tiles, launch: &Launch, 
         let dist = |b: &Bld| wall_dist(tiles, b.x, b.y, depth);
         let at_edge: Vec<usize> = (0..l.len()).filter(|&i| !keep.contains(&i) && one(&l[i]) && pierced(&l[i]) && dist(&l[i]) == d).collect();
         // (the cells out of the rule's reach first: a swap with one inside it only moves the tile one row in)
+        // (ENCLOSED RULE, enclosed.rs: with it a one-cell building stays where it is, since it may be filling a hole of the
+        // block and a slab put there would be closed in; two resource tiles changing places close nothing in)
         let mut inner: Vec<usize> = (0..l.len())
             .filter(|&i| !keep.contains(&i) && one(&l[i]) && dist(&l[i]) > d && !matches!(gd.roles(&l[i].ty).resource.as_deref(), Some("kWood") | Some("kStone")))
+            .filter(|&i| !ctx.enclosed || gd.roles(&l[i].ty).has_resource)
             .collect();
         for i in at_edge {
             let (x, y) = (l[i].x, l[i].y);

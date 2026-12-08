@@ -357,6 +357,10 @@ pub struct AnnealOpts {
     /// EDGE RULE DEPTH (ScoreCtx.edge_depth): the rule counts the marked tiles within this many cells of a wall, and those
     /// on the wall-side cells apart: neither count may rise. 1: the wall-side cells only.
     pub edge_depth: i64,
+    /// NO RESOURCE TILE INSIDE THE CLUSTER (enclosed.rs; ScoreCtx.enclosed): a trial move after which more resource tiles
+    /// stand outside the field (closed in by buildings) than before it is undone before it is scored. false: off (the loop
+    /// exactly as before).
+    pub enclosed: bool,
     /// SHORT CLOCK FIRST (ScoreCtx.clock_scale; optimal, 7 Dec): a search whose scorer starts on a share of the harvest
     /// clock goes on on the game's own clock, from the short clock's best state, once this share of its budget is spent
     /// (Scorer::set_clock(1)). 0 (the default) or 1: no switch. Measured on his 7 Dec town (60,000 moves a seed): on
@@ -380,7 +384,7 @@ pub struct AnnealOpts {
 
 impl Default for AnnealOpts {
     fn default() -> Self {
-        AnnealOpts { seed: 1, iters: None, seconds: None, t0: 30.0, t1: 0.3, movable: None, progress_ms: 250.0, abort: None, tune: None, screen: None, keep_bests: 0, repair: None, keep_clean: 0, launch_rule: None, ruin: None, check_every: 0, draw_every: 0, draw_runs: 16, path_p: 0.0, compact_p: 0.0, fort: None, trade_p: 0.0 , exit_p: EXIT_P, held_p: HELD_P, edge_hard: vec![], edge_depth: 1, clock_until: 0.0, lock: None, focus: vec![], trace: vec![], pairs: vec![]}
+        AnnealOpts { seed: 1, iters: None, seconds: None, t0: 30.0, t1: 0.3, movable: None, progress_ms: 250.0, abort: None, tune: None, screen: None, keep_bests: 0, repair: None, keep_clean: 0, launch_rule: None, ruin: None, check_every: 0, draw_every: 0, draw_runs: 16, path_p: 0.0, compact_p: 0.0, fort: None, trade_p: 0.0 , exit_p: EXIT_P, held_p: HELD_P, edge_hard: vec![], edge_depth: 1, enclosed: false, clock_until: 0.0, lock: None, focus: vec![], trace: vec![], pairs: vec![]}
     }
 }
 
@@ -422,6 +426,8 @@ pub struct AnnealResult {
     pub wedge_rejected: u64,
     /// EDGE RULE: trial moves undone because they put one more pierced slab or tree on a wall-side cell.
     pub edge_rejected: u64,
+    /// ENCLOSED RULE: trial moves undone because they closed one more resource tile in.
+    pub enclosed_rejected: u64,
     pub start_reaimed: bool,
     pub launch_rule_off: bool,
     /// How many of bests are the rule-clean ones (at the end).
@@ -599,6 +605,11 @@ pub fn anneal<'s>(
             }
         }
     }
+    // NO RESOURCE TILE INSIDE THE CLUSTER (enclosed.rs): the field test on this loop's own grid, and the current state's count
+    let enc_res: Vec<bool> = if opts.enclosed { crate::enclosed::res_of(gd, &cur) } else { vec![] };
+    let mut enc_field = opts.enclosed.then(|| crate::enclosed::Field::new(tiles));
+    let mut enc_cur: usize = enc_field.as_mut().map(|f| f.inside_owner(&owner, &enc_res)).unwrap_or(0);
+    let mut enclosed_rejected = 0u64;
     let fits = |owner: &[i32], m: &[usize], a: usize, b: i64, extra: Option<&[usize]>| -> bool {
         for &c in m {
             let o = owner[c];
@@ -892,7 +903,12 @@ pub fn anneal<'s>(
                 if unwedged {
                     wedge_rejected += 1;
                 }
-                if s > cur_s && (unwedged || scorer.traps(&cur, launch.as_ref())) {
+                // ... and a spot that closes a resource tile in (ENCLOSED RULE)
+                let closed = s > cur_s && enc_field.as_mut().is_some_and(|f| f.inside_owner(&owner, &enc_res) > enc_cur);
+                if closed {
+                    enclosed_rejected += 1;
+                }
+                if s > cur_s && (unwedged || closed || scorer.traps(&cur, launch.as_ref())) {
                     put(&mut cur, &mut owner, &mut cm, home);
                     scorer.update(&cur, &[f]);
                 } else if s > cur_s {
@@ -902,6 +918,9 @@ pub fn anneal<'s>(
                         cur_scr = scorer.total(&cur, Some(&sc.runs));
                     }
                     n_fort[0] = 1;
+                    if let Some(f) = enc_field.as_mut() {
+                        enc_cur = f.inside_owner(&owner, &enc_res);
+                    }
                     keep_clean(scorer.as_ref(), &cur, cur_s, &launch);
                     if cur_s > best_s {
                         best_s = cur_s;
@@ -956,6 +975,9 @@ pub fn anneal<'s>(
                 scorer.set_launch(nl);
             }
             scorer.update(&cur, &ch);
+            if let Some(f) = enc_field.as_mut() {
+                enc_cur = f.inside_owner(&owner, &enc_res);
+            }
         }};
     }
     // the end of an epoch: the epoch's best state against the incumbent, each on the same fresh draws
@@ -1682,6 +1704,40 @@ pub fn anneal<'s>(
                 continue;
             }
         }
+        // ENCLOSED RULE (enclosed.rs): a move after which more resource tiles are closed in by buildings than before is undone
+        // (one-cell resource tiles changing places among themselves change nothing: not counted. Tiles of more than one
+        // cell are counted: a Forest and a wheat tile changing places keep the positions but not the cells)
+        let mut enc_trial: Option<usize> = None;
+        if let Some(f) = enc_field.as_mut() {
+            let among = moved.iter().all(|&k| enc_res[k] && cm[k].as_ref().is_some_and(|m| m.len() == 1)) && {
+                let mut a = old.clone();
+                let mut b: Vec<(i64, i64, i64)> = moved.iter().map(|&k| (cur[k].x, cur[k].y, cur[k].rot)).collect();
+                a.sort_unstable();
+                b.sort_unstable();
+                a == b
+            };
+            if !among {
+                let after = f.inside_owner(&owner, &enc_res);
+                if after > enc_cur {
+                    enclosed_rejected += 1;
+                    for &k in &moved {
+                        lift(&mut owner, &cm, k);
+                    }
+                    for (j, &k) in moved.iter().enumerate() {
+                        let q = &mut cur[k];
+                        q.x = old[j].0;
+                        q.y = old[j].1;
+                        q.rot = old[j].2;
+                        cm[k] = mask(tix[k], q.x, q.y, q.rot);
+                    }
+                    for &k in &moved {
+                        drop_(&mut owner, &cm, k);
+                    }
+                    continue;
+                }
+                enc_trial = Some(after);
+            }
+        }
         // WEDGE LOCK: a building move after which the first worker no longer reaches top speed in time is undone
         if lock.is_some() {
             if let Some(ln) = launch.as_ref() {
@@ -1775,6 +1831,13 @@ pub fn anneal<'s>(
             cur_s = s;
             cur_scr = s3;
             scorer.accept();
+            if let Some(n) = enc_trial {
+                enc_cur = n;
+            }
+            #[cfg(test)]
+            if let Some(f) = enc_field.as_mut() {
+                assert_eq!(enc_cur, f.inside_owner(&owner, &enc_res), "the enclosed rule's running count is stale after an accepted move");
+            }
             keep_clean(scorer.as_ref(), &cur, s, &launch);
             if s > best_s && !scorer.traps(&cur, launch.as_ref()) {
                 best_s = s;
@@ -1844,6 +1907,7 @@ pub fn anneal<'s>(
         red_rejected,
         wedge_rejected,
         edge_rejected,
+        enclosed_rejected,
         start_reaimed,
         launch_rule_off,
         ruin: n_ruin,
@@ -1991,6 +2055,41 @@ mod tests {
                 assert!(on_edge(lay) <= n0 && near(lay) <= m0, "seed {seed}: a kept best of the two-cell rule has more near the wall than the start");
             }
             assert!(is_valid(&gd, &deep.layout, &tiles), "seed {seed}: the two-cell rule's undo left an invalid layout");
+        }
+    }
+
+    /// ENCLOSED RULE (AnnealOpts.enclosed, enclosed.rs): over a walk that moves many buildings the number of resource
+    /// tiles inside the building cluster never rises (not at the end, not in any kept best), moves are undone for it and
+    /// the layout stays valid; with the option off (the default) nothing is undone for it and the walk closes tiles in.
+    #[test]
+    fn enclosed_rule_never_closes_a_tile_in() {
+        use super::{anneal, AnnealOpts};
+        use crate::geometry::{is_valid, owned_tiles, town_from_save};
+        use crate::town::Town;
+        use crate::GameData;
+        let repo = |p: &str| std::fs::read_to_string(format!("{}/../../{}", env!("CARGO_MANIFEST_DIR"), p)).ok();
+        for save in ["data/fixtures/save-3dec-2129.json", "data/fixtures/save-3dec-0230.json"] {
+            let (Some(g), Some(s)) = (repo("web/app/src/data/gamedata.json"), repo(save)) else { return };
+            let gd = GameData::from_json_str(&g).unwrap();
+            let town = Town::from_json_str(&s).unwrap();
+            let tiles = owned_tiles(&town, &[]);
+            let l = town_from_save(&town, &[]);
+            let inside = |x: &[crate::geometry::Bld]| crate::enclosed::count(&gd, x, &tiles);
+            let n0 = inside(&l);
+            for seed in [3, 11] {
+                let off = anneal(&gd, &l, &tiles, &l, &mut |_| Box::new(Toy), AnnealOpts { seed, iters: Some(3000), keep_bests: 8, ..Default::default() }, &mut |_| {});
+                let on = anneal(&gd, &l, &tiles, &l, &mut |_| Box::new(Toy), AnnealOpts { seed, iters: Some(3000), keep_bests: 8, enclosed: true, ..Default::default() }, &mut |_| {});
+                eprintln!("{save} seed {seed}: inside the cluster {n0} at the start, {} without the rule, {} with it ({} moves undone)",
+                          inside(&off.layout), inside(&on.layout), on.enclosed_rejected);
+                assert_eq!(off.enclosed_rejected, 0, "{save} seed {seed}: the rule acted with the option off");
+                assert!(on.enclosed_rejected > 0, "{save} seed {seed}: no move was undone (the test proves little)");
+                assert!(inside(&on.layout) <= n0, "{save} seed {seed}: {} resource tiles inside the cluster, {n0} at the start", inside(&on.layout));
+                for (lay, _, _) in &on.bests {
+                    assert!(inside(lay) <= n0, "{save} seed {seed}: a kept best has more resource tiles inside the cluster than the start");
+                }
+                assert!(is_valid(&gd, &on.layout, &tiles), "{save} seed {seed}: the rule's undo left an invalid layout");
+                assert!(on.layout != l, "{save} seed {seed}: the anneal moved nothing");
+            }
         }
     }
 

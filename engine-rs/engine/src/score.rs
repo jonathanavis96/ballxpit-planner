@@ -106,6 +106,10 @@ pub struct ScoreCtx {
     /// EDGE RULE DEPTH (seeds::edge_depth_for; ScoreOpts edgeDepth): how many cells from a wall the rule and the
     /// edge-safe start reach; 1, or seeds::EDGE_DEEP from Fast harvest's frame time.
     pub edge_depth: i64,
+    /// NO RESOURCE TILE INSIDE THE BUILDING CLUSTER (enclosed.rs RULE; ScoreOpts enclosedRule): every seed's start is
+    /// cleared of them (enclosed::clear_start) and every search move that would close one more in is undone (search.rs
+    /// AnnealOpts.enclosed). Every search, whatever the aim.
+    pub enclosed: bool,
     /// layout.checking(): every score is the independent check's (this many simulated harvests, seed CHECK_SEED,
     /// launches not stratified); None: the score's own runs (score.ts checkRuns).
     pub check_runs: Cell<Option<usize>>,
@@ -248,6 +252,7 @@ pub fn make_ctx(gd: Arc<GameData>, town: Arc<Town>, o: &CtxOpts) -> ScoreCtx {
         walk_to_launch: false,
         edge_hard: crate::seeds::EDGE_HARD,
         edge_depth: crate::seeds::edge_depth_for(frame_dt_of(o)),
+        enclosed: crate::enclosed::RULE,
         check_runs: Cell::new(None),
         runs_override: Cell::new(None),
         hut_aim: BTreeMap::new(),
