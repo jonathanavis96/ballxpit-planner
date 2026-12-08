@@ -95,6 +95,9 @@ pub const ROTATION: [StartKind; 6] = [
 
 /// Swaps of the random start (layout.shuffled).
 pub const RANDOM_SWAPS: usize = 3000;
+/// EDGE-SAFE START by default (edge_safe): bxp anneal's opts edge_safe when the request does not say, and the site's and
+/// helper's search (layout::search). layout.py --no-edge-safe turns it off.
+pub const EDGE_SAFE: bool = true;
 /// region_into moves at most this many buildings off the spot it takes.
 pub const REGION_MAX_DISPLACED: usize = 8;
 
@@ -309,7 +312,13 @@ fn field_of(gd: &GameData, l: &[Bld], tiles: &Tiles) -> FxIndexSet<i64> {
 /// with a side on the town wall or on the floor) swaps places with the nearest one-cell building nobody pierces (a wheat
 /// field, a 1 x 1 building) that is not on the edge, while there is one. Returns how many tiles moved (0: no launched
 /// worker pierces, or nothing to do); the layout stays valid (one cell for one cell).
-pub fn edge_safe(ctx: &ScoreCtx, l: &mut [Bld], tiles: &Tiles, launch: &Launch) -> usize {
+///
+/// On by default (EDGE_SAFE, escape 8 Dec): every one-run seed of layout.py's search (bxp anneal's opts edge_safe) and of
+/// the site's and helper's search (layout::search) starts edge-safe. His 8 Dec save at 25 Hz: 8 of 17 workers leave, each
+/// one right after a pierced Granite Slab or Grand Tree in the top row or on the floor.
+/// `keep`: indices of l that never move (the wedge lock's fixed buildings: the Wishing Well, a gap's squares), neither as a
+/// pierced tile nor as the building it swaps with.
+pub fn edge_safe(ctx: &ScoreCtx, l: &mut [Bld], tiles: &Tiles, launch: &Launch, keep: &[usize]) -> usize {
     let gd = &*ctx.gd;
     let bmask = crate::sim::stage_mask(l, false);
     let full = crate::sim::full_launch(&ctx.town, launch);
@@ -326,9 +335,9 @@ pub fn edge_safe(ctx: &ScoreCtx, l: &mut [Bld], tiles: &Tiles, launch: &Launch) 
     };
     let edge = |b: &Bld| [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dy)| !tiles.contains(&tkey(b.x + dx, b.y + dy)));
     let one = |b: &Bld| !b.planned && cells_of(gd, b).len() == 1;
-    let at_edge: Vec<usize> = (0..l.len()).filter(|&i| one(&l[i]) && pierced(&l[i]) && edge(&l[i])).collect();
+    let at_edge: Vec<usize> = (0..l.len()).filter(|&i| !keep.contains(&i) && one(&l[i]) && pierced(&l[i]) && edge(&l[i])).collect();
     let mut inner: Vec<usize> = (0..l.len())
-        .filter(|&i| one(&l[i]) && !edge(&l[i]) && !matches!(gd.roles(&l[i].ty).resource.as_deref(), Some("kWood") | Some("kStone")))
+        .filter(|&i| !keep.contains(&i) && one(&l[i]) && !edge(&l[i]) && !matches!(gd.roles(&l[i].ty).resource.as_deref(), Some("kWood") | Some("kStone")))
         .collect();
     let mut moved = 0;
     for i in at_edge {
@@ -1468,7 +1477,7 @@ mod tests {
             let inner = |l: &[Bld]| l.iter().filter(|b| one(b) && !woodstone(b) && !on_edge(tiles, b)).count();
             let (e0, i0) = (at_edge(start), inner(start));
             let mut l = start.clone();
-            let n = edge_safe(&ctx, &mut l, tiles, &ctx.launch);
+            let n = edge_safe(&ctx, &mut l, tiles, &ctx.launch, &[]);
             eprintln!("{save}: pierce wood {pw} stone {ps}; {e0} pierced tiles on the edge, {i0} inner one-cell buildings; moved {n}");
             assert_eq!(n, e0.min(i0), "{save}: one move per edge tile while an inner building is left");
             let changed: Vec<usize> = (0..l.len()).filter(|&i| (l[i].x, l[i].y) != (start[i].x, start[i].y)).collect();
@@ -1492,14 +1501,22 @@ mod tests {
             assert!(is_valid(gd, &l, tiles), "{save}: edge_safe left an invalid layout");
             assert_eq!(ids(&l), ids(start));
             let again = l.clone();
-            assert_eq!(edge_safe(&ctx, &mut l, tiles, &ctx.launch), 0, "{save}: a second call has nothing to do");
+            assert_eq!(edge_safe(&ctx, &mut l, tiles, &ctx.launch, &[]), 0, "{save}: a second call has nothing to do");
             assert_eq!(l, again);
             moved_any += n;
+            // kept buildings (the wedge lock's fixed ones) never move: keep the partners the first call used
+            let keep: Vec<usize> = changed.iter().copied().filter(|&i| !woodstone(&start[i])).collect();
+            let mut lk = start.clone();
+            edge_safe(&ctx, &mut lk, tiles, &ctx.launch, &keep);
+            for &i in &keep {
+                assert_eq!((lk[i].x, lk[i].y), (start[i].x, start[i].y), "{save}: kept #{} moved", start[i].id);
+            }
+            assert!(is_valid(gd, &lk, tiles), "{save}: edge_safe with kept buildings left an invalid layout");
             // the same town with no piercing upgrade: nothing to do
             let (ctx0, st0) = setup_edited(save, strip_pierce).unwrap();
             assert_eq!(piercing(&ctx0, &st0.start), (false, false), "{save}: the stripped crew still pierces");
             let mut l0 = st0.start.clone();
-            assert_eq!(edge_safe(&ctx0, &mut l0, &st0.tiles, &ctx0.launch), 0, "{save}: no piercer, no move");
+            assert_eq!(edge_safe(&ctx0, &mut l0, &st0.tiles, &ctx0.launch, &[]), 0, "{save}: no piercer, no move");
             assert_eq!(l0, st0.start);
         }
         assert!(moved_any > 0, "no fixture had a pierced tile on the edge: the test proves little");

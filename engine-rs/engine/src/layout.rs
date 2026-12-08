@@ -1309,6 +1309,15 @@ pub fn search(
         Some((_, ln, k, None)) => Some((ln, k)),
         _ => None,
     });
+    // EDGE-SAFE START (seeds::EDGE_SAFE, as bxp anneal's opts edge_safe): the start's pierced slabs and trees off the town's
+    // edge cells, where a piercing worker leaves the town. Helper aim only (one-run scoring), the hand-aim seed excepted.
+    if crate::seeds::EDGE_SAFE && !hand && ctx.det() {
+        let keep = lock.as_ref().map(|k| k.fixed.clone()).unwrap_or_default(); // the lock's buildings stay where it put them
+        let n = crate::seeds::edge_safe(&ctx, &mut l0, &tiles, &launch, &keep);
+        if n > 0 {
+            log(format!("edge-safe start: {n} pierced tiles moved off the town's edge"));
+        }
+    }
     // ruin and recreate: on the zoned, funnel and top-block seeds only (layout.py: on every seed it changed the old seeds'
     // random streams and town-1819 lost)
     let ruin = match kind {

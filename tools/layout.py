@@ -1485,7 +1485,9 @@ TIDY = {"iters": 3000, "seeds": 4, "trade": 0.05, "t0": 1.0, "t1": 0.3, "scope":
 TIDY_SEED = 7001
 # --exit-moves P: engine-rs opts exit_p (search.rs EXIT_P): the share of trial moves that take a tile a piercing worker
 # left the town through off the edge. None: engine-rs's default.
-EXIT = {"p": None, "edge_safe": False}  # --edge-safe: every seed starts with its pierced tiles off the edge (seeds.rs edge_safe)
+# --edge-safe / --no-edge-safe: every seed starts with its pierced tiles off the edge (seeds.rs edge_safe); None: engine-rs's
+# default (seeds.rs EDGE_SAFE, on since 8 Dec: his save lost 8 of 17 workers through pierced edge tiles at 25 Hz)
+EXIT = {"p": None, "edge_safe": None}
 # --short-clock K: every second seed (the 2nd, 4th, ... of the run's list) searches with its harvests on K of the
 # harvest clock (engine-rs opts clock_scale, score.rs ScoreCtx.clock_scale); the pick is still made on the real clock.
 # None or 1: every seed on the real clock. --short-clock-until F (engine-rs opts clock_until, search.rs AnnealOpts): such a
@@ -1822,8 +1824,8 @@ def _rust_request(tiles, base, launch, seconds, iters, movable=None, tune_launch
         opts["trade_p"] = TRADE["p"]
     if EXIT["p"] is not None and rust_caps().get("exit_moves"):
         opts["exit_p"] = EXIT["p"]
-    if EXIT["edge_safe"] and rust_caps().get("edge_safe"):
-        opts["edge_safe"] = True
+    if EXIT["edge_safe"] is not None and rust_caps().get("edge_safe"):
+        opts["edge_safe"] = EXIT["edge_safe"]
     if screen is False:
         opts["screen"] = False
     # the staffing moves (engine-rs staffing.rs), on every seed, from a random stream of their own (search.rs)
@@ -5548,9 +5550,10 @@ def main():
     ap.add_argument("--exit-moves", type=float, default=None, metavar="P",
                     help="share of trial moves that take a tile a piercing worker left the town through off the edge "
                          "(engine-rs exit_p, one-run scoring only; default: engine-rs's EXIT_P)")
-    ap.add_argument("--edge-safe", action="store_true",
+    ap.add_argument("--edge-safe", action=argparse.BooleanOptionalAction, default=None,
                     help="every seed's start has its wood and stone tiles that a launched worker pierces moved off the "
-                         "town's edge cells (engine-rs seeds.rs edge_safe, one-run scoring only)")
+                         "town's edge cells (engine-rs seeds.rs edge_safe, one-run scoring only; default: engine-rs's "
+                         "EDGE_SAFE, on)")
     ap.add_argument("--short-clock", type=float, default=None, metavar="K",
                     help="every second seed searches with its harvests on K of the harvest clock (0.2-1; engine-rs "
                          "clock_scale); every candidate is still ranked on the real clock (default: off)")
@@ -6062,7 +6065,7 @@ def main():
         PATH_P["compact"] = min(max(a.compact_moves, 0.0), 0.5)
         TRADE["p"] = None if a.trade_moves is None else min(max(a.trade_moves, 0.0), 0.5)
         EXIT["p"] = None if a.exit_moves is None else min(max(a.exit_moves, 0.0), 0.5)
-        EXIT["edge_safe"] = bool(a.edge_safe)
+        EXIT["edge_safe"] = a.edge_safe
         SHORT["k"] = None if a.short_clock is None else min(max(a.short_clock, 0.2), 1.0)
         SHORT["until"] = min(max(a.short_clock_until or 0.0, 0.0), 1.0)
         SHORT["all"] = a.short_clock_seeds == "all"

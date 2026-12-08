@@ -238,9 +238,11 @@ fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog
     // in the first bp_until of the harvest clock. Read here and not in ctx_of, so only the seed's own search scores this
     // way: the pocket start above, `bxp rescore` (the final pick and every report) and the other commands keep every point.
     ctx.bp_until = f("bp_until").filter(|k| k.is_finite() && *k > 0.0).unwrap_or(1.0).min(1.0);
-    // opts edge_safe (seeds::edge_safe, one-run scoring): the start's pierced tiles off the town's edge
-    let edge_moved = if ctx.det() && o.get("edge_safe").and_then(|x| x.as_bool()).unwrap_or(false) {
-        bxp_engine::seeds::edge_safe(&ctx, &mut start, &tiles, &launch)
+    // opts edge_safe (seeds::edge_safe, one-run scoring; seeds::EDGE_SAFE when not given): the start's pierced tiles off the
+    // town's edge
+    let edge_moved = if ctx.det() && o.get("edge_safe").and_then(|x| x.as_bool()).unwrap_or(bxp_engine::seeds::EDGE_SAFE) {
+        // the wedge lock's buildings stay where it put them
+        bxp_engine::seeds::edge_safe(&ctx, &mut start, &tiles, &launch, lock.as_ref().map(|k| k.fixed.as_slice()).unwrap_or(&[]))
     } else {
         0
     };

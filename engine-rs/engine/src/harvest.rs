@@ -3044,6 +3044,7 @@ pub fn run_full(
                                 if e != 0 && st != 1 {
                                     if e == 1 {
                                         if bounces[su] < el_ {
+                                            let mut mean_g: Option<f64> = None;
                                             let g = if roll_i < rolls.len() {
                                                 // the game's own roll (Unity's global generator is never seeded: a memory
                                                 // trace records each result instead)
@@ -3055,6 +3056,7 @@ pub fn run_full(
                                             } else if p.expected {
                                                 let m = ea_.trunc() as i64;
                                                 gold_half += m + 1 + 2 * ex_ as i64;
+                                                mean_g = Some((m + 1 + 2 * ex_ as i64) as f64 / 2.0);
                                                 0
                                             } else {
                                                 let z = splitmix(&mut rng);
@@ -3063,7 +3065,10 @@ pub fn run_full(
                                             };
                                             gold += g;
                                             if let Some(ev) = events.as_deref_mut() {
-                                                ev.push((t, wi, s, 3, g as f64));
+                                                // with expected gold the hit adds its mean, (1 + bonus) / 2 + Gold Digger, at
+                                                // the end (gold_half): the replay shows that mean on the hit, so its gold
+                                                // counter climbs to the harvest's total instead of reading 0 (escape, 8 Dec)
+                                                ev.push((t, wi, s, 3, mean_g.unwrap_or(g as f64)));
                                             }
                                             if let Some(lg) = log.as_mut() {
                                                 lg.push(TraceEv { kind: 6, t, w: wi as i32, s, a: g as f64, b: 0.0 });

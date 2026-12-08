@@ -237,7 +237,9 @@ function SideCounters({ live, index, rep }: { live: Live; index: number; rep: Re
         const total = avail ?? end;
         if (!total && !f.got[k]) return null;
         const need = k === 'bp' ? sitesNeed(rep) : 0;
-        const why = avail == null
+        const why = k === 'kGold'
+          ? `${num1(end)} by the end of this harvest: the Gold Mines' rolls, each hit counted at its average roll`
+          : avail == null
           ? `${num1(end)} by the end of this harvest${need ? `; the build sites need ${num1(need)} in all` : ''}`
           : `${num1(avail)} on the tiles at launch, reached or not; ${num1(end)} by the end of this harvest, ${num1(Math.max(0, avail - end))} left on them`;
         return (
