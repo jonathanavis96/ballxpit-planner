@@ -3563,9 +3563,14 @@ pub fn run_full(
                                     clock = clock_add(clock, MASTER_SECS * ml as f64, p.exact32);
                                     clock_draws(&mut urng);
                                 }
-                                bflag[k] = 0;
                             }
                         }
+                        // a bounce re-arms every field the circle touches, not only the first of them: a worker with
+                        // a long reach (Long Sickle) touches several at once. 8 Dec 04:57, 71.88 s: worker 12 bounced
+                        // three times inside Dense Wheat #680's cell and the game took a unit from it at each bounce
+                        // (K lines 9 -> 6 in that frame) and one from #663 beside it; this loop cleared the flag at
+                        // the first field taken and gave #680 one unit, 1 wheat short at the end of both traces
+                        bflag[k] = 0;
                         btouch[k].clear();
                         btouch[k].extend_from_slice(now);
                     }
