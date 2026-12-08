@@ -1681,6 +1681,37 @@ class PauseTests(Base):
         self.assertIn("not one the pause-menu step knows", j["steps"][-1]["detail"])
         clicks = [e for e in self.fake.events if isinstance(e, tuple) and e[:2] == ("step", "click")]
         self.assertEqual(clicks, [], "nothing clicked on a screen it does not know")
+        self.assertEqual(len(self.keys()), 1, "no second Esc on a screen it does not know")
+        self.assert_untouched()
+
+    def test_swallowed_esc_is_pressed_once_more(self):
+        """A player's job (8 December): the first Esc only cleared a hovered plot and the town stayed. One more Esc opens
+        the pause menu and the save goes on as usual."""
+        self.fake.swallow_esc = 1
+        j = self.apply()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertEqual(len(self.keys()), 2)
+        self.assertIn("pause -> confirm -> menu", j["steps"][0]["detail"])
+        self.assertTrue(any("pressing Esc once more" in ln for ln in j["log"]))
+
+    def test_no_second_esc_when_the_memory_says_not_running(self):
+        """The screen still looks like the town but the game's clock stopped (a menu coming up): no second Esc."""
+        from . import pause
+        self.fake.swallow_esc = 1
+        with unittest.mock.patch.object(pause, "_running", return_value=(False, "gameTime stopped")):
+            j = self.apply()
+        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "save through the pause menu"))
+        self.assertEqual(len(self.keys()), 1)
+        self.assert_untouched()
+
+    def test_two_swallowed_escs_stop_without_a_click(self):
+        self.fake.swallow_esc = 2
+        j = self.apply()
+        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "save through the pause menu"))
+        self.assertIn("pressed twice", j["steps"][-1]["detail"])
+        self.assertEqual(len(self.keys()), 2, "never a third Esc")
+        clicks = [e for e in self.fake.events if isinstance(e, tuple) and e[:2] == ("step", "click")]
+        self.assertEqual(clicks, [])
         self.assert_untouched()
 
     def test_harvest_mode_left_open_goes_to_the_town_first(self):

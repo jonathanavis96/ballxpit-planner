@@ -268,13 +268,41 @@ def _lit_town(game):
     """(the screen now, whether it is the town and lit). The town behind a menu or a screen that opens reads as the town
     too (its sidebar matches whatever its brightness), so it must be lit and no pause screen may match."""
     st, png = _screen(game)
-    if st != "town":
-        return st, False
+    return st, st == "town" and _lit(png)
+
+
+def _lit(png):
+    """Whether this town frame is lit (its sidebar bright), not dimmed under a menu."""
     import numpy as np
     ha = _ha()
     g = ha.ui_grey(png) if hasattr(ha, "ui_grey") else ha.gray(ha.load_rgb(png))  # any window size, where it is read
     x0, y0, x1, y1 = ha.SIDEBAR_BOX
-    return st, float(np.percentile(g[y0:y1, x0:x1], 95)) >= TOWN_BRIGHT
+    return float(np.percentile(g[y0:y1, x0:x1], 95)) >= TOWN_BRIGHT
+
+
+def _still_town(png, cfg):
+    """Whether this frame is the town as played: no pause screen or main menu on it, the town's own sidebar, lit."""
+    return bool(png) and classify(png, cfg)[0] is None and _ha().screen_state(png)[0] == "town" and _lit(png)
+
+
+def _second_esc(game, job, cfg, png, esc, keep):
+    """The Esc did not open the pause menu: the game used it on something else (a player's job, 8 December: it only
+    cleared the plot under the mouse, and the town stayed). One more Esc, only when the town is still showing, the game's
+    memory (where it can be read) says it runs in its town, and a fresh look says the same. Returns the steps' result
+    with a new pause0 look, or None: nothing pressed, the frame is judged as it is."""
+    h = game.host
+    if not _still_town(png, cfg) or _running(game, job)[0] is False:
+        return None
+    look = h.desktop_steps([["shot", "pause0", "jpg"]])
+    now = look["shots"].get("pause0")
+    if now and classify(now, cfg)[0] is not None:  # the menu came up late: carry on with it, no key
+        return look
+    if not _still_town(now, cfg):
+        return None
+    if keep:
+        keep(job, "pause0-first", now)
+    job.log("pause menu: the town is still showing after Esc; pressing Esc once more")
+    return h.desktop_steps(esc + [["shot", "pause0", "jpg"]])
 
 
 RUN_CHECK_S = 0.5   # seconds between the two memory reads that tell a running game (its clock moved) from a paused one
@@ -414,7 +442,8 @@ def to_main_menu(game, job, step, keep=_keep):
     before = h.sha1(game.save_path())
     fast = getattr(h, "agent", False)  # the job agent: a look costs ~0.4 s, so look again rather than wait long
     esc = [["key", "ESCAPE", CLICK_WAIT_MS if fast else 600]]  # a look before the menu is up is looked at again
-    # Look before any key. Esc is BaseMgr.OnBPressed: in harvest mode (kAimWorkers, kAimLauncher) it goes back to the
+    # Look before any key. In the town Esc opens the pause menu (BaseMgr.MyUpdate, the kPause action); elsewhere it is
+    # BaseMgr.OnBPressed: in harvest mode (kAimWorkers, kAimLauncher) it goes back to the
     # town; while a level is being entered (kEnteringLvl) it completes the entry and starts the battle (job
     # 20261203-195738: an Esc on a screen nobody looked at, then "Layer 7, The Heavenly Gates"). So a key is pressed only
     # on a screen this step knows: the town, harvest mode, or the pause screens themselves.
@@ -462,19 +491,26 @@ def to_main_menu(game, job, step, keep=_keep):
             return None
     # every look here is JPEG (helper/agent/BxpAgent.cs Jpg: 25 ms and 1 MB against 0.35 s and 8 MB for a PNG); the
     # templates score it within 0.005 NCC of the PNG (3 Dec, the pause, confirm and main-menu frames of three jobs)
-    if r is None or "pause0" not in r["shots"]:
+    pressed = r is None or "pause0" not in r["shots"]  # not when the pause screens were already showing
+    if pressed:
         r = h.desktop_steps(esc + [["shot", "pause0", "jpg"]])
-    seen = []
+    seen, twice = [], False
     last, t_act = None, time.monotonic()  # the screen last acted on, and when (from after the Esc and its look)
     for i in range(MAX_SCREENS + 1):
-        png = r["shots"].get(f"pause{i}")
-        st, scores = classify(png, cfg) if png else (None, {})
-        # caught mid-fade (no screen known yet), or the screen just clicked still fading out: look again, never click
-        # (a look is ~0.3 s with the agent); SETTLE_S after the action it counts as it is
-        while fast and (st is None or st == last) and time.monotonic() - t_act < SETTLE_S:
-            r = h.desktop_steps([["wait", 150], ["shot", f"pause{i}", "jpg"]])
+        while True:
             png = r["shots"].get(f"pause{i}")
             st, scores = classify(png, cfg) if png else (None, {})
+            # caught mid-fade (no screen known yet), or the screen just clicked still fading out: look again, never
+            # click (a look is ~0.3 s with the agent); SETTLE_S after the action it counts as it is
+            while fast and (st is None or st == last) and time.monotonic() - t_act < SETTLE_S:
+                r = h.desktop_steps([["wait", 150], ["shot", f"pause{i}", "jpg"]])
+                png = r["shots"].get(f"pause{i}")
+                st, scores = classify(png, cfg) if png else (None, {})
+            again = _second_esc(game, job, cfg, png, esc, keep) if i == 0 and st is None and pressed and not twice \
+                else None
+            if again is None:
+                break
+            r, twice, t_act = again, True, time.monotonic()
         if keep:
             keep(job, f"pause{i}", png)
         if fast and st is not None and st == last:
@@ -486,6 +522,10 @@ def to_main_menu(game, job, step, keep=_keep):
             return _at_main_menu(game, job, step, None, None, "an Esc pressed there, nothing clicked")
         if st == "menu":
             break
+        if st is None and twice and _still_town(png, cfg):
+            job.fail(step, "the game did not open its pause menu: it still shows the town after Esc, pressed twice. "
+                           "Nothing was clicked. Click into the game, check that Esc opens its pause menu, close the "
+                           f"menu and try again. Frame pause{i} kept")
         if st is None:
             job.fail(step, f"after {' -> '.join(['Esc'] + [s for s in seen[:-1] if s])} the screen is not one the "
                            f"pause-menu step knows ({scores}); nothing clicked there. Frame pause{i} kept")

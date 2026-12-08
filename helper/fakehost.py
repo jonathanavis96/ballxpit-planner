@@ -99,6 +99,7 @@ class FakeHost(NativeFiles, Host):
         self.opened_zoom = None          # the zoom before the first wheel turn (None: the camera's, or the pit's default
         # zoom where that is past the zoom-out limit, as harvest mode opens there)
         self.launch_bias_deg = 0.0       # the pretend game launches this many degrees off the cursor's aim (an outlier)
+        self.swallow_esc = 0             # this many Escs in the town do nothing (the game used them on something else)
         self.pause_flow = "known"        # Esc in the town: "known" pause menu, "unknown" screen, "no-save" (no write),
         # "stuck" (the Return to Main Menu click does not take),
         # "moved" (the pause menu without its Return to Main Menu button)
@@ -217,7 +218,7 @@ class FakeHost(NativeFiles, Host):
     # The pause menu and its confirm: live captures (data/ref/user), Return to Main Menu at PAUSE_CLICK, Yes at
     # CONFIRM_YES. pause_flow "moved": the same menu with that button blanked (a menu that does not look as recorded).
     # "covered": its title under a black box (PANEL_BOX).
-    # "unknown": a pretend panel on the town frame (a screen no template knows).
+    # "unknown": a pretend panel on the dimmed town (a screen no template knows).
     PAUSE_PANEL = (1000, 350, 1560, 650)
     PAUSE_CLICK = (1278, 897)
     # "covered": a black box over the menu's title, where the helper's panel showed in the capture of job
@@ -251,6 +252,7 @@ class FakeHost(NativeFiles, Host):
                 im.paste((0, 0, 0), self.PANEL_BOX)
         else:
             im = Image.open(os.path.join(ROOT, "data", "fixtures", "harvest", self.FRAMES["town"])).convert("RGB")
+            im = im.point(lambda v: v * 3 // 10)  # a menu dims the town behind it
             x0, y0, x1, y1 = self.PAUSE_PANEL
             rnd = np.random.default_rng(seed)
             pat = (rnd.random(((y1 - y0) // 20, (x1 - x0) // 20)) > 0.5).astype(np.uint8) * 200 + 40
@@ -501,6 +503,8 @@ class FakeHost(NativeFiles, Host):
                 self.screen = "battle"   # kEnteringLvl: CompleteEnterLvl, the battle starts (job 20261203-195738)
             elif op == "key" and st[1] == "ESCAPE" and self.screen == "pause":
                 self.screen = "town"   # BasePauseUI.OnBPressed: Esc on the pause menu resumes
+            elif op == "key" and st[1] == "ESCAPE" and self.screen in ("town", "town-done") and self.swallow_esc:
+                self.swallow_esc -= 1   # the game used the Esc on something else (a hovered plot): the town stays
             elif op == "key" and st[1] == "ESCAPE" and self.screen in ("town", "town-done"):
                 self.screen = "pause-unknown" if self.pause_flow == "unknown" else "pause"
             elif op == "shot":
