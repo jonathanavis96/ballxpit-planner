@@ -179,25 +179,15 @@ function takeSearchers(n: number): Searcher[] {
   return use;
 }
 
-/** Helper aim: how long the same search runs by hand beside it for the comparison, and the fewest layouts it must have tried. */
-const HAND_SAMPLE_MS = 4000;
-const HAND_MIN_ITERS = 20;
-
 /** Helper aim: every search scores each layout on one exact harvest at the planned aim (the game's f32 physics, the
  *  helper's fixed frame time: the measured one, else the engine's from the frame rate): the helper writes that aim into the
  *  game, so that run is the harvest (ONE search; helper aim = one exact run everywhere, 4 Dec; notes/deterministic-mode.md).
  *  Hand aim keeps its spread of harvests. */
-export function oneRunSeed(o: { aim?: string; frameDt?: number | null }, k: number, base = Infinity): boolean {
-  return o.aim === 'scripted' && !handSeed(o, k, base);
+export function oneRunSeed(o: { aim?: string; frameDt?: number | null }, _k?: number): boolean {
+  return o.aim === 'scripted';
 }
-// (base given: whether seed k searches on the one run, for the count shown; the request's oneRun leaves base out)
-
-/** In helper aim one seed searches by hand (engine-rs onesearch.rs: the second "current layout" seed, the 16th, so only
- *  with 16 searches or more): its best is judged in helper aim with the rest. */
-export const HAND_SEED = 15;
-export function handSeed(o: { aim?: string }, k: number, n: number): boolean {
-  return o.aim === 'scripted' && Number.isFinite(n) && k === HAND_SEED && n > HAND_SEED;
-}
+// (No seed searches by hand in a helper-aim search since 8 Dec 2026: engine-rs onesearch.rs gives the hand seed's place
+// to the next exact-aim seed. A hand cannot aim the wedge, and that seed let layouts out of the wedge win the pick.)
 
 /** The helper's native search on this PC (helper/search.py, `bxp web-search`): the same request and answer as a search
  *  in a Web Worker, faster and on every core. state.ts sets it while the connected helper offers it (status.search). */
@@ -379,22 +369,9 @@ export const engine: AppEngine = {
       });
     };
     const ticker = setInterval(report, 250);
-    // Helper aim: the one search's hand-aim seed runs beside the others on the same cores, so the
-    // page can say how many more layouts a helper-aim search tries: its rate against theirs once it has searched a few
-    // seconds, from the searches' own reports (none: the comparison is left out).
-    const oneRun = Array.from({ length: jobs }, (_, k) => k).filter((k) => oneRunSeed(opts, k, base)).length;
-    let hand: HandRate | undefined;
-    const sampleMs = Math.min(HAND_SAMPLE_MS, (seconds * 1000) / 4);
-    const compare = opts.aim === 'scripted' && !(opts.iters && opts.iters > 0) && seconds * 1000 >= 2 * HAND_SAMPLE_MS && jobs > HAND_SEED;
-    const sampleByHand = () => {
-      const h = prog.get(opts.seed + HAND_SEED);
-      const mine = [...prog.entries()].filter(([sd, p]) => sd !== opts.seed + HAND_SEED && (p.phase ?? 1) === 1 && p.elapsedMs).map(([, p]) => p);
-      if (stale() || !h || (h.phase ?? 1) !== 1 || !h.elapsedMs || !mine.length || h.iters < HAND_MIN_ITERS) return;
-      // the same time for both: the hand seed's own, each search's rate over it
-      const ms = h.elapsedMs;
-      const byHand = h.iters, byHelper = (mine.reduce((n, p) => n + p.iters, 0) / mine.reduce((n, p) => n + p.elapsedMs!, 0)) * ms;
-      if (byHand > 0 && byHelper > 0) hand = { times: byHelper / byHand, byHand: Math.round(byHand), byHelper: Math.round(byHelper), secs: ms / 1000 };
-    };
+    const oneRun = Array.from({ length: jobs }, (_, k) => k).filter((k) => oneRunSeed(opts, k)).length;
+    // (no by-hand comparison any more: it was the hand-aim seed's rate against the others', and there is no hand seed)
+    const hand: HandRate | undefined = undefined;
     const endWorkers = () => {
       for (const s of used) s.w.terminate();
       if (nat && natId) void nat.stop(natId).catch(() => undefined);
@@ -487,8 +464,7 @@ export const engine: AppEngine = {
     };
     try {
       let ready = 0;
-      // (oneRun for every helper-aim seed, the hand-aim one too: it anneals by hand inside the engine, and its best is judged
-      // on the same one exact run as the others', so the ranks compare)
+      // (oneRun for every helper-aim seed: each is judged on the same one exact run, so the ranks compare)
       const argsOf = (k: number) => ({ start, planned, opts: { ...opts, seed: opts.seed + k, seconds, oneRun: oneRunSeed(opts, k) }, mix: k, mixBase: base, endAt, planEndAt });
       const onReport = (seed: number, p: unknown) => {
         const q = p as P, was = prog.get(seed);
@@ -513,7 +489,6 @@ export const engine: AppEngine = {
           return settled(seed, await res);
         }));
       all.catch(() => undefined);
-      if (compare) setTimeout(sampleByHand, sampleMs);
       const runs = await Promise.race([all, aborted, late]);
       if (runs === 'late') {
         // a search worker did not come back on its time (a PC far too slow or asleep for the checks): end them all

@@ -511,6 +511,46 @@ pub fn first_t100(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, sec
     crew_t100(ctx, l, tiles, launch, secs, usize::MAX).first().copied().unwrap_or(-1.0)
 }
 
+/// The stock a wedge flight starts with (crew_t100, wedge_walls, pocket_rows): the coming harvest's when the search scores
+/// at it (ScoreCtx.launch_stock: the helper's and the page's launchSecs, layout.py --launch-secs), as the one exact run
+/// that scores the launch has it; else the save's. A tile with no units is not there to bounce on, and a save written
+/// just after a harvest has many of those that have regrown by the launch (8 Dec: the lock's flights flew the save's
+/// stock and the score the launch's, two different towns).
+fn flight_stock(ctx: &ScoreCtx, l: &[Bld]) -> crate::harvest::Stock {
+    let mut s = stock_from_save(l, &ctx.town);
+    if let Some(ls) = ctx.launch_stock.as_ref().filter(|_| ctx.det()) {
+        for (i, b) in l.iter().enumerate() {
+            if let (Some(&u), true) = (ls.get(&b.id), s.contains_key(&i)) {
+                s.insert(i, u.max(0) as f64);
+            }
+        }
+    }
+    s
+}
+
+/// How long the pick's launch is flown for the result's wedge report (layout::search "wedge").
+pub const WEDGE_REPORT_S: f64 = 20.0;
+
+/// WEDGE LOCK: `launch` is one of the lock's launches (its exact bits) and on l its first worker reaches top speed within
+/// the lock's limit and its whole crew within the lock's limit_all: what every state of a locked search keeps (search.rs), and every step after it
+/// that changes the launch, the order or who flies (layout::search: the staffing guard, the staffing and order climb).
+pub fn wedge_holds(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, k: &crate::zones::WedgeLock) -> bool {
+    if !k.allows(launch) {
+        return false;
+    }
+    let (first, all) = wedge_times(ctx, l, tiles, launch, k.limit_all + 0.01);
+    (0.0..=k.limit).contains(&first) && (0.0..=k.limit_all).contains(&all)
+}
+
+/// When the first worker of `launch`, and the last of its crew, reach top speed on l within `secs` seconds, the whole
+/// crew flying (-1: not within them; the crew's is -1 when any worker is not).
+pub fn wedge_times(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, secs: f64) -> (f64, f64) {
+    let each = crew_t100(ctx, l, tiles, launch, secs, usize::MAX);
+    let first = each.first().copied().unwrap_or(-1.0);
+    let all = if !each.is_empty() && each.iter().all(|t| *t >= 0.0) { each.iter().cloned().fold(0.0, f64::max) } else { -1.0 };
+    (first, all)
+}
+
 /// When each of the first `n` workers of `launch` (its exact x and aim bits, its order) reaches top speed on l within
 /// `secs` seconds of the harvest's start (-1: not within them), in launch order.
 pub fn crew_t100(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, secs: f64, n: usize) -> Vec<f64> {
@@ -527,15 +567,17 @@ pub fn crew_t100(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, secs
         return Vec::new();
     }
     let (ce, sm) = town_bonuses(gd, l, Some(&stage));
-    let stock = stock_from_save(l, &ctx.town);
+    let stock = flight_stock(ctx, l);
     let mut p = pack(&field, &crew, Some(&stock), ce, sm);
     p.clock0 = secs;
     let mut sc = RunScratch::default();
     let mut ev: Vec<RunEvent> = Vec::new();
     run_full(&p, full.x, full.aim[0], full.aim[1], 0, false, None, &mut sc, None, Some(&mut ev));
+    // (only within `secs`: the run flies on past them, the harvest's clock grows with what the crew takes, and every
+    // worker is at top speed after some 465 bounces anywhere in the town; that is not the wedge)
     let mut t = vec![-1.0f64; nw];
     for e in &ev {
-        if e.3 == 0 && e.1 < nw && t[e.1] < 0.0 && e.4 >= MAX_SPEED - 1e-9 {
+        if e.3 == 0 && e.1 < nw && t[e.1] < 0.0 && e.4 >= MAX_SPEED - 1e-9 && e.0 <= secs {
             t[e.1] = e.0;
         }
     }
@@ -560,7 +602,7 @@ pub fn wedge_walls(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, se
         return Vec::new();
     }
     let (ce, sm) = town_bonuses(gd, l, Some(&stage));
-    let stock = stock_from_save(l, &ctx.town);
+    let stock = flight_stock(ctx, l);
     let mut p = pack(&field, &crew, Some(&stock), ce, sm);
     p.clock0 = secs + LAUNCH_GAP * nw as f64;
     let mut sc = RunScratch::default();
@@ -601,7 +643,7 @@ pub fn pocket_rows(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, xs
         return Vec::new(); // every character works a building: nobody to launch, so no pocket to find
     }
     let (ce, sm) = town_bonuses(gd, l, Some(&stage));
-    let stock = stock_from_save(l, &ctx.town);
+    let stock = flight_stock(ctx, l);
     let mut p = pack(&field, &crew, Some(&stock), ce, sm);
     p.clock0 = secs;
     let mut fb = crate::rules::FirstBounce::new(ctx, l, tiles, None);
@@ -619,7 +661,9 @@ pub fn pocket_rows(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, xs
             let mut hits: BTreeMap<i32, u32> = BTreeMap::new();
             for &(t, w, sh, k, a) in &ev {
                 if k == 0 {
-                    if w < nw && t100[w] < 0.0 && a >= MAX_SPEED - 1e-9 {
+                    // (within the scan's seconds only: the run flies on past them, and every worker is at top speed
+                    // after some 465 bounces anywhere in the town)
+                    if w < nw && t100[w] < 0.0 && a >= MAX_SPEED - 1e-9 && t <= secs {
                         t100[w] = t;
                     }
                     if w == 0 {
@@ -741,8 +785,8 @@ impl<'a> Scorer for FullScorer<'a> {
     fn traps(&mut self, l: &[Bld], launch: Option<&Launch>) -> bool {
         crate::pocket::guard_traps(self.ctx, l, self.tiles, launch.or(self.launch.as_ref()))
     }
-    fn wedge_t100(&mut self, l: &[Bld], launch: &Launch, secs: f64) -> Option<f64> {
-        Some(first_t100(self.ctx, l, self.tiles, launch, secs))
+    fn wedge_t100(&mut self, l: &[Bld], launch: &Launch, secs: f64) -> Option<(f64, f64)> {
+        Some(wedge_times(self.ctx, l, self.tiles, launch, secs))
     }
     fn check(&mut self, l: &[Bld], base: &[Bld], launch: Option<&Launch>) -> Option<f64> {
         let ln = launch.or(self.launch.as_ref()).cloned().unwrap_or_else(|| self.ctx.launch.clone());
@@ -931,7 +975,7 @@ pub fn search(
         crate::onesearch::seeds_for(n, scripted, crate::onesearch::facts(&ctx, &l0, &tiles), None)[k]
     });
     let kind = one.as_ref().map(|s| s.kind);
-    let hand = one.as_ref().map(|s| s.hand).unwrap_or(false);
+    let mut hand = one.as_ref().map(|s| s.hand).unwrap_or(false);
     if let Some(seed) = one {
         let named = |what: crate::seeds::Strategy, variant: usize| {
             let table_ms = opts.wall_seconds.map(|w| (w * 100.0).clamp(300.0, crate::seed_hook::TABLE_MS)).unwrap_or(crate::seed_hook::TABLE_MS);
@@ -983,18 +1027,62 @@ pub fn search(
     }
     // WEDGE LOCK (onesearch::LOCK_WEDGE, as bxp anneal's opts lock_wedge): the Wishing Well in its wedge and the launch in
     // it for the whole search; a start without the Well in a wedge gets the wedge pocket first. Helper aim only.
+    // The hand-aim seed too: a hand cannot aim a wedge, so with a wedge to lock that seed is searched in helper aim with
+    // the lock like the others (8 Dec: his v0.2.60 search could otherwise pick a hand seed's launch, out of the wedge).
     let mut lock: Option<crate::zones::WedgeLock> = None;
-    if crate::onesearch::LOCK_WEDGE && !hand && ctx.det() {
-        if let Some((l2, ln2, k, changed)) = crate::zones::lock_any(&ctx, &l0, &tiles, &launch) {
+    if crate::onesearch::LOCK_WEDGE && ctx.det() {
+        let mut got = crate::zones::lock_any(&ctx, &l0, &tiles, &launch);
+        // A start with no wedge of its own (no bottom-row cell where the Well gets the whole crew to top speed) in a town
+        // whose own layout has one: the search starts from the town's layout with its wedge instead, so every seed of the
+        // run is locked and none can offer a launch out of the wedge (8 Dec: a seed with no lock was searched unlocked
+        // and the page takes the best-ranked seed).
+        let mut fell = false;
+        if got.is_none() && l0.iter().zip(&current).any(|(a, b)| (a.x, a.y, a.rot) != (b.x, b.y, b.rot)) {
+            got = crate::zones::lock_any(&ctx, &current, &tiles, &ctx.launch);
+            fell = got.is_some();
+        }
+        if let Some((l2, ln2, k, changed)) = got {
             l0 = l2;
             launch = ln2;
-            if let (Some(w), Some(o)) = (changed, seed_origin.as_mut()) {
-                *o += &format!(", with the {w}");
+            if let Some(o) = seed_origin.as_mut() {
+                if hand {
+                    *o = o.replace(", searched in human aim", "");
+                }
+                if fell {
+                    *o += ": no wedge the crew leaves at top speed on this start, so the search starts from the current layout";
+                }
+                if let Some(w) = changed {
+                    *o += &format!(", with the {w}");
+                }
+                *o += &format!("; wedge lock: on, {}", k.what);
             }
+            hand = false;
             log(format!("wedge lock: {}", k.what));
             lock = Some(k);
         }
     }
+    // never silent: the seed's origin (the page's summary and the helper's searches.jsonl) says whether the wedge is locked
+    if lock.is_none() {
+        let why = if !crate::onesearch::LOCK_WEDGE {
+            "off (onesearch LOCK_WEDGE)"
+        } else if !ctx.det() {
+            "off (no one-run scoring: hand aim, or no fixed frame time)"
+        } else {
+            "off (no wedge: no Wishing Well whose wedge gets the crew to top speed, and no slot beside an unbought plot)"
+        };
+        log(format!("wedge lock: {why}"));
+        if let Some(o) = seed_origin.as_mut() {
+            *o += &format!("; wedge lock: {why}");
+        }
+    }
+    // WEDGE LOCK: the current layout's own wedge (its Well already standing in a fast wedge) and that wedge's launch: under
+    // the lock the current layout is weighed, reported to the page as the start, and kept only there, never at a launch
+    // out of the wedge (8 Dec: his v0.2.60 search kept the current layout at x 3.99, 25 degrees; and the page, when a search
+    // is stopped with nothing ranked above the start, offers the start it was told)
+    let cur_wedge: Option<(Launch, crate::zones::WedgeLock)> = lock.as_ref().and_then(|_| match crate::zones::lock_any(&ctx, &current, &tiles, &ctx.launch) {
+        Some((_, ln, k, None)) => Some((ln, k)),
+        _ => None,
+    });
     // ruin and recreate: on the zoned, funnel and top-block seeds only (layout.py: on every seed it changed the old seeds'
     // random streams and town-1819 lost)
     let ruin = match kind {
@@ -1032,7 +1120,8 @@ pub fn search(
     let mut cur_assess: Option<crate::keep::Assess> = None;
     // the current layout at its re-tuned launch: a candidate beside the save's own (layout.py known_plans), weighed by one
     // search of a run (mix 0, or a lone search), as layout.py weighs it once
-    let retune_here = sim && opts.tune_launch && opts.mix.is_none_or(|k| k == 0);
+    // (not under the wedge lock: the current layout is weighed at its own wedge's launch only)
+    let retune_here = sim && opts.tune_launch && opts.mix.is_none_or(|k| k == 0) && lock.is_none();
     let mut retuned: Option<Option<(Launch, crate::keep::Assess)>> = None;
     let mut score_s = 0.0;
     let mut last = SearchProgress { iters: 0, best: f64::NAN, current: f64::NAN, elapsed_ms: 0.0, phase: 1, harvests: 0, changed: vec![], found: None, current_rank: None, current_leaves: None, start: None };
@@ -1048,8 +1137,10 @@ pub fn search(
                 retuned = Some(retuned_current(&ctx, &current, &tiles, &base));
             }
             let t = crate::search::now_ms();
+            // (under the wedge lock: at its own wedge's launch, when it has one)
+            let cur_ln = cur_wedge.as_ref().map(|w| w.0.clone()).unwrap_or_else(|| ctx.launch.clone());
             if sim {
-                cur_assess = Some(crate::keep::assess(&ctx, &current, &tiles, &base, &ctx.launch));
+                cur_assess = Some(crate::keep::assess(&ctx, &current, &tiles, &base, &cur_ln));
             }
             let ts = crate::search::now_ms();
             let _ = score_blds(&ctx, &current, &tiles, &base, &ctx.launch, true);
@@ -1057,7 +1148,7 @@ pub fn search(
             score_s = (now - ts) / 1000.0;
             // with planned buildings to place, the score comes after their own search
             let check_s = if plan { (ts - t) / 1000.0 } else { (now - t) / 1000.0 };
-            let c = found_of(&Some((current.clone(), Some(ctx.launch.clone()))), &launch);
+            let c = found_of(&Some((current.clone(), Some(cur_ln))), &launch);
             on_progress(&SearchProgress {
                 start: c,
                 current_rank: cur_assess.as_ref().map(|a| a.rank()),
@@ -1130,56 +1221,88 @@ pub fn search(
     let (main_iters, main_ms) = (iters, ms);
     // the current layout is always a candidate (keep.rs): a search never walks away from a layout that passes
     let mut kept: Option<(crate::keep::Assess, crate::keep::Assess)> = None;
+    // WEDGE LOCK: the lock of the layout picked (the search's own, or the current layout's when that is kept): every step
+    // from here on that changes the launch, the order or who flies keeps it (wedge_holds)
+    let mut pick_lock: Option<crate::zones::WedgeLock> = lock.clone();
     let mut pick_rank: Option<(usize, usize, f64)> = None;
     let mut restaffed: Option<Value> = None;
     if sim && (iters > 0 || ms > 0.0) {
-        let ca = match cur_assess.take() {
-            Some(a) => a,
-            None => crate::keep::assess(&ctx, &current, &tiles, &base, &ctx.launch),
-        };
         let mut ba = crate::keep::assess(&ctx, &best, &tiles, &base, &launch_best);
         if launch_best.staff.is_some() {
             // the staffing guard (layout.py staffing_guard): the search's workers stay only if they beat the save's own on the
             // same layout on the 64-run check; 8 noisy runs a trial can keep a staffing that only looks better
             let bare = Launch { staff: None, ..launch_best.clone() };
             let b0 = crate::keep::assess(&ctx, &best, &tiles, &base, &bare);
-            if b0.rank().partial_cmp(&ba.rank()) != Some(std::cmp::Ordering::Greater) {
+            // (WEDGE LOCK: the save's workers are another crew; they stay only if that crew leaves the wedge at top speed too)
+            let holds = lock.as_ref().is_none_or(|k| wedge_holds(&ctx, &best, &tiles, &bare, k));
+            if holds && b0.rank().partial_cmp(&ba.rank()) != Some(std::cmp::Ordering::Greater) {
                 log(format!("staffing guard: the save's workers stay ({} vs {})", b0.text(), ba.text()));
                 launch_best = bare;
                 ba = b0;
                 main_score = total_score(&ctx, &best, &tiles, &base, &launch_best).0;
             }
         }
-        // the save's launch on the current layout, when the game would not fire it (a red aim preview: the town was
-        // rearranged after it was aimed): the nearest launch it does fire, or the current layout is no candidate
-        let cur_launch = {
-            let mut fb = crate::rules::FirstBounce::new(&ctx, &current, &tiles, None);
-            if fb.ok(&gd, &current, &ctx.launch) {
-                Some(ctx.launch.clone())
-            } else {
-                let mut ok: crate::search::LaunchOk = Box::new(move |gd, l, ln| fb.ok(gd, l, ln));
-                let near = crate::search::nearest_legal(&gd, &current, &ctx.launch, aim_launch_range(&ctx, &tiles), &mut ok);
-                log(match &near {
-                    Some(_) => "the save's launch has a red aim preview on the current layout (the game will not fire it): \
-                                the current layout is weighed at the nearest launch the game fires".to_string(),
-                    None => "the save's launch has a red aim preview on the current layout and no launch near it fires: \
-                             the current layout is not kept".to_string(),
-                });
-                near
+        // WEDGE LOCK: with the wedge locked the current layout is kept only at a launch in its own wedge (its Well already
+        // standing in a fast wedge, at that wedge's launch: cur_wedge), never at the save's launch or a re-tuned one out of
+        // it (8 Dec: his v0.2.60 search kept the current layout at x 3.99, 25 degrees, out of the wedge)
+        let mut cur_lock: Option<crate::zones::WedgeLock> = None;
+        let (cur_launch, ca) = if lock.is_some() {
+            match cur_wedge.clone() {
+                Some((ln, k)) => {
+                    // (a search with a wall time has weighed it there already)
+                    let a = match cur_assess.take() {
+                        Some(a) => a,
+                        None => crate::keep::assess(&ctx, &current, &tiles, &base, &ln),
+                    };
+                    cur_lock = Some(k);
+                    (Some(ln), a)
+                }
+                None => {
+                    log("wedge lock: the current layout has no Well in a fast wedge of its own: not kept".to_string());
+                    let a = match cur_assess.take() {
+                        Some(a) => a,
+                        None => crate::keep::assess(&ctx, &current, &tiles, &base, &ctx.launch),
+                    };
+                    (None, a)
+                }
             }
-        };
-        let ca = match &cur_launch {
-            Some(cl) if *cl != ctx.launch => crate::keep::assess(&ctx, &current, &tiles, &base, cl),
-            _ => ca,
-        };
-        // ... or at its re-tuned launch, when that ranks above it (build first, unlock first, the check)
-        let rt = if retune_here { retuned.take().unwrap_or_else(|| retuned_current(&ctx, &current, &tiles, &base)) } else { None };
-        let (cur_launch, ca) = match rt {
-            Some((bl, ra)) if cur_launch.is_none() || ra.rank() < ca.rank() => {
-                log(format!("the current layout at its re-tuned launch ranks above it at the save's: {} (was {})", ra.text(), ca.text()));
-                (Some(bl), ra)
-            }
-            _ => (cur_launch, ca),
+        } else {
+            let ca = match cur_assess.take() {
+                Some(a) => a,
+                None => crate::keep::assess(&ctx, &current, &tiles, &base, &ctx.launch),
+            };
+            // the save's launch on the current layout, when the game would not fire it (a red aim preview: the town was
+            // rearranged after it was aimed): the nearest launch it does fire, or the current layout is no candidate
+            let cur_launch = {
+                let mut fb = crate::rules::FirstBounce::new(&ctx, &current, &tiles, None);
+                if fb.ok(&gd, &current, &ctx.launch) {
+                    Some(ctx.launch.clone())
+                } else {
+                    let mut ok: crate::search::LaunchOk = Box::new(move |gd, l, ln| fb.ok(gd, l, ln));
+                    let near = crate::search::nearest_legal(&gd, &current, &ctx.launch, aim_launch_range(&ctx, &tiles), &mut ok);
+                    log(match &near {
+                        Some(_) => "the save's launch has a red aim preview on the current layout (the game will not fire it): \
+                                    the current layout is weighed at the nearest launch the game fires".to_string(),
+                        None => "the save's launch has a red aim preview on the current layout and no launch near it fires: \
+                                 the current layout is not kept".to_string(),
+                    });
+                    near
+                }
+            };
+            let ca = match &cur_launch {
+                Some(cl) if *cl != ctx.launch => crate::keep::assess(&ctx, &current, &tiles, &base, cl),
+                _ => ca,
+            };
+            // ... or at its re-tuned launch, when that ranks above it (build first, unlock first, the check)
+            let rt = if retune_here { retuned.take().unwrap_or_else(|| retuned_current(&ctx, &current, &tiles, &base)) } else { None };
+            let (cur_launch, ca) = match rt {
+                Some((bl, ra)) if cur_launch.is_none() || ra.rank() < ca.rank() => {
+                    log(format!("the current layout at its re-tuned launch ranks above it at the save's: {} (was {})", ra.text(), ca.text()));
+                    (Some(bl), ra)
+                }
+                _ => (cur_launch, ca),
+            };
+            (cur_launch, ca)
         };
         if cur_launch.is_some() && crate::keep::keep_current(&ca, &ba) {
             log(format!(
@@ -1190,6 +1313,9 @@ pub fn search(
             best = current.clone();
             launch_best = cur_launch.clone().unwrap();
             main_score = total_score(&ctx, &best, &tiles, &base, &launch_best).0;
+            if lock.is_some() {
+                pick_lock = cur_lock; // the kept layout's own wedge is the one the steps below hold
+            }
         }
         pick_rank = Some(if cur_launch.is_some() && crate::keep::keep_current(&ca, &ba) { ca.rank() } else { ba.rank() });
         kept = Some((ca, ba));
@@ -1213,7 +1339,9 @@ pub fn search(
                 crate::staffing::RESTAFF_SECONDS
             };
             let full = full_launch(&town, &launch_best);
-            let r = crate::staffing::restaff_serial(&ctx, &best, &tiles, &base, &full, true, secs);
+            let r = crate::staffing::restaff_serial_kept(&ctx, &best, &tiles, &base, &full, true, secs, &|ln| {
+                pick_lock.as_ref().is_none_or(|k| wedge_holds(&ctx, &best, &tiles, ln, k))
+            });
             log(format!(
                 "staffing and order: score {:.1} -> {:.1} ({} rounds, {} candidates, {:.1} s)",
                 r.from, r.check, r.rounds, r.evals, r.seconds
@@ -1229,7 +1357,8 @@ pub fn search(
                     // own workers at the climbed order, unless the moved ones beat them on the same layout
                     let bare = Launch { staff: None, ..ln2.clone() };
                     let b0 = crate::keep::assess(&ctx, &best, &tiles, &base, &bare);
-                    if !better(&a2, &b0) {
+                    let holds = pick_lock.as_ref().is_none_or(|k| wedge_holds(&ctx, &best, &tiles, &bare, k));
+                    if holds && !better(&a2, &b0) {
                         log(format!("staffing guard: the save's workers stay ({} vs {})", b0.text(), a2.text()));
                         (ln2, a2) = (bare, b0);
                     }
@@ -1280,7 +1409,14 @@ pub fn search(
                         Some(opts.plan_seconds.unwrap_or(30.0))
                     },
                     abort: opts.abort.clone(),
-                    tune: tune_of(&ctx, &launch_best, false),
+                    tune: tune_of(&ctx, &launch_best, false).map(|mut t| {
+                        if pick_lock.as_ref().is_some_and(|k| !k.allows(&t.launch)) {
+                            t.launch = full_launch(&town, &launch_best);
+                        }
+                        t
+                    }),
+                    // the wedge lock holds in this stage too (the pick's own lock: the launch stays one of its launches)
+                    lock: pick_lock.clone(),
                     screen: screen_of(&ctx, so.screen_z),
                     repair: Some(repair_info(&ctx, &best)),
                     draw_every: crate::search::draw_every(&ctx),
@@ -1356,6 +1492,26 @@ pub fn search(
         );
         out.insert("staff".into(), json!(ctx.staff.borrow().iter().map(|(k, v)| (k.to_string(), Value::from(v.clone()))).collect::<Map<String, Value>>()));
         out.insert("launch".into(), serde_json::to_value(&full).unwrap());
+        if ctx.det() {
+            // WEDGE REPORT (8 Dec): the pick's own launch flown with its whole crew for WEDGE_REPORT_S seconds, so every
+            // result says whether its launch is one of its wedge lock's and when the crew is at top speed (the page's and
+            // the helper's log; -1: not within those seconds)
+            let each = crew_t100(&ctx, &best, &tiles, &full, WEDGE_REPORT_S, usize::MAX);
+            let at = each.iter().filter(|t| **t >= 0.0).count();
+            let all = if at == each.len() && at > 0 { each.iter().cloned().fold(0.0, f64::max) } else { -1.0 };
+            let in_lock = pick_lock.as_ref().is_some_and(|k| k.allows(&full));
+            let first = each.first().copied().unwrap_or(-1.0);
+            log(format!(
+                "wedge: lock {}, the pick's launch {} one of its launches; first worker at top speed in {first:.2} s, {at} of {} within {WEDGE_REPORT_S} s (the last at {all:.2} s)",
+                if pick_lock.is_some() { "on" } else { "off" },
+                if in_lock { "is" } else { "is not" },
+                each.len()
+            ));
+            out.insert(
+                "wedge".into(),
+                json!({"locked": pick_lock.is_some(), "launchLocked": in_lock, "limit": pick_lock.as_ref().map(|k| k.limit), "limitAll": pick_lock.as_ref().map(|k| k.limit_all), "first": first, "all": all, "crew": each.len(), "atTopSpeed": at, "each": each, "seconds": WEDGE_REPORT_S}),
+            );
+        }
         if so.staff_moves || full.staff.is_some() {
             let bm = crate::sim::stage_mask(&best, false);
             let (jobs, changes, crew) = crate::staffing::plan_json(&ctx, &best, &bm, &full);
@@ -1583,7 +1739,60 @@ mod mix_tests {
             let r = search(gd.clone(), town.clone(), None, &o, &mut |_| {}, &mut |_| {}).unwrap();
             let rk = r.result["rank"].as_array().unwrap();
             let got = (rk[0].as_u64().unwrap() as usize, rk[1].as_u64().unwrap() as usize, rk[2].as_f64().unwrap());
-            assert!(got <= a.rank(), "the search offered {got:?}, below the re-tuned current layout {:?}", a.rank());
+            if r.result["wedge"]["locked"] == json!(true) {
+                // under the wedge lock the current layout is weighed at its own wedge's launch only, never at a re-tuned
+                // one out of it (8 Dec): what the search offers is on a launch of its lock instead
+                assert_eq!(r.result["wedge"]["launchLocked"], json!(true), "a locked search offered a launch out of its wedge");
+            } else {
+                assert!(got <= a.rank(), "the search offered {got:?}, below the re-tuned current layout {:?}", a.rank());
+            }
+        }
+    }
+
+    /// WEDGE LOCK through the pick (8 Dec: his v0.2.60 search picked a launch out of any wedge). On a town with a Wishing
+    /// Well, searches of the helper's run (helper aim at a fixed frame time, staffing moves, as the page asks) of several
+    /// kinds each end on a launch of their wedge lock whose first worker reaches top speed within the lock's limit with
+    /// its crew flying, say so in their origin and report it ("wedge"); the run has no hand-aim seed.
+    #[test]
+    fn every_seed_ends_in_its_wedge() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let gp = root.join("web/app/src/data/gamedata.json");
+        let sp = root.join("data/fixtures/pro/apo-zarcos.json");
+        if !gp.exists() || !sp.exists() {
+            return;
+        }
+        let gd = Arc::new(GameData::from_json_str(&std::fs::read_to_string(gp).unwrap()).unwrap());
+        let town = Arc::new(Town::from_value(serde_json::from_str(&std::fs::read_to_string(&sp).unwrap()).unwrap()).unwrap());
+        let so = ScoreOpts {
+            aim: Some(AimMode::Scripted),
+            frame_dt: Some(0.03999999910593033),
+            goal: Some(crate::economy::Goal::Build),
+            site_min_bp: Some(8.0),
+            staff_moves: true,
+            ..Default::default()
+        };
+        let n = 16;
+        let ctx = ctx_for(gd.clone(), town.clone(), &so);
+        assert!(ctx.det());
+        let st = build_start(&ctx, &so.start_opts()).unwrap();
+        let seeds = crate::onesearch::seeds_for(n, true, crate::onesearch::facts(&ctx, &st.start, &st.tiles), None);
+        assert!(seeds.iter().all(|x| !x.hand), "a hand-aim seed in a helper-aim run");
+        // zoned, funnel, top block, pack, the save and the run's last seed
+        for k in [0usize, 2, 3, 5, 6, n - 1] {
+            let o = SearchOpts { score: so.clone(), seed: 1 + k as u32, iters: Some(60), plan_iters: Some(20), tune_launch: true, mix: Some(k), mix_base: Some(n), ..Default::default() };
+            let mut logs = Vec::new();
+            let r = search(gd.clone(), town.clone(), None, &o, &mut |_| {}, &mut |m| logs.push(m)).unwrap();
+            let origin = r.result["seedOrigin"].as_str().unwrap_or("").to_string();
+            let w = &r.result["wedge"];
+            eprintln!("search {k}: {origin}\n  wedge {w}");
+            assert!(origin.contains("wedge lock: on"), "search {k}: {origin}");
+            assert_eq!(w["locked"], json!(true), "search {k}: no lock on the pick ({origin})");
+            assert_eq!(w["launchLocked"], json!(true), "search {k}: the pick's launch is not one of its wedge's ({origin}; {logs:?})");
+            let (first, limit) = (w["first"].as_f64().unwrap(), w["limit"].as_f64().unwrap());
+            assert!(first >= 0.0 && first <= limit, "search {k}: first worker at top speed in {first} s (limit {limit}; {origin})");
+            let (all, limit_all) = (w["all"].as_f64().unwrap(), w["limitAll"].as_f64().unwrap());
+            assert_eq!(w["atTopSpeed"], w["crew"], "search {k}: not the whole crew at top speed ({w}; {origin})");
+            assert!(all >= 0.0 && all <= limit_all, "search {k}: the last of the crew at top speed at {all} s (limit {limit_all}; {origin})");
         }
     }
 

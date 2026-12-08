@@ -136,10 +136,10 @@ pub fn kinds(scripted: bool) -> Vec<(f64, Vec<Seed>)> {
 pub fn kinds_for(scripted: bool, facts: Facts) -> Vec<(f64, Vec<Seed>)> {
     use Kind::*;
     let s = |k| Seed { kind: k, hand: false, pocket: false };
-    let mut current = vec![s(Save)];
-    if scripted {
-        current.push(Seed { kind: Save, hand: true, pocket: false });
-    }
+    // No hand-aim seed in a helper-aim search (8 Dec, the maintainer: "why would we keep a hand aim in the helper?"): its slot
+    // goes to the next exact-aim seed by win rate (locked when the town has a wedge). A hand-aim search keeps its own list.
+    let _ = scripted;
+    let current = vec![s(Save)];
     let mut ks = vec![
         (134.0 / 277.0, vec![s(Zone(0)), s(Zone(1)), s(Zone(2)), s(Zone(3))]),
         (63.0 / 290.0, vec![s(Funnel(0)), s(Funnel(1))]),
@@ -218,6 +218,15 @@ pub fn ruins(k: Kind) -> bool {
     matches!(k, Kind::Zone(_) | Kind::Funnel(_) | Kind::TopFree(_) | Kind::WellFort(_) | Kind::Gap(_))
 }
 
+/// The names of the kinds that get ruin-and-recreate and block moves (ruins), for layout.py (bxp anneal's caps
+/// "ruin_kinds"): it passes them on and keeps no table of its own.
+pub fn ruin_kind_names() -> Vec<&'static str> {
+    ["pack", "cluster", "save", "random", "hub", "zone", "funnel", "topfree", "polish", "wellfort", "gap"]
+        .into_iter()
+        .filter(|n| Kind::named(n).is_some_and(ruins))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,10 +237,10 @@ mod tests {
         let s: Vec<Kind> = seeds(8, true).iter().map(|x| x.kind).collect();
         assert_eq!(s, vec![Zone(0), Zone(1), Funnel(0), TopFree(0), Zone(2), Pack(0), Save, Zone(3)]);
         let s16 = seeds(16, true);
-        assert_eq!(s16.iter().map(|x| x.kind).collect::<Vec<_>>()[8..], [Funnel(1), Zone(4), Pack(2), TopFree(1), Zone(5), Cluster(0), Zone(6), Save]);
-        assert!(s16[15].hand && !s16[6].hand);
-        assert_eq!(s16.iter().filter(|x| x.hand).count(), 1);
-        assert!(seeds(16, false).iter().all(|x| !x.hand));
+        assert_eq!(s16.iter().map(|x| x.kind).collect::<Vec<_>>()[8..15], [Funnel(1), Zone(4), Pack(2), TopFree(1), Zone(5), Cluster(0), Zone(6)]);
+        // no hand-aim seed in a helper-aim search (8 Dec): the list is the hand-aim search's, all exact aim
+        assert!(s16.iter().all(|x| !x.hand));
+        assert_eq!(s16.iter().map(|x| x.kind).collect::<Vec<_>>(), seeds(16, false).iter().map(|x| x.kind).collect::<Vec<_>>());
         assert_eq!(seeds(1, true).len(), 1);
         // the list for n is the start of the list for a larger n
         assert_eq!(seeds(40, true)[..23], seeds(23, true)[..]);

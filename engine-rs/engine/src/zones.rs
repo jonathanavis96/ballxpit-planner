@@ -823,16 +823,28 @@ pub struct WedgeLock {
     /// The search keeps only states whose first worker reaches top speed within this many seconds, its crew flying
     /// (layout::first_t100): POCKET_T100, or the locked start's own time + WEDGE_SLACK when that is longer.
     pub limit: f64,
+    /// ... and whose WHOLE crew is at top speed within this many seconds of the harvest's start (8 Dec: with the first
+    /// worker alone checked, a pick's first worker took 7.0 s and 1 of its 17 workers was at top speed in 20 s): every
+    /// worker within POCKET_T100 of its own launch (they launch LAUNCH_GAP apart), or the locked start's own time +
+    /// WEDGE_SLACK_ALL when that is longer.
+    pub limit_all: f64,
     /// what the lock holds, for the log
     pub what: String,
 }
 
 /// How much slower than the locked start the first worker may get (WedgeLock.limit).
 pub const WEDGE_SLACK: f64 = 0.25;
+/// How much later than on the locked start the last of the crew may be at top speed (WedgeLock.limit_all).
+pub const WEDGE_SLACK_ALL: f64 = 1.0;
+/// A start is locked only when its whole crew is at top speed within this many seconds for `n` workers: every worker
+/// within twice POCKET_T100 of its own launch. A wedge the crew only trickles out of is no wedge to hold.
+pub fn wedge_crew_max(n: usize) -> f64 {
+    crate::harvest::LAUNCH_GAP * (n.max(1) as f64 - 1.0) + 2.0 * POCKET_T100
+}
 
 impl WedgeLock {
     fn new(fixed: Vec<usize>, x0: f64, dx: f64, nx: usize, d0: f64, dd: f64, nd: usize) -> WedgeLock {
-        WedgeLock { fixed, x0, dx, nx, d0, dd, nd, ok: vec![false; nx * nd], limit: POCKET_T100, what: String::new() }
+        WedgeLock { fixed, x0, dx, nx, d0, dd, nd, ok: vec![false; nx * nd], limit: POCKET_T100, limit_all: POCKET_T100, what: String::new() }
     }
     fn cell(&self, l: &Launch) -> Option<usize> {
         let deg = crate::fdlibm::atan2(l.aim[1], l.aim[0]).to_degrees();
@@ -1039,30 +1051,45 @@ pub fn gap_lock(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch) -> Op
 /// a town with an unbought plot, the gap wedge (the start's own stretch, else the slot column filled by gap_fill). Returns
 /// (layout, launch, lock, what the start became, if it changed). None: no wedge to lock (the search runs as before).
 pub fn lock_any(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch) -> Option<(Vec<Bld>, Launch, WedgeLock, Option<String>)> {
-    let (l2, ln, mut k, what) = lock_any_raw(ctx, l, tiles, launch)?;
-    // the limit from the locked start, its whole crew flying; a wedge the crew does not leave at top speed is no lock
-    let t0 = crate::layout::first_t100(ctx, &l2, tiles, &ln, 20.0);
-    if t0 < 0.0 {
-        return None;
-    }
-    k.limit = POCKET_T100.max(t0 + WEDGE_SLACK);
-    k.what += &format!("; first worker at top speed in {t0:.2} s with its crew (kept within {:.2} s)", k.limit);
-    Some((l2, ln, k, what))
-}
-
-fn lock_any_raw(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch) -> Option<(Vec<Bld>, Launch, WedgeLock, Option<String>)> {
     if !ctx.det() {
         return None;
     }
     let gd = &*ctx.gd;
     if wedge_building(gd, l).is_some() {
-        if let Some((k, ln)) = wedge_lock(ctx, l, tiles, launch) {
-            return Some((l.to_vec(), ln, k, None));
+        // the start's own wedge when its whole crew leaves it at top speed, else the wedge pocket start's
+        if let Some(c) = wedge_lock(ctx, l, tiles, launch).and_then(|(k, ln)| lock_checked(ctx, tiles, (l.to_vec(), ln, k, None))) {
+            return Some(c);
         }
         let (l2, ln2, w) = pocket_start(ctx, l, tiles, launch, 0)?;
         let (k, ln) = wedge_lock(ctx, &l2, tiles, &ln2)?;
-        return Some((l2, ln, k, Some(w)));
+        return lock_checked(ctx, tiles, (l2, ln, k, Some(w)));
     }
+    lock_checked(ctx, tiles, gap_lock_any(ctx, l, tiles, launch)?)
+}
+
+/// A lock's limits from its start, the whole crew flying 20 s from the lock's launch: None unless the first worker AND
+/// the whole crew (within wedge_crew_max) are at top speed. A wedge the crew does not leave at top speed is no lock.
+fn lock_checked(ctx: &ScoreCtx, tiles: &Tiles, c: (Vec<Bld>, Launch, WedgeLock, Option<String>)) -> Option<(Vec<Bld>, Launch, WedgeLock, Option<String>)> {
+    let (l2, ln, mut k, what) = c;
+    let each = crate::layout::crew_t100(ctx, &l2, tiles, &ln, 20.0, usize::MAX);
+    let t0 = each.first().copied().unwrap_or(-1.0);
+    let all = each.iter().cloned().fold(0.0, f64::max);
+    if t0 < 0.0 || each.iter().any(|t| *t < 0.0) || all > wedge_crew_max(each.len()) {
+        return None;
+    }
+    k.limit = POCKET_T100.max(t0 + WEDGE_SLACK);
+    k.limit_all = (crate::harvest::LAUNCH_GAP * (each.len() as f64 - 1.0) + POCKET_T100).max(all + WEDGE_SLACK_ALL);
+    k.what += &format!(
+        "; first worker at top speed in {t0:.2} s with its crew (kept within {:.2} s), all {} by {all:.2} s (kept within {:.2} s)",
+        k.limit,
+        each.len(),
+        k.limit_all
+    );
+    Some((l2, ln, k, what))
+}
+
+/// The gap wedge of a town without a Wishing Well (lock_any): the start's own stretch, else the slot column filled.
+fn gap_lock_any(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch) -> Option<(Vec<Bld>, Launch, WedgeLock, Option<String>)> {
     if let Some((k, ln)) = gap_lock(ctx, l, tiles, launch) {
         if k.fixed.len() >= 6 {
             return Some((l.to_vec(), ln, k, None));
@@ -2100,6 +2127,7 @@ mod tests {
             eprintln!("  after the search ({} moves undone for the wedge): first worker at top speed in {:.2} s, {at} of {} workers by {:.2} s",
                 r.wedge_rejected, each[0], each.len(), each.iter().cloned().fold(0.0, f64::max));
             assert!(each[0] >= 0.0 && each[0] <= k.limit, "{save}: the wedge broke ({} s, limit {})", each[0], k.limit);
+            assert!(at == each.len() && each.iter().all(|t| *t <= k.limit_all), "{save}: the crew no longer leaves the wedge at top speed ({each:?}, limit {})", k.limit_all);
             let moved = r.layout.iter().zip(&l).filter(|(a, b)| (a.x, a.y, a.rot) != (b.x, b.y, b.rot)).count();
             eprintln!("  {} buildings moved, score {:.0}, launch x {:.3} at {:.1} degrees", moved, r.score, r.launch.as_ref().unwrap().x,
                 crate::fdlibm::atan2(r.launch.as_ref().unwrap().aim[1], r.launch.as_ref().unwrap().aim[0]).to_degrees());

@@ -27,6 +27,25 @@ def _num(v):
     return round(v, 1) if isinstance(v, float) else v
 
 
+def _wedge(r):
+    """A result's wedge report from the engine (layout::search "wedge"), short: the wedge lock on, the pick's launch one of
+    its launches, the first worker and the whole crew at top speed (seconds; -1: not within the 20 s flown)."""
+    w = r.get("wedge")
+    if not isinstance(w, dict):
+        return None
+    le = r.get("launchExact") or {}
+    return {"locked": w.get("locked"), "in": w.get("launchLocked"), "first": _num2(w.get("first")), "all": _num2(w.get("all")),
+            "at": w.get("atTopSpeed"), "crew": w.get("crew"), "x": _num3(le.get("x_world")), "deg": _num(le.get("angle_deg"))}
+
+
+def _num2(v):
+    return round(v, 2) if isinstance(v, float) else v
+
+
+def _num3(v):
+    return round(v, 3) if isinstance(v, float) else v
+
+
 def pick_index(results, by_total=False):
     """nearTie.ts pickIndex over the seeds' results (None for a seed without one): build first, unlock first, then the
     check (rank[2], smaller is better); among acceptable bests within TIE_SHARE of the best, the best nextMean. None when
@@ -92,14 +111,14 @@ def entry(town, runs, seeds, started, stopped=False, now=None):
         sc = r.get("score") if isinstance(r.get("score"), dict) else {}
         rows.append({"seed": (o or {}).get("seed"), "from": r.get("seedOrigin"), "rank": r.get("rank"),
                      "total": _num(sc.get("total")), "next": _num(r.get("nextMean")), "kept": r.get("keptCurrent"),
-                     "iters": r.get("iters")})
+                     "iters": r.get("iters"), "wedge": _wedge(r)})
     e["seeds"] = rows
     if k is not None:
         r = results[k] or {}
         le = r.get("launchExact") or {}
         ln = r.get("launch") or {}
         e["pick"] = {"seed": rows[k].get("seed"), "from": r.get("seedOrigin"), "rank": r.get("rank"),
-                     "kept": r.get("keptCurrent"), "assess": r.get("assess"),
+                     "kept": r.get("keptCurrent"), "assess": r.get("assess"), "wedge": _wedge(r),
                      "launch": {"x": le.get("x_world", ln.get("x")), "aim": le.get("aim", ln.get("aim")),
                                 "order": ln.get("order")},
                      "moves": moves_of(town, r), "planned": r.get("planned") or [], "staffing": r.get("staffing")}

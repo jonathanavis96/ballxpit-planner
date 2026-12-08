@@ -65,7 +65,7 @@ pub trait Scorer {
     }
     /// WEDGE LOCK: when the first worker of `launch` reaches top speed on l, within `secs` (-1: not within them)
     /// (layout::first_t100). None: this scorer has no context to fly it (the lock's check is then off).
-    fn wedge_t100(&mut self, _l: &[Bld], _launch: &Launch, _secs: f64) -> Option<f64> {
+    fn wedge_t100(&mut self, _l: &[Bld], _launch: &Launch, _secs: f64) -> Option<(f64, f64)> {
         None
     }
     /// The path-aware moves' view of l's one exact run (sim::path_info). None: this scorer has none.
@@ -434,6 +434,12 @@ pub fn partners(gd: &GameData, bi: usize, l: &[Bld]) -> Vec<usize> {
     out
 }
 
+/// WEDGE LOCK: on l, `launch` no longer gets the first worker (within the lock's limit) or the whole crew (within its
+/// limit_all) to top speed. false when the scorer cannot fly it (the check is then off).
+fn wedge_out(scorer: &mut dyn Scorer, l: &[Bld], launch: &Launch, k: &crate::zones::WedgeLock) -> bool {
+    scorer.wedge_t100(l, launch, k.limit_all + 0.01).is_some_and(|(first, all)| !(0.0..=k.limit).contains(&first) || !(0.0..=k.limit_all).contains(&all))
+}
+
 /// Milliseconds on a monotonic clock (performance.now / Date.now in WebAssembly).
 pub fn now_ms() -> f64 {
     #[cfg(target_arch = "wasm32")]
@@ -781,7 +787,7 @@ pub fn anneal<'s>(
     };
     if let Some(fm) = &fort {
         let f = fm.fort;
-        if fm.start > 0 && !covers(&cur, f) {
+        if fm.start > 0 && !locked(f) && !covers(&cur, f) {
             let mut spots = fort_spots(&cur, &owner, &mut mask, f);
             let n = fsites.len().max(1) as f64;
             let sx = fsites.iter().map(|&s| cur[s].x as f64).sum::<f64>() / n;
@@ -824,7 +830,13 @@ pub fn anneal<'s>(
                 }
                 // the guard (pocket_guard): a spot that traps a worker is no start, since the walk (and one-run scoring's
                 // epoch incumbent) would begin from it; the start stays where it was
-                if s > cur_s && scorer.traps(&cur, launch.as_ref()) {
+                // ... and under the WEDGE LOCK a spot after which the first worker no longer reaches top speed in time
+                let unwedged = s > cur_s
+                    && lock.as_ref().zip(launch.as_ref()).is_some_and(|(k, ln)| wedge_out(scorer.as_mut(), &cur, ln, k));
+                if unwedged {
+                    wedge_rejected += 1;
+                }
+                if s > cur_s && (unwedged || scorer.traps(&cur, launch.as_ref())) {
                     put(&mut cur, &mut owner, &mut cm, home);
                     scorer.update(&cur, &[f]);
                 } else if s > cur_s {
@@ -1025,7 +1037,16 @@ pub fn anneal<'s>(
         // a staffing move (staffing.rs), from its own stream, before the trial of this iteration and in addition to it; it
         // changes who works the Gold Mines, never the launch x or aim
         if let Some((Some(sm), Some(cl))) = tune.as_ref().map(|t| (t.staff.as_ref(), launch.clone())) {
-            if let Some(nl) = sm.mv(&mut srnd, &cl) {
+            // WEDGE LOCK: a staffing move changes who flies; one after which the first worker no longer reaches top speed in
+            // time is not tried (8 Dec: only launch and building moves were checked)
+            let nl = sm.mv(&mut srnd, &cl).filter(|nl| {
+                let out = lock.as_ref().is_some_and(|k| wedge_out(scorer.as_mut(), &cur, nl, k));
+                if out {
+                    wedge_rejected += 1;
+                }
+                !out
+            });
+            if let Some(nl) = nl {
                 n_staff[0] += 1;
                 launch = Some(nl.clone());
                 scorer.set_launch(&nl);
@@ -1058,7 +1079,7 @@ pub fn anneal<'s>(
                 continue;
             }
             // the wedge on the layout as it now stands: the first worker still at top speed in time
-            if lock.as_ref().is_some_and(|k| scorer.wedge_t100(&cur, &nl, k.limit + 0.01).is_some_and(|t| !(0.0..=k.limit).contains(&t))) {
+            if lock.as_ref().is_some_and(|k| wedge_out(scorer.as_mut(), &cur, &nl, k)) {
                 wedge_rejected += 1;
                 continue;
             }
@@ -1548,7 +1569,7 @@ pub fn anneal<'s>(
         // WEDGE LOCK: a building move after which the first worker no longer reaches top speed in time is undone
         if lock.is_some() {
             if let Some(ln) = launch.as_ref() {
-                if lock.as_ref().is_some_and(|k| scorer.wedge_t100(&cur, ln, k.limit + 0.01).is_some_and(|t| !(0.0..=k.limit).contains(&t))) {
+                if lock.as_ref().is_some_and(|k| wedge_out(scorer.as_mut(), &cur, ln, k)) {
                     wedge_rejected += 1;
                     for &k in &moved {
                         lift(&mut owner, &cm, k);

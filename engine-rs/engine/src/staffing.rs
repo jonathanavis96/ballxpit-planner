@@ -403,15 +403,47 @@ pub fn restaff(
 
 /// `restaff` on one thread with `ctx` as its judge (the website's search, one search per core).
 pub fn restaff_serial(ctx: &ScoreCtx, start: &[Bld], tiles: &crate::geometry::Tiles, base: &[Bld], launch: &Launch, staffing: bool, seconds: f64) -> Restaff {
+    restaff_serial_kept(ctx, start, tiles, base, launch, staffing, seconds, &|_| true)
+}
+
+/// restaff_serial that only climbs to launches `keep` allows (the WEDGE LOCK, layout::wedge_holds: a staffing or an order
+/// after which the first worker no longer reaches top speed in the wedge is no candidate; a change of either changes who
+/// flies and when).
+#[allow(clippy::too_many_arguments)]
+pub fn restaff_serial_kept(
+    ctx: &ScoreCtx,
+    start: &[Bld],
+    tiles: &crate::geometry::Tiles,
+    base: &[Bld],
+    launch: &Launch,
+    staffing: bool,
+    seconds: f64,
+    keep: &dyn Fn(&Launch) -> bool,
+) -> Restaff {
     let t0 = crate::search::now_ms();
+    let mut first = true;
+    // the best score the climb can stand on so far: its start's, then each kept candidate's. `keep` (a flight) is asked
+    // only of a candidate that scores above it: one that does not can never be the climb's next step.
+    let mut floor = f64::NEG_INFINITY;
     let mut eval = |cands: &[Launch]| -> Vec<f64> {
+        // (the first call is the launch the climb starts from: scored as it is)
+        let own = std::mem::replace(&mut first, false);
         cands
             .iter()
             .map(|ln| {
                 if (crate::search::now_ms() - t0) / 1000.0 > seconds {
                     return f64::NAN;
                 }
-                crate::score::total_score(ctx, start, tiles, base, ln).0
+                let s = crate::score::total_score(ctx, start, tiles, base, ln).0;
+                if own {
+                    floor = s;
+                } else if s > floor {
+                    if !keep(ln) {
+                        return f64::NEG_INFINITY;
+                    }
+                    floor = s;
+                }
+                s
             })
             .collect()
     };

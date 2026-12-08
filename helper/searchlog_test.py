@@ -61,7 +61,10 @@ class OneCappedFile(unittest.TestCase):
     def test_entry_of_a_real_shape(self):
         town = {"buildings": [{"id": 309, "x": 27, "y": 0, "rotation": 1}]}
         runs = [{"seed": 1, "aim": "scripted", "launchSecs": 180.0}, {"seed": 2}]
-        seeds = [{"result": dict(res(519299.5), seedOrigin="current layout", keptCurrent=True,
+        wedge = {"locked": True, "launchLocked": True, "limit": 5.0, "first": 1.0399999767541885, "all": 6.239999860525131,
+                 "crew": 17, "atTopSpeed": 17, "each": [1.04], "seconds": 20.0}
+        seeds = [{"result": dict(res(519299.5), seedOrigin="current layout", keptCurrent=True, wedge=wedge,
+                                 launchExact={"x_world": -0.16875000000000007, "angle_deg": 90.0},
                                  layout={"309": {"x": 27, "y": 0, "rot": 1}}), "current_rank": [0, 0, -519299.5]},
                  {"result": dict(res(419850.2), seedOrigin="zoned", keptCurrent=False,
                                  layout={"309": {"x": 31, "y": 0, "rot": 0}})}]
@@ -71,6 +74,11 @@ class OneCappedFile(unittest.TestCase):
         self.assertEqual(e["current"], [0, 0, -519299.5])
         self.assertEqual(e["seeds"][1]["from"], "zoned")
         self.assertEqual(e["opts"], {"aim": "scripted", "launchSecs": 180.0})
+        # the engine's wedge report, per seed and on the pick (an engine without it: None)
+        short = {"locked": True, "in": True, "first": 1.04, "all": 6.24, "at": 17, "crew": 17, "x": -0.169, "deg": 90.0}
+        self.assertEqual(e["seeds"][0]["wedge"], short)
+        self.assertEqual(e["pick"]["wedge"], short)
+        self.assertIsNone(e["seeds"][1]["wedge"])
 
 
 if __name__ == "__main__":

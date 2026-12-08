@@ -1283,7 +1283,8 @@ fn cmd_launch_only(args: &[String]) -> i32 {
     0
 }
 
-/// `bxp pocketscan --save S [--layout PLAN] --x0 A --x1 B [--xstep T] [--d0 20 --d1 160 --dstep 0.1] [--secs 8] [--crew 1]`:
+/// `bxp pocketscan --save S [--layout PLAN] --x0 A --x1 B [--xstep T] [--d0 20 --d1 160 --dstep 0.1] [--secs 8] [--crew 1]
+/// [--launch-secs S]` (`--lock`: the save's wedge lock and its launch flown; `--at-launch`: the given launch flown):
 /// layout::pocket_scan over launch x from tile A to tile B (tiles, as the plan's x_tile; step T tiles) and the aims; one
 /// JSON line: {"rows": [[x world, deg, legal, t100, t100 all, bounces, speed, build points, top hits, each worker's
 /// t100 (crew > 1), units taken], ...]} (layout::pocket_scan). notes/wedge-pocket.md.
@@ -1291,7 +1292,11 @@ fn cmd_pocketscan(args: &[String]) -> i32 {
     let gd = game_data();
     let (town, _) = load_town(args);
     let o = score_opts(args, &town);
-    let ctx = lay::ctx_for(gd, town, &o);
+    let mut ctx = lay::ctx_for(gd, town, &o);
+    // --launch-secs S: fly at the stock of the harvest S seconds after the save (the search's launchSecs), not the save's
+    if let Some(s) = opt(args, "--launch-secs").and_then(|v| v.parse::<f64>().ok()) {
+        bxp_engine::towntick::set_launch_secs(&mut ctx, s, 0.0, true);
+    }
     let b = lay::layout_blds(&ctx, plan_layout(args).as_ref(), &o).unwrap();
     let launch = ctx.launch.clone();
     let f = |k: &str, d: f64| opt(args, k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(d);
@@ -1309,7 +1314,7 @@ fn cmd_pocketscan(args: &[String]) -> i32 {
             Some((l2, ln, k, changed)) => {
                 let each = lay::crew_t100(&ctx, &l2, &b.tiles, &ln, f("--secs", 20.0), usize::MAX);
                 let deg = bxp_engine::fdlibm::atan2(ln.aim[1], ln.aim[0]).to_degrees();
-                println!("{}", serde_json::json!({"lock": k.what, "start": changed, "fixed": k.fixed.len(), "limit": k.limit,
+                println!("{}", serde_json::json!({"lock": k.what, "start": changed, "fixed": k.fixed.len(), "limit": k.limit, "limit_all": k.limit_all,
                     "launches": k.count(), "launch": {"x": ln.x, "aim": ln.aim, "deg": deg}, "each": each}));
             }
             None => println!("{}", serde_json::json!({"lock": null})),

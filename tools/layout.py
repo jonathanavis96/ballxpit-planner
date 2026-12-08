@@ -1460,9 +1460,6 @@ HUB_SEEDS = {}
 # one block; variant k for the k-th; caps zone_seeds). main() adds --zone-seeds N of them after the usual seeds (branch
 # zones2, 3 Dec: replacing the save seeds lost two towns; notes/search-research-zones.md).
 ZONE_SEEDS = {}
-# the named kinds engine-rs builds in zones.rs (ruin-and-recreate and block moves, an extra thread each): zoned, funnel,
-# top block, and (7 Dec) the Well + Fortress start and the gap start (onesearch.rs ruins())
-RUIN_KINDS = ("zone", "funnel", "topfree", "wellfort", "gap")
 # Ruin-and-recreate moves in the engine-rs search (zones.rs ruin_move / block_move; caps ruin): the share of the zoned
 # seeds' trial moves that lift every building touching a random rectangle and put them back by role, and the share
 # that move a group of inert buildings as one piece (the other seeds never: their search stays the old mix's).
@@ -1988,7 +1985,7 @@ def _run_searches_rust(start, tiles, base, launch, seconds, seeds, jobs, iters, 
             spec["variant"] = SEED_LIST["variant"][s]
         if aims.get(s):
             spec["opts"] = {"aim": aims[s]}
-        if ruin and s in named and named[s] in RUIN_KINDS:
+        if ruin and s in named and named[s] in rust_caps().get("ruin_kinds", ()):
             spec.setdefault("opts", {}).update(ruin)
         if s in POLISH_SEEDS and rust_caps().get("seed_temp") and not strat:
             spec.setdefault("opts", {}).update(t0=POLISH_SEEDS[s][0], t1=POLISH_SEEDS[s][1])
@@ -2006,7 +2003,7 @@ def _run_searches_rust(start, tiles, base, launch, seconds, seeds, jobs, iters, 
             spec.setdefault("opts", {}).update(SEED_OPTS[s])
         req["seeds"].append(spec)
     # the zoned and polish seeds are extra seeds: a thread each on top of --jobs, so a timed search keeps its wall time
-    n = min(max(1, jobs) + sum(1 for s in seeds if named.get(s) in RUIN_KINDS or s in POLISH_SEEDS or s in SAVE_EXTRA),
+    n = min(max(1, jobs) + sum(1 for s in seeds if named.get(s) in rust_caps().get("ruin_kinds", ()) or s in POLISH_SEEDS or s in SAVE_EXTRA),
             len(seeds))
     req["jobs"] = n  # bxp sizes its thread pool from the request (review, 3 Dec: the extra threads never reached it)
     budget = f"{iters} moves" if iters else f"{seconds:.0f}s"
@@ -5983,9 +5980,6 @@ def main():
         # (auto goes by the budget asked for, a.seconds: the search's own share is some seconds less)
         preset = rounds_preset(a.seconds, a.iters or None, seeds, rebuild, aims) if known else None
         if preset:
-            # the rounds keep their own pocket plan (ROUND_PLAN: two of eight round-2 seeds); the list's pocket seeds were
-            # measured on one-round searches only (notes/search-starts-7dec.md)
-            POCKET["seeds"].clear()
             seeds, results = run_rounds(preset, start, tiles, base, launch, search_s, seeds, rebuild, a.iters or None, starts,
                                         aims, mix, pick_slack=slack or None, pick_jobs=a.pick_jobs or None)
         else:
