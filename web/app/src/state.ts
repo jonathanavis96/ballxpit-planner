@@ -9,9 +9,9 @@ import { localNetworkState, offlineMessage, type LocalNetworkState } from './lib
 import { FAST_HZ, fixedFrameDt, measureRefreshRate, snapRate } from './lib/framerate';
 import { evaluateOnce } from './lib/replay';
 import { launchSecsOf } from './engine/launchAt';
-import { staffingChanges, staffPlanKeys } from './lib/staffing';
+import { hutChanges, hutPlanKeys, staffingChanges, staffPlanKeys } from './lib/staffing';
 import { foundKeeper, forgetFound, storedFound, type StoredFound } from './lib/foundStore';
-import { KEEP_BEST, staffPlanOf } from './engine/types';
+import { hutPlanOf, KEEP_BEST, staffPlanOf } from './engine/types';
 import { createSaveWatch, sameBuildings, startSaveWatch, type WatchSource } from './lib/saveWatch';
 import type { SaveHandle } from './lib/savePicker';
 import { checkSiteVersion } from './lib/siteVersion';
@@ -228,7 +228,7 @@ export const launchWritten = () => !!original.value || !!readyHelper.value;
  *  brought them (state.tuned), so the editor scores it as the search did. */
 export const scoreOpts = () => {
   const t = tuned.value;
-  return { ...searchScoreOpts(), ...(t ? { launch: t.launch, ...(t.staff ? { staff: t.staff } : {}), ...(t.staffing ? { staffing: t.staffing } : {}) } : {}) };
+  return { ...searchScoreOpts(), ...(t ? { launch: t.launch, ...(t.staff ? { staff: t.staff } : {}), ...(t.staffing ? { staffing: t.staffing } : {}), ...(t.hutAim ? { hutAim: t.hutAim } : {}) } : {}) };
 };
 async function refreshEcon() {
   if (!map.value) return;
@@ -293,7 +293,7 @@ export function proposalLaunch(p: SearchResult): TunedLaunch | null {
   const launchExact = p.evaluation.sim?.launchExact ?? p.launchExact;
   const staff = p.evaluation.sim?.staff;
   return { launch, ...(launchExact ? { launchExact } : {}), ...(staff && Object.keys(staff).length ? { staff } : {}),
-    ...staffPlanOf(p.staffing ? p : p.evaluation.sim) };
+    ...staffPlanOf(p.staffing ? p : p.evaluation.sim), ...hutPlanOf(p) };
 }
 
 /** The rate the search scores at right now (simFps): the Fast harvest's 25 Hz, the exact rate the helper fixes, or the
@@ -379,14 +379,15 @@ export const keptFound = computed<StoredFound | null>(() => {
     return q && q.x === p.x && q.y === p.y && (q.rot - p.rot) % 4 === 0;
   });
   // a kept layout that moves nothing may still change who works where
-  return same && (!f.staffingChanges?.length || tuned.value?.staffing) && f.planned.length === planned.value.length ? null : f;
+  // (and may only turn a Gatherer's Hut)
+  return same && (!f.staffingChanges?.length || tuned.value?.staffing) && (!hutChanges(town.value, f).length || tuned.value?.hutAim) && f.planned.length === planned.value.length ? null : f;
 });
 let showSeq = 0;
 /** Make the kept layout the proposal again: scored now, at the launch and settings it was found with. */
 export async function showKeptFound(f: StoredFound): Promise<void> {
   const gen = original.value, seq = ++showSeq;
   const l = { ...layout.value, ...f.layout };
-  const evaluation = await engine.evaluate(l, f.planned, { ...searchScoreOpts(), aim: f.aim ?? aimMode.value, launch: f.launch, staff: f.staff, ...(f.staffing ? { staffing: f.staffing } : {}) });
+  const evaluation = await engine.evaluate(l, f.planned, { ...searchScoreOpts(), aim: f.aim ?? aimMode.value, launch: f.launch, staff: f.staff, ...(f.staffing ? { staffing: f.staffing } : {}), ...(f.hutAim ? { hutAim: f.hutAim } : {}) });
   // another save, a search, Forget it or another proposal came first: it is not shown over them
   if (original.value !== gen || seq !== showSeq || searching.value || proposal.value || demo.value || storedFound.value?.at !== f.at) return;
   showResult({ layout: f.layout, planned: f.planned, evaluation, iters: f.iters, movesPerSec: 0, launch: f.launch, ...staffPlanOf(f), ...(f.stopped ? { stopped: true } : {}) });
@@ -505,7 +506,7 @@ async function rescoreProposal() {
   const t = proposalLaunch(p), gen = original.value;
   try {
     const evaluation = await engine.evaluate({ ...layout.value, ...p.layout }, p.planned, { ...searchScoreOpts(),
-      ...(t ? { launch: t.launch, ...(t.staff ? { staff: t.staff } : {}), ...(t.staffing ? { staffing: t.staffing } : {}) } : {}) });
+      ...(t ? { launch: t.launch, ...(t.staff ? { staff: t.staff } : {}), ...(t.staffing ? { staffing: t.staffing } : {}), ...(t.hutAim ? { hutAim: t.hutAim } : {}) } : {}) });
     if (original.value !== gen) return;
     const q = { ...p, evaluation };
     batch(() => {
@@ -547,13 +548,14 @@ export function currentPlan(): Plan {
   const tl = tuned.value;
   return {
     // the launch to harvest from, as layout.py writes it into a plan (launch, launch_exact, staff, staffing,
-    // staffing_changes, crew): the helper writes the worker order and who works where; the browser's own save writer
+    // staffing_changes, crew, hut_aim): the helper writes the worker order and who works where; the browser's own save writer
     // reads only `final`
     ...(tl ? {
       launch: { x_world: tl.launch.x, aim: tl.launch.aim, ...(tl.launch.order ? { order: tl.launch.order } : {}) },
       ...(tl.launchExact ? { launch_exact: tl.launchExact } : {}),
       ...(tl.staff ? { staff: tl.staff } : {}),
       ...staffPlanKeys(town.value, tl),
+      ...hutPlanKeys(tl),
     } : {}),
     final: [
       ...Object.entries(layout.value).map(([id, p]) => ({ id: Number(id), type: t.get(Number(id)), pos: [p.x, p.y, p.rot] as [number, number, number] })),

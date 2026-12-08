@@ -8,7 +8,7 @@ import { AimDial } from './AimDial';
 import { BuildingIcon } from './Icon';
 import { Portrait } from './Portrait';
 import { WorkersPanel } from './Workers';
-import { hasStaffing } from '../lib/staffing';
+import { hasStaffing, hutChanges, hutLine } from '../lib/staffing';
 import { launchWritten, planned, playMode, town, tuned, clearTunedLaunch, type TunedLaunch } from '../state';
 
 const TILE = 1.125;
@@ -37,6 +37,7 @@ export function LaunchPanel({ ev, launch, canReset = false, children }: { ev: Ev
   const cannot = playMode.value === 'auto' ? null : outOfReach(li.x_world, li.angle_deg, written);
   const spot = playMode.value === 'auto' ? null : writtenSpot(li.x_world, written);
   const staffed = hasStaffing(t);
+  const hutNote = hutLine(hutChanges(tw, t));
   // a built mine's worker and the order are the Workers panel's when the search chose them
   const mines = goldMineStaff(tw, planned.value, t.staff ?? ev?.sim?.staff).filter((x) => !staffed || x.planned);
   return (
@@ -56,6 +57,7 @@ export function LaunchPanel({ ev, launch, canReset = false, children }: { ev: Ev
         </ol>
       ) : null}
       {mines.length ? <ul class="launch-staff">{mines.map((m) => <li key={m.id}><BuildingIcon type="kGoldMine" size={18} /> {mineLine(m)}</li>)}</ul> : null}
+      {hutNote ? <p class="hint" role="note">{hutNote}</p> : null}
       {canReset ? <button type="button" class="btn btn-s" onClick={clearTunedLaunch}>Score at the save's launch instead</button> : null}
     </section>
     <WorkersPanel plan={t} order={li.order} />

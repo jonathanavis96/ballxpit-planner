@@ -1,7 +1,8 @@
 // The best layout of the last search, in the browser's storage under the save it was found for. A search's result lived
 // only in the page: a tab that froze or was closed before "Use this layout" lost it (4 Dec, a player's 120 s search).
 import { signal, type Signal } from '@preact/signals';
-import { staffPlanOf, type AimMode, type Layout, type PlannedBuilding, type SearchOpts, type SearchProgress, type SearchResult, type StaffPlan, type WorldLaunch } from '../engine/types';
+import { hutPlanOf, staffPlanOf, type AimMode, type Layout, type PlannedBuilding, type SearchOpts, type SearchProgress, type SearchResult, type StaffPlan, type WorldLaunch } from '../engine/types';
+import { hutChanges } from './staffing';
 
 export interface StoredFound extends StaffPlan {
   /** SHA-1 of the save's bytes */
@@ -70,11 +71,11 @@ export function foundKeeper(sha1: Signal<string | null>, opts: Pick<SearchOpts, 
     },
     result(r: SearchResult) {
       // nothing moved, nothing placed and nobody changes work: nothing to keep
-      if (!r.evaluation.relations?.moved?.length && !r.planned.length && !r.staffingChanges?.length) {
+      if (!r.evaluation.relations?.moved?.length && !r.planned.length && !r.staffingChanges?.length && !hutChanges(null, r).length) {
         if (mine) write(before);
         return;
       }
-      put({ layout: r.layout, planned: r.planned, launch: r.evaluation.sim?.launch ?? r.launch, staff: r.evaluation.sim?.staff, ...staffPlanOf(r.staffing ? r : r.evaluation.sim), iters: r.iters, ended: true, ...(r.stopped ? { stopped: true } : {}) });
+      put({ layout: r.layout, planned: r.planned, launch: r.evaluation.sim?.launch ?? r.launch, staff: r.evaluation.sim?.staff, ...staffPlanOf(r.staffing ? r : r.evaluation.sim), ...hutPlanOf(r), iters: r.iters, ended: true, ...(r.stopped ? { stopped: true } : {}) });
     },
   };
 }

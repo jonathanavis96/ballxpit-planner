@@ -1,6 +1,6 @@
 // Who works where and the launch order, as the layout search chose them: what a search result carries, what the plan sent
 // to the helper says (layout.py's keys), and the rows the page shows. The helper writes both into the save.
-import type { PlannedBuilding, StaffingChange, StaffPlan, Town, WorldLaunch } from '../engine/types';
+import type { HutAim, PlannedBuilding, StaffingChange, StaffPlan, Town, WorldLaunch } from '../engine/types';
 import { bdef } from './appdata';
 import { charName } from './staff';
 
@@ -68,4 +68,50 @@ export function changeWords(moves: number, workers: number): string {
   if (moves || !workers) out.push(moves === 1 ? '1 building moves' : `${moves} buildings move`);
   if (workers) out.push(workers === 1 ? '1 building changes worker' : `${workers} buildings change worker`);
   return out.join(', ');
+}
+
+// ---- the Gatherer's Hut's direction (a search's `hutAim`: scored at it, and the helper writes it as LauncherAimDir) ----
+
+export const hasHutAim = (o: Pick<StaffPlan, 'hutAim'> | null | undefined) => !!o?.hutAim && Object.keys(o.hutAim).length > 0;
+
+/** What the plan sent to the helper says about the huts' directions ({id: degrees}): nothing when the layout has none. */
+export function hutPlanKeys(o: Pick<StaffPlan, 'hutAim'> | null | undefined): { hut_aim?: HutAim } {
+  return hasHutAim(o) ? { hut_aim: o!.hutAim! } : {};
+}
+
+/** A direction in the save is the same as the plan's within this many degrees (the writer keeps the save's own bytes within 1e-6). */
+const SAME_DEG = 1e-4;
+
+/** The direction the save holds for a building (degrees, from its LauncherAimDir vector), null when it holds none ((0, 0)). */
+export function savedHutDir(town: Town | null, id: number): number | null {
+  const a = town?.buildings.find((b) => b.id === id)?.launcher_aim as unknown;
+  const v = Array.isArray(a) ? a : (a as { $items?: unknown } | null | undefined)?.$items;
+  if (!Array.isArray(v) || v.length < 2 || typeof v[0] !== 'number' || typeof v[1] !== 'number') return null;
+  return v[0] || v[1] ? (Math.atan2(v[1], v[0]) * 180) / Math.PI : null;
+}
+
+export interface HutRow { id: number; from: number | null; to: number; changed: boolean }
+
+/** The huts whose direction the plan changes, read from the save as it is now when it is open (so none once written),
+ *  else from the search's own choice (`hutChoice`). A hut not in the save yet is not written. */
+export function hutChanges(town: Town | null, plan: Pick<StaffPlan, 'hutAim' | 'hutChoice'> | null | undefined): HutRow[] {
+  if (!hasHutAim(plan)) return [];
+  const rows: HutRow[] = [];
+  for (const [k, to] of Object.entries(plan!.hutAim!)) {
+    const id = Number(k);
+    if (town && !town.buildings.some((b) => b.id === id)) continue;
+    const from = town ? savedHutDir(town, id) : plan!.hutChoice?.find((c) => c.id === id)?.from ?? null;
+    if (from === null || Math.abs(from - to) > SAME_DEG) rows.push({ id, from, to, changed: true });
+  }
+  return rows.sort((a, b) => a.id - b.id);
+}
+
+const deg1 = (d: number) => `${d.toFixed(1)}\u00b0`;
+
+/** One plain line per hut whose direction changes (null: none does). */
+export function hutLine(rows: HutRow[]): string | null {
+  if (!rows.length) return null;
+  const one = rows.map((r) => (r.from === null ? `to ${deg1(r.to)}` : `from ${deg1(r.from)} to ${deg1(r.to)}`));
+  const lead = rows.length === 1 ? "Gatherer's Hut: its direction changes" : `${rows.length} Gatherer's Huts: their directions change`;
+  return `${lead} ${rows.length === 1 ? one[0] : one.join(', ')} (the helper writes ${rows.length === 1 ? 'it' : 'them'})`;
 }

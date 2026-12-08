@@ -898,6 +898,112 @@ class HarvestTests(Base):
         with self.assertRaises(save_layout.SaveError):  # malformed: refused before a job starts
             self.game.start_harvest(dict(self.hplan(), staffing=[1]), {"record": False})
 
+    # ---- a Gatherer's Hut's direction (the plan's hut_aim: a search's pick; approved 2026-12-03 10:10) ----
+    def hut_save(self):
+        """The fake game's save with one building turned into a Gatherer's Hut (save_layout.with_hut: a test copy, its
+        direction (0, 0) as for any building the game never aimed). (hut id, another building's id)."""
+        data = open(self.fake.meta(), "rb").read()
+        hdata, hid, oid = save_layout.with_hut(data, save_layout.parse(data))
+        with open(self.fake.meta(), "wb") as f:
+            f.write(hdata)
+        self.fake.own_sha = fake_sha(self.fake.meta())  # the save as the game itself last wrote it
+        self.fake.sync_cache()
+        return hid, oid
+
+    def save_hut_dir(self, bid):
+        root = save_layout.parse(open(self.fake.meta(), "rb").read())
+        return tuple(float(x) for x in next(b for b in save_layout.buildings(root) if b["Id"] == bid)["LauncherAimDir"]["$items"])
+
+    def test_hut_aim_written_with_the_launch(self):
+        """The plan's hut_aim goes into the hut's LauncherAimDir in the same save write as the launch, the launcher flag
+        is set, the job says so, and the save the game loaded is checked for it."""
+        hid, _ = self.hut_save()
+        self.assertEqual(self.save_hut_dir(hid), (0.0, 0.0))
+        j = self.harvest(dict(self.hplan(), hut_aim={str(hid): 44.0}))
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        w = j["result"]["hut_aim_written"]
+        self.assertEqual([(x["id"], x["from_deg"]) for x in w], [(hid, None)])
+        self.assertAlmostEqual(w[0]["to_deg"], 44.0, places=4)
+        ax, ay = self.save_hut_dir(hid)
+        self.assertAlmostEqual(math.degrees(math.atan2(ay, ax)), 44.0, places=4)
+        root = save_layout.parse(open(self.fake.meta(), "rb").read())
+        self.assertTrue(root["ShouldRecalculateLaunchers"])
+        built = [s for s in j["steps"] if s["name"] == "build the new save"][0]
+        self.assertIn("Gatherer's Hut direction", built["detail"])
+        hs = [s for s in j["steps"] if s["name"] == "huts"][0]
+        self.assertTrue(hs["ok"])
+        self.assertIn("written into the save", hs["detail"])
+        self.assertIsNotNone(self.fake.launched_aim)
+
+    def test_no_hut_aim_writes_no_hut_direction(self):
+        """A plan without hut_aim (or an empty one) writes nothing more than before, in a save that has a hut."""
+        hid, _ = self.hut_save()
+        for plan in (self.hplan(), dict(self.hplan(), hut_aim={})):
+            self.fake.events.clear()
+            self.fake.screen = "harvest"
+            j = self.harvest(plan, dry_run=True)
+            self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+            self.assertEqual(self.save_hut_dir(hid), (0.0, 0.0))
+            self.assertNotIn("hut_aim_written", j["result"])
+            self.assertFalse(any(s["name"] == "huts" for s in j["steps"]))
+            self.assertNotIn("Gatherer", " ".join(s.get("detail") or "" for s in j["steps"]))
+
+    def test_hut_aim_already_in_save_writes_nothing(self):
+        hid, _ = self.hut_save()
+        plan = dict(self.hplan(), hut_aim={str(hid): 44.0})
+        self.harvest(plan, dry_run=True)  # the launch and the direction are in the save now
+        held = self.save_hut_dir(hid)
+        self.fake.events.clear()
+        self.fake.screen = "harvest"
+        j = self.harvest(plan, dry_run=True)
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertNotIn("quit", self.fake.events)
+        self.assertIn("nothing to write", j["steps"][1]["detail"])
+        self.assertIn("Gatherer's Hut directions", j["steps"][1]["detail"])
+        self.assertEqual(self.save_hut_dir(hid), held)
+        self.assertNotIn("hut_aim_written", j["result"])
+        hs = [s for s in j["steps"] if s["name"] == "huts"][0]
+        self.assertNotIn("written into the save", hs["detail"])
+
+    def test_hut_aim_that_cannot_be_written(self):
+        """Refused before the game is closed, nothing written, nothing launched: a direction outside the game's 20-160
+        degrees, a building that is no Gatherer's Hut, one the save does not hold."""
+        hid, oid = self.hut_save()
+        for bad in ({str(hid): 10.0}, {str(oid): 90.0}, {"99999": 90.0}):
+            self.fake.events.clear()
+            j = self.harvest(dict(self.hplan(), hut_aim=bad))
+            self.assertEqual((j["status"], self.failed_at(j)), ("failed", "write the launch"), bad)
+            self.assertIn("Gatherer's Hut directions cannot be written", j["steps"][-1]["detail"])
+            self.assertNotIn("quit", self.fake.events)
+            self.assert_untouched()
+            self.assertIsNone(self.fake.launched_aim)
+        for malformed in ([1], {"x": 90.0}, {str(hid): "up"}):  # refused before a job starts
+            with self.assertRaises(save_layout.SaveError, msg=malformed):
+                self.game.start_harvest(dict(self.hplan(), hut_aim=malformed), {"record": False})
+
+    def test_hut_aim_checked_on_the_loaded_save(self):
+        """Without a save write (--keys) a different direction stops the job before the launch, like the workers;
+        --any-order goes on and says so."""
+        from . import harvest
+        hid, _ = self.hut_save()
+        root = save_layout.parse(open(self.fake.meta(), "rb").read())
+        want, planned = harvest.plan_hut_aim({"hut_aim": {str(hid): 44.0}})
+        for mode, any_order in (("keys", False), ("save", False), ("keys", True)):
+            job = self.game.start("harvest", lambda j: harvest._check_hut_aim(
+                j, root, want, planned, {"mode": mode, "any_order": any_order}), {})
+            j = self.run_job(job)
+            self.assertEqual(j["status"], "done" if any_order else "failed")
+            self.assertIn("directions differ", j["steps"][-1]["detail"])
+            self.assertEqual("Run without --keys" in j["steps"][-1]["detail"], mode == "keys" and not any_order)
+        # the check after the load allows a last-bit change of the stored vector (0.001 degrees), the write none
+        b = next(b for b in save_layout.buildings(root) if b["Id"] == hid)
+        ax, ay = save_layout.check_hut_aim(root, want, planned)[hid]
+        b["LauncherAimDir"]["$items"] = [ax * (1 + 1e-7), ay]
+        self.assertEqual(set(harvest.hut_dirs_differ(root, want, planned)), {hid})
+        self.assertEqual(harvest.hut_dirs_differ(root, want, planned, harvest.HUT_CHECK_TOL_DEG), {})
+        b["LauncherAimDir"]["$items"] = [ax * 1.001, ay]  # about 0.03 degrees off: a miss
+        self.assertEqual(set(harvest.hut_dirs_differ(root, want, planned, harvest.HUT_CHECK_TOL_DEG)), {hid})
+
     def test_staffing_checked_on_the_loaded_save(self):
         """Without a save write (--keys) a different staffing stops the job before the launch, like a different worker
         order; --any-order goes on and says so."""

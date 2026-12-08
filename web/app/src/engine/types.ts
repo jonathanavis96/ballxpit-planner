@@ -23,6 +23,8 @@ export interface Plan {
   /** who works each building of the save (building id -> char type, null: nobody); the helper writes it */
   staffing?: Staffing;
   staffing_changes?: StaffingChange[];
+  /** each Gatherer's Hut's direction in degrees (building id -> degrees); the helper writes it (LauncherAimDir) */
+  hut_aim?: HutAim;
   /** the characters launched, in launch order, after the staffing */
   crew?: string[];
 }
@@ -31,7 +33,19 @@ export interface Plan {
 export type Staffing = Record<string, string | null>;
 export interface StaffingChange { id: number; type: string; name: string; from: string | null; to: string | null }
 /** The search's choice of who works where and who launches, in launch order (absent: the engine does not choose). */
-export interface StaffPlan { staffing?: Staffing; staffingChanges?: StaffingChange[]; crew?: string[] }
+export interface StaffPlan { staffing?: Staffing; staffingChanges?: StaffingChange[]; crew?: string[]; hutAim?: HutAim; hutChoice?: HutChoice[] }
+
+/** Gatherer's Hut building id -> the direction it is scored at and the plan writes (degrees; a search result's `hutAim`). */
+export type HutAim = Record<string, number>;
+/** How the search chose one hut's direction (engine-rs layout.rs choose_hut_dirs): `from` the save's (null: it holds none),
+ *  `to` the one chosen, in degrees (null: a hut never aimed that got no time: nothing is written); fromPick / toPick the
+ *  pick's score with each (null: not scored); `first` the first pass, on the pick, when a second one ran on the final
+ *  layout, finalFromPick that layout's score before the second pass. */
+export interface HutChoice {
+  id: number; char?: string; from: number | null; to: number | null; fromPick?: number | null; toPick?: number | null;
+  screened?: number; tried?: number;
+  first?: { to: number | null; toPick?: number | null; tried?: number }; finalFromPick?: number | null;
+}
 
 /** The staffing fields `o` has, and only those (an engine or an older plan may give none). */
 export function staffPlanOf(o: StaffPlan | null | undefined): StaffPlan {
@@ -39,6 +53,15 @@ export function staffPlanOf(o: StaffPlan | null | undefined): StaffPlan {
     ...(o?.staffing && Object.keys(o.staffing).length ? { staffing: o.staffing } : {}),
     ...(o?.staffingChanges ? { staffingChanges: o.staffingChanges } : {}),
     ...(o?.crew?.length ? { crew: o.crew } : {}),
+    ...hutPlanOf(o),
+  };
+}
+
+/** The Gatherer's Hut fields `o` has (a search's pick in helper aim, when the town has a staffed built hut), and only those. */
+export function hutPlanOf(o: Pick<StaffPlan, 'hutAim' | 'hutChoice'> | null | undefined): Pick<StaffPlan, 'hutAim' | 'hutChoice'> {
+  return {
+    ...(o?.hutAim && Object.keys(o.hutAim).length ? { hutAim: o.hutAim } : {}),
+    ...(o?.hutChoice?.length ? { hutChoice: o.hutChoice } : {}),
   };
 }
 
@@ -88,6 +111,8 @@ export interface ScoreOpts {
   staff?: Record<number, string>;
   /** Who works each building of the save, as a search chose it (SearchResult.staffing): scored instead of the save's. */
   staffing?: Staffing;
+  /** Each Gatherer's Hut's direction in degrees by building id, as a search chose it (SearchResult.hutAim): scored instead of the save's. */
+  hutAim?: HutAim;
   /** What the player picked before the search (layout.py --goal): 'build' (construction first, the default: build
    *  points x4, every build site must get 8 points per harvest), 'mixed' (the derived values; every site reached),
    *  'resources' (resources first: gold and stone x4; every site reached). */
@@ -316,6 +341,8 @@ export interface SaveBuilding {
   id: number; type: string; name: string; x: number; y: number; rotation: number;
   upgrade_lvl: number; upgrade_pts: number; state: string; scaffold_bounces_needed: number;
   worker_char: string | null; cells: Cell[];
+  /** a Gatherer's Hut's stored direction: its LauncherAimDir vector, [x, y] or { $items: [x, y] } (0, 0: none) */
+  launcher_aim?: unknown;
 }
 export interface SaveChar {
   type: string; name: string; unlocked: boolean; lvl: number; cur_xp: number; state: string;

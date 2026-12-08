@@ -407,7 +407,7 @@ export const engine: AppEngine = {
     let reusable = false;
     const scored = async (f: FoundLayout, cut?: Promise<never>) => {
       const plannedOut: PlannedBuilding[] = f.planned.map((p) => ({ ...p, rot: (((p.rot % 4) + 4) % 4) as Rot }));
-      const ev = engine.evaluate({ ...start, ...f.layout }, plannedOut, { ...opts, launch: f.launch ?? opts.launch, staff: f.staff ?? opts.staff, staffing: f.staffing ?? opts.staffing });
+      const ev = engine.evaluate({ ...start, ...f.layout }, plannedOut, { ...opts, launch: f.launch ?? opts.launch, staff: f.staff ?? opts.staff, staffing: f.staffing ?? opts.staffing, hutAim: f.hutAim ?? opts.hutAim });
       ev.catch(() => undefined);
       return { plannedOut, evaluation: await (cut ? Promise.race([ev, cut]) : ev) };
     };
@@ -425,7 +425,7 @@ export const engine: AppEngine = {
         const rank = async (f: FoundLayout) => {
           await checker.ready;
           return checker.w.call<{ rank: [number, number, number]; leaves?: Leaves }>('assess', [{ ...start, ...f.layout }, f.planned,
-            { ...opts, launch: f.launch ?? opts.launch, staff: f.staff ?? opts.staff, staffing: f.staffing ?? opts.staffing }]).done;
+            { ...opts, launch: f.launch ?? opts.launch, staff: f.staff ?? opts.staff, staffing: f.staffing ?? opts.staffing, hutAim: f.hutAim ?? opts.hutAim }]).done;
         };
         const t = performance.now();
         // each search reports how its start ranks before it finds anything; without that there is nothing to compare with

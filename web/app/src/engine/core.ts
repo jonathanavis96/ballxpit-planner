@@ -181,6 +181,7 @@ function engineOpts(S: Loaded, o: ScoreOpts) {
     launch: o.launch ? { x: o.launch.x, aim: o.launch.aim, order: o.launch.order } : S.launch, saveLaunch: S.launch,
     aim: o.aim ?? 'human', oneRun: o.oneRun, wheatTouch: o.wheatTouch, staffTypes: o.staffTypes, harvestRuns: o.harvestRuns, staff: o.staff,
     ...(o.staffing ? { staffing: o.staffing } : {}),
+    ...(o.hutAim && Object.keys(o.hutAim).length ? { hutAim: o.hutAim } : {}),
     goal: o.goal ?? 'build', siteMinBp: S.K.GOAL_SITE_MIN_BP[o.goal ?? 'build'],
     // the player's frame rate (state.simFps: the helper's report, or this screen's rate): every simulated harvest runs
     // at it. TODO(fps audit): if the code audit finds the score too sensitive to the frame rate (bounce paths that change

@@ -83,6 +83,22 @@ class OneCappedFile(unittest.TestCase):
         self.assertEqual(searchlog._wedge({"wedge": dict(wedge, lost=[0, 5, 6, 11])})["lost"], 4)
         self.assertEqual(searchlog._wedge({"wedge": dict(wedge, lost=[])})["lost"], 0)
 
+    def test_pick_keeps_a_huts_direction(self):
+        """The logged pick keeps hutAim and hutChoice (a Gatherer's Hut's direction as the search chose it), so a logged
+        search reproduces the pick; a pick without them has neither key."""
+        town = {"buildings": [{"id": 309, "x": 27, "y": 0, "rotation": 1}]}
+        choice = [{"id": 309, "char": "kRecaller", "from": 31.5, "to": 44.0, "fromPick": 10.0, "toPick": 12.0,
+                   "screened": 5, "tried": 3}]
+        with_hut = dict(res(500.0), layout={"309": {"x": 27, "y": 0, "rot": 1}}, hutAim={"309": 44.0}, hutChoice=choice)
+        e = searchlog.entry(town, [{"seed": 1}], [{"result": with_hut}], started=0.0, now=10.0)
+        self.assertEqual(e["pick"]["hutAim"], {"309": 44.0})
+        self.assertEqual(e["pick"]["hutChoice"], choice)
+        json.dumps(e)
+        without = dict(res(500.0), layout={"309": {"x": 27, "y": 0, "rot": 1}})
+        e = searchlog.entry(town, [{"seed": 1}], [{"result": without}], started=0.0, now=10.0)
+        self.assertNotIn("hutAim", e["pick"])
+        self.assertNotIn("hutChoice", e["pick"])
+
 
 if __name__ == "__main__":
     unittest.main()

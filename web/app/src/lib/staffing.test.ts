@@ -11,7 +11,7 @@ import { renderToString } from 'preact-render-to-string';
 import { WorkersPanel } from '../components/Workers';
 import { staffPlanOf, type SaveBuilding, type SaveChar, type SearchResult, type Town } from '../engine/types';
 import * as S from '../state';
-import { changeWords, launchCrew, staffPlanKeys, staffRows, staffingChanges } from './staffing';
+import { changeWords, hutChanges, hutLine, hutPlanKeys, launchCrew, savedHutDir, staffPlanKeys, staffRows, staffingChanges } from './staffing';
 
 const ch = (type: string, up: Record<string, number> = {}): SaveChar => ({
   type, name: type, unlocked: true, lvl: 3, cur_xp: 0, state: 'kIdle', worker_building_id: null, worker_building_type: null,
@@ -90,5 +90,62 @@ describe('the panel', () => {
   it('one line when nothing changes, and nothing without staffing', () => {
     expect(html({ staffing: { 41: 'kShade' } })).toContain('Everyone is already in the right place.');
     expect(html({})).toBe('');
+  });
+});
+
+// ---- the Gatherer's Hut's direction: from a search result to the plan the helper writes ----
+const rad = (d: number) => (d * Math.PI) / 180;
+const hut = (id: number, deg: number | null, shape: 'items' | 'array' = 'items'): SaveBuilding => {
+  const v = deg === null ? [0, 0] : [Math.cos(rad(deg)), Math.sin(rad(deg))];
+  return { ...bld(id, 'kIdleLauncher', 'kRecaller'), launcher_aim: shape === 'items' ? { $type: 'UnityEngine.Vector2', $items: v } : v };
+};
+const hutTown = { ...town, buildings: [...town.buildings, hut(60, 31.5), hut(61, null, 'array')] } as unknown as Town;
+const hutAim = { 60: 44, 61: 90 };
+const hutChoice = [{ id: 60, char: 'kRecaller', from: 31.5, to: 44, fromPick: 1, toPick: 2 }, { id: 61, from: null, to: 90 }];
+
+describe('a hut\'s direction', () => {
+  it('is read from the save, whichever way its vector is stored; none while it is (0, 0)', () => {
+    expect(savedHutDir(hutTown, 60)).toBeCloseTo(31.5, 9);
+    expect(savedHutDir(hutTown, 61)).toBeNull();
+    expect(savedHutDir(hutTown, 41)).toBeNull();
+    expect(savedHutDir(null, 60)).toBeNull();
+  });
+  it('travels in a search\'s pick and nowhere else without one', () => {
+    expect(staffPlanOf({ hutAim, hutChoice })).toEqual({ hutAim, hutChoice });
+    expect(staffPlanOf({ hutAim: {}, hutChoice: [] })).toEqual({});
+    expect(staffPlanOf({ staffing })).toEqual({ staffing });
+  });
+  it('plan keys: hut_aim only when the pick has one', () => {
+    expect(hutPlanKeys({ hutAim })).toEqual({ hut_aim: hutAim });
+    expect(hutPlanKeys({ hutAim: {} })).toEqual({});
+    expect(hutPlanKeys({})).toEqual({});
+    expect(hutPlanKeys(null)).toEqual({});
+  });
+  it('changes: the huts whose saved direction differs, none once the save holds it', () => {
+    expect(hutChanges(hutTown, { hutAim }).map((r) => [r.id, r.to])).toEqual([[60, 44], [61, 90]]);
+    expect(hutChanges(hutTown, { hutAim })[0].from).toBeCloseTo(31.5, 9);
+    expect(hutChanges(hutTown, { hutAim: { 60: 31.5 } })).toEqual([]);
+    expect(hutChanges(hutTown, { hutAim: { 999: 40 } })).toEqual([]); // a hut not in the save yet is not written
+    expect(hutChanges(null, { hutAim, hutChoice }).map((r) => [r.id, r.from, r.to])).toEqual([[60, 31.5, 44], [61, null, 90]]);
+    expect(hutChanges(hutTown, {})).toEqual([]);
+  });
+  it('says it in one plain line, and nothing when nothing changes', () => {
+    expect(hutLine(hutChanges(hutTown, { hutAim: { 60: 44 } }))).toBe("Gatherer's Hut: its direction changes from 31.5\u00b0 to 44.0\u00b0 (the helper writes it)");
+    expect(hutLine(hutChanges(hutTown, { hutAim: { 61: 90 } }))).toBe("Gatherer's Hut: its direction changes to 90.0\u00b0 (the helper writes it)");
+    expect(hutLine([])).toBeNull();
+  });
+  it('the plan sent to the helper carries an accepted result\'s hut_aim, and the editor scores with it', () => {
+    S.town.value = hutTown;
+    S.acceptProposal({ layout: {}, planned: [], launch: { x: 1, aim: [0, 1] }, staffing, hutAim, hutChoice, evaluation: {} } as unknown as SearchResult);
+    expect(S.currentPlan()).toMatchObject({ staffing, hut_aim: hutAim });
+    expect(S.scoreOpts()).toMatchObject({ staffing, hutAim });
+    S.resetToSave();
+    expect(S.currentPlan()).not.toHaveProperty('hut_aim');
+    expect(S.scoreOpts()).not.toHaveProperty('hutAim');
+  });
+  it('a plan without a hut direction is what it was: no hut_aim key at all', () => {
+    S.acceptProposal({ layout: {}, planned: [], launch: { x: 1, aim: [0, 1] }, staffing, crew: ['kShade'], evaluation: {} } as unknown as SearchResult);
+    expect(Object.keys(S.currentPlan()).sort()).toEqual(['crew', 'final', 'launch', 'staffing', 'staffing_changes']);
+    expect(S.scoreOpts()).not.toHaveProperty('hutAim');
   });
 });

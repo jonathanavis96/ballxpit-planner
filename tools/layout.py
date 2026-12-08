@@ -3967,9 +3967,9 @@ def main():
         if one_res.get("staff"):
             configure(staff={int(k): v for k, v in one_res["staff"].items()})
         kept_current = bool(one_res.get("keptCurrent"))
-        best_s = total_score(best, tiles, base, launch_best)[0]  # (as the script's own pick: before the huts are re-aimed)
-        if one_res.get("hutAim"):
+        if one_res.get("hutAim"):  # each hut's direction as the search chose it on its pick (the plan's hut_aim)
             configure(hut_aim={int(k): v for k, v in one_res["hutAim"].items()})
+        best_s = total_score(best, tiles, base, launch_best)[0]  # (the pick's score, at the directions it was chosen with)
         plan = False  # the engine's search placed the planned buildings itself (its stage 2)
         stage_time("the one search")
     if plan:  # phase 2: place what did not fit at the start in the room left, then optimise only the planned ones

@@ -335,11 +335,11 @@ export function Optimise() {
 
   // one traced harvest each, both aim scores and the aim report. Neither depends on the aim mode (harvestFor): switching
   // "By hand" / "Helper aims" only changes which of the two is marked, so it is not in the keys
-  const opts = { ...scoreOpts(), aim: prop?.evaluation.sim?.aimMode ?? aimMode.value, launch: undefined, staff: undefined, staffing: undefined };
+  const opts = { ...scoreOpts(), aim: prop?.evaluation.sim?.aimMode ?? aimMode.value, launch: undefined, staff: undefined, staffing: undefined, hutAim: undefined };
   const repBefore = useAsync<HarvestBundle>(() => (prop ? harvestFor(saveLayout(), [], opts, town.value) : null), [prop, simFps.value]);
-  const repAfter = useAsync<HarvestBundle>(() => (prop ? harvestFor(prop.layout, prop.planned, { ...opts, launch: prop.launch, staff: prop.evaluation.sim?.staff, staffing: prop.staffing ?? prop.evaluation.sim?.staffing }, town.value) : null), [prop, simFps.value]);
+  const repAfter = useAsync<HarvestBundle>(() => (prop ? harvestFor(prop.layout, prop.planned, { ...opts, launch: prop.launch, staff: prop.evaluation.sim?.staff, staffing: prop.staffing ?? prop.evaluation.sim?.staffing, hutAim: prop.hutAim }, town.value) : null), [prop, simFps.value]);
 
-  const saveEval = useAsync<Evaluation>(() => (prop ? evaluateOnce(saveLayout(), [], { ...scoreOpts(), launch: undefined, staff: undefined, staffing: undefined }, town.value) : null), [prop, simFps.value]);
+  const saveEval = useAsync<Evaluation>(() => (prop ? evaluateOnce(saveLayout(), [], { ...scoreOpts(), launch: undefined, staff: undefined, staffing: undefined, hutAim: undefined }, town.value) : null), [prop, simFps.value]);
   // what the town makes in both aims, now and proposed (each layout at its own launch): the headline's unit, for the
   // strip's other-aim figure and the title's two aims. The aim view's scores are the search's totals, which also take
   // off layout-rule penalties and the cost of each move.
@@ -351,8 +351,8 @@ export function Optimise() {
     if (had) return had;
     // each layout at its own launch, in both aims: the save at its saved launch, the proposal at the search's launch
     // and staff (the headline's figures; one number per aim mode on every page)
-    const o = { ...opts, launch: prop.launch, staff: prop.evaluation.sim?.staff, staffing: prop.staffing ?? prop.evaluation.sim?.staffing };
-    const made = Promise.all([townByAimOf(b, saveLayout(), [], { ...opts, staffing: undefined }, town.value), townByAimOf(a, prop.layout, prop.planned, o, town.value)])
+    const o = { ...opts, launch: prop.launch, staff: prop.evaluation.sim?.staff, staffing: prop.staffing ?? prop.evaluation.sim?.staffing, hutAim: prop.hutAim };
+    const made = Promise.all([townByAimOf(b, saveLayout(), [], { ...opts, staffing: undefined, hutAim: undefined }, town.value), townByAimOf(a, prop.layout, prop.planned, o, town.value)])
       .then(([before, after]) => ({ before, after }));
     let byBefore = townCache.get(repAfter.value!);
     if (!byBefore) townCache.set(repAfter.value!, (byBefore = new WeakMap()));

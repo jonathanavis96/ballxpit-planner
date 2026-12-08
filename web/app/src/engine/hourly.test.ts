@@ -2,7 +2,7 @@
 // buildings with a worker make on their own), not a TypeScript model of regrowth and draws (lib/economy.ts, deleted
 // 4 Dec: every number on the site comes from the Rust engine).
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { evaluate } from './core';
 import { loadTest } from './test-engine';
 
@@ -32,5 +32,18 @@ describe('the Gold per run slider', () => {
     expect(g.mines).toBe(t.buildings.filter((b) => b.type === 'kGoldMine' && b.state === 'kNormal' && staffed.has(b.id)).length);
     expect(g.min).toBeLessThanOrEqual(g.average);
     expect(g.max).toBeGreaterThan(g.average);
+  });
+});
+
+describe('the engine request', () => {
+  it('carries a result\'s hutAim beside its staffing, and nothing without one', () => {
+    const spy = vi.spyOn(S.eng, 'appEvaluate');
+    evaluate(S, {}, [], { aim: 'scripted', goal: 'build', hutAim: { 7: 44.5 } });
+    expect(spy.mock.calls.at(-1)![3]).toMatchObject({ hutAim: { 7: 44.5 } });
+    evaluate(S, {}, [], { aim: 'scripted', goal: 'build', hutAim: {} });
+    expect(spy.mock.calls.at(-1)![3]).not.toHaveProperty('hutAim');
+    evaluate(S, {}, [], { aim: 'scripted', goal: 'build' });
+    expect(spy.mock.calls.at(-1)![3]).not.toHaveProperty('hutAim');
+    spy.mockRestore();
   });
 });

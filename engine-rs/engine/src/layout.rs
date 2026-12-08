@@ -93,6 +93,12 @@ pub struct ScoreOpts {
     pub edge_depth: Option<i64>,
     /// (JSON heldP) the share of trial moves that are held moves (search.rs HELD_P); None: HELD_P.
     pub held_p: Option<f64>,
+    /// (JSON hutAim) each Gatherer's Hut's direction in degrees by building id (a search result's `hutAim`: the direction
+    /// the plan writes), scored instead of the save's LauncherAimDir (ScoreCtx.hut_aim).
+    pub hut_aim: Option<BTreeMap<i64, f64>>,
+    /// (JSON hutChoose) the search chooses each hut's direction on its pick (gatherer::choosable, choose_hut_dirs);
+    /// None: gatherer::CHOOSE.
+    pub hut_choose: Option<bool>,
     /// ... and gives its table this many ms (default seed_hook::TABLE_MS).
     pub strategy_table_ms: Option<f64>,
     /// The tile rule's settings, the rules of 3 Dec and the Market (economy.DEFAULT_OPTS keys, snake_case; the
@@ -131,6 +137,10 @@ impl ScoreOpts {
         o.px_per_tile = g("pxPerTile").and_then(|x| x.as_f64());
         o.strategy_seeds = g("strategySeeds").and_then(|x| x.as_bool());
         o.edge_hard = g("edgeHard").and_then(|x| x.as_bool());
+        o.hut_aim = g("hutAim")
+            .and_then(|x| x.as_object())
+            .map(|m| m.iter().filter_map(|(k, v)| Some((k.parse::<i64>().ok()?, v.as_f64().filter(|d| d.is_finite())?))).collect());
+        o.hut_choose = g("hutChoose").and_then(|x| x.as_bool());
         o.edge_depth = g("edgeDepth").and_then(|x| x.as_i64()).filter(|d| (1..=6).contains(d));
         o.held_p = g("heldP").and_then(|x| x.as_f64()).filter(|v| (0.0..=1.0).contains(v));
         o.strategy_table_ms = g("strategyTableMs").and_then(|x| x.as_f64());
@@ -249,6 +259,13 @@ pub fn ctx_for(gd: Arc<GameData>, town: Arc<Town>, o: &ScoreOpts) -> ScoreCtx {
     if let Some(secs) = o.launch_secs {
         // the coming harvest's stock, the town ticking during the flight (bxp anneal's opts launch_secs: the same function)
         crate::towntick::set_launch_secs(&mut ctx, secs, o.offline_secs.unwrap_or(0.0), true);
+    }
+    if let Some(h) = &o.hut_aim {
+        // (last: the context is as any other's when its values are derived) the save's values first, at the save's own
+        // hut direction: they come from a harvest of the save's layout, which a hut's direction changes; a pick scored
+        // with its hutAim is then on the scale its search scored on
+        let _ = crate::score::values(&ctx);
+        ctx.hut_aim = h.clone();
     }
     ctx
 }
@@ -1236,10 +1253,11 @@ pub fn search(
             log(line);
         }
     }
-    let found_of = |f: &Option<(Vec<Bld>, Option<Launch>)>, dflt: &Launch| {
+    // (the context as an argument, not captured: the choice of the huts' directions after the pick writes to it)
+    let found_of = |ctx: &ScoreCtx, f: &Option<(Vec<Bld>, Option<Launch>)>, dflt: &Launch| {
         f.as_ref().map(|(l, ln)| {
             let launch = full_launch(&ctx.town, ln.as_ref().unwrap_or(dflt));
-            let staffing = so.staff_moves.then(|| crate::staffing::plan_json(&ctx, l, &crate::sim::stage_mask(l, false), &launch));
+            let staffing = so.staff_moves.then(|| crate::staffing::plan_json(ctx, l, &crate::sim::stage_mask(l, false), &launch));
             Found { layout: l.clone(), launch, staff: ctx.staff.borrow().iter().map(|(k, v)| (*k, v.clone())).collect(), staffing }
         })
     };
@@ -1474,6 +1492,9 @@ pub fn search(
     // THE TIDY PASS (tidy.rs) after the pick: helper aim (one exact run) only, as layout.py's final pick
     let tidy_on = sim && ctx.det() && !hand && !opts.check_only;
     let mut tidy_reserved = 0.0f64;
+    // THE HUTS' DIRECTIONS on the pick (choose_hut_dirs below): one-run scoring only, where the helper writes them
+    let hut_on = sim && ctx.det() && !hand && so.hut_choose.unwrap_or(crate::gatherer::CHOOSE);
+    let mut hut_reserved = 0.0f64;
     let mut best: Vec<Bld>;
     let mut launch_best = launch.clone();
     let mut iters = 0u64;
@@ -1515,7 +1536,7 @@ pub fn search(
             score_s = (now - ts) / 1000.0;
             // with planned buildings to place, the score comes after their own search
             let check_s = if plan { (ts - t) / 1000.0 } else { (now - t) / 1000.0 };
-            let c = found_of(&Some((current.clone(), Some(cur_ln))), &launch);
+            let c = found_of(&ctx, &Some((current.clone(), Some(cur_ln))), &launch);
             on_progress(&SearchProgress {
                 start: c,
                 current_rank: cur_assess.as_ref().map(|a| a.rank()),
@@ -1529,6 +1550,11 @@ pub fn search(
                 // the tidy pass after the pick gets its share of the search's own time (tidy.rs WALL_SHARE)
                 tidy_reserved = seconds.unwrap_or(0.0) * crate::tidy::WALL_SHARE;
                 seconds = seconds.map(|x| x * (1.0 - crate::tidy::WALL_SHARE));
+            }
+            if hut_on && !crate::gatherer::choosable(&ctx, &l0).is_empty() {
+                // the choice of the huts' directions after the pick gets a small share too (gatherer::CHOOSE_WALL_SHARE)
+                hut_reserved = (seconds.unwrap_or(0.0) * crate::gatherer::CHOOSE_WALL_SHARE).min(crate::gatherer::CHOOSE_WALL_MAX);
+                seconds = seconds.map(|x| x - hut_reserved);
             }
         }
         let res = anneal(
@@ -1580,7 +1606,7 @@ pub fn search(
                     phase: 1,
                     harvests: p.harvests,
                     changed: p.changed.clone(),
-                    found: found_of(&p.found, &launch),
+                    found: found_of(&ctx, &p.found, &launch),
                     current_rank: cur_assess.as_ref().map(|a| a.rank()),
                     current_leaves: None,
                     start: None,
@@ -1637,6 +1663,13 @@ pub fn search(
     let (main_iters, main_ms) = (iters, ms);
     // the current layout is always a candidate (keep.rs): a search never walks away from a layout that passes
     let mut kept: Option<(crate::keep::Assess, crate::keep::Assess)> = None;
+    // THE KEEP, DECIDED ONCE: whether the pick is the current layout (`best` is then the save's own, at cur_launch) or the
+    // search's best. Every step after the keep reads this flag and writes to that one's assessment; none derives it again
+    // from the two assessments. (Derived again, a step that lowers the pick's figure flips it while `best` stays the same
+    // layout: a hut never aimed gets its written direction's score, choose_hut_dirs. And with no launch to keep the
+    // current layout at (cur_launch None: no wedge of its own under the wedge lock, a red preview with no launch near),
+    // a current layout that ranks above the search's best read as kept although `best` was the search's.)
+    let mut pick_cur = false;
     // WEDGE LOCK: the lock of the layout picked (the search's own, or the current layout's when that is kept): every step
     // from here on that changes the launch, the order or who flies keeps it (wedge_holds)
     let mut pick_lock: Option<crate::zones::WedgeLock> = lock.clone();
@@ -1733,7 +1766,8 @@ pub fn search(
                 pick_lock = cur_lock; // the kept layout's own wedge is the one the steps below hold
             }
         }
-        pick_rank = Some(if cur_launch.is_some() && crate::keep::keep_current(&ca, &ba) { ca.rank() } else { ba.rank() });
+        pick_cur = cur_launch.is_some() && crate::keep::keep_current(&ca, &ba);
+        pick_rank = Some(if pick_cur { ca.rank() } else { ba.rank() });
         kept = Some((ca, ba));
     }
     // the site swap on this search's pick (finish::site_swap, layout.py's final pick: after the keep, before the staffing
@@ -1741,8 +1775,7 @@ pub fn search(
     let stopped_now = opts.abort.as_ref().is_some_and(|a| a.load(std::sync::atomic::Ordering::Relaxed));
     if opts.site_swap && sim && !stopped_now {
         if let Some((ca, ba)) = kept.as_mut() {
-            let k = crate::keep::keep_current(ca, ba);
-            let pa = if k { ca.clone() } else { ba.clone() };
+            let pa = if pick_cur { ca.clone() } else { ba.clone() };
             if pa.unreached == 0 && pa.unlock_open == 0 {
                 let now = crate::search::now_ms();
                 let dl = match opts.wall_seconds {
@@ -1762,12 +1795,41 @@ pub fn search(
                     best = l2;
                     launch_best = full;
                     main_score = total_score(&ctx, &best, &tiles, &base, &launch_best).0;
-                    *ba = a2; // (it ranks above the current layout too: the keep now takes it)
+                    *ba = a2; // (it ranks above the current layout too: the pick is now the swapped layout)
+                    pick_cur = false;
                     pick_rank = Some(ba.rank());
                     if seed_origin.is_some() {
                         seed_origin = seed_origin.map(|o| o + ", site swap");
                     }
                 }
+            }
+        }
+    }
+    // THE HUTS' DIRECTIONS ON THE PICK (choose_hut_dirs; hutfloor, 8 Dec): the search held each hut's direction (the
+    // save's LauncherAimDir, or the request's hutAim) while it moved buildings. On the layout it picked, at the pick's
+    // launch, each hut's direction is now chosen by the pick's own score, never lower than the one held; the steps after it
+    // (the staffing climb, the tidy pass, the planned buildings) hold the chosen one. The plan writes it (result hutAim).
+    // First of the steps after the pick: with a wall time it is the one that pays most for its seconds (8 Dec, his save:
+    // +20 % on a seed whose start had moved the hut), so it is not the one left without time.
+    let mut hut_choice: Vec<Value> = Vec::new();
+    let mut hut_held: BTreeMap<i64, f64> = BTreeMap::new(); // each hut's direction before the choice
+    let stopped = opts.abort.as_ref().is_some_and(|a| a.load(std::sync::atomic::Ordering::Relaxed));
+    if hut_on && !stopped {
+        if let Some((ca, ba)) = kept.as_mut() {
+            // (a row checked as it is has no search seconds to take a share of: the cap, within its wall time)
+            let share = if opts.check_only { crate::gatherer::CHOOSE_WALL_MAX } else { hut_reserved };
+            let secs = if opts.iters.unwrap_or(0) > 0 { None } else { opts.wall_seconds.map(|w| share.min(w - elapsed_s() - 0.5 - tidy_reserved).max(0.0)) };
+            hut_held = crate::gatherer::choosable(&ctx, &best)
+                .iter()
+                .filter_map(|(_, id, _)| Some((*id, ctx.hut_aim.get(id).copied().or_else(|| crate::gatherer::saved_aim(&ctx.town, *id))?)))
+                .collect();
+            let (rows, better) = choose_hut_dirs(&mut ctx, &best, &tiles, &base, &launch_best, secs, opts.abort.as_ref(), None, log);
+            hut_choice = rows;
+            if let Some(a) = better {
+                let pa = if pick_cur { ca } else { ba };
+                *pa = a;
+                pick_rank = Some(pa.rank());
+                main_score = total_score(&ctx, &best, &tiles, &base, &launch_best).0;
             }
         }
     }
@@ -1779,7 +1841,7 @@ pub fn search(
     if so.staff_moves && !stopped {
         if let Some((ca, ba)) = kept.as_mut() {
             let tr = crate::search::now_ms();
-            let k = crate::keep::keep_current(ca, ba);
+            let k = pick_cur;
             let secs = if opts.iters.unwrap_or(0) > 0 {
                 crate::staffing::RESTAFF_NO_DEADLINE // as layout.py with --iters: no deadline that counts
             } else if let Some(w) = opts.wall_seconds {
@@ -1838,11 +1900,15 @@ pub fn search(
     if tidy_on && !stopped {
         if let Some((ca, ba)) = kept.as_mut() {
             let tt = crate::search::now_ms();
-            let k = crate::keep::keep_current(ca, ba);
+            let k = pick_cur;
             let pa = if k { ca } else { ba };
-            let tctx = ctx_for(gd.clone(), town.clone(), &ScoreOpts { launch: Some(launch_best.clone()), ..so.clone() });
+            let mut tctx = ctx_for(gd.clone(), town.clone(), &ScoreOpts { launch: Some(launch_best.clone()), ..so.clone() });
             let n_seeds = if opts.wall_seconds.is_some() { crate::tidy::WALL_SEEDS } else { crate::tidy::SEEDS };
             *tctx.staff.borrow_mut() = ctx.staff.borrow().clone();
+            // (the huts' directions as chosen on the pick, on the search's own values: derived again with another hut
+            // direction, the save's values and so every score would be on another scale)
+            *tctx.values_cache.borrow_mut() = ctx.values_cache.borrow().clone();
+            tctx.hut_aim = ctx.hut_aim.clone();
             // with a wall time: the share kept for it out of the search's seconds, never past what is left of the wall
             // time less half a second for judging the results
             let secs = opts.wall_seconds.map(|w| (tidy_reserved.min(w - elapsed_s() - 0.5) / n_seeds as f64).max(0.05));
@@ -1951,7 +2017,7 @@ pub fn search(
                         phase: 2,
                         harvests: p.harvests,
                         changed: p.changed.clone(),
-                        found: found_of(&p.found, &launch_best),
+                        found: found_of(&ctx, &p.found, &launch_best),
                         current_rank: None,
                         current_leaves: None,
                         start: None,
@@ -1964,9 +2030,45 @@ pub fn search(
             ms += r2.elapsed_ms;
         }
     }
-    // the huts' directions on the final layout (gatherer::retune_aims, layout.py's after its search), at the save's launch
+    // (hand aim, layout.py's request `huts`: the huts re-aimed by their own runs at the save's launch, gatherer::retune_aims;
+    // in helper aim the direction was chosen on the pick above, choose_hut_dirs)
+    // THE HUTS' DIRECTIONS AGAIN, ON THE FINAL LAYOUT: the staffing climb, the tidy pass and the planned buildings have
+    // moved things since the choice. The direction held before the choice is judged again first (always: one exact
+    // run), then the screen's best in the time left (all of them with fixed moves), each taken only when higher. So the
+    // pick ends at least at its own score with the direction the search held (8 Dec, his save, fixed moves: with the
+    // choice the staffing climb and the tidy ended 0.2 % lower on the current layout than without it; they tune for
+    // the direction they are given).
+    let stopped = opts.abort.as_ref().is_some_and(|a| a.load(std::sync::atomic::Ordering::Relaxed));
+    // (not with planned buildings placed: their search held the chosen direction, and the pick's rank is the main
+    // layout's at it)
+    if hut_on && !stopped && !hut_choice.is_empty() && !plan {
+        let secs = if opts.iters.unwrap_or(0) > 0 { None } else { opts.wall_seconds.map(|w| (w - elapsed_s() - 0.5).max(0.0)) };
+        let (rows, better) = choose_hut_dirs(&mut ctx, &best, &tiles, &base, &launch_best, secs, opts.abort.as_ref(), Some(&hut_held), log);
+        for r2 in rows {
+            if let Some(r1) = hut_choice.iter_mut().find(|r| r["id"] == r2["id"]) {
+                // one row a hut: from the direction the search held to the final one; `first` keeps the first pass
+                r1["first"] = json!({"to": r1["to"], "toPick": r1["toPick"], "tried": r1["tried"]});
+                r1["to"] = r2["to"].clone();
+                // (toPick: the final layout's score when this pass judged anything, else the first pass's, taken before
+                // the staffing climb and the tidy pass)
+                if !r2["toPick"].is_null() {
+                    r1["toPick"] = r2["toPick"].clone();
+                }
+                r1["finalFromPick"] = r2["fromPick"].clone();
+                r1["tried"] = json!(r1["tried"].as_u64().unwrap_or(0) + r2["tried"].as_u64().unwrap_or(0));
+            }
+        }
+        if let Some(a) = better {
+            if let Some((ca, ba)) = kept.as_mut() {
+                let pa = if pick_cur { ca } else { ba };
+                *pa = a;
+                pick_rank = Some(pa.rank());
+            }
+            main_score = total_score(&ctx, &best, &tiles, &base, &launch_best).0;
+        }
+    }
     let mut hut_aims: Vec<(i64, f64, f64)> = Vec::new();
-    if huts {
+    if huts && !hut_on {
         let sl = so.save_launch.clone().unwrap_or_else(|| ctx.launch.clone());
         hut_aims = crate::gatherer::retune_aims(&mut ctx, &best, &tiles, &sl);
         for (id, d, v) in &hut_aims {
@@ -1989,6 +2091,7 @@ pub fn search(
     let next: Option<Vec<f64>> = (sim && ctx.det() && ctx.launch_stock.is_some()).then(|| {
         let mut c = ctx_for(gd.clone(), town.clone(), so);
         *c.staff.borrow_mut() = ctx.staff.borrow().clone();
+        *c.values_cache.borrow_mut() = ctx.values_cache.borrow().clone(); // (the search's own values: as the tidy's context)
         c.hut_aim = ctx.hut_aim.clone();
         let (_, r, _) = total_score(&c, &best, &tiles, &base, &launch_best);
         match r.harvest.clone() {
@@ -2079,16 +2182,17 @@ pub fn search(
     if let Some(r) = restaffed {
         out.insert("restaff".into(), r); // the staffing and order climb on the pick (staffing::restaff)
     }
-    if huts {
-        // every hut's direction the plan writes (the save writer's LauncherAimDir: plan "hut_aim")
+    if huts || !hut_choice.is_empty() {
+        // every hut's direction the plan writes (the save writer's LauncherAimDir: plan "hut_aim"), and how it was chosen
         out.insert("hutAim".into(), json!(ctx.hut_aim.iter().map(|(k, v)| (k.to_string(), json!(v))).collect::<Map<String, Value>>()));
         out.insert("hutRetune".into(), json!(hut_aims.iter().map(|(id, d, v)| json!({"id": id, "deg": d, "value": v})).collect::<Vec<_>>()));
+        out.insert("hutChoice".into(), Value::Array(hut_choice));
     }
     if let Some(r) = pick_rank {
         out.insert("rank".into(), json!([r.0, r.1, r.2])); // keep.rs Assess::rank of the main search's layout
     }
     if let Some((ca, ba)) = &kept {
-        let k = crate::keep::keep_current(ca, ba);
+        let k = pick_cur;
         out.insert("keptCurrent".into(), json!(k));
         out.insert("assess".into(), json!({"current": ca.text(), "currentOk": ca.ok(), "best": ba.text(), "bestOk": ba.ok()}));
         // what the layout offered leaves unbuilt: build sites not reached, character unlocks not finished in one harvest
@@ -2096,6 +2200,132 @@ pub fn search(
         out.insert("leaves".into(), json!({"sites": pick.unreached_names, "unlocks": pick.unlock_names}));
     }
     Ok(SearchRun { result: Value::Object(out), buildings: best, main_iters, main_elapsed_ms: main_ms, main_score, harvest, screened })
+}
+
+/// THE SEARCH CHOOSES EACH GATHERER'S HUT'S DIRECTION ON ITS PICK (hutfloor, 8 Dec). The Python search chose it (#23); the
+/// engine's search held the save's direction and nothing wrote one, while up to 7 % of a pick's score rode on the hut's
+/// exact direction (v075faults). For every built, staffed hut of `l`, in layout order: its directions are screened by
+/// the hut's own runs (gatherer::aim_screen), and the best gatherer::CHOOSE_TOP are judged by the pick's own score (the
+/// one exact run at the pick's `launch`, keep::assess). A direction is taken only when it scores strictly higher than
+/// the best so far, starting from the direction the search held, and keeps what the pick keeps (acceptable, no fewer
+/// build sites reached or unlocks finished): the result is never lower. A hut never aimed has no direction to hold
+/// (the search scored it at its own best on every layout): its bar is that direction on the pick, and the pick's score
+/// becomes the written direction's. The crew's wedge is not touched: the lock's flights (crew_t100) fly the launch's
+/// stock, not the tiles a hut drains, so they are the same at every hut direction. Writes ctx.hut_aim for every such
+/// hut (the plan's hut_aim: the direction the pick is scored at, which every step after it holds). `secs`: the wall
+/// time left for it (None: no limit). `back`: for a second pass on the final layout, the directions held before the
+/// first, each judged first and whatever the time left.
+/// Returns each hut's row for the result and the pick's assessment when a direction changed.
+#[allow(clippy::too_many_arguments)]
+pub fn choose_hut_dirs(
+    ctx: &mut ScoreCtx,
+    l: &[Bld],
+    tiles: &Tiles,
+    base: &[Bld],
+    launch: &Launch,
+    secs: Option<f64>,
+    abort: Option<&Arc<std::sync::atomic::AtomicBool>>,
+    back: Option<&BTreeMap<i64, f64>>,
+    log: &mut dyn FnMut(String),
+) -> (Vec<Value>, Option<crate::keep::Assess>) {
+    let huts = crate::gatherer::choosable(ctx, l);
+    if huts.is_empty() {
+        return (Vec::new(), None);
+    }
+    let t0 = crate::search::now_ms();
+    let over = || secs.is_some_and(|s| (crate::search::now_ms() - t0) / 1000.0 >= s) || abort.is_some_and(|a| a.load(std::sync::atomic::Ordering::Relaxed));
+    let set = |ctx: &mut ScoreCtx, id: i64, d: Option<f64>| match d {
+        Some(d) => ctx.hut_aim.insert(id, d),
+        None => ctx.hut_aim.remove(&id),
+    };
+    let mut cur: Option<crate::keep::Assess> = None; // the pick at the directions taken so far (assessed when first needed)
+    let mut changed = false;
+    let mut rows = Vec::new();
+    for (hi, id, ch) in huts {
+        let held = ctx.hut_aim.get(&id).copied().or_else(|| crate::gatherer::saved_aim(&ctx.town, id));
+        let (mut to, mut tried) = (held, 0usize);
+        let mut from_pick = f64::NAN;
+        // THE WAY BACK (the second pass, on the final layout): the direction held before the first pass is judged first,
+        // whatever the time (one exact run), so the pick never ends below its own score at the direction the search held
+        if let Some(d0) = back.and_then(|m| m.get(&id)).copied().filter(|d0| to.is_some_and(|t| t.to_bits() != d0.to_bits())) {
+            if !abort.is_some_and(|a| a.load(std::sync::atomic::Ordering::Relaxed)) {
+                let c = cur.take().unwrap_or_else(|| crate::keep::assess(ctx, l, tiles, base, launch));
+                from_pick = c.pick;
+                let prev = set(ctx, id, Some(d0));
+                let a = crate::keep::assess(ctx, l, tiles, base, launch);
+                tried += 1;
+                if a.ok() >= c.ok() && (a.unreached, a.unlock_open) <= (c.unreached, c.unlock_open) && a.pick > c.pick + 1e-9 {
+                    cur = Some(a);
+                    to = Some(d0);
+                    changed = true;
+                } else {
+                    set(ctx, id, prev);
+                    cur = Some(c);
+                }
+            }
+        }
+        let screen = if over() { Vec::new() } else { crate::gatherer::aim_screen(ctx, l, tiles, launch, hi, &ch) };
+        let screened = screen.len();
+        if !screen.is_empty() && !over() {
+            // the pick as the search scored it
+            let mut c = cur.take().unwrap_or_else(|| crate::keep::assess(ctx, l, tiles, base, launch));
+            if from_pick.is_nan() {
+                from_pick = c.pick;
+            }
+            if to.is_none() {
+                // NEVER AIMED (no LauncherAimDir, no hutAim): the search scored this hut at its own best direction on
+                // every layout (gatherer::best_aim inside the score), which no save holds. The plan needs one direction
+                // to write, so the bar here is that direction on the pick, not the search's figure: the pick's score
+                // becomes the written direction's, whichever way it moves
+                // (a direction that is not a number is never written: the hut then stays as the search scored it, unless
+                // one of the screen's scores strictly higher below)
+                if let Some(d) = Some(crate::gatherer::hut_aim_of(ctx, l, tiles, launch, hi, &ch).0).filter(|d| d.is_finite()) {
+                    to = Some(d);
+                    set(ctx, id, to);
+                    c = crate::keep::assess(ctx, l, tiles, base, launch);
+                    tried += 1;
+                    changed = true;
+                }
+            }
+            for &(d, _) in screen.iter().take(crate::gatherer::CHOOSE_TOP) {
+                if to.is_some_and(|t| t.to_bits() == d.to_bits()) {
+                    continue;
+                }
+                if over() {
+                    break;
+                }
+                let prev = set(ctx, id, Some(d));
+                let a = crate::keep::assess(ctx, l, tiles, base, launch);
+                tried += 1;
+                if a.ok() >= c.ok() && (a.unreached, a.unlock_open) <= (c.unreached, c.unlock_open) && a.pick > c.pick + 1e-9 {
+                    c = a;
+                    to = Some(d);
+                    changed = true;
+                } else {
+                    set(ctx, id, prev);
+                }
+            }
+            cur = Some(c);
+        }
+        set(ctx, id, to); // the plan writes the direction the pick is scored at, also when it is the one the search held
+        let to_pick = cur.as_ref().map(|c| c.pick).unwrap_or(f64::NAN);
+        let deg = |d: Option<f64>| d.map(|d| format!("{d:.2}")).unwrap_or_else(|| "none".into());
+        log(if to.map(f64::to_bits) != held.map(f64::to_bits) {
+            format!(
+                "Gatherer's Hut #{id}: direction {} -> {} degrees, the pick's score {from_pick:.1} -> {to_pick:.1} ({screened} directions screened by the hut's own runs, {tried} scored)",
+                deg(held), deg(to)
+            )
+        } else if from_pick.is_nan() {
+            format!("Gatherer's Hut #{id}: direction kept at {} degrees (no time left to choose)", deg(held))
+        } else {
+            format!(
+                "Gatherer's Hut #{id}: direction kept at {} degrees: none of the {tried} scored of {screened} screened is higher than {to_pick:.1}",
+                deg(held)
+            )
+        });
+        rows.push(json!({"id": id, "char": ch, "from": held, "to": to, "fromPick": from_pick, "toPick": to_pick, "screened": screened, "tried": tried}));
+    }
+    (rows, if changed { cur } else { None })
 }
 
 /// layout.selftest_fast's check: FastScore.total() == the full total score after each random valid move.
@@ -2449,6 +2679,116 @@ mod mix_tests {
         let e2 = crew_t100(&ctx, &l2, &tiles, &ln2, 20.0, usize::MAX);
         eprintln!("the lock on this town: {}", k.what);
         assert!(e2.iter().all(|t| *t >= 0.0), "the lock {} loses nobody: {e2:?}", k.what);
+    }
+
+    /// THE HUT'S DIRECTION ON THE PICK (choose_hut_dirs): his 5 Dec town (hut #529, the Tactician, the save's direction
+    /// 31.52 degrees) in helper aim. The choice is judged by the pick's own score and never ends lower than the direction
+    /// held; the context then holds the direction the plan writes; with no time it keeps the held one; hutAim and
+    /// hutChoose are read from the request.
+    #[test]
+    fn hut_direction_is_chosen_by_the_picks_score() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let gp = root.join("web/app/src/data/gamedata.json");
+        let sp = root.join("data/fixtures/harvests/n-20261205-1934/before.json");
+        if !gp.exists() || !sp.exists() {
+            return;
+        }
+        let gd = Arc::new(GameData::from_json_str(&std::fs::read_to_string(gp).unwrap()).unwrap());
+        let town = Arc::new(Town::from_json_str(&std::fs::read_to_string(sp).unwrap()).unwrap());
+        let mut so = ScoreOpts::from_json(&json!({"aim": "scripted", "frameDt": 1.0 / 172.0, "goal": "build"})).unwrap();
+        so.launch = town.last_harvest.clone();
+        so.save_launch = town.last_harvest.clone();
+        let tiles = crate::geometry::owned_tiles(&town, &[]);
+        let l = crate::geometry::town_from_save(&town, &[]);
+        let mut ctx = ctx_for(gd.clone(), town.clone(), &so);
+        assert!(ctx.det(), "helper aim at a fixed frame time is one-run scoring");
+        // (the save's values first, as a search has them before its first check: derived inside a check they come from
+        // the check's own run of the save)
+        let _ = crate::score::values(&ctx);
+        let launch = ctx.launch.clone();
+        let huts = crate::gatherer::choosable(&ctx, &l);
+        assert_eq!(huts.iter().map(|h| (h.1, h.2.as_str())).collect::<Vec<_>>(), vec![(529, "kTactician")]);
+        let held = crate::gatherer::saved_aim(&town, 529).unwrap();
+        assert!((held - 31.5228).abs() < 1e-3, "{held}");
+        let a0 = crate::keep::assess(&ctx, &l, &tiles, &l, &launch);
+        // no time: nothing screened, the held direction is the plan's
+        let (rows, better) = choose_hut_dirs(&mut ctx, &l, &tiles, &l, &launch, Some(0.0), None, None, &mut |_| {});
+        assert!(better.is_none() && rows.len() == 1 && rows[0]["screened"] == 0 && rows[0]["tried"] == 0, "{rows:?}");
+        assert_eq!(ctx.hut_aim.get(&529).copied().map(f64::to_bits), Some(held.to_bits()));
+        assert_eq!(crate::keep::assess(&ctx, &l, &tiles, &l, &launch).pick, a0.pick, "the held direction written out scores the same");
+        // the choice
+        ctx.hut_aim.clear();
+        let mut said = Vec::new();
+        let (rows, better) = choose_hut_dirs(&mut ctx, &l, &tiles, &l, &launch, None, None, None, &mut |m| said.push(m));
+        let r = &rows[0];
+        assert_eq!((r["id"].as_i64(), r["from"].as_f64().map(f64::to_bits)), (Some(529), Some(held.to_bits())));
+        assert_eq!(r["screened"], 141, "every degree from 20 to 160");
+        assert!(r["tried"].as_u64().unwrap() <= crate::gatherer::CHOOSE_TOP as u64 && r["tried"].as_u64().unwrap() > 0);
+        assert_eq!(r["fromPick"].as_f64(), Some(a0.pick));
+        let to = r["to"].as_f64().unwrap();
+        assert!((crate::gatherer::AIM_MIN..=crate::gatherer::AIM_MAX).contains(&to));
+        assert_eq!(ctx.hut_aim.get(&529).copied().map(f64::to_bits), Some(to.to_bits()), "the context holds the direction the plan writes");
+        let a1 = crate::keep::assess(&ctx, &l, &tiles, &l, &launch);
+        assert_eq!(r["toPick"].as_f64(), Some(a1.pick), "the row's score is the pick's at the chosen direction");
+        assert!(a1.pick >= a0.pick, "never lower than the direction held: {} < {}", a1.pick, a0.pick);
+        assert!((a1.unreached, a1.unlock_open) <= (a0.unreached, a0.unlock_open) && a1.ok() >= a0.ok());
+        if to.to_bits() == held.to_bits() {
+            assert!(better.is_none() && a1.pick == a0.pick);
+        } else {
+            assert!(a1.pick > a0.pick && better.map(|b| b.pick) == Some(a1.pick));
+        }
+        assert!(said.len() == 1 && said[0].starts_with("Gatherer's Hut #529: direction "), "{said:?}");
+        eprintln!("{} ({} -> {})", said[0], a0.pick, a1.pick);
+        // the way back: from a worse direction (the save's own, on this town), with no time at all, the direction held
+        // before is judged and taken
+        assert!(to.to_bits() != held.to_bits() && a1.pick > a0.pick, "on this town the choice finds a higher direction than the save's");
+        ctx.hut_aim.insert(529, held);
+        let backm: BTreeMap<i64, f64> = [(529, to)].into_iter().collect();
+        let (rb, bb) = choose_hut_dirs(&mut ctx, &l, &tiles, &l, &launch, Some(0.0), None, Some(&backm), &mut |_| {});
+        assert_eq!(rb[0]["to"].as_f64().map(f64::to_bits), Some(to.to_bits()), "{rb:?}");
+        assert_eq!((rb[0]["tried"].as_u64(), rb[0]["screened"].as_u64()), (Some(1), Some(0)), "one exact run, nothing screened: {rb:?}");
+        assert_eq!(bb.map(|b| b.pick), Some(a1.pick));
+        assert_eq!(ctx.hut_aim.get(&529).copied().map(f64::to_bits), Some(to.to_bits()));
+        // ... and it is not taken when it is not higher: back at the chosen direction, the save's is judged and left
+        let backh: BTreeMap<i64, f64> = [(529, held)].into_iter().collect();
+        let (rb, bb) = choose_hut_dirs(&mut ctx, &l, &tiles, &l, &launch, Some(0.0), None, Some(&backh), &mut |_| {});
+        assert!(bb.is_none() && rb[0]["tried"] == 1 && rb[0]["to"].as_f64().map(f64::to_bits) == Some(to.to_bits()), "{rb:?}");
+        assert_eq!(ctx.hut_aim.get(&529).copied().map(f64::to_bits), Some(to.to_bits()));
+        // a hut never aimed (LauncherAimDir (0, 0)): the plan gets a direction, and the pick's figures are that direction's
+        let mut tv: Value = serde_json::from_str(&std::fs::read_to_string(root.join("data/fixtures/harvests/n-20261205-1934/before.json")).unwrap()).unwrap();
+        let hb = tv["buildings"].as_array_mut().unwrap().iter_mut().find(|b| b["id"] == 529).unwrap();
+        hb["launcher_aim"] = json!({"$items": [0.0, 0.0]});
+        let town0 = Arc::new(Town::from_value(tv).unwrap());
+        assert!(crate::gatherer::saved_aim(&town0, 529).is_none());
+        let mut c0 = ctx_for(gd.clone(), town0.clone(), &so);
+        let (rows0, better0) = choose_hut_dirs(&mut c0, &l, &tiles, &l, &launch, None, None, None, &mut |_| {});
+        let to0 = rows0[0]["to"].as_f64().expect("a direction to write");
+        assert!(rows0[0]["from"].is_null() && c0.hut_aim.get(&529).copied().map(f64::to_bits) == Some(to0.to_bits()));
+        let a0n = crate::keep::assess(&c0, &l, &tiles, &l, &launch);
+        assert_eq!(better0.map(|b| b.pick), Some(a0n.pick), "the pick's assessment is the written direction's");
+        assert_eq!(rows0[0]["toPick"].as_f64(), Some(a0n.pick));
+        // a planned hut, a scaffold and a hut nobody works are not the search's to aim
+        let mut tn: Value = serde_json::from_str(&std::fs::read_to_string(root.join("data/fixtures/harvests/n-20261205-1934/before.json")).unwrap()).unwrap();
+        tn["buildings"].as_array_mut().unwrap().iter_mut().find(|b| b["id"] == 529).unwrap()["worker_char"] = Value::Null;
+        let cn = ctx_for(gd.clone(), Arc::new(Town::from_value(tn).unwrap()), &so);
+        assert!(crate::gatherer::choosable(&cn, &l).is_empty(), "nobody works the hut");
+        let mut l2 = l.clone();
+        let hi = l2.iter().position(|b| b.id == 529).unwrap();
+        l2[hi].planned = true;
+        assert!(crate::gatherer::choosable(&ctx, &l2).is_empty());
+        l2[hi].planned = false;
+        l2[hi].state = "kScaffold".into();
+        assert!(crate::gatherer::choosable(&ctx, &l2).is_empty());
+        // the request: a pick's hutAim is scored instead of the save's direction; hutChoose false switches the choice off
+        let o = ScoreOpts::from_json(&json!({"aim": "scripted", "frameDt": 1.0 / 172.0, "hutAim": {"529": 44.5}, "hutChoose": false})).unwrap();
+        assert_eq!(o.hut_choose, Some(false));
+        assert_eq!(ctx_for(gd.clone(), town.clone(), &o).hut_aim.get(&529), Some(&44.5));
+        assert!(ScoreOpts::from_json(&json!({})).unwrap().hut_aim.is_none() && crate::gatherer::CHOOSE);
+        // one value scale: a pick scored with its hutAim uses the values of the save at the save's own direction
+        let plain = ctx_for(gd.clone(), town.clone(), &so);
+        let with = ctx_for(gd.clone(), town.clone(), &ScoreOpts { hut_aim: Some([(529, to)].into_iter().collect()), ..so.clone() });
+        assert_eq!(format!("{:?}", crate::score::values(&with).0), format!("{:?}", crate::score::values(&plain).0));
+        assert_eq!(crate::keep::assess(&with, &l, &tiles, &l, &launch).pick, a1.pick, "the page's re-score of the pick is the search's number");
     }
 
     /// The current layout's re-tuned launch (layout.py known_plans' "current (save), re-tuned launch"): a launch the game

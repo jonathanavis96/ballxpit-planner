@@ -27,7 +27,8 @@ Steps (each one is a job step; any failure stops the job before the launch click
      standard one (a pan, a missed notch). The aim frame is checked again the same way: it must not have moved;
   5. worker order: the game's order must be the plan's (it is not written through the save); otherwise stop and say
      which order to set by hand (--any-order goes on). The plan's staffing (who works where), when it has one, is
-     written with the launch and checked here in the same way;
+     written with the launch and checked here in the same way, and so is the plan's hut_aim (each Gatherer's Hut's
+     direction, step "huts");
   6. aim: in mode "keys" (the launch was not written) first move the launcher with the arrow keys in a closed loop
      until the preview's launcher x is within 0.1 tile; then put the cursor on the integer pixel near the far end of
      the plan's aim ray that the model's camera of the standard view says aims nearest the plan (off the cells of
@@ -333,6 +334,7 @@ def validate(plan, o):
         raise save_layout.SaveError(f"the plan's launch angle {ang:.3f} is outside the game's 20-160 degree range")
     save_layout.load_plan(plan)
     save_layout.load_staffing(plan)
+    plan_hut_aim(plan)
 
 
 def save_facts(data):
@@ -560,6 +562,76 @@ def _few_dots_agree(d, o):
     return ok, msg, info
 
 
+def plan_hut_aim(plan):
+    """({building id: degrees}, {planned ids}) from the plan's "hut_aim" (a search's pick: the direction each Gatherer's Hut
+    is scored at), or ({}, {planned ids}) when the plan has none or an empty one (nothing is written then). A malformed
+    one raises save_layout.SaveError, as the plan's staffing does."""
+    if not isinstance(plan, dict) or not plan.get("hut_aim"):
+        return {}, save_layout.planned_ids(plan) if isinstance(plan, dict) else set()
+    return save_layout.load_hut_aim(plan)
+
+
+HUT_CHECK_TOL_DEG = 0.001  # the check after the game loaded the save: a last-bit change of the stored vector is not a miss
+
+
+def hut_dirs_differ(root, want_huts, planned, tol_deg=0.0):
+    """{building id: (float32 x, float32 y)} of the huts whose LauncherAimDir in this save is not what the plan's hut_aim
+    stores (the comparison save_layout.build makes: float32, exact), or save_layout.SaveError when the plan's directions
+    cannot be written to this save (not a Gatherer's Hut, outside the game's 20-160 degrees, a vector the writer does not
+    know). A planned hut the save does not hold yet is skipped. With tol_deg, a stored direction within that many degrees
+    of the plan's counts as the plan's (the check after the game has loaded the save: the write itself compares exactly)."""
+    want = save_layout.check_hut_aim(root, want_huts, planned)
+    by_id = {b["Id"]: b for b in save_layout.buildings(root)}
+
+    def same(v, have):
+        if v == have:
+            return True
+        if not tol_deg or not (have[0] or have[1]):
+            return False
+        d = abs(math.degrees(math.atan2(v[1], v[0])) - math.degrees(math.atan2(have[1], have[0])))
+        return d <= tol_deg
+
+    return {bid: v for bid, v in want.items() if not same(v, tuple(float(x) for x in by_id[bid]["LauncherAimDir"]["$items"]))}
+
+
+def hut_text(root, diff):
+    """"Gatherer's Hut 12: 31.5 -> 44.0 degrees" for each hut of diff (no direction stored: "none -> 44.0 degrees")."""
+    by_id = {b["Id"]: b for b in save_layout.buildings(root)}
+    out = []
+    for bid, (ax, ay) in sorted(diff.items()):
+        old = [float(x) for x in by_id[bid]["LauncherAimDir"]["$items"]]
+        was = f"{math.degrees(math.atan2(old[1], old[0])):.1f}" if (old[0] or old[1]) else "none"
+        out.append(f"Gatherer's Hut {bid}: {was} -> {math.degrees(math.atan2(ay, ax)):.1f} degrees")
+    return "; ".join(out)
+
+
+def _check_hut_aim(job, root, want_huts, planned, o):
+    """The job step "huts": the save the game loaded holds every Gatherer's Hut's direction as planned (a hut's runs drain
+    tiles the main run then does not see, so the plan's forecast is for that direction), else the job fails (or goes on
+    and says so with --any-order, as for the workers)."""
+    try:
+        diff = hut_dirs_differ(root, want_huts, planned, HUT_CHECK_TOL_DEG)
+        msg = f"the game's Gatherer's Hut directions differ from the plan's: {hut_text(root, diff)}"
+    except save_layout.SaveError as e:
+        diff, msg = True, f"the plan's Gatherer's Hut directions do not fit this town ({e})"
+    if not diff:
+        job.ok("huts", "every Gatherer's Hut faces as planned"
+               + (f" (written into the save: {', '.join(_hut_written(w) for w in job.result['hut_aim_written'])})"
+                  if job.result.get("hut_aim_written") else ""))
+    elif o["any_order"]:
+        job.ok("huts", msg + " (launching anyway: --any-order)")
+    else:
+        job.fail("huts", msg + (". Run without --keys: the job writes the directions into the save with the launch"
+                                if o["mode"] == "keys" else ", after writing them into the save")
+                 + ". Or run with --any-order to launch with the current directions")
+
+
+def _hut_written(w):
+    """One line of job.result["hut_aim_written"]: {"id", "from_deg", "to_deg", ...}."""
+    was = "none" if w.get("from_deg") is None else f"{w['from_deg']:.1f}"
+    return f"Gatherer's Hut {w['id']}: {was} -> {w['to_deg']:.1f} degrees"
+
+
 def _check_staffing(job, root, want_staff, planned, o):
     """The job step "workers": the save the game loaded has every building worked as planned, else the job fails (or
     goes on and says so with --any-order, as for a different worker order)."""
@@ -617,6 +689,7 @@ def _run(game, job, plan, o):
     le = plan.get("launch_exact") or {}
     want_order = list(le.get("order") or [])
     want_staff, planned = save_layout.load_staffing(plan)  # {building id: character or None}; None: the plan has none
+    want_huts, _ = plan_hut_aim(plan)  # {Gatherer's Hut id: degrees}; {}: the plan has none (nothing to write or check)
     job.result["plan_launch"] = {"x_world": px_x, "aim": list(px_aim), "angle_deg": px_ang, "order": want_order}
     # the world clock's phase the plan was scored at: the launch waits for it (phase_lock)
     job.lock_phase, job.lock_phase_from = plan_phase(plan)
@@ -664,9 +737,16 @@ def _run(game, job, plan, o):
                 staff_diff = save_layout.staffing_changes(s0["root"], want_staff, planned)
             except save_layout.SaveError as e:
                 job.fail("write the launch", f"the plan's workers cannot be written: {e}")
-        if have == want and not differ and order_ok and not staff_diff:
+        hut_diff = {}
+        if want_huts:
+            try:
+                hut_diff = hut_dirs_differ(s0["root"], want_huts, planned)
+            except save_layout.SaveError as e:
+                job.fail("write the launch", f"the plan's Gatherer's Hut directions cannot be written: {e}")
+        if have == want and not differ and order_ok and not staff_diff and not hut_diff:
             job.ok("write the launch", "the save already holds the plan's launch and worker order"
-                   + (" and workers" if want_staff is not None else "") + ": nothing to write")
+                   + (" and workers" if want_staff is not None else "")
+                   + (" and Gatherer's Hut directions" if want_huts else "") + ": nothing to write")
             running = h.game_running()
             if running and o.get("restart"):
                 # a game session past the frame rate's exact window (fixeddt.safe_secs: its f32 _physicsTime would round a
@@ -688,7 +768,7 @@ def _run(game, job, plan, o):
         else:
             game.run_apply(job, plan, target if (differ and o["apply_layout"]) else {}, types, True,
                            launch=(px_x, px_aim), order=want_order if (want_order and not order_ok) else None,
-                           staff=want_staff, planned=planned)
+                           staff=want_staff, planned=planned, hut_aim=want_huts or None)
             data = game.read_save()
             t_save = t_loaded = time.monotonic()
             reload_at = datetime.datetime.now()  # the game reloaded the written save: the gap since its own save is offline
@@ -809,6 +889,9 @@ def _run(game, job, plan, o):
         # 5b. who works where (approved 2026-12-04 05:5x): as the order, on the save the game loaded
         if want_staff is not None:
             _check_staffing(job, s0["root"], want_staff, planned, o)
+        # 5c. each Gatherer's Hut's direction (approved 2026-12-03 10:10; the website's search chooses it): as the workers
+        if want_huts:
+            _check_hut_aim(job, s0["root"], want_huts, planned, o)
 
     # what the screen's aim (steps 4-6, screen_aim) leaves for the launch and the report; the quick launch needs none of it
     tg = d = by = calib = view_cal = model = read_aim = target = aim_check = check_result = few_agree = None

@@ -118,6 +118,9 @@ def entry(town, runs, seeds, started, stopped=False, now=None):
                      "launch": {"x": le.get("x_world", ln.get("x")), "aim": le.get("aim", ln.get("aim")),
                                 "order": ln.get("order")},
                      "moves": moves_of(town, r), "planned": r.get("planned") or [], "staffing": r.get("staffing")}
+        for key in ("hutAim", "hutChoice"):  # a Gatherer's Hut's direction as the search chose it (helper aim, a staffed built hut)
+            if r.get(key):
+                e["pick"][key] = r[key]
     return e
 
 

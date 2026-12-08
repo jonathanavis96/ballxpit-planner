@@ -1033,10 +1033,11 @@ class Game:
 
     # apply
     def run_apply(self, job, plan, target, types, relaunch, launch=None, order=None, done_escape=False,
-                  staff=None, planned=(), buys=None):
+                  staff=None, planned=(), buys=None, hut_aim=None):
         """launch: (x_world, (ax, ay)) to write into LastHarvestX / LastHarvestAim too (the harvest job), or None.
         order: CharType names to launch first, written into CharWorkerOrder (the harvest job), or None.
         staff: {building id: CharType name or None} to write too (the harvest job), or None; planned: ids not built yet.
+        hut_aim: {Gatherer's Hut id: degrees} to write too (Buildings[].LauncherAimDir, the harvest job), or None.
         target None: no layout (a purchase only). buys: purchases (tools/save_buy.py items) written in the same go, after
         the layout, or None."""
         h = self.host
@@ -1072,7 +1073,7 @@ class Game:
 
         if target is not None:
             try:
-                new, rep = save_layout.build(data, target, types, launch, order, planned=planned, staff=staff)
+                new, rep = save_layout.build(data, target, types, launch, order, hut_aim=hut_aim, planned=planned, staff=staff)
             except save_layout.SaveError as e:
                 refused(f"tools/save_layout.py refused the plan: {e}")
         else:
@@ -1096,6 +1097,7 @@ class Game:
             f.write(f"before writing a layout ({len(rep['moved'])} buildings moved"
                     f"{', and the harvest launch' if launch else ''}{', and the worker order' if order else ''}"
                     f"{', and who works where' if staff else ''}"
+                    f"{', and a Gatherer' + chr(39) + 's Hut direction' if hut_aim else ''}"
                     f"{', and ' + str(len(brep['steps'])) + ' purchases' if brep else ''}), job {job.id}\n")
         if buys:
             with open(os.path.join(local, "buys.json"), "w") as f:
@@ -1109,11 +1111,17 @@ class Game:
             job.result["order_written"] = rep["order"]
         if rep.get("staff"):
             job.result["staff_written"] = rep["staff"]
+        huts = [{k: h[k] for k in ("id", "from_deg", "to_deg")} for h in rep.get("hut_aim") or [] if h["changed"]]
+        if huts:
+            job.result["hut_aim_written"] = huts
         job.ok("build the new save", f"{len(rep['moved'])} of {rep['n_buildings']} buildings move"
                                      + (f"; launch x {rep['launch']['to']['x_world']:.4f}, "
                                         f"{rep['launch']['to']['angle_deg']:.3f} degrees" if rep.get("launch") else "")
                                      + (f"; worker order {rep['order']['to']}" if rep.get("order") else "")
                                      + (f"; workers {save_layout.staffing_text(rep['staff'])}" if rep.get("staff") else "")
+                                     + ("; Gatherer's Hut direction " + ", ".join(
+                                         f"{h['id']}: {'none' if h['from_deg'] is None else format(h['from_deg'], '.1f')}"
+                                         f" -> {h['to_deg']:.1f} degrees" for h in huts) if huts else "")
                                      + (f"; bought: {'; '.join(save_buy.describe(s) for s in brep['steps'])} for "
                                         f"{fmt_cost(brep['cost'])}" if brep else "")
                                      + f"; verified by tools/save_layout.py{' and tools/save_buy.py' if brep else ''}; "

@@ -9,7 +9,9 @@
 //! from the economy model (its median in one-run scoring); two
 //! passes, the second with every tile the hut drains holding only what regrows between its visits. Its income joins
 //! the main harvest's result per harvest (per hour / harvests per hour), and the main harvest sees the tiles it drains
-//! drained. Placement, staffing and re-aiming after a search (best_hut, assign_huts, retune_aims) stay in Python.
+//! drained. The search holds each hut's direction while it moves buildings and chooses it on its pick (choose_dirs,
+//! layout::search: by the pick's own score, never lower than the direction it held); staffing a hut nobody works and the
+//! hand-aim re-aim are assign_huts and retune_aims (layout.py's request `huts`).
 //!
 //! One divergence: while the save's own values are being derived (score::values), a hut with no direction (no
 //! hut_aim, no LauncherAimDir) cannot be aimed by value, so it is left out of that harvest (Python recurses there).
@@ -420,24 +422,9 @@ pub fn best_aim(ctx: &ScoreCtx, field: &Field, l: &[Bld], hi: usize, w: &Worker,
     let rph = 3600.0 / hut_timing(gd, l[hi].lvl).0;
     let b0 = limits_b0(field);
     let p = mini_pack(gd, field, l, hi, w, speed_mult, &b0);
-    let val = |d: f64, sc: &mut RunScratch| {
-        // both passes: a first pass alone sees full tiles at every run and overrates a direction that empties them
-        let r1 = hut_runs_p(gd, field, l, hi, &p, d, sp, plan.screen, plan.spec, 0, sc);
-        let r2 = hut_runs_p(gd, field, l, hi, &p, d, &drained_params(sp, &r1, rph), plan.screen, plan.spec, 1, sc);
-        screen_value(v, field, &r2, rph, sp, hph)
-    };
+    let val = |d: f64, sc: &mut RunScratch| dir_value(gd, field, l, hi, &p, d, sp, plan, rph, v, hph, sc);
     // each direction's value alone (on rayon's threads when there are: the same values), folded in grid order below
-    let vals = |ds: &[f64]| -> Vec<f64> {
-        #[cfg(feature = "parallel")]
-        {
-            use rayon::prelude::*;
-            if ds.len() > 1 && threads() {
-                return ds.par_iter().map_init(RunScratch::default, |sc, &d| val(d, sc)).collect();
-            }
-        }
-        let mut sc = RunScratch::default();
-        ds.iter().map(|&d| val(d, &mut sc)).collect()
-    };
+    let vals = |ds: &[f64]| dir_values(ds, &val);
     // max over (value, degrees) tuples: a tie goes to the larger direction, as Python's max
     let (mut best_v, mut best_d) = (f64::NEG_INFINITY, f64::NAN);
     let grid = aim_grid(2.0, AIM_MIN, AIM_MAX);
@@ -474,6 +461,28 @@ pub fn best_aim(ctx: &ScoreCtx, field: &Field, l: &[Bld], hi: usize, w: &Worker,
     c.insert(key, (best_d, best_v));
     shared_put(shared, (best_d, best_v));
     (best_d, best_v)
+}
+
+/// One direction's value for the hut at hi on its mini pack `p`: gold equivalents an hour from its own runs (best_aim's
+/// screen). Both passes: a first pass alone sees full tiles at every run and overrates a direction that empties them.
+#[allow(clippy::too_many_arguments)]
+fn dir_value(gd: &GameData, field: &Field, l: &[Bld], hi: usize, p: &Pack, d: f64, sp: &[StockParam], plan: HutPlan, rph: f64, v: &Values, hph: f64, sc: &mut RunScratch) -> f64 {
+    let r1 = hut_runs_p(gd, field, l, hi, p, d, sp, plan.screen, plan.spec, 0, sc);
+    let r2 = hut_runs_p(gd, field, l, hi, p, d, &drained_params(sp, &r1, rph), plan.screen, plan.spec, 1, sc);
+    screen_value(v, field, &r2, rph, sp, hph)
+}
+
+/// `val` of every direction in `ds`, each alone (on rayon's threads when there are: the same values), in `ds` order.
+fn dir_values(ds: &[f64], val: &(impl Fn(f64, &mut RunScratch) -> f64 + Sync)) -> Vec<f64> {
+    #[cfg(feature = "parallel")]
+    {
+        use rayon::prelude::*;
+        if ds.len() > 1 && threads() {
+            return ds.par_iter().map_init(RunScratch::default, |sc, &d| val(d, sc)).collect();
+        }
+    }
+    let mut sc = RunScratch::default();
+    ds.iter().map(|&d| val(d, &mut sc)).collect()
 }
 
 /// Whether rayon has several threads here (best_aim values its directions on them).
@@ -888,5 +897,56 @@ pub fn retune_aims(ctx: &mut ScoreCtx, l: &[Bld], tiles: &crate::geometry::Tiles
         ctx.hut_aim.insert(b.id, d);
         out.push((b.id, d, v));
     }
+    out
+}
+
+/// THE SEARCH CHOOSES A HUT'S DIRECTION (hutfloor, 8 Dec; layout::search runs it on its pick in one-run scoring). On by
+/// default; ScoreOpts `hutChoose` false switches it off (A/B tests).
+pub const CHOOSE: bool = true;
+/// The screen's grid: every direction from AIM_MIN to AIM_MAX in steps of this many degrees (141 directions; a hut run
+/// is chaotic well below a degree, so a finer grid is only more draws at twice the screen's time).
+pub const CHOOSE_STEP: f64 = 1.0;
+/// How many of the screen's best directions are judged by the pick's own score (the direction the search held is always
+/// judged first). One exact run decides: a hut's run is one worker's 10-20 s flight, and the main harvest sees the tiles
+/// it drains, so the hut's own value only orders the candidates.
+pub const CHOOSE_TOP: usize = 12;
+/// With a wall time (the page's and the helper's search): the share of the search's own seconds kept for the choice,
+/// and its cap in seconds (his 830-building town at 1/172 s: one scored direction is one exact harvest, about 0.5-1 s on
+/// a thread of its own; a 2-minute search keeps about 7 s; at Fast harvest's 1/25 s a run is several times shorter).
+/// The first 2-minute proof (8 Dec, 3 %: about 2 s) left 7 of 16 seeds no time to screen and 5 more none to score.
+pub const CHOOSE_WALL_SHARE: f64 = 0.10;
+pub const CHOOSE_WALL_MAX: f64 = 15.0;
+
+/// The built, staffed huts of `l` whose direction the search may choose: (layout index, building id, character). A
+/// planned hut is not in the save yet (the save writer skips it), a scaffold sends nobody.
+pub fn choosable(ctx: &ScoreCtx, l: &[Bld]) -> Vec<(usize, i64, String)> {
+    l.iter()
+        .enumerate()
+        .filter(|(_, b)| b.ty == HUT && !b.planned && b.state != "kScaffold")
+        .filter_map(|(i, b)| Some((i, b.id, staff_of(ctx, b.id)?)))
+        .collect()
+}
+
+/// The screen of the search's choice: every direction of the CHOOSE_STEP grid for the hut at `hi` worked by `ch`, by the
+/// hut's own two-pass value (best_aim's, on hut_aim_of's field and stock at the plan's `launch`), best first (a tie to
+/// the smaller direction): [(degrees, value per hour)].
+pub fn aim_screen(ctx: &ScoreCtx, l: &[Bld], tiles: &crate::geometry::Tiles, launch: &crate::town::Launch, hi: usize, ch: &str) -> Vec<(f64, f64)> {
+    let gd = &*ctx.gd;
+    let stage: Vec<bool> = l.iter().map(|b| !b.planned).collect();
+    let field = crate::sim::field_for(ctx, l, tiles, &stage, launch);
+    let sm = crate::harvest::town_bonuses(gd, l, Some(&stage)).1;
+    let sp = crate::sim::stock_model(ctx, l, tiles, false);
+    let w = worker_of(&ctx.town, ch);
+    let vals_of = crate::score::values(ctx);
+    let v = &vals_of.0;
+    let hph = crate::economy::opts_with(&ctx.opts).harvests_per_hour;
+    let rph = 3600.0 / hut_timing(gd, l[hi].lvl).0;
+    let plan = HutPlan::of(ctx);
+    let p = mini_pack(gd, &field, l, hi, &w, sm, &limits_b0(&field));
+    let grid = aim_grid(CHOOSE_STEP, AIM_MIN, AIM_MAX);
+    let vals = dir_values(&grid, &|d: f64, sc: &mut RunScratch| dir_value(gd, &field, l, hi, &p, d, &sp, plan, rph, v, hph, sc));
+    // (a value that is not a number ranks last, so the order is total and such a direction is never among the best)
+    let mut out: Vec<(f64, f64)> = grid.into_iter().zip(vals).map(|(d, v)| (d, if v.is_nan() { f64::NEG_INFINITY } else { v })).collect();
+    out.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then(a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)));
     out
 }
