@@ -87,6 +87,10 @@ pub struct ScoreOpts {
     /// its start from, the strategy seeds (onesearch::STRATEGY_SEEDS, off) or the win-rate list; None: STRATEGY_SEEDS.
     /// A single search (no mix) with Some(true) starts from the seed source's first start (seed_hook.rs) as before.
     pub strategy_seeds: Option<bool>,
+    /// (JSON edgeHard) the edge rule in the search's moves (ScoreCtx.edge_hard); None: seeds::EDGE_HARD.
+    pub edge_hard: Option<bool>,
+    /// (JSON heldP) the share of trial moves that are held moves (search.rs HELD_P); None: HELD_P.
+    pub held_p: Option<f64>,
     /// ... and gives its table this many ms (default seed_hook::TABLE_MS).
     pub strategy_table_ms: Option<f64>,
     /// The tile rule's settings, the rules of 3 Dec and the Market (economy.DEFAULT_OPTS keys, snake_case; the
@@ -124,6 +128,8 @@ impl ScoreOpts {
         o.screen_z = g("screenZ").and_then(|x| x.as_f64());
         o.px_per_tile = g("pxPerTile").and_then(|x| x.as_f64());
         o.strategy_seeds = g("strategySeeds").and_then(|x| x.as_bool());
+        o.edge_hard = g("edgeHard").and_then(|x| x.as_bool());
+        o.held_p = g("heldP").and_then(|x| x.as_f64()).filter(|v| (0.0..=1.0).contains(v));
         o.strategy_table_ms = g("strategyTableMs").and_then(|x| x.as_f64());
         o.fps = g("fps").and_then(|x| x.as_f64()).filter(|v| v.is_finite() && *v > 0.0);
         o.frame_jitter = g("frameJitter").and_then(|x| x.as_f64()).filter(|v| v.is_finite() && *v >= 0.0);
@@ -221,6 +227,9 @@ pub fn ctx_for(gd: Arc<GameData>, town: Arc<Town>, o: &ScoreOpts) -> ScoreCtx {
     ctx.pocket_guard = o.pocket_guard;
     ctx.wedge = o.wedge;
     ctx.walk_to_launch = o.walk_to_launch;
+    if let Some(e) = o.edge_hard {
+        ctx.edge_hard = e;
+    }
     if let Some(on) = o.one_run {
         if !on {
             // the spread asked for: as before one-run scoring, the frame time only when given (else 1 / fps and its jitter)
@@ -1364,8 +1373,9 @@ pub fn search(
     if crate::seeds::EDGE_SAFE && !hand && ctx.det() {
         let keep = lock.as_ref().map(|k| k.fixed.clone()).unwrap_or_default(); // the lock's buildings stay where it put them
         let n = crate::seeds::edge_safe(&ctx, &mut l0, &tiles, &launch, &keep);
-        if n > 0 {
-            log(format!("edge-safe start: {n} pierced tiles moved off the town's edge"));
+        let left = crate::seeds::edge_count(&ctx, &l0, &tiles, &launch);
+        if n > 0 || left > 0 {
+            log(format!("edge-safe start: {n} pierced tiles moved off the town's edge, {left} left on it"));
         }
     }
     // ruin and recreate: on the zoned, funnel and top-block seeds only (layout.py: on every seed it changed the old seeds'
@@ -1496,7 +1506,9 @@ pub fn search(
                 keep_clean: if (opts.screen_bests || opts.handover) && sim { SCREEN_KEEP.1 } else { 0 },
                 exit_p: crate::search::EXIT_P,
                 // HELD MOVES (search.rs): the browser and helper search get the same move as layout.py's (one-run scoring)
-                held_p: if sctx.det() { crate::search::HELD_P } else { 0.0 },
+                held_p: if sctx.det() { so.held_p.unwrap_or(crate::search::HELD_P) } else { 0.0 },
+                // EDGE RULE (seeds::EDGE_HARD): with the edge-safe start, no move puts a pierced slab or tree back on the edge
+                edge_hard: if sctx.edge_hard && !hand && sctx.det() { crate::seeds::edge_pierced(sctx, &l0, &launch) } else { vec![] },
                 clock_until: 0.0,
                 draw_every: crate::search::draw_every(sctx),
                 ..Default::default()
@@ -1531,6 +1543,9 @@ pub fn search(
         screened = Some(res.screened);
         best = res.layout;
         launch_best = res.launch.unwrap_or(launch.clone());
+        if sctx.edge_hard && sctx.det() {
+            log(format!("edge rule: {} trial moves undone; {} pierced slabs or trees on wall-side cells after the search", res.edge_rejected, crate::seeds::edge_count(&ctx, &best, &tiles, &launch_best)));
+        }
         iters = res.iters;
         ms = res.elapsed_ms;
         main_score = if hand || scaled.is_some() { total_score(&ctx, &best, &tiles, &base, &launch_best).0 } else { res.score };
@@ -1841,6 +1856,8 @@ pub fn search(
                 AnnealOpts {
                     seed: opts.seed.wrapping_add(99),
                     movable: Some(ids),
+                    // EDGE RULE: a planned slab or tree is not moved onto a wall-side cell either
+                    edge_hard: if ctx.edge_hard && ctx.det() { crate::seeds::edge_pierced(&ctx, &best, &launch_best) } else { vec![] },
                     iters: opts.plan_iters.filter(|x| *x > 0),
                     seconds: if opts.plan_iters.unwrap_or(0) > 0 {
                         None
@@ -1983,6 +2000,13 @@ pub fn search(
     }
     if let Some(f) = faults {
         out.insert("faults".into(), f); // what the pick leaves stranded, and why (tidy.rs faults_json)
+    }
+    // EDGE RULE (seeds::EDGE_HARD): whether it was on, and the pick's pierced slabs and trees on wall-side cells (0 from an
+    // edge-safe start; the helper's searches.jsonl keeps it)
+    if ctx.det() {
+        let n = crate::seeds::edge_count(&ctx, &best, &tiles, &launch_best);
+        log(format!("edge rule: {}, {n} pierced slabs or trees on wall-side cells in the pick", if ctx.edge_hard { "on" } else { "off" }));
+        out.insert("edgeRule".into(), json!({"on": ctx.edge_hard, "onWall": n}));
     }
     if let Some(r) = restaffed {
         out.insert("restaff".into(), r); // the staffing and order climb on the pick (staffing::restaff)
@@ -2380,6 +2404,73 @@ mod mix_tests {
             assert_eq!(w["atTopSpeed"], w["crew"], "search {k}: not the whole crew at top speed ({w}; {origin})");
             assert!(all >= 0.0 && all <= limit_all, "search {k}: the last of the crew at top speed at {all} s (limit {limit_all}; {origin})");
         }
+    }
+
+    /// EDGE RULE (seeds::EDGE_HARD, on by default): on towns whose workers pierce, whole searches of the helper's run (helper
+    /// aim at a fixed frame time; start, moves and tidy pass included) end with no more pierced one-cell slabs or trees on
+    /// wall-side cells than their edge-safe start left there, and say the count in the result. His town of 8 Dec (175
+    /// wheat fields: enough to line the walls): none, on a zoned seed (ruin and recreate) and on a pack seed. His town of
+    /// 5 Dec (55 wheat fields, fewer than its wall cells): the start cannot clear them all, and the search adds none.
+    /// With edgeHard false the option is read.
+    #[test]
+    fn no_pierced_slab_or_tree_ends_on_the_wall() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let gp = root.join("web/app/src/data/gamedata.json");
+        if !gp.exists() {
+            return;
+        }
+        let gd = Arc::new(GameData::from_json_str(&std::fs::read_to_string(gp).unwrap()).unwrap());
+        let so = ScoreOpts {
+            aim: Some(AimMode::Scripted),
+            frame_dt: Some(0.03999999910593033),
+            goal: Some(crate::economy::Goal::Build),
+            site_min_bp: Some(8.0),
+            staff_moves: true,
+            ..Default::default()
+        };
+        let n = 16;
+        let mut clean_picks = 0;
+        let mut left_cases = 0;
+        for (save, kinds, enough) in [("data/fixtures/harvests/n-20261208-0457/before.json", vec![0usize, 5], true), ("data/fixtures/forecast/j1751-20261205-1751/before.json", vec![0usize], false)] {
+            let sp = root.join(save);
+            if !sp.exists() {
+                return;
+            }
+            let town = Arc::new(Town::from_value(serde_json::from_str(&std::fs::read_to_string(&sp).unwrap()).unwrap()).unwrap());
+            let ctx = ctx_for(gd.clone(), town.clone(), &so);
+            assert!(ctx.det() && ctx.edge_hard, "the edge rule is not on by default in a one-run search");
+            let st = build_start(&ctx, &so.start_opts()).unwrap();
+            let n_marked = crate::seeds::edge_pierced(&ctx, &st.start, &ctx.launch).iter().filter(|m| **m).count();
+            let in_save = crate::seeds::edge_count(&ctx, &st.start, &st.tiles, &ctx.launch);
+            eprintln!("{save}: {n_marked} pierced one-cell slabs and trees, {in_save} on the wall in the save");
+            assert!(n_marked > 100 && in_save > 0, "{save}: its crew does not pierce, or nothing is on the wall (the test proves nothing)");
+            for &k in &kinds {
+                let o = SearchOpts { score: so.clone(), seed: 1 + k as u32, iters: Some(300), plan_iters: Some(20), tune_launch: true, mix: Some(k), mix_base: Some(n), ..Default::default() };
+                let mut logs = Vec::new();
+                let r = search(gd.clone(), town.clone(), None, &o, &mut |_| {}, &mut |m| logs.push(m)).unwrap();
+                eprintln!("{save} search {k}: {} {:?}", r.result["edgeRule"], logs.iter().filter(|l| l.contains("edge")).collect::<Vec<_>>());
+                assert!(is_valid(&gd, &r.buildings, &st.tiles), "{save} search {k} ended on an invalid layout");
+                if r.buildings.iter().zip(st.start.iter()).all(|(a, b)| (a.x, a.y, a.rot) == (b.x, b.y, b.rot)) {
+                    continue; // nothing ranked above the town as it stands: its tiles are where the player put them
+                }
+                // what the edge-safe start left on the wall ("..., N left on it"; no line: nothing was there)
+                let left: usize = logs.iter().find(|l| l.starts_with("edge-safe start:")).and_then(|l| l.rsplit(", ").next()).and_then(|t| t.split(' ').next()).and_then(|t| t.parse().ok()).unwrap_or(0);
+                let on_wall = crate::seeds::edge_count(&ctx, &r.buildings, &st.tiles, &ctx.launch);
+                assert!(on_wall <= left, "{save} search {k} ({:?}): {on_wall} pierced slabs or trees on wall-side cells, the start left {left}; {logs:?}", r.result["seedOrigin"]);
+                assert_eq!(r.result["edgeRule"], json!({"on": true, "onWall": on_wall}), "{save} search {k}");
+                if enough {
+                    assert_eq!(on_wall, 0, "{save} search {k} ({:?}): a town with wheat enough for its walls keeps {on_wall} on them; {logs:?}", r.result["seedOrigin"]);
+                    clean_picks += 1;
+                } else if left > 0 {
+                    left_cases += 1;
+                }
+            }
+        }
+        assert!(clean_picks > 0, "no search on his 8 Dec town moved anything (the test proves nothing)");
+        assert!(left_cases > 0, "the 5 Dec town's start left nothing on the wall (that case is not tested)");
+        let sp = root.join("data/fixtures/harvests/n-20261208-0457/before.json");
+        let town = Arc::new(Town::from_value(serde_json::from_str(&std::fs::read_to_string(&sp).unwrap()).unwrap()).unwrap());
+        assert!(!ctx_for(gd.clone(), town, &ScoreOpts { edge_hard: Some(false), ..so.clone() }).edge_hard, "edgeHard false is not read");
     }
 
     /// The screen of a search's bests (screen_bests, layout.py screen_seeds): in helper aim the search with it offers a

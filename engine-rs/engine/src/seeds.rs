@@ -98,6 +98,60 @@ pub const RANDOM_SWAPS: usize = 3000;
 /// EDGE-SAFE START by default (edge_safe): bxp anneal's opts edge_safe when the request does not say, and the site's and
 /// helper's search (layout::search). layout.py --no-edge-safe turns it off.
 pub const EDGE_SAFE: bool = true;
+
+/// EDGE RULE in the moves (ScoreCtx.edge_hard, ScoreOpts edgeHard; search.rs AnnealOpts.edge_hard), ON for every search
+/// with one-run scoring (the helper's, the site's with a helper, layout.py's) since 8 Dec (the maintainer: no slab or tree on a
+/// wall-side cell of any of the four walls; those cells hold wheat or buildings). The edge-safe start only fixes where a
+/// search begins, and the search then moved slabs and trees back onto wall-side cells (escape, 8 Dec: the edge-safe picks
+/// still lost 5-8 of 17 workers; his 13:37 pick of 8 Dec lost 4 of 19 within 14 s, each right after a pierced Granite
+/// Slab in the top row). With the rule a trial move of the search or of the tidy pass that would leave more pierced
+/// one-cell slabs or trees on wall-side cells than before it is undone before it is scored: from an edge-safe start the
+/// count stays 0 (a start with fewer inner wheat fields and 1 x 1 buildings than pierced edge tiles keeps the rest until
+/// a move takes them off; it never gains one). ScoreOpts edgeHard false turns it off (measurements).
+pub const EDGE_HARD: bool = true;
+
+/// Per building of l: a one-cell wood or stone tile, built or planned, that some worker of the town pierces (Pierce Wood /
+/// Pierce Stone; crew_pierces). Empty when nobody pierces (the edge rule then has nothing to keep).
+pub fn edge_pierced(ctx: &ScoreCtx, l: &[Bld], launch: &Launch) -> Vec<bool> {
+    let gd = &*ctx.gd;
+    let (pw, ps) = crew_pierces(ctx, l, launch);
+    if !pw && !ps {
+        return Vec::new();
+    }
+    l.iter()
+        .map(|b| {
+            cells_of(gd, b).len() == 1
+                && match gd.roles(&b.ty).resource.as_deref() {
+                    Some("kWood") => pw,
+                    Some("kStone") => ps,
+                    _ => false,
+                }
+        })
+        .collect()
+}
+
+/// (Pierce Wood, Pierce Stone): whether a worker the town has can pierce it. The crew the context launches on l, and
+/// (8 Dec, with the edge rule) every other character of the town as well, whatever it is doing now: the staffing step
+/// after a search can take a character out of a building and launch it, and the layout must be safe for that crew too.
+pub(crate) fn crew_pierces(ctx: &ScoreCtx, l: &[Bld], launch: &Launch) -> (bool, bool) {
+    let bmask = crate::sim::stage_mask(l, false);
+    let full = crate::sim::full_launch(&ctx.town, launch);
+    let crew = crate::sim::stage_crew(ctx, l, &bmask, &full);
+    let has = |k: &str| {
+        crew.iter().any(|w| w.upg.get(k).copied().unwrap_or(0.0) != 0.0) || ctx.town.chars.iter().any(|c| c.harvest_upgrades.get(k).copied().unwrap_or(0.0) != 0.0)
+    };
+    (has("kPierceWood"), has("kPierceStone"))
+}
+
+/// How many of l's pierced one-cell slabs and trees (edge_pierced) stand on a wall-side cell: what the edge rule keeps at
+/// 0 (the search's log and result say it for the pick).
+pub fn edge_count(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch) -> usize {
+    let marked = edge_pierced(ctx, l, launch);
+    l.iter()
+        .enumerate()
+        .filter(|(i, b)| marked.get(*i).copied().unwrap_or(false) && [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dy)| !tiles.contains(&tkey(b.x + dx, b.y + dy))))
+        .count()
+}
 /// region_into moves at most this many buildings off the spot it takes.
 pub const REGION_MAX_DISPLACED: usize = 8;
 
@@ -320,11 +374,7 @@ fn field_of(gd: &GameData, l: &[Bld], tiles: &Tiles) -> FxIndexSet<i64> {
 /// pierced tile nor as the building it swaps with.
 pub fn edge_safe(ctx: &ScoreCtx, l: &mut [Bld], tiles: &Tiles, launch: &Launch, keep: &[usize]) -> usize {
     let gd = &*ctx.gd;
-    let bmask = crate::sim::stage_mask(l, false);
-    let full = crate::sim::full_launch(&ctx.town, launch);
-    let crew = crate::sim::stage_crew(ctx, l, &bmask, &full);
-    let has = |k: &str| crew.iter().any(|w| w.upg.get(k).copied().unwrap_or(0.0) != 0.0);
-    let (pw, ps) = (has("kPierceWood"), has("kPierceStone"));
+    let (pw, ps) = crew_pierces(ctx, l, launch);
     if !pw && !ps {
         return 0;
     }
@@ -1441,10 +1491,7 @@ mod tests {
 
     /// (pierces wood, pierces stone) of the crew the context launches on l (edge_safe's own crew).
     fn piercing(ctx: &ScoreCtx, l: &[Bld]) -> (bool, bool) {
-        let full = crate::sim::full_launch(&ctx.town, &ctx.launch);
-        let crew = crate::sim::stage_crew(ctx, l, &crate::sim::stage_mask(l, false), &full);
-        let has = |k: &str| crew.iter().any(|w| w.upg.get(k).copied().unwrap_or(0.0) != 0.0);
-        (has("kPierceWood"), has("kPierceStone"))
+        crew_pierces(ctx, l, &ctx.launch) // the rule's own check: the launched crew and every other character of the town
     }
 
     fn on_edge(tiles: &Tiles, b: &Bld) -> bool {

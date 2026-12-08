@@ -308,6 +308,8 @@ pub fn run(
                 launch_rule: if sim { Some(crate::rules::launch_rule(ctx, l, tiles, Some(launch.clone()))) } else { None },
                 draw_every: crate::search::draw_every(ctx),
                 lock: lock.clone(),
+                // EDGE RULE (seeds::EDGE_HARD): the tidy keeps it like the search
+                edge_hard: if ctx.edge_hard && ctx.det() { crate::seeds::edge_pierced(ctx, l, &launch) } else { vec![] },
                 focus: if focus_on { focus.clone() } else { vec![] },
                 pairs: if pairs_on() { s.pairs.clone() } else { vec![] },
                 trace: trace.clone(),

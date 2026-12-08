@@ -350,6 +350,10 @@ pub struct AnnealOpts {
     pub exit_p: f64,
     /// Held moves (HELD_P): the share of trial moves that try a swap for a worker held gaining nothing.
     pub held_p: f64,
+    /// EDGE RULE (seeds::EDGE_HARD): per building, a one-cell slab or tree the crew pierces (seeds::edge_pierced); a trial
+    /// move that leaves more of them on wall-side cells than before it is undone before it is scored. Empty: off (the
+    /// loop exactly as before).
+    pub edge_hard: Vec<bool>,
     /// SHORT CLOCK FIRST (ScoreCtx.clock_scale; optimal, 7 Dec): a search whose scorer starts on a share of the harvest
     /// clock goes on on the game's own clock, from the short clock's best state, once this share of its budget is spent
     /// (Scorer::set_clock(1)). 0 (the default) or 1: no switch. Measured on his 7 Dec town (60,000 moves a seed): on
@@ -373,7 +377,7 @@ pub struct AnnealOpts {
 
 impl Default for AnnealOpts {
     fn default() -> Self {
-        AnnealOpts { seed: 1, iters: None, seconds: None, t0: 30.0, t1: 0.3, movable: None, progress_ms: 250.0, abort: None, tune: None, screen: None, keep_bests: 0, repair: None, keep_clean: 0, launch_rule: None, ruin: None, check_every: 0, draw_every: 0, draw_runs: 16, path_p: 0.0, compact_p: 0.0, fort: None, trade_p: 0.0 , exit_p: EXIT_P, held_p: HELD_P, clock_until: 0.0, lock: None, focus: vec![], trace: vec![], pairs: vec![]}
+        AnnealOpts { seed: 1, iters: None, seconds: None, t0: 30.0, t1: 0.3, movable: None, progress_ms: 250.0, abort: None, tune: None, screen: None, keep_bests: 0, repair: None, keep_clean: 0, launch_rule: None, ruin: None, check_every: 0, draw_every: 0, draw_runs: 16, path_p: 0.0, compact_p: 0.0, fort: None, trade_p: 0.0 , exit_p: EXIT_P, held_p: HELD_P, edge_hard: vec![], clock_until: 0.0, lock: None, focus: vec![], trace: vec![], pairs: vec![]}
     }
 }
 
@@ -413,6 +417,8 @@ pub struct AnnealResult {
     pub red_rejected: u64,
     /// WEDGE LOCK: trial moves undone because the first worker no longer reached top speed in time.
     pub wedge_rejected: u64,
+    /// EDGE RULE: trial moves undone because they put one more pierced slab or tree on a wall-side cell.
+    pub edge_rejected: u64,
     pub start_reaimed: bool,
     pub launch_rule_off: bool,
     /// How many of bests are the rule-clean ones (at the end).
@@ -514,6 +520,7 @@ pub fn anneal<'s>(
     tl.sort_by(|a, b| tx(*a).cmp(&tx(*b)).then(ty(*a).cmp(&ty(*b))));
     let lock = opts.lock.clone();
     let mut wedge_rejected = 0u64;
+    let mut edge_rejected = 0u64;
     let fixed_w: Vec<usize> = lock.as_ref().map(|k| k.fixed.clone()).unwrap_or_default();
     let locked = |i: usize| fixed_w.contains(&i);
     let mov: Vec<usize> = (0..cur.len()).filter(|&i| !locked(i) && opts.movable.as_ref().map(|m| m.contains(&cur[i].id)).unwrap_or(true)).collect();
@@ -1640,6 +1647,29 @@ pub fn anneal<'s>(
             drop_(&mut owner, &cm, ai);
             drop_(&mut owner, &cm, bi);
         }
+        // EDGE RULE (seeds::EDGE_HARD): a move that leaves more pierced slabs or trees on wall-side cells than before is undone
+        if !opts.edge_hard.is_empty() {
+            let at_edge = |x: i64, y: i64| [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dy)| !tiles.contains(&tkey(x + dx, y + dy)));
+            let after = moved.iter().filter(|&&k| opts.edge_hard[k] && at_edge(cur[k].x, cur[k].y)).count();
+            let before = moved.iter().enumerate().filter(|&(j, &k)| opts.edge_hard[k] && at_edge(old[j].0, old[j].1)).count();
+            if after > before {
+                edge_rejected += 1;
+                for &k in &moved {
+                    lift(&mut owner, &cm, k);
+                }
+                for (j, &k) in moved.iter().enumerate() {
+                    let q = &mut cur[k];
+                    q.x = old[j].0;
+                    q.y = old[j].1;
+                    q.rot = old[j].2;
+                    cm[k] = mask(tix[k], q.x, q.y, q.rot);
+                }
+                for &k in &moved {
+                    drop_(&mut owner, &cm, k);
+                }
+                continue;
+            }
+        }
         // WEDGE LOCK: a building move after which the first worker no longer reaches top speed in time is undone
         if lock.is_some() {
             if let Some(ln) = launch.as_ref() {
@@ -1801,6 +1831,7 @@ pub fn anneal<'s>(
         clean: clean.len(),
         red_rejected,
         wedge_rejected,
+        edge_rejected,
         start_reaimed,
         launch_rule_off,
         ruin: n_ruin,
@@ -1897,6 +1928,46 @@ mod tests {
             assert_eq!(a.score, b.score);
             assert_eq!(a.launch, b.launch);
             assert!(a.layout != l, "seed {seed}: the anneal moved nothing (the test proves little)");
+        }
+    }
+
+    /// EDGE RULE (AnnealOpts.edge_hard): with every one-cell resource tile marked (the rule takes any marking), the number of marked tiles on wall-side
+    /// cells never rises over a walk that moves many of them, moves are undone for it, and the layout stays valid; with
+    /// the option empty (the default) nothing is undone for it.
+    #[test]
+    fn edge_rule_never_adds_a_marked_tile_to_the_edge() {
+        use super::{anneal, AnnealOpts};
+        use crate::geometry::{cells_of, is_valid, owned_tiles, tkey, town_from_save};
+        use crate::town::Town;
+        use crate::GameData;
+        let repo = |p: &str| std::fs::read_to_string(format!("{}/../../{}", env!("CARGO_MANIFEST_DIR"), p)).ok();
+        let (Some(g), Some(s)) = (repo("web/app/src/data/gamedata.json"), repo("data/fixtures/save-3dec-2129.json")) else { return };
+        let gd = GameData::from_json_str(&g).unwrap();
+        let town = Town::from_json_str(&s).unwrap();
+        let tiles = owned_tiles(&town, &[]);
+        let l = town_from_save(&town, &[]);
+        let marked: Vec<bool> = l
+            .iter()
+            .map(|b| !b.planned && cells_of(&gd, b).len() == 1 && gd.roles(&b.ty).resource.is_some())
+            .collect();
+        assert!(marked.iter().filter(|m| **m).count() > 20, "the fixture has too few one-cell resource tiles for the test");
+        let at_edge = |b: &crate::geometry::Bld| [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dy)| !tiles.contains(&tkey(b.x + dx, b.y + dy)));
+        let on_edge = |x: &[crate::geometry::Bld]| x.iter().zip(&marked).filter(|(b, m)| **m && at_edge(b)).count();
+        let n0 = on_edge(&l);
+        for seed in [3, 11] {
+            let off = anneal(&gd, &l, &tiles, &l, &mut |_| Box::new(Toy), AnnealOpts { seed, iters: Some(3000), ..Default::default() }, &mut |_| {});
+            let on = anneal(&gd, &l, &tiles, &l, &mut |_| Box::new(Toy),
+                            AnnealOpts { seed, iters: Some(3000), edge_hard: marked.clone(), ..Default::default() }, &mut |_| {});
+            assert_eq!(off.edge_rejected, 0, "seed {seed}: the rule acted with the option off");
+            assert!(on.edge_rejected > 0, "seed {seed}: no move was undone (the test proves little)");
+            assert!(on_edge(&on.layout) <= n0, "seed {seed}: {} marked tiles on the edge, {n0} at the start", on_edge(&on.layout));
+            for (lay, _, _) in &on.bests {
+                assert!(on_edge(lay) <= n0, "seed {seed}: a kept best has more marked tiles on the edge than the start");
+            }
+            assert!(is_valid(&gd, &on.layout, &tiles), "seed {seed}: the rule's undo left an invalid layout");
+            assert!(on.layout != l, "seed {seed}: the anneal moved nothing");
+            eprintln!("seed {seed}: on the edge {n0} at the start, {} without the rule, {} with it ({} moves undone)",
+                      on_edge(&off.layout), on_edge(&on.layout), on.edge_rejected);
         }
     }
 

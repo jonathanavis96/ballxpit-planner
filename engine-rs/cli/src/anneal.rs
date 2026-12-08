@@ -320,6 +320,12 @@ fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog
             // the game's launch rule inside the search (no red aim preview), the same check as the final pick's
             launch_rule: if sim { Some(bxp_engine::rules::launch_rule(&ctx, &start, &tiles, Some(launch.clone()))) } else { None },
             lock: lock.clone(),
+            // EDGE RULE (seeds::EDGE_HARD; opts edge_hard): no move puts a pierced slab or tree on a wall-side cell
+            edge_hard: if ctx.det() && o.get("edge_hard").and_then(|x| x.as_bool()).unwrap_or(ctx.edge_hard) {
+                bxp_engine::seeds::edge_pierced(&ctx, &start, &launch)
+            } else {
+                vec![]
+            },
             ruin: {
                 // ruin-and-recreate moves (zones.rs): the request's ruin_p / block_p (a seed's own opts override)
                 let p = |k: &str| o.get(k).or_else(|| rq.get(k)).and_then(|x| x.as_f64()).unwrap_or(0.0);
