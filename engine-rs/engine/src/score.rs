@@ -467,6 +467,8 @@ pub struct Rel {
     /// Stage tiles breaking the resource-tile rule (economy::dead_tiles), counted even when its penalty is off
     /// (layout.dead_rows; keep::assess); None without a harvest.
     pub dead_n: Option<usize>,
+    /// The buildings some harvester or wall bounce reaches (economy's `reached` mask: site_future, dead_tiles).
+    pub reached: Vec<u32>,
 }
 
 fn n(v: i64) -> Value {
@@ -777,7 +779,7 @@ pub fn relations(ctx: &ScoreCtx, layout: &[Bld], tiles: &Tiles, build_all: bool,
         value = val + sv - pen;
         m.insert("value".into(), Value::from(value));
     }
-    Rel { reach, metrics: m, value, economy: info, model: mm, active, harvest: hv, dead_n }
+    Rel { reach, metrics: m, value, economy: info, model: mm, active, harvest: hv, dead_n, reached }
 }
 
 /// Buildings (not planned) whose cells differ from the base's.

@@ -554,6 +554,11 @@ export function playOrder(S: Loaded, req: BuyNextRequest & { chars?: string[] },
   return S.eng.playOrder('', { ...buyOpts(req), chars: req.chars ?? null }, progress) as PlayOut;
 }
 
+/** The final pick between the searches' bests (engine-rs keep::pick_json, the one rule layout.py's `bxp pick` uses). */
+export function pickRows(S: Loaded, req: Parameters<Loaded['eng']['pickRows']>[0]) {
+  return S.eng.pickRows(req);
+}
+
 /** playOrder's rows from several workers, ranked again (engine-rs buynext/play.rs rank). */
 export function rankPlay(S: Loaded, rows: PlayRow[]): PlayRow[] {
   return S.eng.rankPlay(rows) as PlayRow[];

@@ -79,6 +79,22 @@ def run(args, timeout):
         raise EngineError(f"bxp {args[0]}: {type(e).__name__}: {e}")
 
 
+def pick(rows, by_total=False):
+    """The final pick between several searches' bests, the engine's one rule (`bxp pick`, engine-rs keep::pick_json; the page
+    and layout.py take the same): rows [{"rank": [u, o, v] | None, "total", "nextMean", "red"}] -> {"order": [indices best
+    first], "pick": index or None, "tied": [...]}. EngineError when bxp cannot."""
+    if not caps().get("pick"):
+        raise EngineError("the Rust engine is an older build without the final pick (bxp pick)")
+    req = json.dumps({"rows": rows, "byTotal": bool(by_total)}, default=float).encode()
+    try:
+        r = subprocess.run([path(), "pick"], input=req, capture_output=True, timeout=TIMEOUT, env=env(), cwd=ROOT, check=True)
+        return json.loads(r.stdout)
+    except subprocess.CalledProcessError as e:
+        raise EngineError(f"bxp pick failed ({e.returncode}): {(e.stderr or b'').decode(errors='replace').strip()[-300:]}")
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        raise EngineError(f"bxp pick: {type(e).__name__}: {e}")
+
+
 class Preview:
     """The game's aim preview in one saved town (`bxp preview`): preview(x_world, angle_deg) -> {"pts", "shapes",
     "normals", "red"[, "open_end"]}, what harvest_aim.read_bent predicts with. `cells`: the cells with a hover card.

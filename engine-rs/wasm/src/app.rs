@@ -383,6 +383,14 @@ impl WasmEngine {
         serde_json::to_string(&out).map_err(err)
     }
 
+    /// pickRows({rows: [{rank, total, nextMean, red}], byTotal}): the final pick between the searches' bests, the one rule
+    /// (keep::pick_json, also `bxp pick` for layout.py): {order, pick, tied}.
+    #[wasm_bindgen(js_name = pickRows)]
+    pub fn pick_rows_js(&self, req_json: &str) -> Result<String, JsValue> {
+        let v: serde_json::Value = serde_json::from_str(req_json).map_err(err)?;
+        Ok(bxp_engine::keep::pick_json(&v).to_string())
+    }
+
     /// rankPlay(rows): playOrder's rows from several workers merged, ranked again (buynext::play::rank).
     #[wasm_bindgen(js_name = rankPlay)]
     pub fn rank_play_js(&self, rows_json: &str) -> Result<String, JsValue> {

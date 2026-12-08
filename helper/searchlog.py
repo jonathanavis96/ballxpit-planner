@@ -5,7 +5,7 @@ The page has the search's answer and shows it; the helper used to keep nothing, 
 looked at again (7 Dec: the 14:03 pick that moved the Wishing Well out of its trap). When all of a search's seeds have
 answered (or it was stopped), the helper writes one JSON line: when, how long, the options that matter, the current
 layout's rank as the engine measured it, each seed's best (start kind, rank, score, whether it kept the current
-layout), and the pick the page makes (web/app/src/engine/nearTie.ts pickIndex, the same rule here) in a compact form:
+layout), and the pick the page makes (the engine's rule, `bxp pick`) in a compact form:
 its launch and only the buildings it moves, {id: [x, y, rot]}.
 
 One file, never more: only the last LINES_KEPT lines are kept, and older lines are dropped until the file is under
@@ -16,10 +16,11 @@ import os
 import threading
 import time
 
+from . import engine
+
 FILE_NAME = "searches.jsonl"
 LINES_KEPT = 50
 MAX_BYTES = 1_000_000
-TIE_SHARE = 0.005  # nearTie.ts TIE_SHARE
 _LOCK = threading.Lock()
 
 
@@ -47,32 +48,23 @@ def _num3(v):
 
 
 def pick_index(results, by_total=False):
-    """nearTie.ts pickIndex over the seeds' results (None for a seed without one): build first, unlock first, then the
-    check (rank[2], smaller is better); among acceptable bests within TIE_SHARE of the best, the best nextMean. None when
-    no seed answered."""
+    """The page's pick over the seeds' results (None for a seed without one), by the engine's one rule (`bxp pick`,
+    engine-rs keep::pick_json, as the page and layout.py): build first, unlock first, the check; a near tie of the
+    acceptable bests goes to the best next harvests. None when no seed answered or the engine cannot say."""
     idx = [i for i, r in enumerate(results) if isinstance(r, dict)]
     if not idx:
         return None
-    keys = {}
+    rows = []
     for i in idx:
         r = results[i]
         rk = r.get("rank") if isinstance(r.get("rank"), list) and len(r["rank"]) == 3 else None
         total = (r.get("score") or {}).get("total", 0.0) if isinstance(r.get("score"), dict) else 0.0
-        keys[i] = [rk[0] if rk else 0, rk[1] if rk else 0, -total if by_total or not rk else rk[2], 0.0]
-    if not by_total:
-        ok = [i for i in idx if isinstance(results[i].get("rank"), list) and results[i]["rank"][:2] == [0, 0]]
-        if len(ok) >= 2:
-            top = max(-keys[i][2] for i in ok)
-            tied = [i for i in ok if -keys[i][2] >= top - TIE_SHARE * abs(top)]
-            if len(tied) >= 2:
-                for i in tied:
-                    nm = results[i].get("nextMean")
-                    keys[i] = [0, 0, -top, -nm] if isinstance(nm, (int, float)) else keys[i][:3] + [float("inf")]
-    best = idx[0]
-    for i in idx[1:]:
-        if keys[i] < keys[best]:
-            best = i
-    return best
+        rows.append({"rank": rk, "total": total, "nextMean": r.get("nextMean")})
+    try:
+        k = engine.pick(rows, by_total).get("pick")
+    except engine.EngineError:
+        return None
+    return None if k is None else idx[k]
 
 
 def moves_of(town, result):

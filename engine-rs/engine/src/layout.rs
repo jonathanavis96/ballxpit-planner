@@ -826,6 +826,83 @@ pub struct SearchOpts {
     pub tune_launch: bool,
     pub aim_report: bool,
     pub abort: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// THE SCREEN OF THE SEARCH'S BESTS (screen_bests, layout.py screen_seeds): the anneal keeps its last SCREEN_KEEP
+    /// best states and the best of them by the pick's rule is the search's best, not only its last. Default off.
+    pub screen_bests: bool,
+    /// This search starts from the `start` layout and the score's launch as given (an elite archive entry, elite.rs), not
+    /// from its seed kind's own start; the text is its origin. Its moves stay the seed's, without ruin-and-recreate (layout.py
+    /// elite seeds). None: the seed's own start.
+    pub own_start: Option<String>,
+    /// No search: the start as given goes through the checks after a search (the keep, the staffing guard and climb, the
+    /// rank): an earlier plan or an elite entry as a candidate of the final pick (layout.py known_plans rows).
+    pub check_only: bool,
+    /// THE SITE SWAP on the search's pick (finish::site_swap, layout.py site_swap): a swapped variant that ranks above it
+    /// replaces it. Default off.
+    pub site_swap: bool,
+    /// GATHERER'S HUTS (gatherer::assign_huts before the search, retune_aims after it, as layout.py): default off.
+    pub huts: bool,
+}
+
+/// screen_bests: the best states the anneal keeps (its last ones, and the last ones with no tile breaking the rule; layout.py
+/// KEEP_BESTS / KEEP_CLEAN), and how many are assessed in full when none keeps every rule (layout.py SCREEN_MAX_ASSESS).
+pub const SCREEN_KEEP: (usize, usize) = (40, 20);
+pub const SCREEN_MAX_ASSESS: usize = 8;
+
+/// THE SCREEN OF A SEARCH'S BESTS (layout.py screen_seeds with SCREEN_WANT 1, onecopy 8 Dec: the script's search had it,
+/// the helper's and the website's did not). The anneal's kept best states (its score: a few runs by hand, the one exact
+/// run in helper aim, with the search's own rules) are deduplicated, ordered by (build sites unreached, -check) on the
+/// check (keep::check_reach), and assessed in that order (keep::assess) until one reaches every build site and finishes
+/// every unlock with a launch the game fires, or SCREEN_MAX_ASSESS are assessed with none (or `deadline_ms`, after the
+/// first). Returns the best assessed one by the pick's rank (keep.rs Assess::rank), a red launch never: (layout, launch,
+/// assess), None when none was assessed.
+pub fn screen_bests(
+    ctx: &ScoreCtx,
+    bests: &[(Vec<Bld>, f64, Option<Launch>)],
+    dflt: &Launch,
+    tiles: &Tiles,
+    base: &[Bld],
+    deadline_ms: Option<f64>,
+) -> Option<(Vec<Bld>, Launch, crate::keep::Assess)> {
+    let gd = ctx.gd.clone();
+    let mut seen = std::collections::HashSet::new();
+    let mut rows: Vec<(Vec<Bld>, Launch)> = Vec::new();
+    for (l, _, ln) in bests {
+        let ln = full_launch(&ctx.town, ln.as_ref().unwrap_or(dflt));
+        let key = format!("{:?}|{:?}", l.iter().map(|b| (b.id, b.x, b.y, b.rot.rem_euclid(4))).collect::<Vec<_>>(), ln);
+        if seen.insert(key) {
+            rows.push((l.clone(), ln));
+        }
+    }
+    let mut order: Vec<(usize, f64, usize)> =
+        rows.iter().enumerate().map(|(i, (l, ln))| { let (c, u) = crate::keep::check_reach(ctx, l, tiles, base, ln); (u, c, i) }).collect();
+    order.sort_by(|a, b| (a.0, -a.1).partial_cmp(&(b.0, -b.1)).unwrap_or(std::cmp::Ordering::Equal));
+    let mut out: Option<(usize, crate::keep::Assess)> = None;
+    for (n, &(_, _, i)) in order.iter().enumerate() {
+        if n > 0 && deadline_ms.is_some_and(|d| crate::search::now_ms() >= d) {
+            break;
+        }
+        let (l, ln) = &rows[i];
+        let a = crate::keep::assess(ctx, l, tiles, base, ln);
+        let red = !crate::rules::FirstBounce::new(ctx, l, tiles, None).ok(&gd, l, ln);
+        let ok = !red && a.unreached == 0 && a.unlock_open == 0;
+        if !red && out.as_ref().is_none_or(|(_, b)| a.rank().partial_cmp(&b.rank()) == Some(std::cmp::Ordering::Less)) {
+            out = Some((i, a));
+        }
+        if ok || n + 1 >= SCREEN_MAX_ASSESS {
+            break; // (the first acceptable one ends it, so past SCREEN_MAX_ASSESS none was)
+        }
+    }
+    out.map(|(i, a)| (rows[i].0.clone(), rows[i].1.clone(), a))
+}
+
+/// With wall_seconds: the shares of the wall time kept for the screen of the search's bests and for the site swap
+/// (layout.py kept SCREEN_RESERVE, 12 s of a 100 s budget, for its screen).
+pub const WALL_SCREEN_SHARE: f64 = 0.10;
+pub const WALL_SWAP_SHARE: f64 = 0.05;
+
+/// The share of the wall time the steps after the anneal take out of it (screen_bests, site_swap), as they are on.
+pub fn post_share(o: &SearchOpts) -> f64 {
+    (if o.screen_bests { WALL_SCREEN_SHARE } else { 0.0 }) + (if o.site_swap { WALL_SWAP_SHARE } else { 0.0 })
 }
 
 /// With wall_seconds: the share of the time left that the search itself always gets, however slow the checks are.
@@ -923,7 +1000,17 @@ pub fn search(
     let so = &opts.score;
     let call_t0 = crate::search::now_ms();
     let elapsed_s = || (crate::search::now_ms() - call_t0) / 1000.0;
-    let ctx = ctx_for(gd.clone(), town.clone(), so);
+    let mut ctx = ctx_for(gd.clone(), town.clone(), so);
+    let st = build_start(&ctx, &so.start_opts())?;
+    // GATHERER'S HUTS (gatherer::assign_huts, layout.py's before its search): who works each hut and its direction, on
+    // the start, fixed for the search (retune_aims redoes the directions on the final layout below)
+    let huts = opts.huts && crate::gatherer::has_hut(&st.start) && sim_mode(&ctx);
+    if huts {
+        let ln0 = ctx.launch.clone();
+        for line in crate::gatherer::assign_huts(&mut ctx, &st.start, &st.tiles, &ln0) {
+            log(line);
+        }
+    }
     let found_of = |f: &Option<(Vec<Bld>, Option<Launch>)>, dflt: &Launch| {
         f.as_ref().map(|(l, ln)| {
             let launch = full_launch(&ctx.town, ln.as_ref().unwrap_or(dflt));
@@ -931,7 +1018,6 @@ pub fn search(
             Found { layout: l.clone(), launch, staff: ctx.staff.borrow().iter().map(|(k, v)| (*k, v.clone())).collect(), staffing }
         })
     };
-    let st = build_start(&ctx, &so.start_opts())?;
     let base = st.base;
     let tiles = st.tiles;
     let late = st.late;
@@ -981,7 +1067,7 @@ pub fn search(
             let table_ms = opts.wall_seconds.map(|w| (w * 100.0).clamp(300.0, crate::seed_hook::TABLE_MS)).unwrap_or(crate::seed_hook::TABLE_MS);
             crate::seeds::named_start(&ctx, &l0, &tiles, &base, &launch, what, variant, opts.seed, table_ms)
         };
-        let s: Option<crate::clusters::Start> = match seed.kind {
+        let s: Option<crate::clusters::Start> = if opts.own_start.is_some() { None } else { match seed.kind {
             Kind::Pack(v) => crate::clusters::PackSeq::new(&ctx, &l0, &tiles, &base, &launch).pack(v, &mut |_| {}),
             Kind::Cluster(v) => crate::clusters::fortress_start(&ctx, &l0, &tiles, &base, &launch, v, &mut |_| {}),
             Kind::Save | Kind::Polish(_) => None,
@@ -995,7 +1081,7 @@ pub fn search(
             Kind::TopFree(v) => named(crate::seeds::Strategy::TopFree, v),
             Kind::WellFort(v) => named(crate::seeds::Strategy::WellFort, v),
             Kind::Gap(v) => named(crate::seeds::Strategy::Gap, v),
-        };
+        } };
         let what = match seed.kind {
             Kind::Polish(v) => format!("the save, polished (local moves at temperature {} down to 0.3; polish seed {})", POLISH_T0, v),
             _ => "the save".to_string(),
@@ -1008,7 +1094,7 @@ pub fn search(
                 }
                 o
             }
-            _ => what,
+            _ => opts.own_start.clone().unwrap_or(what),
         };
         // the wedge pocket on this seed's start (onesearch POCKET_ALL; layout.py: bxp anneal's opts pocket)
         if seed.pocket && ctx.det() {
@@ -1030,7 +1116,12 @@ pub fn search(
     // The hand-aim seed too: a hand cannot aim a wedge, so with a wedge to lock that seed is searched in helper aim with
     // the lock like the others (8 Dec: his v0.2.60 search could otherwise pick a hand seed's launch, out of the wedge).
     let mut lock: Option<crate::zones::WedgeLock> = None;
-    if crate::onesearch::LOCK_WEDGE && ctx.det() {
+    if one.is_none() {
+        if let Some(o) = &opts.own_start {
+            seed_origin = Some(o.clone()); // an elite entry or earlier plan checked as it is (check_only)
+        }
+    }
+    if crate::onesearch::LOCK_WEDGE && ctx.det() && !opts.check_only {
         let mut got = crate::zones::lock_any(&ctx, &l0, &tiles, &launch);
         // A start with no wedge of its own (no bottom-row cell where the Well gets the whole crew to top speed) in a town
         // whose own layout has one: the search starts from the town's layout with its wedge instead, so every seed of the
@@ -1086,15 +1177,16 @@ pub fn search(
     // ruin and recreate: on the zoned, funnel and top-block seeds only (layout.py: on every seed it changed the old seeds'
     // random streams and town-1819 lost)
     let ruin = match kind {
-        Some(k) if crate::onesearch::ruins(k) => Some(crate::zones::RuinOpts::new(&ctx, &l0, &tiles, MIX_RUIN.0, MIX_RUIN.1)),
+        Some(k) if crate::onesearch::ruins(k) && opts.own_start.is_none() => Some(crate::zones::RuinOpts::new(&ctx, &l0, &tiles, MIX_RUIN.0, MIX_RUIN.1)),
         _ => None,
     };
-    let t0 = if matches!(kind, Some(Kind::Polish(_))) { POLISH_T0 } else { AnnealOpts::default().t0 };
+    let t0 = if matches!(kind, Some(Kind::Polish(_))) && opts.own_start.is_none() { POLISH_T0 } else { AnnealOpts::default().t0 };
     // the hand-aim seed (layout.py: the last base seed in scripted aim) anneals on a hand-aim context; what it finds is
     // judged in the run's own aim below (the keep, the rank, the score)
     let hctx = hand.then(|| {
-        let h = ctx_for(gd.clone(), town.clone(), &ScoreOpts { aim: Some(crate::harvest::AimMode::Human), ..so.clone() });
+        let mut h = ctx_for(gd.clone(), town.clone(), &ScoreOpts { aim: Some(crate::harvest::AimMode::Human), ..so.clone() });
         *h.staff.borrow_mut() = ctx.staff.borrow().clone();
+        h.hut_aim = ctx.hut_aim.clone();
         h
     });
     let sctx: &ScoreCtx = hctx.as_ref().unwrap_or(&ctx);
@@ -1118,6 +1210,8 @@ pub fn search(
     let mut harvest: Option<HarvestCounts> = None;
     let mut screened: Option<u64> = None;
     let mut cur_assess: Option<crate::keep::Assess> = None;
+    let mut screened_a: Option<crate::keep::Assess> = None; // the screen's assessment of the search's best (screen_bests)
+    let mut tail_s = 0.0; // with a wall time: the checks after the screen and the site swap (the current layout's, timed)
     // the current layout at its re-tuned launch: a candidate beside the save's own (layout.py known_plans), weighed by one
     // search of a run (mix 0, or a lone search), as layout.py weighs it once
     // (not under the wedge lock: the current layout is weighed at its own wedge's launch only)
@@ -1155,7 +1249,9 @@ pub fn search(
                 current_leaves: cur_assess.as_ref().map(|a| (a.unreached_names.clone(), a.unlock_names.clone())),
                 ..last.clone()
             });
-            seconds = Some(anneal_seconds(wall - elapsed_s(), check_s));
+            // the screen and the site swap after it come out of the search's time too (their shares of the wall time)
+            tail_s = check_s * WALL_CHECK_SLACK;
+            seconds = Some(anneal_seconds(wall - elapsed_s() - wall * post_share(opts), check_s));
         }
         let res = anneal(
             &gd,
@@ -1184,6 +1280,8 @@ pub fn search(
                 fort: crate::search::FortMove::new(sctx, &l0, crate::search::FORT_P, crate::search::FORT_START_SPOTS),
                 // TRADE MOVES (search.rs): the browser and helper search get the same move as layout.py's
                 trade_p: crate::search::TRADE_P,
+                keep_bests: if opts.screen_bests && sim { SCREEN_KEEP.0 } else { 0 },
+                keep_clean: if opts.screen_bests && sim { SCREEN_KEEP.1 } else { 0 },
                 exit_p: crate::search::EXIT_P,
                 clock_until: 0.0,
                 draw_every: crate::search::draw_every(sctx),
@@ -1217,6 +1315,23 @@ pub fn search(
         iters = res.iters;
         ms = res.elapsed_ms;
         main_score = if hand { total_score(&ctx, &best, &tiles, &base, &launch_best).0 } else { res.score };
+        // the screen of its bests (screen_bests): the best of the kept states by the pick's rule, judged in the run's aim
+        let stopped = opts.abort.as_ref().is_some_and(|a| a.load(std::sync::atomic::Ordering::Relaxed));
+        if opts.screen_bests && sim && !stopped && !res.bests.is_empty() {
+            let mut bests = res.bests;
+            bests.push((best.clone(), main_score, Some(launch_best.clone())));
+            let swap_share = if opts.site_swap { WALL_SWAP_SHARE } else { 0.0 };
+            let deadline = opts.wall_seconds.map(|w| call_t0 + (w * (1.0 - swap_share) - tail_s) * 1000.0);
+            if let Some((l, ln, a)) = screen_bests(&ctx, &bests, &launch_best, &tiles, &base, deadline) {
+                log(format!("screen of the search's bests: {} kept states, the pick's: {}", bests.len(), a.text()));
+                if l != best || ln != launch_best {
+                    best = l;
+                    launch_best = ln;
+                    main_score = total_score(&ctx, &best, &tiles, &base, &launch_best).0;
+                }
+                screened_a = Some(a);
+            }
+        }
     }
     let (main_iters, main_ms) = (iters, ms);
     // the current layout is always a candidate (keep.rs): a search never walks away from a layout that passes
@@ -1226,8 +1341,8 @@ pub fn search(
     let mut pick_lock: Option<crate::zones::WedgeLock> = lock.clone();
     let mut pick_rank: Option<(usize, usize, f64)> = None;
     let mut restaffed: Option<Value> = None;
-    if sim && (iters > 0 || ms > 0.0) {
-        let mut ba = crate::keep::assess(&ctx, &best, &tiles, &base, &launch_best);
+    if sim && (iters > 0 || ms > 0.0 || opts.check_only) {
+        let mut ba = screened_a.take().unwrap_or_else(|| crate::keep::assess(&ctx, &best, &tiles, &base, &launch_best));
         if launch_best.staff.is_some() {
             // the staffing guard (layout.py staffing_guard): the search's workers stay only if they beat the save's own on the
             // same layout on the 64-run check; 8 noisy runs a trial can keep a staffing that only looks better
@@ -1320,6 +1435,41 @@ pub fn search(
         pick_rank = Some(if cur_launch.is_some() && crate::keep::keep_current(&ca, &ba) { ca.rank() } else { ba.rank() });
         kept = Some((ca, ba));
     }
+    // the site swap on this search's pick (finish::site_swap, layout.py's final pick: after the keep, before the staffing
+    // climb), when it keeps every rule: a swapped variant that ranks above it replaces it
+    let stopped_now = opts.abort.as_ref().is_some_and(|a| a.load(std::sync::atomic::Ordering::Relaxed));
+    if opts.site_swap && sim && !stopped_now {
+        if let Some((ca, ba)) = kept.as_mut() {
+            let k = crate::keep::keep_current(ca, ba);
+            let pa = if k { ca.clone() } else { ba.clone() };
+            if pa.unreached == 0 && pa.unlock_open == 0 {
+                let now = crate::search::now_ms();
+                let dl = match opts.wall_seconds {
+                    Some(w) => (call_t0 + (w - tail_s) * 1000.0).min(now + crate::finish::SITE_SWAP_SECONDS * 1000.0),
+                    None => now + crate::finish::SITE_SWAP_SECONDS * 1000.0,
+                };
+                let full = full_launch(&town, &launch_best);
+                let got = crate::finish::site_swap(&ctx, &best, &tiles, &base, &full, dl);
+                let top = got
+                    .into_iter()
+                    .filter(|(_, a, _)| a.rank().partial_cmp(&pa.rank()) == Some(std::cmp::Ordering::Less))
+                    // (WEDGE LOCK: a swap is kept only if its crew still leaves the wedge at top speed)
+                    .filter(|(l2, _, _)| lock.as_ref().is_none_or(|k| wedge_holds(&ctx, l2, &tiles, &full, k)))
+                    .min_by(|x, y| x.1.rank().partial_cmp(&y.1.rank()).unwrap_or(std::cmp::Ordering::Equal));
+                if let Some((l2, a2, txt)) = top {
+                    log(format!("site swap kept: {txt} (was {})", pa.text()));
+                    best = l2;
+                    launch_best = full;
+                    main_score = total_score(&ctx, &best, &tiles, &base, &launch_best).0;
+                    *ba = a2; // (it ranks above the current layout too: the keep now takes it)
+                    pick_rank = Some(ba.rank());
+                    if seed_origin.is_some() {
+                        seed_origin = seed_origin.map(|o| o + ", site swap");
+                    }
+                }
+            }
+        }
+    }
     // who works which mine, and the order, on this search's pick (staffing::restaff, the same climb as layout.py's final
     // pick, onesearch3): kept when it beats the pick as layout.py's staffing_better judges (acceptable first, then the
     // pick's score: the one exact run in helper aim, the check by hand), never reaching fewer build sites or finishing
@@ -1378,7 +1528,7 @@ pub fn search(
                                     "totalSeconds": (crate::search::now_ms() - tr) / 1000.0}));
         }
     }
-    if plan {
+    if plan && !opts.check_only {
         let mut nid = 2100;
         for t in &late {
             let b = place_free(&gd, &best, &tiles, t, nid);
@@ -1445,6 +1595,15 @@ pub fn search(
             ms += r2.elapsed_ms;
         }
     }
+    // the huts' directions on the final layout (gatherer::retune_aims, layout.py's after its search), at the save's launch
+    let mut hut_aims: Vec<(i64, f64, f64)> = Vec::new();
+    if huts {
+        let sl = so.save_launch.clone().unwrap_or_else(|| ctx.launch.clone());
+        hut_aims = crate::gatherer::retune_aims(&mut ctx, &best, &tiles, &sl);
+        for (id, d, v) in &hut_aims {
+            log(format!("Gatherer's Hut #{id}: aim {d:.1} degrees on the final layout ({v:.1} gold eq./h from its own runs)"));
+        }
+    }
     let mut layout = Map::new();
     let mut planned = Vec::new();
     for b in &best {
@@ -1461,6 +1620,7 @@ pub fn search(
     let next: Option<Vec<f64>> = (sim && ctx.det() && ctx.launch_stock.is_some()).then(|| {
         let mut c = ctx_for(gd.clone(), town.clone(), so);
         *c.staff.borrow_mut() = ctx.staff.borrow().clone();
+        c.hut_aim = ctx.hut_aim.clone();
         let (_, r, _) = total_score(&c, &best, &tiles, &base, &launch_best);
         match r.harvest.clone() {
             Some(h0) => crate::sim::next_harvests(&mut c, &best, &tiles, &base, &launch_best, &h0, crate::keep::NEXT_HARVESTS),
@@ -1526,6 +1686,11 @@ pub fn search(
     }
     if let Some(r) = restaffed {
         out.insert("restaff".into(), r); // the staffing and order climb on the pick (staffing::restaff)
+    }
+    if huts {
+        // every hut's direction the plan writes (the save writer's LauncherAimDir: plan "hut_aim")
+        out.insert("hutAim".into(), json!(ctx.hut_aim.iter().map(|(k, v)| (k.to_string(), json!(v))).collect::<Map<String, Value>>()));
+        out.insert("hutRetune".into(), json!(hut_aims.iter().map(|(id, d, v)| json!({"id": id, "deg": d, "value": v})).collect::<Vec<_>>()));
     }
     if let Some(r) = pick_rank {
         out.insert("rank".into(), json!([r.0, r.1, r.2])); // keep.rs Assess::rank of the main search's layout
@@ -1793,6 +1958,36 @@ mod mix_tests {
             let (all, limit_all) = (w["all"].as_f64().unwrap(), w["limitAll"].as_f64().unwrap());
             assert_eq!(w["atTopSpeed"], w["crew"], "search {k}: not the whole crew at top speed ({w}; {origin})");
             assert!(all >= 0.0 && all <= limit_all, "search {k}: the last of the crew at top speed at {all} s (limit {limit_all}; {origin})");
+        }
+    }
+
+    /// The screen of a search's bests (screen_bests, layout.py screen_seeds): in helper aim the search with it offers a
+    /// layout that ranks no lower than the same search without it (its last best is among the screened ones), on a valid
+    /// layout.
+    #[test]
+    fn screen_bests_never_lower() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let gp = root.join("web/app/src/data/gamedata.json");
+        let sp = root.join("web/app/src/data/demo-town.yankai");
+        if !gp.exists() || !sp.exists() {
+            return;
+        }
+        let gd = Arc::new(GameData::from_json_str(&std::fs::read_to_string(gp).unwrap()).unwrap());
+        let (town, launch) = crate::decode::read_save_with_launch(&std::fs::read(sp).unwrap(), &gd, "demo").unwrap();
+        let town = Arc::new(Town::from_value(town).unwrap());
+        let so = ScoreOpts { launch: launch.clone(), save_launch: launch.clone(), aim: Some(AimMode::Scripted), frame_dt: Some(1.0 / 172.0), ..Default::default() };
+        let tiles = crate::geometry::owned_tiles(&town, &[]);
+        let rank = |r: &SearchRun| {
+            let rk = r.result["rank"].as_array().unwrap();
+            (rk[0].as_u64().unwrap() as usize, rk[1].as_u64().unwrap() as usize, rk[2].as_f64().unwrap())
+        };
+        for k in 0..2 {
+            let o = SearchOpts { score: so.clone(), seed: 1 + k as u32, iters: Some(60), tune_launch: true, mix: Some(k), mix_base: Some(2), ..Default::default() };
+            let plain = search(gd.clone(), town.clone(), None, &o, &mut |_| {}, &mut |_| {}).unwrap();
+            let o2 = SearchOpts { screen_bests: true, ..o };
+            let scr = search(gd.clone(), town.clone(), None, &o2, &mut |_| {}, &mut |_| {}).unwrap();
+            assert!(is_valid(&gd, &scr.buildings, &tiles));
+            assert!(rank(&scr) <= rank(&plain), "seed {k}: screened {:?} below unscreened {:?}", rank(&scr), rank(&plain));
         }
     }
 

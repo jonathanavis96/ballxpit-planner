@@ -6,7 +6,7 @@
 
 import type { Engine } from '@ballxpit/engine-wasm';
 import type { GameData } from './engine-types';
-import { type EngineProgress, type Loaded, type SearchArgs, aimView, assess, bestLaunch, buyNextDone, buyNextSoFar, buyNextStart, buyNextView, buyOpts, econ, evaluate, harvestView, loadSave, mapInfo, moveOrder, playOrder, rankPlay, reroll, searchOne, searchRequest } from './core';
+import { type EngineProgress, type Loaded, type SearchArgs, aimView, assess, bestLaunch, buyNextDone, buyNextSoFar, buyNextStart, buyNextView, buyOpts, econ, evaluate, harvestView, loadSave, mapInfo, moveOrder, pickRows, playOrder, rankPlay, reroll, searchOne, searchRequest } from './core';
 import { searchReplyOf } from './searchReply';
 
 let gd: GameData | null = null;
@@ -88,6 +88,9 @@ self.onmessage = async (e: MessageEvent<Msg>) => {
       }
       case 'rankPlay':
         value = rankPlay(need(), args[0] as never);
+        break;
+      case 'pickRows':
+        value = pickRows(need(), args[0] as never);
         break;
       case 'buyNext': {
         let last = -Infinity;

@@ -780,3 +780,113 @@ mod tests {
         assert!(px1.pass2.home == 0.0 || px1.pass2.home == 1.0, "one run ends home or not");
     }
 }
+
+/// The best direction (degrees) and its value per hour for the hut at layout index `hi` worked by `ch` (the `bxp sim` ask
+/// "hut_aim", layout.py gatherer_hut.best_aim): the hut's runs from the stock its stage starts with (a planned hut's with
+/// every planned building built, kept to its stage; a built hut's with the planned ones left out).
+pub fn hut_aim_of(ctx: &ScoreCtx, l: &[Bld], tiles: &crate::geometry::Tiles, launch: &crate::town::Launch, hi: usize, ch: &str) -> (f64, f64) {
+    let gd = &*ctx.gd;
+    let stage: Vec<bool> = l.iter().enumerate().map(|(j, b)| !b.planned || j == hi).collect();
+    let field = crate::sim::field_for(ctx, l, tiles, &stage, launch);
+    let sm = crate::harvest::town_bonuses(gd, l, Some(&stage)).1;
+    let sp: Vec<StockParam> = if l[hi].planned {
+        crate::sim::stock_model(ctx, l, tiles, true).into_iter().filter(|p| stage[p.0]).collect()
+    } else {
+        crate::sim::stock_model(ctx, l, tiles, false)
+    };
+    let w = worker_of(&ctx.town, ch);
+    best_aim(ctx, &field, l, hi, &w, &sp, sm, &crate::score::values(ctx).0)
+}
+
+/// What a town makes per hour in gold equivalents (layout.py gatherer_hut.econ): production, XP and build points from the
+/// relations' metrics, without the score's rule penalties and structure terms.
+fn econ(m: &crate::score::Metrics) -> f64 {
+    ["v_production", "v_xp", "v_bp"].iter().map(|k| m.get(*k).and_then(|v| v.as_f64()).unwrap_or(0.0)).sum()
+}
+
+/// GATHERER'S HUTS BEFORE THE SEARCH (layout.py gatherer_hut.assign_huts; onecopy, 8 Dec: the helper's and the website's
+/// search never did it): a hut with no worker gets the idle character who makes the town most (its production with them in
+/// the hut and out of the harvest), and every staffed hut without a direction (the context's, else the save's
+/// LauncherAimDir) gets hut_aim_of's. The search keeps these fixed while it moves buildings; retune_aims redoes the
+/// directions on the final layout. Writes ctx.staff and ctx.hut_aim; returns what it decided, as text lines.
+pub fn assign_huts(ctx: &mut ScoreCtx, l: &[Bld], tiles: &crate::geometry::Tiles, launch: &crate::town::Launch) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (i, b) in l.iter().enumerate() {
+        if b.ty != HUT || b.state == "kScaffold" {
+            continue;
+        }
+        let mut ch = staff_of(ctx, b.id);
+        if ch.is_none() {
+            let taken: std::collections::HashSet<String> = ctx.staff.borrow().values().cloned().collect();
+            let pool: Vec<String> = ctx
+                .town
+                .chars
+                .iter()
+                .filter(|c| crate::sim::available_char(&ctx.town, c) && c.state_is("kIdle") && !taken.contains(&c.ty))
+                .map(|c| c.ty.clone())
+                .collect();
+            if pool.is_empty() {
+                lines.push(format!("Gatherer's Hut #{}: no idle character to work it: it sends nobody", b.id));
+                continue;
+            }
+            let d0 = ctx.hut_aim.get(&b.id).copied().unwrap_or_else(|| hut_aim_of(ctx, l, tiles, launch, i, &pool[0]).0);
+            let had_aim = ctx.hut_aim.get(&b.id).copied();
+            ctx.hut_aim.insert(b.id, d0);
+            let mut rows: Vec<(f64, String)> = Vec::new();
+            for c in &pool {
+                ctx.staff.borrow_mut().insert(b.id, c.clone());
+                let r = crate::score::relations(ctx, l, tiles, false, crate::score::VArg::Derived, launch, false);
+                rows.push((econ(&r.metrics), c.clone()));
+                ctx.staff.borrow_mut().remove(&b.id);
+            }
+            match had_aim {
+                Some(a) => ctx.hut_aim.insert(b.id, a),
+                None => ctx.hut_aim.remove(&b.id),
+            };
+            // (Python's rows.sort(reverse=True): the best value first, a tie to the later name)
+            rows.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then(b.1.cmp(&a.1)));
+            lines.push(format!(
+                "Gatherer's Hut #{} ({}) worked by {} (town value with each idle character in it, gold eq./h: {}); {} stays home from the harvest",
+                b.id,
+                if b.planned { "planned" } else { "built" },
+                rows[0].1,
+                rows.iter().map(|(v, c)| format!("{c} {v:.1}")).collect::<Vec<_>>().join(", "),
+                rows[0].1
+            ));
+            ch = Some(rows[0].1.clone());
+        }
+        let ch = ch.unwrap();
+        ctx.staff.borrow_mut().insert(b.id, ch.clone());
+        if !ctx.hut_aim.contains_key(&b.id) {
+            let d = match saved_aim(&ctx.town, b.id) {
+                Some(d) => d,
+                None => {
+                    let d = hut_aim_of(ctx, l, tiles, launch, i, &ch).0;
+                    lines.push(format!("Gatherer's Hut #{}: direction {:.1} degrees (best_aim, {:?} aim)", b.id, d, ctx.hut_mode));
+                    d
+                }
+            };
+            ctx.hut_aim.insert(b.id, d);
+        }
+    }
+    lines
+}
+
+/// GATHERER'S HUTS AFTER THE SEARCH (layout.py gatherer_hut.retune_aims): hut_aim_of for every hut the save has a worker in,
+/// on the final layout at the save's own launch (the search held the directions fixed). Writes ctx.hut_aim; returns
+/// [(building id, degrees, value per hour)].
+pub fn retune_aims(ctx: &mut ScoreCtx, l: &[Bld], tiles: &crate::geometry::Tiles, save_launch: &crate::town::Launch) -> Vec<(i64, f64, f64)> {
+    let mut out = Vec::new();
+    for (i, b) in l.iter().enumerate() {
+        if b.ty != HUT {
+            continue;
+        }
+        let Some(ch) = ctx.town.buildings.iter().find(|s| s.id == b.id).filter(|s| truthy(&s.worker_char)).map(|s| js_str(&s.worker_char)) else {
+            continue;
+        };
+        let (d, v) = hut_aim_of(ctx, l, tiles, save_launch, i, &ch);
+        ctx.hut_aim.insert(b.id, d);
+        out.push((b.id, d, v));
+    }
+    out
+}

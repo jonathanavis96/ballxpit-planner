@@ -15,7 +15,7 @@ def res(check, nxt=None, rank01=(0, 0)):
 
 
 class PickRule(unittest.TestCase):
-    """web/app/src/engine/nearTie.ts pickKeys / pickIndex, the rule the page picks by."""
+    """The page's pick rule, the engine's (`bxp pick`, engine-rs keep::pick_json): needs a built bxp."""
 
     def test_best_check(self):
         self.assertEqual(searchlog.pick_index([res(100), res(120), res(90)]), 1)

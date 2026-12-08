@@ -875,6 +875,11 @@ fn search_opts(args: &[String], o: ScoreOpts, seed: u32) -> SearchOpts {
         tune_launch: true,
         aim_report: true,
         abort: None,
+        screen_bests: false,
+        own_start: None,
+        check_only: false,
+        site_swap: false,
+        huts: false,
     }
 }
 
@@ -1449,6 +1454,11 @@ fn cmd_bench(args: &[String]) -> i32 {
         tune_launch: true,
         aim_report: false,
         abort: None,
+        screen_bests: false,
+        own_start: None,
+        check_only: false,
+        site_swap: false,
+        huts: false,
     };
     let t0 = Instant::now();
     let r1 = lay::search(gd.clone(), town.clone(), None, &so(1), &mut |_| {}, &mut |_| {}).unwrap();
@@ -1502,6 +1512,29 @@ fn size_global_pool(args: &[String]) {
     }
 }
 
+/// `bxp pick [--request FILE]` (stdin without --request): the final pick between several layouts' rows, the one rule
+/// (keep::pick_json): {"rows": [{"rank": [u, o, v], "total", "nextMean", "red"}], "byTotal"} -> {"order", "pick", "tied"}.
+fn cmd_pick(args: &[String]) -> i32 {
+    let text = match opt(args, "--request") {
+        Some(p) => std::fs::read_to_string(p).unwrap_or_default(),
+        None => {
+            let mut s = String::new();
+            let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut s);
+            s
+        }
+    };
+    match serde_json::from_str::<serde_json::Value>(&text) {
+        Ok(v) => {
+            println!("{}", bxp_engine::keep::pick_json(&v));
+            0
+        }
+        Err(e) => {
+            eprintln!("pick: the request is not JSON: {e}");
+            2
+        }
+    }
+}
+
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     if argv.is_empty() {
@@ -1522,6 +1555,7 @@ fn main() {
         "fastcheck" => cmd_fastcheck(args),
         "search" => cmd_search(args),
         "web-search" => websearch_cmd::cmd_web_search(),
+        "one-search" => websearch_cmd::cmd_one_search(args),
         "harvest" => cmd_harvest(args),
         "trace" => trace::cmd_trace(args),
         "sim" => simserver::cmd_sim(args),
@@ -1532,6 +1566,7 @@ fn main() {
         "reuse" => cmd_reuse(args),
         "anneal" => anneal::cmd_anneal(args),
         "rescore" => anneal::cmd_rescore(args),
+        "pick" => cmd_pick(args),
         "collect" => collect::cmd_collect(args),
         "caps" => anneal::cmd_caps(),
         "aim" => cmd_aim(args),

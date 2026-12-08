@@ -2689,7 +2689,7 @@ def selftest_trap_pick():
     # director, 3 Dec: the current layout (a row of known_plans) is kept when it passes and no passing row beats it,
     # however high a failing row's check is
     cur = dict(row, label="earlier: current (save)", check=100.0)
-    bad = dict(row, label="seed 1", check=5000.0, ok=False, n_dead=3)
+    bad = dict(row, label="seed 1", check=5000.0, ok=False, sites_unreached=1)  # (failing = a site never reached, 4 Dec)
     worse = dict(row, label="seed 2", check=90.0)
     pk, ac = pick_final([bad, worse, cur], log=lambda m: None)
     g &= pk is cur and ac
@@ -3615,14 +3615,11 @@ def start_kind_report(rows, pick, town=None, log=print):
         k = r.get("start_kind")
         if k is None or not r.get("ok", True):
             continue
-        v = _pick_rank(r)
-        v = (v[0], r["one_run"]) if v[0] == 1 and r.get("one_run") is not None and ONE_RUN["written"] else v[:2]
+        v = _staff_value(r)
         if k not in best or v > best[k]:
             best[k] = v
     win = pick.get("start_kind") if pick else None
-    ptop = _pick_rank(pick)[:2] if pick else None
-    if ptop and ptop[0] == 1 and pick.get("one_run") is not None and ONE_RUN["written"]:
-        ptop = (1, pick["one_run"])
+    ptop = _staff_value(pick) if pick else None
     # values on the pick's own measure only (a row the one-run scoring did not reach is ranked by its check: no gap)
     best = {k: v[1] for k, v in best.items() if ptop is None or v[0] == ptop[0]}
     top = ptop[1] if ptop else None
@@ -4415,16 +4412,22 @@ def _pick_check(r):
     return r.get("check_pick", r["check"])
 
 
-def _pick_rank(r):
-    """What the final pick ranks a row by (greater is better): the check (_pick_check), or with one-run scoring the mean of
-    its one-run scores on the stocks it may meet (one_run_scores; the rows without any come last, by check)."""
-    if not ONE_RUN["on"]:
-        return (0, _pick_check(r))
-    v = r.get("one_run" if ONE_RUN["written"] else "launched")
-    if v is None:
-        return (0, _pick_check(r))
-    # a near tie at the top (TIE_SHARE) is broken by the next harvests (next_harvest_scores): the pick that stays best
-    return (1, r["tie_top"], r["next_mean"]) if r.get("next_mean") is not None else (1, v, -math.inf)
+def _pick_rows(rows):
+    """The engine's final pick over assessed rows (`bxp pick`, engine-rs keep::pick_json: the one rule the helper and the
+    page take too): {"order": [row indices best first, red rows left out], "pick", "tied": [the near tie's rows, which
+    need next_mean]}. A row is ranked by build first (sites_unreached), unlock first (unlock_open), then its value: the
+    one exact run (or with the aim clicked, its mean on other stocks) with one-run scoring, the check without a trapped
+    worker's lift by hand (_staff_value; a row one-run scoring did not reach comes last)."""
+    import subprocess
+    on = 1 if ONE_RUN["on"] else 0
+    req = {"rows": [{"rank": [r["sites_unreached"], r["unlock_open"],
+                              -_staff_value(r)[1] if _staff_value(r)[0] == on else 1e300],
+                     "total": r.get("score") or 0.0, "nextMean": r.get("next_mean"), "red": bool(r.get("red"))}
+                    for r in rows], "byTotal": False}
+    q = subprocess.run([RUST_BIN, "pick"], input=json.dumps(req, default=float), cwd=ROOT, capture_output=True, text=True)
+    if q.returncode:
+        raise SystemExit(f"bxp pick failed ({q.returncode}; an older bxp has none: tools/build_engine.sh): {q.stderr[-800:]}")
+    return json.loads(q.stdout)
 
 
 def staffing_better(a, b):
@@ -4434,7 +4437,7 @@ def staffing_better(a, b):
 
 
 def _staff_value(r):
-    """(measured on one-run scoring, the value) the staffing guard compares: the pick's own measure (_pick_rank) without the
+    """(measured on one-run scoring, the value) the staffing guard compares: the pick's own measure (_pick_rows) without the
     near-tie break of #182 (a guard compares two staffings of one layout, never a tie between layouts)."""
     if ONE_RUN["on"]:
         v = r.get("one_run" if ONE_RUN["written"] else "launched")
@@ -4599,7 +4602,7 @@ NEXT_HARVESTS = 3   # broken by their scores on the next 3 harvests' stock, one 
 def next_harvest_scores(rows, tiles, base, log=print):
     """Helper aim (exact_aim): the acceptable candidates within TIE_SHARE of the best one-run score get row["next_mean"], the
     mean of their one exact run on each of the NEXT_HARVESTS harvests after the coming one (bxp rescore next_harvests: the stock
-    the harvest before leaves, projected 600 world s on), and row["tie_top"], the best score; _pick_rank then orders them by
+    the harvest before leaves, projected 600 world s on), and row["tie_top"], the best score; the engine's pick (_pick_rows) then orders them by
     next_mean ahead of the rest. So the pick is the one that stays best, not a 0.1 % winner of one harvest."""
     import subprocess
     import tempfile
@@ -4608,13 +4611,13 @@ def next_harvest_scores(rows, tiles, base, log=print):
         r.pop("tie_top", None)
     if not exact_aim() or not LAUNCH_AT:
         return
-    sc = [r for r in rows if r.get("ok", True) and r.get("one_run") is not None and r.get("layout")]
+    sc = [r for r in rows if r.get("layout")]
     if len(sc) < 2:
         return
-    top = max(r["one_run"] for r in sc)
-    tied = [r for r in sc if r["one_run"] >= top - TIE_SHARE * abs(top)]
+    tied = [sc[i] for i in _pick_rows(sc)["tied"]]  # the engine's near tie (keep::near_tie)
     if len(tied) < 2:
         return
+    top = max(r["one_run"] for r in tied)
     req = _rust_request(tiles, base, tied[0]["launch"], 0, 0, jobs=max(1, os.cpu_count() or 1))
     req.update(aim_err_deg=[], stock_draws=0, next_harvests=NEXT_HARVESTS,
                items=[{"layout": _blds_json(r["layout"]), "launch": _launch_json(r["launch"])} for r in tied])
@@ -4715,10 +4718,11 @@ def pick_final(rows, tiles=None, log=print):
         rows = keep
     ok = [r for r in rows if r["ok"]]
     acc = bool(ok)
-    # ranked by the check score without the lift of a trapped worker (check_pick, assess: trap_runs), so a trap
-    # outlier is never chosen for that lift (sim-trace, 3 Dec: cover slots trap a worker about 1 in 81 runs)
-    pool = sorted(ok or rows, key=lambda r: ((0, 0) if acc else (r["sites_unreached"], r["unlock_open"]))
-                  + tuple(-x for x in _pick_rank(r)))
+    # the engine's rule (`bxp pick`): build first, unlock first, then the value (the check without the lift of a trapped
+    # worker, check_pick, so a trap outlier is never chosen for that lift; with one-run scoring the one exact run), a near
+    # tie at the top broken by the next harvests (next_harvest_scores)
+    order = _pick_rows(rows)["order"] if rows else []
+    pool = [rows[i] for i in order]
     by = ("the one exact run's score" if exact_aim() else "the one-run score over the stocks") if ONE_RUN["on"] else "the check score"
     order = (by if acc else "fewest build sites unreached (build first: a site never built excludes "
              "the plan while another reaches every site), then character unlocks open, then " + by)
@@ -4726,8 +4730,7 @@ def pick_final(rows, tiles=None, log=print):
         f"unlocks finish in one harvest, every build site reached, every resource tile in its harvester's range or "
         f"bounced); ranked by {order} ({'the one exact run' if exact_aim() else f'{CHECK_RUNS} harvests over the {aim_mode()} aim spread, seed {CHECK_SEED}'}; "
         f"what trapped runs lose is in it: no trap veto):")
-    for r in ([pool[0]] if pool else []) + sorted([r for r in rows if not (pool and r is pool[0])],
-                                                  key=lambda r: (not r["ok"], *((-x for x in _pick_rank(r)) if ONE_RUN["on"] else (-r["check"],))))[:8]:
+    for r in pool[:9]:
         tc = r.get("trap_cost_h")
         log(f"  {'OK ' if r['ok'] else 'NO '} "
             + ((f"one run {r['one_run']:8.1f} " if exact_aim() else f"one-run {r['one_run']:8.1f} (on other stocks {r.get('launched', r['one_run']):8.1f}) ")
@@ -5629,6 +5632,13 @@ def main():
                          "(tiles regrow, harvesters stand still), e.g. the save writer's restart")
     ap.add_argument("--staff", default="", help="TYPE=CHAR: who works a planned workstation, e.g. kGoldMine=kRecaller "
                                                 "(default: the idle character whose absence costs the harvest least)")
+    ap.add_argument("--one-search", action="store_true",
+                    help="run THE one search, the helper's and the website's (`bxp one-search`: --jobs searches, each a `bxp "
+                         "web-search` as the page sends seed k, and the page's pick, all in engine-rs) instead of this "
+                         "script's own search and final pick; the reports after it are the same (onecopy, 8 Dec)")
+    ap.add_argument("--one-search-opt", action="append", default=[], metavar="KEY=JSON",
+                    help="with --one-search: set this option of the page's request (engine-rs websearch::search_opts / "
+                         "ScoreOpts::from_json), e.g. screenBests=true; repeatable")
     ap.add_argument("--no-staffing", action="store_true",
                     help="keep the save's workers where they are (default: the search may change who works the Gold "
                          "Mines, and so who launches)")
@@ -5838,7 +5848,91 @@ def main():
     launch_best = launch
     known, pick, seed_rows = None, None, []
     kept_current = False
-    if not a.bench and (a.seconds > 0 or a.iters):
+    one_res = None
+    if a.one_search and not a.bench and (a.seconds > 0 or a.iters):
+        # THE ONE SEARCH (onecopy, 8 Dec): the helper's and the website's search, exactly (`bxp one-search`: --jobs
+        # searches side by side, each a `bxp web-search` given what the page gives seed k, and the page's pick between them,
+        # keep::pick_json). Nothing below searches or picks in Python; the reports after it are the usual ones.
+        import subprocess
+        import websearch_repro  # the page's request (web/app/src/engine/core.ts searchOptions), as the repro sends it
+        town_j = json.load(open(a.save))
+        ra = argparse.Namespace(**{**vars(a), "frame_dt": FRAME["dt"]})
+        req = {"town": town_j, "opts": websearch_repro.request(town_j, ra, 0)["opts"], "jobs": max(1, a.jobs)}
+        req["opts"]["huts"] = True  # the Gatherer's Huts assigned and aimed in the engine (gatherer::assign_huts), as here before
+        for kv in a.one_search_opt:  # an option of the page's request, for A/B tests (e.g. screenBests=true)
+            k_, v_ = kv.split("=", 1)
+            req["opts"][k_] = json.loads(v_)
+        if a.chain is not None:
+            req["only"] = [a.chain]
+        # the elite archive (engine-rs elite.rs): a timed search's own file by default, PATH for any run, never with --chain;
+        # the engine reads its entries and hands back the archive after the search, this script only keeps the file
+        el_path = (None if a.elite == "off" or a.chain is not None else os.path.abspath(a.elite) if a.elite != "auto"
+                   else None if a.iters else elite_default_path())
+        if el_path:
+            ents = elite_load(el_path)
+            tag = os.path.basename(os.path.dirname(os.path.abspath(a.save))) + "/" + os.path.basename(a.save)
+            req["elite"] = {"entries": ents, "seeds": a.elite_seeds, "update": not a.elite_read_only, "saveTag": tag,
+                            "now": time.strftime("%Y-%m-%d %H:%M:%S")}
+            print(f"elite archive: {paths.rel(el_path, ROOT)}: {len(ents)} entries" + (" (read only)" if a.elite_read_only else ""),
+                  flush=True)
+        if not rust_caps().get("one_search"):
+            raise SystemExit(f"NO PLAN: {RUST_BIN} has no one search (bxp one-search): build it again (tools/build_engine.sh)")
+        print(f"one search: {len(req.get('only') or range(req['jobs']))} of {req['jobs']} searches (bxp one-search, the "
+              f"helper's and the website's search), " + (f"{a.iters} moves each" if a.iters else f"{a.seconds:g} s"), flush=True)
+        q = subprocess.run([RUST_BIN, "one-search"], input=json.dumps(req, separators=(",", ":")), cwd=ROOT,
+                           capture_output=True, text=True)
+        try:
+            got = json.loads(q.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            raise SystemExit(f"NO PLAN: bxp one-search failed ({q.returncode}): {q.stderr[-800:]}")
+        if "error" in got or got.get("pick") is None:
+            raise SystemExit(f"NO PLAN: bxp one-search: {got.get('error') or 'no search answered'}")
+        for line in got.get("notes") or []:
+            print(line, flush=True)
+        seeds_k = req.get("only") or list(range(req["jobs"]))
+        for k, r in zip(seeds_k, got["seeds"]):
+            if "error" in r:
+                print(f"  seed {a.seed + k}: ERROR {r['error']}", flush=True)
+                continue
+            print(f"  seed {a.seed + k}: from {r.get('seedOrigin') or 'the save'}: rank {r.get('rank')}, total "
+                  f"{(r.get('score') or {}).get('total', 0):.1f}" + (f", next {r['nextMean']:.1f}" if r.get("nextMean") is not None else "")
+                  + (", kept the current layout" if r.get("keptCurrent") else ""), flush=True)
+            seed_rows.append({"seed": a.seed + k, "start": r.get("seedOrigin"), "rank": r.get("rank"),
+                              "best_score": (r.get("score") or {}).get("total"), "next_mean": r.get("nextMean"),
+                              "kept_current": r.get("keptCurrent"), "iters": r.get("iters")})
+        for r in got.get("candidates") or []:
+            print(f"  {r.get('seedOrigin') or r.get('error')}: rank {r.get('rank')}, total {(r.get('score') or {}).get('total', 0):.1f}",
+                  flush=True)
+        one_res = got["result"]
+        print("the pick: " + (f"seed {a.seed + seeds_k[got['pick']]}" if got["pick"] < len(seeds_k) else "the elite archive")
+              + f": {one_res.get('seedOrigin') or 'the save'}, rank {one_res.get('rank')}"
+              + (f"; {one_res['assess']['best']}" if one_res.get("assess") else ""), flush=True)
+        if el_path and got.get("elite"):
+            import tempfile
+            os.makedirs(os.path.dirname(el_path), exist_ok=True)
+            fd, tmp = tempfile.mkstemp(prefix=".elite-", suffix=".tmp", dir=os.path.dirname(el_path))
+            with os.fdopen(fd, "w") as fh:
+                json.dump({"version": 1, "entries": got["elite"]}, fh)
+            os.replace(tmp, el_path)
+            print(f"elite archive ({paths.rel(el_path, ROOT)}): " + ", ".join(f"{e['kind']} {e['value']:.1f}" for e in got["elite"]),
+                  flush=True)
+        by_id = {b.id: b for b in start}
+        best = []
+        for q_ in one_res["buildings"]:
+            b = by_id[q_["id"]].copy() if q_["id"] in by_id else Bld(q_["id"], q_["type"], q_["x"], q_["y"], q_["rot"], planned=True)
+            b.x, b.y, b.rot = q_["x"], q_["y"], q_["rot"] % 4
+            best.append(b)
+        ln_ = one_res.get("launch") or {}
+        launch_best = _launch_of([ln_["x"], ln_["aim"], ln_.get("order"), ln_.get("staff")]) if ln_ else launch
+        if one_res.get("staff"):
+            configure(staff={int(k): v for k, v in one_res["staff"].items()})
+        kept_current = bool(one_res.get("keptCurrent"))
+        best_s = total_score(best, tiles, base, launch_best)[0]  # (as the script's own pick: before the huts are re-aimed)
+        if one_res.get("hutAim"):
+            configure(hut_aim={int(k): v for k, v in one_res["hutAim"].items()})
+        plan = False  # the engine's search placed the planned buildings itself (its stage 2)
+        stage_time("the one search")
+    elif not a.bench and (a.seconds > 0 or a.iters):
         # always (3 Dec: a run without --known took the best raw score, unassessed: 6 of 12 runs trapped a worker):
         # the save's own layout is a row even with no earlier plan, so the final pick (rules, pockets, repair) runs
         # the elite archive (ELITE): a timed search's own file by default; an --iters run only with --elite PATH
@@ -5855,7 +5949,9 @@ def main():
         known = known_plans(start, tiles, base, launch, a.known, exclude=[a.out], jobs=a.pick_jobs or None,
                             retune=False, extra=erows)
         stage_time(f"earlier plans ({len(known)} fit)")
-    if a.seconds <= 0 and not a.iters:
+    if one_res is not None:
+        pass  # the one search found and picked it (above)
+    elif a.seconds <= 0 and not a.iters:
         best, best_s = [b.copy() for b in start], total_score(start, tiles, base, launch)[0]
     else:
         runs = a.restarts if a.restarts > 1 or a.jobs <= 1 else a.jobs
@@ -6185,7 +6281,7 @@ def main():
     probs = validate(best, tiles)
     if probs:
         raise SystemExit("search ended without a valid layout: " + "; ".join(probs[:5]))
-    if sim_mode() and any(b.type == harvest_sim.HUT for b in best):
+    if sim_mode() and any(b.type == harvest_sim.HUT for b in best) and one_res is None:  # (the one search aims them itself)
         import gatherer_hut  # the search held each hut's direction fixed: aim it again on the final layout
         gatherer_hut.retune_aims(best, tiles, log=lambda m: print(m, flush=True))
     stage_time("stage 2 and validation")
@@ -6286,10 +6382,9 @@ def main():
            "dead_tiles": (rules.get("proposed") or {}).get("dead"), "tiles": (rules.get("proposed") or {}).get("tiles"),
            "tile_shortfall": (rules.get("proposed") or {}).get("shortfall"),
            "fortress": (rules.get("proposed") or {}).get("fortress"), "rules_current": rules.get("current")}
-    if known:
+    if known or one_res is not None:
         fa = assess(best, tiles, base, launch_best)
         cs = fa["check"]
-        kb = known[0]
         out["check_score"] = cs
         out["acceptable"] = fa["ok"]
         out["sites"] = fa["sites"]
@@ -6298,12 +6393,18 @@ def main():
         out["unlock_open"] = fa["unlock_open"]
         out["pocket_text"] = fa["pocket"]
         out["site_min_bp"] = a.site_min_bp
-        out["pick"] = pick["label"] if pick else None
+        out["pick"] = pick["label"] if pick else (one_res.get("seedOrigin") if one_res else None)
         out["kept_current"] = kept_current
+        out["seeds"] = seed_rows
         for srow in fa["sites"]:
             print(f"site {srow['name']} #{srow['id']} ({srow['state'][1:].lower()}): {srow['bp']:.1f} build points per "
                   f"harvest (needs {srow['req']:g}), {srow['left']} left -> "
                   + (f"{srow['harvests']} harvest(s)" if srow["harvests"] else "never"), flush=True)
+        if one_res is not None:
+            out["one_search"] = {k: one_res.get(k) for k in ("seedOrigin", "rank", "assess", "leaves", "nextMean", "restaff",
+                                                              "keptCurrent", "iters")}
+    if known:
+        kb = known[0]
         out["known_best"] = {"path": kb["path"], "score": kb["score"], "check_score": kb["check"], "ok": kb["ok"],
                              "trapped": kb["trapped"], "sites_short": kb["sites_short"], "n_dead": kb["n_dead"],
                              "sites_unreached": kb["sites_unreached"], "sites": kb["sites"],
@@ -6314,7 +6415,6 @@ def main():
         out["known"] = [{"path": r["path"], "score": r["score"], "check_score": r["check"], "ok": r["ok"],
                          "trapped": r["trapped"], "sites_short": r["sites_short"], "n_dead": r["n_dead"],
                          "sites_unreached": r["sites_unreached"]} for r in known]
-        out["seeds"] = seed_rows
         print(f"check score ({CHECK_RUNS} harvests, {aim_mode()} aim spread): proposed {cs:.1f}, best earlier plan "
               f"{kb['check']:.1f} ({kb['path']})" + ("" if cs >= kb["check"] - 1e-9 or not kb["ok"] else "  BELOW (planned "
                                                                         "stage-2 placement changed it)"), flush=True)

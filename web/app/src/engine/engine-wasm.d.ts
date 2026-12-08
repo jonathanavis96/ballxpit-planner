@@ -37,6 +37,8 @@ declare module '@ballxpit/engine-wasm' {
     buyNext(town: unknown, opts: unknown, onProgress?: (done: number, total: number, what: string) => void): J;
     reroll(town: unknown, opts: unknown, onProgress?: (done: number, total: number, what: string) => void): J;
     rankPlay(rows: unknown): J;
+    /** The final pick between the searches' bests (engine-rs keep::pick_json): indices best first, the pick, the near tie. */
+    pickRows(req: { rows: { rank?: [number, number, number]; total: number; nextMean?: number; red?: boolean }[]; byTotal: boolean }): { order: number[]; pick: number | null; tied: number[] };
     playOrder(town: unknown, opts: unknown, onProgress?: (done: number, total: number, what: string) => void): J;
     buyNextStart(town: unknown, opts: unknown): BuyNextStepJson;
     buyNextDone(id: number, i: number, done: string): BuyNextStepJson;

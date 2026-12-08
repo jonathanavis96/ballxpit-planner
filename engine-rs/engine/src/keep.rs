@@ -14,7 +14,7 @@ use crate::town::Launch;
 /// layout.py TIE_SHARE / NEXT_HARVESTS (Director, 4 Dec): helper aim's final pick takes, among the acceptable bests within
 /// TIE_SHARE of the best one exact run, the one whose next NEXT_HARVESTS harvests (sim::next_harvests) score best on
 /// average: the pick that stays best, not a 0.1 % winner of one harvest. layout.py next_harvest_scores and the page
-/// (web/app/src/engine/nearTie.ts) apply it to their candidates.
+/// apply it to their candidates through pick_json below (`bxp pick`, wasm pickRows).
 pub const TIE_SHARE: f64 = 0.005;
 pub const NEXT_HARVESTS: usize = 3;
 
@@ -76,21 +76,9 @@ pub fn assess(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, base: &[Bld], launch: &L
         p
     };
     let sb = |id: i64| ctx.town.buildings.iter().find(|b| b.id == id);
-    let site_on = r1.model.opts.site_min_bp != 0.0 && !r1.model.opts.site_min_bp.is_nan();
-    let hv = r1.harvest.clone();
     let name = |b: &Bld| gd.def(&b.ty).name.clone().unwrap_or_else(|| b.ty.clone());
-    let mut unreached = 0;
-    let mut unreached_names = Vec::new();
-    for (i, b) in l.iter().enumerate() {
-        if b.planned || !needs_bp(&b.state) || !site_on {
-            continue;
-        }
-        let got = hv.as_ref().map(|h| h.bp_by[i]).unwrap_or(0.0);
-        if got < SITE_REACH_BP.min(bp_left(gd, b, sb(b.id))) - 1e-9 {
-            unreached += 1;
-            unreached_names.push(name(b));
-        }
-    }
+    let unreached_names = unreached_of(ctx, l, &r1);
+    let unreached = unreached_names.len();
     let mut unlock_open = 0;
     let mut unlock_names = Vec::new();
     if l.iter().any(|b| !b.planned && needs_bp(&b.state) && unlocks_char(gd, b)) {
@@ -109,15 +97,182 @@ pub fn assess(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, base: &[Bld], launch: &L
     Assess { check, pick, dead, unreached, unlock_open, trapped, unreached_names, unlock_names }
 }
 
+/// The build sites a layout's harvest (the relations `r1`, the check's) leaves under min(SITE_REACH_BP, points left) build
+/// points: their names, in layout order (layout.sites_unreached_of; none when the goal has no site target).
+pub fn unreached_of(ctx: &ScoreCtx, l: &[Bld], r1: &crate::score::Rel) -> Vec<String> {
+    let gd = &*ctx.gd;
+    let site_on = r1.model.opts.site_min_bp != 0.0 && !r1.model.opts.site_min_bp.is_nan();
+    let sb = |id: i64| ctx.town.buildings.iter().find(|b| b.id == id);
+    let mut out = Vec::new();
+    for (i, b) in l.iter().enumerate() {
+        if b.planned || !needs_bp(&b.state) || !site_on {
+            continue;
+        }
+        let got = r1.harvest.as_ref().map(|h| h.bp_by[i]).unwrap_or(0.0);
+        if got < SITE_REACH_BP.min(bp_left(gd, b, sb(b.id))) - 1e-9 {
+            out.push(gd.def(&b.ty).name.clone().unwrap_or_else(|| b.ty.clone()));
+        }
+    }
+    out
+}
+
+/// layout.check_reach: (the check score, build sites unreached on the check's harvests): the order the screen of a
+/// search's bests assesses them in (layout::screen_bests), from one checked score (assess counts unreached the same way).
+pub fn check_reach(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, base: &[Bld], launch: &Launch) -> (f64, usize) {
+    let (check, r1, _) = with_runs(ctx, Some(CHECK_RUNS), None, || total_score(ctx, l, tiles, base, launch));
+    (check, unreached_of(ctx, l, &r1).len())
+}
+
 /// Keep the current layout instead of the search's best? When the best does not rank above it (Assess::rank; a tie
 /// keeps the current layout, which needs no moves).
 pub fn keep_current(cur: &Assess, best: &Assess) -> bool {
     cur.rank() <= best.rank()
 }
 
+/// One candidate of the final pick between several layouts (each search's best, the earlier plans, the save's own): THE
+/// pick rule, one copy for layout.py (`bxp pick`), the helper and the page (wasm `pick`), and tools/websearch_repro.py
+/// (onecopy, 8 Dec: it was in Python pick_final, TypeScript nearTie.ts and the repro script, three copies).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PickRow {
+    /// Assess::rank (sites unreached, unlocks open, minus the value ranked: the one exact run in helper aim, the check
+    /// without a trapped worker's lift by hand). None: not assessed (ranked by `total` alone, after nothing).
+    pub rank: Option<(usize, usize, f64)>,
+    /// The search's own total (with planned buildings the pick ranks by it, under build first and unlock first).
+    pub total: f64,
+    /// The mean of its next NEXT_HARVESTS harvests' one exact runs (sim::next_harvests), when it has them.
+    pub next_mean: Option<f64>,
+    /// The game will not fire its launch (a red aim preview: rules::FirstBounce): no candidate at all.
+    pub red: bool,
+}
+
+/// The sort keys of pick_order (smaller first): build first, unlock first, the value ranked; with `by_total` (planned
+/// buildings) the total instead of the value and no near-tie break. In a near tie at the top (the acceptable rows within
+/// TIE_SHARE of the best value, at least two) the tied rows rank as the best one and then by their next harvests, a tied
+/// row without next harvests by its own value after them (layout.py _pick_rank / next_harvest_scores).
+pub fn pick_keys(rows: &[PickRow], by_total: bool) -> Vec<[f64; 4]> {
+    let mut keys: Vec<[f64; 4]> = rows
+        .iter()
+        .map(|r| match r.rank {
+            Some((u, o, v)) => [u as f64, o as f64, if by_total { -r.total } else { v }, 0.0],
+            None => [0.0, 0.0, -r.total, 0.0],
+        })
+        .collect();
+    if by_total {
+        return keys;
+    }
+    let ok: Vec<usize> = tied_candidates(rows);
+    if ok.len() < 2 {
+        return keys;
+    }
+    let top = ok.iter().map(|&i| -keys[i][2]).fold(f64::NEG_INFINITY, f64::max);
+    let tied: Vec<usize> = ok.into_iter().filter(|&i| -keys[i][2] >= top - TIE_SHARE * top.abs()).collect();
+    if tied.len() < 2 {
+        return keys;
+    }
+    for i in tied {
+        keys[i] = match rows[i].next_mean {
+            Some(nm) if nm.is_finite() => [0.0, 0.0, -top, -nm],
+            _ => [keys[i][0], keys[i][1], keys[i][2], f64::INFINITY],
+        };
+    }
+    keys
+}
+
+/// The rows a near tie can take in (acceptable: every build site reached and every unlock finished, assessed, not red).
+fn tied_candidates(rows: &[PickRow]) -> Vec<usize> {
+    (0..rows.len()).filter(|&i| !rows[i].red && matches!(rows[i].rank, Some((0, 0, _)))).collect()
+}
+
+/// The rows in the near tie at the top (they need next_mean for the break; fewer than two: no tie). by_total: none.
+pub fn near_tie(rows: &[PickRow], by_total: bool) -> Vec<usize> {
+    if by_total {
+        return vec![];
+    }
+    let ok = tied_candidates(rows);
+    if ok.len() < 2 {
+        return vec![];
+    }
+    let v = |i: usize| -rows[i].rank.map(|r| r.2).unwrap_or(f64::INFINITY);
+    let top = ok.iter().map(|&i| v(i)).fold(f64::NEG_INFINITY, f64::max);
+    let tied: Vec<usize> = ok.into_iter().filter(|&i| v(i) >= top - TIE_SHARE * top.abs()).collect();
+    if tied.len() < 2 {
+        vec![]
+    } else {
+        tied
+    }
+}
+
+/// The rows best first (a stable order: of equal keys the first given first); red rows are left out. Empty: no candidate.
+pub fn pick_order(rows: &[PickRow], by_total: bool) -> Vec<usize> {
+    let keys = pick_keys(rows, by_total);
+    let mut idx: Vec<usize> = (0..rows.len()).filter(|&i| !rows[i].red).collect();
+    idx.sort_by(|&a, &b| keys[a].partial_cmp(&keys[b]).unwrap_or(std::cmp::Ordering::Equal));
+    idx
+}
+
+/// The row the pick takes (pick_order's first), None when every row is red or there is none.
+pub fn pick_index(rows: &[PickRow], by_total: bool) -> Option<usize> {
+    pick_order(rows, by_total).first().copied()
+}
+
+impl PickRow {
+    /// From JSON {"rank": [u, o, v] | null, "total": x, "nextMean": x | null, "red": bool} (the page's search reply, the
+    /// helper's, `bxp pick`'s rows).
+    pub fn from_json(v: &serde_json::Value) -> PickRow {
+        let rank = v.get("rank").and_then(|r| r.as_array()).filter(|a| a.len() == 3).map(|a| {
+            (a[0].as_f64().unwrap_or(0.0) as usize, a[1].as_f64().unwrap_or(0.0) as usize, a[2].as_f64().unwrap_or(f64::INFINITY))
+        });
+        PickRow {
+            rank,
+            total: v.get("total").and_then(|x| x.as_f64()).unwrap_or(f64::NEG_INFINITY),
+            next_mean: v.get("nextMean").and_then(|x| x.as_f64()),
+            red: v.get("red").and_then(|x| x.as_bool()).unwrap_or(false),
+        }
+    }
+}
+
+/// `bxp pick` / wasm `pick`: {"rows": [PickRow JSON], "byTotal": bool} -> {"order": [indices best first], "pick": index
+/// or null, "tied": [the near tie's rows]}.
+pub fn pick_json(req: &serde_json::Value) -> serde_json::Value {
+    let rows: Vec<PickRow> = req.get("rows").and_then(|r| r.as_array()).map(|a| a.iter().map(PickRow::from_json).collect()).unwrap_or_default();
+    let by_total = req.get("byTotal").and_then(|b| b.as_bool()).unwrap_or(false);
+    let order = pick_order(&rows, by_total);
+    serde_json::json!({"order": order, "pick": order.first(), "tied": near_tie(&rows, by_total)})
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn r(one: f64, next: Option<f64>, rank0: usize) -> PickRow {
+        PickRow { rank: Some((rank0, 0, -one)), total: one, next_mean: next, red: false }
+    }
+
+    /// web/app/src/engine/nearTie.test.ts, case for case (the page's pick before onecopy).
+    #[test]
+    fn final_pick() {
+        assert_eq!(pick_index(&[r(1000.0, Some(900.0), 0), r(1100.0, Some(500.0), 0), r(900.0, Some(999.0), 0)], false), Some(1));
+        // within 0.5 % of the best, the best next harvests win (his 4 Dec 20:08 save, seed 101)
+        assert_eq!(pick_index(&[r(81420.4, Some(64550.4), 0), r(81542.5, Some(67363.8), 0)], false), Some(1));
+        assert_eq!(pick_index(&[r(81542.5, Some(64550.4), 0), r(81420.4, Some(67363.8), 0)], false), Some(1));
+        // a tied best without next harvests ranks after the tied ones that have them
+        assert_eq!(pick_index(&[r(1000.0, None, 0), r(999.0, Some(800.0), 0)], false), Some(1));
+        // build first stays above everything, and an unacceptable best is no tie
+        assert_eq!(pick_index(&[r(2000.0, Some(9999.0), 1), r(1000.0, Some(10.0), 0)], false), Some(1));
+        assert_eq!(pick_index(&[r(1000.0, Some(10.0), 0), r(1001.0, Some(9999.0), 1)], false), Some(0));
+        // with planned buildings: by the total under build first, no tie break
+        assert_eq!(pick_index(&[r(1000.0, Some(10.0), 0), r(999.0, Some(9999.0), 0)], true), Some(0));
+        // a red row is no candidate, however good
+        let mut red = r(5000.0, None, 0);
+        red.red = true;
+        assert_eq!(pick_index(&[red.clone(), r(1000.0, None, 0)], false), Some(1));
+        assert_eq!(pick_index(&[red], false), None);
+        // the near tie's members
+        assert_eq!(near_tie(&[r(1000.0, None, 0), r(999.0, None, 0), r(900.0, None, 0), r(1001.0, None, 1)], false), vec![0, 1]);
+        assert!(near_tie(&[r(1000.0, None, 0), r(900.0, None, 0)], false).is_empty());
+        // equal keys: the first given first
+        assert_eq!(pick_order(&[r(1000.0, None, 0), r(1000.0, None, 0)], false), vec![0, 1]);
+    }
 
     fn a(check: f64, dead: usize, trapped: usize) -> Assess {
         Assess { check, pick: check, dead, unreached: 0, unlock_open: 0, trapped, unreached_names: vec![], unlock_names: vec![] }
