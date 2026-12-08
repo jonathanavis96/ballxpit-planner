@@ -969,6 +969,9 @@ class Game:
                                        + MENU_NO_RESPONSE)
         job.doing("load")
         job.ok("click Continue", f"clicked at {res.get('click')}; menu gone after {res['gone_after']} s")
+        # the cursor is still where Continue was, over the town once it loads (a boulder's card, 8 December)
+        from . import pause
+        h.desktop_steps([["move", *pause.game_park(), 0]])
         # Player.log is new each launch: it shows the save loading, and any error while reading meta1.yankai
         if fast:  # react the moment the game logs the load (it used to be a fixed 20 s wait)
             found, text, waited = h.wait_text(logp, "OnSaveLoaded", self.cfg["confirm_wait"],

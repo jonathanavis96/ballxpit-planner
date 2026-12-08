@@ -100,6 +100,7 @@ class FakeHost(NativeFiles, Host):
         # zoom where that is past the zoom-out limit, as harvest mode opens there)
         self.launch_bias_deg = 0.0       # the pretend game launches this many degrees off the cursor's aim (an outlier)
         self.swallow_esc = 0             # this many Escs in the town do nothing (the game used them on something else)
+        self.hover_box = None            # (x0, y0, x1, y1): a plot for sale there takes the Esc while the cursor is on it
         self.pause_flow = "known"        # Esc in the town: "known" pause menu, "unknown" screen, "no-save" (no write),
         # "stuck" (the Return to Main Menu click does not take),
         # "moved" (the pause menu without its Return to Main Menu button)
@@ -505,6 +506,10 @@ class FakeHost(NativeFiles, Host):
                 self.screen = "town"   # BasePauseUI.OnBPressed: Esc on the pause menu resumes
             elif op == "key" and st[1] == "ESCAPE" and self.screen in ("town", "town-done") and self.swallow_esc:
                 self.swallow_esc -= 1   # the game used the Esc on something else (a hovered plot): the town stays
+            elif op == "key" and st[1] == "ESCAPE" and self.screen in ("town", "town-done") and self.hover_box \
+                    and self.hover_box[0] <= self.cursor[0] < self.hover_box[2] \
+                    and self.hover_box[1] <= self.cursor[1] < self.hover_box[3]:
+                pass   # the Esc only deselects what the cursor is on
             elif op == "key" and st[1] == "ESCAPE" and self.screen in ("town", "town-done"):
                 self.screen = "pause-unknown" if self.pause_flow == "unknown" else "pause"
             elif op == "shot":

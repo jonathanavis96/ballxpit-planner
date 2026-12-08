@@ -703,7 +703,7 @@ def _run(game, job, plan, o):
     # already open or the main menu showing the job goes on from the save as it is.
     if not wrote:
         if pause.ready():
-            png, st, det, _ = shot(game, job, "before-save", [["move", *o["park"], PARK_MS]], "jpg")
+            png, st, det, _ = shot(game, job, "before-save", [["move", *pause.game_park(), PARK_MS]], "jpg")
             png, st, det = close_notices(game, job, png, st, det, o, "harvest mode")
             if st == "town":
                 job.doing("save")
@@ -724,7 +724,7 @@ def _run(game, job, plan, o):
     # 3. harvest mode (closing any known notice first: While You Were Gone, a character unlock, a harvest summary)
     town = memcheck.town_of(s0["root"])   # every click from here: the game in the expected state, showing this town
     _mem_arm(game, job, memcheck.START, town, "the town")
-    png, st, det, _ = shot(game, job, "start", [["move", *o["park"], PARK_MS]], "jpg")
+    png, st, det, _ = shot(game, job, "start", [["move", *pause.game_park(), PARK_MS]], "jpg")
     # just loaded: the town fades in, its Harvest button lit last; looked at again until TOWN_FADE_S after the load
     # (step_continue waits only town_settle), never clicked meanwhile
     while (t_loaded is not None and time.monotonic() - t_loaded < TOWN_FADE_S
@@ -2130,7 +2130,7 @@ def close_notices(game, job, png, st, det, o, step, after_launch=False, most=6, 
         t_click = time.monotonic()
         if on_click is not None and fast and kind == "summary":
             # the click alone, then on_click, then the look (by then the dialog has had its time to close)
-            game.host.desktop_steps([["click", *det["dialog_click"], 0], ["move", *o["park"], 0]])
+            game.host.desktop_steps([["click", *det["dialog_click"], 0], ["move", *pause.game_park(), 0]])
             on_click()
             on_click = None
             png, st, det, _ = shot(game, job, f"after-notice{n}", [["wait", max(0, CLOSE_FIRST_MS - int(
@@ -2138,7 +2138,7 @@ def close_notices(game, job, png, st, det, o, step, after_launch=False, most=6, 
         else:
             png, st, det, _ = shot(game, job, f"after-notice{n}", [["click", *det["dialog_click"],
                                                                     CLOSE_FIRST_MS if fast else CLOSE_WAIT_MS],
-                                                                   ["move", *o["park"], PARK_MS]], fmt)
+                                                                   ["move", *pause.game_park(), PARK_MS]], fmt)
         # the agent: looked at again until the town (or harvest mode) shows; anything else (a dialog still showing, the
         # next notice, a frame mid-fade) is judged CLOSE_WAIT_MS after the click, as with the fixed wait
         while fast and st not in CLOSED_STATES and (time.monotonic() - t_click) * 1000 < CLOSE_WAIT_MS:

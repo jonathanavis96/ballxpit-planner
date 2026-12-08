@@ -35,6 +35,7 @@ import queue
 import secrets
 import shutil
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -323,15 +324,45 @@ def _start_agent(ssh_host, work_name, max_secs, inline, idle_secs, ready_timeout
     return conn, token
 
 
+AGENT_DIRS = ("bxp-agent", "bxp-agent-2", "bxp-agent-3")
+
+
+def _put_file(src, dst):
+    """src's bytes as dst, never its mode: the .exe's unpacked files can be read-only, and a copy that took the bit
+    could not be overwritten at the next start (a player, 8 December: PermissionError on BxpAgent.cs, also after an
+    antivirus exception). An old dst is made writable and removed first."""
+    if os.path.exists(dst):
+        try:
+            os.chmod(dst, stat.S_IREAD | stat.S_IWRITE)
+            os.remove(dst)
+        except OSError:
+            pass   # held open or blocked: the write below says so
+    shutil.copyfile(src, dst)
+
+
+def put_agent_files(work_dir):
+    """The agent's files written into work_dir\\bxp-agent; the folder used. When one there cannot be written (held or
+    blocked, e.g. by an antivirus) they go into a fresh folder beside it, still under work_dir, and the reason is
+    printed (the helper's log). PermissionError when none can be written."""
+    for i, name in enumerate(AGENT_DIRS):
+        d = os.path.join(work_dir, name)
+        try:
+            os.makedirs(d, exist_ok=True)
+            for f in AGENT_FILES:
+                _put_file(os.path.join(AGENT_DIR, f), os.path.join(d, f))
+            return d
+        except PermissionError as e:
+            if i == len(AGENT_DIRS) - 1:
+                raise
+            print(f"agent files: {d} cannot be written ({e}); using {AGENT_DIRS[i + 1]}", file=sys.stderr, flush=True)
+
+
 def connect_local(work_dir, max_secs=7200, idle_secs=120, ready_timeout=60):
     """The agent on THIS PC, for a helper that runs in the player's own desktop session (local mode on Windows: the
     player auto-harvest, helper/autoharvest_player.py): the agent's files copied into work_dir\\bxp-agent (under
     %USERPROFILE%), agent.ps1 started hidden (no scheduled task, no window), connected on 127.0.0.1. Returns
     (Conn, token)."""
-    d = os.path.join(work_dir, "bxp-agent")
-    os.makedirs(d, exist_ok=True)
-    for name in AGENT_FILES:
-        shutil.copy(os.path.join(AGENT_DIR, name), d)
+    d = put_agent_files(work_dir)
     log = os.path.join(d, "agent.log")
     try:  # one old log kept: the log never grows without end
         if os.path.getsize(log) > 1_000_000:

@@ -5,6 +5,8 @@ Uses a copy of a real save (selftest_save(): a pinned one) in a temporary folder
 import json
 import math
 import os
+import contextlib
+import io
 import shutil
 import sys
 import tempfile
@@ -1713,6 +1715,63 @@ class PauseTests(Base):
         clicks = [e for e in self.fake.events if isinstance(e, tuple) and e[:2] == ("step", "click")]
         self.assertEqual(clicks, [])
         self.assert_untouched()
+
+    def test_cursor_is_parked_off_the_town_before_the_esc(self):
+        """A player (8 December): the cursor rested over a plot for sale, which took the Esc. It is parked below the town
+        before the look and the Esc, and again after Continue."""
+        from . import pause
+        self.fake.hover_box = (1500, 100, 2100, 600)
+        self.fake.cursor = (2000, 400)
+        j = self.apply()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertEqual(len(self.keys()), 1)
+        ev = [e if isinstance(e, str) else tuple(e[:4]) for e in self.fake.events]
+        park = ("step", "move", *pause.game_park())
+        self.assertLess(ev.index(park), next(i for i, e in enumerate(ev) if e[:3] == ("step", "key", "ESCAPE")))
+        quit_at = ev.index("quit")
+        self.assertIn(park, ev[quit_at:], "parked again after Continue")
+
+    def test_read_only_agent_files_are_replaced(self):
+        """A player (8 December): the bundle's read-only bit went with the copy, and the next start could not write
+        BxpAgent.cs. Read-only sources and a read-only old copy: written, and writable afterwards."""
+        from . import agent
+        src, work = os.path.join(self.tmp, "bundle"), os.path.join(self.tmp, "work")
+        os.makedirs(src)
+        os.makedirs(os.path.join(work, "bxp-agent"))
+        for f in agent.AGENT_FILES:
+            for p, text in ((os.path.join(src, f), "new"), (os.path.join(work, "bxp-agent", f), "old")):
+                with open(p, "w") as out:
+                    out.write(text)
+                os.chmod(p, 0o444)
+        with unittest.mock.patch.object(agent, "AGENT_DIR", src):
+            for _ in range(2):
+                d = agent.put_agent_files(work)
+                self.assertEqual(d, os.path.join(work, "bxp-agent"))
+                for f in agent.AGENT_FILES:
+                    with open(os.path.join(d, f)) as got:
+                        self.assertEqual(got.read(), "new")
+                    self.assertTrue(os.stat(os.path.join(d, f)).st_mode & 0o200, f)
+
+    def test_a_locked_agent_file_goes_to_a_fresh_folder(self):
+        from . import agent
+        work = os.path.join(self.tmp, "work")
+        first = agent.put_agent_files(work)
+        real = shutil.copyfile
+
+        def locked(src, dst):  # something holds bxp-agent's BxpAgent.cs
+            if dst == os.path.join(first, "BxpAgent.cs"):
+                raise PermissionError(13, "Permission denied", dst)
+            return real(src, dst)
+        with unittest.mock.patch.object(agent.shutil, "copyfile", locked), \
+                contextlib.redirect_stderr(io.StringIO()) as said:
+            d = agent.put_agent_files(work)
+        self.assertEqual(d, os.path.join(work, "bxp-agent-2"))
+        self.assertEqual(sorted(os.listdir(d)), sorted(agent.AGENT_FILES))
+        self.assertIn("Permission denied", said.getvalue())
+        with unittest.mock.patch.object(agent.shutil, "copyfile", side_effect=PermissionError(13, "Permission denied")), \
+                contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(PermissionError):
+                agent.put_agent_files(work)
 
     def test_harvest_mode_left_open_goes_to_the_town_first(self):
         """A game left in harvest mode (a dry run stopped at its aim): one Esc back to the town, a look that confirms the

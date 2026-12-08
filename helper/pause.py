@@ -450,7 +450,8 @@ def to_main_menu(game, job, step, keep=_keep):
     r = None
     try:
         import harvest_aim as ha
-        look = h.desktop_steps([["shot", "pause-before", "jpg"]])["shots"].get("pause-before")
+        look = h.desktop_steps([["move", *game_park(), 100],  # nothing under the cursor to take the Esc
+                                ["shot", "pause-before", "jpg"]])["shots"].get("pause-before")
     except Exception as e:  # no look: the step cannot tell where an Esc would land
         job.fail(step, f"no look at the screen before the Esc ({type(e).__name__}: {e}); no key pressed")
         return None
@@ -569,7 +570,10 @@ def _at_main_menu(game, job, step, keep, look, what):
 
 
 def game_park():
-    return (2000, 400)
+    """Where the cursor rests for a look at the town: the cliffs right of the lift, below the town (the pit is never
+    built on). It used to rest at (2000, 400), over the town's right side, where a plot for sale or a building opens a
+    card and can take the Esc (a player, 8 December)."""
+    return (2200, 1050)
 
 
 if __name__ == "__main__":
