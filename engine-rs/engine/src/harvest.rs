@@ -57,10 +57,21 @@ pub const MAX_PASSES: i64 = 3;
 /// The town's walls (scene level2, BoxCollider2D on layer 8 Environment, in kLayerMaskBounce; audit #3, #14): chunk
 /// (i, j) is covered by Chunk_Base_Cover_Placed_* x [9i - 0.57, 9i + 8.43] by y [6.75j - 0.666, 6.75j + 6.084] while it
 /// is not bought (BaseGridMgr.RefreshChunkCovers), 0.0075 left of and 0.1035 below its cells; the start chunk (2, 0)
-/// has none. Plus the board's LeftWall, RightWall and TopWall (BottomCollider and BotWall_* are the BOTTOM plane).
+/// has none. Plus the board's LeftWall, RightWall and TopWall, and the side faces of BotWall_Left / BotWall_Right
+/// (BOT_WALLS; their top and the BottomCollider's are the BOTTOM plane).
 pub const COVER: (f64, f64, f64, f64) = (-0.57, -0.666, 8.43, 6.084);
 pub const BOARD_WALLS: [(f64, f64, f64, f64); 3] =
     [(-9.37, -10.0, -0.37, 114.2), (44.3, -29.1, 53.3, 95.1), (-34.425, 33.025, 84.825, 39.775)];
+/// The board's two bottom side walls (scene level2 BotWall_Left / BotWall_Right: BoxCollider2D 9 x 7 at scale (3, 1),
+/// centred at (4.03, -4.0) and (40.03, -4.0)): x [-9.47, 17.53] and [26.53, 53.53], y [-7.5, -0.5]. Their top is the
+/// floor (the plane BOTTOM_Y, wall_hit leaves it to the floor test); their inner side faces stand below the floor at
+/// x 17.53 and 26.53, 0.0925 inside the start chunk (2, 0)'s first and last columns. A launcher between them (x 17.53
+/// to 26.53) is outside both, and a worker it sends sideways below the floor meets that face: on the 8 Dec "Fruitless
+/// Endeavor" (launch x 17.6513 at 129 degrees, notes/wedge.md) every worker hit BotWall_Left's face at y -0.69 instead
+/// of the chunk (1, 0) cover's at -0.57, bounced into the Snowy Trophy's underside and dropped out of the town.
+/// A launcher inside one (x below 17.53 or above 26.53) is ignored by it, as Box2D ignores a collider holding the ray's
+/// origin.
+pub const BOT_WALLS: [(f64, f64, f64, f64); 2] = [(-9.47, -7.5, 17.53, BOTTOM_Y), (26.53, -7.5, 53.53, BOTTOM_Y)];
 
 /// The wall boxes a worker in the bought chunks of `tiles` can reach (covers of the chunks not bought, board walls),
 /// those within two cells of the bought area.
@@ -88,6 +99,7 @@ pub fn scene_walls(tiles: &Tiles) -> Vec<(f64, f64, f64, f64)> {
         }
     }
     out.extend_from_slice(&BOARD_WALLS);
+    out.extend_from_slice(&BOT_WALLS);
     out.retain(|b| b.2 > lo_x && b.0 < hi_x && b.3 > lo_y && b.1 < hi_y);
     out
 }
@@ -113,10 +125,14 @@ pub fn scene_walls32(tiles: &Tiles) -> Vec<(f64, f64, f64, f64)> {
                 face(w.0, w.2, 48.8, 4.5)
             } else if w == BOARD_WALLS[2] {
                 (w.0, w.2)
+            } else if w == BOT_WALLS[0] {
+                face(w.0, w.2, 4.03, 13.5)
+            } else if w == BOT_WALLS[1] {
+                face(w.0, w.2, 40.03, 13.5)
             } else {
                 face(w.0, w.2, w.0 - COVER.0 + 3.93, 4.5)
             };
-            let (y0, y1) = if w == BOARD_WALLS[0] || w == BOARD_WALLS[1] {
+            let (y0, y1) = if w == BOARD_WALLS[0] || w == BOARD_WALLS[1] || w == BOT_WALLS[0] || w == BOT_WALLS[1] {
                 (w.1, w.3)
             } else if w == BOARD_WALLS[2] {
                 face(w.1, w.3, 36.4, 3.375)
@@ -179,6 +195,10 @@ fn wall_hit(wl: &[f64], x: f64, y: f64, dx: f64, dy: f64, dist: f64) -> Option<(
         } else {
             (ua, 0.0, nb, if dy > 0.0 { y0 } else { y1 })
         };
+        // a bottom side wall's top is the floor's face: the floor test (the plane BOTTOM_Y) takes a ray that enters there
+        if ny > 0.0 && face == BOTTOM_Y {
+            continue;
+        }
         let tl = if tb < ub { tb } else { ub };
         if te <= tl && te >= 0.0 && te <= dist && best.is_none_or(|h| te < h.0) {
             best = Some((te, nx, ny, face));
@@ -5862,6 +5882,75 @@ mod tests {
         // and going up from the face it never did
         let up = raycast_pack(&p, &alive, x, BOTTOM_Y, 0.0, 1.0, 0.2);
         assert!(!matches!(up, Some((_, _, _, BOTTOM))), "{up:?}");
+    }
+
+    /// The board's bottom side walls (BOT_WALLS, scene level2 BotWall_Left / BotWall_Right) stand below the floor at
+    /// x 17.53 and 26.53. The 8 Dec "Fruitless Endeavor" (a player's town: chunk (1, 0) not bought, (2, 0) bought, a
+    /// 1x1 square building at (16, 0), launch x 17.6513 at 129 degrees as written and read back bit for bit): every worker
+    /// met BotWall_Left's face, bounced into the building's underside and dropped out, 0 gathered, the harvest over
+    /// after the launches. The engine without the face sent them to the chunk (1, 0) cover at x 17.43 and up the slot
+    /// beside column 16 for a full harvest. Here the same shape on a committed town (save-3dec-0230 moved one chunk
+    /// column right, every building but one taken out): the face is hit, the whole crew is out within half a second of
+    /// its own launch; a launcher inside the box (x below 17.53) is not stopped by it, and from above the floor
+    /// still takes the box's top.
+    #[test]
+    fn bottom_side_walls_stop_a_sideways_launch_below_the_floor() {
+        use crate::layout::{harvest_view, ScoreOpts};
+        use crate::town::Layout;
+        use crate::town::Launch;
+        use std::sync::Arc;
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let read = |f: &str| std::fs::read_to_string(repo.join(f)).unwrap();
+        let gd = Arc::new(GameData::from_json_str(&read("web/app/src/data/gamedata.json")).unwrap());
+        let mut v: Value = serde_json::from_str(&read("data/fixtures/save-3dec-0230.json")).unwrap();
+        for c in v["chunks"].as_array_mut().unwrap() {
+            let (cx, cy) = (c["cx"].as_i64().unwrap(), c["cy"].as_i64().unwrap());
+            c["purchased"] = json!((2..=3).contains(&cx) && cy <= 2);
+        }
+        let mut b = v["buildings"][0].clone();
+        for (k, x) in [("type", json!("kBattlefieldIdol")), ("x", json!(16)), ("y", json!(0)), ("w", json!(1)), ("h", json!(1)),
+                       ("rotation", json!(0)), ("cells", json!([[16, 0]])), ("world", json!([18.0, 0.0])), ("state", json!("kNormal")),
+                       ("worker_char", Value::Null)] {
+            b[k] = x;
+        }
+        v["buildings"] = json!([b]);
+        let town = Arc::new(Town::from_value(v).unwrap());
+        let tiles = crate::geometry::owned_tiles(&town, &[]);
+        assert_eq!(tiles.iter().map(|&k| tx(k)).min(), Some(16));
+        // the walls: BotWall_Left's inner face at its f32 17.5300007, BotWall_Right's at 26.529999
+        let w32 = scene_walls32(&tiles);
+        assert!(w32.contains(&(-9.469999313354492, -7.5, 17.530000686645508, BOTTOM_Y)), "{w32:?}");
+        assert!(w32.contains(&(26.529998779296875, -7.5, 53.529998779296875, BOTTOM_Y)), "{w32:?}");
+        let (x0, aim) = (17.6512508392334, [-0.6293203830718994, 0.7771459817886353]);
+        let l = crate::geometry::town_from_save(&town, &[]);
+        let field = Field::new(&gd, &l, &tiles, &town, None, &FieldOpts { staff: Some(Default::default()), exact_f32: true, ..Default::default() });
+        let crew = crew_from_save(&town, &[], None);
+        let p = pack(&field, &crew, None, 0.0, 1.0);
+        let alive = alive_of(&p);
+        // from the launcher (outside BotWall_Left): its face, normal (1, 0), 0.12 to the left, at y -0.694
+        let h = raycast_pack(&p, &alive, x0, field.player_y, aim[0], aim[1], 5.0).expect("a hit");
+        assert_eq!((h.1, h.2, h.3), (1.0, 0.0, WALL), "{h:?}");
+        assert!((x0 + aim[0] * h.0 - 17.530000686645508).abs() < 1e-9, "{h:?}");
+        assert!((field.player_y + aim[1] * h.0 + 0.6940).abs() < 1e-4, "{h:?}");
+        // from inside it (x 17.50): the box does not stop the ray, the cover's underside does (x < 17.43, y -0.666)
+        let h = raycast_pack(&p, &alive, 17.5, field.player_y, aim[0], aim[1], 5.0).expect("a hit");
+        assert_eq!((h.1, h.2, h.3), (0.0, -1.0, WALL), "{h:?}");
+        // from above the floor straight down at x 17.48 (over BotWall_Left's top): the floor, as before
+        let h = raycast_pack(&p, &alive, 17.48, BOTTOM_Y + 0.3, 0.0, -1.0, 5.0).expect("a hit");
+        assert_eq!((h.1, h.2, h.3), (0.0, 1.0, BOTTOM), "{h:?}");
+        // the whole crew at that launch, the game's own run (f32, 1/256 s): every worker out within 0.5 s of its launch
+        let launch = Launch { x: x0, aim, order: None, staff: None };
+        let o = ScoreOpts { launch: Some(launch.clone()), save_launch: Some(launch), aim: Some(AimMode::Scripted),
+                            frame_dt: Some(0.00390625), ..Default::default() };
+        let layout: Layout = town.buildings.iter().map(|b| (b.id, (b.x, b.y, b.rotation))).collect();
+        let view = harvest_view(gd, town.clone(), &layout, &o, false).unwrap();
+        let paths = view["paths"].as_array().unwrap();
+        assert!(!paths.is_empty());
+        for w in paths {
+            let pts = w["points"].as_array().unwrap();
+            let (t0, t1) = (pts[0][2].as_f64().unwrap(), pts.last().unwrap()[2].as_f64().unwrap());
+            assert!(w["end"] == "returned" && t1 - t0 < 0.5, "{} {} after {:.2} s: {:?}", w["char"], w["end"], t1 - t0, &pts[..pts.len().min(4)]);
+        }
     }
 
     #[test]

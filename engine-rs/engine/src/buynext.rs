@@ -7366,7 +7366,10 @@ mod tests {
             }
         }
         let opts = BuyNextOpts { aim: AimMode::Human, harvests_per_hour: 1.0, fast: true, ..Default::default() };
-        let f = Fixed::new(g.clone(), &town, &opts);
+        // the pocket limit a real run has (limit_of: no limit with the trap veto off, the default); Fixed::new alone
+        // leaves 0, which vetoes any trap: with the board's bottom side walls (8 Dec) one of the 12 hand-aim runs of
+        // the Grand Trees town holds a worker 7.8 s among five buildings, and the row was skipped as a trap
+        let f = Fixed::new(g.clone(), &town, &opts).with_pocket0(0);
         let gg = G::new(&f);
         let l0 = full_launch(&town, &town.last_harvest.clone().unwrap_or_else(default_launch));
         let st = base_state(&gg, Vs::new(town.clone()), &l0);

@@ -642,7 +642,7 @@ class HarvestTests(Base):
         j = self.harvest()
         self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
         names = [s["name"] for s in j["steps"] if s["name"] != "aim read"]  # the agent reads the game's aim first
-        self.assertEqual(names[:3], ["read the save", "save through the pause menu", "quit the game"])  # the launch
+        self.assertEqual(names[:4], ["read the save", "crew check", "save through the pause menu", "quit the game"])  # the launch
         # was written through the save, after the game's own save through the pause menu
         self.assertEqual(names[-7:], ["harvest mode", "camera", "worker order", "aim", "launch", "summary",
                                       "save after the harvest"])
@@ -674,7 +674,7 @@ class HarvestTests(Base):
         j = self.harvest(dry_run=True)
         self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
         self.assertNotIn("quit", self.fake.events)
-        self.assertIn("nothing to write", j["steps"][1]["detail"])
+        self.assertIn("nothing to write", next(s for s in j["steps"] if s["name"] == "write the launch")["detail"])
         self.assertEqual(j["steps"][-1]["name"], "dry run")
         self.assertIsNone(self.fake.launched_aim)
         from . import steptimes   # a dry run is not a harvest: none of its seconds feed the countdown (Codex, #283)
@@ -840,7 +840,7 @@ class HarvestTests(Base):
         j = self.harvest(self.hplan(order=self.save_order()[:2]), dry_run=True)
         self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
         self.assertNotIn("quit", self.fake.events)
-        self.assertIn("nothing to write", j["steps"][1]["detail"])
+        self.assertIn("nothing to write", next(s for s in j["steps"] if s["name"] == "write the launch")["detail"])
 
     def test_worker_order_that_cannot_be_written(self):
         """A character the save's worker list does not hold (or no character at all): refused before the game is
@@ -891,7 +891,7 @@ class HarvestTests(Base):
             j = self.harvest(plan, dry_run=True)
             self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
             self.assertNotIn("quit", self.fake.events)
-            self.assertIn("nothing to write", j["steps"][1]["detail"])
+            self.assertIn("nothing to write", next(s for s in j["steps"] if s["name"] == "write the launch")["detail"])
             self.assertEqual({str(k): v for k, v in self.save_staff().items()}, own)
             self.assertEqual(any(s["name"] == "workers" for s in j["steps"]), bool(plan.get("staffing")))
 
@@ -969,8 +969,8 @@ class HarvestTests(Base):
         j = self.harvest(plan, dry_run=True)
         self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
         self.assertNotIn("quit", self.fake.events)
-        self.assertIn("nothing to write", j["steps"][1]["detail"])
-        self.assertIn("Gatherer's Hut directions", j["steps"][1]["detail"])
+        self.assertIn("nothing to write", next(s for s in j["steps"] if s["name"] == "write the launch")["detail"])
+        self.assertIn("Gatherer's Hut directions", next(s for s in j["steps"] if s["name"] == "write the launch")["detail"])
         self.assertEqual(self.save_hut_dir(hid), held)
         self.assertNotIn("hut_aim_written", j["result"])
         hs = [s for s in j["steps"] if s["name"] == "huts"][0]
@@ -1519,6 +1519,30 @@ class GrownViewTests(Base):
         self.assertEqual((j["status"], self.failed_at(j)), ("failed", "camera"), json.dumps(j["steps"], indent=1))
         self.assertIn("differs from this view's reference", j["steps"][-1]["detail"])
         self.assertEqual(refs, {f: open(os.path.join(hm.SCENERY_DIR, f), "rb").read() for f in refs})
+
+
+    def test_crew_check_takes_the_town_as_is_only_when_nothing_is_written(self):
+        """Step 1c's lenient rule (refused only when every worker drops out) is for the town exactly as the save holds
+        it; the save's own launch with another worker order is a write, and gets the plan's rule (half the crew)."""
+        from unittest import mock
+        from . import harvest as harvestmod
+        seen = []
+        real = harvestmod._refuse_lost_crew
+
+        def spy(*a, **k):
+            seen.append(a[7] if len(a) > 7 else k.get("in_save", False))
+            return real(*a, **k)
+        base = self.hplan
+        with mock.patch.object(harvestmod, "_refuse_lost_crew", side_effect=spy):
+            self.harvest()
+            s0 = harvestmod.save_facts(open(self.fake.meta(), "rb").read())
+            swapped = [s0["order"][1], s0["order"][0]]
+            self.hplan = {"launch_exact": dict(base["launch_exact"], order=swapped)}
+            try:
+                self.harvest()
+            finally:
+                self.hplan = base
+        self.assertEqual(seen, [True, False])
 
 
 class ThirtyRowViewTests(Base):
@@ -2075,7 +2099,7 @@ class PauseTests(Base):
         j = self.run_job(self.game.start_harvest(plan, {"record": False}))
         self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
         names = [s["name"] for s in j["steps"]]
-        self.assertEqual(names[:6], ["read the save", "write the launch", "save through the pause menu", "main menu",
+        self.assertEqual(names[:7], ["read the save", "crew check", "write the launch", "save through the pause menu", "main menu",
                                      "click Continue", "town loaded"])
         self.assertIn("harvest mode", names)
 
@@ -2677,6 +2701,7 @@ from .aimread_test import ReadTests as AimReadTests, ScoreTests as AimScoreTests
 from .aimread_test import TraceAimTests  # noqa: E402,F401  (the aim read from the game before the click)
 from .harvest_check_test import FrozenPathsTests, HarvestCheckTests, ToolScriptTests  # noqa: E402,F401  (what a helper .exe build carries for the harvest)
 from .overlay_fixed_test import FixedFramePanelTests  # noqa: E402,F401  (the panel and its countdown at a fixed frame time)
+from .crewcheck_test import CrewCheckTests  # noqa: E402,F401  (step 1c: a plan whose crew drops out at the launch)
 
 
 class IdleCreditTests(unittest.TestCase):

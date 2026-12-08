@@ -57,6 +57,7 @@ Steps (each one is a job step; any failure stops the job before the launch click
      (tools/harvest_model.refit: per-view residual check and leave-one-out), reporting the expected aim error.
 """
 import datetime
+import json
 import math
 import os
 import struct
@@ -717,8 +718,20 @@ def _run(game, job, plan, o):
 
     # 1b. a launch the game would disable (red preview: BallPreview.SetAimDirWorker) is refused here, before step 2
     # writes anything: a refusal at the aim (step 6) came after the write and left that launch in the save (3 Dec 09:27)
-    _refuse_red_launch(job, data, target if (differ and o["apply_layout"]) else {}, types, px_x, px_ang,
-                       o["mode"] == "save")
+    checked = _refuse_red_launch(job, data, target if (differ and o["apply_layout"]) else {}, types, px_x, px_ang,
+                                 o["mode"] == "save")
+    # 1c. a launch whose crew drops out of the town at once in this helper's engine (a plan made by an older engine:
+    # the 8 Dec "Fruitless Endeavor") is refused here too, before anything is written
+    # in_save: the job fires the town exactly as the save holds it (launch, layout, worker order, workers), as the
+    # auto-harvest does with no plan of today; anything it would write first gets the stricter rule
+    try:
+        in_save = (save_layout.check_launch(s0["root"], (px_x, px_aim)) == (
+            save_layout.f32(s0["x"]), save_layout.f32(s0["aim"][0]), save_layout.f32(s0["aim"][1]))
+            and not differ and s0["order"][:len(want_order)] == want_order
+            and (want_staff is None or not save_layout.staffing_changes(s0["root"], want_staff, planned)))
+    except save_layout.SaveError:
+        in_save = False
+    _refuse_lost_crew(job, checked, px_x, px_aim, want_order, plan.get("frame_dt"), o["mode"] == "save", in_save)
 
     # 2. the launch through the save
     wrote = False
@@ -2431,6 +2444,74 @@ def _refuse_red_launch(job, data, target, types, x_world, angle_deg, writes):
                                 "right at the launcher, BallPreview.SetAimDirWorker); refused before writing anything")
     job.log(f"aim preview: the plan's launch draws white in the town {'after the moves' if target else 'of the save'} "
             f"({time.monotonic() - t0:.1f} s)")
+    return town
+
+
+# Step 1c: a worker out of the town (below the launcher, past a wall line) within this many seconds of its own launch is
+# lost at the launch. A launch the job would write (a plan's) is refused when at least half the crew is (the 8 Dec
+# "Fruitless Endeavor": all of them, 0.14 s); the launch the save already holds (the town as it is, the auto-harvest's
+# own last launch) only when every worker is: firing it still gathers what the others bring, and the game chose it once
+LOST_AT_LAUNCH_SECS = 1.0
+SITE_FRAME_DT = 0.00390625   # the website's search flies 256 frames a second (fixed frame time "site")
+
+
+def lost_at_launch(paths):
+    """[(char, seconds after its own launch)] of the workers of a `bxp paths --json` flight that left the town within
+    LOST_AT_LAUNCH_SECS of their own launch (end "returned": below the launcher or past the bounds; the last point's time
+    against the first's)."""
+    out = []
+    for w in paths:
+        pts = w.get("points") or []
+        if w.get("end") == "returned" and len(pts) >= 2:
+            dt = float(pts[-1][2]) - float(pts[0][2])
+            if dt < LOST_AT_LAUNCH_SECS:
+                out.append((w.get("char"), dt))
+    return out
+
+
+def _refuse_lost_crew(job, town, x_world, aim, order, frame_dt, writes, in_save=False):
+    """Step 1c: fly the plan's exact launch with the whole crew in this helper's engine (`bxp paths`, the game's own
+    run: f32, scripted aim, the plan's frame time) in the town of step 1b (the save, with the plan's moves when step 2
+    writes them) and fail before any write when at least half the crew is out of the town within LOST_AT_LAUNCH_SECS of
+    its launch (in_save, the launch the save already holds: when all of it is). A plan's engine and this helper's can differ (an older build, the website's): on 8 Dec a plan from a
+    search without the board's bottom side walls sent every worker into BotWall_Left's face and out of the town, 0
+    gathered. When the engine cannot fly it, a write is refused (the check cannot vouch for the launch); in mode "keys"
+    it is said and the job goes on."""
+    if town is None:
+        return
+    try:
+        t0 = time.monotonic()
+        d = os.path.join(job.dir, "save-crew")
+        os.makedirs(d, exist_ok=True)
+        src, js = os.path.join(d, "meta1.yankai"), os.path.join(d, "save.json")
+        with open(src, "wb") as f:
+            f.write(town)
+        decode_to_json(src, js)
+        args = ["paths", "--save", js, "--launch-x", repr(float(x_world)), "--launch-aim",
+                f"{float(aim[0])!r},{float(aim[1])!r}", "--aim", "scripted", "--frame-dt", repr(float(frame_dt or SITE_FRAME_DT)),
+                "--json"]
+        if order:
+            args += ["--order", ",".join(order)]
+        r = engine.run(args, timeout=120)
+        view = json.loads(r.stdout)
+        paths_ = view.get("paths") or []
+    except Exception as e:
+        if writes:
+            job.fail("crew check", f"the engine could not fly the plan's launch before writing it ({type(e).__name__}: "
+                                   f"{e}); nothing written")
+        job.log(f"NOTE: no crew check before the aim ({type(e).__name__}: {e}); nothing is written (keys)")
+        return
+    lost = lost_at_launch(paths_)
+    if paths_ and (len(lost) == len(paths_) if in_save else 2 * len(lost) >= len(paths_)):
+        who = ", ".join(f"{c} {t:.2f} s" for c, t in lost[:4]) + (" ..." if len(lost) > 4 else "")
+        job.fail("crew check", f"this launch (x {x_world:.4f}, {math.degrees(math.atan2(aim[1], aim[0])):.3f} degrees) "
+                               f"loses {len(lost)} of {len(paths_)} workers out of the town within "
+                               f"{LOST_AT_LAUNCH_SECS:g} s of their launch in this helper's engine ({who})"
+                               + ("; it is the launch the save holds (the last harvest's): make a plan with a new "
+                                  "launch" if in_save else ": the plan came from an engine that differs from this one. "
+                                  "Refused before writing anything; make the plan again"))
+    job.ok("crew check", f"the plan's launch keeps {len(paths_) - len(lost)} of {len(paths_)} workers in the town past "
+                         f"{LOST_AT_LAUNCH_SECS:g} s ({time.monotonic() - t0:.1f} s)")
 
 
 def _preview_predictor(job, data):
