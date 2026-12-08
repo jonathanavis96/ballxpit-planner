@@ -38,6 +38,23 @@ pub const WALL_SEEDS: u32 = 2;
 /// (Idols) none scored higher, of 67 trades into the patch none (median -5,670); the tidy ended at 43,135 against
 /// 44,197 without them. BXP_TIDY_FOCUS=1 turns them on to measure again (notes/search-options-off.md).
 pub const WIDE: bool = false;
+/// VALUE PAIRS (8 Dec, director: pick the swap partner by value, not at random): for each tile nothing reaches, the cells
+/// inside a harvester's range of its resource, cheapest first: a tile of another resource by what it brings where it is
+/// (its bounces on the one exact run plus PAIR_RANGE_W for each harvester of its own resource that has it in range), and an
+/// inert one-cell building (no harvest, resource, aura, stat or launch; never the Wishing Well) at 0. Half the tidy's
+/// draws (PAIR_P) swap a stranded tile with one of its PAIR_TOP cheapest. BXP_TIDY_PAIRS=0/1 overrides (A/B).
+/// Off: on his town (the site's search, fixed moves, 8 seeds) -1.00 %, SE 1.18 %, 3 better and 3 worse, no fewer idle
+/// tiles; only 4 of 15 stranded tiles had a partner (notes/search-options-off.md).
+pub const PAIRS: bool = false;
+pub const PAIR_P: f64 = 0.5;
+pub const PAIR_TOP: usize = 3;
+pub const PAIR_KEEP: usize = 8;
+pub const PAIR_RANGE_W: f64 = 50.0;
+
+/// Whether the value pairs are on (PAIRS, or BXP_TIDY_PAIRS).
+pub fn pairs_on() -> bool {
+    std::env::var("BXP_TIDY_PAIRS").map(|v| v != "0").unwrap_or(PAIRS)
+}
 
 /// What a layout leaves idle on its one exact run (layout.py stranded()): layout indices of the built harvesters with no
 /// tile of their resource in range, and of the resource tiles (wheat, wood, stone) no harvester of their resource has in
@@ -54,6 +71,8 @@ pub struct Stranded {
     /// per layout index: the resource of a resource tile, and of a built harvester's harvest (movable's partners)
     pub tile_of: Vec<Option<i32>>,
     pub harv_of: Vec<Option<i32>>,
+    /// VALUE PAIRS: per idle tile (by id), the ids of its partners in range of a harvester of its resource, cheapest first
+    pub pairs: Vec<(i64, Vec<i64>)>,
 }
 
 fn tile_res(r: i32) -> bool {
@@ -130,6 +149,46 @@ pub fn stranded(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch) -> St
             out.idle_cap.push(cap.unwrap_or(0.0));
         }
     }
+    // VALUE PAIRS: the cells a stranded tile would be reached in, cheapest first
+    let gd = &*ctx.gd;
+    let inert = |j: usize| -> bool {
+        let b = &l[j];
+        let ro = gd.roles(&b.ty);
+        let cells = gd.def(&b.ty).fp.first().map(|f| f.cells.len()).unwrap_or(1);
+        cells == 1 && m.b[j].tile.is_none() && ro.harvest.is_none() && !ro.has_resource && ro.aura.is_none() && !ro.launch && !ro.stat
+            && b.ty != "kWishingWell"
+    };
+    let value = |j: usize| -> Option<f64> {
+        if let Some((r2, _, _)) = m.b[j].tile {
+            let own = harv_src.iter().filter(|&&(k, hr)| hr == r2 && bit(hk(k), j)).count() as f64;
+            Some(bounces.as_ref().and_then(|b| b.get(j).copied()).unwrap_or(0.0) + PAIR_RANGE_W * own)
+        } else if inert(j) {
+            Some(0.0)
+        } else {
+            None
+        }
+    };
+    for &(t, res) in &out.idle {
+        // (the harvesters' masks hold only the tiles of their own resource: the range itself, as relations() draws it)
+        let hs: Vec<(usize, f64)> = harv_src
+            .iter()
+            .filter(|(_, hr)| *hr == res)
+            .map(|(k, _)| m.src[*k].0)
+            .map(|i| (i, crate::geometry::range_world(gd, &l[i])))
+            .collect();
+        let mut c: Vec<(f64, i64)> = (0..l.len())
+            .filter(|&j| {
+                j != t && !l[j].planned && m.b[j].tile.is_none_or(|x| x.0 != res)
+                    && hs.iter().any(|&(i, rr)| crate::geometry::in_range_r(gd, &l[i], &l[j], rr))
+            })
+            .filter_map(|j| value(j).map(|v| (v, l[j].id)))
+            .collect();
+        c.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1)));
+        c.truncate(PAIR_KEEP);
+        if !c.is_empty() {
+            out.pairs.push((l[t].id, c.into_iter().map(|x| x.1).collect()));
+        }
+    }
     out
 }
 
@@ -157,6 +216,16 @@ pub fn movable(gd: &GameData, l: &[Bld], s: &Stranded) -> Vec<i64> {
         let big_near = wide && cells > 1 && near(b);
         if tile || harv || one_cell || big_near {
             ids.push(b.id);
+        }
+    }
+    // VALUE PAIRS: the partners move too
+    if pairs_on() {
+        for (_, ps) in &s.pairs {
+            for p in ps {
+                if !ids.contains(p) {
+                    ids.push(*p);
+                }
+            }
         }
     }
     ids.sort();
@@ -209,6 +278,10 @@ pub fn run(
     let focus: Vec<i64> = s.idle.iter().chain(s.harvesters.iter()).map(|(i, _)| l[*i].id).collect();
     let focus_on = std::env::var("BXP_TIDY_FOCUS").map(|v| v != "0").unwrap_or(WIDE);
     let trace = if std::env::var("BXP_TIDY_TRACE").is_ok() { focus.clone() } else { vec![] };
+    if !trace.is_empty() {
+        eprintln!("TIDY idle {} harvesters {} pairs {} (on {}): {:?}", s.idle.len(), s.harvesters.len(), s.pairs.len(), pairs_on(),
+                  s.pairs.iter().take(3).collect::<Vec<_>>());
+    }
     let mut out = Vec::new();
     for &seed in seeds {
         let r = anneal(
@@ -236,6 +309,7 @@ pub fn run(
                 draw_every: crate::search::draw_every(ctx),
                 lock: lock.clone(),
                 focus: if focus_on { focus.clone() } else { vec![] },
+                pairs: if pairs_on() { s.pairs.clone() } else { vec![] },
                 trace: trace.clone(),
                 ..Default::default()
             },

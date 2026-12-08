@@ -27,7 +27,8 @@ class FakeAgent(threading.Thread):
         # the game's harvest clock (BaseMgr.RemainingHarvestSecs) and frame time: a number, or a function called at each
         # read (a test's pretend flight); the clock_only reads are counted
         self.harvest_clock, self.harvest_dt, self.clock_reads = 0.0, 0.004, 0
-        self.gathered = None   # the harvest's counters the probe reads (gold .. gem); None: an agent that does not read them
+        self.gathered = None   # the harvest's counters the probe reads (gold .. gem), or a function giving them at each read;
+        # None: an agent that does not read them
         self.guard, self.touched = False, False
         self.touch_at_op = None  # someone touches the PC when this op (counted from the guard) is served
         self.guarded_ops = 0
@@ -200,7 +201,7 @@ class FakeAgent(threading.Thread):
             r.update(base_state=self.base_state, remaining_secs=hc, game_time=self.game_time, game_dt=self.harvest_dt,
                      game_fixed_dt=0.02, read_ms=1.0)
             if self.gathered is not None:
-                r["gathered"] = list(self.gathered)
+                r["gathered"] = list(self.gathered() if callable(self.gathered) else self.gathered)
             if q.get("clock_only"):
                 self.clock_reads += 1
                 return None

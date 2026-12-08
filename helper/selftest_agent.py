@@ -167,6 +167,25 @@ class AgentHarvestTests(DoneRunningMixin, AgentBase, st.HarvestTests):
                          {"kGold": 1454, "kWheat": 564, "kWood": 1180, "kStone": 1635, "kGem": 0})
         self.assertIn("gathered", j["result"])   # the saves' difference stays, for the record
 
+    def test_harvest_counter_read_once_the_last_units_landed(self):
+        """The units the workers took in the harvest's last ~1.7 s are still flying to the store at the Cool click and land
+        after it (7 Dec 04:40, traced: stone 4,195 at the click, 4,197 a second later, the forecast's 4,197): the counter
+        is read again until it has not moved for COUNTER_STEADY_S of the game's time, and the click's read is kept."""
+        srv = self.game.host.server
+        after_click = []
+
+        def counter():
+            if "wait_cool" not in srv.ops:
+                return [0, 0, 0, 0, 0]
+            after_click.append(1)
+            return [1113, 2395, 1824, 4195 if len(after_click) <= 2 else 4197, 0]
+        srv.gathered = counter
+        j = self.harvest()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertEqual(j["result"]["harvest_gathered"]["kStone"], 4197)
+        self.assertEqual(j["result"]["harvest_gathered_at_click"]["kStone"], 4195)
+        self.assertTrue(any("after the units still flying" in ln for ln in j["log"]), j["log"])
+
     def test_harvest_counter_from_an_older_agent(self):
         j = self.harvest()
         self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))

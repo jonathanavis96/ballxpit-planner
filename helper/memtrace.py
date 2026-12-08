@@ -49,12 +49,13 @@ def probe(h):
 
 
 def clock(h):
-    """The game's harvest clock alone: {"remaining_secs", "game_dt", "base_state", "read_ms", "gathered"} (the probe's
+    """The game's harvest clock alone: {"remaining_secs", "game_dt", "game_time", "base_state", "read_ms", "gathered"} (the probe's
     clock_only: no buildings, balls or transforms; an older agent answers with the whole probe, read the same way).
     "gathered": the harvest's own counters (BaseMgr ResourcesGathered: gold, wheat, wood, stone, gem), None from an agent
     that does not read them."""
     hd, _ = h.call("mem_probe", layout=layout(), clock_only=True, timeout=10)
-    return {k: hd.get(k) for k in ("remaining_secs", "game_dt", "base_state", "read_ms", "town", "gathered", "gathered_why")}
+    return {k: hd.get(k) for k in ("remaining_secs", "game_dt", "game_time", "base_state", "read_ms", "town", "gathered",
+                                   "gathered_why")}
 
 
 SAVE_KEYS = ("kGold", "kWheat", "kWood", "kStone", "kGem")

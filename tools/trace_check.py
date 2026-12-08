@@ -1435,7 +1435,19 @@ def _game_sequences(mt, lead):
     # a fixed frame time (helper/fixeddt.py): every frame of the harvest the same dt. Up to its last worker line only:
     # the trace runs on past the summary, after the game's own frame time is back
     last = max((e["t"] for evs in mt["balls"].values() for e in evs), default=first)
-    fixed_dt = len({seen[t] for t in ts if first <= t <= last}) == 1
+    win = [t for t in ts if first <= t <= last]
+    if win and len({seen[t] for t in win}) > 1:
+        # a trace that stops before the harvest ends (its job failed at the summary: 7 Dec 16:38, n-20261207-1638) has
+        # its last worker lines after the helper gave the game its own frame time back: the fixed frame time holds up to
+        # the first frame of another length when none after it has the fixed one again. Judged on the whole window,
+        # the harvest was taken for a measured one and its 134 lost-frame gaps were filled an ulp off (976 of 3,233
+        # bounces bit-exact, every worker parting at its next round collider)
+        d0 = seen[win[0]]
+        k = next(i for i, t in enumerate(win) if seen[t] != d0)
+        if all(seen[t] != d0 for t in win[k:]):
+            last = win[k - 1]
+            win = win[:k]
+    fixed_dt = len({seen[t] for t in win}) == 1
     dts, frame_t = ([seen[ts[0]]], [ts[0]]) if ts else ([], [])
     common = {}
     for d in seen.values():

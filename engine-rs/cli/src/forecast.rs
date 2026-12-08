@@ -455,6 +455,11 @@ mod tests {
             // traced bounce of that harvest still replays bit for bit (trace_check exact --check, 5 Dec), and its float
             // neighbours give wood 54-58 (an_open_launch_moves_by_a_few_units): the one exact run's own single-bit spread
             ("data/fixtures/harvests/n-20261205-0116/forecast-request.json", [51.0, 57.0, 223.0]),
+            // 8 Dec 01:20 (the .exe, Fast harvest, aim written, phase lock hit): the game's counter 2,294 / 1,417 / 3,622.
+            // Not explained yet (no memory trace): none of the launch's 343 float neighbours, no clock phase +-2 frames and
+            // no offline split gives the game's three numbers; the tiles in the save after differ from worker 16's first
+            // take at 15.8 s on (exact2). Held so that a fix shows here
+            ("data/fixtures/forecast/j0120-20261208-0120/request.json", [2340.0, 1493.0, 3702.0]),
         ] {
             assert!(root.join(req).exists(), "{req} is missing (repo {})", root.display());
             let out = std::env::temp_dir().join(format!("bxp-forecast-test-{}.json", std::process::id()));

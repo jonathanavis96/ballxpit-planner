@@ -93,6 +93,9 @@ CLOSE_WAIT_MS = 1800
 CLOSE_FIRST_MS = 300
 CLOSE_POLL_MS = 200
 SAVE_AT_CLOSE_S = 3.0   # the game writes its save as the harvest summary closes: watched this long after the Cool click
+COUNTER_POLL_S = 0.1     # the harvest counter read again this often after the Cool click (_read_counter) ...
+COUNTER_STEADY_S = 2.0   # ... until it has not moved for this many game seconds (the last takes fly ~1.7 s to the store) ...
+COUNTER_WAIT_S = 8.0     # ... or this many real seconds at most
 CLOSED_STATES = ("town", "harvest", "harvest-moved")
 
 DEFAULTS = {
@@ -3120,20 +3123,47 @@ def _read_counter(game, job):
     harvest clock's probe) when the summary closes. The game resets it at the launch, so it holds only what this harvest
     brought in (workers, the town's harvesters, regrowth taken during it), never the load's idle earnings (While You
     Were Gone) that a difference of the saves includes (job 20261205-235215: the saves gave 2,148 wheat, the harvest
-    564). The forecast is compared with this (the website's Forecast against what came in). Never stops the job."""
-    try:
-        from . import memtrace
-        c = memtrace.clock(game.host)
-    except Exception as e:
-        job.log(f"harvest counter not read ({type(e).__name__}: {e}): the result compares with the saves")
-        return
-    got = memtrace.counter_resources(c.get("gathered"))
+    564). The forecast is compared with this (the website's Forecast against what came in). Never stops the job.
+
+    The units a worker took in the harvest's last ~1.7 s are still flying to the store when the summary shows and land
+    after the Cool click (7 Dec 04:40, traced: stone 4,195 at the click, 4,197 a second later, the forecast's 4,197), so
+    the counter is read again until it has not moved for COUNTER_STEADY_S (at most COUNTER_WAIT_S)."""
+    from . import memtrace
+
+    def read():
+        try:
+            c = memtrace.clock(game.host)
+        except Exception as e:
+            return None, None, f"{type(e).__name__}: {e}"
+        got = memtrace.counter_resources(c.get("gathered"))
+        gt = c.get("game_time")
+        return got, (gt if isinstance(gt, (int, float)) else None), \
+            (None if got is not None else (c.get("gathered_why") or c.get("town") or "this agent does not read it"))
+
+    got, gt, why = read()
     if got is None:
-        why = c.get("gathered_why") or c.get("town") or "this agent does not read it"
         job.log(f"harvest counter not read ({why}): the result compares with the saves")
         return
+    # steady: COUNTER_STEADY_S of the game's own time without a change (an agent without the game time: real seconds)
+    first, t0 = got, time.monotonic()
+    since = gt if gt is not None else t0
+    while time.monotonic() - t0 < COUNTER_WAIT_S:
+        game.sleep(COUNTER_POLL_S)
+        now, ngt, _ = read()
+        if now is None:
+            break   # the probe failed: keep the last good read
+        clock = ngt if gt is not None and ngt is not None else time.monotonic()
+        if now != got:
+            got, since = now, clock
+        elif clock - since >= COUNTER_STEADY_S:
+            break
     job.result["harvest_gathered"] = got
-    job.log(f"harvest counter (the game's own, this harvest only): {got}")
+    if got != first:
+        job.result["harvest_gathered_at_click"] = first
+        job.log(f"harvest counter (the game's own, this harvest only): {got}, after the units still flying at the Cool "
+                f"click landed ({first} at the click)")
+    else:
+        job.log(f"harvest counter (the game's own, this harvest only): {got}")
 
 
 def _replay_check(job):

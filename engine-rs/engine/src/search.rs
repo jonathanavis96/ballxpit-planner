@@ -349,11 +349,14 @@ pub struct AnnealOpts {
     pub focus: Vec<i64>,
     /// Diagnostics: the ids whose trial moves are printed on stderr (with BXP_TRACE_IDS); empty: none.
     pub trace: Vec<i64>,
+    /// VALUE PAIRS (tidy.rs): (id, partner ids cheapest first); a share of the draws swaps one with one of its cheapest.
+    /// Empty (every other search): the draws as before, the random stream untouched.
+    pub pairs: Vec<(i64, Vec<i64>)>,
 }
 
 impl Default for AnnealOpts {
     fn default() -> Self {
-        AnnealOpts { seed: 1, iters: None, seconds: None, t0: 30.0, t1: 0.3, movable: None, progress_ms: 250.0, abort: None, tune: None, screen: None, keep_bests: 0, repair: None, keep_clean: 0, launch_rule: None, ruin: None, check_every: 0, draw_every: 0, draw_runs: 16, path_p: 0.0, compact_p: 0.0, fort: None, trade_p: 0.0 , exit_p: EXIT_P, clock_until: 0.0, lock: None, focus: vec![], trace: vec![]}
+        AnnealOpts { seed: 1, iters: None, seconds: None, t0: 30.0, t1: 0.3, movable: None, progress_ms: 250.0, abort: None, tune: None, screen: None, keep_bests: 0, repair: None, keep_clean: 0, launch_rule: None, ruin: None, check_every: 0, draw_every: 0, draw_runs: 16, path_p: 0.0, compact_p: 0.0, fort: None, trade_p: 0.0 , exit_p: EXIT_P, clock_until: 0.0, lock: None, focus: vec![], trace: vec![], pairs: vec![]}
     }
 }
 
@@ -501,6 +504,16 @@ pub fn anneal<'s>(
         .unwrap_or_default();
     trace_ids.extend(opts.trace.iter().copied());
     let focus_ix: Vec<usize> = mov.iter().copied().filter(|&k| opts.focus.contains(&cur[k].id)).collect();
+    let ix_of = |id: i64| mov.iter().copied().find(|&k| cur[k].id == id);
+    let pairs_ix: Vec<(usize, Vec<usize>)> = opts
+        .pairs
+        .iter()
+        .filter_map(|(a, ps)| {
+            let a = ix_of(*a)?;
+            let ps: Vec<usize> = ps.iter().filter_map(|p| ix_of(*p)).collect();
+            (!ps.is_empty()).then_some((a, ps))
+        })
+        .collect();
     let part: Vec<Vec<usize>> = (0..cur.len()).map(|i| partners(gd, i, &cur)).collect();
     let home: FxHashMap<i64, (i64, i64)> = base.iter().map(|b| (b.id, (b.x, b.y))).collect();
     let saved: FxHashMap<i64, (i64, i64, i64)> = base.iter().map(|b| (b.id, (b.x, b.y, b.rot))).collect();
@@ -1460,6 +1473,12 @@ pub fn anneal<'s>(
             }
             rel = Some((cur[ai].x + dx, cur[ai].y + dy, cur[ai].rot));
         } else {
+          if !pairs_ix.is_empty() && rnd.random() < crate::tidy::PAIR_P {
+            // VALUE PAIRS: a stranded tile swaps with one of its cheapest partners
+            let (a, ps) = &pairs_ix[rnd.randint(0, pairs_ix.len() as i64 - 1) as usize];
+            ai = *a;
+            sbi = Some(ps[rnd.randint(0, ps.len().min(crate::tidy::PAIR_TOP) as i64 - 1) as usize]);
+          } else {
             ai = if !focus_ix.is_empty() && rnd.random() < 0.5 { *rnd.choice(&focus_ix) } else { *rnd.choice(&mov) };
             let kind = rnd.random();
             if kind < 0.55 {
@@ -1493,6 +1512,7 @@ pub fn anneal<'s>(
                 }
                 sbi = Some(bi);
             }
+          }
         }
         let moved: Vec<usize>;
         let old: Vec<(i64, i64, i64)>;
