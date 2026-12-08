@@ -149,7 +149,25 @@ planner scored. The search therefore scores each layout once instead of averagin
 13:57 the forecast from the save before it matched the game exactly on wheat (153), wood (130) and stone (315); gold
 is the only part left to chance, because the game rolls each Gold Mine hit at random. In five live harvests of 8 Dec
 2026, at the fast harvest's 1/25 s frames, wood and stone matched the game to the unit every time. See
-[Measured results](../README.md#measured-results).
+[Measured results](measured-results.md).
 
 Aiming by hand, a shot lands a little differently each time (about ±6 degrees), so the planner scores a spread of shots
 around your aim and shows the range.
+
+## One engine, one search
+
+The game's harvest is simulated in Rust, following every bounce in the game's own 32-bit physics. The site runs it as
+WebAssembly in your browser; the helper runs the same code natively. The site, the helper and the command line all run
+the one search in that engine.
+
+## What the search keeps when the helper aims
+
+- **Wedge lock.** If your town has a wedge that brings the workers up to top speed (under the Wishing Well, or a gap
+  beside an unbought plot), the search keeps the wedge and its walls in place, and undoes any move after which the first
+  worker no longer reaches top speed within 5 s.
+- **Edge-safe start.** It starts with Granite Slabs and Grand Trees off the edge cells where a worker that pierces them
+  flies out of the town.
+- **Tidy pass.** After it picks a layout, it moves harvesting buildings with nothing in range, and tiles that nothing
+  reaches; it keeps the result only when it scores higher.
+- **Shared starts.** With the helper, each search shares the layout it picked, and later searches start some of their
+  tries from the layouts found for the most similar towns. Your search still scores everything on your own town.

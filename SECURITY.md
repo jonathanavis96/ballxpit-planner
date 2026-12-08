@@ -18,8 +18,8 @@ A fix ships as a new helper release, which the helper installs by itself
 
 - The helper (`helper/`, the `ballxpit-helper.exe` on the Releases page): it should answer only on `127.0.0.1`, only
   to the planner's own page, only with its token; it should write only the save fields and the two memory values
-  listed in the [README](README.md#what-the-helper-touches); it should take an update only when it is signed with the
-  project's release key.
+  listed in [What the helper touches](docs/safety-and-privacy.md#what-the-helper-touches); it should take an update
+  only when it is signed with the project's release key.
 - The site (<https://ballxpit.alldonesites.com>): it reads your save in the browser and should never upload it.
 - The save writer (`tools/save_layout.py`, `tools/save_buy.py`, the engine's writer): it should refuse any change to a
   field outside its list.
