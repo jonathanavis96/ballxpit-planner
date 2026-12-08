@@ -51,15 +51,13 @@ export function HarvestTally({ ev, before, after, settled, action }: {
       <div class="tally-main" aria-hidden="true">
         <span class="tally-cap">{ev.econ ? 'Town value an hour' : 'Layout score'}</span>
         <div class="tally-side is-now">
-          {/* (a side still rolling says so: the save's harvest can run longer than the new layout's, and its figure read
-              when the new one ended, 243,921 of 282,473 in the 8 Dec demo video, looked like a second "now") */}
-          <span class="tally-tag">{fn >= 1 ? 'Now' : 'Now, so far'}</span>
+          <span class="tally-tag">Now</span>
           <b class="tally-num">{at(was, fn, score)}</b>
           <i class="tally-bar" style={{ '--f': fn }} />
         </div>
         <UIIcon name="next" size={18} />
         <div class="tally-side is-new">
-          <span class="tally-tag">{fx >= 1 ? 'New layout' : 'New layout, so far'}</span>
+          <span class="tally-tag">New layout</span>
           <b class="tally-num">{at(will, fx, score)}</b>
           <i class="tally-bar" style={{ '--f': fx }} />
         </div>

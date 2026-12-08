@@ -94,9 +94,7 @@ export function SearchLive({ p, h, running, aim, map }: { p: SearchProgress | nu
   const cpu = useHostCpu(running);
   const lay = rate(h, (s) => s.iters), hv = rate(h, (s) => s.harvests);
   const perLayout = p && p.iters > 0 && p.harvests != null ? p.harvests / p.iters : null;
-  // (from the first report with a real score: a seed's first reports can be its start scored with the layout-rule
-  // penalties, a large negative number, and the climb then read "up 5,269,164" on a town scoring ~400k; 8 Dec demo)
-  const first = h.find((s) => isFinite(s.best) && s.best >= 0);
+  const first = h.find((s) => isFinite(s.best));
   const climb = p && first && isFinite(p.best) ? p.best - first.best : null;
   const names = new Map<string, { type: string; n: number }>();
   for (const id of p?.changed ?? []) {

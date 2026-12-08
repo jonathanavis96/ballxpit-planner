@@ -478,8 +478,7 @@ export function Optimise() {
             : null}>
           {tab.value === 'compare' ? (
             <BeforeAfter map={m} before={m.buildings} after={pe.buildings} beforeRel={saveEval.value?.relations} afterRel={pe.relations}
-              overlays={{ ...overlays.value, reach: false, aura: false }} callouts={pins} guide={aimMode.value === 'human' ? guide : null} labels={['Now (your save)', 'New layout']}
-              afterLaunch={prop.launch} />
+              overlays={{ ...overlays.value, reach: false, aura: false }} callouts={pins} guide={aimMode.value === 'human' ? guide : null} labels={['Now (your save)', 'New layout']} />
           ) : tab.value === 'steps' ? (
             !seq.value ? <p class="muted pad">Working out an order of moves the game can follow…</p> : (
               <>

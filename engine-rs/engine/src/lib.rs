@@ -42,7 +42,6 @@ pub mod seed_hook;
 pub mod seeds;
 pub mod sim;
 pub mod staffing;
-pub mod tidy;
 pub mod town;
 pub mod towntick;
 pub mod upgrades;

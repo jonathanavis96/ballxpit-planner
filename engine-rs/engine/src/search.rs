@@ -344,16 +344,11 @@ pub struct AnnealOpts {
     /// WEDGE LOCK (zones::wedge_lock): the wedge building never moves and every launch the search tries stays in its
     /// wedge (a step out of it is rejected, and a re-aim that leaves it too). None: as before.
     pub lock: Option<crate::zones::WedgeLock>,
-    /// TIDY FOCUS (tidy.rs): ids half the draws move first (a swap or a relocation of one of them), and half the trade
-    /// moves aim at; empty (every other search): the draws as before, the random streams untouched.
-    pub focus: Vec<i64>,
-    /// Diagnostics: the ids whose trial moves are printed on stderr (with BXP_TRACE_IDS); empty: none.
-    pub trace: Vec<i64>,
 }
 
 impl Default for AnnealOpts {
     fn default() -> Self {
-        AnnealOpts { seed: 1, iters: None, seconds: None, t0: 30.0, t1: 0.3, movable: None, progress_ms: 250.0, abort: None, tune: None, screen: None, keep_bests: 0, repair: None, keep_clean: 0, launch_rule: None, ruin: None, check_every: 0, draw_every: 0, draw_runs: 16, path_p: 0.0, compact_p: 0.0, fort: None, trade_p: 0.0 , exit_p: EXIT_P, clock_until: 0.0, lock: None, focus: vec![], trace: vec![]}
+        AnnealOpts { seed: 1, iters: None, seconds: None, t0: 30.0, t1: 0.3, movable: None, progress_ms: 250.0, abort: None, tune: None, screen: None, keep_bests: 0, repair: None, keep_clean: 0, launch_rule: None, ruin: None, check_every: 0, draw_every: 0, draw_runs: 16, path_p: 0.0, compact_p: 0.0, fort: None, trade_p: 0.0 , exit_p: EXIT_P, clock_until: 0.0, lock: None}
     }
 }
 
@@ -495,12 +490,6 @@ pub fn anneal<'s>(
     let fixed_w: Vec<usize> = lock.as_ref().map(|k| k.fixed.clone()).unwrap_or_default();
     let locked = |i: usize| fixed_w.contains(&i);
     let mov: Vec<usize> = (0..cur.len()).filter(|&i| !locked(i) && opts.movable.as_ref().map(|m| m.contains(&cur[i].id)).unwrap_or(true)).collect();
-    let mut trace_ids: Vec<i64> = std::env::var("BXP_TRACE_IDS")
-        .ok()
-        .map(|v| v.split(',').filter_map(|x| x.trim().parse().ok()).collect())
-        .unwrap_or_default();
-    trace_ids.extend(opts.trace.iter().copied());
-    let focus_ix: Vec<usize> = mov.iter().copied().filter(|&k| opts.focus.contains(&cur[k].id)).collect();
     let part: Vec<Vec<usize>> = (0..cur.len()).map(|i| partners(gd, i, &cur)).collect();
     let home: FxHashMap<i64, (i64, i64)> = base.iter().map(|b| (b.id, (b.x, b.y))).collect();
     let saved: FxHashMap<i64, (i64, i64, i64)> = base.iter().map(|b| (b.id, (b.x, b.y, b.rot))).collect();
@@ -1160,11 +1149,7 @@ pub fn anneal<'s>(
             let rot = cur[ai].rot;
             let fp = &gd.def_ix(tix[ai]).fp[rot.rem_euclid(4) as usize];
             let (fw, fh) = (fp.w, fp.h);
-            let (x, y) = if !focus_ix.is_empty() && trnd.random() < 0.5 {
-                // TIDY FOCUS: onto a stranded tile, so the tiles there move into the cells it left
-                let t = &cur[*trnd.choice(&focus_ix)];
-                (t.x + trnd.randint(-fw, 1), t.y + trnd.randint(-fh, 1))
-            } else if !ts.is_empty() && trnd.random() < TRADE_AIM {
+            let (x, y) = if !ts.is_empty() && trnd.random() < TRADE_AIM {
                 // round a tile of its resource: the footprint overlapping or touching it
                 let t = &cur[*trnd.choice(ts)];
                 (t.x + trnd.randint(-fw, 1), t.y + trnd.randint(-fh, 1))
@@ -1460,7 +1445,7 @@ pub fn anneal<'s>(
             }
             rel = Some((cur[ai].x + dx, cur[ai].y + dy, cur[ai].rot));
         } else {
-            ai = if !focus_ix.is_empty() && rnd.random() < 0.5 { *rnd.choice(&focus_ix) } else { *rnd.choice(&mov) };
+            ai = *rnd.choice(&mov);
             let kind = rnd.random();
             if kind < 0.55 {
                 let (x, y);
@@ -1642,16 +1627,6 @@ pub fn anneal<'s>(
         }
         scorer.update(&cur, &moved);
         let (ok, s, s3) = judge(&mut scorer, &cur, &mut rnd, temp, cur_s, cur_scr);
-        // BXP_TRACE_IDS (diagnostics, off unless set): every trial move that moves one of these building ids, on stderr
-        if !trace_ids.is_empty() && moved.iter().any(|&k| trace_ids.contains(&cur[k].id)) {
-            let mv: Vec<String> = moved
-                .iter()
-                .enumerate()
-                .map(|(j, &k)| format!("{} {} ({},{})->({},{})", cur[k].ty, cur[k].id, old[j].0, old[j].1, cur[k].x, cur[k].y))
-                .collect();
-            eprintln!("TRACE seed {} iter {}: {} | score {:.1} vs current {:.1}: {}", opts.seed, i, mv.join(" + "), s, cur_s,
-                      if ok { "kept" } else if s.is_nan() { "screened out" } else { "lower" });
-        }
         if ok && is_fm {
             n_fort[2] += 1;
         }

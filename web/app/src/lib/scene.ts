@@ -40,9 +40,6 @@ export interface Layers {
   guide?: AimGuide | null;
   /** the launch spot (tile units) */
   launchX?: number | null;
-  /** the launch's own aim vector (world units, as the launch card reads it): the map's "launch, aim" label uses it
-   *  rather than the drawn ray (8 Dec demo: the ray read 74.5 degrees where the plan's launch is 76.0) */
-  launchAim?: [number, number] | null;
 }
 
 export const key = (x: number, y: number) => `${x},${y}`;
