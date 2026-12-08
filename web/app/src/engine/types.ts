@@ -93,7 +93,9 @@ export interface ScoreOpts {
    *  'resources' (resources first: gold and stone x4; every site reached). */
   goal?: PlayerGoal;
   /** harvestView only: also return the traced harvest's timeline (traced.events, stock, need, speed) for the replay,
-   *  with the tiles holding what the save records ('save') or the economy model's mean ('model'). */
+   *  with the tiles holding what the save records ('save') or the economy model's mean ('model'). With 'save' and the
+   *  coming harvest's time known (launchSecs, one exact run) the engine flies the scored run itself, at that launch's
+   *  stock, and says so (traced.stockFrom 'launch'). */
   replayStock?: 'save' | 'model';
 }
 
@@ -219,8 +221,9 @@ export interface HarvestViewResult extends RanOn {
     /** with opts.replayStock: by building id, units held at launch, capacity and resource; build points still needed */
     stock?: Record<number, { held: number; cap: number; res: string }>; need?: Record<number, number>;
     /** with opts.replayStock: each worker's speed at launch (world units / s) */
-    speed?: number[]; stockFrom?: 'model' | 'save';
-    /** by resource, what every built tile of it held at launch, reached or not (nothing regrows in this harvest) */
+    speed?: number[]; stockFrom?: 'model' | 'save' | 'launch';
+    /** by resource, what every built tile of it held at launch, reached or not, plus what it regrew in flight when the
+     *  run is the scored one (the town ticking); a plain traced harvest regrows nothing */
     available?: Record<string, number> };
   /** the score's own harvest (its launches in the aim mode), now and with planned buildings built */
   mean: { stage1: HarvestSummary | null; stage2: HarvestSummary | null };

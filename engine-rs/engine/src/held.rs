@@ -214,8 +214,20 @@ pub fn held_of(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch) -> Opt
     Some((held_stretches(&field, &p, &r, &ev), field))
 }
 
-/// The score's own exact run of layout `l` at `launch`, traced (held_of): its field, pack, result and events.
-pub fn held_run(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch) -> Option<(Field, Pack, RunResult, Vec<RunEvent>)> {
+/// The score's own exact run of layout `l` at `launch`, traced: what the one-run score is, flown once more with its
+/// paths and events (the coming harvest's stock when the context has it, the town ticking in flight, a Gatherer's Hut's
+/// harvest first). `held`: the units each tile held at the launch.
+pub struct ScoredRun {
+    pub field: Field,
+    pub crew: Vec<crate::harvest::Worker>,
+    pub pack: Pack,
+    pub held: Vec<i32>,
+    pub result: RunResult,
+    pub events: Vec<RunEvent>,
+}
+
+/// The score's own exact run (ScoredRun); None unless the score is one exact run (helper aim at a fixed frame time).
+pub fn scored_run(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch) -> Option<ScoredRun> {
     use crate::sim::{field_for, score_launches, sim_mode, stage_crew, stage_mask, stage_of, stock_model, tick_pack};
     if !ctx.det() || ctx.draw.get() != 0 || !sim_mode(ctx) {
         return None;
@@ -234,7 +246,12 @@ pub fn held_run(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch) -> Op
     let mut sc = crate::harvest::RunScratch::default();
     let mut ev: Vec<RunEvent> = Vec::new();
     let r = crate::harvest::run_full(&p, lx, ax, ay, 0, true, Some(&held), &mut sc, None, Some(&mut ev));
-    Some((field, p, r, ev))
+    Some(ScoredRun { field, crew, pack: p, held, result: r, events: ev })
+}
+
+/// The score's own exact run of layout `l` at `launch`, traced (held_of): its field, pack, result and events.
+pub fn held_run(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch) -> Option<(Field, Pack, RunResult, Vec<RunEvent>)> {
+    scored_run(ctx, l, tiles, launch).map(|s| (s.field, s.pack, s.result, s.events))
 }
 
 /// A building of one cell that no worker goes through or gains from, and that a swap may move: built, with a

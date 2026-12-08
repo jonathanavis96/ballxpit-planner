@@ -19,7 +19,8 @@ export interface Replay {
   events: [number, number, number, 'take' | 'bp' | 'gold', number][];
   stock: Record<number, { held: number; cap: number; res: string }>;
   need: Record<number, number>;
-  stockFrom: 'save' | 'model';
+  /** 'launch': the coming harvest's stock (the run the score is); 'save': what the save records; 'model': the mean stock */
+  stockFrom: 'save' | 'model' | 'launch';
   totals: { collected: Record<string, number>; gold: number; bp: number };
   /** by resource, what every built tile held at launch, reached or not: the counters' "/ available" */
   available?: Record<string, number>;
@@ -69,8 +70,11 @@ export function toReplay(v: HarvestViewResult, town: Town | null): Replay {
 const bundles = perSave<HarvestBundle>(40);
 const scores = perSave<Evaluation>(48);
 
-/** One traced harvest of a layout with what the tiles hold in the save, and its aim report (cached per save, per aim
- *  mode). "Helper aims" plays the helper's own run: the one exact harvest in the game's 32-bit physics at its fixed
+/** One traced harvest of a layout and its aim report (cached per save, per aim mode). With the coming harvest's time
+ *  in the options (launchSecs, helper aim) it is the run the score is: the stock the tiles hold at that launch, the town
+ *  ticking in flight (8 Dec: flown on the save's hours-old stock, a search's pick lost 10 of 19 workers in the replay
+ *  and 5 in the run the search had scored); otherwise the tiles hold what the save records. "Helper aims" plays the
+ *  helper's own run: the one exact harvest in the game's 32-bit physics at its fixed
  *  frame time, the run the helper's forecast is (5 Dec, harvest job 1c0dee: the hand-aim model this used for both modes,
  *  64-bit with jittered frames, lost all 17 workers in a pocket at that launch where the game and the exact run lost
  *  none, so the playback showed them vanishing). "By hand" plays one harvest of the hand-aim model. Each mode's bundle

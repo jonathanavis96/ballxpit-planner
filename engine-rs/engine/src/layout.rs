@@ -410,13 +410,30 @@ pub fn harvest_view_blds(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, base: &[Bld],
     let full = full_launch(&ctx.town, launch);
     let stage: Vec<bool> = l.iter().map(|b| build_all || !b.planned).collect();
     let bmask = crate::sim::stage_mask(l, build_all);
-    let field = Field::new(gd, l, tiles, &ctx.town_of(launch), Some(stage.clone()), &ctx.field_opts_of(launch));
-    let crew = stage_crew(ctx, l, &bmask, &full);
-    let (ce, sm) = town_bonuses(gd, l, Some(&stage));
     let from_save = replay == Some(true);
-    let stock = if from_save { stock_from_save(l, &ctx.town) } else { sample_stock(&stock_model(ctx, l, tiles, build_all), None) };
+    // THE SCORED RUN (8 Dec): when the score is one exact run at the coming harvest's stock (ScoreCtx.launch_stock: the
+    // page's and the helper's launchSecs), a replay asked for with the save's stock flies that run itself: the launch's
+    // stock, the town ticking in flight, a Gatherer's Hut's harvest first (held::scored_run). The save's stock is hours
+    // old by the launch, and a tile with no units is not there to bounce on, so the workers of the two fly different
+    // paths: his 13:37 pick of 8 Dec lost 5 of 19 workers in the run the search scored and 10 in the replay beside it.
+    let scored = if from_save && !build_all && ctx.launch_stock.is_some() { crate::held::scored_run(ctx, l, tiles, &full) } else { None };
+    let is_scored = scored.is_some();
     let mut ev: Vec<RunEvent> = Vec::new();
-    let h = simulate(&field, &crew, (full.x, full.aim), Some(&stock), 0, true, ce, sm, if replay.is_some() { Some(&mut ev) } else { None });
+    let (field, h) = match scored {
+        Some(s) => {
+            ev = s.events;
+            let h = crate::harvest::harvest_run_of(&s.field, &s.crew, &s.pack, s.held, s.result);
+            (s.field, h)
+        }
+        None => {
+            let field = Field::new(gd, l, tiles, &ctx.town_of(launch), Some(stage.clone()), &ctx.field_opts_of(launch));
+            let crew = stage_crew(ctx, l, &bmask, &full);
+            let (ce, sm) = town_bonuses(gd, l, Some(&stage));
+            let stock = if from_save { stock_from_save(l, &ctx.town) } else { sample_stock(&stock_model(ctx, l, tiles, build_all), None) };
+            let h = simulate(&field, &crew, (full.x, full.aim), Some(&stock), 0, true, ce, sm, if replay.is_some() { Some(&mut ev) } else { None });
+            (field, h)
+        }
+    };
     let (_, r1, r2) = total_score(ctx, l, tiles, base, &full);
     let paths: Vec<Value> = h
         .workers
@@ -431,13 +448,14 @@ pub fn harvest_view_blds(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, base: &[Bld],
         .map(|(i, b)| json!({"id": b.id, "type": b.ty, "bounces": h.bounces[i], "took": h.took[i], "bp": h.bp[i]}))
         .collect();
     // what every built tile of each resource held at launch, reached or not: the replay's "so far / available", so stock
-    // no worker reaches shows as missed instead of the harvest's own total (4 Dec, the maintainer); this traced harvest does
-    // not tick the town, so nothing regrows during it and the launch stock is all there is to take
+    // no worker reaches shows as missed instead of the harvest's own total (4 Dec, the maintainer). A plain traced harvest
+    // does not tick the town, so the launch stock is all there is to take; the scored run ticks it, and what a tile
+    // regrows in flight is there to take too (HarvestRun.regrown), so it counts as available
     let mut available: IndexMap<String, f64> = IndexMap::new();
     for (i, r) in field.res.iter().enumerate() {
         if let Some(r) = r {
             if bit(&bmask, i) {
-                *available.entry(r.clone()).or_insert(0.0) += h.held[i].max(0) as f64;
+                *available.entry(r.clone()).or_insert(0.0) += (h.held[i].max(0) + h.regrown.get(i).copied().unwrap_or(0).max(0)) as f64;
             }
         }
     }
@@ -463,7 +481,8 @@ pub fn harvest_view_blds(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, base: &[Bld],
         o.insert("stock".into(), Value::Object(stock_m));
         o.insert("need".into(), Value::Object(need_m));
         o.insert("speed".into(), json!(h.speed));
-        o.insert("stockFrom".into(), json!(if from_save { "save" } else { "model" }));
+        // 'launch': the coming harvest's stock (the scored run); 'save': what the save records; 'model': the mean stock
+        o.insert("stockFrom".into(), json!(if is_scored { "launch" } else if from_save { "save" } else { "model" }));
     }
     json!({
         "launch": full,
@@ -2086,6 +2105,50 @@ mod mix_tests {
         assert_eq!(lost_early(AimMode::Scripted), 0, "the exact run loses workers in the pocket");
         // the hand-aim model on the model's stock: 5 of 17 lost in the first seconds (all 17 on the job's own stock)
         assert!(lost_early(AimMode::Human) > 0, "the hand-aim model no longer loses any: update this test's note");
+    }
+
+    /// The replay is the scored run (8 Dec): in helper aim at a fixed frame time, with the coming harvest's stock in the
+    /// options (launchSecs), the harvest view asked for with the save's stock flies the score's own exact run: each
+    /// building's bounces and takes are the score's (the score may add a Gatherer's Hut's own harvest on top), and it
+    /// says so (stockFrom 'launch'). Without launchSecs it flies the save's stock as before.
+    #[test]
+    fn replay_flies_the_scored_run() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let gp = root.join("web/app/src/data/gamedata.json");
+        let sp = root.join("data/fixtures/forecast/j1751-20261205-1751/before.json");
+        assert!(gp.exists() && sp.exists(), "game data or the job's save is missing");
+        let gd = Arc::new(GameData::from_json_str(&std::fs::read_to_string(gp).unwrap()).unwrap());
+        let town = Arc::new(Town::from_value(serde_json::from_str(&std::fs::read_to_string(sp).unwrap()).unwrap()).unwrap());
+        let launch = Launch { x: 13.556249618530273, aim: [0.30901700258255005, 0.9510565400123596], order: None, staff: None };
+        let layout: Layout = town.buildings.iter().map(|b| (b.id, (b.x, b.y, b.rotation))).collect();
+        let view = |secs: Option<f64>| -> Value {
+            let o = ScoreOpts { launch: Some(launch.clone()), save_launch: Some(launch.clone()), aim: Some(AimMode::Scripted),
+                                fps: Some(172.0), launch_secs: secs, ..Default::default() };
+            let ctx = ctx_for(gd.clone(), town.clone(), &o);
+            assert!(ctx.det(), "helper aim at 172 fps is one exact run");
+            let b = layout_blds(&ctx, Some(&layout), &o).unwrap();
+            let ln = ctx.launch.clone();
+            harvest_view_blds(&ctx, &b.l, &b.tiles, &b.base, &ln, false, Some(true))
+        };
+        let by_id = |v: &Value| -> std::collections::BTreeMap<i64, (f64, f64)> {
+            v.as_array().unwrap().iter().map(|b| (b["id"].as_i64().unwrap(), (b["bounces"].as_f64().unwrap(), b["took"].as_f64().unwrap()))).collect()
+        };
+        let v = view(Some(7200.0));
+        assert_eq!(v["traced"]["stockFrom"], "launch");
+        let (traced, scored) = (by_id(&v["traced"]["buildings"]), by_id(&v["mean"]["stage1"]["buildings"]));
+        assert!(traced.len() > 50, "the replay hit only {} buildings", traced.len());
+        let mut same = 0;
+        for (id, (tb, tt)) in &traced {
+            let (sb, st) = scored.get(id).copied().unwrap_or((0.0, 0.0));
+            assert!(*tb <= sb + 1e-9 && *tt <= st + 1e-9, "building {id}: the replay has {tb} bounces / {tt} taken, the score {sb} / {st}");
+            same += (*tb == sb && *tt == st) as usize;
+        }
+        assert!(same * 10 >= traced.len() * 9, "only {same} of {} buildings have the score's own bounces and takes", traced.len());
+        assert!(!v["traced"]["events"].as_array().unwrap().is_empty() && !v["traced"]["stock"].as_object().unwrap().is_empty());
+        // the save's stock, as before, when the options name no launch time: another harvest than the one two hours on
+        let w = view(None);
+        assert_eq!(w["traced"]["stockFrom"], "save");
+        assert_ne!(by_id(&w["traced"]["buildings"]), traced, "two hours of regrowth changed nothing (the test proves little)");
     }
 
     /// Every seed of the one search (4 base searches and the extra ones) searches from a valid start on the demo town, ends

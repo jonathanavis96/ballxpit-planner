@@ -461,8 +461,9 @@ export interface HarvestView {
     /** Each worker's speed at launch (world units per second). */
     speed?: number[];
     /** Where the traced harvest's tile stock came from. */
-    stockFrom?: "model" | "save";
-    /** By resource: what every built tile of it held at launch, reached or not (nothing regrows in this harvest). */
+    stockFrom?: "model" | "save" | "launch";
+    /** By resource: what every built tile of it held at launch, reached or not, plus what it regrew in flight when the
+     *  run is the scored one (stockFrom 'launch': the town ticks); a plain traced harvest regrows nothing. */
     available?: Record<string, number> };
   /** The score's own harvest (means over its harvest_runs launches in the aim mode), per stage. */
   mean: { stage1: HarvestSummary | null; stage2: HarvestSummary | null };

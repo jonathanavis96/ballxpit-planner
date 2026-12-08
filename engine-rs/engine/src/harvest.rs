@@ -4968,6 +4968,8 @@ pub struct HarvestRun {
     pub held: Vec<i32>,
     pub need: Vec<i32>,
     pub speed: Vec<f64>,
+    /// units each tile regrew during the run (a pack with the town ticking in flight); empty without the tick
+    pub regrown: Vec<i32>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4985,6 +4987,14 @@ pub fn simulate(
     let p = pack(field, crew, stock, clock_extra, speed_mult);
     let mut sc = RunScratch::default();
     let r = run_full(&p, launch.0, launch.1[0], launch.1[1], seed, trace, None, &mut sc, None, events);
+    let held = p.held.clone();
+    harvest_run_of(field, crew, &p, held, r)
+}
+
+/// A run's result as simulate returns it (the harvest view's and the replay's shape): `p` the pack it ran on, `held` the
+/// units each tile held at its launch.
+pub fn harvest_run_of(field: &Field, crew: &[Worker], p: &Pack, held: Vec<i32>, r: RunResult) -> HarvestRun {
+    let regrown = r.regrown.clone();
     let mut collected: IndexMap<String, f64> = IndexMap::new();
     for i in 0..field.n {
         if r.took[i] != 0 {
@@ -5016,7 +5026,8 @@ pub fn simulate(
         duration: r.duration,
         collected,
         workers,
-        held: p.held.clone(),
+        held,
+        regrown,
         need: p.need.clone(),
         speed: p.w_speed.clone(),
     }
