@@ -107,10 +107,15 @@ export async function usage(req, env) {
   return new Response(null, { status: ok ? 204 : 429, headers: NO_STORE });
 }
 
-/** One download of the helper .exe: the helper's own self-update (its User-Agent says ballxpit-helper/) or anyone else. */
+// the deploy's own live check (scripts/deploy-site-live-check.sh) fetches the .exe twice a deploy: not a download
+export const CHECK_AGENT = 'ballxpit-live-check';
+
+/** One download of the helper .exe: the helper's own self-update (its User-Agent says ballxpit-helper/) or anyone else
+ *  but the deploy's live check. */
 export async function countDownload(req, env) {
   if (!env.STATS) return;
   const ua = req.headers.get('User-Agent') || '';
+  if (ua.startsWith(CHECK_AGENT)) return;
   const m = /^ballxpit-helper\/([0-9A-Za-z.+-]{1,24})/.exec(ua);
   try {
     await keep(env.STATS, { src: 'site', id: null, kind: 'download', version: m ? m[1] : null, data: { update: !!m } });

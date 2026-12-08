@@ -107,13 +107,14 @@ describe('the caps (one statement with the insert)', () => {
 });
 
 describe('downloads', () => {
-  it('a GET of the .exe counts one download after the answer; a self-update says so; HEAD and 304 count nothing', async () => {
+  it('a GET of the .exe counts one download after the answer; a self-update says so; HEAD, 304 and the deploy check count nothing', async () => {
     const env = { STATS: d1(), ASSETS: { fetch: async () => new Response(new Uint8Array([1])) } };
     const waits = [];
     const ctx = { waitUntil: (p) => waits.push(p) };
     const get = (h = {}) => new Request('https://x/download/ballxpit-helper.exe', { headers: h });
     await (await site.fetch(get(), env, ctx)).arrayBuffer();   // read: the parts are piped only as fast as they are read
     await (await site.fetch(get({ 'User-Agent': 'ballxpit-helper/0.2.60' }), env, ctx)).arrayBuffer();
+    await (await site.fetch(get({ 'User-Agent': 'ballxpit-live-check' }), env, ctx)).arrayBuffer();   // the deploy's check
     await site.fetch(new Request('https://x/download/ballxpit-helper.exe', { method: 'HEAD' }), env, ctx);
     await site.fetch(get({ 'If-None-Match': `"${'0'.repeat(64)}"` }), env, ctx);
     await Promise.all(waits);
