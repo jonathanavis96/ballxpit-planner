@@ -20,10 +20,11 @@
   <a href="docs/faq.md">FAQ</a>
 </p>
 
-<img src="docs/assets/replay.gif" alt="The planner's replay of one harvest on its sample town: the save on the left, the layout a search found on the right, every worker's flight drawn, and the town's value an hour counting up to 1,715 now and 2,295 with the new layout (+580.4 gold equivalents an hour, simulated)." width="100%">
+<img src="docs/assets/replay.gif" alt="The planner's replay of one harvest of the sample town with a Wishing Well, shown twice. 1, normal launch (the town as it is, with its own launch): the workers speed up slowly, to an average of 38.8 tiles a second by the end, 1,637 hits, wheat 3 of 11 and stone 21 of 27 gathered. 2, wedge launch (the layout a search found with the helper aiming, the Well in the bottom row): every worker at top speed, 88.9 tiles a second, by 5 seconds in, 11,760 hits, wheat 11 of 11 and stone 27 of 27. The town's value an hour: 2,973 now, 3,119 with the new layout and the wedge (simulated)." width="520">
 
-<sub>The site's own replay of the sample town's harvest, before and after a search (2x speed). Drawn by the planner;
-no game art.</sub>
+<sub>The site's own replay of the sample town, with a Wishing Well added, at 4x speed: the town as it is with its own
+launch, then the layout a search found with the helper aiming, launched into the Well's wedge. Drawn by the planner; no
+game art.</sub>
 
 </div>
 
@@ -39,6 +40,9 @@ layout back into your game. It runs in your browser, and your save never leaves 
 - **Layout search**: keeps the layout with the best simulated harvest of your own town.
 - **Exact forecasts**: with the helper aiming, wood and stone matched the game to the unit in 5 of 5 live harvests.
 - **Harvest replay**: every worker's flight, before and after, side by side.
+- **Wedge launch (helper aim)**: when standing your Wishing Well in the bottom row gets the workers to top speed
+  within seconds, the search keeps the Well there and launches into the wedge under it
+  ([how](docs/how-it-works.md#what-the-search-keeps-when-the-helper-aims)).
 - **Step-by-step moves**: the buildings to move, in order, and the angle to aim at.
 - **Buy next**: buildings, plots and upgrades ranked by gain an hour and payback.
 - **Characters**: who to play next for the unlocks that add the most.

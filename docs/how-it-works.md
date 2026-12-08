@@ -164,7 +164,8 @@ the one search in that engine.
 
 - **Wedge lock.** If your town has a wedge that brings the workers up to top speed (under the Wishing Well, or a gap
   beside an unbought plot), the search keeps the wedge and its walls in place, and undoes any move after which the first
-  worker no longer reaches top speed within 5 s.
+  worker no longer reaches top speed within 5 s. A Wishing Well that is not in the bottom row yet is moved there first,
+  with the launch into the wedge under it; when that launch does not bring the crew to top speed, nothing is locked.
 - **Edge-safe start.** It starts with Granite Slabs and Grand Trees off the edge cells where a worker that pierces them
   flies out of the town.
 - **Tidy pass.** After it picks a layout, it moves harvesting buildings with nothing in range, and tiles that nothing

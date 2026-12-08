@@ -22,5 +22,7 @@ Tests that need a real save look for `data/raw/save/meta1.yankai` (git-ignored) 
 release is a `vX.Y.Z` tag; the [release notes](https://github.com/jonathanavis96/ballxpit-planner/releases) say what
 changed.
 
-The README's pictures come from the live demo: `node web/app/scripts/readme-media.mjs --out DIR` takes the screenshots
-and records the replay, and `scripts/readme-gif.sh DIR/replay` turns that into `docs/assets/replay.gif`.
+The README's pictures come from the live site. `node web/app/scripts/readme-media.mjs --out DIR` takes the screenshots
+of the demo. The GIF is the demo town with a Wishing Well added (`python3 tools/readme_well_town.py well.yankai`):
+`node web/app/scripts/readme-wedge.mjs well.yankai --out DIR` searches it with the helper aiming and takes the replay's
+frames, and `scripts/readme-gif.sh DIR/wedge` turns them into `docs/assets/replay.gif`.
