@@ -1470,6 +1470,8 @@ pub fn search(
                 keep_bests: if (opts.screen_bests || opts.handover) && sim { SCREEN_KEEP.0 } else { 0 },
                 keep_clean: if (opts.screen_bests || opts.handover) && sim { SCREEN_KEEP.1 } else { 0 },
                 exit_p: crate::search::EXIT_P,
+                // HELD MOVES (search.rs): the browser and helper search get the same move as layout.py's (one-run scoring)
+                held_p: if sctx.det() { crate::search::HELD_P } else { 0.0 },
                 clock_until: 0.0,
                 draw_every: crate::search::draw_every(sctx),
                 ..Default::default()

@@ -91,7 +91,7 @@ export function Upgrades() {
                     <th scope="row"><button type="button" class="linkish" onClick={() => findOnMap(r.id)}><BuildingIcon type={r.type} size={18} />{ids.length > 1 ? `${ids.length} × ` : ''}{r.name}</button></th>
                     <td>{r.level >= r.maxLevel ? `Level ${r.level}` : `${r.level} → ${r.level + 1}`}<span class="muted"> of {r.maxLevel}</span></td>
                     <td>{nextCost ? costText(nextCost) : '–'}</td>
-                    <td>{r.state === 'busy' ? (b.state === 'kScaffold' ? ((b.scaffold_bounces_needed || d?.scaffoldPts) ? `Being built: workers have hit it ${b.upgrade_pts} of ${b.scaffold_bounces_needed || d?.scaffoldPts} times` : 'Being built') : `Upgrading: workers have hit it ${b.upgrade_pts} of ${d?.upgradePts[r.level - 1] ?? '?'} times`) : r.nextEffect || '–'}</td>
+                    <td>{r.state === 'busy' ? (b.state === 'kScaffold' ? ((b.scaffold_bounces_needed || d?.scaffoldPts) ? `Being built: workers have hit it ${b.upgrade_pts} of ${b.scaffold_bounces_needed || d?.scaffoldPts} times` : 'Being built') : `Upgrading: workers have hit it ${b.upgrade_pts} of ${d?.upgradePts[Math.min(r.level, d.upgradePts.length) - 1] ?? '?'} times`) : r.nextEffect || '–'}</td>
                     <td><span class={`tag tag-${r.state}`}>{STATE_TEXT[r.state]}</span>{r.state === 'short' ? <span class="muted"> {costText(r.shortBy)}</span> : null}</td>
                   </tr>
                 );

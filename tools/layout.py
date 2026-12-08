@@ -1390,6 +1390,10 @@ TIDY = {"iters": 3000, "seeds": 4, "jobs": 4, "last": None}
 TIDY_SEED = 7001
 # --exit-moves P: engine-rs opts exit_p (search.rs EXIT_P): the share of trial moves that take a tile a piercing worker
 # left the town through off the edge. None: engine-rs's default.
+# --held-moves P: engine-rs opts held_p (search.rs HELD_P, held.rs): the share of trial moves that try a swap for a worker
+# the one exact run holds in one place gaining nothing (the Iron Fortress's pocket once its sites are complete). None:
+# engine-rs's default.
+HELD = {"p": None}
 # --edge-safe / --no-edge-safe: every seed starts with its pierced tiles off the edge (seeds.rs edge_safe); None: engine-rs's
 # default (seeds.rs EDGE_SAFE, on since 8 Dec: his save lost 8 of 17 workers through pierced edge tiles at 25 Hz)
 EXIT = {"p": None, "edge_safe": None}
@@ -1729,6 +1733,8 @@ def _rust_request(tiles, base, launch, seconds, iters, movable=None, tune_launch
         opts["trade_p"] = TRADE["p"]
     if EXIT["p"] is not None and rust_caps().get("exit_moves"):
         opts["exit_p"] = EXIT["p"]
+    if HELD["p"] is not None and rust_caps().get("held_moves"):
+        opts["held_p"] = HELD["p"]
     if EXIT["edge_safe"] is not None and rust_caps().get("edge_safe"):
         opts["edge_safe"] = EXIT["edge_safe"]
     if screen is False:
@@ -5338,9 +5344,9 @@ def main():
     ap.add_argument("--goal-weight", type=float, default=None, help="value multiplier of the goal (default 4)")
     ap.add_argument("--known", action="append", default=[],
                     help="earlier plans (glob, repeatable; 'auto' = data/now/*/plan.json and data/layout-moves*.json): "
-                         "every one that fits this town is scored on this save, the searches start from the best "
-                         "(every 3rd from the save), and the result is the best of the searches' last best states "
-                         "and the earlier plans by the check score, so it is never below an earlier plan")
+                         "every one that fits this town (the engine repairs one the town has outgrown, as an elite entry) "
+                         "is a candidate of the final pick, checked as it is, so the plan is never below an earlier plan "
+                         "(with --own-search they also start some searches: mixed_starts)")
     ap.add_argument("--value", action="append", default=[], type=lambda v: (v.split("=")[0], float(v.split("=")[1])),
                     help="override a value in gold equivalents, e.g. kStone=20 or xp=0.2 (repeatable)")
     ap.add_argument("--harvest-model", choices=["sim", "reach"], default="sim",
@@ -5452,6 +5458,12 @@ def main():
     ap.add_argument("--exit-moves", type=float, default=None, metavar="P",
                     help="share of trial moves that take a tile a piercing worker left the town through off the edge "
                          "(engine-rs exit_p, one-run scoring only; default: engine-rs's EXIT_P)")
+    ap.add_argument("--held-moves", type=float, default=None, metavar="P",
+                    help="share of trial moves that try a swap for a worker held in one place gaining nothing (the Iron "
+                         "Fortress's pocket once its sites are complete): the tile it came in through or stands on swaps "
+                         "with a plain building, a wheat field or another tile (engine-rs held_p, held.rs; one-run "
+                         "scoring only; default: engine-rs's HELD_P; acts in this script's own search, the one "
+                         "search takes the engine's HELD_P)")
     ap.add_argument("--edge-safe", action=argparse.BooleanOptionalAction, default=None,
                     help="every seed's start has its wood and stone tiles that a launched worker pierces moved off the "
                          "town's edge cells (engine-rs seeds.rs edge_safe, one-run scoring only; default: engine-rs's "
@@ -5547,10 +5559,14 @@ def main():
                          "(tiles regrow, harvesters stand still), e.g. the save writer's restart")
     ap.add_argument("--staff", default="", help="TYPE=CHAR: who works a planned workstation, e.g. kGoldMine=kRecaller "
                                                 "(default: the idle character whose absence costs the harvest least)")
-    ap.add_argument("--one-search", action="store_true",
-                    help="run THE one search, the helper's and the website's (`bxp one-search`: --jobs searches, each a `bxp "
-                         "web-search` as the page sends seed k, and the page's pick, all in engine-rs) instead of this "
-                         "script's own search and final pick; the reports after it are the same (onecopy, 8 Dec)")
+    ap.add_argument("--one-search", dest="one_search", action="store_true", default=True,
+                    help="THE one search, the helper's and the website's (`bxp one-search`: --jobs searches, each a `bxp "
+                         "web-search` as the page sends seed k, and the page's pick, all in engine-rs): the DEFAULT since 8 Dec "
+                         "(onecopy; his town: identical plans in 8 of 8 chains against --own-search, the 12 bench towns 17 of "
+                         "24, the rest notes/search-options-off.md); the reports after it are the same")
+    ap.add_argument("--own-search", dest="one_search", action="store_false",
+                    help="this script's own search and final pick instead (no wedge lock through its pick; for A/B tests "
+                         "until it is deleted)")
     ap.add_argument("--one-search-opt", action="append", default=[], metavar="KEY=JSON",
                     help="with --one-search: set this option of the page's request (engine-rs websearch::search_opts / "
                          "ScoreOpts::from_json), e.g. screenBests=true; repeatable")
@@ -5558,6 +5574,13 @@ def main():
                     help="keep the save's workers where they are (default: the search may change who works the Gold "
                          "Mines, and so who launches)")
     a = ap.parse_args()
+    # options only this script's own search acts on (its seed list and restarts): given without an explicit
+    # --one-search, the run is the script's own search, said so, rather than the one search silently without them
+    own_only = [f"--{k.replace('_', '-')}" for k in ("force_start", "strategy_seeds", "restarts", "polish_temp", "held_moves")
+                if getattr(a, k) != ap.get_default(k)]
+    if a.one_search and own_only and "--one-search" not in sys.argv:
+        print(f"this script's own search (not the one search): {', '.join(own_only)} act only there", flush=True)
+        a.one_search = False
     if a.chain is not None:
         if not (0 <= a.chain < max(1, a.jobs)) or a.restarts > 1:
             raise SystemExit(f"--chain {a.chain}: needs 0 <= K < --jobs ({a.jobs}) and no --restarts")
@@ -5765,7 +5788,17 @@ def main():
         if not town_j.get("last_harvest"):  # the launch this script found for the save (launch_params), the engine's too
             lx_, la_ = launch_params()
             town_j["last_harvest"] = {"x": lx_, "aim": list(la_)}
-        ra = argparse.Namespace(**{**vars(a), "frame_dt": FRAME["dt"]})
+        # the shared library's layouts (--library), handed over as the helper hands them (websearch_repro.library_starts)
+        lib_src = None if a.library == "off" else town_j.get("library") if a.library == "save" else a.library
+        lib_ = None
+        if a.library != "off":  # (as the script's own search: one named that cannot be read stops the run)
+            try:
+                lib_ = websearch_repro.library_starts(lib_src, town_j) if lib_src else None
+            except (OSError, ValueError, AttributeError) as e:
+                raise SystemExit(f"--library {a.library}: unreadable ({e})")
+            if not lib_:
+                raise SystemExit(f"--library {a.library}: no layouts in it")
+        ra = argparse.Namespace(**{**vars(a), "frame_dt": FRAME["dt"], "library_starts": lib_})
         req = {"town": town_j, "opts": websearch_repro.request(town_j, ra, 0)["opts"], "jobs": max(1, a.jobs)}
         req["opts"]["huts"] = True  # the Gatherer's Huts assigned and aimed in the engine (gatherer::assign_huts), as here before
         # the rounds (engine-rs rounds.rs, as run_rounds here): --rounds auto / long / off; quick is this script's only
@@ -5787,6 +5820,16 @@ def main():
                             "now": time.strftime("%Y-%m-%d %H:%M:%S")}
             print(f"elite archive: {paths.rel(el_path, ROOT)}: {len(ents)} entries" + (" (read only)" if a.elite_read_only else ""),
                   flush=True)
+        # earlier plans (--known): handed to the engine as they are, which fits them to this town and checks them in the pick
+        known_ = []
+        for p_ in (known_paths(a.known, [a.out]) if a.known else []):
+            try:
+                known_.append({**json.load(open(p_)), "label": paths.rel(p_, ROOT)})
+            except (OSError, ValueError) as e:
+                print(f"earlier plan {paths.rel(p_, ROOT)} left out: unreadable ({e})", flush=True)
+        if known_:
+            req["known"] = known_
+            print(f"earlier plans: {len(known_)} for the engine to fit and check", flush=True)
         if not rust_caps().get("one_search"):
             raise SystemExit(f"NO PLAN: {RUST_BIN} has no one search (bxp one-search): build it again (tools/build_engine.sh)")
         print(f"one search: {len(req.get('only') or range(req['jobs']))} of {req['jobs']} searches (bxp one-search, the "
@@ -5818,7 +5861,7 @@ def main():
                   flush=True)
         one_res = got["result"]
         print("the pick: " + (f"seed {a.seed + seeds_k[got['pick']]}" if got["pick"] < len(seeds_k)
-                              else "round 2" if got["pick"] < len(seeds_k) + len(r2_) else "the elite archive")
+                              else "round 2" if got["pick"] < len(seeds_k) + len(r2_) else "an unsearched candidate")
               + f": {one_res.get('seedOrigin') or 'the save'}, rank {one_res.get('rank')}"
               + (f"; {one_res['assess']['best']}" if one_res.get("assess") else ""), flush=True)
         if el_path and got.get("elite"):
@@ -5966,6 +6009,7 @@ def main():
         PATH_P["compact"] = min(max(a.compact_moves, 0.0), 0.5)
         TRADE["p"] = None if a.trade_moves is None else min(max(a.trade_moves, 0.0), 0.5)
         EXIT["p"] = None if a.exit_moves is None else min(max(a.exit_moves, 0.0), 0.5)
+        HELD["p"] = None if a.held_moves is None else min(max(a.held_moves, 0.0), 0.5)
         EXIT["edge_safe"] = a.edge_safe
         SHORT["k"] = None if a.short_clock is None else min(max(a.short_clock, 0.2), 1.0)
         SHORT["until"] = min(max(a.short_clock_until or 0.0, 0.0), 1.0)

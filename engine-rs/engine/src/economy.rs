@@ -2315,6 +2315,37 @@ mod goal_tests {
 }
 
 #[cfg(test)]
+mod upgrade_tgt_tests {
+    use super::bp_left;
+    use crate::gamedata::GameData;
+    use crate::geometry::Bld;
+
+    /// BuildingInst.GetUpgradeTgt is base x (2 x min(level, 10) + 1) (emulated for levels 0-21, tools/native_values.py
+    /// UPGRADE_TGT_LVLS): a statue at level 9 needs 950 points and at level 10 or more 1,050. The game's memory trace of
+    /// 7 Dec 12:56 (data/fixtures/harvests/n-20261207-1256): Wagon Factory #539 (level 9) complete from 949 points,
+    /// Capitolium #540 (level 10) from 1,049. The table used to end at level 9, so his six statues (levels 11-15) needed
+    /// 5,700 here and 6,300 in the game.
+    #[test]
+    fn a_statue_past_level_ten_needs_1050() {
+        let gd = GameData::from_json_str(include_str!("../../../web/app/src/data/gamedata.json")).unwrap();
+        let need = |ty: &str, lvl: i64| {
+            bp_left(&gd, &Bld { id: 1, ty: ty.into(), x: 0, y: 0, rot: 0, lvl, state: "kUpgrading".into(), planned: false }, None)
+        };
+        assert_eq!([0, 8, 9, 10, 11, 15, 40].map(|l| need("kSpeedStatue", l)), [50.0, 850.0, 950.0, 1050.0, 1050.0, 1050.0, 1050.0]);
+        for ty in ["kStrengthStatue", "kEnduranceStatue", "kDexterityStatue", "kIntelligenceStatue", "kLeadershipStatue"] {
+            assert_eq!(need(ty, 15), 1050.0, "{ty}");
+        }
+        // every table ends at the level the game's value stops growing: 11 entries, the last two a step apart
+        for (ty, d) in gd.buildings.iter() {
+            if let Some(crate::gamedata::NumOrList::List(l)) = &d.upgrade_pts {
+                assert_eq!(l.len(), 11, "{ty}");
+                assert_eq!(l[10] - l[9], l[9] - l[8], "{ty}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod market_tests {
     use super::*;
 

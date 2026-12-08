@@ -97,7 +97,11 @@ def building(t):
         "name": rec["name"], "cat": rec.get("cat"), "inGame": bool(rec.get("in_game")),
         "size": rec.get("tile_size"), "buildCost": {k: v for k, v in (rec.get("build_cost") or {}).items() if v},
         "maxLevel": ml, "upgradeCost": cost_table(rec)[: max(ml - 1, 0)],
-        "upgradePts": [int(x) for x in lst(n.get("UpgradeTgt"))[: max(ml - 1, 0)] if x is not None],
+        # an upgrade with no last level (the statues: upgradable at every tabled level) keeps the table's level-10 entry:
+        # the game's target is constant from there (tools/native_values.py UPGRADE_TGT_LVLS), and the screen reads the
+        # last entry for any higher level
+        "upgradePts": [int(x) for x in lst(n.get("UpgradeTgt"), 11)[: None if "IsInfiniteUpgrade" in (n.get("flags") or []) else max(ml - 1, 0)]
+                       if x is not None],
         "scaffoldPts": rec.get("num_scaffold_bounces") or 0,
         "workstation": n.get("GetWorkstationResource"), "resource": n.get("GetResourceType"),
         "taskSecs": task, "strength": lst(n.get("HarvestStrength"))[:tiers],

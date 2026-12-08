@@ -15,6 +15,12 @@ from enums import BUILDING_TYPE, RESOURCES, STAT, CHAR_TYPE, LEVEL_TYPE, BASE_TI
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LVLS = range(0, 10)
+# BuildingInst.GetUpgradeTgt (0x1804B26C0) is base x (2 x min(level, 10) + 1): it still grows from level 9 to 10 and is
+# constant from there (emulated for levels 0-21 on every type, 8 Dec). A statue (the only upgrade without a last level)
+# at level 10 or more needs 1,050 points, not level 9's 950: the game's memory trace of 7 Dec 12:56 shows a level-10
+# statue completing at 1,050. So this table goes one level further than the others, and a reader that takes its last
+# entry for any higher level (economy `at`) is exact.
+UPGRADE_TGT_LVLS = range(0, 11)
 
 BOOL_FNS = ["CanAim", "HasHousingUpgrade", "IsBabyWorker", "IsBounceHarvester", "IsFertilizer", "IsIdleHarvester",
             "IsInfiniteUpgrade", "IsLevelCompletionBonus", "IsRegrowthBonus", "IsResource", "IsResourceHousing",
@@ -268,7 +274,6 @@ def main():
             per["InstStatBonusAmt"].append(g.safe("BuildingInst::GetStatBonusAmt", bi))
             per["HarvestStrength"].append(g.safe("BuildingInst::GetHarvestStrength", bi))
             per["TaskTgtSecs"].append(g.safe("BuildingInst::GetTaskTgtSecs", bi))
-            per["UpgradeTgt"].append(g.safe("BuildingInst::GetUpgradeTgt", bi))
             per["InstBabyWorkerBounceLimit"].append(g.safe("BuildingInst::GetBabyWorkerBounceLimit", bi))
             per["ResourceCapacityInst"].append(g.safe("BuildingInst::GetResourceCapacity", bi))
             c = g.safe("BuildingInst::GetUpgradeCost", bi, ret="ptr")
@@ -277,6 +282,7 @@ def main():
                 per["UpgradeCost"].append({RESOURCES[i]: v for i, v in enumerate(arr or []) if v} if arr else None)
             else:
                 per["UpgradeCost"].append(c)
+        per["UpgradeTgt"] = [g.safe("BuildingInst::GetUpgradeTgt", g.inst(tid, lv)) for lv in UPGRADE_TGT_LVLS]
         for k, v in per.items():
             rec[k] = series(v)
         if "ShouldDisplayRange" in flags or "IsFertilizer" in flags or "IsStorage" in flags or rec.get("GetHousingChar"):

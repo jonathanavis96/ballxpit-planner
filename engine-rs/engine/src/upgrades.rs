@@ -245,7 +245,8 @@ pub fn upgrades(gd: &GameData, town: &Town) -> Value {
                 "id": r.id, "type": b.ty, "name": r.name, "level": r.lvl, "maxLevel": max_level(d), "state": state,
                 "buildingState": r.state, "x": r.x, "y": r.y, "label": r.label,
                 "cost": r.cost.as_ref().map(resmap_json), "shortBy": r.short.as_ref().map(resmap_json),
-                "buildPoints": if open { d.and_then(|d| d.upgrade_pts.as_ref()).and_then(|u| u.at_exact(lvl)).map(jnum) } else { None },
+                // GetUpgradeTgt is constant from level 10 (the table's last entry): a statue past it still has its number
+                "buildPoints": if open { d.and_then(|d| d.upgrade_pts.as_ref()).and_then(|u| u.at(lvl)).map(jnum) } else { None },
                 "nextEffect": text, "nextChanges": changes,
             }));
         }

@@ -55,7 +55,7 @@ use std::time::Instant;
 /// opts frame_dt, a fixed frame time (ScoreCtx.frame_dt). one_run: opts deterministic in the game's f32, and `bxp rescore`.
 pub(crate) fn cmd_caps() -> i32 {
     println!("{}", json!({"protocol": PROTOCOL, "rules": RULES, "multi_seed": true, "strategy_seeds": seed_hook::AVAILABLE, "named_seeds": seed_hook::AVAILABLE, "named_variant": seed_hook::AVAILABLE,
-        "frame_rate": true, "frame_dt": true, "one_run": true, "sim": 2, "zone_seeds": seed_hook::AVAILABLE, "funnel_seeds": seed_hook::AVAILABLE, "topfree_seeds": seed_hook::AVAILABLE, "launch_stock": true, "ruin": true, "path_moves": true, "compact_moves": true, "trade_moves": true, "exit_moves": true, "clock_scale": true, "clock_until": true, "bp_until": true,"rescore_red": true, "pocket": true, "lock_wedge": true, "ruin_kinds": bxp_engine::onesearch::ruin_kind_names(), "edge_safe": true, "tick_in_flight": true, "seed_temp": true, "tidy": 1, "preview": 1, "fort_move": true, "web_search": 1, "pick": 1, "one_search": 1, "rounds": 1,
+        "frame_rate": true, "frame_dt": true, "one_run": true, "sim": 2, "zone_seeds": seed_hook::AVAILABLE, "funnel_seeds": seed_hook::AVAILABLE, "topfree_seeds": seed_hook::AVAILABLE, "launch_stock": true, "ruin": true, "path_moves": true, "compact_moves": true, "trade_moves": true, "exit_moves": true, "held_moves": true, "clock_scale": true, "clock_until": true, "bp_until": true,"rescore_red": true, "pocket": true, "lock_wedge": true, "ruin_kinds": bxp_engine::onesearch::ruin_kind_names(), "edge_safe": true, "tick_in_flight": true, "seed_temp": true, "tidy": 1, "preview": 1, "fort_move": true, "web_search": 1, "pick": 1, "one_search": 1, "rounds": 1,
         "plan_tick_phase": bxp_engine::harvest::plan_tick_phase()}));
     0
 }
@@ -313,6 +313,8 @@ fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog
             // trade moves (search.rs TRADE_P): opts trade_p, the share of trial moves (0: off)
             trade_p: f("trade_p").unwrap_or(bxp_engine::search::TRADE_P),
             exit_p: if ctx.det() { f("exit_p").unwrap_or(bxp_engine::search::EXIT_P) } else { 0.0 },
+            // held moves (search.rs HELD_P): opts held_p, the share of trial moves (one-run scoring only)
+            held_p: if ctx.det() { f("held_p").unwrap_or(bxp_engine::search::HELD_P) } else { 0.0 },
             // a short-clock seed (opts clock_scale < 1) goes on on the game's clock once this share of its budget is spent
             clock_until: if ctx.clock_scale.get() < 1.0 { f("clock_until").unwrap_or(0.0).clamp(0.0, 1.0) } else { 0.0 },
             // the game's launch rule inside the search (no red aim preview), the same check as the final pick's
@@ -383,6 +385,9 @@ fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog
     if r.ruin[0] + r.ruin[2] > 0 {
         extra += &format!("; ruin-and-recreate {} tried, {} accepted; block moves {} tried, {} accepted", r.ruin[0], r.ruin[1], r.ruin[2], r.ruin[3]);
     }
+    if r.held.iter().sum::<u64>() > 0 {
+        extra += &format!("; held moves {} tried, {} accepted, {} draws with no held worker", r.held[0], r.held[1], r.held[2]);
+    }
     let done = format!(
         "  done: {} iterations, best {} ({} trial moves/s{}) [rust]",
         r.iters,
@@ -408,6 +413,7 @@ fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog
         "path": r.path,
         "trade": r.trade,
         "exit": r.exit,
+        "held": r.held,
         "edge_safe": edge_moved,
         "clock_at": r.clock_at,
         "bests": r.bests.iter().map(|(l, s, ln)| json!({"pos": pos_json(l), "score": s, "launch": launch_json(ln)})).collect::<Vec<_>>(),

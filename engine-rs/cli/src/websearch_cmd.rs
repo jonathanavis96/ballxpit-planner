@@ -62,9 +62,11 @@ pub fn cmd_web_search() -> i32 {
 /// (lay::search), and the pick between them (websearch::pick_results, the page's rule). "only": [k] runs just those
 /// searches of the jobs. "elite": {"entries", "seeds", "update", "saveTag", "now"}: the elite archive (elite.rs, layout.py
 /// ELITE): its entries that fit the town are candidates of the pick (checked as they are) and the best ones start the
-/// zoned seeds (elite::seed_plan); with "update" the archive after the search comes back as "elite". stdout: one JSON line
+/// zoned seeds (elite::seed_plan); with "update" the archive after the search comes back as "elite". "known": [plan files'
+/// JSON, each with its "label"]: earlier plans (layout.py --known), fitted to this town as an elite entry is (elite::repair,
+/// launch_of) and candidates of the pick checked as they are, after the elite entries; they start no search. stdout: one JSON line
 /// {"seeds": [each search's result, or {"error"}], "round2": [round 2's searches' results (rounds.rs; empty without
-/// rounds)], "candidates": [the elite entries' results], "pick": index into seeds, round2 and candidates in that order, or
+/// rounds)], "candidates": [the elite entries' results, then the earlier plans'], "pick": index into seeds, round2 and candidates in that order, or
 /// null, "rounds": whether the rounds ran (its line in "notes" says why or why not), "result": the pick's result, "elite": [entries], "notes": [...]}. No progress lines.
 pub fn cmd_one_search(args: &[String]) -> i32 {
     let text = match args.iter().position(|a| a == "--request").and_then(|i| args.get(i + 1)) {
@@ -144,6 +146,27 @@ fn one_search(text: &str) -> Result<Value, String> {
             }
         }
         notes.push(format!("elite archive: {} entries, {} fit this town, {} seeds start from them", el["entries"].as_array().unwrap().len(), fit.len(), seeded.len()));
+    }
+    // EARLIER PLANS (layout.py --known): fitted as the archive's entries are, checked as they are, never a search's start
+    if let Some(ks) = req.get("known").and_then(|k| k.as_array()).filter(|a| !a.is_empty()) {
+        let so = bxp_engine::layout::ScoreOpts::from_json(&base)?;
+        let ctx = lay::ctx_for(gd.clone(), town.clone(), &so);
+        let st = lay::layout_blds(&ctx, None, &so)?;
+        let n0 = fit.len();
+        for e in ks {
+            let label = e.get("label").and_then(|x| x.as_str()).unwrap_or("?");
+            match elite::repair(&gd, &st.l, e, &st.tiles) {
+                Ok((l, note)) => {
+                    let ln = elite::launch_of(&ctx, &st.tiles, e, &ctx.launch);
+                    let lay_: bxp_engine::town::Layout = l.iter().map(|b| (b.id, (b.x, b.y, b.rot))).collect();
+                    let origin = format!("earlier plan: {label}{}", note.map(|n| format!("; {n}")).unwrap_or_default());
+                    // no kind: the elite archive's update skips it (an earlier plan is a candidate, never an archive entry)
+                    fit.push((String::new(), lay_, serde_json::to_value(&ln).unwrap(), origin));
+                }
+                Err(why) => notes.push(format!("earlier plan {label} left out: {why}")),
+            }
+        }
+        notes.push(format!("earlier plans: {} given, {} fit this town", ks.len(), fit.len() - n0));
     }
     // the searches and the elite entries' checks, side by side
     let mut tasks: Vec<(Value, Option<bxp_engine::town::Layout>)> = Vec::new();

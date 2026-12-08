@@ -281,6 +281,17 @@ fn timeline_json(gd: &bxp_engine::gamedata::GameData, l: &[Bld], field: &hs::Fie
         }
         workers.push(o);
     }
+    let forts = forts_json(gd, l, field, p, r, ev);
+    // the workers held in one place with nothing to gain there (held.rs: what the search's held moves read)
+    let held: Vec<Value> = bxp_engine::held::held_stretches(field, p, r, ev)
+        .iter()
+        .map(|h| {
+            let walls: Vec<Value> = h.walls.iter().take(6).map(|&(i, k)| json!({"id": l[i].id, "name": gd.name_of(&l[i].ty), "x": l[i].x, "y": l[i].y, "hits": k})).collect();
+            json!({"w": h.w, "char": p.chars.get(h.w), "from": h.from, "to": h.to, "secs": h.secs(), "bounces": h.bounces, "to_end": h.to_end,
+                   "cells": h.cells.iter().take(6).collect::<Vec<_>>(), "walls": walls,
+                   "entry": h.entry.map(|e| json!({"id": l[e].id, "name": gd.name_of(&l[e].ty), "x": l[e].x, "y": l[e].y}))})
+        })
+        .collect();
     let cum = |v: &[f64]| {
         let mut acc = 0.0;
         v.iter().map(|x| { acc += x; acc }).collect::<Vec<f64>>()
@@ -297,7 +308,123 @@ fn timeline_json(gd: &bxp_engine::gamedata::GameData, l: &[Bld], field: &hs::Fie
            "took": r.took.iter().map(|&x| x as i64).sum::<i64>(), "duration": r.duration,
            "share_t": {"50": share_t[0], "90": share_t[1], "95": share_t[2], "99": share_t[3]}, "bp_done": bp_done,
            // each building's bounces in this run, in layout order: equal to `bxp rescore`'s one.bounces when this is the scored run
-           "bounces": r.bounces})
+           "bounces": r.bounces, "forts": forts, "held_workers": held,
+           "held_worker_secs": held.iter().map(|h| h["secs"].as_f64().unwrap_or(0.0)).sum::<f64>()})
+}
+
+/// A worker counts as "at" an Iron Fortress while its bounces stay within this many tiles of the Fortress's outline.
+const FORT_NEAR_TILES: f64 = 1.5;
+/// ... for at least this many bounces in a row (a pass through the area is not a stay).
+const FORT_STAY_MIN: usize = 20;
+
+/// "forts" of a timeline: per Iron Fortress with its ability on, the build sites in its range (points needed, got, when
+/// each was complete), when the last of them was complete (`all_done`; null when one is not, 0 when it has none), its
+/// bounces while a site still needed points (`hits_paying`) and after (`hits_wasted`: BuildingInst.AddUpgradePts gives a
+/// complete site nothing and no next level starts in the harvest), and per worker that bounced on it: its hits (paying /
+/// wasted), and its stays (FORT_STAY_MIN or more bounces in a row within FORT_NEAR_TILES of the Fortress, one of them on
+/// it): from, to, bounces, and the seconds of the stay after `all_done` (`wasted_secs`: a worker gathering nothing
+/// there). `wasted_secs` is their sum; `idle_rate` is what a worker elsewhere took per second after `all_done` (units of
+/// every resource per worker-second outside these stays), for a guess at what the stayers missed.
+fn forts_json(gd: &bxp_engine::gamedata::GameData, l: &[Bld], field: &hs::Field, p: &hs::Pack, r: &hs::RunResult, ev: &[hs::RunEvent]) -> Value {
+    let n = field.n;
+    let tile = bxp_engine::decode::TILE;
+    let nw = r.ends.len();
+    let is_fort = |i: usize| matches!(field.effect[i], Some(hs::Effect::Fort { .. })) || matches!(field.effect1[i], Some(hs::Effect::Fort { .. }));
+    let empty: Vec<Vec<[f64; 3]>> = Vec::new();
+    let paths = r.paths.as_ref().unwrap_or(&empty);
+    // when each site was complete (the build-point events, capped at what it needed)
+    let mut room: Vec<f64> = (0..n).map(|j| p.need.get(j).copied().unwrap_or(0).max(0) as f64).collect();
+    let mut done_t: Vec<Option<f64>> = vec![None; n];
+    for &(t, _, s, kind, a) in ev {
+        if kind == 2 && s >= 0 && (s as usize) < n {
+            let j = s as usize;
+            if room[j] > 0.0 {
+                room[j] -= a.min(room[j]);
+                if room[j] <= 1e-9 {
+                    done_t[j] = Some(t);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for i in (0..n).filter(|&i| is_fort(i)) {
+        let b = &l[i];
+        let cells = bxp_engine::geometry::cells_of(gd, b);
+        let (x0, x1) = (cells.iter().map(|c| c.0).min().unwrap_or(b.x) as f64, cells.iter().map(|c| c.0).max().unwrap_or(b.x) as f64);
+        let (y0, y1) = (cells.iter().map(|c| c.1).min().unwrap_or(b.y) as f64, cells.iter().map(|c| c.1).max().unwrap_or(b.y) as f64);
+        let m = FORT_NEAR_TILES + 0.5;
+        let near = |x: f64, y: f64| x >= (x0 - m) * tile && x <= (x1 + m) * tile && y >= (y0 - m) * tile && y <= (y1 + m) * tile;
+        let tg: Vec<usize> = p.f_tg[p.f_off[i]..p.f_off[i + 1]].to_vec();
+        let all_done: Option<f64> = tg.iter().map(|&j| done_t[j]).try_fold(0.0f64, |m, d| d.map(|d| m.max(d)));
+        let wasted = |t: f64| all_done.is_some_and(|d| t > d);
+        let targets: Vec<Value> = tg.iter().map(|&j| {
+            let need = p.need.get(j).copied().unwrap_or(0).max(0) as f64;
+            json!({"id": l[j].id, "name": gd.name_of(&l[j].ty), "x": l[j].x, "y": l[j].y, "need": need, "got": need - room[j], "done": done_t[j]})
+        }).collect();
+        // per worker: its bounces in order (time, on the Fortress?, near it?)
+        let mut seq: Vec<Vec<(f64, bool, bool)>> = vec![Vec::new(); nw];
+        let mut at = vec![0usize; nw];
+        for &(t, w, s, kind, _) in ev {
+            if kind != 0 || w >= nw {
+                continue;
+            }
+            let pts = paths.get(w).map(|v| v.as_slice()).unwrap_or(&[]);
+            while at[w] < pts.len() && pts[at[w]][2] < t - 1e-9 {
+                at[w] += 1;
+            }
+            let on = s == i as i32;
+            // the bounce's own point; without one (no path kept) a hit on the Fortress is near it, any other is not
+            let nr = pts.get(at[w]).filter(|q| (q[2] - t).abs() <= 1e-9).map(|q| near(q[0], q[1])).unwrap_or(on);
+            seq[w].push((t, on, nr || on));
+        }
+        let (mut hits_pay, mut hits_waste, mut waste_secs) = (0i64, 0i64, 0.0f64);
+        let mut stay_secs_after = vec![0.0f64; nw];
+        let mut workers = Vec::new();
+        for w in 0..nw {
+            let sq = &seq[w];
+            let on_n = sq.iter().filter(|q| q.1).count();
+            if on_n == 0 {
+                continue;
+            }
+            let (pay, waste) = (sq.iter().filter(|q| q.1 && !wasted(q.0)).count() as i64, sq.iter().filter(|q| q.1 && wasted(q.0)).count() as i64);
+            hits_pay += pay;
+            hits_waste += waste;
+            let t_end = r.ends[w].abs();
+            let mut stays = Vec::new();
+            let mut k = 0;
+            while k < sq.len() {
+                if !sq[k].2 {
+                    k += 1;
+                    continue;
+                }
+                let mut e = k;
+                while e + 1 < sq.len() && sq[e + 1].2 {
+                    e += 1;
+                }
+                let fh = sq[k..=e].iter().filter(|q| q.1).count();
+                if e + 1 - k >= FORT_STAY_MIN && fh > 0 {
+                    // the stay ends at the first bounce away from the Fortress, or with the worker
+                    let (from, to, till_end) = (sq[k].0, if e + 1 < sq.len() { sq[e + 1].0 } else { t_end }, e + 1 == sq.len());
+                    let ws = all_done.map(|d| (to - from.max(d)).max(0.0)).unwrap_or(0.0);
+                    stay_secs_after[w] += ws;
+                    stays.push(json!({"from": from, "to": to, "bounces": e + 1 - k, "fort_hits": fh, "to_end": till_end, "wasted_secs": ws}));
+                }
+                k = e + 1;
+            }
+            waste_secs += stay_secs_after[w];
+            workers.push(json!({"w": w, "char": p.chars.get(w), "first": sq.iter().find(|q| q.1).map(|q| q.0), "last": sq.iter().rev().find(|q| q.1).map(|q| q.0),
+                                "hits": on_n, "hits_paying": pay, "hits_wasted": waste, "stays": stays, "wasted_secs": stay_secs_after[w]}));
+        }
+        // what a worker elsewhere took per second after all_done: units taken then / the worker-seconds not spent in a stay
+        let idle_rate = all_done.map(|d| {
+            let units: f64 = ev.iter().filter(|e| e.3 == 1 && e.0 > d).map(|e| e.4).sum();
+            let secs: f64 = (0..nw).map(|w| (r.ends[w].abs() - d).max(0.0) - stay_secs_after[w]).sum();
+            json!({"units": units, "worker_secs": secs, "per_worker_sec": if secs > 0.0 { units / secs } else { 0.0 }})
+        });
+        out.push(json!({"id": b.id, "x": b.x, "y": b.y, "targets": targets, "all_done": all_done, "hits_paying": hits_pay, "hits_wasted": hits_waste,
+                        "wasted_secs": waste_secs, "elsewhere_after": idle_rate, "workers": workers}));
+    }
+    json!(out)
 }
 
 /// A tighter variant of l: passes over the buildings (nearest the centre first), each moved one cell toward the

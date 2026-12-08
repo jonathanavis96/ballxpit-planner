@@ -2592,13 +2592,8 @@ fn score_upgrade(g: &G, st: &State, ids: &[i64]) -> Option<Scored> {
     row.build_points = Some(match &d.upgrade_pts {
         None => Value::Null,
         Some(NumOrList::Num(x)) => json!(x),
-        Some(NumOrList::List(l)) => {
-            if (lvl as usize) < l.len() && lvl >= 0 {
-                json!(l[lvl as usize])
-            } else {
-                json!(l)
-            }
-        }
+        // GetUpgradeTgt is constant from level 10 (the table's last entry)
+        Some(l @ NumOrList::List(_)) => l.at(lvl).map(|x| json!(x)).unwrap_or(Value::Null),
     });
     tick(g, row.label.as_deref().unwrap_or(""));
     let row = row_common(g, row, st, &mut res, None);

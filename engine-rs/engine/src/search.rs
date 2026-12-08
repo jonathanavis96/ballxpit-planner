@@ -72,6 +72,10 @@ pub trait Scorer {
     fn path_info(&mut self, _l: &[Bld], _launch: Option<&Launch>) -> Option<crate::sim::PathInfo> {
         None
     }
+    /// The held moves' swaps for l's one exact run (held::held_swaps: pairs of layout indices). None: this scorer has none.
+    fn held_swaps(&mut self, _l: &[Bld], _launch: Option<&Launch>) -> Option<Vec<(usize, usize)>> {
+        None
+    }
 }
 
 /// layout.REPAIR_P / REPAIR_WIN: share of building moves that repair a tile breaking the resource-tile rule while one
@@ -98,6 +102,17 @@ pub const PATH_SHORT_P: f64 = 0.7;
 /// tile swaps places with a building of one cell that no worker pierces (a wheat field, a 1 x 1 building). Its own
 /// random stream, so a town whose workers all stay searches exactly as before. Scorer::path_info: one-run scoring only.
 pub const EXIT_P: f64 = 0.0;
+/// HELD MOVES (fortone, 8 Dec; held.rs). A worker held in one place gaining nothing (three of 17 in the Iron Fortress's
+/// pocket for the rest of the harvest once its sites were complete, on his save of 8 Dec at 25 Hz: 246 of 1,377
+/// worker-seconds) is priced by the score already, but among 830 buildings a random move seldom picks the one tile that
+/// lets it in. The move: with `held_p`, and only while the state's one exact run has a held worker (Scorer::held_swaps),
+/// one of the swaps that concern it is tried: the tile it took from as it came in, or a tile in the cell it is held in,
+/// swaps places with a plain one-cell building, a wheat field or a tile of another resource; a one-cell building it
+/// bounces on there swaps places with a wheat field. Its own random stream, so a town with no held worker searches
+/// exactly as before. As a step after the pick the same swaps never paid (his save, the 12 seeds' picks: every trial
+/// scored 16,000-58,000 below the pick's 395,000, the pick's one run being tuned move by move), so they are moves of
+/// the search. One-run scoring only.
+pub const HELD_P: f64 = 0.0;
 
 /// layout.search's occupants: ascending indices of the buildings other than k on the cells of mask m.
 fn occupants(owner: &[i32], m: &[usize], k: usize) -> Vec<usize> {
@@ -333,6 +348,8 @@ pub struct AnnealOpts {
     pub trade_p: f64,
     /// Exit moves (EXIT_P): the share of trial moves that take a tile a piercing worker left the town through off the edge.
     pub exit_p: f64,
+    /// Held moves (HELD_P): the share of trial moves that try a swap for a worker held gaining nothing.
+    pub held_p: f64,
     /// SHORT CLOCK FIRST (ScoreCtx.clock_scale; optimal, 7 Dec): a search whose scorer starts on a share of the harvest
     /// clock goes on on the game's own clock, from the short clock's best state, once this share of its budget is spent
     /// (Scorer::set_clock(1)). 0 (the default) or 1: no switch. Measured on his 7 Dec town (60,000 moves a seed): on
@@ -356,7 +373,7 @@ pub struct AnnealOpts {
 
 impl Default for AnnealOpts {
     fn default() -> Self {
-        AnnealOpts { seed: 1, iters: None, seconds: None, t0: 30.0, t1: 0.3, movable: None, progress_ms: 250.0, abort: None, tune: None, screen: None, keep_bests: 0, repair: None, keep_clean: 0, launch_rule: None, ruin: None, check_every: 0, draw_every: 0, draw_runs: 16, path_p: 0.0, compact_p: 0.0, fort: None, trade_p: 0.0 , exit_p: EXIT_P, clock_until: 0.0, lock: None, focus: vec![], trace: vec![], pairs: vec![]}
+        AnnealOpts { seed: 1, iters: None, seconds: None, t0: 30.0, t1: 0.3, movable: None, progress_ms: 250.0, abort: None, tune: None, screen: None, keep_bests: 0, repair: None, keep_clean: 0, launch_rule: None, ruin: None, check_every: 0, draw_every: 0, draw_runs: 16, path_p: 0.0, compact_p: 0.0, fort: None, trade_p: 0.0 , exit_p: EXIT_P, held_p: HELD_P, clock_until: 0.0, lock: None, focus: vec![], trace: vec![], pairs: vec![]}
     }
 }
 
@@ -414,6 +431,8 @@ pub struct AnnealResult {
     pub trade: [u64; 3],
     /// Exit moves made and accepted, and the draws that found no worker leaving (0 without AnnealOpts.exit_p).
     pub exit: [u64; 3],
+    /// Held moves made and accepted, and the draws that found no held worker to try a swap for (0 without AnnealOpts.held_p).
+    pub held: [u64; 3],
     /// The trial move at which the search went from the short clock to the game's (AnnealOpts.clock_until; 0: never).
     pub clock_at: u64,
 }
@@ -791,6 +810,9 @@ pub fn anneal<'s>(
     // exit moves: their own stream too
     let mut xrnd = Rng::new(opts.seed ^ 0x0e71_7ed9);
     let mut n_exit = [0u64; 3];
+    let mut hrnd = Rng::new(opts.seed ^ 0x4e1d_3a07);
+    let mut n_held = [0u64; 3];
+    let mut hinfo: Option<(u64, Option<std::rc::Rc<Vec<(usize, usize)>>>)> = None;
     let trade_c: Vec<(usize, Vec<usize>)> = if opts.trade_p > 0.0 {
         (0..cur.len())
             .filter(|&i| mov_t[i] && gd.def_ix(tix[i]).fp[cur[i].rot.rem_euclid(4) as usize].cells.len() > 1)
@@ -1249,7 +1271,24 @@ pub fn anneal<'s>(
             }
         }
         let is_xm = xmv.is_some();
-        if let (Some(ru), false) = (&ruin, is_fm || is_tm || is_xm) {
+        // HELD_P: a swap for a worker the state's one exact run holds in one place gaining nothing
+        let mut hmv: Option<(usize, usize)> = None;
+        if !is_fm && !is_tm && !is_xm && opts.held_p > 0.0 && hrnd.random() < opts.held_p {
+            let k = state_key(&cur, &launch);
+            if hinfo.as_ref().map(|p| p.0) != Some(k) {
+                hinfo = Some((k, scorer.held_swaps(&cur, launch.as_ref()).map(std::rc::Rc::new)));
+            }
+            let cand: Vec<(usize, usize)> =
+                hinfo.as_ref().and_then(|p| p.1.clone()).map(|v| v.iter().copied().filter(|&(a, b)| a != b && mov_t[a] && mov_t[b]).collect()).unwrap_or_default();
+            if cand.is_empty() {
+                n_held[2] += 1;
+            } else {
+                n_held[0] += 1;
+                hmv = Some(*hrnd.choice(&cand));
+            }
+        }
+        let is_hm = hmv.is_some();
+        if let (Some(ru), false) = (&ruin, is_fm || is_tm || is_xm || is_hm) {
             let u = rnd.random();
             if u < ru.p() {
                 let lx = launch.as_ref().map(|l| l.x).unwrap_or((gx0 + wd / 2) as f64 * crate::decode::TILE);
@@ -1315,7 +1354,7 @@ pub fn anneal<'s>(
         } else if let Some(mv) = tmv {
             ai = mv[0].0;
             multi = Some(mv);
-        } else if let Some((a, b)) = xmv {
+        } else if let Some((a, b)) = xmv.or(hmv) {
             ai = a;
             sbi = Some(b);
         } else if (!broken.is_empty() || !weak.is_empty()) && rnd.random() < REPAIR_P {
@@ -1681,6 +1720,9 @@ pub fn anneal<'s>(
         if ok && is_xm {
             n_exit[1] += 1;
         }
+        if ok && is_hm {
+            n_held[1] += 1;
+        }
         if ok && is_rr {
             n_ruin[rr_kind + 1] += 1;
         }
@@ -1768,6 +1810,7 @@ pub fn anneal<'s>(
         path: n_path,
         trade: n_trade,
         exit: n_exit,
+        held: n_held,
         clock_at: n_clock,
         bests: bests.into_iter().chain(clean).collect(),
     }
@@ -1819,6 +1862,41 @@ mod tests {
             assert_eq!(a.bests.len(), b.bests.len());
             assert!(a.layout != l, "seed {seed}: the anneal moved nothing (the test proves little)");
             eprintln!("seed {seed}: score {}, path counters {:?} vs {:?}", a.score, a.path, b.path);
+        }
+    }
+
+    #[test]
+    fn held_p_default_is_the_const() {
+        assert_eq!(super::AnnealOpts::default().held_p, super::HELD_P);
+    }
+
+    /// The held move draws from its own stream: with a scorer that reports no held worker (the trait's default) an anneal
+    /// with held_p 0.3 walks exactly as with held_p 0, makes no held move and counts its draws as finding none.
+    #[test]
+    fn held_moves_without_a_held_worker_change_nothing() {
+        use super::{anneal, AnnealOpts};
+        use crate::geometry::{owned_tiles, town_from_save};
+        use crate::town::Town;
+        use crate::GameData;
+        let repo = |p: &str| std::fs::read_to_string(format!("{}/../../{}", env!("CARGO_MANIFEST_DIR"), p)).ok();
+        let (Some(g), Some(s)) = (repo("web/app/src/data/gamedata.json"), repo("data/fixtures/save-2dec-pre-harvest5.json")) else { return };
+        let gd = GameData::from_json_str(&g).unwrap();
+        let town = Town::from_json_str(&s).unwrap();
+        let tiles = owned_tiles(&town, &[]);
+        let l = town_from_save(&town, &[]);
+        let run = |held_p: f64, seed: u32| {
+            anneal(&gd, &l, &tiles, &l, &mut |_| Box::new(Toy), AnnealOpts { seed, iters: Some(400), held_p, ..Default::default() }, &mut |_| {})
+        };
+        for seed in [3, 11] {
+            let (a, b) = (run(0.0, seed), run(0.3, seed));
+            assert_eq!(a.held, [0, 0, 0]);
+            assert_eq!(b.held[..2], [0, 0], "seed {seed}: no held worker, no held move");
+            assert!(b.held[2] > 0, "seed {seed}: the move was never drawn (the test proves little)");
+            assert_eq!(a.iters, b.iters);
+            assert_eq!(a.layout, b.layout, "seed {seed}: the held draws moved the main stream");
+            assert_eq!(a.score, b.score);
+            assert_eq!(a.launch, b.launch);
+            assert!(a.layout != l, "seed {seed}: the anneal moved nothing (the test proves little)");
         }
     }
 
