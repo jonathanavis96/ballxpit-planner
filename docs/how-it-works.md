@@ -147,7 +147,8 @@ bounce and building hit as the game counted it, and the physics clock. The recor
 For a harvest the helper aims, with a fixed frame time and the aim written, there is one run, and it is the one the
 planner scored. The search therefore scores each layout once instead of averaging many shots. On the harvest of 4 Dec
 13:57 the forecast from the save before it matched the game exactly on wheat (153), wood (130) and stone (315); gold
-is the only part left to chance, because the game rolls each Gold Mine hit at random. See
+is the only part left to chance, because the game rolls each Gold Mine hit at random. In five live harvests of 8 Dec
+2026, at the fast harvest's 1/25 s frames, wood and stone matched the game to the unit every time. See
 [Measured results](../README.md#measured-results).
 
 Aiming by hand, a shot lands a little differently each time (about ±6 degrees), so the planner scores a spread of shots

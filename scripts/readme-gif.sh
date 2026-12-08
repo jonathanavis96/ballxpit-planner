@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The README's hero GIF from the replay frames web/app/scripts/readme-media.mjs records:
+# A GIF of the harvest replay, from the replay frames web/app/scripts/readme-media.mjs records (the README now shows a still):
 #   node web/app/scripts/readme-media.mjs --out /some/dir
 #   scripts/readme-gif.sh /some/dir/replay [docs/assets/replay.gif] [SPEED] [WIDTH]
 # Each frame is shown for as long as the page showed it (frames.json), sped up SPEED times (default 2), scaled to WIDTH

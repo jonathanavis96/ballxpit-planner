@@ -26,7 +26,7 @@ the game showed.
 The code is developed in a private repository and exported here, so a pull request is merged by hand into that source
 and comes back with the next export. It still goes through a normal pull request here first.
 
-1. Set up as in [Development](README.md#development) and run the tests for what you change:
+1. Set up as in [Building from source](README.md#building-from-source) and run the tests for what you change:
    - the engine: `cd engine-rs && cargo test --release`
    - the site: `cd web && npm test` (typecheck and app tests)
    - the helper: `python3 -m helper selftest`
