@@ -340,29 +340,70 @@ def _put_file(src, dst):
     shutil.copyfile(src, dst)
 
 
-def put_agent_files(work_dir):
-    """The agent's files written into work_dir\\bxp-agent; the folder used. When one there cannot be written (held or
-    blocked, e.g. by an antivirus) they go into a fresh folder beside it, still under work_dir, and the reason is
-    printed (the helper's log). PermissionError when none can be written."""
-    for i, name in enumerate(AGENT_DIRS):
-        d = os.path.join(work_dir, name)
+def _agent_places(work_dir):
+    """The folders the agent's files may go in, in order: bxp-agent and fresh ones beside it under work_dir, then
+    %LOCALAPPDATA%\\ballxpit-helper\\bxp-agent, then (None) a fresh folder under %TEMP%."""
+    for name in AGENT_DIRS:
+        yield os.path.join(work_dir, name)
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        yield os.path.join(local, "ballxpit-helper", "bxp-agent")
+    yield None
+
+
+def _state(path):
+    """"missing", "there" or "there, read-only": what a failed write found."""
+    try:
+        mode = os.stat(path).st_mode
+    except FileNotFoundError:
+        return "missing"
+    except OSError as e:
+        return f"unreadable (errno {e.errno})"
+    return "there" if mode & stat.S_IWRITE else "there, read-only"
+
+
+def put_agent_files(work_dir, notes=None):
+    """The agent's files written into the first of _agent_places that takes them; the folder used. One can be blocked
+    whatever is in it (a player, 8 December: PermissionError on BxpAgent.cs with the folder deleted and excluded in
+    Bitdefender, whose protected folders have their own list). Each refusal is printed (the helper's log) and added to
+    notes (the job log, so a bug report has it). The last OSError, its agent_notes set, when none takes them."""
+    notes = [] if notes is None else notes
+    last = None
+    for d in _agent_places(work_dir):
+        was, folder = {}, "not made"
         try:
+            if d is None:   # a fresh one; those of earlier starts go first, so they never pile up
+                for name in os.listdir(tempfile.gettempdir()):
+                    if name.startswith("ballxpit-agent-"):
+                        shutil.rmtree(os.path.join(tempfile.gettempdir(), name), ignore_errors=True)
+                d = tempfile.mkdtemp(prefix="ballxpit-agent-")
+            folder = _state(d)
+            was = {os.path.join(d, f): _state(os.path.join(d, f)) for f in AGENT_FILES}
             os.makedirs(d, exist_ok=True)
             for f in AGENT_FILES:
                 _put_file(os.path.join(AGENT_DIR, f), os.path.join(d, f))
+            if notes:
+                notes.append(f"agent files: written to {d}")
+                print(notes[-1], file=sys.stderr, flush=True)
             return d
-        except PermissionError as e:
-            if i == len(AGENT_DIRS) - 1:
-                raise
-            print(f"agent files: {d} cannot be written ({e}); using {AGENT_DIRS[i + 1]}", file=sys.stderr, flush=True)
+        except OSError as e:
+            last = e
+            path = e.filename or d or "a new folder under %TEMP%"
+            win = f", winerror {e.winerror}" if getattr(e, "winerror", None) else ""
+            notes.append(f"agent files: cannot write {path}: errno {e.errno}{win} ({e.strerror}); before, the file was "
+                         f"{was.get(path, 'not looked at')} and its folder {folder}")
+            print(notes[-1], file=sys.stderr, flush=True)
+    last.agent_notes = notes
+    raise last
 
 
 def connect_local(work_dir, max_secs=7200, idle_secs=120, ready_timeout=60):
     """The agent on THIS PC, for a helper that runs in the player's own desktop session (local mode on Windows: the
-    player auto-harvest, helper/autoharvest_player.py): the agent's files copied into work_dir\\bxp-agent (under
-    %USERPROFILE%), agent.ps1 started hidden (no scheduled task, no window), connected on 127.0.0.1. Returns
-    (Conn, token)."""
-    d = put_agent_files(work_dir)
+    player auto-harvest, helper/autoharvest_player.py): the agent's files copied into work_dir\\bxp-agent (or the next
+    folder that takes them, put_agent_files), agent.ps1 started hidden (no scheduled task, no window), connected on
+    127.0.0.1. Returns (Conn, token); conn.agent_notes says which folders refused the files."""
+    notes = []
+    d = put_agent_files(work_dir, notes)
     log = os.path.join(d, "agent.log")
     try:  # one old log kept: the log never grows without end
         if os.path.getsize(log) > 1_000_000:
@@ -389,7 +430,9 @@ def connect_local(work_dir, max_secs=7200, idle_secs=120, ready_timeout=60):
     try:
         while not os.path.exists(ready):
             if proc.poll() is not None or time.monotonic() - t0 > ready_timeout:
-                raise HostError(f"the agent did not start (see {log})")
+                err = HostError(f"the agent did not start (see {log})")
+                err.agent_notes = notes
+                raise err
             time.sleep(0.05)
         time.sleep(0.02)
         sock = socket.create_connection(("127.0.0.1", port), timeout=15)
@@ -406,6 +449,7 @@ def connect_local(work_dir, max_secs=7200, idle_secs=120, ready_timeout=60):
     sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     conn = Conn(sock.makefile("rb", buffering=0), sock.makefile("wb", buffering=0), proc)
     conn.sock = sock
+    conn.agent_notes = notes
     return conn, token
 
 
@@ -953,6 +997,7 @@ def local_agent_host():
     conn, token = connect_local(os.path.join(os.path.expanduser("~"), "ballxpit-helper"))
     h = AgentHost(None, "ballxpit-helper", conn=conn, token=token, monitor=None)
     h.player = True
+    h.agent_notes = getattr(conn, "agent_notes", [])
     return h
 
 

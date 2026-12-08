@@ -275,6 +275,19 @@ fn timeline_json(gd: &bxp_engine::gamedata::GameData, l: &[Bld], field: &hs::Fie
             };
             o["last"] = json!(name);
             if let Some(q) = pts.last() {
+                // where it went out (the bounds check that removed it, harvest.rs: below the launcher's line going down,
+                // or past the top, left or right line; the run does not say which test fired, so past two at once a wall
+                // is named): the last thing it bounced on can be elsewhere (8 Dec: four workers out through the right
+                // board wall read "after the floor"). "the floor" here is that line below the launcher
+                o["out"] = json!(if q[0] > p.right {
+                    "the right wall"
+                } else if q[0] < p.left {
+                    "the left wall"
+                } else if q[1] > p.top {
+                    "the top wall"
+                } else {
+                    "the floor"
+                });
                 o["exit"] = json!([q[0], q[1]]);
                 o["exit_tile"] = json!([(q[0] / tile).round(), (q[1] / tile).round()]);
             }

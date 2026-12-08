@@ -517,8 +517,8 @@ pub struct PocketRow {
     pub x: f64,
     pub deg: f64,
     pub legal: bool,
-    /// when the first worker reached top speed (-1: not within the scan's seconds), and when the last of the crew did
-    /// (-1: one never did)
+    /// when the first worker reached top speed (-1: not within the scan's seconds; WEDGE_LOST: it left the town out of
+    /// the wedge), and when the last of the crew did (-1: one never did, or was lost there)
     pub t100: f64,
     pub all: f64,
     /// the first worker's bounces and speed at the end
@@ -529,7 +529,7 @@ pub struct PocketRow {
     pub took: f64,
     /// the three shapes (layout index; < 0: a wall, harvest::BOTTOM the floor) the first worker bounced on most until t100
     pub top: Vec<(i32, u32)>,
-    /// each worker's time to top speed, in launch order (-1: never)
+    /// each worker's time to top speed, in launch order (-1: never; WEDGE_LOST: lost out of the wedge)
     pub each: Vec<f64>,
 }
 
@@ -588,7 +588,8 @@ pub fn wedge_times(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, se
 }
 
 /// When each of the first `n` workers of `launch` (its exact x and aim bits, its order) reaches top speed on l within
-/// `secs` seconds of the harvest's start (-1: not within them), in launch order.
+/// `secs` seconds of the harvest's start (-1: not within them; WEDGE_LOST: it left the town out of the wedge within
+/// them, mark_wedge_lost), in launch order.
 pub fn crew_t100(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, secs: f64, n: usize) -> Vec<f64> {
     use crate::harvest::{pack, run_full, RunScratch, MAX_SPEED};
     let gd = &*ctx.gd;
@@ -608,7 +609,7 @@ pub fn crew_t100(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, secs
     p.clock0 = secs;
     let mut sc = RunScratch::default();
     let mut ev: Vec<RunEvent> = Vec::new();
-    run_full(&p, full.x, full.aim[0], full.aim[1], 0, false, None, &mut sc, None, Some(&mut ev));
+    let r = run_full(&p, full.x, full.aim[0], full.aim[1], 0, false, None, &mut sc, None, Some(&mut ev));
     // (only within `secs`: the run flies on past them, the harvest's clock grows with what the crew takes, and every
     // worker is at top speed after some 465 bounces anywhere in the town; that is not the wedge)
     let mut t = vec![-1.0f64; nw];
@@ -617,7 +618,51 @@ pub fn crew_t100(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, secs
             t[e.1] = e.0;
         }
     }
+    mark_wedge_lost(&mut t, &ev, &r.ends, secs);
     t
+}
+
+/// A worker's time in crew_t100 / PocketRow when it left the town OUT OF THE WEDGE within the flight's seconds: never
+/// "at top speed" for the lock, whatever speed it had when it went (every check reads a time < 0 as not there).
+pub const WEDGE_LOST: f64 = -2.0;
+
+/// LOST OUT OF THE WEDGE (hutfloor, 8 Dec). The lock's scan and checks read one thing from a flight: when each worker
+/// first reaches top speed. A worker can reach it in the wedge and never come out: his 8 Dec proof pick at 1/172 s had
+/// the Wishing Well in the bottom-right corner, and the four workers launched at speed 7.80 were at top speed 0.54 s
+/// after their launch and out of the town 1.03 s after it. A bounce on the Well at the corner, moved on the game's
+/// 0.001, landed exactly on the right board wall's face (44.3 in f32); a ray that starts on a collider's face ignores
+/// that collider (Box2D RayCast / TestPoint, as harvest::wall_hit), so the next step went into the wall and the bounds
+/// check removed the worker. The game's code does the same. All 17 counted as "at top speed", so the lock held that
+/// launch. Here every worker of `t` (its time to top speed, -1: none) that reached top speed and that the run then
+/// removed within `secs` (`ends` < 0) without ever bouncing on, or taking from, a building it had not already hit
+/// while it sped up is marked WEDGE_LOST: it never left the wedge. (Buildings, not faces: a worker that left the wedge
+/// and came back onto the wedge building without touching another one would be marked too; in a town that does not
+/// happen.) A worker lost later, out in the town (a pierced tile on an edge), is not the wedge's loss and keeps its
+/// time; one removed before it reached top speed stays -1, which fails every check the same way.
+pub fn mark_wedge_lost(t: &mut [f64], ev: &[RunEvent], ends: &[f64], secs: f64) {
+    for w in 0..t.len() {
+        if t[w] < 0.0 || !ends.get(w).is_some_and(|e| *e < 0.0 && e.abs() <= secs) {
+            continue;
+        }
+        let cut = t[w];
+        let mut on: Vec<i32> = Vec::new();
+        let mut strayed = false;
+        // (bounces and takes only: a build-point event names the site that got the point, not a building it hit)
+        for e in ev.iter().filter(|e| e.1 == w && e.2 >= 0 && e.3 <= 1) {
+            if on.contains(&e.2) {
+                continue;
+            }
+            if e.0 <= cut {
+                on.push(e.2);
+            } else {
+                strayed = true;
+                break;
+            }
+        }
+        if !strayed {
+            t[w] = WEDGE_LOST;
+        }
+    }
 }
 
 /// WEDGE WALLS (zones::wedge_lock): the buildings the crew bounces on while it speeds up from `launch` (each worker until it
@@ -691,7 +736,7 @@ pub fn pocket_rows(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, xs
             let (ax, ay) = (crate::fdlibm::cos(crate::fdlibm::radians(d)), crate::fdlibm::sin(crate::fdlibm::radians(d)));
             let legal = fb.ok(gd, l, &Launch { x, aim: [ax, ay], order: None, staff: None });
             ev.clear();
-            run_full(&p, x, ax, ay, 0, false, None, &mut sc, None, Some(&mut ev));
+            let r = run_full(&p, x, ax, ay, 0, false, None, &mut sc, None, Some(&mut ev));
             let mut t100 = vec![-1.0f64; nw];
             let (mut nb, mut sp, mut bp, mut took) = (0u64, 0.0f64, 0.0f64, 0.0f64);
             let mut hits: BTreeMap<i32, u32> = BTreeMap::new();
@@ -715,6 +760,8 @@ pub fn pocket_rows(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch, xs
                     bp += a;
                 }
             }
+            // (a worker that never comes out of the wedge is not at top speed for the scan: mark_wedge_lost)
+            mark_wedge_lost(&mut t100, &ev, &r.ends, secs);
             let all = if t100.iter().all(|&t| t >= 0.0) { t100.iter().cloned().fold(0.0, f64::max) } else { -1.0 };
             let mut top: Vec<(i32, u32)> = hits.into_iter().collect();
             top.sort_by(|a, b| b.1.cmp(&a.1));
@@ -1978,20 +2025,26 @@ pub fn search(
             // WEDGE REPORT (8 Dec): the pick's own launch flown with its whole crew for WEDGE_REPORT_S seconds, so every
             // result says whether its launch is one of its wedge lock's and when the crew is at top speed (the page's and
             // the helper's log; -1: not within those seconds)
-            let each = crew_t100(&ctx, &best, &tiles, &full, WEDGE_REPORT_S, usize::MAX);
+            let mut each = crew_t100(&ctx, &best, &tiles, &full, WEDGE_REPORT_S, usize::MAX);
+            // the workers that never came out of the wedge (mark_wedge_lost), in launch order; in `each` they read -1
+            let lost: Vec<usize> = each.iter().enumerate().filter(|(_, t)| **t == WEDGE_LOST).map(|(w, _)| w).collect();
+            for w in &lost {
+                each[*w] = -1.0;
+            }
             let at = each.iter().filter(|t| **t >= 0.0).count();
             let all = if at == each.len() && at > 0 { each.iter().cloned().fold(0.0, f64::max) } else { -1.0 };
             let in_lock = pick_lock.as_ref().is_some_and(|k| k.allows(&full));
             let first = each.first().copied().unwrap_or(-1.0);
             log(format!(
-                "wedge: lock {}, the pick's launch {} one of its launches; first worker at top speed in {first:.2} s, {at} of {} within {WEDGE_REPORT_S} s (the last at {all:.2} s)",
+                "wedge: lock {}, the pick's launch {} one of its launches; first worker at top speed in {first:.2} s, {at} of {} within {WEDGE_REPORT_S} s (the last at {all:.2} s); {} lost out of the wedge (at top speed, then out of the town without touching another building)",
                 if pick_lock.is_some() { "on" } else { "off" },
                 if in_lock { "is" } else { "is not" },
-                each.len()
+                each.len(),
+                lost.len()
             ));
             out.insert(
                 "wedge".into(),
-                json!({"locked": pick_lock.is_some(), "launchLocked": in_lock, "limit": pick_lock.as_ref().map(|k| k.limit), "limitAll": pick_lock.as_ref().map(|k| k.limit_all), "first": first, "all": all, "crew": each.len(), "atTopSpeed": at, "each": each, "seconds": WEDGE_REPORT_S}),
+                json!({"locked": pick_lock.is_some(), "launchLocked": in_lock, "limit": pick_lock.as_ref().map(|k| k.limit), "limitAll": pick_lock.as_ref().map(|k| k.limit_all), "first": first, "all": all, "crew": each.len(), "atTopSpeed": at, "each": each, "seconds": WEDGE_REPORT_S, "lost": lost}),
             );
         }
         if so.staff_moves || full.staff.is_some() {
@@ -2332,6 +2385,70 @@ mod mix_tests {
         // a later harvest finds other stock (the tiles regrow and the idle harvesters work in between)
         let later = ctx_for(gd.clone(), town.clone(), &opts(Some(7200.0)));
         assert_ne!(web.tick_timers, later.tick_timers);
+    }
+
+    /// LOST OUT OF THE WEDGE (mark_wedge_lost): a worker the run removes before it ever bounces outside the wedge is not
+    /// "at top speed" for the lock. His 8 Dec town with the Wishing Well swapped into the bottom-right corner (39,0)
+    /// rotation 1 and the launch the lock's scan kept there (x 44.26875 at 87.2 degrees, 1/172 s): every worker reaches
+    /// top speed within a second of its launch, and the ones launched at the higher speed go out through the right board
+    /// wall half a second later. The flight now says so, the scan's row and the lock's times fail, and nothing else changes.
+    #[test]
+    fn a_wedge_that_loses_workers_is_no_wedge() {
+        let ev: Vec<RunEvent> = vec![
+            (0.1, 0, 7, 0, 50.0), (0.5, 0, 7, 0, 100.0), (0.6, 0, -1, 0, 100.0), (0.7, 0, 7, 0, 100.0), // 0: the wedge only, gone
+            (0.1, 1, 7, 0, 50.0), (0.5, 1, 7, 0, 100.0), (0.9, 1, 9, 1, 3.0),                           // 1: took from 9 after, gone
+            (0.2, 2, 7, 0, 100.0),                                                                      // 2: stays
+            (0.3, 3, 7, 0, 20.0), (0.4, 3, 8, 0, 30.0),                                                 // 3: never at top speed, gone
+            (0.5, 4, 7, 0, 100.0),                                                                      // 4: gone after the flight's seconds
+            (0.5, 5, 7, 0, 100.0), (0.8, 5, 9, 0, 100.0),                                               // 5: bounced on 9 after, gone
+            (0.5, 6, 7, 0, 100.0), (0.6, 6, 12, 2, 1.0), (0.7, 6, 7, 0, 100.0),                         // 6: its bounce gave site 12 a point, gone
+        ];
+        let mut t = vec![0.5, 0.5, 0.2, -1.0, 0.5, 0.5, 0.5];
+        mark_wedge_lost(&mut t, &ev, &[-1.0, -3.0, 80.0, -2.0, -9.0, -2.0, -2.0], 5.0);
+        assert_eq!(t, vec![WEDGE_LOST, 0.5, 0.2, -1.0, 0.5, 0.5, WEDGE_LOST]);
+
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let gp = root.join("web/app/src/data/gamedata.json");
+        let sp = root.join("data/fixtures/harvests/n-20261208-0457/before.json");
+        if !gp.exists() || !sp.exists() {
+            return;
+        }
+        let gd = Arc::new(GameData::from_json_str(&std::fs::read_to_string(gp).unwrap()).unwrap());
+        let town = Arc::new(Town::from_json_str(&std::fs::read_to_string(sp).unwrap()).unwrap());
+        let mut so = ScoreOpts::from_json(&json!({"aim": "scripted", "frameDt": 0.005813952535390854, "goal": "build"})).unwrap();
+        so.launch = town.last_harvest.clone();
+        so.save_launch = town.last_harvest.clone();
+        let ctx = ctx_for(gd.clone(), town.clone(), &so);
+        let tiles = crate::geometry::owned_tiles(&town, &[]);
+        let mut l = crate::geometry::town_from_save(&town, &[]);
+        let one = |b: &Bld| crate::geometry::cells_of(&gd, b).len() == 1;
+        let w = l.iter().position(|b| one(b) && crate::harvest::HULLS.iter().any(|(t, _)| *t == b.ty)).expect("the Wishing Well");
+        let j = l.iter().position(|b| one(b) && (b.x, b.y) == (39, 0)).expect("a one-cell building in the corner");
+        let (wx, wy) = (l[w].x, l[w].y);
+        (l[w].x, l[w].y, l[w].rot) = (39, 0, 1);
+        (l[j].x, l[j].y) = (wx, wy);
+        assert!(is_valid(&gd, &l, &tiles));
+        let (x, deg) = (39.0 * 1.125 + 7.0 * 0.05 * 1.125, 20.0 + 48.0 * 1.4);
+        let ln = Launch { x, aim: [crate::fdlibm::cos(crate::fdlibm::radians(deg)), crate::fdlibm::sin(crate::fdlibm::radians(deg))], order: ctx.launch.order.clone(), staff: None };
+        let each = crew_t100(&ctx, &l, &tiles, &ln, 20.0, usize::MAX);
+        let lost: Vec<usize> = (0..each.len()).filter(|&k| each[k] == WEDGE_LOST).collect();
+        eprintln!("corner wedge: {} workers, lost out of the wedge {lost:?}, times {each:?}", each.len());
+        // (a knife edge: one f32 step landing exactly on the wall's face. If a later change to the physics or the frame
+        // time moves it, find the launch again with `bxp pocketscan` rather than suspect this check)
+        assert!(!lost.is_empty(), "the corner launch loses workers out of the wedge (a knife-edge repro: see the comment): {each:?}");
+        assert!(each.iter().all(|t| *t == WEDGE_LOST || (0.0..=20.0).contains(t)), "everyone else is at top speed: {each:?}");
+        // the lock's readings all fail on it: the crew's times, the whole-crew scan row, and a lone first worker that is lost
+        assert_eq!(wedge_times(&ctx, &l, &tiles, &ln, 20.0).1, -1.0);
+        let row = &pocket_rows(&ctx, &l, &tiles, &ln, &[x], &[deg], 20.0, usize::MAX)[0];
+        assert!(row.all < 0.0 && row.each == each, "{:?}", row.each);
+        assert_eq!(lost[0], 0, "the first worker is one of them, so the first-worker scan sees it: {lost:?}");
+        assert_eq!(first_t100(&ctx, &l, &tiles, &ln, 6.0), WEDGE_LOST);
+        assert_eq!(pocket_rows(&ctx, &l, &tiles, &ln, &[x], &[deg], 6.0, 1)[0].t100, WEDGE_LOST);
+        // and the search's start on this town takes a wedge that keeps its whole crew
+        let (l2, ln2, k, _) = crate::zones::lock_any(&ctx, &crate::geometry::town_from_save(&town, &[]), &tiles, &ctx.launch).expect("this town has a wedge to lock");
+        let e2 = crew_t100(&ctx, &l2, &tiles, &ln2, 20.0, usize::MAX);
+        eprintln!("the lock on this town: {}", k.what);
+        assert!(e2.iter().all(|t| *t >= 0.0), "the lock {} loses nobody: {e2:?}", k.what);
     }
 
     /// The current layout's re-tuned launch (layout.py known_plans' "current (save), re-tuned launch"): a launch the game

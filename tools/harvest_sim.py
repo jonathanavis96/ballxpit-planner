@@ -828,7 +828,8 @@ def pocket_spans(log, nw, box=POCKET_BOX):
 def raycast_pack(P, alive, x, y, dx, dy, dist):
     """One ray cast in the town: (t, nx, ny, shape) or None."""
     h = _dda(P, alive, x, y, dx, dy, dist)
-    if not y < P.bottom_top and dy < 0:
+    # (from exactly on the floor's face the floor does not stop the ray: engine-rs harvest.rs raycast_pack, Box2D)
+    if y > P.bottom_top and dy < 0:
         tb = (P.bottom_top - y) / dy
         if tb <= dist and (h is None or tb < h[0]):
             return tb, 0.0, 1.0, BOTTOM

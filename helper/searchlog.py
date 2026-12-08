@@ -30,13 +30,17 @@ def _num(v):
 
 def _wedge(r):
     """A result's wedge report from the engine (layout::search "wedge"), short: the wedge lock on, the pick's launch one of
-    its launches, the first worker and the whole crew at top speed (seconds; -1: not within the 20 s flown)."""
+    its launches, the first worker and the whole crew at top speed (seconds; -1: not within the 20 s flown), and how many
+    workers never came out of the wedge ("lost", when the engine says: layout::mark_wedge_lost)."""
     w = r.get("wedge")
     if not isinstance(w, dict):
         return None
     le = r.get("launchExact") or {}
-    return {"locked": w.get("locked"), "in": w.get("launchLocked"), "first": _num2(w.get("first")), "all": _num2(w.get("all")),
-            "at": w.get("atTopSpeed"), "crew": w.get("crew"), "x": _num3(le.get("x_world")), "deg": _num(le.get("angle_deg"))}
+    out = {"locked": w.get("locked"), "in": w.get("launchLocked"), "first": _num2(w.get("first")), "all": _num2(w.get("all")),
+           "at": w.get("atTopSpeed"), "crew": w.get("crew"), "x": _num3(le.get("x_world")), "deg": _num(le.get("angle_deg"))}
+    if isinstance(w.get("lost"), list):
+        out["lost"] = len(w["lost"])
+    return out
 
 
 def _num2(v):

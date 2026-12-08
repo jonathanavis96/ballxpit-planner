@@ -1768,10 +1768,61 @@ class PauseTests(Base):
         self.assertEqual(d, os.path.join(work, "bxp-agent-2"))
         self.assertEqual(sorted(os.listdir(d)), sorted(agent.AGENT_FILES))
         self.assertIn("Permission denied", said.getvalue())
-        with unittest.mock.patch.object(agent.shutil, "copyfile", side_effect=PermissionError(13, "Permission denied")), \
-                contextlib.redirect_stderr(io.StringIO()):
-            with self.assertRaises(PermissionError):
-                agent.put_agent_files(work)
+        local, temp = os.path.join(self.tmp, "localappdata"), os.path.join(self.tmp, "temp")
+        os.makedirs(temp)
+
+        def blocked(*allowed):   # an antivirus: BxpAgent.cs refused everywhere but under these folders
+            def copy(src, dst):
+                if not dst.startswith(allowed):
+                    raise PermissionError(13, "Permission denied", dst)
+                return real(src, dst)
+            return unittest.mock.patch.object(agent.shutil, "copyfile", copy)
+        env = unittest.mock.patch.dict(os.environ, {"LOCALAPPDATA": local})
+        tmpdir = unittest.mock.patch.object(agent.tempfile, "tempdir", temp)
+        with env, tmpdir, contextlib.redirect_stderr(io.StringIO()):
+            notes = []
+            with open(os.path.join(first, "BxpAgent.cs"), "w") as f:   # an old copy there, as on the player's PC
+                f.write("old")
+            with blocked(local + os.sep):
+                d = agent.put_agent_files(work, notes)
+            self.assertEqual(d, os.path.join(local, "ballxpit-helper", "bxp-agent"))
+            self.assertEqual(len(notes), 4, notes)   # the three folders under work_dir, then the one used
+            self.assertIn("errno 13", notes[0])
+            self.assertIn(os.path.join(first, "BxpAgent.cs"), notes[0])
+            self.assertIn("before, the file was there and its folder there", notes[0])
+            with blocked(temp + os.sep):
+                d = agent.put_agent_files(work, [])
+            self.assertTrue(d.startswith(os.path.join(temp, "ballxpit-agent-")), d)
+            self.assertEqual(sorted(os.listdir(d)), sorted(agent.AGENT_FILES))
+            with blocked(temp + os.sep):
+                again = agent.put_agent_files(work, [])
+            self.assertEqual(os.listdir(temp), [os.path.basename(again)], "an earlier start's folder is removed")
+            with blocked(os.path.join(self.tmp, "nowhere")):
+                with self.assertRaises(PermissionError) as failed:
+                    agent.put_agent_files(work)
+            self.assertEqual(len(failed.exception.agent_notes), 5)
+
+    def test_a_cursor_that_cannot_be_parked_does_not_fail_the_apply(self):
+        """The move after Continue is only tidiness: the save is written by then."""
+        from . import pause
+        real = self.fake.desktop_steps
+
+        def steps(s, timeout=300):
+            if s == [["move", *pause.game_park(), 0]]:
+                raise RuntimeError("outside the game window")
+            return real(s, timeout)
+        self.fake.desktop_steps = steps
+        j = self.apply()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertTrue(any("cursor was not moved" in ln for ln in j["log"]))
+
+    def test_the_park_point_is_inside_every_window_shape(self):
+        """A point outside the game window refuses the whole step list: 5:4 is the narrowest common shape."""
+        import game_view as gv
+        from . import pause
+        for w, h in ((1280, 1024), (1600, 1200), (1920, 1200), (1920, 1080), (2560, 1440), (3440, 1440)):
+            view = gv.make_view(w, h)
+            self.assertTrue(view.inside(*view.to_native(*pause.game_park())), f"{w} x {h}")
 
     def test_harvest_mode_left_open_goes_to_the_town_first(self):
         """A game left in harvest mode (a dry run stopped at its aim): one Esc back to the town, a look that confirms the

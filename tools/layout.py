@@ -3342,7 +3342,8 @@ def timeline_text(name, tl):
                      f"({tl['lost_secs']:.0f} of {tl['worker_secs']:.0f} worker-seconds):")
         for w in sorted(gone, key=lambda w: w["t_end"]):
             ch = (w.get("char") or "?")[1:]
-            lines.append(f"    {ch} at {w['t_end']:.1f} s, after {w.get('last', '?')}")
+            out = f"out through {w['out']}, " if w.get("out") else ""  # (where it went out; 'last' is its last bounce)
+            lines.append(f"    {ch} at {w['t_end']:.1f} s, {out}after {w.get('last', '?')}")
     else:
         lines.append("  every worker stayed in the town until the clock ended")
     return "\n".join(lines)

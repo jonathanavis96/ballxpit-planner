@@ -2995,7 +2995,9 @@ pub fn run_full(
                     let mut t_in = 0.0f64;
                     let mut axis = 0;
                     let mut first = true;
-                    let skipb = y < bt;
+                    // (an origin exactly on the floor's face counts as inside it, as on a board wall's (wall_hit): Box2D's
+                    // RayCast finds no entry face from a point on the face (numerator 0) and TestPoint calls it inside)
+                    let skipb = y <= bt;
                     // Physics2DSettings.m_QueriesStartInColliders = false: the ray ignores, for its whole length, the
                     // building its origin is inside (after a pierce, or the skin at a concave corner), not just the start
                     // cell (audit #1); a circle does this through tt >= 0
@@ -4806,7 +4808,7 @@ pub fn raycast_pack(p: &Pack, alive: &[u8], x: f64, y: f64, dx: f64, dy: f64, di
             }
         }
     }
-    if y.partial_cmp(&p.bottom_top) != Some(std::cmp::Ordering::Less) && dy < 0.0 {
+    if y.partial_cmp(&p.bottom_top) == Some(std::cmp::Ordering::Greater) && dy < 0.0 {
         let tb = (p.bottom_top - y) / dy;
         if tb <= dist && h.map(|h| tb < h.0).unwrap_or(true) {
             return Some((tb, 0.0, 1.0, BOTTOM));
@@ -5822,6 +5824,44 @@ mod tests {
         // from outside both, down onto the Exorcist's own cell (20, 9): its top face, as before
         let h = raycast_pack(&p, &alive, 22.2, 11.2, 0.8, -0.6, 5.0).expect("a hit");
         assert_eq!((h.3, h.1, h.2), (exorcist, 0.0, 1.0), "{h:?}");
+    }
+
+    /// A ray that starts exactly on the floor's face going down passes the floor, as one that starts on a board wall's
+    /// face passes the wall (wall_hit): the floor is a box (the scene's BottomCollider), Box2D's polygon RayCast finds no
+    /// entry face from a point on a face (numerator 0) and TestPoint calls the point inside, and the game runs with
+    /// "queries start in colliders" off. From above the face the floor stops the ray as before.
+    #[test]
+    fn a_ray_from_the_floors_face_going_down_passes_the_floor() {
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let read = |f: &str| std::fs::read_to_string(repo.join(f)).unwrap();
+        let gd = GameData::from_json_str(&read("web/app/src/data/gamedata.json")).unwrap();
+        let town = Town::from_json_str(&read("data/fixtures/harvests/n-20261208-0457/before.json")).unwrap();
+        let l = crate::geometry::town_from_save(&town, &[]);
+        let tiles = crate::geometry::owned_tiles(&town, &[]);
+        let field = Field::new(&gd, &l, &tiles, &town, None, &FieldOpts { staff: Some(Default::default()), exact_f32: true, ..Default::default() });
+        let crew = crew_from_save(&town, &[], None);
+        let p = pack(&field, &crew, None, 0.0, 1.0);
+        let alive = alive_of(&p);
+        assert_eq!(p.bottom_top, BOTTOM_Y);
+        // a column where nothing but the floor is below a point 0.3 above it
+        let x = (0..40)
+            .map(|c| c as f64 * 1.125)
+            .find(|&x| matches!(raycast_pack(&p, &alive, x, BOTTOM_Y + 0.3, 0.0, -1.0, 5.0), Some((t, _, _, BOTTOM)) if (t - 0.3).abs() < 1e-12))
+            .expect("a column with the bare floor below");
+        let h = raycast_pack(&p, &alive, x, BOTTOM_Y + 0.3, 0.0, -1.0, 5.0).unwrap();
+        assert_eq!((h.1, h.2, h.3), (0.0, 1.0, BOTTOM), "{h:?}");
+        // the smallest step above the face: still the floor, at that distance
+        let above = f64::from_bits(BOTTOM_Y.to_bits() - 1); // (BOTTOM_Y is negative: one bit less is one step up)
+        assert!(above > BOTTOM_Y);
+        assert!(matches!(raycast_pack(&p, &alive, x, above, 0.0, -1.0, 5.0), Some((_, _, _, BOTTOM))));
+        // exactly on the face, going down: the floor does not stop it
+        let on = raycast_pack(&p, &alive, x, BOTTOM_Y, 0.0, -1.0, 5.0);
+        assert!(!matches!(on, Some((_, _, _, BOTTOM))), "{on:?}");
+        let on = raycast_pack(&p, &alive, x, BOTTOM_Y, 0.6, -0.8, 5.0);
+        assert!(!matches!(on, Some((_, _, _, BOTTOM))), "{on:?}");
+        // and going up from the face it never did
+        let up = raycast_pack(&p, &alive, x, BOTTOM_Y, 0.0, 1.0, 0.2);
+        assert!(!matches!(up, Some((_, _, _, BOTTOM))), "{up:?}");
     }
 
     #[test]

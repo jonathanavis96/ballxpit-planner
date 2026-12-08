@@ -573,7 +573,7 @@ def game_park():
     """Where the cursor rests for a look at the town: the cliffs right of the lift, below the town (the pit is never
     built on). It used to rest at (2000, 400), over the town's right side, where a plot for sale or a building opens a
     card and can take the Esc (a player, 8 December)."""
-    return (2200, 1050)
+    return (2150, 1050)   # x 2150: a 5:4 window shows only up to 2180 (a point outside the window refuses the steps)
 
 
 if __name__ == "__main__":

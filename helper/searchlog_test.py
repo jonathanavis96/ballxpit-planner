@@ -79,6 +79,9 @@ class OneCappedFile(unittest.TestCase):
         self.assertEqual(e["seeds"][0]["wedge"], short)
         self.assertEqual(e["pick"]["wedge"], short)
         self.assertIsNone(e["seeds"][1]["wedge"])
+        # an engine that says who never came out of the wedge: their count is kept
+        self.assertEqual(searchlog._wedge({"wedge": dict(wedge, lost=[0, 5, 6, 11])})["lost"], 4)
+        self.assertEqual(searchlog._wedge({"wedge": dict(wedge, lost=[])})["lost"], 0)
 
 
 if __name__ == "__main__":

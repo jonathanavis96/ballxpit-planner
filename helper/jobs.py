@@ -783,7 +783,11 @@ class Game:
             return self._ends_running(job, fn, self)
         try:
             host = start()
+            for note in getattr(host, "agent_notes", ()):
+                job.log(note)
         except Exception as e:
+            for note in getattr(e, "agent_notes", ()):
+                job.log(note)
             job.log(f"the screen agent did not start ({type(e).__name__}: {e}); going on without it (it reads a "
                     "2560 x 1440 game window only)")
             return self._ends_running(job, fn, self)
@@ -971,7 +975,10 @@ class Game:
         job.ok("click Continue", f"clicked at {res.get('click')}; menu gone after {res['gone_after']} s")
         # the cursor is still where Continue was, over the town once it loads (a boulder's card, 8 December)
         from . import pause
-        h.desktop_steps([["move", *pause.game_park(), 0]])
+        try:   # only a tidy cursor: it never fails a job whose save is written
+            h.desktop_steps([["move", *pause.game_park(), 0]])
+        except Exception as e:
+            job.log(f"the cursor was not moved off the town ({type(e).__name__}: {e})")
         # Player.log is new each launch: it shows the save loading, and any error while reading meta1.yankai
         if fast:  # react the moment the game logs the load (it used to be a fixed 20 s wait)
             found, text, waited = h.wait_text(logp, "OnSaveLoaded", self.cfg["confirm_wait"],
