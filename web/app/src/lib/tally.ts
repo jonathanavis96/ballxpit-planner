@@ -1,4 +1,6 @@
+import type { Evaluation } from '../engine';
 import type { Replay } from './replay';
+import { townOf } from './format';
 
 /** The hourly figures the counter above a replay rolls up, with the resource each one follows. */
 export const TALLY_RATES: [metric: string, res: string, label: string][] = [
@@ -31,4 +33,16 @@ export function tallyShare(rep: Replay, got: Record<string, number>, t: number, 
   }
   const share = all > 0 ? have / all : t / rep.duration;
   return Math.max(0, Math.min(1, share));
+}
+
+/** How the headline difference of the town value splits: the build points' part (`v_bp`, which only counts while the
+ *  build sites are being built) and everything else. Null when the town value is not an economy value, or when neither
+ *  side has build points worth a line (under 1 gold eq. an hour). */
+export function gainSplit(ev: Pick<Evaluation, 'econ' | 'score' | 'save'>): { bp: number; rest: number; d: number } | null {
+  if (!ev.econ) return null;
+  const bp = (r: Evaluation['score']) => r.metrics.find((m) => m.key === 'v_bp')?.points ?? 0;
+  const now = bp(ev.save), will = bp(ev.score);
+  if (Math.max(now, will) < 1) return null;
+  const d = townOf(ev.score) - townOf(ev.save);
+  return { bp: will - now, rest: d - (will - now), d };
 }

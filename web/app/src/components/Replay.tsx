@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/ho
 import type { AimMode, AimViewResult, BuildingView, Evaluation, Layout, MapInfo, PlannedBuilding, ScoreOpts, Town } from '../engine';
 import { num1, score, signedScore, townOf } from '../lib/format';
 import { aimLine, bpOutOf, evaluateOnce, ReplayCursor, sitesNeed, type Replay, type ReplayFrame } from '../lib/replay';
-import { TALLY_RATES, tallyShare } from '../lib/tally';
+import { gainSplit, TALLY_RATES, tallyShare } from '../lib/tally';
 import { bbox, farPoint, viewBox, WORKER_COLOURS, type AimGuide, type Layers } from '../lib/scene';
 import { drawMoving, fitOf, type MapFrame } from '../lib/introDraw';
 import { aimMode, launchWritten, chooseAim, reducedMotion, selected, view } from '../state';
@@ -41,6 +41,8 @@ export function HarvestTally({ ev, before, after, settled, action }: {
   const was = townOf(ev.save), will = townOf(ev.score), d = will - was;
   const fn = share(before), fx = share(after);
   const done = fn >= 1 && fx >= 1;
+  const split = gainSplit(ev);
+  const splitText = split ? `Of the ${signedScore(split.d)}: ${signedScore(split.bp)} from build points (only while the sites are being built), ${signedScore(split.rest)} from resources.` : '';
   const a = new Map(ev.score.metrics.map((m) => [m.key, Number(m.value)])), b = new Map(ev.save.metrics.map((m) => [m.key, Number(m.value)]));
   const unit = ev.econ ? 'gold eq. an hour' : 'points';
   const rows = TALLY_RATES.filter(([k]) => a.has(k) && (Math.abs(a.get(k)!) >= 0.05 || Math.abs(b.get(k) ?? 0) >= 0.05));
@@ -48,7 +50,7 @@ export function HarvestTally({ ev, before, after, settled, action }: {
   const at = (v: number, f: number, fmt: (x: number) => string) => fmt(f >= 1 ? v : v * f);
   return (
     <div class={`tally${done ? ' is-done' : ''}`} role="group" aria-label="What the town makes an hour, now and with the new layout">
-      <p class="visually-hidden">{`Now ${score(was)}, with the new layout ${score(will)} ${unit} (${signedScore(d)}).`}</p>
+      <p class="visually-hidden">{`Now ${score(was)}, with the new layout ${score(will)} ${unit} (${signedScore(d)}).${done && split ? ` ${splitText}` : ''}`}</p>
       <div class="tally-main" aria-hidden="true">
         <span class="tally-cap">{ev.econ ? 'Town value an hour' : 'Layout score'}</span>
         <div class="tally-side is-now">
@@ -67,6 +69,7 @@ export function HarvestTally({ ev, before, after, settled, action }: {
         <span class={`tally-delta ${d >= 0 ? 'is-up' : 'is-down'}`}>{signedScore(d)}<small> {ev.econ ? 'gold eq.' : ''}</small></span>
       </div>
       {action && done ? <div class="tally-action">{action}</div> : null}
+      {split && done ? <p class="tally-split" aria-hidden="true">{splitText}</p> : null}
       {rows.length ? (
         <ul class="tally-res" aria-label="Each resource an hour, now and with the new layout">
           {rows.map(([k, res, label]) => {

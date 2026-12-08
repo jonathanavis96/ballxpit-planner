@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Replay } from './replay';
-import { tallyShare } from './tally';
+import { gainSplit, tallyShare } from './tally';
+import { signedScore } from './format';
 
 // one harvest of 10 s: 4 wheat at 2 s and 4 more at 6 s, 3 coins at 5 s, 2 build points at 8 s; no wood
 const rep = {
@@ -31,5 +32,29 @@ describe('the counter above a replay', () => {
 
   it('never goes past the whole figure', () => {
     expect(tallyShare(rep, { kWheat: 9 }, 9, 'kWheat')).toBe(1);
+  });
+});
+
+describe('the split of the town value difference', () => {
+  const side = (total: number, bp?: number) => ({ total, metrics: bp === undefined ? [] : [{ key: 'v_bp', points: bp }] });
+  const ev = (a: ReturnType<typeof side>, b: ReturnType<typeof side>, econ = true) => ({ econ, score: a, save: b }) as never;
+
+  it('splits the 8 Dec search into build points and the rest', () => {
+    const s = gainSplit(ev(side(467405.5, 157525.1), side(302597.7, 10)))!;
+    expect(s.bp).toBeCloseTo(157515.1, 1);
+    expect(s.rest).toBeCloseTo(7292.7, 1);
+    expect(s.bp + s.rest).toBeCloseTo(s.d, 6);
+    expect(`${signedScore(s.bp)} ${signedScore(s.rest)}`).toContain('157,515');
+  });
+
+  it('shows a negative part with its sign', () => {
+    const s = gainSplit(ev(side(1000, 600), side(1100, 100)))!;
+    expect(s.rest).toBe(-600);
+  });
+
+  it('is null without build points or without an economy value', () => {
+    expect(gainSplit(ev(side(10), side(5)))).toBeNull();
+    expect(gainSplit(ev(side(10, 0.5), side(5, 0.2)))).toBeNull();
+    expect(gainSplit(ev(side(10, 500), side(5, 1), false))).toBeNull();
   });
 });

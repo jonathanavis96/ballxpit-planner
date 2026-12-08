@@ -1604,6 +1604,7 @@ span.guide-tag { font: 600 var(--t-xs) / 1 var(--f-label); color: var(--gold-2);
 .tally-delta.is-up { color: var(--ok); background: rgba(149, 212, 127, 0.1); }
 .tally-delta.is-down { color: var(--bad); background: rgba(255, 111, 94, 0.1); }
 .tally.is-done .tally-delta { opacity: 1; transform: none; }
+.tally-split { flex: 1 0 100%; margin: 0; font-size: var(--t-s); color: var(--bone-2); font-variant-numeric: tabular-nums; }
 .tally-res { flex: 1 0 100%; display: flex; flex-wrap: wrap; gap: 4px var(--s4); margin: 0; padding: 0; list-style: none; font-size: var(--t-s); color: var(--bone-2); }
 .tally-res li { display: flex; align-items: center; gap: 4px; font-variant-numeric: tabular-nums; }
 .tally-res .was { color: var(--bone-3); min-width: 3.2ch; text-align: right; }
