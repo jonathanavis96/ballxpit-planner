@@ -60,6 +60,8 @@ class AgentApplyTests(AgentBase, st.ApplyTests):
 class AgentPauseTests(AgentBase, st.PauseTests):
     """Every pause-menu test, through the agent (looks again instead of fixed waits)."""
 
+    test_a_blocked_game_reader_is_said_in_the_result = None   # about the agent failing to start: here it is the host
+
     def test_click_that_does_not_take_is_not_repeated(self):
         """The Return to Main Menu click does not take (the pause menu stays): looked at again for pause.SETTLE_S,
         never clicked again, then the step stops; the game is not closed."""

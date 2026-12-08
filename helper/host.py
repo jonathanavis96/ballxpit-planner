@@ -11,6 +11,7 @@ Paths are the host's own: Windows paths for RemoteHost and native Windows Python
 """
 import base64
 import hashlib
+import io
 import json
 import ntpath
 import os
@@ -94,6 +95,7 @@ public class BxpDesk {
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, UIntPtr e);
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
@@ -227,7 +229,10 @@ foreach ($s in $cfg.steps) {
     if ($p.X -ne $v.Left + [int]$s[1] -or $p.Y -ne $v.Top + [int]$s[2]) { $stopped = "cursor-moved $($p.X - $v.Left) $($p.Y - $v.Top)"; break }
     [BxpDesk]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 80; [BxpDesk]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
     Start-Sleep -Milliseconds ([int]$s[3]) }
-  elseif ($op -eq 'key') { KEv $s[1] $false; Start-Sleep -Milliseconds ([int]$s[2]); KEv $s[1] $true; Start-Sleep -Milliseconds 80 }
+  elseif ($op -eq 'key') {
+    $gw = BxpWin  # a key goes to the window in front: only the game's (a player may have just clicked in the browser)
+    if (-not $gw -or [BxpDesk]::GetForegroundWindow() -ne $gw.h) { $stopped = 'game-not-in-front'; break }
+    KEv $s[1] $false; Start-Sleep -Milliseconds ([int]$s[2]); KEv $s[1] $true; Start-Sleep -Milliseconds 80 }
   elseif ($op -eq 'wheel') { [void][BxpDesk]::SetCursorPos($v.Left + [int]$s[1], $v.Top + [int]$s[2]); Start-Sleep -Milliseconds 30
     [BxpDesk]::mouse_event(0x800, 0, 0, [BitConverter]::ToUInt32([BitConverter]::GetBytes([int]$s[3]), 0), [UIntPtr]::Zero); Start-Sleep -Milliseconds ([int]$s[4]) }
   elseif ($op -eq 'wait') { Start-Sleep -Milliseconds ([int]$s[1]) }
@@ -247,7 +252,7 @@ $p = New-Object BxpDesk+POINT; [void][BxpDesk]::GetCursorPos([ref]$p)
 $on = $false; $win = $null
 if ($w) { $win = @($w.x, $w.y, $w.w, $w.ht)
   $on = ($w.x -ge $v.Left -and $w.y -ge $v.Top -and ($w.x + $w.w) -le ($v.Left + 2560) -and ($w.y + $w.ht) -le ($v.Top + 1509)) }
-@{ running = (BxpRunning); window = $win; on_game_monitor = $on; cursor = @(($p.X - $v.Left), ($p.Y - $v.Top)) } | ConvertTo-Json -Compress
+@{ running = (BxpRunning); origin = @($v.Left, $v.Top); window = $win; on_game_monitor = $on; cursor = @(($p.X - $v.Left), ($p.Y - $v.Top)) } | ConvertTo-Json -Compress
 """
 
 PS_CLICK = r"""
@@ -377,6 +382,47 @@ class Host:
         """Run harvest-job steps (PS_STEPS) in one desktop task. Returns {log, stopped, cursor, shots: {name: png}}."""
         raise NotImplementedError
 
+    def _in_window(self, steps, run):
+        """For a player's own PC (LocalHost): run(steps) with the steps made for the game window wherever it is. PS_STEPS reads and clicks game-monitor
+        pixels (2560 x 1509 from the desktop's corner), where a canonical point is itself only with the window at
+        (0, 69, 2560, 1440). A player's own 2560 x 1440 or 1920 x 1080 screen (the job agent not started: a player,
+        8 December) is elsewhere in that grab: the points are mapped into the window and the pictures cut to it and
+        stamped, as the job agent's are (tools/game_view.py)."""
+        if not any(st and st[0] in POINTER_OPS + ("shot",) for st in steps):
+            return run(steps)
+        try:
+            s = self.window_state()
+        except HostError:
+            return run(steps)
+        win = s.get("window")
+        if not win or not s.get("on_game_monitor"):
+            return run(steps)
+        ox, oy = s.get("origin") or (0, 0)
+        x, y, w, h = win[0] - ox, win[1] - oy, win[2], win[3]
+        if (x, y, w, h) == (0, 69, 2560, 1440):
+            return run(steps)
+        try:
+            from PIL import Image
+            from .agent import AgentHost, _gv
+            gv = _gv()
+        except ImportError:  # no screen reading here: nothing looks at the pictures
+            return run(steps)
+        view = gv.make_view(w, h)
+        if view.refuse():  # too small or too tall to be read: as before, nothing of it is recognised
+            return run(steps)
+        mapped = AgentHost._native_steps(steps, view)
+        for st in mapped:
+            if st[0] in POINTER_OPS:
+                st[1], st[2] = st[1] + x, st[2] + y
+        res = run(mapped)
+        for name, png in res["shots"].items():
+            out = io.BytesIO()
+            Image.open(io.BytesIO(png)).crop((x, y, x + w, y + h)).save(out, "PNG", compress_level=1)
+            res["shots"][name] = gv.stamp(out.getvalue(), view)
+        if res.get("cursor"):
+            res["cursor"] = list(view.from_native(res["cursor"][0] - x, res["cursor"][1] - y))
+        return res
+
     def window_state(self):
         """{running, window: [x, y, w, h] desktop pixels or None, on_game_monitor, cursor} (PS_WINDOW)."""
         out = self.run_desktop_ps(PS_WINDOW, timeout=60)
@@ -387,6 +433,8 @@ class Host:
         shots = res.get("shots") or []
         res["shots"] = {n: read(n) for n in ([shots] if isinstance(shots, str) else shots)}
         remove()
+        if res.get("stopped") == "game-not-in-front":
+            raise HostError("the game is not in front (another window has the keyboard): no key pressed")
         return res
 
     # --- one-call state for /api/status
@@ -651,6 +699,9 @@ class LocalHost(NativeFiles, Host):
         return self.run_desktop_ps(_sub(PS_CLICK, x=int(x), y=int(y)), timeout=60).strip()
 
     def desktop_steps(self, steps, timeout=300):
+        return self._in_window(steps, lambda s: self._monitor_steps(s, timeout))
+
+    def _monitor_steps(self, steps, timeout):
         d = os.path.join(self.scratch(), "steps")
         check_steps(steps)
         cfg = {"steps": [[str(v) for v in st] for st in steps], "dir": self.to_win(d)}

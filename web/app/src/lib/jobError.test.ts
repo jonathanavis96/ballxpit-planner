@@ -50,6 +50,21 @@ describe('jobError', () => {
   });
 });
 
+describe('a screen the helper does not know', () => {
+  const failed = (detail: string) => jobError({ id: 'j', kind: 'buy', status: 'failed',
+    steps: [{ name: 'save through the pause menu', ok: false, detail }], log: [], result: {} } as never)!;
+  it('is not recognised, not the main menu (a player\'s Buy job, 8 December)', () => {
+    const e = failed("the game shows a screen this step does not know (it reads 'unknown': not the town, harvest mode, "
+      + 'the pause menu or the main menu); no key pressed');
+    expect(e.line).toBe('The game showed a screen the helper does not recognise. Nothing was changed: your save is as it was. '
+      + 'If a game menu is open, close it (its X button), then try again with the game in front.');
+  });
+  it('says main menu only when the step read it', () => {
+    expect(failed('the main menu is showing: press Continue').what).toBe('The game was at its main menu');
+    expect(failed('still not at the main menu after [None]; stopped').what).not.toBe('The game was at its main menu');
+  });
+});
+
 describe('helperError', () => {
   it('a request error in plain words', () => {
     const e = helperError('game PC: aim_write: AimStop: someone moved the mouse');

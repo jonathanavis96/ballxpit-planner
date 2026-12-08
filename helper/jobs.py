@@ -425,6 +425,15 @@ def buy_steps_json(steps):
     return out
 
 
+def reader_blocked(error):
+    """What the player is told when the screen agent (the game reader, C# built by PowerShell) cannot start: seen with
+    an antivirus blocking its files (a player, 8 December). The folder is the player's own, in full."""
+    folder = os.path.join(os.path.expanduser("~"), "ballxpit-helper")
+    what = ("Your antivirus blocked the helper's game reader" if isinstance(error, PermissionError)
+            else "The helper's game reader did not start (your antivirus may have blocked it)")
+    return f"{what}: add the folder {folder} to its exceptions, restart the helper"
+
+
 def _local_agent():
     from .agent import local_agent_host
     return local_agent_host()
@@ -788,8 +797,11 @@ class Game:
         except Exception as e:
             for note in getattr(e, "agent_notes", ()):
                 job.log(note)
-            job.log(f"the screen agent did not start ({type(e).__name__}: {e}); going on without it (it reads a "
-                    "2560 x 1440 game window only)")
+            job.log(f"the screen agent did not start ({type(e).__name__}: {e}); going on without it (no memory reads, "
+                    "no exact aim)")
+            if self.host.mode == "local":
+                job.result["game_reader"] = reader_blocked(e)  # the site says it with the result
+                job.log(job.result["game_reader"])
             return self._ends_running(job, fn, self)
         g2 = Game(self.cfg, host, sleep=self.sleep, jobs_dir=self.jobs_dir)
         g2.backup_dir = self.backup_dir

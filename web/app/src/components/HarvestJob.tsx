@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import type { Helper, Job } from '../helper/client';
 import { actualOf, fmtPct, fmtSecs, forecastVsActual, jobSeconds, laterOf, notFromHarvest, oneRun, recordingOf, replayOf } from '../lib/harvestJob';
 import { helperStatus } from '../state';
+import { HELPER_ANTIVIRUS_URL } from '../lib/links';
 import { currentWords, stepWords } from '../lib/jobWords';
 import { HandsOff } from './HandsOff';
 import { ErrorLine } from './ErrorLine';
@@ -93,6 +94,7 @@ export function HarvestJob({ h, job, loaded, title }: { h: Helper | null; job: J
         {job.status !== 'running' && total != null ? <span class="muted"> in {fmtSecs(total)}</span> : null}</h3>
       <HandsOff job={job} mock={h?.mock} />
       {failed ? <ErrorLine h={h} job={job} /> : null}
+      {job.status !== 'running' && job.result?.game_reader ? <p class="error" role="alert">{job.result.game_reader}. <a href={HELPER_ANTIVIRUS_URL} target="_blank" rel="noreferrer">How to allow it</a></p> : null}
       {rows.length ? (
         <>
           <h3>Forecast against what came in</h3>

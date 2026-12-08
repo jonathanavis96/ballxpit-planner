@@ -108,6 +108,8 @@ export interface Job {
   id: string; kind: 'apply' | 'restore' | 'harvest' | 'now' | 'buy'; status: 'running' | 'done' | 'failed'; steps: JobStep[]; log: string[];
   result?: {
     backup?: string; moved?: unknown[]; written?: boolean; restored?: string; pre_restore_backup?: string;
+    /** the screen agent did not start (an antivirus, usually): what the player is told, with the folder to allow */
+    game_reader?: string;
     /** the job replaced at least one save file (a restore that failed part way included) */
     save_changed?: boolean; restored_files?: string[];
     /** harvest: the simulator's forecast from the save before the launch, at the launch the game recorded */

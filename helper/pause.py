@@ -305,6 +305,29 @@ def _second_esc(game, job, cfg, png, esc, keep):
     return h.desktop_steps(esc + [["shot", "pause0", "jpg"]])
 
 
+def close_build_menu(game, job, step, png, keep=_keep):
+    """The town's Build menu is open (a player's Buy job, 8 December): click its X, told by the X and the Economy tab
+    (harvest_aim.build_close), and look until the lit town shows. No key. Returns that frame; fails the step otherwise."""
+    ha = _ha()
+    x, y = ha.screen_state(png)[1]["build_close"]
+    job.log(f"{step}: the Build menu is open; closing it with its X")
+    steps = [["click", x, y, 600], ["move", *game_park(), 100]]
+    t = None
+    while True:
+        now = game.host.desktop_steps(steps + [["shot", "build-closed", "jpg"]])["shots"].get("build-closed")
+        t = time.monotonic() if t is None else t   # from the click: a slow host still gets its second look
+        st = ha.screen_state(now)[0] if now else "unknown"
+        if (st == "town" and _lit(now)) or time.monotonic() - t >= SETTLE_S:
+            break
+        steps = [["wait", 250]]   # still closing: look again, never a second click
+    if keep and now:
+        keep(job, "build-closed", now)
+    if st != "town" or not _lit(now):
+        job.fail(step, f"the Build menu did not close to the town (the screen reads {st!r}); no key pressed. Close it "
+                       "in the game (its X) and try again. Frame build-closed kept")
+    return now
+
+
 RUN_CHECK_S = 0.5   # seconds between the two memory reads that tell a running game (its clock moved) from a paused one
 
 
@@ -465,6 +488,9 @@ def to_main_menu(game, job, step, keep=_keep):
         r = {"shots": {"pause0": look}}
     else:
         st0 = ha.screen_state(look)[0] if look else "unknown"
+        if st0 == "build":
+            close_build_menu(game, job, step, look, keep)
+            st0 = "town"
         if st0 in ("harvest", "harvest-moved"):  # left open by a job that stopped (3 Dec 05:09, 05:18, 19:51)
             job.log("pause menu: harvest mode is open; Esc once to go back to the town first")
             r = h.desktop_steps([["key", "ESCAPE", 900], ["shot", "pause-town", "jpg"]])

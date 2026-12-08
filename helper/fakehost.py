@@ -209,7 +209,7 @@ class FakeHost(NativeFiles, Host):
 
     # --- the harvest job: a pretend game screen, built from the real frames in data/fixtures/harvest
     FRAMES = {"town": "hvB.jpg", "harvest": "aim127.png", "running": "launchedF.jpg", "dialog": "sum2.jpg",
-              "entering": "battle1957.jpg",
+              "entering": "battle1957.jpg", "build": "build_menu.jpg",
               "dialog-short": "sum1844.jpg",
               "town-done": "after.jpg", "menu": "cont4.jpg", "away": "notice.jpg", "unlock": "hv18.jpg",
               "unknown": "base1.jpg", "battle": "battle1957.jpg", "pause": "hvB.jpg", "pause-unknown": "hvB.jpg",
@@ -225,6 +225,7 @@ class FakeHost(NativeFiles, Host):
     # "covered": a black box over the menu's title, where the helper's panel showed in the capture of job
     # 20261204-154913 (x 885-1672, y 28-203 of the 2560x1440 window; y + 69 here), down past the title
     PANEL_BOX = (885, 97, 1672, 300)
+    BUILD_X = (65, 229)        # the Build menu's X (build_menu.jpg, a player's frame of 8 December)
     CONFIRM_YES = (1097, 862)  # the confirm after Return to Main Menu (live frame of 2 Dec 19:28)
 
     def pause_frame(self, seed):
@@ -535,7 +536,11 @@ class FakeHost(NativeFiles, Host):
                 self.cursor = (_pt(st[1]), _pt(st[2]))
                 cool = self.COOLS.get(self.screen)
                 on_cool = cool and abs(self.cursor[0] - cool[0]) < 50 and abs(self.cursor[1] - cool[1]) < 25
-                if self.screen == "pause" and abs(self.cursor[0] - self.PAUSE_CLICK[0]) < 40 \
+                if self.screen == "build" and abs(self.cursor[0] - self.BUILD_X[0]) < 30 \
+                        and abs(self.cursor[1] - self.BUILD_X[1]) < 30:
+                    if not getattr(self, "build_stuck", False):
+                        self.screen = "town"
+                elif self.screen == "pause" and abs(self.cursor[0] - self.PAUSE_CLICK[0]) < 40 \
                         and abs(self.cursor[1] - self.PAUSE_CLICK[1]) < 25:
                     if self.pause_flow != "stuck":
                         self.screen = "pause-confirm"  # "Are you sure you want to return to the main menu?" Yes / No

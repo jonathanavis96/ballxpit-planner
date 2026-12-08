@@ -90,6 +90,11 @@ SIDEBAR_BOX = (95, 595, 185, 690)            # the Rearrange (4 arrows) sidebar 
 HARVEST_BUTTON = (137, 1085)                 # the scythe sidebar icon: opens harvest mode (5th icon, 220 px pitch)
 HARVEST_BUTTON_BOX = (95, 1040, 185, 1135)
 DIALOG_SEARCH = (850, 500, 1710, 1320)       # where a "Cool" button can be
+# The town's Build menu: its X and the Economy tab above it, both hung top left (a player's Buy job, 8 December). The
+# job closes it with that X; both templates must match, lit, so no other screen is clicked.
+BUILD_CLOSE_BOX = (12, 176, 118, 282)         # data/ref/build_close.png
+BUILD_TAB_BOX = (212, 88, 410, 140)           # data/ref/build_tab.png
+BUILD_BRIGHT_MIN = 90       # 95th percentile grey of each: the X 108, the tab 145; dimmed under a notice about 45
 GAME_WINDOW = (0, 69, 2560, 1440)           # the game window inside the monitor shot (x, y, w, h): the menu rows
 MENU_KEEP = (1040, 740, 1520, 1290)          # the menu rows, kept in the sparse fixtures
 COOL_BOX_SUM2 = (1222, 1112, 1334, 1172)     # the word "Cool" on the summary button in sum2 (the template)
@@ -1091,6 +1096,16 @@ def _box_ncc(g, box, ref, slack=0):
     return match_template(g, ref, (max(0, x0 - slack), max(0, y0 - slack), x1 + slack, y1 + slack))[0]
 
 
+def build_close(g, slack=0):
+    """The Build menu's X as a point of the panels, or None: the X and the Economy tab, each where it hangs and lit."""
+    for name, box in (("build_close", BUILD_CLOSE_BOX), ("build_tab", BUILD_TAB_BOX)):
+        if _box_ncc(g, box, ref_image(f"{name}.png"), slack) < 0.8 \
+                or float(np.percentile(crop(g, box), 95)) < BUILD_BRIGHT_MIN:
+            return None
+    x0, y0, x1, y1 = BUILD_CLOSE_BOX
+    return (x0 + x1) // 2, (y0 + y1) // 2
+
+
 def dialog_kind(img):
     """Which known notice is on top: ("unlock" | "away" | "summary" | None, info). info["click"] is the centre of
     that notice's Cool button and info["how"] says how it was told: "title" (its title is on top) or "button" (the
@@ -1149,8 +1164,8 @@ def menu_check(a, opts=None):
 
 def screen_state(img):
     """'harvest' (harvest mode, camera as calibrated), 'harvest-moved' (harvest mode, camera moved), 'dialog' (a
-    Cool button), 'town' (town view with the sidebar), 'menu' (the main menu), or 'unknown'. Returns
-    (state, details)."""
+    Cool button), 'town' (town view with the sidebar), 'menu' (the main menu), 'build' (the town's Build menu;
+    details["build_close"] is its X), or 'unknown'. Returns (state, details)."""
     f = frame(img)  # decoded once; find_cool and dialog_kind read its panels, camera_check its picture
     if f.view is not None:
         own = gv.View(f.view.w, f.view.h)
@@ -1225,6 +1240,10 @@ def _screen_state(f):
         return "town", det
     if menu_check(f)[0]:
         return "menu", det
+    close = build_close(g, slack)
+    if close:
+        det["build_close"] = ui_point(f, close)
+        return "build", det
     return "unknown", det
 
 

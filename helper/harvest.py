@@ -785,7 +785,7 @@ def _run(game, job, plan, o):
         if pause.ready():
             png, st, det, _ = shot(game, job, "before-save", [["move", *pause.game_park(), PARK_MS]], "jpg")
             png, st, det = close_notices(game, job, png, st, det, o, "harvest mode")
-            if st == "town":
+            if st in ("town", "build"):  # the pause-menu step closes an open Build menu first
                 job.doing("save")
                 data = pause.to_main_menu(game, job, "save through the pause menu")
                 game.step_continue(job)
@@ -803,8 +803,11 @@ def _run(game, job, plan, o):
     _aim_reader(game, job, o, px_x)
     # 3. harvest mode (closing any known notice first: While You Were Gone, a character unlock, a harvest summary)
     town = memcheck.town_of(s0["root"])   # every click from here: the game in the expected state, showing this town
-    _mem_arm(game, job, memcheck.START, town, "the town")
     png, st, det, _ = shot(game, job, "start", [["move", *pause.game_park(), PARK_MS]], "jpg")
+    if st == "build":   # closed before the memory check is armed: with the menu open the game is not in a town state
+        png = pause.close_build_menu(game, job, "harvest mode", png, keep)
+        st, det = ha.screen_state(png)
+    _mem_arm(game, job, memcheck.START, town, "the town")
     # just loaded: the town fades in, its Harvest button lit last; looked at again until TOWN_FADE_S after the load
     # (step_continue waits only town_settle), never clicked meanwhile
     while (t_loaded is not None and time.monotonic() - t_loaded < TOWN_FADE_S

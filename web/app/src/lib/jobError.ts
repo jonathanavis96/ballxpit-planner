@@ -27,7 +27,11 @@ const KNOWN: [RegExp, string, string][] = [
     'The mouse or keyboard was used while the helper was working', 'Leave the mouse and keyboard alone until it finishes, then try again.'],
   [/not in front|GameNotFront|another window/i, 'The game window was not in front', 'Bring the game to the front, then try again.'],
   [/Harvest button is dimmed|no harvest is available/i, 'No harvest is ready in the game yet', 'Wait until the Harvest button lights up, then try again.'],
-  [/main menu is showing|the main menu/i, 'The game was at its main menu', 'Press Continue in the game, then try again.'],
+  // before the main menu: the helper's words for a screen it does not know name the main menu too
+  [/screen this step does not know|unknown screen|not one the pause-menu step knows|Build menu did not close/i,
+    'The game showed a screen the helper does not recognise',
+    'If a game menu is open, close it (its X button), then try again with the game in front.'],
+  [/main menu is showing|screen reads 'menu'/i, 'The game was at its main menu', 'Press Continue in the game, then try again.'],
   [/dialog is open|Cool button/i, 'A message was open in the game', 'Close it in the game, then try again.'],
   [/preview dots|preview check|preview line/i, 'The helper could not check the aim line on the screen', RETRY],
   [/camera model|camera moved|view is not one|pit's rim|zoomed in too far/i, 'The helper did not recognise the game\'s camera view', RETRY],

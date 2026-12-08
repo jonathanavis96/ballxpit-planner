@@ -681,6 +681,17 @@ class HarvestTests(Base):
         self.assertEqual(steptimes.load(), {})
         self.assertNotIn("step_secs", j["result"])
 
+    def test_a_build_menu_left_open_is_closed_before_the_harvest(self):
+        self.harvest(dry_run=True)
+        self.fake.events.clear()
+        self.fake.screen = "build"
+        j = self.harvest(dry_run=True)
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertNotIn("quit", self.fake.events)
+        clicks = [e[2:4] for e in self.fake.events if isinstance(e, tuple) and e[:2] == ("step", "click")]
+        self.assertLess(max(abs(a - b) for a, b in zip(clicks[0], FakeHost.BUILD_X)), 3, clicks)
+        self.assertTrue(any("closing it with its X" in ln for ln in j["log"]))
+
     def test_red_launch_refused_before_any_write(self):
         """A launch the game would draw red (the first hit a face looking straight down right at the launcher) is
         refused at step 1b, before the job quits the game or writes the save: 3 Dec 09:27 a red launch was refused only
@@ -1929,6 +1940,83 @@ class PauseTests(Base):
         for w, h in ((1280, 1024), (1600, 1200), (1920, 1200), (1920, 1080), (2560, 1440), (3440, 1440)):
             view = gv.make_view(w, h)
             self.assertTrue(view.inside(*view.to_native(*pause.game_park())), f"{w} x {h}")
+
+    def test_without_the_agent_a_players_window_is_read(self):
+        """A player (8 December), the job agent blocked: a 2560 x 1440 window at the top of the screen read as unknown,
+        since the plain host's pictures expect it 69 px down. Mapped into the window: the town reads, clicks land in it."""
+        import harvest_aim as ha
+        from PIL import Image
+        from .host import Host
+        town = Image.open(os.path.join(ROOT, "data", "fixtures", "harvest", FakeHost.FRAMES["town"])).convert("RGB")
+        town = town.crop((0, 69, 2560, 1509))  # the maintainer's capture: the game window alone
+        for w, h, park, button in ((2560, 1440, (2200, 981), (137, 1016)), (1920, 1080, (1650, 736), (103, 762))):
+            grab = Image.new("RGB", (2560, 1509))
+            grab.paste(town.resize((w, h), Image.LANCZOS), (0, 0))
+            buf = io.BytesIO()
+            grab.save(buf, "PNG", compress_level=1)
+            self.assertNotEqual(ha.screen_state(buf.getvalue())[0], "town", "the grab as it is does not read")
+            ran = []
+
+            class Plain(Host):
+                def window_state(self):
+                    return {"window": [0, 0, w, h], "on_game_monitor": True, "origin": [0, 0]}
+
+            def run(steps):
+                ran.extend(steps)
+                return {"shots": {"s": buf.getvalue()}, "cursor": list(park)}
+            res = Plain.__new__(Plain)._in_window([["click", *ha.HARVEST_BUTTON, 0], ["move", 2200, 1050, 0],
+                                                   ["shot", "s"]], run)
+            self.assertEqual(ha.screen_state(res["shots"]["s"])[0], "town", f"{w} x {h}")
+            self.assertLessEqual(max(abs(a - b) for a, b in zip(ran[0][1:3], button)), 1, ran[0])
+            self.assertEqual(tuple(ran[1][1:3]), park)
+            self.assertLessEqual(max(abs(a - b) for a, b in zip(res["cursor"], (2200, 1050))), 1)
+
+    def test_a_key_only_goes_to_the_game_in_front(self):
+        """Without the agent's guard, PowerShell checks the front window before every key; a stop is said and raised."""
+        from . import host
+        key = host.PS_STEPS[host.PS_STEPS.index("$op -eq 'key'"):]
+        self.assertLess(key.index("GetForegroundWindow() -ne $gw.h"), key.index("KEv $s[1] $false"))
+        h = host.Host.__new__(host.Host)
+        with self.assertRaisesRegex(host.HostError, "not in front"):
+            h._steps_result('{"stopped": "game-not-in-front", "shots": []}', None, lambda: None)
+
+    def test_a_blocked_game_reader_is_said_in_the_result(self):
+        def blocked():
+            raise PermissionError(13, "Permission denied", "BxpAgent.cs")
+        self.game.local_agent = blocked
+        self.game.host.mode = "local"  # a player's own PC
+        job = self.game.start("harvest", lambda job: self.game.on_screen(job, lambda g: None, remote=True), {})
+        for _ in range(500):
+            j = self.game.job(job.id)
+            if j["status"] != "running":
+                break
+            time.sleep(0.01)
+        said = j["result"]["game_reader"]
+        self.assertIn("Your antivirus blocked the helper's game reader: add the folder", said)
+        self.assertIn(os.path.join(os.path.expanduser("~"), "ballxpit-helper"), said)
+
+    def test_build_menu_is_closed_with_its_x_before_the_esc(self):
+        """A player's Buy job (8 December), their frame: the Build menu was open and the step stopped. It is closed with
+        its X, then the pause-menu save goes on as usual."""
+        self.fake.screen = "build"
+        j = self.apply()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        clicks = [e[2:4] for e in self.fake.events if isinstance(e, tuple) and e[:2] == ("step", "click")]
+        self.assertEqual(len(clicks), 3, clicks)   # the X, Return to Main Menu, Yes
+        self.assertLess(max(abs(a - b) for a, b in zip(clicks[0], FakeHost.BUILD_X)), 3)
+        ev = [e if isinstance(e, str) else tuple(e[:3]) for e in self.fake.events]
+        self.assertLess(next(i for i, e in enumerate(ev) if e[:2] == ("step", "click")),
+                        ev.index(("step", "key", "ESCAPE")), "no key while the Build menu is open")
+
+    def test_build_menu_that_stays_open_stops(self):
+        self.fake.screen, self.fake.build_stuck = "build", True
+        j = self.apply()
+        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "save through the pause menu"))
+        self.assertIn("Build menu did not close", j["steps"][-1]["detail"])
+        self.assertEqual(len(self.keys()), 0)
+        clicks = [e for e in self.fake.events if isinstance(e, tuple) and e[:2] == ("step", "click")]
+        self.assertEqual(len(clicks), 1, "its X once, never again")
+        self.assert_untouched()
 
     def test_harvest_mode_left_open_goes_to_the_town_first(self):
         """A game left in harvest mode (a dry run stopped at its aim): one Esc back to the town, a look that confirms the
