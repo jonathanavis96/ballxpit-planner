@@ -507,7 +507,8 @@ export function AimPanel({ aim, compare, town, compareTown }: {
             <li><b>Aim {a.landmark.angle_deg.toFixed(1)}°</b> so the preview line first touches {a.landmark.target.replace(/ #\d+/g, '')}.</li>
             <li><b>Room for error:</b> {fmtWindow(a.landmark.window_deg)}</li>
           </ol>
-          <SensitivityChart offset={a.offset_value} spread={a.spread_value} />
+          {/* hand aim only: the helper fires exactly, so no aim-spread runs are shown for it (9 Dec) */}
+          {mode === 'human' ? <SensitivityChart offset={a.offset_value} spread={a.spread_value} /> : null}
         </>
       ) : null}
       <p class="hint">What the town makes, in gold equivalents an hour. By hand allows for your aim being a few degrees off.</p>

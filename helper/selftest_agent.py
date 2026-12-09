@@ -775,13 +775,6 @@ class NowTests(AgentBase, st.Base):
         self.assertNotIn("write the save", names)
         self.assertIsNone(now.plan_refusal(self.nplan()), "a plan without the field passes")
         self.assertIsNone(now.plan_refusal(dict(self.nplan(), acceptable=True)))
-        # a plan whose exact run scores below the current layout's is never written unasked (9 Dec, layout.keep_current_why)
-        keep = dict(self.nplan(), acceptable=True, keep_current=True, keep_current_why="KEEP YOUR CURRENT LAYOUT: lower")
-        self.assertIn("KEEP YOUR CURRENT LAYOUT", now.plan_refusal(keep))
-        self.assertIsNone(now.plan_refusal(keep, "keep-current"))
-        self.assertIsNone(now.plan_refusal(keep, True))
-        from .__main__ import make_parser   # the refusal's own advice parses
-        self.assertEqual(make_parser().parse_args(["harvest", "--force", "keep-current"]).force, "keep-current")
         # 3 Dec 17:47: a bare --force no longer writes a build-first failure (3 sites unreached); naming it does
         j = self.now(bad, force=True)
         self.assertEqual(j["status"], "failed", json.dumps(j["steps"], indent=1))

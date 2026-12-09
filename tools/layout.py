@@ -600,6 +600,11 @@ def exact_aim():
     return bool(ONE_RUN.get("on") and ONE_RUN.get("written", True))
 
 
+def helper_exact():
+    """The helper aims (scripted) and scores one exact run: nothing is sampled, in the scores or the reports."""
+    return exact_aim() and aim_mode() == "scripted"
+
+
 def score_runs():
     """Simulated harvests per evaluation of the score: harvest_runs (12) launches spread by the human aim (+-6
     degrees), scripted_runs (8) by the helper's measured error in scripted aim (engine-rs's +-0.05 degrees, x exact; it was
@@ -634,7 +639,8 @@ class checking:
 
     def __enter__(self):
         self.saved = CONF["opts"]
-        CONF["opts"] = {**self.saved, "check_runs": CHECK_RUNS}
+        if not helper_exact():  # helper aim: no check of several runs, ever (9 Dec)
+            CONF["opts"] = {**self.saved, "check_runs": CHECK_RUNS}
 
     def __exit__(self, *exc):
         CONF["opts"] = self.saved
@@ -2706,8 +2712,8 @@ def aim_far_point(L, tiles, launch, bmask, player_y, first_pt=None, step=0.01):
 def aim_report(L, tiles, launch, build_all=False):
     """Markdown: the exact launch (for the helper), the landmark instruction (for a person) and the sensitivity."""
     text, data = aim_landmark(L, tiles, launch, build_all)
-    off, spread = aim_sensitivity(L, tiles, launch, build_all)
-    v0 = dict(off)[0]
+    off, spread = ([], []) if helper_exact() else aim_sensitivity(L, tiles, launch, build_all)
+    v0 = dict(off).get(0)
     lines = ["", "## Aim", "",
              f"Exact launch (scripted, for the helper): x {launch[0]:.4f} world units, angle "
              f"{fdlibm.degrees(fdlibm.atan2(launch[1][1], launch[1][0])):.3f} degrees, aim vector "
@@ -2719,20 +2725,25 @@ def aim_report(L, tiles, launch, build_all=False):
                  f"error of 1 tile turns the aim {fp['deg_per_tile']:.2f} degrees there and "
                  f"{fp['first_deg_per_tile']:.2f} at the first-hit point ({fp['first_dist_tiles']:.1f} tiles); 10 "
                  f"pixels (at {fp['px_per_tile']:g} px per tile): {fp['deg_per_10px']:.2f} against "
-                 f"{fp['first_deg_per_10px']:.2f} degrees.", ""] if (fp := data.get("far")) and fp["first_dist_tiles"] is not None else []) + [
+                 f"{fp['first_deg_per_10px']:.2f} degrees.", ""] if (fp := data.get("far")) and fp["first_dist_tiles"] is not None else []) + ([] if helper_exact() else [
              "| aim off by (degrees) | " + " | ".join(f"{d:+d}" for d, _ in off) + " |",
              "|---|" + "---|" * len(off),
              "| value of one harvest (gold equivalents) | " + " | ".join(f"{v:.0f}" for _, v in off) + " |",
              "| share of the exact aim | " + " | ".join(f"{v / v0:.0%}" if v0 else "-" for _, v in off) + " |", "",
              "| human spread, uniform +- (degrees; x +- half a tile) | " + " | ".join(f"{w}" for w, _ in spread) + " |",
              "|---|" + "---|" * len(spread),
-             "| mean value of one harvest | " + " | ".join(f"{v:.0f}" for _, v in spread) + " |"]
+             "| mean value of one harvest | " + " | ".join(f"{v:.0f}" for _, v in spread) + " |"])
     return "\n".join(lines) + "\n", {"landmark": data, "text": text, "offset_value": off, "spread_value": spread}
 
 
-def summary_md(base, best, tiles, launch, steps, launch_best=None, aim_md=""):
+def summary_md(base, best, tiles, launch, steps, launch_best=None, aim_md="", as_saved=None):
     launch_best = launch_best or launch
-    s0, c, _ = total_score(base, tiles, base, launch)
+    searched = CONF["opts"]
+    CONF["opts"] = {**searched, **(as_saved or {})}  # the current layout as the save staffs and aims it (exact_row's)
+    try:
+        s0, c, _ = total_score(base, tiles, base, launch)
+    finally:
+        CONF["opts"] = searched
     s1, p, p2 = total_score(best, tiles, base, launch_best)
     out = ["| objective | current | proposed |" + (" proposed + planned |" if p2 else ""),
            "|---|---|---|" + ("---|" if p2 else "")]
@@ -2740,7 +2751,9 @@ def summary_md(base, best, tiles, launch, steps, launch_best=None, aim_md=""):
         out.append(f"| {lab} | {c['metrics'].get(k, '')} | {p['metrics'].get(k, '')} |"
                    + (f" {p2['metrics'].get(k, '')} |" if p2 else ""))
     out.append(f"| Buildings moved | 0 | {len(moved(best, base))} |" + (" |" if p2 else ""))
-    if sim_mode():
+    if helper_exact():
+        out.append(f"| Launch | {launch_info(launch)} | {launch_info(launch_best)} |" + (" |" if p2 else ""))
+    elif sim_mode():
         for mode in ("human", "scripted"):
             hc = [harvest_check(base, tiles, launch, mode=mode), harvest_check(best, tiles, launch_best, mode=mode)]
             if p2:
@@ -2755,7 +2768,7 @@ def summary_md(base, best, tiles, launch, steps, launch_best=None, aim_md=""):
         out.append(f"| Launch | {launch_info(launch)} | {launch_info(launch_best)} |" + (" |" if p2 else ""))
     out.append(f"| Score (gold equivalents per hour, tools/layout.py), {aim_mode()} aim: the one searched | {s0:.1f} | "
                f"{s1:.1f} |" + (" |" if p2 else ""))
-    if sim_mode():
+    if sim_mode() and not helper_exact():
         for mode in ("human", "scripted"):
             with aim_as(mode):
                 t0, t1 = total_score(base, tiles, base, launch)[0], total_score(best, tiles, base, launch_best)[0]
@@ -3053,7 +3066,8 @@ def tile_rows(L, r1):
                 hs.append(f"{hb.name} #{hb.id} (scaffold, {fw:.0%} of it built a harvest)")
         b = L[t]
         hit = hv["hit"][t] if hv is not None and "hit" in hv else None
-        txt = f"{b.name} #{b.id}: " + (f"{bn:.1f} bounces" + (f" (hit in {hit:.0%} of harvests)" if hit is not None
+        txt = f"{b.name} #{b.id}: " + (f"{bn:.0f} bounces" if helper_exact() and bn is not None else
+                                       f"{bn:.1f} bounces" + (f" (hit in {hit:.0%} of harvests)" if hit is not None
                                                              and hit < 1 else "") if bn is not None else
                                        ("reached" if r1["reached"] >> t & 1 else "not reached"))
         if hs:
@@ -3062,7 +3076,7 @@ def tile_rows(L, r1):
             txt += ", in NO harvester's range"
         elif any(src[k][1] in ("ws", "house") and bm[src[k][0]]["harv"][0] == res and bm[src[k][0]]["harv"][3] > 0
                  for k, _ in r1["active"]):
-            txt += ", in no harvester's range but in the bounce path (bounced reliably)"
+            txt += ", in no harvester's range but in the bounce path" + ("" if helper_exact() else " (bounced reliably)")
         else:
             txt += ", no harvester of its kind in the town"
         if share > 0:
@@ -3098,7 +3112,12 @@ def tile_shortfall(rows):
         hs = sorted({h for r in inr for h in r["harvesters"]})
         name = dead[0]["name"] if len({r["name"] for r in dead}) == 1 else RES_WORD[res] + " tiles"
         need = HARVESTER_HINT[res]
-        txt = (f"{RES_WORD[res]}: {len(rr)} tiles, {len(inr)} in range of " + (" + ".join(hs) or "no harvester")
+        if helper_exact():  # one run: a tile is bounced or it is not, no shares of harvests
+            txt = (f"{RES_WORD[res]}: {len(rr)} tiles, {len(inr)} in range of " + (" + ".join(hs) or "no harvester")
+                   + f", {len(bp)} bounced; {len(dead)} out of range and not bounced enough: "
+                   + ", ".join(f"{r['name']} #{r['id']} at ({r['x']},{r['y']})" for r in dead))
+        else:
+            txt = (f"{RES_WORD[res]}: {len(rr)} tiles, {len(inr)} in range of " + (" + ".join(hs) or "no harvester")
                + f", {len(bp)} bounced reliably; this search found no spot for {len(dead)} ("
                + ", ".join(f"{r['name']} #{r['id']} at ({r['x']},{r['y']}), hit in {r['hit']:.0%}" if r.get("hit")
                            is not None else f"{r['name']} #{r['id']} at ({r['x']},{r['y']})" for r in dead)
@@ -3333,23 +3352,14 @@ def exact_row(save_path, L, tiles, base, launch):
             "free_space": free_space(L, tiles)["text"], "ring": ring_pairs(save_path, L)}
 
 
-def hard_misses(row, sites_count=True):
-    """(build sites unreached, character unlocks open) on an exact_row's run: what the pick ranks before the score
-    (engine keep.rs). sites_count False: the goal has no site target."""
-    unreached = sum(1 for s in row["sites"] if sites_count and s["bp"] < min(SITE_REACH_BP, s["left"]) - 1e-9)
-    return unreached, sum(1 for s in row["sites"] if s.get("unlock") and s["bp"] < s["left"] - 1e-6)
-
-
-def keep_current_why(exact, sites_count=True):
-    """Why the player keeps their layout: the proposal's exact run scores below the current layout's, and the current
-    layout misses no more build sites or unlocks than it (build first, unlock first: a proposal that gets more of those
-    done stays offered); else None. (A current launch the game draws red cannot be harvested, so it never counts.)"""
+def below_current_why(exact):
+    """What the report says first when the proposal's exact run scores below the current layout's; else None. A notice
+    only: the plan is offered and harvested like any other (9 Dec)."""
     c, p = exact["current"], exact["proposed"]
-    worse = any(a > b for a, b in zip(hard_misses(c, sites_count), hard_misses(p, sites_count)))
-    if c["red"] or worse or not p["score"] < c["score"]:
+    if c["red"] or not p["score"] < c["score"]:
         return None
-    return (f"KEEP YOUR CURRENT LAYOUT: the proposed layout's exact run scores {p['score']:,.0f} per hour, below your "
-            f"current layout's {c['score']:,.0f}")
+    return (f"NOTE: this layout scores below your current layout: {p['score']:,.0f} per hour against "
+            f"{c['score']:,.0f} (one exact run each)")
 
 
 def timeline_rows(rows, tiles, base):
@@ -3885,10 +3895,10 @@ def main():
         sys.exit(0 if fa["ok"] else 1)
     if a.launch_only:
         bl, bv, v0 = best_launch(base, tiles, launch)
-        hc0, hc1 = harvest_check(base, tiles, launch), harvest_check(base, tiles, bl)
+        hc0, hc1 = (None, None) if helper_exact() else (harvest_check(base, tiles, launch), harvest_check(base, tiles, bl))
         print(f"launch as saved: {launch_info(launch)}: {v0:.1f} gold equivalents per harvest")
         print(f"best launch:     {launch_info(bl)}: {bv:.1f}")
-        for nm, h in (("as saved", hc0), ("best", hc1)):
+        for nm, h in () if helper_exact() else (("as saved", hc0), ("best", hc1)):
             print(f"  64 independent harvests, {nm}: " + ", ".join(f"{k} {v:.1f}" for k, v in h["collected"].items())
                   + f", build points {h['bp']:.1f}, gold {h['gold']:.1f}; never-touched wheat: "
                   + (", ".join(h["unreached_wheat"]) or "none"))
@@ -4099,11 +4109,11 @@ def main():
     stage_time("aim report")
     scores = {}
     if sim_mode():
-        for mode in ("human", "scripted"):
+        for mode in ("scripted",) if helper_exact() else ("human", "scripted"):
             with aim_as(mode):
                 scores[mode] = total_score(best, tiles, base, launch_best)[0]
     helper = None
-    if sim_mode():  # the helper aims exactly: its own best launch near launch_best, never scored below a person
+    if sim_mode() and not helper_exact():  # (helper aim: the plan's launch is already the helper's) the helper aims exactly: its own best launch near launch_best, never scored below a person
         h = helper_launch(best, tiles, base, launch_best, human=scores["human"])
         helper = {"launch": launch_info(h["launch"]), "launch_exact": launch_exact(h["launch"]), "score": h["score"],
                   "given": h["given"]}
@@ -4111,14 +4121,8 @@ def main():
               f"{fdlibm.degrees(fdlibm.atan2(h['launch'][1][1], h['launch'][1][0])):.3f} degrees "
               f"({h['given']:.1f} at the by-hand launch)", flush=True)
     stage_time("scores in both aims and the helper's launch")
-    pockets = {}
-    if sim_mode():
-        pockets = {"current": pocket_check(base, tiles, launch), "proposed": pocket_check(best, tiles, launch_best)}
-        for k_, v_ in pockets.items():
-            print(f"pocket check, {k_}: {v_['text']}", flush=True)
-    rules = {}
     exact = None
-    if sim_mode() and exact_aim() and aim_mode() == "scripted":  # helper aim: the one exact run of each, nothing sampled
+    if sim_mode() and helper_exact():  # the one exact run of each layout, which every number below comes from
         searched = CONF["opts"]
         CONF["opts"] = {**searched, **as_saved}
         try:
@@ -4126,6 +4130,19 @@ def main():
         finally:
             CONF["opts"] = searched
         exact = {"current": cur_, "proposed": exact_row(a.save, best, tiles, base, launch_best)}
+    pockets = {}
+    if exact:  # no pocket runs and no trap veto in helper aim (4 Dec): trapped None, never a claimed 0 (tools/cycle_gate.py)
+        pockets = {k_: {"runs": 1, "trapped": None,
+                        "text": "not checked on its own: a trapped worker's loss is in the one exact run's score"}
+                   for k_ in exact}
+        for k_, v_ in pockets.items():
+            print(f"pocket check, {k_}: {v_['text']}", flush=True)
+    elif sim_mode():
+        pockets = {"current": pocket_check(base, tiles, launch), "proposed": pocket_check(best, tiles, launch_best)}
+        for k_, v_ in pockets.items():
+            print(f"pocket check, {k_}: {v_['text']}", flush=True)
+    rules = {}
+    if exact:
         for k_, e_ in exact.items():
             rules[k_] = {"dead": e_["dead"], "tiles": e_["tiles"], "fortress": None, "stone": e_["stone"],
                          "shortfall": e_["shortfall"]}
@@ -4204,12 +4221,12 @@ def main():
         out["one_search"] = {k: one_res.get(k) for k in ("seedOrigin", "rank", "assess", "leaves", "nextMean", "restaff",
                                                           "keptCurrent", "iters")}
     stage_time("final assessment")
-    keep_why = None
+    below = None
     if exact:
-        keep_why = keep_current_why(exact, bool(a.site_min_bp))
-        out.update(exact=exact, keep_current=bool(keep_why), keep_current_why=keep_why)
-        if keep_why:
-            print(keep_why, flush=True)
+        below = below_current_why(exact)
+        out.update(exact=exact, below_current=below)
+        if below:
+            print(below, flush=True)
     out["engine"] = "rust"
     out["frame_rate"] = dict(FRAME)
     if RUST_GAP:
@@ -4219,8 +4236,8 @@ def main():
     if aim_md:
         open(os.path.splitext(a.out)[0] + "-aim.md", "w").write(aim_md)
     md = os.path.splitext(a.out)[0] + ".md"
-    open(md, "w").write((f"**{keep_why}.**\n\n" if keep_why else "")
-                        + summary_md(base, best, tiles, launch, steps, launch_best, aim_md)
+    open(md, "w").write((f"**{below}.**\n\n" if below else "")
+                        + summary_md(base, best, tiles, launch, steps, launch_best, aim_md, as_saved if exact else None)
                         + "".join(f"\nPocket check, {k_}: {v_['text']}.\n" for k_, v_ in pockets.items())
                         + "".join(f"\nResource tiles, {k_}: {tiles_text(v_['tiles'])}.\n"
                                   + (f"\nFortress, {k_}: {v_['fortress']['text']}.\n" if v_["fortress"] else "")
