@@ -273,7 +273,6 @@ pub fn run(
     if mov.is_empty() {
         return (s, vec![], tried);
     }
-    let sim = crate::sim::sim_mode(ctx);
     // the stranded ones go first in half the draws (search.rs TIDY FOCUS); BXP_TIDY_TRACE prints their trial moves
     let focus: Vec<i64> = s.idle.iter().chain(s.harvesters.iter()).map(|(i, _)| l[*i].id).collect();
     let focus_on = std::env::var("BXP_TIDY_FOCUS").map(|v| v != "0").unwrap_or(WIDE);
@@ -284,44 +283,9 @@ pub fn run(
     }
     let mut out = Vec::new();
     for &seed in seeds {
-        let r = anneal(
-            gd,
-            l,
-            tiles,
-            base,
-            &mut |x| {
-                let mut sc = crate::layout::make_scorer(ctx, tiles, base, x);
-                sc.set_launch(&launch);
-                sc
-            },
-            AnnealOpts {
-                seed,
-                iters: Some(iters),
-                seconds,
-                abort: abort.clone(),
-                movable: Some(mov.clone()),
-                t0: T0,
-                t1: T1,
-                trade_p: TRADE,
-                screen: screen.clone(),
-                repair: Some(crate::score::repair_info(ctx, l)),
-                launch_rule: if sim { Some(crate::rules::launch_rule(ctx, l, tiles, Some(launch.clone()))) } else { None },
-                draw_every: crate::search::draw_every(ctx),
-                lock: lock.clone(),
-                // EDGE RULE (seeds::EDGE_HARD): the tidy keeps it like the search
-                edge_hard: if ctx.edge_hard && ctx.det() { crate::seeds::edge_pierced(ctx, l, &launch) } else { vec![] },
-                edge_depth: ctx.edge_depth,
-                // ENCLOSED RULE (enclosed.rs): the tidy closes no resource tile in either
-                enclosed: ctx.enclosed,
-                // REACH RULE (reach.rs): nor strands a harvester
-                reach: if ctx.reach { crate::reach::marks(ctx, l, &launch, ctx.edge_hard && ctx.det()) } else { Default::default() },
-                focus: if focus_on { focus.clone() } else { vec![] },
-                pairs: if pairs_on() { s.pairs.clone() } else { vec![] },
-                trace: trace.clone(),
-                ..Default::default()
-            },
-            &mut |_| {},
-        );
+        let pairs = if pairs_on() { s.pairs.clone() } else { vec![] };
+        let focus = if focus_on { focus.clone() } else { vec![] };
+        let r = climb(gd, ctx, l, tiles, base, screen.clone(), AnnealOpts { seed, iters: Some(iters), seconds, movable: Some(mov.clone()), t0: T0, focus, pairs, trace: trace.clone(), ..Default::default() }, abort.clone(), lock.clone());
         tried.searches += 1;
         tried.moves += r.iters;
         let moved = r.layout.iter().zip(l.iter()).filter(|(a, b)| (a.x, a.y, a.rot) != (b.x, b.y, b.rot)).count();
@@ -331,6 +295,75 @@ pub fn run(
     }
     out.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
     (s, out, tried)
+}
+
+/// One climb from `l` at the context's launch (the tidy pass's and polish's): `what` gives the seed, the budget, the
+/// start temperature and which buildings move; every hard rule of the search is kept.
+#[allow(clippy::too_many_arguments)]
+fn climb(
+    gd: &Arc<GameData>,
+    ctx: &ScoreCtx,
+    l: &[Bld],
+    tiles: &Tiles,
+    base: &[Bld],
+    screen: Option<Screen>,
+    what: AnnealOpts,
+    abort: Option<Arc<std::sync::atomic::AtomicBool>>,
+    lock: Option<crate::zones::WedgeLock>,
+) -> crate::search::AnnealResult {
+    let launch = ctx.launch.clone();
+    let sim = crate::sim::sim_mode(ctx);
+    anneal(
+        gd,
+        l,
+        tiles,
+        base,
+        &mut |x| {
+            let mut sc = crate::layout::make_scorer(ctx, tiles, base, x);
+            sc.set_launch(&launch);
+            sc
+        },
+        AnnealOpts {
+            abort,
+            t1: T1,
+            trade_p: TRADE,
+            screen,
+            repair: Some(crate::score::repair_info(ctx, l)),
+            launch_rule: if sim { Some(crate::rules::launch_rule(ctx, l, tiles, Some(launch.clone()))) } else { None },
+            draw_every: crate::search::draw_every(ctx),
+            lock,
+            // EDGE RULE (seeds::EDGE_HARD): the tidy keeps it like the search
+            edge_hard: if ctx.edge_hard && ctx.det() { crate::seeds::edge_pierced(ctx, l, &launch) } else { vec![] },
+            edge_depth: ctx.edge_depth,
+            // ENCLOSED RULE (enclosed.rs): the tidy closes no resource tile in either
+            enclosed: ctx.enclosed,
+            // REACH RULE (reach.rs): nor strands a harvester
+            reach: if ctx.reach { crate::reach::marks(ctx, l, &launch, ctx.edge_hard && ctx.det()) } else { Default::default() },
+            ..what
+        },
+        &mut |_| {},
+    )
+}
+
+/// THE LEFTOVER TIME of a timed search (9 Dec: the search time is the whole time, and is used): after the tidy
+/// pass, `seconds` of local moves of every building from the pick at its launch (temperature `t0` down to T1). The
+/// caller keeps the result only if it scores strictly higher, as the tidy's.
+#[allow(clippy::too_many_arguments)]
+pub fn polish(
+    gd: &Arc<GameData>,
+    ctx: &ScoreCtx,
+    l: &[Bld],
+    tiles: &Tiles,
+    base: &[Bld],
+    screen: Option<Screen>,
+    t0: f64,
+    seconds: f64,
+    abort: Option<Arc<std::sync::atomic::AtomicBool>>,
+    lock: Option<crate::zones::WedgeLock>,
+) -> (Vec<Bld>, usize, u64) {
+    let r = climb(gd, ctx, l, tiles, base, screen, AnnealOpts { seed: SEED0, seconds: Some(seconds), t0, ..Default::default() }, abort, lock);
+    let moved = r.layout.iter().zip(l.iter()).filter(|(a, b)| (a.x, a.y, a.rot) != (b.x, b.y, b.rot)).count();
+    (r.layout, moved, r.iters)
 }
 
 /// The report's text for a stranded result (layout.py stranded_text).

@@ -527,7 +527,7 @@ pub fn fix_ring(ctx: &ScoreCtx, l: &mut Vec<Bld>, tiles: &Tiles, mk: &Marks, pie
     let dbg = std::env::var("BXP_REACH_DEBUG").is_ok();
     let hs = harvs(mk);
     let mut rounds = 0usize;
-    while out.left > 0 && rounds < 4 * out.before + 8 {
+    while out.left > 0 && rounds < 4 * out.before + 8 && !ctx.setup_late() {
         rounds += 1;
         let pairs = ring_list(gd, l, mk);
         let mut wrong: Vec<usize> = pairs.iter().map(|&(_, t)| t).filter(|&t| free_ok(l, t)).collect();
@@ -843,6 +843,9 @@ fn fix_harvesters(ctx: &ScoreCtx, l: &mut Vec<Bld>, tiles: &Tiles, mk: &Marks, p
     tl.sort_unstable();
     let dbg = std::env::var("BXP_REACH_DEBUG").is_ok();
     for h in st {
+        if ctx.setup_late() {
+            break; // a timed search's setup limit: the moves made stand (each passed every rule)
+        }
         let done = match mode {
             Mode::Ring => wrong_of(l, h) == 0,
             Mode::Space => shared_of(gd, l, tiles, mk, h, &l[h]) == 0,

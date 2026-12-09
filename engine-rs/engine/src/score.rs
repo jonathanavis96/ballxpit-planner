@@ -47,6 +47,10 @@ pub struct ScoreCtx {
     pub opts: EconOptsPartial,
     pub values: Values,
     pub aim: Cell<AimMode>,
+    /// A TIMED SEARCH'S SETUP LIMIT (search::now_ms; infinity: none): past it the wedge pocket scan (zones::pocket_start)
+    /// takes the best it has found and the start's harvester fix (reach::fix_start) moves nothing more. Set by
+    /// layout::search with a wall time only, so a search of a fixed number of moves is unchanged.
+    pub setup_until_ms: Cell<f64>,
     pub aim_deg: Cell<Option<f64>>,
     pub aim_x: Cell<Option<f64>>,
     pub aim_dist: Cell<Option<Dist>>,
@@ -243,6 +247,7 @@ pub fn make_ctx(gd: Arc<GameData>, town: Arc<Town>, o: &CtxOpts) -> ScoreCtx {
         opts,
         values: o.values.clone().unwrap_or_default(),
         aim: Cell::new(o.aim.unwrap_or(AimMode::Human)),
+        setup_until_ms: Cell::new(f64::INFINITY),
         aim_deg: Cell::new(o.aim_deg),
         aim_x: Cell::new(o.aim_x_tiles.map(|t| t * TILE)),
         aim_dist: Cell::new(o.aim_dist),
@@ -289,6 +294,12 @@ pub fn make_ctx(gd: Arc<GameData>, town: Arc<Town>, o: &CtxOpts) -> ScoreCtx {
 }
 
 impl ScoreCtx {
+    /// Past the setup limit of a timed search (setup_until_ms).
+    pub fn setup_late(&self) -> bool {
+        let d = self.setup_until_ms.get();
+        d.is_finite() && crate::search::now_ms() >= d
+    }
+
     /// Deterministic scoring is on, the aim is scripted and this is not the independent check (check_runs: the check
     /// always has its several runs, whatever the search scores on).
     pub fn det(&self) -> bool {

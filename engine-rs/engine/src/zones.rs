@@ -715,6 +715,10 @@ pub fn pocket_start(ctx: &ScoreCtx, base: &[Bld], tiles: &Tiles, launch: &Launch
     // (gain, last worker at top speed, layout, launch x, aim degrees, the first worker's time)
     let mut found: Vec<(f64, f64, Vec<Bld>, f64, f64, f64)> = Vec::new();
     for &j in spots.iter().take(POCKET_SPOTS) {
+        // (a timed search's setup limit: the best of the spots scanned, nearest the Iron Fortress first)
+        if !found.is_empty() && ctx.setup_late() {
+            break;
+        }
         for rot in [0i64, 1] {
             let mut l = base.to_vec();
             let (wx, wy) = (l[w].x, l[w].y);
@@ -1111,6 +1115,25 @@ pub fn lock_any(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch) -> Op
         return lock_checked(ctx, tiles, (l2, ln, k, Some(w)));
     }
     gap_lock_any(ctx, l, tiles, launch)
+}
+
+/// lock_any's answer when it leaves `l` as it stands (no building moved: the wedge it already has), else None: what the
+/// current layout's own wedge is (layout::search cur_wedge). With a Wishing Well that is the Well's wedge where it stands;
+/// lock_any's next step, the wedge pocket scan, always moves the Well, so it is not run (9 Dec: 10 s of a 30 s search on
+/// every seed of his 02:47 town, thrown away). A town without a Well: lock_any's own answer, kept only unmoved.
+pub fn lock_own(ctx: &ScoreCtx, l: &[Bld], tiles: &Tiles, launch: &Launch) -> Option<(Launch, WedgeLock)> {
+    if !ctx.det() {
+        return None;
+    }
+    let own = if wedge_building(&ctx.gd, l).is_some() {
+        wedge_lock(ctx, l, tiles, launch).and_then(|(k, ln)| lock_checked(ctx, tiles, (l.to_vec(), ln, k, None)))
+    } else {
+        gap_lock_any(ctx, l, tiles, launch)
+    };
+    match own {
+        Some((_, ln, k, None)) => Some((ln, k)),
+        _ => None,
+    }
 }
 
 /// A crew's times to top speed (crew_t100, in launch order) are a wedge's: the first worker and every other there, the
@@ -2208,6 +2231,12 @@ mod tests {
         let d0 = crate::fdlibm::atan2(ctx.launch.aim[1], ctx.launch.aim[0]).to_degrees();
         let was = &crate::layout::pocket_rows(&ctx, &st.start, &st.tiles, &ctx.launch, &[ctx.launch.x], &[d0], 20.0, 1)[0];
         assert!(was.t100 < 0.0 || was.t100 > row.t100 + 2.0, "the save's launch: {} s, the pocket: {} s", was.t100, row.t100);
+        // past a timed search's setup limit: still a pocket, the best of the first spot that has one
+        ctx.setup_until_ms.set(0.0);
+        let (late, _, what) = pocket_start(&ctx, &st.start, &st.tiles, &ctx.launch, 0).expect("a pocket past the setup limit");
+        assert!(what.starts_with("wedge pocket 0: Wishing Well") && is_valid(&gd, &late, &st.tiles), "{what}");
+        assert_eq!(late.iter().find(|b| b.ty == "kWishingWell").unwrap().y, y0);
+        ctx.setup_until_ms.set(f64::INFINITY);
         // no pocket start by hand aim, nor for a town without a building of another shape than a square
         let hand = ScoreOpts { aim: Some(AimMode::Human), ..one.clone() };
         let ctx_h = ctx_for(gd.clone(), load(&sp), &hand);
@@ -2480,6 +2509,29 @@ mod tests {
             assert!(crew_in_time(&each), "{save}: {each:?}");
             let lim = crate::harvest::LAUNCH_GAP * (each.len() as f64 - 1.0) + POCKET_T100;
             assert!(!tight || each.iter().all(|t| *t <= lim), "{save}: every worker at top speed within 5 s of its own launch: {each:?}");
+        }
+    }
+
+    /// lock_own is lock_any's answer on a layout it leaves as it stands, and None where lock_any moves something: on a
+    /// Well town, a gap town and a locked layout itself (whose own wedge it then is).
+    #[test]
+    fn lock_own_is_lock_any_unmoved() {
+        let unmoved = |r: Option<(Vec<Bld>, Launch, WedgeLock, Option<String>)>| match r {
+            Some((_, ln, k, None)) => Some((ln, k.what)),
+            _ => None,
+        };
+        for save in ["data/fixtures/pro/apo-zarcos.json", "data/fixtures/save-3dec-0230.json", "data/fixtures/bench/town-1448.json"] {
+            let Some((ctx, hand, st)) = one_run(save) else { continue };
+            assert!(lock_own(&hand, &st.start, &st.tiles, &ctx.launch).is_none(), "{save}: no lock by hand aim");
+            let any = lock_any(&ctx, &st.start, &st.tiles, &ctx.launch);
+            let locked = any.as_ref().map(|(l, ln, _, _)| (l.clone(), ln.clone()));
+            let own = lock_own(&ctx, &st.start, &st.tiles, &ctx.launch).map(|(ln, k)| (ln, k.what));
+            assert_eq!(own, unmoved(any), "{save}");
+            if let Some((l, ln)) = locked {
+                let own = lock_own(&ctx, &l, &st.tiles, &ln).map(|(ln, k)| (ln, k.what));
+                assert_eq!(own, unmoved(lock_any(&ctx, &l, &st.tiles, &ln)), "{save}: on its own lock's layout");
+                assert!(own.is_some(), "{save}: a locked layout has its own wedge");
+            }
         }
     }
 

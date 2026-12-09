@@ -1240,8 +1240,23 @@ pub fn library_start(gd: &GameData, l0: &[Bld], tiles: &Tiles, s: &LibraryStart,
     Some((l, ln, format!("{what}: {placed} of {} buildings at their stored place, {moved_back} moved to a free spot", l0.len())))
 }
 
+/// With wall_seconds: the shares of the wall time by which the seed's setup stops looking further: its start (the wedge
+/// pocket scan: 6-20 s on a big town with every core searching) and then the start's harvester fix (3-10 s). Without
+/// them 3 of 12 searches of a 30 s run on such a town had no time left for a single trial move.
+/// With wall_seconds: what ranking the search's best against the current layout takes, x the current layout's checks (a
+/// best layout with a fast wedge takes far longer to fly than the town as it stands: 4-5x on a big town); with the
+/// staffing climb's least time it comes off the search's time, beside WALL_CHECK_SLACK.
+pub const WALL_AFTER_CHECKS: f64 = 5.0;
+pub const WALL_END_CHECKS: f64 = 2.0; // x the checks' own time (tail_s)
+pub const WALL_END_MIN: f64 = 0.5;
+pub const WALL_START_SHARE: f64 = 0.25;
+pub const WALL_SETUP_SHARE: f64 = 0.45;
 /// With wall_seconds: the share of the time left that the search itself always gets, however slow the checks are.
 pub const WALL_MIN_SEARCH: f64 = 0.5;
+/// With wall_seconds: the least time left after the tidy pass worth a climb of its own (tidy::polish). The tidy's share
+/// is held back before anyone knows whether the pick has anything to tidy (on a big town most seeds do not: they
+/// answered 16-22 s before a 2-minute search's end), so what is left is searched from the pick.
+pub const WALL_POLISH_MIN: f64 = 1.0;
 /// With wall_seconds: how much longer than the current layout's checks the best layout's may take.
 pub const WALL_CHECK_SLACK: f64 = 1.3;
 
@@ -1408,6 +1423,10 @@ pub fn search(
         let strategy = so.strategy_seeds.unwrap_or(crate::onesearch::STRATEGY_SEEDS);
         crate::onesearch::seeds_with(n, scripted, crate::onesearch::facts(&ctx, &l0, &tiles), None, strategy)[k]
     });
+    // a timed search: its setup has its share of the wall time (WALL_START_SHARE, then WALL_SETUP_SHARE for the fix)
+    let setup_wall = opts.wall_seconds.filter(|_| opts.iters.unwrap_or(0) == 0);
+    let setup_by = |share: f64| setup_wall.map_or(f64::INFINITY, |w| call_t0 + w * share * 1000.0);
+    ctx.setup_until_ms.set(setup_by(WALL_START_SHARE));
     let kind = one.as_ref().map(|s| s.kind);
     let mut hand = one.as_ref().map(|s| s.hand).unwrap_or(false);
     // the run's last zoned seed (library_pick: where a similar town's layout goes)
@@ -1539,10 +1558,7 @@ pub fn search(
     // the lock the current layout is weighed, reported to the page as the start, and kept only there, never at a launch
     // out of the wedge (8 Dec: his v0.2.60 search kept the current layout at x 3.99, 25 degrees; and the page, when a search
     // is stopped with nothing ranked above the start, offers the start it was told)
-    let cur_wedge: Option<(Launch, crate::zones::WedgeLock)> = lock.as_ref().and_then(|_| match crate::zones::lock_any(&ctx, &current, &tiles, &ctx.launch) {
-        Some((_, ln, k, None)) => Some((ln, k)),
-        _ => None,
-    });
+    let cur_wedge: Option<(Launch, crate::zones::WedgeLock)> = lock.as_ref().and_then(|_| crate::zones::lock_own(&ctx, &current, &tiles, &ctx.launch));
     // NO RESOURCE TILE INSIDE THE CLUSTER (enclosed.rs, the maintainer 8 Dec): this seed's start with its harvesters out in the
     // field and its block of buildings packed with no hole, whatever the start's kind; the wedge lock's buildings stay
     // and the result must still hold the lock. Before the edge-safe start, which then only swaps resource tiles.
@@ -1578,6 +1594,7 @@ pub fn search(
     let mut ring_after: Option<crate::reach::RingFixed> = None;
     let mut ring_blocked: Option<[u64; 6]> = None;
     if ctx.reach && !opts.check_only {
+        ctx.setup_until_ms.set(setup_by(WALL_SETUP_SHARE));
         let f = fix_start_checked(&ctx, &mut l0, &tiles, &launch, lock.as_ref(), !hand);
         if f.before > 0 || f.ring.before > 0 || f.space.before > 0 {
             log(f.text());
@@ -1635,6 +1652,7 @@ pub fn search(
             None
         }
     };
+    ctx.setup_until_ms.set(f64::INFINITY); // the setup is over: the steps after the search have their own times
     // THE TIDY PASS (tidy.rs) after the pick: helper aim (one exact run) only, as layout.py's final pick
     let tidy_on = sim && ctx.det() && !hand && !opts.check_only;
     let mut tidy_reserved = 0.0f64;
@@ -1650,7 +1668,7 @@ pub fn search(
     let mut screened: Option<u64> = None;
     let mut cur_assess: Option<crate::keep::Assess> = None;
     let mut screened_a: Option<crate::keep::Assess> = None; // the screen's assessment of the search's best (screen_bests)
-    let mut tail_s = 0.0; // with a wall time: the checks after the screen and the site swap (the current layout's, timed)
+    let mut tail_s: f64 = 0.0; // with a wall time: the checks after the screen and the site swap (the current layout's, timed)
     let mut handover: Option<Value> = None; // the rounds' hand-over row (opts.handover)
     // the current layout at its re-tuned launch: a candidate beside the save's own (layout.py known_plans), weighed by one
     // search of a run (mix 0, or a lone search), as layout.py weighs it once
@@ -1658,6 +1676,7 @@ pub fn search(
     let retune_here = sim && opts.tune_launch && opts.mix.is_none_or(|k| k == 0) && lock.is_none();
     let mut retuned: Option<Option<(Launch, crate::keep::Assess)>> = None;
     let mut score_s = 0.0;
+    let mut end_s = WALL_END_MIN; // with a wall time: kept free at the end (WALL_END_CHECKS)
     let mut last = SearchProgress { iters: 0, best: f64::NAN, current: f64::NAN, elapsed_ms: 0.0, phase: 1, harvests: 0, changed: vec![], found: None, current_rank: None, current_leaves: None, start: None };
     if opts.iters.unwrap_or(0) == 0 && opts.seconds.unwrap_or(0.0).partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
         best = l0.clone();
@@ -1691,7 +1710,10 @@ pub fn search(
             });
             // the screen and the site swap after it come out of the search's time too (their shares of the wall time)
             tail_s = check_s * WALL_CHECK_SLACK;
-            seconds = Some(anneal_seconds(wall - elapsed_s() - wall * post_share(opts), check_s));
+            let after = check_s * WALL_AFTER_CHECKS + if so.staff_moves { crate::staffing::RESTAFF_WALL_MIN } else { 0.0 };
+            let left = wall - elapsed_s() - wall * post_share(opts);
+            // (still never under WALL_MIN_SEARCH of what is left, however much is reserved)
+            seconds = Some(anneal_seconds(left - after, check_s).max(left * WALL_MIN_SEARCH));
             if tidy_on {
                 // the tidy pass after the pick gets its share of the search's own time (tidy.rs WALL_SHARE)
                 tidy_reserved = seconds.unwrap_or(0.0) * crate::tidy::WALL_SHARE;
@@ -1703,6 +1725,9 @@ pub fn search(
                 seconds = seconds.map(|x| x - hut_reserved);
             }
         }
+        // after the last timed step (the huts' choice, the staffing, the tidy) the results are still judged: the launch gate,
+        // the next harvests, the reports (1-2 s on a big town with every core searching), kept free at the end
+        end_s = (tail_s * WALL_END_CHECKS).max(WALL_END_MIN);
         let mut res = anneal(
             &gd,
             &l0,
@@ -1860,6 +1885,10 @@ pub fn search(
     let mut pick_lock: Option<crate::zones::WedgeLock> = lock.clone();
     let mut pick_rank: Option<(usize, usize, f64)> = None;
     let mut restaffed: Option<Value> = None;
+    // with a wall time: how long one check of the pick takes (keep::assess, timed on the pick below; the current layout's
+    // before it). The steps after the pick reserve their checks by it: a pick that traps a worker can take 5-10 times as
+    // long to check as the current layout (9 Dec, his 02:47 town: 10-13 s against 1-2 s)
+    let mut pick_check_s = tail_s;
     if sim && (iters > 0 || ms > 0.0 || opts.check_only) {
         // THE LAUNCH GATE on the pick, before it is weighed (8 Dec, bug report 20261208-202214-harvest-5ae21c): an entry
         // checked as it is (check_only: one-search's elite entries and earlier plans, at their own stored launch, never
@@ -1876,8 +1905,18 @@ pub fn search(
             // (no launch fires on it: the keep below may still keep the current layout; if not, the gate at the end says why)
             Err(why) => log(format!("launch gate on the pick: {why}")),
         }
+        let t_ba = crate::search::now_ms();
         let mut ba = screened_a.take().unwrap_or_else(|| crate::keep::assess(&ctx, &best, &tiles, &base, &launch_best));
-        if launch_best.staff.is_some() {
+        // with a wall time: the guard's check of the save's workers takes about as long as the pick's own (or the current
+        // layout's checks, when the screen had judged the pick); with less than that left before the end checks it is not
+        // run and the search's workers stay (9 Dec: 8 s past a 30 s search's end on a seed whose pick traps a worker)
+        let guard_s = Some((crate::search::now_ms() - t_ba) / 1000.0).filter(|s| *s > 0.05).unwrap_or(tail_s);
+        pick_check_s = guard_s.max(tail_s);
+        let guard_late = opts.iters.unwrap_or(0) == 0 && opts.wall_seconds.is_some_and(|w| w - elapsed_s() < guard_s + end_s);
+        if launch_best.staff.is_some() && guard_late {
+            log(format!("staffing guard: skipped, the search's time is up (its check takes {guard_s:.1} s): the search's workers stay"));
+        }
+        if launch_best.staff.is_some() && !guard_late {
             // the staffing guard (layout.py staffing_guard): the search's workers stay only if they beat the save's own on the
             // same layout on the 64-run check; 8 noisy runs a trial can keep a staffing that only looks better
             let bare = Launch { staff: None, ..launch_best.clone() };
@@ -2084,11 +2123,13 @@ pub fn search(
     let mut hut_choice: Vec<Value> = Vec::new();
     let mut hut_held: BTreeMap<i64, f64> = BTreeMap::new(); // each hut's direction before the choice
     let stopped = opts.abort.as_ref().is_some_and(|a| a.load(std::sync::atomic::Ordering::Relaxed));
+    let mut huts_took = 0.0f64; // the huts' choice on the pick: as much is kept free for the one on the final layout
     if hut_on && !stopped {
         if let Some((ca, ba)) = kept.as_mut() {
+            let t_huts = crate::search::now_ms();
             // (a row checked as it is has no search seconds to take a share of: the cap, within its wall time)
             let share = if opts.check_only { crate::gatherer::CHOOSE_WALL_MAX } else { hut_reserved };
-            let secs = if opts.iters.unwrap_or(0) > 0 { None } else { opts.wall_seconds.map(|w| share.min(w - elapsed_s() - 0.5 - tidy_reserved).max(0.0)) };
+            let secs = if opts.iters.unwrap_or(0) > 0 { None } else { opts.wall_seconds.map(|w| share.min(w - elapsed_s() - end_s - tidy_reserved).max(0.0)) };
             hut_held = crate::gatherer::choosable(&ctx, &best)
                 .iter()
                 .filter_map(|(_, id, _)| Some((*id, ctx.hut_aim.get(id).copied().or_else(|| crate::gatherer::saved_aim(&ctx.town, *id))?)))
@@ -2101,6 +2142,7 @@ pub fn search(
                 pick_rank = Some(pa.rank());
                 main_score = total_score(&ctx, &best, &tiles, &base, &launch_best).0;
             }
+            huts_took = (crate::search::now_ms() - t_huts) / 1000.0;
         }
     }
     // who works which mine, and the order, on this search's pick (staffing::restaff, the same climb as layout.py's final
@@ -2118,7 +2160,7 @@ pub fn search(
                 // the page ends a search this long past its time at the earliest (local.ts overdueMs: 5 s): the climb
                 // keeps well inside it (layout.py's RESTAFF_MIN of 10 s has no such watchdog; a climb takes 0.1-0.3 s)
                 // (the tidy pass's reserve after it is not the climb's to spend)
-                (w - elapsed_s() - tidy_reserved).clamp(crate::staffing::RESTAFF_WALL_MIN, crate::staffing::RESTAFF_SECONDS)
+                (w - elapsed_s() - end_s - tidy_reserved).clamp(crate::staffing::RESTAFF_WALL_MIN, crate::staffing::RESTAFF_SECONDS)
             } else {
                 crate::staffing::RESTAFF_SECONDS
             };
@@ -2167,7 +2209,14 @@ pub fn search(
     // run (keep::assess pick) is strictly higher, it keeps every rule the pick keeps and reaches no fewer sites or unlocks
     let mut tidied: Option<Value> = None;
     let stopped = opts.abort.as_ref().is_some_and(|a| a.load(std::sync::atomic::Ordering::Relaxed));
-    if tidy_on && !stopped {
+    // with a wall time: each of the tidy pass's results is judged on top of its own time (pick_check_s each: the pick's own check time); none is run when
+    // only that is left
+    let judge_s = pick_check_s * crate::tidy::WALL_SEEDS as f64;
+    let no_time = tidy_on && opts.iters.unwrap_or(0) == 0 && opts.wall_seconds.is_some_and(|w| w - elapsed_s() < end_s + judge_s);
+    if no_time {
+        log("tidy: skipped, the search's time is up".to_string());
+    }
+    if tidy_on && !stopped && !no_time {
         if let Some((ca, ba)) = kept.as_mut() {
             let tt = crate::search::now_ms();
             let k = pick_cur;
@@ -2181,7 +2230,7 @@ pub fn search(
             tctx.hut_aim = ctx.hut_aim.clone();
             // with a wall time: the share kept for it out of the search's seconds, never past what is left of the wall
             // time less half a second for judging the results
-            let secs = opts.wall_seconds.map(|w| (tidy_reserved.min(w - elapsed_s() - 0.5) / n_seeds as f64).max(0.05));
+            let secs = opts.wall_seconds.map(|w| (tidy_reserved.min(w - elapsed_s() - end_s - judge_s) / n_seeds as f64).max(0.05));
             let seeds: Vec<u32> = (0..n_seeds).map(|i| crate::tidy::SEED0 + i).collect();
             let (st, runs, tried) = crate::tidy::run(&gd, &tctx, &best, &tiles, &base, screen_of(&tctx, so.screen_z), crate::tidy::ITERS,
                                               &seeds, secs, opts.abort.clone(), pick_lock.clone());
@@ -2227,6 +2276,53 @@ pub fn search(
             } else {
                 tidied = Some(json!({"kept": false, "from": from, "before": before, "runs": runs.len(), "searches": tried.searches, "moves": tried.moves,
                                      "seconds": (crate::search::now_ms() - tt) / 1000.0}));
+            }
+        }
+    }
+    // THE LEFTOVER TIME of a timed search (tidy::polish; WALL_POLISH_MIN): local moves of every building from the pick at
+    // its launch until only the judging, the huts' last choice and the reports are left; kept only as the tidy's results
+    // are (strictly higher, every rule the pick keeps, no more stranded). Never with a fixed number of moves.
+    let mut polished: Option<Value> = None;
+    let stopped = opts.abort.as_ref().is_some_and(|a| a.load(std::sync::atomic::Ordering::Relaxed));
+    if tidy_on && !stopped && opts.iters.unwrap_or(0) == 0 {
+        if let (Some(w), Some((ca, ba))) = (opts.wall_seconds, kept.as_mut()) {
+            // kept free after it: the huts' last pass (as long as their first, and at least its way back: one check of
+            // the layout and one for each hut the first pass turned, run whatever the time) and the check of its own
+            // result, which may take longer than the pick's (WALL_CHECK_SLACK, as the search's best against the current)
+            let turned = hut_held.iter().filter(|(id, d)| ctx.hut_aim.get(id).map(|x| x.to_bits()) != Some(d.to_bits())).count();
+            let way_back = if turned > 0 { (1 + turned) as f64 * pick_check_s * WALL_CHECK_SLACK } else { 0.0 };
+            let huts_s = if hut_choice.is_empty() || plan { 0.0 } else { huts_took.max(way_back) };
+            let secs = w - elapsed_s() - end_s - pick_check_s * WALL_CHECK_SLACK - huts_s;
+            if secs >= WALL_POLISH_MIN {
+                let tt = crate::search::now_ms();
+                let pa = if pick_cur { ca.clone() } else { ba.clone() };
+                let mut tctx = ctx_for(gd.clone(), town.clone(), &ScoreOpts { launch: Some(launch_best.clone()), ..so.clone() });
+                *tctx.staff.borrow_mut() = ctx.staff.borrow().clone();
+                *tctx.values_cache.borrow_mut() = ctx.values_cache.borrow().clone(); // as the tidy pass: one scale
+                tctx.hut_aim = ctx.hut_aim.clone();
+                let (l2, moved, moves) = crate::tidy::polish(&gd, &tctx, &best, &tiles, &base, screen_of(&tctx, so.screen_z), POLISH_T0, secs, opts.abort.clone(), pick_lock.clone());
+                let stranded_of = |l: &[Bld]| {
+                    let s = crate::tidy::stranded(&ctx, l, &tiles, &launch_best);
+                    s.harvesters.len() + s.idle.len()
+                };
+                let mut to = None;
+                if moved > 0 {
+                    let a = crate::keep::assess(&ctx, &l2, &tiles, &base, &launch_best);
+                    let holds = pick_lock.as_ref().is_none_or(|k| wedge_holds(&ctx, &l2, &tiles, &launch_best, k));
+                    if holds && a.ok() >= pa.ok() && a.pick > pa.pick + 1e-9 && (a.unreached, a.unlock_open) <= (pa.unreached, pa.unlock_open) && stranded_of(&l2) <= stranded_of(&best) {
+                        log(format!("leftover time kept: {moved} buildings moved: {} (was {})", a.text(), pa.text()));
+                        best = l2;
+                        to = Some(a.pick);
+                        pick_rank = Some(a.rank());
+                        main_score = total_score(&ctx, &best, &tiles, &base, &launch_best).0;
+                        *ba = a;
+                        pick_cur = false;
+                    }
+                }
+                polished = Some(json!({"kept": to.is_some(), "from": pa.pick, "to": to, "moves": moves, "seconds": (crate::search::now_ms() - tt) / 1000.0}));
+            } else {
+                // no time left for it after the end checks (the seconds it would have had)
+                polished = Some(json!({"skipped": true, "left": secs}));
             }
         }
     }
@@ -2331,7 +2427,8 @@ pub fn search(
     // (not with planned buildings placed: their search held the chosen direction, and the pick's rank is the main
     // layout's at it)
     if hut_on && !stopped && !hut_choice.is_empty() && !plan {
-        let secs = if opts.iters.unwrap_or(0) > 0 { None } else { opts.wall_seconds.map(|w| (w - elapsed_s() - 0.5).max(0.0)) };
+        // (each direction it scores is one check of the pick: none is started without the time for it)
+        let secs = if opts.iters.unwrap_or(0) > 0 { None } else { opts.wall_seconds.map(|w| (w - elapsed_s() - end_s - pick_check_s).max(0.0)) };
         let (rows, better) = choose_hut_dirs(&mut ctx, &best, &tiles, &base, &launch_best, secs, opts.abort.as_ref(), Some(&hut_held), log);
         for r2 in rows {
             if let Some(r1) = hut_choice.iter_mut().find(|r| r["id"] == r2["id"]) {
@@ -2466,6 +2563,9 @@ pub fn search(
     }
     if let Some(o) = seed_origin {
         out.insert("seedOrigin".into(), json!(o));
+    }
+    if let Some(p) = polished {
+        out.insert("polish".into(), p);
     }
     if let Some(t) = tidied {
         out.insert("tidy".into(), t); // the tidy pass on the pick (tidy.rs)
@@ -3493,6 +3593,42 @@ mod mix_tests {
         let mut logs = Vec::new();
         search(gd.clone(), town.clone(), None, &o, &mut |_| {}, &mut |m| logs.push(m)).unwrap();
         assert!(!logs.iter().any(|m| m.starts_with("staffing and order")), "a climb without staffing moves");
+    }
+
+    /// THE LEFTOVER TIME (tidy::polish): a timed search climbs from its pick until its end checks; the result says so,
+    /// a kept climb is strictly higher, and the whole call still ends within its wall time. A fixed number of moves has none.
+    #[test]
+    fn leftover_time_is_searched_from_the_pick() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let gp = root.join("web/app/src/data/gamedata.json");
+        let sp = root.join("web/app/src/data/demo-town.yankai");
+        if !gp.exists() || !sp.exists() {
+            return;
+        }
+        let gd = Arc::new(GameData::from_json_str(&std::fs::read_to_string(gp).unwrap()).unwrap());
+        let (town, launch) = crate::decode::read_save_with_launch(&std::fs::read(sp).unwrap(), &gd, "demo").unwrap();
+        let town = Arc::new(Town::from_value(town).unwrap());
+        let so = ScoreOpts { launch: launch.clone(), save_launch: launch.clone(), aim: Some(AimMode::Scripted), frame_dt: Some(1.0 / 172.0), ..Default::default() };
+        let wall = 12.0; // 8 s left the climb under 1 s on this town since the enclosed rule's stage 2 (#418)
+        let o = SearchOpts { score: so.clone(), seed: 1, seconds: Some(wall), wall_seconds: Some(wall), ..Default::default() };
+        let t = crate::search::now_ms();
+        let r = search(gd.clone(), town.clone(), None, &o, &mut |_| {}, &mut |_| {}).unwrap();
+        let took = (crate::search::now_ms() - t) / 1000.0;
+        assert!(took <= wall + 0.5, "a {wall} s search took {took:.2} s");
+        let p = r.result.get("polish").unwrap_or_else(|| panic!("no leftover-time climb: {}", r.result));
+        if p["skipped"].as_bool() == Some(true) {
+            // a loaded machine (the full suite beside other jobs) can spend the time before it: skipped only for want of time
+            assert!(p["left"].as_f64().unwrap() < WALL_POLISH_MIN, "{p}");
+            eprintln!("leftover-time climb skipped on this machine's load: {p}");
+        } else {
+            assert!(p["seconds"].as_f64().unwrap() >= WALL_POLISH_MIN * 0.5, "{p}");
+            if p["kept"].as_bool().unwrap() {
+                assert!(p["to"].as_f64().unwrap() > p["from"].as_f64().unwrap(), "{p}");
+            }
+        }
+        let o = SearchOpts { score: so, seed: 1, iters: Some(20), ..Default::default() };
+        let r = search(gd, town, None, &o, &mut |_| {}, &mut |_| {}).unwrap();
+        assert!(r.result.get("polish").is_none(), "a climb with a fixed number of moves");
     }
 
 }

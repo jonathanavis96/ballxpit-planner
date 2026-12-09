@@ -48,6 +48,14 @@ def rounds_available():
         return False
 
 
+def _less(runs, spent):
+    """The runs with `spent` s taken off their wall times: the page counts a search's time from the press (its options say
+    how long is left when it asks), so what the helper spends before the engine starts (the shared library's answer, up to
+    8 s) comes out of that time instead of adding to it."""
+    keys = ("wallSeconds", "planWallSeconds")
+    return [dict(o, **{k: max(0.05, o[k] - spent) for k in keys if isinstance(o.get(k), (int, float))}) for o in runs]
+
+
 class _Seed:
     def __init__(self, req_line):
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
@@ -146,6 +154,7 @@ class Searches:
             raise SearchError("each run's options must be an object")
         if not available():
             raise SearchError("this helper's engine cannot run the website's search: update the helper")
+        asked = time.monotonic()
         with self.starting:
             if not beside:
                 self.stop_all()
@@ -154,7 +163,7 @@ class Searches:
             town_json = json.dumps(town, separators=(",", ":"))
             seeds = []
             try:
-                for o in runs:
+                for o in _less(runs, time.monotonic() - asked):
                     seeds.append(_Seed(('{"town":%s,"opts":%s}\n' % (town_json, json.dumps(o, separators=(",", ":")))).encode()))
             except (OSError, ValueError, TypeError) as e:
                 for s in seeds:  # the ones already running would otherwise go on with nobody to stop them

@@ -30,6 +30,8 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 import paths  # noqa: E402  (tools/paths.py)
 
 SEARCH_DEFAULTS = {"seconds": 120, "goal": "build", "aim": "scripted", "early": True}
+# the job shows no Buy next (the website has its own), and the harvest waits for the search's command to end
+NO_BUY_NEXT = ("--no-buy-next",)
 EARLY_MIN_S = 60     # the harvest back in less than this: no early search (the search alone takes 2-4 minutes)
 WAIT_TICK_S = 10     # the wait looks at the game this often (still running? due by a new save?)
 
@@ -148,7 +150,7 @@ def run(game, job, plan, o, search=None):
         cmd = [sys.executable, os.path.join(ROOT, "tools", "layout_now.py"), "--raw", raw, "--dir", d,
                "--seconds", str(s["seconds"]), "--goal", s["goal"], "--aim", s["aim"],
                # the forecast's clock: the launch comes about a minute after the search (pick, write, relaunch)
-               "--launch-in", str(float(s["seconds"]) + 60), "--restart-at-launch", "30"] + list(s.get("extra") or [])
+               "--launch-in", str(float(s["seconds"]) + 60), "--restart-at-launch", "30", *NO_BUY_NEXT] + list(s.get("extra") or [])
         fc = getattr(job, "fixed_choice", None)
         if fc:  # the plan is scored at the frame length it will be harvested at
             cmd += ["--frame-dt", repr(fc["dt"])]
@@ -270,7 +272,7 @@ def _early(game, job, o, s):
     launch_in = max(0.0, left - (time.monotonic() - t0)) + 60  # the launch about a minute after the harvest is due
     cmd = [sys.executable, os.path.join(ROOT, "tools", "layout_now.py"), "--raw", raw, "--dir", d,
            "--seconds", str(s["seconds"]), "--goal", s["goal"], "--aim", s["aim"],
-           "--launch-in", str(launch_in), "--restart-at-launch", "30"] + list(s.get("extra") or [])
+           "--launch-in", str(launch_in), "--restart-at-launch", "30", *NO_BUY_NEXT] + list(s.get("extra") or [])
     fc = getattr(job, "fixed_choice", None)
     if fc:
         cmd += ["--frame-dt", repr(fc["dt"])]

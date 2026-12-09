@@ -139,6 +139,30 @@ class SearchTests(unittest.TestCase):
             self.assertEqual(sd["result"]["library"], [{"layout": stored, "launch": {"x": 2.0, "aim": [0.0, 1.0]},
                                                         "label": "shared library, the same town", "dist": 0.0}])
 
+    def test_what_the_helper_spends_before_the_engine_comes_off_the_searchs_time(self):
+        def slow(*_a, **_k):
+            time.sleep(0.3)
+            return []
+        sent = []
+
+        class Seed:
+            def __init__(self, line):
+                sent.append(json.loads(line)["opts"])
+                self.done, self.finished = True, threading.Event()
+                self.finished.set()
+                self.result, self.error, self.current_rank, self.lock = None, "x", None, threading.Lock()
+
+            def stop(self):
+                pass
+        runs = [{"seed": 1, "seconds": 10, "wallSeconds": 10.0, "planWallSeconds": 13.0}, {"seed": 2, "iters": 5}]
+        with mock.patch.object(library, "near", side_effect=slow), mock.patch.object(search, "_Seed", Seed):
+            self.s.start({"name": "t"}, runs)
+        self.assertTrue(9.0 < sent[0]["wallSeconds"] <= 9.7, sent[0])
+        self.assertAlmostEqual(sent[0]["planWallSeconds"] - sent[0]["wallSeconds"], 3.0)
+        self.assertEqual(sent[0]["seconds"], 10)
+        self.assertEqual(sent[1], {"seed": 2, "iters": 5})  # a fixed number of moves has no time to take it off
+        self.assertEqual(runs[0]["wallSeconds"], 10.0)  # the page's own options are not changed
+
     def test_offline_or_off_the_runs_are_as_they_came(self):
         with mock.patch.object(library, "near", return_value=[]):
             sid = self.s.start({"name": "t"}, [{"seed": 1, "seconds": 0.05}])

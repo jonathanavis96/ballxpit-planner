@@ -91,6 +91,7 @@ pub fn cmd_one_search(args: &[String]) -> i32 {
 
 fn one_search(text: &str) -> Result<Value, String> {
     use bxp_engine::{elite, keep, onesearch};
+    let t_in = bxp_engine::search::now_ms();
     let req: Value = serde_json::from_str(text).map_err(|e| format!("one-search: the request is not JSON: {}", e))?;
     let town = Arc::new(Town::from_value(req.get("town").cloned().unwrap_or(Value::Null))?);
     let mut base = req.get("opts").cloned().unwrap_or(Value::Null);
@@ -207,16 +208,26 @@ fn one_search(text: &str) -> Result<Value, String> {
         json!({"on": false, "why": "rounds: off (a part of the run: only some of its searches)"})
     };
     notes.push(rplan["why"].as_str().unwrap_or("").to_string());
+    // BXP_ONESEARCH_LOG=1: each search's log on stderr, with the seconds since this call began (where a search's time goes)
+    let log_on = std::env::var("BXP_ONESEARCH_LOG").is_ok_and(|v| !v.is_empty() && v != "0");
     let run = |ov: &Value, start: &Option<bxp_engine::town::Layout>| -> Result<Value, String> {
         let so = websearch::search_opts(ov, Arc::new(AtomicBool::new(false)))?;
         // BXP_SEARCH_LOG=1 (diagnostics): every search's own log on stderr, each line led by its seed
         let say = std::env::var("BXP_SEARCH_LOG").is_ok_and(|v| v != "0");
         let seed = ov.get("seed").and_then(|v| v.as_i64()).unwrap_or(-1);
-        let r = lay::search(gd.clone(), town.clone(), start.as_ref(), &so, &mut |_| {}, &mut |line: String| {
+        let mix = ov.get("mix").and_then(|v| v.as_i64()).unwrap_or(-1);
+        let mut log = |m: String| {
             if say {
-                eprintln!("[seed {seed}] {line}");
+                eprintln!("[seed {seed}] {m}");
             }
-        })?;
+            if log_on {
+                eprintln!("[{:7.2} s] mix {mix}: {m}", (bxp_engine::search::now_ms() - t_in) / 1000.0);
+            }
+        };
+        let r = lay::search(gd.clone(), town.clone(), start.as_ref(), &so, &mut |_| {}, &mut log)?;
+        if log_on {
+            eprintln!("[{:7.2} s] mix {mix}: answered", (bxp_engine::search::now_ms() - t_in) / 1000.0);
+        }
         Ok(websearch::result_json(r))
     };
     let run = &run;
@@ -227,6 +238,16 @@ fn one_search(text: &str) -> Result<Value, String> {
         vec![]
     };
     let pos = |k: usize| only.iter().position(|&q| q == k).unwrap();
+    // what this call did before the searches start (the elite entries and earlier plans fitted, the rounds planned) comes
+    // off each one's wall time: the request's time is the whole call's
+    let spent = (t0 - t_in) / 1000.0;
+    for (o, _) in tasks.iter_mut() {
+        for key in ["wallSeconds", "planWallSeconds"] {
+            if let Some(x) = o.get(key).and_then(|v| v.as_f64()) {
+                o[key] = json!((x - spent).max(0.05));
+            }
+        }
+    }
     // round 1's searches: their share of the budget, the rebuild seeds on part of the harvest clock, the hand-over row
     let share = rplan["share"].as_f64().unwrap_or(1.0);
     for &k in &relay {
@@ -265,7 +286,7 @@ fn one_search(text: &str) -> Result<Value, String> {
                 .map(|(&k, (i, r))| json!({"k": k, "seed": tasks[*i].0["seed"], "handover": r.as_ref().ok().and_then(|v| v.get("handover").cloned())}))
                 .collect();
             let next = bxp_engine::rounds::next_json(&json!({"relay": rows, "opts": base}));
-            let left = (base.get("wallSeconds").or(base.get("seconds")).and_then(|v| v.as_f64()).unwrap_or(0.0) - (bxp_engine::search::now_ms() - t0) / 1000.0).max(5.0);
+            let left = (base.get("wallSeconds").or(base.get("seconds")).and_then(|v| v.as_f64()).unwrap_or(0.0) - (bxp_engine::search::now_ms() - t_in) / 1000.0).max(5.0);
             for q in next["round2"].as_array().cloned().unwrap_or_default() {
                 let mut o = base.clone();
                 for key in ["mix", "mixBase"] {

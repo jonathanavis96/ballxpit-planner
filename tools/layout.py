@@ -54,6 +54,7 @@ import contextlib
 import json
 import math
 import os
+import platform
 import random
 import re
 import sys
@@ -2973,6 +2974,63 @@ def elite_default_path():
     return os.path.join(ROOT, "data", "elite", f"{town}.json")
 
 
+# THE SEARCH'S TIME IS THE WHOLE TIME (9 Dec): --seconds ends with the result, so what comes after the engine's
+# search (its overrun, the reports, the plan files) is measured on every run of a town and kept off the next one's search
+TIMING_KEEP = 5      # measured runs kept per figure
+TIMING_MARGIN = 1.25  # x the longest of the last 3, plus TIMING_SLACK s
+TIMING_SLACK = 0.5
+
+
+def timing_path():
+    """data/elite/<town>.time.json (git-ignored, beside the town's elite archive): the measured times after a search."""
+    return elite_default_path()[:-len(".json")] + ".time.json"
+
+
+def timing_key(key):
+    """Per machine: a search sent to the game PC brings its figures back (scripts/layout-now.sh), and a faster machine's
+    must not size this one's reserve."""
+    return f"{key}@{platform.node()}"
+
+
+def timing_runs(key, path=None):
+    try:
+        with open(path or timing_path()) as f:
+            return [float(x) for x in json.load(f).get(timing_key(key)) or []]
+    except (OSError, ValueError, TypeError, AttributeError):
+        return []
+
+
+def timing_reserve(key, first, path=None):
+    """The seconds to keep for `key`: the longest of the town's last 3 measured runs with a margin; `first` before any."""
+    got = timing_runs(key, path)[-3:]
+    return max(got) * TIMING_MARGIN + TIMING_SLACK if got else first
+
+
+def timing_note(key, secs, path=None):
+    """One more measured run under `key` (the last TIMING_KEEP kept). A file that cannot be written costs nothing."""
+    p = path or timing_path()
+    try:
+        with open(p) as f:
+            d = dict(json.load(f))
+    except (OSError, ValueError, TypeError):
+        d = {}
+    d[timing_key(key)] = (timing_runs(key, p) + [round(max(0.0, secs), 2)])[-TIMING_KEEP:]
+    try:
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p + ".tmp", "w") as f:
+            json.dump(d, f)
+        os.replace(p + ".tmp", p)
+    except OSError:
+        pass
+
+
+def search_seconds(seconds, deadline, now, reserve):
+    """The engine's budget for a search whose result is due at `deadline`: what is left less the reserve for what comes
+    after it, never under half of what is left (a slow earlier run must not leave no search), never over --seconds."""
+    left = deadline - now
+    return min(seconds, max(left - reserve, left / 2, min(seconds, 5.0)))
+
+
 def elite_load(path):
     try:
         d = json.load(open(path))
@@ -3581,11 +3639,16 @@ def main():
     ap.add_argument("--save", default=os.path.join(ROOT, "data/save.json"))
     ap.add_argument("--out", default=os.path.join(ROOT, "data/layout-moves.json"))
     ap.add_argument("--seconds", type=float, default=100,
-                    help="the one search's budget (its request's budgetSeconds; default 100); 0 with no --iters: no "
+                    help="the whole time to the plan (--search-seconds-only: the search's alone; default 100); 0 with no --iters: no "
                          "search, the save's own layout is reported as the proposal")
     ap.add_argument("--search-seconds-only", action="store_true",
-                    help="retired (8 Dec, with this script's own search): --seconds is the one search's budget; accepted "
-                         "and ignored (tools/ab.py passes it to every arm, old commits included)")
+                    help="--seconds is the search alone, the reports after it added on top (tools/ab.py: every arm "
+                         "searches as long, however long its reports take). Default: --seconds is the whole time to the "
+                         "plan, the reports after the search included (the time measured on the town's earlier runs is "
+                         "kept off the search)")
+    ap.add_argument("--deadline", type=float, default=None, metavar="UNIX",
+                    help="the plan is due at this time (time.time()): tools/layout_now.py, whose own steps count in the "
+                         "search's time; default: --seconds from this script's start")
     ap.add_argument("--pick-seconds", type=float, default=None,
                     help="retired (8 Dec, with this script's own final pick); accepted and ignored (tools/ab.py and "
                          "tools/bench_towns.py pass 0)")
@@ -3913,8 +3976,10 @@ def main():
     if plan:  # planned buildings join the main search (stage 2)
         if late:
             print("note: no room at the start for " + ", ".join(late) + "; placed after the search if room is made")
+    t_report = time.time()
     txt, _, _ = report(base, tiles, base, launch, "current (save)")
     print(txt, flush=True)
+    _STAGE["report"] = time.time() - t_report
     stage_time("start and the current layout's report")
     if a.tidy is not None:
         TIDY["iters"] = max(0, a.tidy)
@@ -3994,6 +4059,7 @@ def main():
     best, best_s = None, -1e18
     launch_best = launch
     kept_current = False
+    search_due = None  # a timed search's: when the engine should have answered; what comes after it is measured from here
     one_res, seed_rows = None, []
     if a.seconds <= 0 and not a.iters:  # no search: the save's own layout is the proposal (its report and plan files)
         best, best_s = [b.copy() for b in start], total_score(start, tiles, base, launch)[0]
@@ -4035,7 +4101,17 @@ def main():
                 raise SystemExit(f"--library {a.library}: unreadable ({e})")
             if not lib_:
                 raise SystemExit(f"--library {a.library}: no layouts in it")
-        ra = argparse.Namespace(**{**vars(a), "frame_dt": FRAME["dt"], "library_starts": lib_})
+        secs = a.seconds
+        if not a.iters:
+            if not a.search_seconds_only:
+                # before any run of this town: twice what the current layout's report just took (the same reports), + 1 s
+                reserve = timing_reserve("after_search", 2.0 * (_STAGE["report"]) + 1.0)
+                now = time.time()
+                secs = search_seconds(a.seconds, a.deadline or _STAGE["t0"] + a.seconds, now, reserve)
+                print(f"search time: {secs:.1f} of {a.seconds:g} s ({now - _STAGE['t0']:.1f} s gone, {reserve:.1f} s "
+                      "kept for what comes after the search)", flush=True)
+            search_due = time.time() + secs
+        ra = argparse.Namespace(**{**vars(a), "seconds": secs, "frame_dt": FRAME["dt"], "library_starts": lib_})
         req = {"town": town_j, "opts": websearch_repro.request(town_j, ra, 0)["opts"], "jobs": max(1, a.jobs)}
         req["opts"]["huts"] = True  # the Gatherer's Huts assigned and aimed in the engine (gatherer::assign_huts), as here before
         # the rounds (engine-rs rounds.rs, as run_rounds here): --rounds auto / long / off; quick is this script's only
@@ -4073,6 +4149,7 @@ def main():
               f"helper's and the website's search), " + (f"{a.iters} moves each" if a.iters else f"{a.seconds:g} s"), flush=True)
         q = subprocess.run([RUST_BIN, "one-search"], input=json.dumps(req, separators=(",", ":")), cwd=ROOT,
                            capture_output=True, text=True)
+        answered = time.time()
         try:
             got = json.loads(q.stdout.strip().splitlines()[-1])
         except (ValueError, IndexError):
@@ -4323,6 +4400,9 @@ def main():
                                   + (f"\nFortress, {k_}: {v_['fortress']['text']}.\n" if v_["fortress"] else "")
                                   for k_, v_ in rules.items()))
     stage_time("plan files")
+    if search_due is not None:
+        # the engine's overrun of its budget, plus the reports from its answer on (an early answer is not a short report)
+        timing_note("after_search", max(0.0, answered - search_due) + (time.time() - answered))
     print("wrote", a.out, md, stem + ".txt", stem + ".png")
 
 
