@@ -228,7 +228,7 @@ def plan_launch(plan):
     return x, aim, math.degrees(math.atan2(aim[1], aim[0]))
 
 
-FORCE_RULES = ("build-first", "unlock-first", "tile-rule")
+FORCE_RULES = ("build-first", "unlock-first", "tile-rule", "keep-current")
 # the rules a bare --force (the website's "run anyway": force true) never overrides: 3 Dec 17:47, after a
 # plan with Farm #95 at 0 build points and the Iron Fortress building nothing was written with --force: "a plan that
 # fails build-first or unlock-first is never written"; overriding one takes naming it (--force build-first)
@@ -277,9 +277,14 @@ def plan_refusal(plan, force=None):
     such a plan (10 sites short, 0 of 13 in the Iron Fortress's range) into the maintainer's save. A plan without the field
     (hand-made, older) passes. A bare force passes the tile rule only; a build-first or unlock-first failure passes
     only when force names that rule (--force build-first), and the refusal says so in capitals (17:47, 3 Dec)."""
-    if not isinstance(plan, dict) or plan.get("acceptable", True) is not False:
+    if not isinstance(plan, dict):
         return None
     named = force_names(force)
+    if plan.get("keep_current") and not named & {"*", "keep-current"}:
+        return (f"{plan.get('keep_current_why') or 'KEEP YOUR CURRENT LAYOUT: this plan scores below it'}; nothing "
+                "written. --force keep-current writes it anyway")
+    if plan.get("acceptable", True) is not False:
+        return None
     rules = failed_rules(plan)
     covered = [r for r, _ in rules if r in named or ("*" in named and r not in FORCE_NAMED_ONLY)]
     hard = [(r, w) for r, w in rules if r in FORCE_NAMED_ONLY and r not in covered]

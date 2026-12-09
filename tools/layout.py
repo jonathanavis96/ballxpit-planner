@@ -3291,6 +3291,67 @@ def one_run_scores(rows, tiles, base, log=print):
         + ("" if ONE_RUN["written"] else f", and on {ONE_RUN_DRAWS} other stocks"))
 
 
+def ring_pairs(save_path, L):
+    """The layout's ring-rule breakers, the engine's own (`bxp reach`, reach::ring_report): a tile of another resource in a
+    harvester's range, [{harvester: {id, name, res, x, y}, tile: {...}}]."""
+    import subprocess
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="bxp-") as td:
+        p = os.path.join(td, "layout.json")
+        with open(p, "w") as fh:
+            json.dump({"final": [{"id": b.id, "pos": [b.x, b.y, b.rot % 4]} for b in L if not b.planned]}, fh)
+        q = subprocess.run([RUST_BIN, "reach", "--save", os.path.abspath(save_path), "--layout", p, "--aim", "scripted",
+                            "--frame-dt", repr(FRAME["dt"]), "--json"], cwd=ROOT, capture_output=True, text=True)
+    if q.returncode:
+        raise SystemExit(f"bxp reach failed ({q.returncode}): {q.stderr[-800:]}")
+    return json.loads(q.stdout.strip().splitlines()[-1])["ringBefore"]["pairs"]
+
+
+def ring_text(pairs):
+    """'2 (Stone Mine #191 at (3,4) holds Grand Tree #316 at (4,4); ...)' or 'none'."""
+    return f"{len(pairs)} (" + "; ".join(
+        f"{p['harvester']['name']} #{p['harvester']['id']} holds {p['tile']['name']} #{p['tile']['id']} at "
+        f"({p['tile']['x']},{p['tile']['y']})" for p in pairs) + ")" if pairs else "none"
+
+
+def exact_row(save_path, L, tiles, base, launch):
+    """Helper aim: ONE layout's one exact run, the run the search scores it by (score per hour) and what that harvest
+    brings, with its build sites, the resource-tile rule on that run, the ring rule and whether the game draws the launch
+    red. Never a sample over an aim spread: with the aim written most of one misses the launch's wedge (9 Dec,
+    data/now/20261209-024748: "now 19,986" against its exact run's 1,078,586)."""
+    score, r1, _ = total_score(L, tiles, base, launch)
+    hv, M, m = r1.get("harvest") or {}, r1["model"], r1["metrics"]
+    rows = tile_rows(L, r1)
+    one = {"layout": L, "launch": full_launch(launch), "ok": True, "check": score}
+    one_run_scores([one], tiles, base, log=lambda _: None)
+    col = {RES_KEY.get(k, k): v for k, v in (hv.get("collected") or {}).items()}
+    return {"score": score, "red": bool(one.get("red")), "gold": hv.get("gold", 0.0), "collected": col,
+            "bp": hv.get("bp", 0.0), "sites": site_rows(L, r1.get("harvest"), M),
+            "per_h": {k: m.get(k + "_h", 0.0) for k in ("wheat", "wood", "stone")},
+            "dead": [d for d in rows if not d["ok"]], "tiles": rows, "shortfall": tile_shortfall(rows),
+            "stone": stone_text(L, col.get("stone", 0.0), CONF["opts"].get("launch_stock")),
+            "free_space": free_space(L, tiles)["text"], "ring": ring_pairs(save_path, L)}
+
+
+def hard_misses(row, sites_count=True):
+    """(build sites unreached, character unlocks open) on an exact_row's run: what the pick ranks before the score
+    (engine keep.rs). sites_count False: the goal has no site target."""
+    unreached = sum(1 for s in row["sites"] if sites_count and s["bp"] < min(SITE_REACH_BP, s["left"]) - 1e-9)
+    return unreached, sum(1 for s in row["sites"] if s.get("unlock") and s["bp"] < s["left"] - 1e-6)
+
+
+def keep_current_why(exact, sites_count=True):
+    """Why the player keeps their layout: the proposal's exact run scores below the current layout's, and the current
+    layout misses no more build sites or unlocks than it (build first, unlock first: a proposal that gets more of those
+    done stays offered); else None. (A current launch the game draws red cannot be harvested, so it never counts.)"""
+    c, p = exact["current"], exact["proposed"]
+    worse = any(a > b for a, b in zip(hard_misses(c, sites_count), hard_misses(p, sites_count)))
+    if c["red"] or worse or not p["score"] < c["score"]:
+        return None
+    return (f"KEEP YOUR CURRENT LAYOUT: the proposed layout's exact run scores {p['score']:,.0f} per hour, below your "
+            f"current layout's {c['score']:,.0f}")
+
+
 def timeline_rows(rows, tiles, base):
     """`bxp collect`'s "timeline" of the one exact run of each row ({"layout", "launch"}): what the harvest has done by 5,
     10, 20, 40 and 60 s and by its end, when each worker reached top speed, and which workers left the town (where and
@@ -3750,6 +3811,8 @@ def main():
     launch = launch_params()
     stage_time("setup")
     base, start, tiles, late = build_start(a)
+    # the town as it stands, as the save staffs and aims it (before a mine is staffed for the search): exact_row's "current"
+    as_saved = {k: CONF["opts"].get(k) for k in ("staff", "hut_aim")}
     LAUNCH_AT.clear()
     if a.launch_secs is not None:
         LAUNCH_AT.update(secs=int(a.launch_secs), offline=int(a.offline_secs))
@@ -4054,7 +4117,25 @@ def main():
         for k_, v_ in pockets.items():
             print(f"pocket check, {k_}: {v_['text']}", flush=True)
     rules = {}
-    if sim_mode():  # the resource-tile rule; what the Iron Fortress gives (the 64-harvest check's runs / 16 logged runs)
+    exact = None
+    if sim_mode() and exact_aim() and aim_mode() == "scripted":  # helper aim: the one exact run of each, nothing sampled
+        searched = CONF["opts"]
+        CONF["opts"] = {**searched, **as_saved}
+        try:
+            cur_ = exact_row(a.save, base, tiles, base, launch)
+        finally:
+            CONF["opts"] = searched
+        exact = {"current": cur_, "proposed": exact_row(a.save, best, tiles, base, launch_best)}
+        for k_, e_ in exact.items():
+            rules[k_] = {"dead": e_["dead"], "tiles": e_["tiles"], "fortress": None, "stone": e_["stone"],
+                         "shortfall": e_["shortfall"]}
+            print(f"one exact run, {k_}: {e_['score']:.1f} per hour" + (" (launch drawn RED)" if e_["red"] else ""), flush=True)
+            print(f"stone, {k_}: {e_['stone']}", flush=True)
+            print(f"{e_['free_space']} ({k_})", flush=True)
+            print("tiles breaking the rule, " + k_ + ": " + (", ".join(f"{d['name']} #{d['id']} at ({d['x']},{d['y']})"
+                                                                     for d in e_["dead"]) or "none"), flush=True)
+            print(f"ring rule breakers, {k_}: {ring_text(e_['ring'])}", flush=True)
+    elif sim_mode():  # the resource-tile rule; what the Iron Fortress gives (the 64-harvest check's runs / 16 logged runs)
         for k_, L_, ln_ in (("current", base, launch), ("proposed", best, launch_best)):
             with checking():
                 r_ = relations(L_, tiles, ln_)
@@ -4123,6 +4204,12 @@ def main():
         out["one_search"] = {k: one_res.get(k) for k in ("seedOrigin", "rank", "assess", "leaves", "nextMean", "restaff",
                                                           "keptCurrent", "iters")}
     stage_time("final assessment")
+    keep_why = None
+    if exact:
+        keep_why = keep_current_why(exact, bool(a.site_min_bp))
+        out.update(exact=exact, keep_current=bool(keep_why), keep_current_why=keep_why)
+        if keep_why:
+            print(keep_why, flush=True)
     out["engine"] = "rust"
     out["frame_rate"] = dict(FRAME)
     if RUST_GAP:
@@ -4132,7 +4219,8 @@ def main():
     if aim_md:
         open(os.path.splitext(a.out)[0] + "-aim.md", "w").write(aim_md)
     md = os.path.splitext(a.out)[0] + ".md"
-    open(md, "w").write(summary_md(base, best, tiles, launch, steps, launch_best, aim_md)
+    open(md, "w").write((f"**{keep_why}.**\n\n" if keep_why else "")
+                        + summary_md(base, best, tiles, launch, steps, launch_best, aim_md)
                         + "".join(f"\nPocket check, {k_}: {v_['text']}.\n" for k_, v_ in pockets.items())
                         + "".join(f"\nResource tiles, {k_}: {tiles_text(v_['tiles'])}.\n"
                                   + (f"\nFortress, {k_}: {v_['fortress']['text']}.\n" if v_["fortress"] else "")

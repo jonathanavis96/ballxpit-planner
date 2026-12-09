@@ -69,6 +69,7 @@ def run(game, job, plan, o, search=None):
         job.plan = steps.plan("now", skip=("search",))
     h = game.host
     early = None
+    searched = plan is None  # this job's own search makes the plan
     if o.get("fixed_dt"):   # the game's frame settings read beside the first steps, for the frame time chosen below
         harvest.prefetch_frame_settings(game, job)
     # 0. the game: if it runs, its window must be on the game monitor; save through the pause menu, then quit
@@ -160,6 +161,17 @@ def run(game, job, plan, o, search=None):
     else:
         job.result["plan"] = "given"
 
+    if searched and plan.get("keep_current") and not force_names(o.get("force")) & {"*", "keep-current"}:
+        # the search found nothing better than the town as it stands: harvest that, nothing moved (the run it was
+        # compared with: the save's own layout and last launch)
+        job.ok("plan", f"{plan['keep_current_why']}: harvesting the town as it is, nothing moved")
+        sys.path.insert(0, os.path.join(ROOT, "tools"))
+        import cycle_plan
+        import save_layout
+        try:
+            plan, o = cycle_plan.make("asis", data), dict(o, apply_layout=False)
+        except save_layout.SaveError as e:
+            job.fail("plan", str(e))
     why = plan_refusal(plan, o.get("force"))
     if why:
         job.fail("plan", why)

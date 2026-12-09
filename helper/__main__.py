@@ -45,7 +45,7 @@ import sys
 from . import VERSION, config
 
 
-FORCE_RULES = ("build-first", "unlock-first", "tile-rule")  # helper/harvest.py FORCE_RULES
+FORCE_RULES = ("build-first", "unlock-first", "tile-rule", "keep-current")  # helper/harvest.py FORCE_RULES
 
 
 def _force_arg(v):
