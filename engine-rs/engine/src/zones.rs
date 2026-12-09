@@ -2246,13 +2246,28 @@ mod tests {
     /// upgrading: a valid layout of the same buildings, the Well in the bottom row, every site in the Fortress's range,
     /// a launch the game allows that gets the whole crew to top speed; its own score from the one exact run is above
     /// the save's. None by hand aim, and in a town without a Wishing Well.
+    /// This thread's CPU time in seconds (Linux: /proc/thread-self/schedstat, nanoseconds on the CPU), so a time limit in a
+    /// test holds on a shared, loaded machine (the whole suite beside other jobs ran this start in 78 s of wall time, 33 s
+    /// alone, 9 Dec); None elsewhere, where the caller falls back to the wall clock.
+    fn thread_cpu_s() -> Option<f64> {
+        let s = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
+        Some(s.split_whitespace().next()?.parse::<f64>().ok()? / 1e9)
+    }
+
     #[test]
     fn wellfort_start_has_the_fortress_among_its_sites_and_the_well_pocket() {
         let Some((ctx, hand, st)) = one_run("data/fixtures/pro/apo-zarcos.json") else { return };
         let gd = &*ctx.gd;
         let t0 = std::time::Instant::now();
+        let c0 = thread_cpu_s();
+        // the start's own time: this thread's CPU seconds (the start runs on one thread: the town has no Gatherer's Hut,
+        // the only parallel part), the wall clock where they cannot be read
+        let took = || match (c0, thread_cpu_s()) {
+            (Some(a), Some(b)) => b - a,
+            _ => t0.elapsed().as_secs_f64(),
+        };
         let (l, ln, what) = wellfort_start(&ctx, &st.start, &st.tiles, &st.base, &ctx.launch, 0).expect("a Well + Fortress start");
-        eprintln!("{what} ({:.1} s)", t0.elapsed().as_secs_f64());
+        eprintln!("{what} ({:.1} s, {:.1} s of CPU)", t0.elapsed().as_secs_f64(), took());
         assert!(what.starts_with("Well + Fortress 0"), "{what}");
         assert!(is_valid(gd, &l, &st.tiles));
         assert_eq!(ids(&l), ids(&st.start));
@@ -2266,7 +2281,7 @@ mod tests {
         let deg = crate::fdlibm::atan2(ln.aim[1], ln.aim[0]).to_degrees();
         let deg = (0..=100).map(|k| 20.0 + k as f64 * 1.4).find(|d| (d - deg).abs() < 1e-6).expect("an aim of the scan");
         let row = &crate::layout::pocket_rows(&ctx, &l, &st.tiles, &ctx.launch, &[ln.x], &[deg], 20.0, usize::MAX)[0];
-        assert!(t0.elapsed().as_secs_f64() < 60.0, "the start takes under a minute even in a test build");
+        assert!(took() < 60.0, "the start takes under a minute of CPU even in a test build: {:.1} s", took());
         assert!(row.legal && row.all >= 0.0, "allowed, the whole crew at top speed: {:?}", row.each);
         let s = crate::score::total_score(&ctx, &l, &st.tiles, &st.base, &ln).0;
         let s0 = crate::score::total_score(&ctx, &st.start, &st.tiles, &st.base, &ctx.launch).0;

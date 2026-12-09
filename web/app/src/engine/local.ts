@@ -217,6 +217,9 @@ interface SearchReply extends StaffPlan {
   nextMean?: number;
   /** its resource tiles inside the building cluster while the rule was on (engine enclosedRule.inside; the pick ranks the fewest first) */
   inside?: number;
+  /** its tiles of another resource in a harvester's range (the ring rule's count; 0 with the rule off): the pick ranks it
+   *  before the value, under the enclosed count, build first and unlock first (engine keep::pick_json, ringzero) */
+  ring?: number;
   /** a round-1 search's hand-over row (engine-rs rounds.rs handover_of) */
   handover?: unknown;
 }
@@ -422,11 +425,13 @@ export const engine: AppEngine = {
       // they are what the player asked for): nothing to check
       if (list[0].phase === 2) return { f: list[0], leaves: undefined as Leaves | undefined, ...(await scored(list[0])) };
       const above = (a: number[], b: number[]) => { const i = a.findIndex((v, k) => v !== b[k]); return i >= 0 && a[i] < b[i]; };
+      // a checked rank without its ring count, to compare with the start's (the searches report the start's rank alone)
+      const rk3 = (r: number[]) => [r[0], r[1], r[3]];
       const checker = newSearcher();
       try {
         const rank = async (f: FoundLayout) => {
           await checker.ready;
-          return checker.w.call<{ rank: [number, number, number]; leaves?: Leaves }>('assess', [{ ...start, ...f.layout }, f.planned,
+          return checker.w.call<{ rank: [number, number, number]; ring?: number; leaves?: Leaves }>('assess', [{ ...start, ...f.layout }, f.planned,
             { ...opts, launch: f.launch ?? opts.launch, staff: f.staff ?? opts.staff, staffing: f.staffing ?? opts.staffing, hutAim: f.hutAim ?? opts.hutAim }]).done;
         };
         const t = performance.now();
@@ -437,7 +442,7 @@ export const engine: AppEngine = {
         // that ranks above the start: on 4 Dec 17:39 his start left 4 build sites unreached, the best-scoring layout found
         // so far left the same 4, ranked above the start on its score, and was offered while other searches had layouts
         // reaching every site. A layout with no build or unlock problem that ranks above the start ends the checks.
-        let best: { f: FoundLayout & { phase: number }; r: [number, number, number]; leaves?: Leaves; ev: ReturnType<typeof scored> } | null = null;
+        let best: { f: FoundLayout & { phase: number }; r: number[]; leaves?: Leaves; ev: ReturnType<typeof scored> } | null = null;
         for (const f of list) {
           const ev = scored(f);
           ev.catch(() => undefined);
@@ -446,17 +451,18 @@ export const engine: AppEngine = {
           const a = await Promise.race([rank(f), new Promise<null>((res) => { timer = setTimeout(() => res(null), CHECK_MAX_MS); })])
             .catch((e: unknown) => { console.warn('The check of the layout found failed:', (e as Error).message); return null; })
             .finally(() => clearTimeout(timer));
-          const r = a?.rank ?? null;
+          // the ring rule's count ranks under build first and unlock first, above the score (as the full pick: ringzero)
+          const r = a?.rank ? [a.rank[0], a.rank[1], a.ring ?? 0, a.rank[2]] : null;
           if (!r) {
             if (!best) return { f, leaves: undefined, ...(await ev) };
           } else if (!best || above(r, best.r)) {
             best = { f, r, leaves: a?.leaves, ev };
           }
           // (only once it also ranks above the start: the list is by the search's score, the rank by the check's)
-          if (best && best.r[0] === 0 && best.r[1] === 0 && above(best.r, r0)) break;
+          if (best && best.r[0] === 0 && best.r[1] === 0 && best.r[2] === 0 && above(rk3(best.r), r0)) break;
           if (performance.now() - t > ASSESS_MS) break;
         }
-        if (best && above(best.r, r0)) return { f: best.f, leaves: best.leaves, ...(await best.ev) };
+        if (best && above(rk3(best.r), r0)) return { f: best.f, leaves: best.leaves, ...(await best.ev) };
         const f = s0 ?? list[0];
         return { f, leaves: s0 ? startLeaves ?? undefined : undefined, ...(await scored(f)) };
       } finally { checker.w.terminate(); }
@@ -558,9 +564,9 @@ export const engine: AppEngine = {
       // first, unlock first, the check score), not the search's few harvests; with planned buildings their total does,
       // under build first and unlock first
       // (helper aim at the coming harvest's stock: a near tie at the top goes to the best next harvests; above all, the
-      // fewest resource tiles inside the building cluster; the rule is the engine's, keep::pick_json, the same one
-      // layout.py's `bxp pick` takes)
-      const picked = await call<{ pick: number | null }>('pickRows', [{ rows: runs.map((x) => ({ rank: x.r.rank, total: x.r.total, nextMean: x.r.nextMean, inside: x.r.inside })), byTotal: plan }]);
+      // fewest resource tiles inside the building cluster, and under build first and unlock first the fewest ring rule violations; the rule is the engine's,
+      // keep::pick_json, the same one layout.py's `bxp pick` takes)
+      const picked = await call<{ pick: number | null }>('pickRows', [{ rows: runs.map((x) => ({ rank: x.r.rank, total: x.r.total, nextMean: x.r.nextMean, inside: x.r.inside, ring: x.r.ring })), byTotal: plan }]);
       if (stale()) throw stopped();
       const best = runs[picked.pick ?? 0];
       const iters = runs.reduce((n, x) => n + x.r.iters, 0);

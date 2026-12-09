@@ -83,7 +83,8 @@ def _num3(v):
 def pick_index(results, by_total=False):
     """The page's pick over the seeds' results (None for a seed without one), by the engine's one rule (`bxp pick`,
     engine-rs keep::pick_json, as the page and layout.py): the fewest resource tiles inside the cluster (enclosedRule),
-    build first, unlock first, the check; a near tie of the acceptable bests goes to the best next harvests. None when no seed answered or the engine cannot say."""
+    build first, unlock first, the fewest ring rule violations (ringRule, ringzero), the check; a near tie of the
+    acceptable bests goes to the best next harvests. None when no seed answered or the engine cannot say."""
     idx = [i for i, r in enumerate(results) if isinstance(r, dict)]
     if not idx:
         return None
@@ -94,7 +95,9 @@ def pick_index(results, by_total=False):
         total = (r.get("score") or {}).get("total", 0.0) if isinstance(r.get("score"), dict) else 0.0
         enc = r.get("enclosedRule") if isinstance(r.get("enclosedRule"), dict) else {}
         inside = enc.get("inside") if enc.get("on") and isinstance(enc.get("inside"), int) else 0
-        rows.append({"rank": rk, "total": total, "nextMean": r.get("nextMean"), "inside": inside})
+        g = r.get("ringRule") if isinstance(r.get("ringRule"), dict) else {}
+        ring = g.get("violations") if g.get("on") and isinstance(g.get("violations"), int) else 0
+        rows.append({"rank": rk, "total": total, "nextMean": r.get("nextMean"), "inside": inside, "ring": ring})
     try:
         k = engine.pick(rows, by_total).get("pick")
     except engine.EngineError:

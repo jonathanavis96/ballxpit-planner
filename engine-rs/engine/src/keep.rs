@@ -147,18 +147,23 @@ pub struct PickRow {
     /// when the row does not say). The pick ranks the fewest first, above everything else (the maintainer's hard rule, 8 Dec; a
     /// seed that could not be cleared never wins on score over one that was: enclosed2, 9 Dec).
     pub inside: usize,
+    /// THE RING RULE FIRST (ringzero; 9 Dec 12:5x: "count first, then score"): its tiles of another resource in a
+    /// harvester's range (the result's `ringRule.violations` while the rule is on, else 0; 0 when the row does not say).
+    /// Ranked after the enclosed rule's count, build first and unlock first, above the value.
+    pub ring: usize,
 }
 
-/// The sort keys of pick_order (smaller first): build first, unlock first, the value ranked; with `by_total` (planned
-/// buildings) the total instead of the value and no near-tie break. In a near tie at the top (the acceptable rows within
-/// TIE_SHARE of the best value, at least two) the tied rows rank as the best one and then by their next harvests, a tied
-/// row without next harvests by its own value after them (layout.py _pick_rank / next_harvest_scores).
-pub fn pick_keys(rows: &[PickRow], by_total: bool) -> Vec<[f64; 5]> {
-    let mut keys: Vec<[f64; 5]> = rows
+/// The sort keys of pick_order (smaller first): the enclosed rule's count, build first, unlock first, the ring rule's count,
+/// the value ranked; with `by_total` (planned buildings) the total instead of the value and no near-tie break. In a near
+/// tie at the top (the acceptable rows with the fewest inside and then the fewest ring violations, within TIE_SHARE of the
+/// best value, at least two) the tied rows rank as the best one and then by their next harvests, a tied row without next
+/// harvests by its own value after them (layout.py _pick_rank / next_harvest_scores).
+pub fn pick_keys(rows: &[PickRow], by_total: bool) -> Vec<[f64; 6]> {
+    let mut keys: Vec<[f64; 6]> = rows
         .iter()
         .map(|r| match r.rank {
-            Some((u, o, v)) => [r.inside as f64, u as f64, o as f64, if by_total { -r.total } else { v }, 0.0],
-            None => [r.inside as f64, 0.0, 0.0, -r.total, 0.0],
+            Some((u, o, v)) => [r.inside as f64, u as f64, o as f64, r.ring as f64, if by_total { -r.total } else { v }, 0.0],
+            None => [r.inside as f64, 0.0, 0.0, r.ring as f64, -r.total, 0.0],
         })
         .collect();
     if by_total {
@@ -168,15 +173,15 @@ pub fn pick_keys(rows: &[PickRow], by_total: bool) -> Vec<[f64; 5]> {
     if ok.len() < 2 {
         return keys;
     }
-    let top = ok.iter().map(|&i| -keys[i][3]).fold(f64::NEG_INFINITY, f64::max);
-    let tied: Vec<usize> = ok.into_iter().filter(|&i| -keys[i][3] >= top - TIE_SHARE * top.abs()).collect();
+    let top = ok.iter().map(|&i| -keys[i][4]).fold(f64::NEG_INFINITY, f64::max);
+    let tied: Vec<usize> = ok.into_iter().filter(|&i| -keys[i][4] >= top - TIE_SHARE * top.abs()).collect();
     if tied.len() < 2 {
         return keys;
     }
     for i in tied {
         keys[i] = match rows[i].next_mean {
-            Some(nm) if nm.is_finite() => [rows[i].inside as f64, 0.0, 0.0, -top, -nm],
-            _ => [keys[i][0], keys[i][1], keys[i][2], keys[i][3], f64::INFINITY],
+            Some(nm) if nm.is_finite() => [rows[i].inside as f64, 0.0, 0.0, rows[i].ring as f64, -top, -nm],
+            _ => [keys[i][0], keys[i][1], keys[i][2], keys[i][3], keys[i][4], f64::INFINITY],
         };
     }
     keys
@@ -188,7 +193,10 @@ pub fn pick_keys(rows: &[PickRow], by_total: bool) -> Vec<[f64; 5]> {
 fn tied_candidates(rows: &[PickRow]) -> Vec<usize> {
     let ok: Vec<usize> = (0..rows.len()).filter(|&i| !rows[i].red && matches!(rows[i].rank, Some((0, 0, _)))).collect();
     let least = ok.iter().map(|&i| rows[i].inside).min().unwrap_or(0);
-    ok.into_iter().filter(|&i| rows[i].inside == least).collect()
+    let ok: Vec<usize> = ok.into_iter().filter(|&i| rows[i].inside == least).collect();
+    // ... and of those the fewest ring violations (THE RING RULE FIRST, ringzero)
+    let fewest = ok.iter().map(|&i| rows[i].ring).min().unwrap_or(0);
+    ok.into_iter().filter(|&i| rows[i].ring == fewest).collect()
 }
 
 /// The rows in the near tie at the top (they need next_mean for the break; fewer than two: no tie). by_total: none.
@@ -224,7 +232,7 @@ pub fn pick_index(rows: &[PickRow], by_total: bool) -> Option<usize> {
 }
 
 impl PickRow {
-    /// From JSON {"rank": [u, o, v] | null, "total": x, "nextMean": x | null, "red": bool, "inside": n} (the page's search reply, the
+    /// From JSON {"rank": [u, o, v] | null, "total": x, "nextMean": x | null, "red": bool, "inside": n, "ring": n} (the page's search reply, the
     /// helper's, `bxp pick`'s rows).
     pub fn from_json(v: &serde_json::Value) -> PickRow {
         let rank = v.get("rank").and_then(|r| r.as_array()).filter(|a| a.len() == 3).map(|a| {
@@ -236,7 +244,16 @@ impl PickRow {
             next_mean: v.get("nextMean").and_then(|x| x.as_f64()),
             red: v.get("red").and_then(|x| x.as_bool()).unwrap_or(false),
             inside: v.get("inside").and_then(|x| x.as_u64()).unwrap_or(0) as usize,
+            ring: v.get("ring").and_then(|x| x.as_u64()).unwrap_or(0) as usize,
         }
+    }
+}
+
+/// A search result's "ring" for its pick row (result_json "ringRule": its violations while the rule was on, else 0).
+pub fn ring_of_result(r: &serde_json::Value) -> u64 {
+    match r.get("ringRule") {
+        Some(g) if g.get("on").and_then(|x| x.as_bool()).unwrap_or(false) => g.get("violations").and_then(|x| x.as_u64()).unwrap_or(0),
+        _ => 0,
     }
 }
 
@@ -254,7 +271,30 @@ mod tests {
     use super::*;
 
     fn r(one: f64, next: Option<f64>, rank0: usize) -> PickRow {
-        PickRow { rank: Some((rank0, 0, -one)), total: one, next_mean: next, red: false, inside: 0 }
+        PickRow { rank: Some((rank0, 0, -one)), total: one, next_mean: next, red: false, inside: 0, ring: 0 }
+    }
+
+    /// THE RING RULE FIRST (ringzero): fewer ring violations rank above any value, below the enclosed rule's count, build
+    /// first and unlock first; the near tie is only among the rows with the fewest.
+    #[test]
+    fn pick_ranks_the_ring_count_before_the_value() {
+        let w = |one: f64, next: Option<f64>, rank0: usize, ring: usize| PickRow { ring, ..r(one, next, rank0) };
+        assert_eq!(pick_index(&[w(90000.0, None, 0, 1), w(80000.0, None, 0, 0)], false), Some(1));
+        assert_eq!(pick_index(&[w(80000.0, None, 0, 2), w(90000.0, None, 0, 1), w(70000.0, None, 0, 1)], false), Some(1));
+        // below build first
+        assert_eq!(pick_index(&[w(90000.0, None, 0, 3), w(99000.0, None, 1, 0)], false), Some(0));
+        // below the enclosed rule
+        assert_eq!(pick_index(&[PickRow { inside: 1, ..w(90000.0, None, 0, 0) }, w(80000.0, None, 0, 2)], false), Some(1));
+        // with planned buildings too
+        assert_eq!(pick_index(&[w(90000.0, None, 0, 1), w(80000.0, None, 0, 0)], true), Some(1));
+        // a near tie with a row of more violations: that row is not in it, and the tie's next harvests do not lift it
+        assert_eq!(pick_index(&[w(1000.0, Some(9999.0), 0, 1), w(999.0, Some(10.0), 0, 0), w(998.0, Some(20.0), 0, 0)], false), Some(2));
+        assert_eq!(near_tie(&[w(1000.0, None, 0, 1), w(999.0, None, 0, 0), w(998.0, None, 0, 0)], false), vec![1, 2]);
+        // a row without "ring" reads 0
+        assert_eq!(PickRow::from_json(&serde_json::json!({"rank": [0, 0, -5.0], "total": 5.0})).ring, 0);
+        assert_eq!(PickRow::from_json(&serde_json::json!({"rank": [0, 0, -5.0], "total": 5.0, "ring": 4})).ring, 4);
+        assert_eq!(ring_of_result(&serde_json::json!({"ringRule": {"on": true, "violations": 3}})), 3);
+        assert_eq!(ring_of_result(&serde_json::json!({"ringRule": {"on": false, "violations": 3}})), 0);
     }
 
     /// ENCLOSED RULE (enclosed2, 9 Dec): a row with fewer resource tiles inside the cluster ranks first, above build first,

@@ -182,6 +182,12 @@ pub const FORT_START_SPOTS: usize = 32;
 /// turns it on to measure it again.
 pub const TRADE_P: f64 = 0.0;
 pub const TRADE_AIM: f64 = 0.8;
+/// THE RING FOCUS (ringzero), off: while the current state has ring violations, this share of the usual moves moves one of
+/// them (a wrong tile or its harvester) instead of a random building, from its own stream (with none left the walk is the
+/// one it was). Off: on his 9 Dec save (8 seeds x 4,000 moves) 0.3 lowered the count on no seed, as without it: every
+/// move that would lower it is undone by the edge rule (a pierced slab or tree into the wall rows), and it only spends
+/// moves (notes/search-options-off.md).
+pub const RING_FOCUS_P: f64 = 0.0;
 
 impl FortMove {
     /// The move for this stage: None without an active Iron Fortress or without an open build site.
@@ -436,6 +442,12 @@ pub struct AnnealResult {
     pub reach_rejected: u64,
     /// THE RING RULE (reach.rs): trial moves undone because a harvester's range would hold one more tile of another resource.
     pub ring_rejected: u64,
+    /// THE RING RULE FIRST (ringzero): trial moves kept only because they lowered the ring count (the score alone would
+    /// have undone them).
+    pub ring_forced: u64,
+    /// Trial moves that would have lowered the ring count but another rule undid: the edge rule, the reach rule, the
+    /// spacing, the enclosed rule, the wedge lock, the launch rule.
+    pub ring_blocked: [u64; 6],
     /// trial moves undone by the ring rule's spacing (two harvesters of one type sharing more ring cells)
     pub space_rejected: u64,
     pub start_reaimed: bool,
@@ -628,6 +640,13 @@ pub fn anneal<'s>(
     let ring_on = reach_on && opts.reach.ring;
     let mut ring_cur: usize = if ring_on { crate::reach::ring_count(gd, &cur, &opts.reach) } else { 0 };
     let mut ring_rejected = 0u64;
+    // THE RING RULE FIRST (ringzero; 9 Dec 12:5x: a hard 0 even when it costs score): the count ranks before the
+    // score. A move that lowers it is kept whatever its score, the best state is the one with the fewest, then the highest
+    // score (ring_best: its count), and the kept bests the pick screens are only those with the best's count.
+    let mut ring_best = ring_cur;
+    let mut ring_forced = 0u64;
+    // trial moves that would have lowered the ring count, undone by another rule: edge, reach, spacing, enclosed, wedge, launch
+    let mut ring_blocked = [0u64; 6];
     // THE RING RULE'S SPACING (reach.rs): the current state's ring cells shared by two harvesters of one type
     let space_on = ring_on && opts.reach.space;
     let mut space_cur: usize = if space_on { crate::reach::shared_count(gd, &cur, tiles, &opts.reach) } else { 0 };
@@ -767,6 +786,12 @@ pub fn anneal<'s>(
     let mut best = cur.clone();
     let mut best_s = cur_s;
     let mut best_l = launch.clone();
+    // whether the current state (score s) beats the best: fewer ring violations, or as few and a higher score
+    macro_rules! beats_best {
+        ($s:expr) => {
+            (ring_on && ring_cur < ring_best) || ((!ring_on || ring_cur <= ring_best) && $s > best_s)
+        };
+    }
     let keep = opts.keep_bests;
     let mut bests: Vec<(Vec<Bld>, f64, Option<Launch>)> = Vec::new();
     let keep_best = |bests: &mut Vec<(Vec<Bld>, f64, Option<Launch>)>, b: &[Bld], s: f64, l: &Option<Launch>| {
@@ -782,8 +807,15 @@ pub fn anneal<'s>(
     let keep_c = opts.keep_clean;
     let mut clean: Vec<(Vec<Bld>, f64, Option<Launch>)> = Vec::new();
     let mut clean_s = f64::NEG_INFINITY;
-    let mut keep_clean = |scorer: &dyn Scorer, cur: &[Bld], s: f64, l: &Option<Launch>| {
-        if keep_c > 0 && scorer.accepted_dead() == Some(0) && s > clean_s {
+    // (THE RING RULE FIRST: the bar is the best score at the fewest ring violations so far; a state with fewer starts it
+    // again, or a move kept for the count alone would leave no clean state above the old bar: review of #424)
+    let mut clean_ring = usize::MAX;
+    let mut keep_clean = |scorer: &dyn Scorer, cur: &[Bld], s: f64, l: &Option<Launch>, ring: usize| {
+        if ring < clean_ring {
+            clean_ring = ring;
+            clean_s = f64::NEG_INFINITY;
+        }
+        if keep_c > 0 && scorer.accepted_dead() == Some(0) && ring <= clean_ring && s > clean_s {
             clean_s = s;
             clean.push((cur.to_vec(), s, l.clone()));
             if clean.len() > keep_c {
@@ -791,7 +823,7 @@ pub fn anneal<'s>(
             }
         }
     };
-    keep_clean(scorer.as_ref(), &cur, cur_s, &launch);
+    keep_clean(scorer.as_ref(), &cur, cur_s, &launch, ring_cur);
     // FORTRESS TO THE SITES (FortMove): the open build sites, how many the Fortress covers, and the free spots (every
     // cell a tile and empty, or its own) where it would cover the most of them: all when some spot can, else as many
     // as any spot can (4 Dec 18:1x: his six upgrades spanned x 0..17, no spot covered all six, and the move never
@@ -855,6 +887,7 @@ pub fn anneal<'s>(
     let mut n_exit = [0u64; 3];
     let mut hrnd = Rng::new(opts.seed ^ 0x4e1d_3a07);
     let mut n_held = [0u64; 3];
+    let mut grnd = Rng::new(opts.seed ^ 0x2196_0c0f);
     let mut hinfo: Option<(u64, Option<std::rc::Rc<Vec<(usize, usize)>>>)> = None;
     let trade_c: Vec<(usize, Vec<usize>)> = if opts.trade_p > 0.0 {
         (0..cur.len())
@@ -967,8 +1000,9 @@ pub fn anneal<'s>(
                     if space_on {
                         space_cur = crate::reach::shared_count(gd, &cur, tiles, &opts.reach);
                     }
-                    keep_clean(scorer.as_ref(), &cur, cur_s, &launch);
-                    if cur_s > best_s {
+                    keep_clean(scorer.as_ref(), &cur, cur_s, &launch, ring_cur);
+                    if beats_best!(cur_s) {
+                        ring_best = ring_cur;
                         best_s = cur_s;
                         best = cur.clone();
                         best_l = launch.clone();
@@ -1065,7 +1099,7 @@ pub fn anneal<'s>(
                     inc_sum = b * runs as f64;
                     inc_n = runs;
                     keep_best(&mut bests, &inc.0, b, &inc.1);
-                    keep_clean(scorer.as_ref(), &inc.0, b, &inc.1);
+                    keep_clean(scorer.as_ref(), &inc.0, b, &inc.1, ring_cur);
                 } else {
                     go_to!(&inc.0.clone(), &inc.1.clone());
                 }
@@ -1077,6 +1111,7 @@ pub fn anneal<'s>(
             best = cur.clone();
             best_s = cur_s;
             best_l = launch.clone();
+            ring_best = ring_cur;
         }};
     }
     if epochs {
@@ -1139,6 +1174,7 @@ pub fn anneal<'s>(
                 cur_s = scorer.total(&cur, None);
                 scorer.accept();
                 best_s = cur_s;
+                ring_best = ring_cur;
                 bests.clear();
                 keep_best(&mut bests, &best, best_s, &best_l);
                 cbest = None; // its check score was made on the short clock
@@ -1189,8 +1225,9 @@ pub fn anneal<'s>(
                     cur_s = s;
                     cur_scr = s3;
                     scorer.accept();
-                    keep_clean(scorer.as_ref(), &cur, s, &launch);
-                    if s > best_s && !scorer.traps(&cur, launch.as_ref()) {
+                    keep_clean(scorer.as_ref(), &cur, s, &launch, ring_cur);
+                    if beats_best!(s) && !scorer.traps(&cur, launch.as_ref()) {
+                        ring_best = ring_cur;
                         best_s = s;
                         best = cur.clone();
                         best_l = launch.clone();
@@ -1235,9 +1272,10 @@ pub fn anneal<'s>(
                 cur_scr = s3;
                 scorer.accept();
                 if !epochs {
-                    keep_clean(scorer.as_ref(), &cur, s, &launch);
+                    keep_clean(scorer.as_ref(), &cur, s, &launch, ring_cur);
                 }
-                if s > best_s && !scorer.traps(&cur, launch.as_ref()) {
+                if beats_best!(s) && !scorer.traps(&cur, launch.as_ref()) {
+                    ring_best = ring_cur;
                     best_s = s;
                     best = cur.clone();
                     best_l = launch.clone();
@@ -1605,7 +1643,22 @@ pub fn anneal<'s>(
             ai = *a;
             sbi = Some(ps[rnd.randint(0, ps.len().min(crate::tidy::PAIR_TOP) as i64 - 1) as usize]);
           } else {
-            ai = if !focus_ix.is_empty() && rnd.random() < 0.5 { *rnd.choice(&focus_ix) } else { *rnd.choice(&mov) };
+            // THE RING RULE FIRST: a wrong tile or its harvester (RING_FOCUS_P of the draws while there are any)
+            let ring_ix: Vec<usize> = if RING_FOCUS_P > 0.0 && ring_on && ring_cur > 0 && grnd.random() < RING_FOCUS_P {
+                let mut v: Vec<usize> = crate::reach::ring_list(gd, &cur, &opts.reach).into_iter().flat_map(|(h, t)| [h, t]).filter(|&k| mov_t[k] && !locked(k)).collect();
+                v.sort_unstable();
+                v.dedup();
+                v
+            } else {
+                vec![]
+            };
+            ai = if !ring_ix.is_empty() {
+                *grnd.choice(&ring_ix)
+            } else if !focus_ix.is_empty() && rnd.random() < 0.5 {
+                *rnd.choice(&focus_ix)
+            } else {
+                *rnd.choice(&mov)
+            };
             let kind = rnd.random();
             if kind < 0.55 {
                 let (x, y);
@@ -1743,6 +1796,9 @@ pub fn anneal<'s>(
             }
             if after > before || after1 > before1 {
                 edge_rejected += 1;
+                if ring_on && ring_cur > 0 && crate::reach::ring_delta(gd, &cur, &opts.reach, &moved, &old) < 0 {
+                    ring_blocked[0] += 1;
+                }
                 for &k in &moved {
                     lift(&mut owner, &cm, k);
                 }
@@ -1766,6 +1822,9 @@ pub fn anneal<'s>(
             let after = crate::reach::count(gd, &cur, tiles, &opts.reach);
             if after > reach_cur {
                 reach_rejected += 1;
+                if ring_on && ring_cur > 0 && crate::reach::ring_delta(gd, &cur, &opts.reach, &moved, &old) < 0 {
+                    ring_blocked[1] += 1;
+                }
                 for &k in &moved {
                     lift(&mut owner, &cm, k);
                 }
@@ -1816,6 +1875,9 @@ pub fn anneal<'s>(
             let d = crate::reach::shared_delta(gd, &cur, tiles, &opts.reach, &moved, &old);
             if d > 0 {
                 space_rejected += 1;
+                if ring_on && ring_cur > 0 && crate::reach::ring_delta(gd, &cur, &opts.reach, &moved, &old) < 0 {
+                    ring_blocked[2] += 1;
+                }
                 for &k in &moved {
                     lift(&mut owner, &cm, k);
                 }
@@ -1851,6 +1913,9 @@ pub fn anneal<'s>(
                 let after = f.inside_owner(&owner, &enc_res);
                 if after > enc_cur {
                     enclosed_rejected += 1;
+                    if ring_on && ring_cur > 0 && crate::reach::ring_delta(gd, &cur, &opts.reach, &moved, &old) < 0 {
+                        ring_blocked[3] += 1;
+                    }
                     for &k in &moved {
                         lift(&mut owner, &cm, k);
                     }
@@ -1874,6 +1939,9 @@ pub fn anneal<'s>(
             if let Some(ln) = launch.as_ref() {
                 if lock.as_ref().is_some_and(|k| wedge_out(scorer.as_mut(), &cur, ln, k)) {
                     wedge_rejected += 1;
+                    if ring_on && ring_cur > 0 && crate::reach::ring_delta(gd, &cur, &opts.reach, &moved, &old) < 0 {
+                        ring_blocked[4] += 1;
+                    }
                     for &k in &moved {
                         lift(&mut owner, &cm, k);
                     }
@@ -1912,6 +1980,9 @@ pub fn anneal<'s>(
                 }
             }
             if red {
+                if ring_on && ring_cur > 0 && crate::reach::ring_delta(gd, &cur, &opts.reach, &moved, &old) < 0 {
+                    ring_blocked[5] += 1;
+                }
                 for &k in &moved {
                     lift(&mut owner, &cm, k);
                 }
@@ -1929,7 +2000,16 @@ pub fn anneal<'s>(
             }
         }
         scorer.update(&cur, &moved);
-        let (ok, s, s3) = judge(&mut scorer, &cur, &mut rnd, temp, cur_s, cur_scr);
+        let (mut ok, mut s, s3) = judge(&mut scorer, &cur, &mut rnd, temp, cur_s, cur_scr);
+        // THE RING RULE FIRST (ringzero): a move that lowers the ring count is kept whatever its score (scored in full when
+        // the screen turned it away)
+        if !ok && ring_trial.is_some_and(|n| n < ring_cur) {
+            if s.is_nan() {
+                s = scorer.total(&cur, None);
+            }
+            ok = true;
+            ring_forced += 1;
+        }
         // BXP_TRACE_IDS (diagnostics, off unless set): every trial move that moves one of these building ids, on stderr
         if !trace_ids.is_empty() && moved.iter().any(|&k| trace_ids.contains(&cur[k].id)) {
             let mv: Vec<String> = moved
@@ -1990,8 +2070,9 @@ pub fn anneal<'s>(
             if let Some(f) = enc_field.as_mut() {
                 assert_eq!(enc_cur, f.inside_owner(&owner, &enc_res), "the enclosed rule's running count is stale after an accepted move");
             }
-            keep_clean(scorer.as_ref(), &cur, s, &launch);
-            if s > best_s && !scorer.traps(&cur, launch.as_ref()) {
+            keep_clean(scorer.as_ref(), &cur, s, &launch, ring_cur);
+            if beats_best!(s) && !scorer.traps(&cur, launch.as_ref()) {
+                ring_best = ring_cur;
                 best_s = s;
                 best = cur.clone();
                 best_l = launch.clone();
@@ -2045,6 +2126,14 @@ pub fn anneal<'s>(
         changed: changed_of(&best),
         found: (best_s != sent_best).then(|| (best.clone(), best_l.clone())),
     });
+    // THE RING RULE FIRST: the kept bests with more ring violations than the best are no candidates for the pick's screen
+    if ring_on {
+        let rb = crate::reach::ring_count(gd, &best, &opts.reach);
+        bests.retain(|(l, _, _)| crate::reach::ring_count(gd, l, &opts.reach) <= rb);
+        clean.retain(|(l, _, _)| crate::reach::ring_count(gd, l, &opts.reach) <= rb);
+    }
+    let n_clean = clean.len();
+    let bests: Vec<(Vec<Bld>, f64, Option<Launch>)> = bests.into_iter().chain(clean).collect();
     AnnealResult {
         layout: best,
         score: best_s,
@@ -2055,13 +2144,15 @@ pub fn anneal<'s>(
         harvest: scorer.harvest_stats(),
         screened: n_scr,
         full_evals: n_full + n_fort_full,
-        clean: clean.len(),
+        clean: n_clean,
         red_rejected,
         wedge_rejected,
         edge_rejected,
         enclosed_rejected,
         reach_rejected,
         ring_rejected,
+        ring_forced,
+        ring_blocked,
         space_rejected,
         start_reaimed,
         launch_rule_off,
@@ -2074,7 +2165,7 @@ pub fn anneal<'s>(
         exit: n_exit,
         held: n_held,
         clock_at: n_clock,
-        bests: bests.into_iter().chain(clean).collect(),
+        bests,
     }
 }
 
@@ -2286,6 +2377,44 @@ mod tests {
                 assert!(is_valid(&gd, &on.layout, &tiles));
             }
         }
+    }
+
+    /// THE RING RULE FIRST (ringzero): from a town with ring violations, a walk keeps the moves that lower the count whatever
+    /// their score (some of them only for that), its best has the fewest it saw (fewer than the start), and every kept best
+    /// it hands the pick's screen has the best's count, no more.
+    #[test]
+    fn ring_first_lowers_the_count_whatever_the_score() {
+        use super::{anneal, AnnealOpts};
+        use crate::geometry::{is_valid, owned_tiles, town_from_save};
+        use crate::town::Town;
+        use crate::GameData;
+        use std::sync::Arc;
+        let repo = |p: &str| std::fs::read_to_string(format!("{}/../../{}", env!("CARGO_MANIFEST_DIR"), p)).ok();
+        let mut forced = 0u64;
+        for save in ["data/fixtures/save-3dec-2129.json", "data/fixtures/save-3dec-0230.json"] {
+            let (Some(g), Some(s)) = (repo("web/app/src/data/gamedata.json"), repo(save)) else { return };
+            let gd = Arc::new(GameData::from_json_str(&g).unwrap());
+            let town = Arc::new(Town::from_json_str(&s).unwrap());
+            let tiles = owned_tiles(&town, &[]);
+            let l = town_from_save(&town, &[]);
+            let ctx = crate::layout::ctx_for(gd.clone(), town.clone(), &Default::default());
+            let mk = crate::reach::marks(&ctx, &l, &ctx.launch, true);
+            let n = |x: &[crate::geometry::Bld]| crate::reach::ring_count(&gd, x, &mk);
+            let n0 = n(&l);
+            assert!(n0 > 0, "{save}: no ring violation at the start (the test proves little)");
+            for seed in [3, 11] {
+                let on = anneal(&gd, &l, &tiles, &l, &mut |_| Box::new(Toy), AnnealOpts { seed, iters: Some(3000), keep_bests: 8, keep_clean: 0, reach: mk.clone(), ..Default::default() }, &mut |_| {});
+                let nb = n(&on.layout);
+                eprintln!("{save} seed {seed}: ring violations {n0} at the start, {nb} in the best ({} moves kept for the count alone)", on.ring_forced);
+                assert!(nb < n0, "{save} seed {seed}: the walk lowered nothing ({nb} of {n0})");
+                for (lay, _, _) in &on.bests {
+                    assert_eq!(n(lay), nb, "{save} seed {seed}: a kept best has another ring count than the best");
+                }
+                assert!(is_valid(&gd, &on.layout, &tiles));
+                forced += on.ring_forced;
+            }
+        }
+        assert!(forced > 0, "no move was kept for the count alone (the test proves little)");
     }
 
     /// THE RING RULE'S SPACING (Marks.space, reach.rs): over a walk that moves many buildings, harvesters included, the ring

@@ -338,10 +338,10 @@ export function evaluate(S: Loaded, layout: Layout, planned: PlannedBuilding[], 
 
 /** How the final pick ranks a layout (engine-rs keep.rs): [build sites never reached, character unlocks left open, minus
  *  the check score]; compared in order, lower is better. */
-export function assess(S: Loaded, layout: Layout, planned: PlannedBuilding[], o: ScoreOpts): { rank: [number, number, number]; leaves?: Leaves } {
+export function assess(S: Loaded, layout: Layout, planned: PlannedBuilding[], o: ScoreOpts): { rank: [number, number, number]; ring?: number; leaves?: Leaves } {
   const { base, L } = buildLayout(S, layout, planned, o.scaffold ?? []);
   const a = S.eng.appAssess('', L, base, engineOpts(S, o));
-  return { rank: a.rank, leaves: a.leaves };
+  return { rank: a.rank, ring: a.ring ?? 0, leaves: a.leaves };
 }
 
 /** The order of moves from the save to `layout` (engine-rs order.rs), found within `budgetMs`. */

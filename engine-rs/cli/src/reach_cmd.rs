@@ -47,6 +47,9 @@ pub fn cmd_reach(args: &[String]) -> i32 {
             println!("{}", f.text());
             println!("{}", reach::text(&after));
             println!("ring rule after: {} tiles of another resource in a harvester's range", reach::ring_count(&gd, &l, &mk));
+            if reach::ring_count(&gd, &l, &mk) > 0 {
+                println!("ring rule: {}", reach::ring_left_why(&gd, &l, &b.tiles, &mk, ctx.edge_depth));
+            }
             println!("ring spacing after: {}", reach::shared_text(&gd, &l, &b.tiles, &mk));
         }
         if let Some(p) = opt(args, "--out") {

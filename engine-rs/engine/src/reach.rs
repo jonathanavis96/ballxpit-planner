@@ -37,7 +37,13 @@
 //!   the edge rule, the enclosed rule, the reach rule, the wedge lock and a legal launch (fix_ring);
 //! - every trial move of the search, the tidy pass and the planned-building step that would raise it is undone
 //!   (search.rs, ring_delta);
-//! - the result says the pick's number and each pair (layout::search "ringRule").
+//! - THE COUNT BEFORE THE SCORE (ringzero; 9 Dec 12:5x: a hard 0 even when it costs score): a trial move that
+//!   lowers it is kept whatever its score (AnnealResult.ring_forced counts the ones the score alone would have undone); a
+//!   search's best is the state with the fewest, then the highest score; the tidy, the keep of the current layout and the
+//!   final pick between the searches (keep::PickRow ring) rank it before the value, under build first and unlock first;
+//!   the site swap never raises it;
+//! - the result says the pick's number and each pair (layout::search "ringRule"); a pick that still has some says why
+//!   ("left"): no trade, harvester move or search move found that lowers it within every other rule.
 //!
 //! THE RING RULE'S SPACING (ringspace; 9 Dec): two harvesters of the same type (two Stone Mines, two Farms, two
 //! Lumberyards, two of one house) share no ring cell. His 20-minute layout of 9 Dec 02:48 had two Stone Mines a cell
@@ -303,6 +309,21 @@ pub fn ring_report(gd: &GameData, l: &[Bld], mk: &Marks) -> serde_json::Value {
     json!({"on": mk.ring, "violations": pairs.len(), "pairs": rows})
 }
 
+/// Why a pick keeps ring violations (THE RING RULE FIRST ranks the count before the score, so nothing found lowered it):
+/// each pair and how far its tile stands from a wall (the caller adds what refused the trades and the search's moves).
+pub fn ring_left_why(gd: &GameData, l: &[Bld], tiles: &Tiles, mk: &Marks, depth: i64) -> String {
+    let mk_on = Marks { ring: true, ..mk.clone() };
+    let pairs = ring_list(gd, l, &mk_on);
+    let parts: Vec<String> = pairs
+        .iter()
+        .map(|&(h, t)| {
+            format!("{} #{} ({},{}) holds {} #{} ({},{}), {} cells from a wall", gd.name_of(&l[h].ty), l[h].id, l[h].x, l[h].y,
+                    gd.name_of(&l[t].ty), l[t].id, l[t].x, l[t].y, crate::seeds::wall_dist(tiles, l[t].x, l[t].y, depth + 3))
+        })
+        .collect();
+    format!("{} left, no trade, harvester move or search move lowers it within the other rules: {}", pairs.len(), parts.join("; "))
+}
+
 // ---------------------------------------------------------------- the ring rule's spacing
 
 /// The cells of h's ring as a box (x0, x1, y0, y1, inclusive): every cell a one-cell tile in which would be in h's range
@@ -463,6 +484,10 @@ pub struct RingFixed {
     pub trades: Vec<(i64, i64, i64)>,
     /// harvesters moved to a spot whose range holds fewer wrong tiles
     pub moved: usize,
+    /// When it stopped with some left: the trades it found that would have lowered the count, refused by [the layout's
+    /// validity or the reach rule, the enclosed rule, the wedge lock or a legal launch], and how many it found at all.
+    pub refused: [usize; 3],
+    pub found: usize,
 }
 
 /// THE RING RULE'S START: while a ring holds a tile of another resource, the trade that removes the most violations (then
@@ -589,6 +614,7 @@ pub fn fix_ring(ctx: &ScoreCtx, l: &mut Vec<Bld>, tiles: &Tiles, mk: &Marks, pie
             }
         }
         cands.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)).then((a.3, a.4, a.5).cmp(&(b.3, b.4, b.5))));
+        let ncand = cands.len();
         if dbg {
             eprintln!("ring fix round {rounds}: {} violations, {} wrong tiles, {} empty cells, {} candidate trades", out.left, wrong.len(), empty.len(), cands.len());
         }
@@ -613,6 +639,11 @@ pub fn fix_ring(ctx: &ScoreCtx, l: &mut Vec<Bld>, tiles: &Tiles, mk: &Marks, pie
             }
             if ctx.enclosed && crate::enclosed::count(gd, &l2, tiles) > enc0 {
                 why[1] += 1;
+                if dbg {
+                    eprintln!("  ring trade {} #{} ({},{}) <-> {} enclosed {} > {enc0}", gd.name_of(&l[t].ty), l[t].id, l[t].x, l[t].y,
+                              if p == usize::MAX { format!("empty ({},{})", cell.0, cell.1) } else { format!("{} #{} ({},{})", gd.name_of(&l[p].ty), l[p].id, l[p].x, l[p].y) },
+                              crate::enclosed::count(gd, &l2, tiles));
+                }
                 continue;
             }
             if !check(&l2) {
@@ -633,6 +664,8 @@ pub fn fix_ring(ctx: &ScoreCtx, l: &mut Vec<Bld>, tiles: &Tiles, mk: &Marks, pie
             if dbg {
                 eprintln!("ring fix stops: no trade passes (count/valid/reach {}, enclosed {}, check {})", why[0], why[1], why[2]);
             }
+            out.refused = [why[0], why[1], why[2]];
+            out.found = ncand;
             break;
         }
     }

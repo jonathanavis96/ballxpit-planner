@@ -655,6 +655,18 @@ pub fn clear_start_checked(ctx: &ScoreCtx, l: &mut Vec<Bld>, tiles: &Tiles, laun
     })
 }
 
+/// THE RING RULE's trades (reach::fix_ring) on a search's best, with fix_start_checked's checks.
+pub fn fix_ring_checked(ctx: &ScoreCtx, l: &mut Vec<Bld>, tiles: &Tiles, launch: &Launch, lock: Option<&crate::zones::WedgeLock>, edge: bool) -> crate::reach::RingFixed {
+    let keep: Vec<usize> = lock.map(|k| k.fixed.clone()).unwrap_or_default();
+    let mut fb = crate::sim::sim_mode(ctx).then(|| crate::rules::FirstBounce::new(ctx, l, tiles, None));
+    let legal = fb.as_mut().is_some_and(|f| f.ok(&ctx.gd, l, launch));
+    let pierced = if edge && ctx.edge_hard && ctx.det() { crate::seeds::edge_pierced(ctx, l, launch) } else { vec![] };
+    let mk = crate::reach::marks(ctx, l, launch, edge && ctx.edge_hard && ctx.det());
+    crate::reach::fix_ring(ctx, l, tiles, &mk, &pierced, ctx.edge_depth, &keep, &mut |l2: &[Bld]| {
+        lock.is_none_or(|k| wedge_holds(ctx, l2, tiles, launch, k)) && (!legal || fb.as_mut().is_some_and(|f| f.ok(&ctx.gd, l2, launch)))
+    })
+}
+
 /// REACH RULE (reach::fix_start) on a seed's start, with the same checks as clear_start_checked (the wedge lock holds, a
 /// legal launch stays legal) and the edge rule as the search keeps it (`edge`: the search's edge rule is on for this seed).
 pub fn fix_start_checked(ctx: &ScoreCtx, l: &mut Vec<Bld>, tiles: &Tiles, launch: &Launch, lock: Option<&crate::zones::WedgeLock>, edge: bool) -> crate::reach::Fixed {
@@ -1562,6 +1574,9 @@ pub fn search(
     // EVERY HARVESTER NEXT TO ITS RESOURCE (reach.rs, mineedge 8 Dec): the start's stranded harvesters to the spot with
     // the most tiles of their resource in range, keeping the edge rule, the enclosed rule, the wedge lock and a legal launch
     let mut reached: Option<crate::reach::Fixed> = None;
+    // THE RING RULE FIRST: the trades made on the search's best (fix_ring_checked), when they lowered its count
+    let mut ring_after: Option<crate::reach::RingFixed> = None;
+    let mut ring_blocked: Option<[u64; 6]> = None;
     if ctx.reach && !opts.check_only {
         let f = fix_start_checked(&ctx, &mut l0, &tiles, &launch, lock.as_ref(), !hand);
         if f.before > 0 || f.ring.before > 0 || f.space.before > 0 {
@@ -1688,7 +1703,7 @@ pub fn search(
                 seconds = seconds.map(|x| x - hut_reserved);
             }
         }
-        let res = anneal(
+        let mut res = anneal(
             &gd,
             &l0,
             &tiles,
@@ -1762,6 +1777,23 @@ pub fn search(
         screened = Some(res.screened);
         best = res.layout;
         launch_best = res.launch.unwrap_or(launch.clone());
+        // THE RING RULE FIRST (ringzero): what the search's best still has, the start's trades tried again on it (the town
+        // has changed since the start); fewer is kept whatever the score, and the kept bests (which have the best's count)
+        // are then no candidates
+        if sctx.reach && sctx.ring && !opts.check_only {
+            let f = fix_ring_checked(&ctx, &mut best, &tiles, &launch_best, lock.as_ref(), !hand);
+            if f.before > 0 {
+                log(format!("ring rule after the search: {} of {} tiles of another resource in a harvester's range traded out ({} trades)",
+                            f.before - f.left, f.before, f.trades.len()));
+            }
+            if f.left < f.before {
+                res.bests.clear();
+                res.score = total_score(&ctx, &best, &tiles, &base, &launch_best).0;
+            }
+            if f.before > 0 {
+                ring_after = Some(f);
+            }
+        }
         if sctx.edge_hard && sctx.det() {
             log(format!("edge rule: {} trial moves undone; {} pierced slabs or trees on wall-side cells after the search, {} within {} cells of a wall",
                         res.edge_rejected, crate::seeds::edge_count(&ctx, &best, &tiles, &launch_best),
@@ -1776,7 +1808,10 @@ pub fn search(
             log(format!("reach rule: {} trial moves undone; {} bad harvesters (nothing of their resource in range, or on the wall rows) after the search",
                         res.reach_rejected, crate::reach::count(&gd, &best, &tiles, &mk)));
             if mk.ring {
-                log(format!("ring rule: {} trial moves undone; {} tiles of another resource in a harvester's range after the search", res.ring_rejected, crate::reach::ring_count(&gd, &best, &mk)));
+                let b = res.ring_blocked;
+                ring_blocked = Some(b);
+                log(format!("ring rule: {} trial moves undone, {} kept for the count alone (the count before the score), {} that would have lowered it undone by another rule (edge {}, reach {}, spacing {}, enclosed {}, wedge {}, launch {}); {} tiles of another resource in a harvester's range after the search",
+                            res.ring_rejected, res.ring_forced, b.iter().sum::<u64>(), b[0], b[1], b[2], b[3], b[4], b[5], crate::reach::ring_count(&gd, &best, &mk)));
             }
             if mk.space {
                 log(format!("ring spacing: {} trial moves undone; {} ring cells shared by harvesters of one type after the search", res.space_rejected, crate::reach::shared_count(&gd, &best, &tiles, &mk)));
@@ -1932,7 +1967,9 @@ pub fn search(
             cur_launch
         };
         // RING RULE (reach.rs): nor while a harvester's range holds more tiles of another resource than in the best (the
-        // rule only keeps the count from rising after the start, so the town as it stands is no exception)
+        // rule only keeps the count from rising after the start, so the town as it stands is no exception); with fewer it
+        // ranks above the best whatever its score, under build first and unlock first (THE RING RULE FIRST, ringzero)
+        let mut cur_fewer_ring = false;
         let cur_launch = if ctx.reach && ctx.ring && !opts.check_only && cur_launch.is_some() {
             let mk = crate::reach::marks(&ctx, &current, &ctx.launch, ctx.edge_hard && ctx.det());
             let (cr, br) = (crate::reach::ring_count(&gd, &current, &mk), crate::reach::ring_count(&gd, &best, &mk));
@@ -1944,6 +1981,19 @@ pub fn search(
                 log(format!("ring spacing: the current layout has {cs} ring cells shared by harvesters of one type (the search's best: {bs}): not kept"));
                 None
             } else {
+                // (only when it keeps the edge rule as well as the best: a town whose wheat stands in the wall rows and
+                // whose slabs and trees are on them has no wrong tile left, the very trade the edge rule forbids)
+                // (and no more harvesters that break the reach rule: review of #424)
+                cur_fewer_ring = cr < br && crate::reach::count(&gd, &current, &tiles, &mk) <= crate::reach::count(&gd, &best, &tiles, &mk) && {
+                    let edge_on = ctx.edge_hard && ctx.det() && !hand;
+                    let cl = cur_launch.as_ref().unwrap_or(&ctx.launch);
+                    !edge_on
+                        || crate::seeds::edge_count_within(&ctx, &current, &tiles, cl, ctx.edge_depth)
+                            <= crate::seeds::edge_count_within(&ctx, &best, &tiles, &launch_best, ctx.edge_depth)
+                };
+                if cr < br && !cur_fewer_ring {
+                    log(format!("ring rule: the current layout has {cr} tiles of another resource in a harvester's range (the search's best: {br}) but more pierced slabs or trees within {} cells of a wall or more harvesters breaking the reach rule: ranked by its score", ctx.edge_depth));
+                }
                 cur_launch
             }
         } else {
@@ -1956,7 +2006,13 @@ pub fn search(
         } else {
             cur_launch
         };
-        if cur_launch.is_some() && crate::keep::keep_current(&ca, &ba) {
+        // (THE RING RULE FIRST: fewer ring violations rank above the score, under build first and unlock first, as in the pick)
+        let keep_cur = cur_launch.is_some()
+            && if cur_fewer_ring { (ca.unreached, ca.unlock_open) <= (ba.unreached, ba.unlock_open) } else { crate::keep::keep_current(&ca, &ba) };
+        if keep_cur {
+            if cur_fewer_ring {
+                log("ring rule: the current layout has fewer tiles of another resource in a harvester's range than the search's best: it ranks above it".to_string());
+            }
             log(format!(
                 "kept the current layout: nothing the search found beats it (current: {}; the search's best: {})",
                 ca.text(),
@@ -1969,7 +2025,7 @@ pub fn search(
                 pick_lock = cur_lock; // the kept layout's own wedge is the one the steps below hold
             }
         }
-        pick_cur = cur_launch.is_some() && crate::keep::keep_current(&ca, &ba);
+        pick_cur = keep_cur;
         pick_rank = Some(if pick_cur { ca.rank() } else { ba.rank() });
         kept = Some((ca, ba));
     }
@@ -1994,6 +2050,15 @@ pub fn search(
                     .filter(|(l2, _, _)| lock.as_ref().is_none_or(|k| wedge_holds(&ctx, l2, &tiles, &full, k)))
                     // (ENCLOSED RULE: a site may change places with a resource tile; not when that closes one more in)
                     .filter(|(l2, _, _)| !ctx.enclosed || crate::enclosed::count(&gd, l2, &tiles) <= crate::enclosed::count(&gd, &best, &tiles))
+                    // (THE RING RULE: nor when it puts one more tile of another resource in a harvester's range, or shares more
+                    // ring cells)
+                    .filter(|(l2, _, _)| {
+                        !(ctx.reach && ctx.ring) || {
+                            let mk = crate::reach::marks(&ctx, &best, &full, ctx.edge_hard && ctx.det());
+                            crate::reach::ring_count(&gd, l2, &mk) <= crate::reach::ring_count(&gd, &best, &mk)
+                                && crate::reach::shared_count(&gd, l2, &tiles, &mk) <= crate::reach::shared_count(&gd, &best, &tiles, &mk)
+                        }
+                    })
                     .min_by(|x, y| x.1.rank().partial_cmp(&y.1.rank()).unwrap_or(std::cmp::Ordering::Equal));
                 if let Some((l2, a2, txt)) = top {
                     log(format!("site swap kept: {txt} (was {})", pa.text()));
@@ -2125,13 +2190,27 @@ pub fn search(
             let start_pos: Vec<Value> = best.iter().map(|b| json!([b.id, b.x, b.y, b.rot])).collect();
             log(format!("tidy: {before}"));
             let mut won: Option<(Vec<Bld>, crate::keep::Assess, u32, usize)> = None;
+            // THE RING RULE FIRST (ringzero): a tidied layout with fewer ring violations wins whatever its score; one with
+            // more never does (the tidy's moves never add one)
+            let ring_of = |l: &[Bld]| -> usize {
+                if ctx.reach && ctx.ring {
+                    crate::reach::ring_count(&gd, l, &crate::reach::marks(&ctx, l, &launch_best, ctx.edge_hard && ctx.det()))
+                } else {
+                    0
+                }
+            };
+            let ring0 = ring_of(&best);
+            let mut won_ring = ring0;
             for r in &runs {
                 let a = crate::keep::assess(&ctx, &r.layout, &tiles, &base, &launch_best);
                 let bar = won.as_ref().map(|w| &w.1).unwrap_or(pa);
                 // (the pick's wedge lock holds on the tidied layout too, #359)
                 let holds = pick_lock.as_ref().is_none_or(|k| wedge_holds(&ctx, &r.layout, &tiles, &launch_best, k));
-                if holds && a.ok() >= pa.ok() && a.pick > bar.pick + 1e-9 && (a.unreached, a.unlock_open) <= (pa.unreached, pa.unlock_open) {
+                let rr = ring_of(&r.layout);
+                let higher = rr < won_ring || (rr == won_ring && a.pick > bar.pick + 1e-9);
+                if holds && a.ok() >= pa.ok() && higher && (a.unreached, a.unlock_open) <= (pa.unreached, pa.unlock_open) {
                     won = Some((r.layout.clone(), a, r.seed, r.moved));
+                    won_ring = rr;
                 }
                 log(format!("  tidy seed {}: {} buildings moved, score {:.1}", r.seed, r.moved, r.score));
             }
@@ -2430,6 +2509,29 @@ pub fn search(
         log(format!("ring rule: {}, {} tiles of another resource in a harvester's range in the pick", if ctx.reach && ctx.ring { "on" } else { "off" }, g["violations"]));
         if let Some(f) = &reached {
             g["start"] = json!({"before": f.ring.before, "left": f.ring.left, "trades": f.ring.trades.len()});
+        }
+        if let Some(f) = &ring_after {
+            g["after"] = json!({"before": f.before, "left": f.left, "trades": f.trades.len(), "found": f.found,
+                                "refused": {"validOrReach": f.refused[0], "enclosed": f.refused[1], "wedgeOrLaunch": f.refused[2]}});
+        }
+        // the search's trial moves that would have lowered it, undone by another rule (search.rs AnnealResult.ring_blocked)
+        if let Some(b) = ring_blocked {
+            g["blocked"] = json!({"edge": b[0], "reach": b[1], "spacing": b[2], "enclosed": b[3], "wedge": b[4], "launch": b[5]});
+        }
+        // a pick that still has some: why (THE RING RULE FIRST ranks the count before the score, so nothing the search,
+        // the trades or the pick found lowered it within the other rules)
+        if ctx.reach && ctx.ring && g["violations"].as_u64().unwrap_or(0) > 0 {
+            let mut why = crate::reach::ring_left_why(&gd, &best, &tiles, &mk, ctx.edge_depth);
+            if let Some(f) = &ring_after {
+                why += &format!("; the trades after the search found {} that would lower it, refused: {} by the layout or the reach rule, {} by the enclosed rule (the tile would stand inside the building cluster), {} by the wedge lock or the launch",
+                                f.found, f.refused[0], f.refused[1], f.refused[2]);
+            }
+            if let Some(b) = ring_blocked {
+                why += &format!("; the search's moves that would lower it were undone by the edge rule {}, the reach rule {}, the spacing {}, the enclosed rule {}, the wedge lock {}, the launch {} times",
+                                b[0], b[1], b[2], b[3], b[4], b[5]);
+            }
+            g["left"] = json!(why);
+            log(format!("ring rule: {}", g["left"].as_str().unwrap_or("")));
         }
         // THE SPACING: the pick's ring cells shared by two harvesters of one type (should be 0) and each pair
         let (sn, sp) = crate::reach::shared_report(&gd, &best, &tiles, &mk);

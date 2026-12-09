@@ -1537,7 +1537,7 @@ fn size_global_pool(args: &[String]) {
 }
 
 /// `bxp pick [--request FILE]` (stdin without --request): the final pick between several layouts' rows, the one rule
-/// (keep::pick_json): {"rows": [{"rank": [u, o, v], "total", "nextMean", "red"}], "byTotal"} -> {"order", "pick", "tied"}.
+/// (keep::pick_json): {"rows": [{"rank": [u, o, v], "total", "nextMean", "red", "ring"}], "byTotal"} -> {"order", "pick", "tied"}.
 fn cmd_pick(args: &[String]) -> i32 {
     let text = match opt(args, "--request") {
         Some(p) => std::fs::read_to_string(p).unwrap_or_default(),

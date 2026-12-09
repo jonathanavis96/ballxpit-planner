@@ -234,7 +234,7 @@ impl WasmEngine {
     }
 
     /// appAssess(town, blds, base, opts): how the final pick ranks a layout at the opts' launch and staff (keep.rs
-    /// Assess::rank, lower is better): {"rank": [sites unreached, unlocks open, -check score], "text"}. For a search that
+    /// Assess::rank, lower is better): {"rank": [sites unreached, unlocks open, -check score], "ring", "text"}. For a search that
     /// was stopped before its own checks.
     #[wasm_bindgen(js_name = appAssess)]
     pub fn app_assess(&self, town_json: &str, blds_json: &str, base_json: &str, opts_json: &str) -> Result<String, JsValue> {
@@ -243,7 +243,15 @@ impl WasmEngine {
         let base = blds_of(base_json)?;
         let a = bxp_engine::keep::assess(&c.ctx, &l, &c.tiles, &base, &c.ctx.launch);
         let r = a.rank();
-        Ok(json!({"rank": [r.0, r.1, r.2], "text": a.text(), "leaves": {"sites": a.unreached_names, "unlocks": a.unlock_names}}).to_string())
+        // its ring rule count (0 with the rule off): a stopped search's pick ranks it under build first and unlock first,
+        // above the score, as the full search's pick does (keep::PickRow ring; review of #424)
+        let ring = if c.ctx.reach && c.ctx.ring {
+            let mk = bxp_engine::reach::marks(&c.ctx, &l, &c.ctx.launch, c.ctx.edge_hard && c.ctx.det());
+            bxp_engine::reach::ring_count(&c.ctx.gd, &l, &mk)
+        } else {
+            0
+        };
+        Ok(json!({"rank": [r.0, r.1, r.2], "ring": ring, "text": a.text(), "leaves": {"sites": a.unreached_names, "unlocks": a.unlock_names}}).to_string())
     }
 
     /// moveOrder(town, blds, base, budgetMs): the order of moves the game can follow from base to blds (order.rs), found

@@ -138,10 +138,10 @@ pub fn seed_opts(base: &Value, k: usize, jobs: usize) -> Value {
 }
 
 /// The final pick's row of one search's result (result_json): its rank (keep.rs Assess::rank), its total, its next
-/// harvests' mean, its resource tiles inside the cluster (keep::PickRow).
+/// harvests' mean, its resource tiles inside the cluster and its ring rule count (keep::PickRow).
 pub fn pick_row(r: &Value) -> Value {
     json!({"rank": r.get("rank").cloned().unwrap_or(Value::Null), "total": r.pointer("/score/total").cloned().unwrap_or(json!(0.0)),
-           "nextMean": r.get("nextMean").cloned().unwrap_or(Value::Null), "inside": inside_of(r)})
+           "nextMean": r.get("nextMean").cloned().unwrap_or(Value::Null), "inside": inside_of(r), "ring": crate::keep::ring_of_result(r)})
 }
 
 /// A result's resource tiles inside the cluster as the pick counts them: `enclosedRule.inside` while the rule was on, 0 when

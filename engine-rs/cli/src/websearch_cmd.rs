@@ -209,7 +209,14 @@ fn one_search(text: &str) -> Result<Value, String> {
     notes.push(rplan["why"].as_str().unwrap_or("").to_string());
     let run = |ov: &Value, start: &Option<bxp_engine::town::Layout>| -> Result<Value, String> {
         let so = websearch::search_opts(ov, Arc::new(AtomicBool::new(false)))?;
-        let r = lay::search(gd.clone(), town.clone(), start.as_ref(), &so, &mut |_| {}, &mut |_| {})?;
+        // BXP_SEARCH_LOG=1 (diagnostics): every search's own log on stderr, each line led by its seed
+        let say = std::env::var("BXP_SEARCH_LOG").is_ok_and(|v| v != "0");
+        let seed = ov.get("seed").and_then(|v| v.as_i64()).unwrap_or(-1);
+        let r = lay::search(gd.clone(), town.clone(), start.as_ref(), &so, &mut |_| {}, &mut |line: String| {
+            if say {
+                eprintln!("[seed {seed}] {line}");
+            }
+        })?;
         Ok(websearch::result_json(r))
     };
     let run = &run;
