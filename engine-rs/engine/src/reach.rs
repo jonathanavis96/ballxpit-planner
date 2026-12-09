@@ -38,10 +38,26 @@
 //! - every trial move of the search, the tidy pass and the planned-building step that would raise it is undone
 //!   (search.rs, ring_delta);
 //! - the result says the pick's number and each pair (layout::search "ringRule").
+//!
+//! THE RING RULE'S SPACING (ringspace; 9 Dec): two harvesters of the same type (two Stone Mines, two Farms, two
+//! Lumberyards, two of one house) share no ring cell. His 20-minute layout of 9 Dec 02:48 had two Stone Mines a cell
+//! apart: both mine the same slabs, so the idle harvest covers fewer slabs than two mines could. A harvester's RING is the
+//! town's cells in its range (a one-cell tile there would be in range, geometry::in_range) that are not its own cells; two
+//! rings that only touch are fine. A SHARED CELL is a cell of the town in the rings of two harvesters of one type (counted
+//! once per pair). With the ring rule (ScoreCtx.ring_space, ScoreOpts ringSpace; Marks.space) the rule keeps their number
+//! from rising, apart from the wrong tiles' count (neither may rise):
+//! - the start (fix_start, after the reach rule's harvesters and before the ring rule's trades): a harvester whose ring
+//!   shares cells moves to the spot (the reach rule's spot search) that shares the fewest, then has the most of its resource
+//!   in range less the wrong tiles, then is nearest; taken only when the shared cells fall, the wrong tiles do not rise
+//!   (after the trades it makes possible) and every rule of the reach fix holds;
+//! - every trial move of the search, the tidy pass and the planned-building step that would raise it is undone
+//!   (search.rs, shared_delta); the ring rule's own harvester moves never raise it;
+//! - when the town has no room, what is left is the fewest the start found, and the result reports each pair
+//!   (layout::search "ringRule" `shared`, `sharedPairs`).
 
 use crate::decode::TILE;
 use crate::gamedata::{GameData, HarvKind};
-use crate::geometry::{cells_of, centre, in_range, is_valid, range_world, tkey, tx, ty, Bld, Tiles};
+use crate::geometry::{cells_of, centre, in_range, is_valid, range_world, tkey, tx, ty, Bld, Tiles, CELL_HALF};
 use crate::score::{model, ScoreCtx};
 use crate::town::Launch;
 use rustc_hash::FxHashMap;
@@ -60,6 +76,8 @@ pub const RING_TRIES: usize = 60;
 /// fix_start's ring step: the harvester spots a harvester tries with the trades after them (look-ahead), when no spot
 /// lowers the ring violations by itself.
 pub const RING_AHEAD: usize = 40;
+/// THE RING RULE'S SPACING (module doc) is on with the ring rule unless ScoreOpts ringSpace says false (measurements).
+pub const SPACE: bool = true;
 
 /// What the rule watches on a layout (by index of l).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -71,6 +89,9 @@ pub struct Marks {
     pub clear: Vec<i64>,
     /// THE RING RULE is on (ScoreCtx.ring): no tile of another watched resource in a ruled harvester's range.
     pub ring: bool,
+    /// THE RING RULE'S SPACING is on (ScoreCtx.ring && ScoreCtx.ring_space): no ring cell shared by two harvesters of one
+    /// type.
+    pub space: bool,
 }
 
 impl Marks {
@@ -111,7 +132,7 @@ pub fn marks(ctx: &ScoreCtx, l: &[Bld], launch: &Launch, edge: bool) -> Marks {
             }
         }
     }
-    Marks { res, clear, ring: ctx.ring }
+    Marks { res, clear, ring: ctx.ring, space: ctx.ring && ctx.ring_space }
 }
 
 /// Whether the rule has anything to watch (a ruled harvester).
@@ -280,6 +301,157 @@ pub fn ring_report(gd: &GameData, l: &[Bld], mk: &Marks) -> serde_json::Value {
         })
         .collect();
     json!({"on": mk.ring, "violations": pairs.len(), "pairs": rows})
+}
+
+// ---------------------------------------------------------------- the ring rule's spacing
+
+/// The cells of h's ring as a box (x0, x1, y0, y1, inclusive): every cell a one-cell tile in which would be in h's range
+/// (geometry::in_range_r's cell test), its own cells included (shared_cells leaves them out).
+fn ring_box(gd: &GameData, b: &Bld) -> (i64, i64, i64, i64) {
+    let (sx, sy) = centre(gd, b);
+    let rr = range_world(gd, b);
+    let inside = |s: f64, v: i64| s + rr >= v as f64 * TILE - CELL_HALF && v as f64 * TILE + CELL_HALF >= s - rr;
+    // (a few steps from the estimate settle the float edge exactly as the cell test has it; none inside: an empty box)
+    let lo = |s: f64| {
+        let v0 = ((s - rr - CELL_HALF) / TILE).floor() as i64 - 1;
+        (v0..v0 + 4).find(|&v| inside(s, v)).unwrap_or(v0 + 4)
+    };
+    let hi = |s: f64| {
+        let v0 = ((s + rr + CELL_HALF) / TILE).ceil() as i64 + 1;
+        (v0 - 3..=v0).rev().find(|&v| inside(s, v)).unwrap_or(v0 - 4)
+    };
+    (lo(sx), hi(sx), lo(sy), hi(sy))
+}
+
+/// The ring cells two buildings of one type share: the town's cells in both boxes that are neither one's own.
+pub fn shared_cells(gd: &GameData, a: &Bld, b: &Bld, tiles: &Tiles) -> Vec<(i64, i64)> {
+    let (a0, a1, a2, a3) = ring_box(gd, a);
+    let (b0, b1, b2, b3) = ring_box(gd, b);
+    let (x0, x1, y0, y1) = (a0.max(b0), a1.min(b1), a2.max(b2), a3.min(b3));
+    if x0 > x1 || y0 > y1 {
+        return vec![];
+    }
+    let own: Vec<(i64, i64)> = cells_of(gd, a).into_iter().chain(cells_of(gd, b)).collect();
+    let mut out = Vec::new();
+    for x in x0..=x1 {
+        for y in y0..=y1 {
+            if tiles.contains(&tkey(x, y)) && !own.contains(&(x, y)) {
+                out.push((x, y));
+            }
+        }
+    }
+    out
+}
+
+/// How many ring cells two buildings share (shared_cells' count, without the list).
+fn shared_n(gd: &GameData, a: &Bld, b: &Bld, tiles: &Tiles) -> usize {
+    let (a0, a1, a2, a3) = ring_box(gd, a);
+    let (b0, b1, b2, b3) = ring_box(gd, b);
+    let (x0, x1, y0, y1) = (a0.max(b0), a1.min(b1), a2.max(b2), a3.min(b3));
+    if x0 > x1 || y0 > y1 {
+        return 0;
+    }
+    let (ca, cb) = (cells_of(gd, a), cells_of(gd, b));
+    let mut n = 0;
+    for x in x0..=x1 {
+        for y in y0..=y1 {
+            if tiles.contains(&tkey(x, y)) && !ca.contains(&(x, y)) && !cb.contains(&(x, y)) {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+/// Whether h and g are spaced by the rule: two ruled harvesters of one building type.
+#[inline]
+fn same_kind(l: &[Bld], mk: &Marks, h: usize, g: usize) -> bool {
+    h != g && mk.res[h] > 0 && mk.res[g] > 0 && l[h].ty == l[g].ty
+}
+
+/// The pairs of harvesters of one type whose rings share cells: (h, g, shared cells), h < g (none when the spacing is off).
+pub fn shared_list(gd: &GameData, l: &[Bld], tiles: &Tiles, mk: &Marks) -> Vec<(usize, usize, usize)> {
+    let mut out = Vec::new();
+    if !mk.space || mk.res.len() != l.len() {
+        return out;
+    }
+    let hs = harvs(mk);
+    for (i, &h) in hs.iter().enumerate() {
+        for &g in &hs[i + 1..] {
+            if same_kind(l, mk, h, g) {
+                let n = shared_n(gd, &l[h], &l[g], tiles);
+                if n > 0 {
+                    out.push((h, g, n));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// How many ring cells harvesters of one type share, summed over the pairs (what the spacing keeps from rising).
+pub fn shared_count(gd: &GameData, l: &[Bld], tiles: &Tiles, mk: &Marks) -> usize {
+    shared_list(gd, l, tiles, mk).iter().map(|p| p.2).sum()
+}
+
+/// The ring cells h shares with the other harvesters of its type on l.
+fn shared_of(gd: &GameData, l: &[Bld], tiles: &Tiles, mk: &Marks, h: usize, hb: &Bld) -> usize {
+    harvs(mk).into_iter().filter(|&g| same_kind(l, mk, h, g)).map(|g| shared_n(gd, hb, &l[g], tiles)).sum()
+}
+
+/// The change in shared_count when the buildings `moved` went from `old` (x, y, rot each) to where they stand on l: only
+/// the pairs with a moved harvester can change.
+pub fn shared_delta(gd: &GameData, l: &[Bld], tiles: &Tiles, mk: &Marks, moved: &[usize], old: &[(i64, i64, i64)]) -> i64 {
+    if !mk.space || mk.res.len() != l.len() || !moved.iter().any(|&k| mk.res[k] > 0) {
+        return 0;
+    }
+    let was = |i: usize| -> Bld {
+        let mut b = l[i].clone();
+        if let Some(j) = moved.iter().position(|&k| k == i) {
+            (b.x, b.y, b.rot) = old[j];
+        }
+        b
+    };
+    let hs = harvs(mk);
+    let mut d = 0i64;
+    for (j, &h) in moved.iter().enumerate() {
+        if mk.res[h] <= 0 || moved[..j].contains(&h) {
+            continue;
+        }
+        let hw = was(h);
+        for &g in &hs {
+            // a pair of two moved harvesters once (at the first of them in `moved`)
+            if !same_kind(l, mk, h, g) || moved[..j].contains(&g) {
+                continue;
+            }
+            d += shared_n(gd, &l[h], &l[g], tiles) as i64 - shared_n(gd, &hw, &was(g), tiles) as i64;
+        }
+    }
+    d
+}
+
+/// The pick's shared ring cells for the result: their number and each pair (both harvesters: id, name, x, y; the cells).
+pub fn shared_report(gd: &GameData, l: &[Bld], tiles: &Tiles, mk: &Marks) -> (usize, serde_json::Value) {
+    let mk_on = Marks { space: true, ..mk.clone() };
+    let pairs = shared_list(gd, l, tiles, &mk_on);
+    let rows: Vec<serde_json::Value> = pairs
+        .iter()
+        .map(|&(h, g, n)| {
+            json!({"a": {"id": l[h].id, "name": gd.name_of(&l[h].ty), "x": l[h].x, "y": l[h].y},
+                   "b": {"id": l[g].id, "name": gd.name_of(&l[g].ty), "x": l[g].x, "y": l[g].y},
+                   "cells": n, "at": shared_cells(gd, &l[h], &l[g], tiles)})
+        })
+        .collect();
+    (pairs.iter().map(|p| p.2).sum(), json!(rows))
+}
+
+/// One line: "12 ring cells shared by harvesters of one type: Stone Mine #191 (11,12) and #196 (11,10): 8; ...".
+pub fn shared_text(gd: &GameData, l: &[Bld], tiles: &Tiles, mk: &Marks) -> String {
+    let mk_on = Marks { space: true, ..mk.clone() };
+    let pairs = shared_list(gd, l, tiles, &mk_on);
+    let n: usize = pairs.iter().map(|p| p.2).sum();
+    let parts: Vec<String> = pairs.iter().map(|&(h, g, c)| format!("{} #{} ({},{}) and #{} ({},{}): {c}", gd.name_of(&l[h].ty), l[h].id, l[h].x, l[h].y, l[g].id, l[g].x, l[g].y)).collect();
+    format!("{n} ring cells shared by harvesters of one type{}{}", if parts.is_empty() { "" } else { ": " }, parts.join("; "))
 }
 
 /// What fix_ring did.
@@ -515,6 +687,16 @@ pub struct Fixed {
     pub moved: Vec<(i64, [i64; 3], [i64; 3], usize, usize)>,
     /// THE RING RULE'S START (fix_ring), after the harvesters' moves.
     pub ring: RingFixed,
+    /// THE SPACING'S START: shared ring cells before and left, the harvesters moved (as `moved`).
+    pub space: SpaceFixed,
+}
+
+/// What the spacing's start did.
+#[derive(Clone, Debug, Default)]
+pub struct SpaceFixed {
+    pub before: usize,
+    pub left: usize,
+    pub moved: Vec<(i64, [i64; 3], [i64; 3], usize, usize)>,
 }
 
 impl Fixed {
@@ -522,6 +704,9 @@ impl Fixed {
         let mut t = format!("harvesters next to their resource: {} bad at the start (nothing in range, or on the wall rows), {} moved, {} left", self.before, self.moved.len(), self.left);
         if self.ring.before > 0 {
             t += &format!("; ring rule: {} tiles of another resource in a harvester's range at the start, {} trades, {} harvesters moved, {} left", self.ring.before, self.ring.trades.len(), self.ring.moved, self.ring.left);
+        }
+        if self.space.before > 0 {
+            t += &format!("; spacing: {} ring cells shared by harvesters of one type at the start, {} harvesters moved, {} left", self.space.before, self.space.moved.len(), self.space.left);
         }
         t
     }
@@ -537,7 +722,23 @@ impl Fixed {
 /// a legal launch) passes. `keep`: indices that never move. l is changed only by moves that pass.
 /// Then THE RING RULE'S START (fix_ring) when mk.ring: Fixed.ring.
 pub fn fix_start(ctx: &ScoreCtx, l: &mut Vec<Bld>, tiles: &Tiles, mk: &Marks, pierced: &[bool], depth: i64, keep: &[usize], check: &mut dyn FnMut(&[Bld]) -> bool) -> Fixed {
-    let mut out = fix_harvesters(ctx, l, tiles, mk, pierced, depth, keep, check, false);
+    let mut out = fix_harvesters(ctx, l, tiles, mk, pierced, depth, keep, check, Mode::Bad);
+    if mk.space {
+        // THE SPACING: harvesters of one type whose rings share cells move apart (before the ring rule's trades, which then
+        // clear the wrong tiles their new rings hold)
+        out.space.before = shared_count(&ctx.gd, l, tiles, mk);
+        for _ in 0..3 {
+            if shared_count(&ctx.gd, l, tiles, mk) == 0 {
+                break;
+            }
+            let mv = fix_harvesters(ctx, l, tiles, mk, pierced, depth, keep, check, Mode::Space);
+            if mv.moved.is_empty() {
+                break;
+            }
+            out.space.moved.extend(mv.moved);
+        }
+        out.space.left = shared_count(&ctx.gd, l, tiles, mk);
+    }
     if mk.ring {
         // the tiles' trades; while some are left, the harvesters whose range still holds a wrong tile move (the same spot
         // search, ranked by the wrong tiles in range), and the trades again
@@ -546,7 +747,7 @@ pub fn fix_start(ctx: &ScoreCtx, l: &mut Vec<Bld>, tiles: &Tiles, mk: &Marks, pi
             if out.ring.left == 0 {
                 break;
             }
-            let mv = fix_harvesters(ctx, l, tiles, mk, pierced, depth, keep, check, true);
+            let mv = fix_harvesters(ctx, l, tiles, mk, pierced, depth, keep, check, Mode::Ring);
             if mv.moved.is_empty() {
                 break;
             }
@@ -556,28 +757,50 @@ pub fn fix_start(ctx: &ScoreCtx, l: &mut Vec<Bld>, tiles: &Tiles, mk: &Marks, pi
             out.ring.left = ring_count(&ctx.gd, l, mk);
         }
     }
+    if mk.space {
+        out.space.left = shared_count(&ctx.gd, l, tiles, mk);
+    }
     out
+}
+
+/// fix_harvesters' kind of move.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Mode {
+    /// the bad harvesters (stranded, on the wall rows) to a spot with their resource in range
+    Bad,
+    /// THE RING RULE: harvesters whose range holds a wrong tile, to a spot with fewer
+    Ring,
+    /// THE SPACING: harvesters whose ring shares cells with one of their type, to a spot that shares fewer
+    Space,
 }
 
 /// The harvesters' spot search: `ring` false, the bad ones (fix_start); true, those whose range holds a tile of another
 /// resource (fix_start's ring step: a spot is ranked by the wrong tiles it has in range, then its own, then the distance,
 /// and taken only when the ring violations fall and no more harvesters are bad).
 #[allow(clippy::too_many_arguments)]
-fn fix_harvesters(ctx: &ScoreCtx, l: &mut Vec<Bld>, tiles: &Tiles, mk: &Marks, pierced: &[bool], depth: i64, keep: &[usize], check: &mut dyn FnMut(&[Bld]) -> bool, ring: bool) -> Fixed {
+fn fix_harvesters(ctx: &ScoreCtx, l: &mut Vec<Bld>, tiles: &Tiles, mk: &Marks, pierced: &[bool], depth: i64, keep: &[usize], check: &mut dyn FnMut(&[Bld]) -> bool, mode: Mode) -> Fixed {
     let gd = &*ctx.gd;
+    let ring = mode == Mode::Ring;
+    let space = mode == Mode::Space;
     let mut out = Fixed::default();
     let hs_all = harvs(mk);
     let wrong_of = |l: &[Bld], h: usize| -> usize {
         let (r, rr, c) = (mk.res[h], range_world(gd, &l[h]), centre(gd, &l[h]));
         (0..l.len()).filter(|&t| mk.res[t] < 0 && -mk.res[t] != r && near(c, rr, &l[t]) && in_range(gd, &l[h], &l[t])).count()
     };
-    let mut st = if ring { hs_all.iter().copied().filter(|&h| wrong_of(l, h) > 0).collect() } else { bad_list(gd, l, tiles, mk) };
+    let mut st: Vec<usize> = match mode {
+        Mode::Ring => hs_all.iter().copied().filter(|&h| wrong_of(l, h) > 0).collect(),
+        Mode::Space => hs_all.iter().copied().filter(|&h| shared_of(gd, l, tiles, mk, h, &l[h]) > 0).collect(),
+        Mode::Bad => bad_list(gd, l, tiles, mk),
+    };
     out.before = st.len();
     if st.is_empty() {
         return out;
     }
     if ring {
         st.sort_by_key(|&h| (std::cmp::Reverse(wrong_of(l, h)), l[h].id));
+    } else if space {
+        st.sort_by_key(|&h| (std::cmp::Reverse(shared_of(gd, l, tiles, mk, h, &l[h])), l[h].id));
     } else {
         st.sort_by_key(|&h| l[h].id);
     }
@@ -587,11 +810,17 @@ fn fix_harvesters(ctx: &ScoreCtx, l: &mut Vec<Bld>, tiles: &Tiles, mk: &Marks, p
     tl.sort_unstable();
     let dbg = std::env::var("BXP_REACH_DEBUG").is_ok();
     for h in st {
-        if keep.contains(&h) || l[h].planned || if ring { wrong_of(l, h) == 0 } else { !bad(gd, l, tiles, mk, h) } {
+        let done = match mode {
+            Mode::Ring => wrong_of(l, h) == 0,
+            Mode::Space => shared_of(gd, l, tiles, mk, h, &l[h]) == 0,
+            Mode::Bad => !bad(gd, l, tiles, mk, h),
+        };
+        if keep.contains(&h) || l[h].planned || done {
             continue;
         }
         let n_now = count(gd, l, tiles, mk);
-        let ring_now = if ring { ring_count(gd, l, mk) } else { 0 };
+        let ring_now = if ring || space { ring_count(gd, l, mk) } else { 0 };
+        let space_now = if mk.space { shared_count(gd, l, tiles, mk) } else { 0 };
         let mut occ: FxHashMap<i64, usize> = FxHashMap::default();
         for (i, b) in l.iter().enumerate() {
             for (x, y) in cells_of(gd, b) {
@@ -659,7 +888,7 @@ fn fix_harvesters(ctx: &ScoreCtx, l: &mut Vec<Bld>, tiles: &Tiles, mk: &Marks, p
             Some(out)
         };
         // (score: tiles in range not counting the ones it displaces, then nearest its old spot)
-        let mut cands: Vec<(usize, usize, i64, [i64; 3], Vec<(usize, [i64; 3])>)> = Vec::new();
+        let mut cands: Vec<(usize, usize, i64, [i64; 3], Vec<(usize, [i64; 3])>, usize)> = Vec::new();
         // a SAME-SHAPE SWAP: a building that is no harvester and no resource tile, covering exactly the spot's cells, takes
         // the cells h leaves (in a rotation that covers them exactly): a house may stand on the wall rows, a slab may not
         let mut old_sorted = old_cells.clone();
@@ -733,7 +962,7 @@ fn fix_harvesters(ctx: &ScoreCtx, l: &mut Vec<Bld>, tiles: &Tiles, mk: &Marks, p
                 let moved_to: FxHashMap<usize, [i64; 3]> = asg.iter().copied().collect();
                 let (mut n, mut w) = (0usize, 0usize);
                 for t in 0..l.len() {
-                    if mk.res[t] >= 0 || (mk.res[t] != -r && !ring) {
+                    if mk.res[t] >= 0 || (mk.res[t] != -r && !ring && !space) {
                         continue;
                     }
                     let mut b = l[t].clone();
@@ -754,11 +983,17 @@ fn fix_harvesters(ctx: &ScoreCtx, l: &mut Vec<Bld>, tiles: &Tiles, mk: &Marks, p
                     continue;
                 }
                 let d = (q.x - ox).abs() + (q.y - oy).abs();
-                cands.push((n, w, d, [q.x, q.y, q.rot], asg));
+                // (the spacing: the ring cells the spot shares with the others of its type; ring moves rank by it too)
+                let sh = if mk.space && (space || ring) { shared_of(gd, l, tiles, mk, h, &q) } else { 0 };
+                cands.push((n, w, d, [q.x, q.y, q.rot], asg, sh));
             }
         }
         if ring {
-            cands.sort_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0)).then(a.2.cmp(&b.2)).then(a.3.cmp(&b.3)));
+            cands.sort_by(|a, b| a.1.cmp(&b.1).then(a.5.cmp(&b.5)).then(b.0.cmp(&a.0)).then(a.2.cmp(&b.2)).then(a.3.cmp(&b.3)));
+        } else if space {
+            // the fewest shared cells, then its own tiles less the wrong ones (the trades clear those), then nearest
+            let net = |c: &(usize, usize, i64, [i64; 3], Vec<(usize, [i64; 3])>, usize)| c.0 as i64 - c.1 as i64;
+            cands.sort_by(|a, b| a.5.cmp(&b.5).then(net(b).cmp(&net(a))).then(a.2.cmp(&b.2)).then(a.3.cmp(&b.3)));
         } else {
             cands.sort_by(|a, b| b.0.cmp(&a.0).then(a.2.cmp(&b.2)).then(a.3.cmp(&b.3)));
         }
@@ -766,7 +1001,7 @@ fn fix_harvesters(ctx: &ScoreCtx, l: &mut Vec<Bld>, tiles: &Tiles, mk: &Marks, p
             eprintln!("reach fix: {} #{} at ({},{}) rot {}: {} candidate spots (not: cells {}, edge trade {}, nothing in range {}; {} relays)", gd.name_of(&l[h].ty), l[h].id, ox, oy, l[h].rot, cands.len(), why[0], why[1], why[2], relays.len());
         }
         let mut ahead = 0usize;
-        for (n, _, _, p, asg) in cands.into_iter().take(FIX_TRIES) {
+        for (n, _, _, p, asg, _) in cands.into_iter().take(FIX_TRIES) {
             let mut l2 = l.clone();
             l2[h].x = p[0];
             l2[h].y = p[1];
@@ -785,8 +1020,20 @@ fn fix_harvesters(ctx: &ScoreCtx, l: &mut Vec<Bld>, tiles: &Tiles, mk: &Marks, p
             }
             // (ring: a spot that does not lower the count at once may still, with the trades it makes possible: LOOK-AHEAD,
             // the tiles' trades on it, at most RING_AHEAD spots a harvester)
-            let r2 = if ring { ring_count(gd, &l2, mk) } else { 0 };
-            if if ring { count(gd, &l2, tiles, mk) > n_now || (r2 >= ring_now && ahead >= RING_AHEAD) } else { count(gd, &l2, tiles, mk) >= n_now } {
+            let r2 = if ring || space { ring_count(gd, &l2, mk) } else { 0 };
+            // (the spacing: never more shared cells after a ring move; fewer after a spacing move)
+            if mk.space && (ring || space) {
+                let s2 = shared_count(gd, &l2, tiles, mk);
+                if s2 > space_now || (space && s2 >= space_now) {
+                    continue;
+                }
+            }
+            let refuse = match mode {
+                Mode::Ring => count(gd, &l2, tiles, mk) > n_now || (r2 >= ring_now && ahead >= RING_AHEAD),
+                Mode::Space => count(gd, &l2, tiles, mk) > n_now || (r2 > ring_now && ahead >= RING_AHEAD),
+                Mode::Bad => count(gd, &l2, tiles, mk) >= n_now,
+            };
+            if refuse {
                 continue;
             }
             if ctx.enclosed && crate::enclosed::count(gd, &l2, tiles) > enc0 {
@@ -795,10 +1042,10 @@ fn fix_harvesters(ctx: &ScoreCtx, l: &mut Vec<Bld>, tiles: &Tiles, mk: &Marks, p
             if !check(&l2) {
                 continue;
             }
-            if ring && r2 >= ring_now {
+            if (ring && r2 >= ring_now) || (space && r2 > ring_now) {
                 ahead += 1;
                 let f = fix_ring(ctx, &mut l2, tiles, mk, pierced, depth, keep, &mut *check);
-                if f.left >= ring_now {
+                if if ring { f.left >= ring_now } else { f.left > ring_now } {
                     continue;
                 }
                 if dbg {
@@ -841,6 +1088,21 @@ mod tests {
         let so = ScoreOpts { aim: Some(crate::harvest::AimMode::Scripted), frame_dt: Some(0.03999999910593033), ..Default::default() };
         let ctx = ctx_for(gd, town, &so);
         let b = layout_blds(&ctx, None, &so).ok()?;
+        Some((ctx, b.l, b.tiles))
+    }
+
+    /// His 20-minute layout of 9 Dec 02:48 on its save (data/fixtures/ringspace: two Stone Mines whose rings share cells),
+    /// at Fast harvest's 1/25 s.
+    fn his_0248() -> Option<(ScoreCtx, Vec<Bld>, Tiles)> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let (save, plan, gdp) = (root.join("data/fixtures/ringspace/save-9dec-0248.json"), root.join("data/fixtures/ringspace/plan-9dec-0248.json"), root.join("web/app/src/data/gamedata.json"));
+        let gd = Arc::new(crate::gamedata::GameData::from_json_str(&std::fs::read_to_string(gdp).ok()?).ok()?);
+        let town = Arc::new(crate::town::Town::from_value(serde_json::from_str(&std::fs::read_to_string(save).ok()?).ok()?).ok()?);
+        let p: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(plan).ok()?).ok()?;
+        let lay: crate::town::Layout = p["final"].as_array()?.iter().map(|f| (f["id"].as_i64().unwrap(), (f["pos"][0].as_i64().unwrap(), f["pos"][1].as_i64().unwrap(), f["pos"][2].as_i64().unwrap()))).collect();
+        let so = ScoreOpts { aim: Some(crate::harvest::AimMode::Scripted), frame_dt: Some(0.03999999910593033), ..Default::default() };
+        let ctx = ctx_for(gd, town, &so);
+        let b = layout_blds(&ctx, Some(&lay), &so).ok()?;
         Some((ctx, b.l, b.tiles))
     }
 
@@ -901,12 +1163,25 @@ mod tests {
     }
 
     /// The ring rule's start on his save (after the edge-safe start and the harvesters' fix): the violations fall (to 0 on
-    /// his save), the layout stays valid, and the edge, enclosed and reach rules are no worse.
+    /// his save with the spacing off), the layout stays valid, and the edge, enclosed and reach rules are no worse. With the
+    /// spacing on one is left: the Farm move that cleared it put two Farms' rings together, which the spacing refuses.
     #[test]
     fn fix_ring_clears_his_save() {
-        let Some((ctx, mut l, tiles)) = his() else { return };
+        let Some((ctx, l0, tiles)) = his() else { return };
         let gd = ctx.gd.clone();
-        let mk = marks(&ctx, &l, &ctx.launch, true);
+        let mk0 = marks(&ctx, &l0, &ctx.launch, true);
+        {
+            let mut l = l0.clone();
+            crate::seeds::edge_safe(&ctx, &mut l, &tiles, &ctx.launch, &[]);
+            let pierced = crate::seeds::edge_pierced(&ctx, &l, &ctx.launch);
+            let s0 = shared_count(&gd, &l, &tiles, &mk0);
+            let f = fix_start(&ctx, &mut l, &tiles, &mk0, &pierced, ctx.edge_depth, &[], &mut |_| true);
+            eprintln!("spacing on: {}", f.text());
+            assert!(f.ring.left <= 1, "the ring fix left {} of {} with the spacing", f.ring.left, f.ring.before);
+            assert!(shared_count(&gd, &l, &tiles, &mk0) <= s0, "the start shared more ring cells");
+        }
+        let mut l = l0;
+        let mk = Marks { space: false, ..mk0 };
         crate::seeds::edge_safe(&ctx, &mut l, &tiles, &ctx.launch, &[]);
         let pierced = crate::seeds::edge_pierced(&ctx, &l, &ctx.launch);
         let depth = ctx.edge_depth;
@@ -922,4 +1197,92 @@ mod tests {
         assert!(edge(&l) <= e0, "the start fix put a pierced tile nearer a wall");
         assert!(crate::enclosed::count(&gd, &l, &tiles) <= enc0, "the start fix closed a resource tile in");
     }
+
+    /// shared_delta (the search's check) equals the full recount's change over many random moves and swaps of one or two
+    /// buildings, harvesters included; shared_cells agrees with shared_count.
+    #[test]
+    fn shared_delta_is_the_recount() {
+        let Some((ctx, l, tiles)) = his() else { return };
+        let gd = ctx.gd.clone();
+        let mk = marks(&ctx, &l, &ctx.launch, true);
+        assert!(mk.space, "the spacing is off by default");
+        let hs: Vec<usize> = (0..l.len()).filter(|&i| mk.res[i] > 0).collect();
+        let mut rng = crate::rng::Rng::new(11);
+        let (mut l, mut nonzero) = (l, 0);
+        for _ in 0..3000 {
+            let a = hs[rng.index(hs.len())];
+            let b = if rng.random() < 0.5 { hs[rng.index(hs.len())] } else { rng.index(l.len()) };
+            let before = shared_count(&gd, &l, &tiles, &mk) as i64;
+            let (moved, old) = if a != b && rng.random() < 0.5 {
+                let old = vec![(l[a].x, l[a].y, l[a].rot), (l[b].x, l[b].y, l[b].rot)];
+                (l[a].x, l[a].y, l[b].x, l[b].y) = (l[b].x, l[b].y, l[a].x, l[a].y);
+                (vec![a, b], old)
+            } else {
+                let old = vec![(l[a].x, l[a].y, l[a].rot)];
+                l[a].x += rng.randint(-3, 3);
+                l[a].y += rng.randint(-3, 3);
+                (vec![a], old)
+            };
+            let d = shared_delta(&gd, &l, &tiles, &mk, &moved, &old);
+            let after = shared_count(&gd, &l, &tiles, &mk) as i64;
+            assert_eq!(d, after - before, "moved {moved:?}");
+            let listed: usize = shared_list(&gd, &l, &tiles, &mk).iter().map(|&(h, g, _)| shared_cells(&gd, &l[h], &l[g], &tiles).len()).sum();
+            assert_eq!(listed as i64, after);
+            nonzero += (d != 0) as usize;
+        }
+        assert!(nonzero > 50, "only {nonzero} moves changed the count (the test proves little)");
+    }
+
+    /// A ring box is the cells in range: every cell in it passes geometry::in_range for a one-cell tile there, and the
+    /// cells just outside it do not.
+    #[test]
+    fn ring_box_is_the_range() {
+        let Some((ctx, l, _tiles)) = his() else { return };
+        let gd = ctx.gd.clone();
+        let mk = marks(&ctx, &l, &ctx.launch, true);
+        let one = l.iter().find(|b| gd.def(&b.ty).collider == Some(1) && cells_of(&gd, b).len() == 1).cloned();
+        let Some(one) = one else { return };
+        for h in (0..l.len()).filter(|&i| mk.res[i] > 0) {
+            let (x0, x1, y0, y1) = ring_box(&gd, &l[h]);
+            assert!(x0 <= x1 && y0 <= y1);
+            for x in x0 - 1..=x1 + 1 {
+                for y in y0 - 1..=y1 + 1 {
+                    let mut t = one.clone();
+                    (t.x, t.y) = (x, y);
+                    let inside = (x0..=x1).contains(&x) && (y0..=y1).contains(&y);
+                    assert_eq!(in_range(&gd, &l[h], &t), inside, "{} at ({},{}) cell ({x},{y})", gd.name_of(&l[h].ty), l[h].x, l[h].y);
+                }
+            }
+        }
+    }
+
+    /// The spacing's start on his 9 Dec 02:48 layout (after the edge-safe start, the harvesters' fix and the ring rule's trades): the
+    /// shared ring cells fall to 0, the wrong tiles are no more than without the spacing, and the layout stays valid with
+    /// the edge, enclosed and reach rules no worse.
+    #[test]
+    fn fix_start_spaces_his_save() {
+        let Some((ctx, l0, tiles)) = his_0248() else { return };
+        let gd = ctx.gd.clone();
+        let mut l = l0.clone();
+        let mk = marks(&ctx, &l, &ctx.launch, true);
+        crate::seeds::edge_safe(&ctx, &mut l, &tiles, &ctx.launch, &[]);
+        let pierced = crate::seeds::edge_pierced(&ctx, &l, &ctx.launch);
+        let depth = ctx.edge_depth;
+        let edge = |l: &[Bld]| crate::seeds::edge_count_within(&ctx, l, &tiles, &ctx.launch, depth);
+        let (e0, enc0, s0) = (edge(&l), crate::enclosed::count(&gd, &l, &tiles), shared_count(&gd, &l, &tiles, &mk));
+        let mut off = l.clone();
+        let f_off = fix_start(&ctx, &mut off, &tiles, &Marks { space: false, ..mk.clone() }, &pierced, depth, &[], &mut |_| true);
+        let f = fix_start(&ctx, &mut l, &tiles, &mk, &pierced, depth, &[], &mut |_| true);
+        eprintln!("{}\n{}", f.text(), shared_text(&gd, &l, &tiles, &mk));
+        assert!(s0 > 0, "his save had no shared ring cells (the test proves little)");
+        assert_eq!(f.space.before, s0);
+        assert_eq!(f.space.left, shared_count(&gd, &l, &tiles, &mk));
+        assert_eq!(f.space.left, 0, "the spacing left {} of {}", f.space.left, f.space.before);
+        assert!(f.ring.left <= f_off.ring.left.max(1), "the spacing left {} wrong tiles ({} without it)", f.ring.left, f_off.ring.left);
+        assert!(count(&gd, &l, &tiles, &mk) <= f.left);
+        assert!(is_valid(&gd, &l, &tiles));
+        assert!(edge(&l) <= e0, "the start fix put a pierced tile nearer a wall");
+        assert!(crate::enclosed::count(&gd, &l, &tiles) <= enc0, "the start fix closed a resource tile in");
+    }
+
 }

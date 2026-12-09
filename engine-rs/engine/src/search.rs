@@ -436,6 +436,8 @@ pub struct AnnealResult {
     pub reach_rejected: u64,
     /// THE RING RULE (reach.rs): trial moves undone because a harvester's range would hold one more tile of another resource.
     pub ring_rejected: u64,
+    /// trial moves undone by the ring rule's spacing (two harvesters of one type sharing more ring cells)
+    pub space_rejected: u64,
     pub start_reaimed: bool,
     pub launch_rule_off: bool,
     /// How many of bests are the rule-clean ones (at the end).
@@ -626,6 +628,10 @@ pub fn anneal<'s>(
     let ring_on = reach_on && opts.reach.ring;
     let mut ring_cur: usize = if ring_on { crate::reach::ring_count(gd, &cur, &opts.reach) } else { 0 };
     let mut ring_rejected = 0u64;
+    // THE RING RULE'S SPACING (reach.rs): the current state's ring cells shared by two harvesters of one type
+    let space_on = ring_on && opts.reach.space;
+    let mut space_cur: usize = if space_on { crate::reach::shared_count(gd, &cur, tiles, &opts.reach) } else { 0 };
+    let mut space_rejected = 0u64;
     let fits = |owner: &[i32], m: &[usize], a: usize, b: i64, extra: Option<&[usize]>| -> bool {
         for &c in m {
             let o = owner[c];
@@ -934,7 +940,12 @@ pub fn anneal<'s>(
                 if ringed {
                     ring_rejected += 1;
                 }
-                if s > cur_s && (unwedged || closed || strands || ringed || scorer.traps(&cur, launch.as_ref())) {
+                // ... and a spot whose ring shares more cells with a harvester of its type (THE SPACING)
+                let spaced = s > cur_s && !strands && !ringed && space_on && opts.reach.res[f] > 0 && crate::reach::shared_count(gd, &cur, tiles, &opts.reach) > space_cur;
+                if spaced {
+                    space_rejected += 1;
+                }
+                if s > cur_s && (unwedged || closed || strands || ringed || spaced || scorer.traps(&cur, launch.as_ref())) {
                     put(&mut cur, &mut owner, &mut cm, home);
                     scorer.update(&cur, &[f]);
                 } else if s > cur_s {
@@ -952,6 +963,9 @@ pub fn anneal<'s>(
                     }
                     if ring_on {
                         ring_cur = crate::reach::ring_count(gd, &cur, &opts.reach);
+                    }
+                    if space_on {
+                        space_cur = crate::reach::shared_count(gd, &cur, tiles, &opts.reach);
                     }
                     keep_clean(scorer.as_ref(), &cur, cur_s, &launch);
                     if cur_s > best_s {
@@ -1015,6 +1029,9 @@ pub fn anneal<'s>(
             }
             if ring_on {
                 ring_cur = crate::reach::ring_count(gd, &cur, &opts.reach);
+            }
+            if space_on {
+                space_cur = crate::reach::shared_count(gd, &cur, tiles, &opts.reach);
             }
         }};
     }
@@ -1792,6 +1809,32 @@ pub fn anneal<'s>(
                 ring_trial = Some((ring_cur as i64 + d) as usize);
             }
         }
+        // THE SPACING (reach.rs): a move after which harvesters of one type share more ring cells is undone (only the pairs
+        // with a moved harvester can change: reach::shared_delta)
+        let mut space_trial: Option<usize> = None;
+        if space_on && moved.iter().any(|&k| opts.reach.res[k] > 0) {
+            let d = crate::reach::shared_delta(gd, &cur, tiles, &opts.reach, &moved, &old);
+            if d > 0 {
+                space_rejected += 1;
+                for &k in &moved {
+                    lift(&mut owner, &cm, k);
+                }
+                for (j, &k) in moved.iter().enumerate() {
+                    let q = &mut cur[k];
+                    q.x = old[j].0;
+                    q.y = old[j].1;
+                    q.rot = old[j].2;
+                    cm[k] = mask(tix[k], q.x, q.y, q.rot);
+                }
+                for &k in &moved {
+                    drop_(&mut owner, &cm, k);
+                }
+                continue;
+            }
+            if d != 0 {
+                space_trial = Some((space_cur as i64 + d) as usize);
+            }
+        }
         // ENCLOSED RULE (enclosed.rs): a move after which more resource tiles are closed in by buildings than before is undone
         // (one-cell resource tiles changing places among themselves change nothing: not counted. Tiles of more than one
         // cell are counted: a Forest and a wheat tile changing places keep the positions but not the cells)
@@ -1928,9 +1971,16 @@ pub fn anneal<'s>(
             if let Some(n) = ring_trial {
                 ring_cur = n;
             }
+            if let Some(n) = space_trial {
+                space_cur = n;
+            }
             #[cfg(test)]
             if ring_on {
                 assert_eq!(ring_cur, crate::reach::ring_count(gd, &cur, &opts.reach), "the ring rule's running count is stale after an accepted move");
+            }
+            #[cfg(test)]
+            if space_on {
+                assert_eq!(space_cur, crate::reach::shared_count(gd, &cur, tiles, &opts.reach), "the spacing's running count is stale after an accepted move");
             }
             #[cfg(test)]
             if reach_on {
@@ -2012,6 +2062,7 @@ pub fn anneal<'s>(
         enclosed_rejected,
         reach_rejected,
         ring_rejected,
+        space_rejected,
         start_reaimed,
         launch_rule_off,
         ruin: n_ruin,
@@ -2235,6 +2286,45 @@ mod tests {
                 assert!(is_valid(&gd, &on.layout, &tiles));
             }
         }
+    }
+
+    /// THE RING RULE'S SPACING (Marks.space, reach.rs): over a walk that moves many buildings, harvesters included, the ring
+    /// cells shared by two harvesters of one type never rise (not at the end, not in any kept best; the running count is
+    /// checked against a recount after every accepted move, cfg(test)); with the spacing off the walk shares more.
+    #[test]
+    fn spacing_never_shares_more() {
+        use super::{anneal, AnnealOpts};
+        use crate::geometry::{is_valid, owned_tiles, town_from_save};
+        use crate::town::Town;
+        use crate::GameData;
+        use std::sync::Arc;
+        let repo = |p: &str| std::fs::read_to_string(format!("{}/../../{}", env!("CARGO_MANIFEST_DIR"), p)).ok();
+        let mut acted = 0u64;
+        for save in ["data/fixtures/save-3dec-2129.json", "data/fixtures/save-3dec-0230.json", "data/save.json"] {
+            let (Some(g), Some(s)) = (repo("web/app/src/data/gamedata.json"), repo(save)) else { return };
+            let gd = Arc::new(GameData::from_json_str(&g).unwrap());
+            let town = Arc::new(Town::from_json_str(&s).unwrap());
+            let tiles = owned_tiles(&town, &[]);
+            let l = town_from_save(&town, &[]);
+            let ctx = crate::layout::ctx_for(gd.clone(), town.clone(), &Default::default());
+            let mk = crate::reach::marks(&ctx, &l, &ctx.launch, true);
+            assert!(mk.space, "the spacing is off by default");
+            let n = |x: &[crate::geometry::Bld]| crate::reach::shared_count(&gd, x, &tiles, &mk);
+            let n0 = n(&l);
+            for seed in [3, 11] {
+                let off = anneal(&gd, &l, &tiles, &l, &mut |_| Box::new(Toy), AnnealOpts { seed, iters: Some(3000), keep_bests: 8, reach: crate::reach::Marks { space: false, ..mk.clone() }, ..Default::default() }, &mut |_| {});
+                let on = anneal(&gd, &l, &tiles, &l, &mut |_| Box::new(Toy), AnnealOpts { seed, iters: Some(3000), keep_bests: 8, reach: mk.clone(), ..Default::default() }, &mut |_| {});
+                eprintln!("{save} seed {seed}: shared ring cells {n0} at the start, {} without the spacing, {} with it ({} moves undone)", n(&off.layout), n(&on.layout), on.space_rejected);
+                assert_eq!(off.space_rejected, 0, "{save} seed {seed}: the spacing acted while off");
+                acted += on.space_rejected;
+                assert!(n(&on.layout) <= n0, "{save} seed {seed}: {} shared ring cells, {n0} at the start", n(&on.layout));
+                for (lay, _, _) in &on.bests {
+                    assert!(n(lay) <= n0, "{save} seed {seed}: a kept best shares more ring cells than the start");
+                }
+                assert!(is_valid(&gd, &on.layout, &tiles));
+            }
+        }
+        assert!(acted > 0, "no move was undone for the spacing (the test proves little)");
     }
 
     /// ENCLOSED RULE (AnnealOpts.enclosed, enclosed.rs): over a walk that moves many buildings the number of resource

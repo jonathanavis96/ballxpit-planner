@@ -97,6 +97,8 @@ pub struct ScoreOpts {
     pub reach_rule: Option<bool>,
     /// (JSON ringRule) a harvester's range holds no tile of another resource (ScoreCtx.ring); None: reach::RING.
     pub ring_rule: Option<bool>,
+    /// (JSON ringSpace) two harvesters of the same type share no ring cell (ScoreCtx.ring_space); None: reach::SPACE.
+    pub ring_space: Option<bool>,
     /// (JSON heldP) the share of trial moves that are held moves (search.rs HELD_P); None: HELD_P.
     pub held_p: Option<f64>,
     /// (JSON hutAim) each Gatherer's Hut's direction in degrees by building id (a search result's `hutAim`: the direction
@@ -151,6 +153,7 @@ impl ScoreOpts {
         o.enclosed_rule = g("enclosedRule").and_then(|x| x.as_bool());
         o.reach_rule = g("reachRule").and_then(|x| x.as_bool());
         o.ring_rule = g("ringRule").and_then(|x| x.as_bool());
+        o.ring_space = g("ringSpace").and_then(|x| x.as_bool());
         o.held_p = g("heldP").and_then(|x| x.as_f64()).filter(|v| (0.0..=1.0).contains(v));
         o.strategy_table_ms = g("strategyTableMs").and_then(|x| x.as_f64());
         o.fps = g("fps").and_then(|x| x.as_f64()).filter(|v| v.is_finite() && *v > 0.0);
@@ -263,6 +266,9 @@ pub fn ctx_for(gd: Arc<GameData>, town: Arc<Town>, o: &ScoreOpts) -> ScoreCtx {
     }
     if let Some(e) = o.ring_rule {
         ctx.ring = e;
+    }
+    if let Some(e) = o.ring_space {
+        ctx.ring_space = e;
     }
     if let Some(on) = o.one_run {
         if !on {
@@ -1526,7 +1532,7 @@ pub fn search(
     let mut reached: Option<crate::reach::Fixed> = None;
     if ctx.reach && !opts.check_only {
         let f = fix_start_checked(&ctx, &mut l0, &tiles, &launch, lock.as_ref(), !hand);
-        if f.before > 0 || f.ring.before > 0 {
+        if f.before > 0 || f.ring.before > 0 || f.space.before > 0 {
             log(f.text());
         }
         if let Some(o) = seed_origin.as_mut() {
@@ -1535,6 +1541,9 @@ pub fn search(
             }
             if f.ring.before > 0 {
                 *o += &format!("; ring rule: {} of {} tiles of another resource in a harvester's range traded out", f.ring.before - f.ring.left, f.ring.before);
+            }
+            if f.space.before > 0 {
+                *o += &format!("; spacing: {} harvesters moved, {} -> {} ring cells shared by harvesters of one type", f.space.moved.len(), f.space.before, f.space.left);
             }
         }
         reached = Some(f);
@@ -1733,6 +1742,9 @@ pub fn search(
             if mk.ring {
                 log(format!("ring rule: {} trial moves undone; {} tiles of another resource in a harvester's range after the search", res.ring_rejected, crate::reach::ring_count(&gd, &best, &mk)));
             }
+            if mk.space {
+                log(format!("ring spacing: {} trial moves undone; {} ring cells shared by harvesters of one type after the search", res.space_rejected, crate::reach::shared_count(&gd, &best, &tiles, &mk)));
+            }
         }
         iters = res.iters;
         ms = res.elapsed_ms;
@@ -1888,8 +1900,12 @@ pub fn search(
         let cur_launch = if ctx.reach && ctx.ring && !opts.check_only && cur_launch.is_some() {
             let mk = crate::reach::marks(&ctx, &current, &ctx.launch, ctx.edge_hard && ctx.det());
             let (cr, br) = (crate::reach::ring_count(&gd, &current, &mk), crate::reach::ring_count(&gd, &best, &mk));
+            let (cs, bs) = (crate::reach::shared_count(&gd, &current, &tiles, &mk), crate::reach::shared_count(&gd, &best, &tiles, &mk));
             if cr > br {
                 log(format!("ring rule: the current layout has {cr} tiles of another resource in a harvester's range (the search's best: {br}): not kept"));
+                None
+            } else if cs > bs {
+                log(format!("ring spacing: the current layout has {cs} ring cells shared by harvesters of one type (the search's best: {bs}): not kept"));
                 None
             } else {
                 cur_launch
@@ -2390,6 +2406,15 @@ pub fn search(
         log(format!("ring rule: {}, {} tiles of another resource in a harvester's range in the pick", if ctx.reach && ctx.ring { "on" } else { "off" }, g["violations"]));
         if let Some(f) = &reached {
             g["start"] = json!({"before": f.ring.before, "left": f.ring.left, "trades": f.ring.trades.len()});
+        }
+        // THE SPACING: the pick's ring cells shared by two harvesters of one type (should be 0) and each pair
+        let (sn, sp) = crate::reach::shared_report(&gd, &best, &tiles, &mk);
+        g["space"] = json!(ctx.reach && ctx.ring && ctx.ring_space);
+        g["shared"] = json!(sn);
+        g["sharedPairs"] = sp;
+        log(format!("ring spacing: {}, {sn} ring cells shared by harvesters of one type in the pick", if ctx.reach && ctx.ring && ctx.ring_space { "on" } else { "off" }));
+        if let Some(f) = &reached {
+            g["spaceStart"] = json!({"before": f.space.before, "left": f.space.left, "moved": f.space.moved.len()});
         }
         out.insert("ringRule".into(), g);
     }

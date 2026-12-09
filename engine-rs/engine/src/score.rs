@@ -118,6 +118,10 @@ pub struct ScoreCtx {
     /// of a harvester of another of them; every seed's start trades them out (reach::fix_ring) and every search move that
     /// would add one is undone (search.rs, reach::ring_delta).
     pub ring: bool,
+    /// THE RING RULE'S SPACING (reach.rs SPACE; ScoreOpts ringSpace), with the ring rule: two harvesters of the same type
+    /// share no ring cell; every seed's start moves them apart (reach::fix_start) and every search move that would share
+    /// one more is undone (search.rs, reach::shared_delta).
+    pub ring_space: bool,
     /// layout.checking(): every score is the independent check's (this many simulated harvests, seed CHECK_SEED,
     /// launches not stratified); None: the score's own runs (score.ts checkRuns).
     pub check_runs: Cell<Option<usize>>,
@@ -263,6 +267,7 @@ pub fn make_ctx(gd: Arc<GameData>, town: Arc<Town>, o: &CtxOpts) -> ScoreCtx {
         enclosed: crate::enclosed::RULE,
         reach: crate::reach::RULE,
         ring: crate::reach::RING,
+        ring_space: crate::reach::SPACE,
         check_runs: Cell::new(None),
         runs_override: Cell::new(None),
         hut_aim: BTreeMap::new(),

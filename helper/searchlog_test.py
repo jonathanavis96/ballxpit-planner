@@ -45,6 +45,12 @@ class RuleCounts(unittest.TestCase):
         self.assertEqual(searchlog._ring({"ringRule": {"violations": 3}}), 3)
         self.assertIsNone(searchlog._ring({}))
 
+    def test_ring_spacing_count(self):
+        self.assertEqual(searchlog._shared({"ringRule": {"violations": 1, "shared": 0, "sharedPairs": []}}), 0)
+        self.assertEqual(searchlog._shared({"ringRule": {"shared": 13}}), 13)
+        self.assertIsNone(searchlog._shared({"ringRule": {"violations": 2}}))
+        self.assertIsNone(searchlog._shared({}))
+
 
 class OneCappedFile(unittest.TestCase):
     def test_last_lines_kept(self):
