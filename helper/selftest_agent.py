@@ -816,6 +816,15 @@ class NowTests(AgentBase, st.Base):
         p.update(self.plan)
         return p
 
+    def test_a_harvest_not_ready_leaves_the_game_running(self):
+        """Job 20261209-143522: not ready by the save's clocks, so the game is neither saved, quit nor searched for."""
+        st.HarvestTests.not_ready(self)
+        j = self.now()
+        self.assertEqual((j["status"], [s["name"] for s in j["steps"]]), ("failed", ["harvest ready"]),
+                         json.dumps(j["steps"], indent=1))
+        self.assertTrue(j["steps"][-1]["plain"].startswith("The harvest is not ready yet: the next one is in 7:57."))
+        self.assertNotIn("quit", self.fake.events)
+
     def now(self, plan=None, **opts):
         from . import harvest, now
         o = harvest.options(dict({"record": False, "apply_layout": True, "launch_if_closed": True}, **opts))
@@ -826,7 +835,9 @@ class NowTests(AgentBase, st.Base):
         j = self.now()
         self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
         names = [s["name"] for s in j["steps"]]
-        self.assertEqual(names[:4], ["game window", "save through the pause menu", "quit the game", "copy the save"])
+        self.assertEqual(names[:5], ["harvest ready", "game window", "save through the pause menu", "quit the game",
+                                     "copy the save"])
+        self.assertEqual(names.count("harvest ready"), 1)   # checked once, before the game is touched
         self.assertIn("launch", names)
         self.assertEqual(names[-1], "save after the harvest")
         self.assertIn("forecast_vs_actual", j["result"])
@@ -877,7 +888,7 @@ class NowTests(AgentBase, st.Base):
         j = self.now()
         self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
         names = [s["name"] for s in j["steps"]]
-        self.assertEqual(names[:2], ["game window", "copy the save"])
+        self.assertEqual(names[:3], ["harvest ready", "game window", "copy the save"])
         self.assertNotIn("save through the pause menu", names)
         self.assertIn("launch the game", names)
 
@@ -927,7 +938,7 @@ class NowWithoutAgentTests(NowTests):
     def test_game_open(self):
         j = self.now()
         self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
-        self.assertEqual([s["name"] for s in j["steps"]][:3], ["game window", "save through the pause menu",
+        self.assertEqual([s["name"] for s in j["steps"]][:4], ["harvest ready", "game window", "save through the pause menu",
                                                                 "quit the game"])
 
     test_game_closed = test_plan_already_in_the_save_game_closed = None

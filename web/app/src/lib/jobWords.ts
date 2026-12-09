@@ -4,6 +4,7 @@ import type { HelperStatus, Job } from '../helper/client';
 
 const WORDS: Record<string, string> = {
   'read the save': 'Reading your save',
+  'harvest ready': 'Checking the harvest is ready',
   'game window': 'Finding the game',
   'game running': 'Checking the game',
   'save and quit': 'Saving and closing the game',
@@ -43,12 +44,12 @@ export function stepWords(name: string): string {
 }
 
 // the order the steps finish in; a job leaves out what it does not need
-const HARVEST = ['read the save', 'quit the game', 'Steam Auto-Cloud in sync', 'back up the save folder', 'build the new save',
+const HARVEST = ['read the save', 'harvest ready', 'quit the game', 'Steam Auto-Cloud in sync', 'back up the save folder', 'build the new save',
   're-check before replacing', 'write the save', 'launch the game', 'main menu', 'click Continue', 'town loaded', 'harvest mode', 'camera',
   'worker order', 'aim', 'launch', 'summary', 'save after the harvest'];
 const ORDER: Record<Job['kind'], string[]> = {
   harvest: HARVEST,
-  now: ['game window', 'save and quit', 'copy the save', 'search', 'plan', ...HARVEST.slice(2)],
+  now: ['harvest ready', 'game window', 'save and quit', 'copy the save', 'search', 'plan', ...HARVEST.slice(3)],
   apply: ['quit the game', 'Steam Auto-Cloud in sync', 'back up the save folder', 'build the new save', 're-check before replacing', 'write the save', 'launch the game', 'main menu', 'click Continue', 'town loaded'],
   restore: ['quit the game', 'check the backup', 'back up the save folder', 'restore', 'launch the game', 'main menu', 'click Continue', 'town loaded'],
   // helper/jobs.py run_apply with purchases (start_buy): the apply steps, then the memory check of what was bought
@@ -88,7 +89,7 @@ const PLANS: Record<Job['kind'], Art[]> = {
 };
 /** A finished step of the helper's -> the stage it belongs to. */
 const STAGE_OF: Record<string, Art> = {
-  'read the save': 'save', 'game window': 'save', 'game running': 'save', 'save and quit': 'close', 'quit the game': 'close', 'copy the save': 'close',
+  'read the save': 'save', 'harvest ready': 'save', 'game window': 'save', 'game running': 'save', 'save and quit': 'close', 'quit the game': 'close', 'copy the save': 'close',
   search: 'search', plan: 'search',
   'Steam Auto-Cloud in sync': 'backup', 'cloud check and backup': 'backup', 'back up the save folder': 'backup', 'check the backup': 'backup',
   'build the new save': 'layout', 're-check before replacing': 'layout', 'write the save': 'position', 'write the launch': 'position', restore: 'restore',

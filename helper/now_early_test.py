@@ -91,6 +91,27 @@ class EarlySearchTests(FixedDtBase):
         from . import overlay
         self.assertTrue({"presearch", "wait"} <= set(overlay.HIDDEN), "no panel over his game while he plays")
 
+    def test_pressed_early_is_not_refused_as_not_ready(self):
+        """The save's clocks say the harvest is 5 minutes away (the reason for the early search): the readiness check
+        leaves it to the early path's wait, which is not refused up front (PR #422 review)."""
+        from . import autoharvest
+        c = {"harvested": True, "world": 621144, "last_harvest": 621144 - 300, "harvests": 98}
+        with mock.patch.object(autoharvest, "clocks", lambda data: dict(c)), \
+                mock.patch.object(harvest, "save_age", lambda game, root: 0.0):
+            j = self.go([2])
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertNotIn("harvest ready", self.names(j), "checked by the wait, not twice")
+
+    def test_not_early_a_search_first_gives_the_harvest_its_time(self):
+        """Early off, the harvest 100 s away, a 120 s search before the launch: goes on."""
+        from . import autoharvest
+        c = {"harvested": True, "world": 621144, "last_harvest": 621144 - 500, "harvests": 98}
+        with mock.patch.object(autoharvest, "clocks", lambda data: dict(c)), \
+                mock.patch.object(harvest, "save_age", lambda game, root: 0.0):
+            j = self.go([2], search={"early": False, "seconds": 120})
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertEqual(self.names(j)[0], "harvest ready")
+
     def test_town_changed_during_the_wait_searches_again(self):
         j = self.go([2], sigs=[{"buildings": [[1]]}, {"buildings": [[2]]}])
         self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))

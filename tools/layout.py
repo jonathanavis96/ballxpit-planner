@@ -3932,6 +3932,8 @@ def main():
         if L is None:
             raise SystemExit(f"--assess {a.assess}: {why}")
         ln = plan_launch(plan, full_launch(launch))
+        if plan.get("hut_aim"):  # each hut's direction as the plan's search chose it (else the save's: 9 Dec, the plan's
+            configure(hut_aim={int(k): float(v) for k, v in plan["hut_aim"].items()})   # score was not reproduced)
         fa = assess(L, tiles, base, ln)
         # helper aim: also the search's own measure, one exact run at the planned aim (what the pick ranks by)
         orow = {"layout": L, "launch": ln, "ok": fa["ok"], "check": fa["check"]}

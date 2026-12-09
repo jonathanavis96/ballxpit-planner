@@ -12,7 +12,10 @@ describe('a helper job in words', () => {
   });
   it('says what a running job is doing now', () => {
     expect(currentWords({ kind: 'harvest', steps: [] })).toBe('Reading your save');
-    expect(currentWords({ kind: 'harvest', steps: done('read the save') })).toBe('Closing the game');
+    expect(currentWords({ kind: 'harvest', steps: done('read the save') })).toBe('Checking the harvest is ready');
+    expect(currentWords({ kind: 'harvest', steps: done('read the save', 'harvest ready') })).toBe('Closing the game');
+    expect(currentWords({ kind: 'now', steps: [] })).toBe('Checking the harvest is ready');
+    expect(currentWords({ kind: 'now', steps: done('harvest ready') })).toBe('Finding the game');
     expect(currentWords({ kind: 'harvest', steps: done('read the save', 'aim') })).toBe('Launching');
     expect(currentWords({ kind: 'now', steps: done('copy the save') })).toBe('Finding a better layout');
     expect(currentWords({ kind: 'harvest', steps: done('save after the harvest') })).toBe('Finishing');

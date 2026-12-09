@@ -638,11 +638,88 @@ class HarvestTests(Base):
         root = save_layout.parse(open(self.fake.meta(), "rb").read())
         return save_layout.current_launch(root)
 
+    def not_ready(self, since=123, age=0.0):
+        """The save's clocks as job 20261209-143522's (the last harvest 123 world s before the save was written), the
+        save written `age` s ago."""
+        from . import autoharvest, harvest as hv
+        c = {"harvested": True, "world": 621144, "last_harvest": 621144 - since, "harvests": 98}
+        for p in (unittest.mock.patch.object(autoharvest, "clocks", lambda data: dict(c)),
+                  unittest.mock.patch.object(hv, "save_age", lambda game, root: age)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_a_harvest_not_ready_changes_nothing(self):
+        """Job 20261209-143522 (the maintainer's 0.2.91): the game started and the Harvest button clicked with the harvest 477 s
+        away, then "stopped at Opening the harvest". Read from the save's clocks before anything else: nothing written,
+        quit, started, pressed or clicked, and the first line says when."""
+        self.fake.running = True
+        self.not_ready()
+        before = list(self.fake.events)
+        j = self.harvest()
+        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "harvest ready"), json.dumps(j["steps"], indent=1))
+        self.assertEqual(j["steps"][-1]["plain"],
+                         "The harvest is not ready yet: the next one is in 7:57. Nothing was changed. Try again then.")
+        self.assertIn("next harvest in about 477 s", j["steps"][-1]["detail"])
+        self.assertEqual([e for e in self.fake.events[len(before):]
+                          if isinstance(e, tuple) and e[:2] in (("step", "key"), ("step", "click"))], [])
+        self.assertNotIn("quit", self.fake.events)
+        self.assert_untouched()
+
+    def test_a_harvest_due_soon_or_within_the_wait_goes_on(self):
+        from . import harvest as hv
+        self.not_ready(since=600 - hv.READY_GRACE_S)   # due in READY_GRACE_S
+        j = self.harvest()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertTrue(next(s for s in j["steps"] if s["name"] == "harvest ready")["ok"])
+        self.not_ready(since=400)                       # 200 s away, with a request that waits 240 s for the button
+        j = self.harvest(harvest_wait=240)
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+
+    def test_a_save_written_long_ago_is_ready(self):
+        """The game closed for a while: the world clock is credited for the closed time on load (0.95 of the save's age)."""
+        self.not_ready(age=500)   # 477 s left when written, 475 s credited: 2 s, within the grace
+        j = self.harvest()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+
+    def test_a_harvest_let_through_early_waits_for_the_button(self):
+        """Due within the grace: the job goes on, and the Harvest button is looked at until it lights (not failed at once
+        on a dimmed button)."""
+        from . import harvest as hv
+        self.not_ready(since=600 - 20)
+        o = hv.options({})
+        job = unittest.mock.Mock(spec=["ok", "fail", "log", "result"])   # no ready_checked: checked here
+        job.result = {}
+        self.assertEqual(hv.harvest_ready(self.game, job, open(self.fake.meta(), "rb").read(), o), 20)
+        self.assertEqual(o["harvest_wait"], 35.0)
+        self.assertIn("up to 35 s", job.ok.call_args[0][1])
+
+    def test_the_saves_age_is_the_games_own_timestamp_when_older(self):
+        """The helper's own writes (Apply, Buy) renew the file's write time but not SecondsSince2040, from which the game
+        credits the closed time: the larger age counts. A timestamp far off (another clock) is not used."""
+        import datetime
+        from . import harvest as hv
+
+        def s2040(ago):
+            return (datetime.datetime.now() - datetime.datetime(2040, 1, 1)).total_seconds() + hv.GAME_CLOCK_AHEAD - ago
+        with unittest.mock.patch.object(self.game.host, "list_dir", lambda d: [{"name": "meta1.yankai",
+                                                                               "mtime": time.time() - 30}]):
+            self.assertAlmostEqual(hv.save_age(self.game, {"SecondsSince2040": s2040(3600)}), 3600, delta=2)
+            self.assertAlmostEqual(hv.save_age(self.game, {"SecondsSince2040": s2040(5)}), 30, delta=2)
+            self.assertAlmostEqual(hv.save_age(self.game, {"SecondsSince2040": s2040(-86400)}), 30, delta=2)
+            self.assertAlmostEqual(hv.save_age(self.game, {}), 30, delta=2)
+        with unittest.mock.patch.object(self.game.host, "list_dir", side_effect=OSError("gone")):
+            self.assertIsNone(hv.save_age(self.game, {}))
+
+    def test_fmt_wait(self):
+        from .harvest import fmt_wait
+        self.assertEqual([fmt_wait(v) for v in (0, 59.6, 61, 477, 3725)], ["0:00", "1:00", "1:01", "7:57", "1:02:05"])
+
     def test_harvest_happy_path(self):
         j = self.harvest()
         self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
         names = [s["name"] for s in j["steps"] if s["name"] != "aim read"]  # the agent reads the game's aim first
-        self.assertEqual(names[:4], ["read the save", "crew check", "save through the pause menu", "quit the game"])  # the launch
+        self.assertEqual(names[:5], ["read the save", "harvest ready", "crew check", "save through the pause menu",
+                                     "quit the game"])  # the launch
         # was written through the save, after the game's own save through the pause menu
         self.assertEqual(names[-7:], ["harvest mode", "camera", "worker order", "aim", "launch", "summary",
                                       "save after the harvest"])
@@ -719,7 +796,7 @@ class HarvestTests(Base):
         self.assertEqual((j["status"], self.failed_at(j)), ("failed", "aim preview"), json.dumps(j["steps"], indent=1))
         self.assertIn("red", j["steps"][-1]["detail"])
         self.assertIn("before writing anything", j["steps"][-1]["detail"])
-        self.assertEqual([s["name"] for s in j["steps"]], ["read the save", "aim preview"])
+        self.assertEqual([s["name"] for s in j["steps"]], ["read the save", "harvest ready", "aim preview"])
         self.assertNotIn("quit", self.fake.events)
         self.assertEqual(fake_sha(self.fake.meta()), sha0, "the save must be untouched")
         self.assertEqual(self.launch_in_save(), launch0, "the save's last launch must be the one it had")
@@ -2152,8 +2229,8 @@ class PauseTests(Base):
         j = self.run_job(self.game.start_harvest(plan, {"record": False}))
         self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
         names = [s["name"] for s in j["steps"]]
-        self.assertEqual(names[:7], ["read the save", "crew check", "write the launch", "save through the pause menu", "main menu",
-                                     "click Continue", "town loaded"])
+        self.assertEqual(names[:8], ["read the save", "harvest ready", "crew check", "write the launch",
+                                     "save through the pause menu", "main menu", "click Continue", "town loaded"])
         self.assertIn("harvest mode", names)
 
 

@@ -679,6 +679,84 @@ def _lock_skip(job):
     return None
 
 
+READY_GRACE_S = 30   # seconds: a harvest due this soon counts as ready (the save's age is credited at 0.95, so a running
+                     # game's clock can be up to ~30 s ahead of the estimate); the Harvest button still has the last word
+
+
+def fmt_wait(secs):
+    """M:SS (H:MM:SS from an hour) for a player."""
+    secs = int(round(secs))
+    h, m, s = secs // 3600, secs // 60 % 60, secs % 60
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+def save_age(game, root):
+    """Seconds the town's clocks in the save have been standing still, or None when it cannot be told: the larger of the
+    file's age (its write time on the game PC) and the age of the game's own timestamp in it (SecondsSince2040, from
+    which BuildingMgr.OnSaveLoaded credits the closed time). The helper's own writes (Apply, Buy, a launch) renew the
+    file's write time but never that timestamp, and the game credits from the timestamp; the larger errs toward going on
+    (the Harvest button has the last word)."""
+    ages = []
+    try:
+        st = {e["name"]: e for e in game.host.list_dir(game.save_dir())}.get("meta1.yankai") or {}
+        if st.get("mtime") is not None:
+            ages.append(max(0.0, time.time() - float(st["mtime"])))
+    except Exception:
+        pass
+    s2040 = _num((root or {}).get("SecondsSince2040"))
+    if s2040 is not None:
+        gap = (datetime.datetime.now() - datetime.datetime(2040, 1, 1)).total_seconds() + GAME_CLOCK_AHEAD - s2040
+        if -120 <= gap <= 30 * 86400:   # outside: another time zone or a clock set wrong, not used
+            ages.append(max(0.0, gap))
+    return max(ages) if ages else None
+
+
+def harvest_ready(game, job, data, o, allow=0.0, root=None):
+    """Whether the harvest is ready, from the save's own clocks (autoharvest.due_in: DidHarvestToday, WorldTime and
+    LastHarvestWorldTime, the save's age credited at 0.95), checked before the job writes, quits or starts anything (job
+    20261209-143522, the maintainer's: the game started, the Harvest button clicked with the harvest 477 s away, then "stopped
+    at Opening the harvest"). Not ready: the step fails in plain words with the time left and nothing changed. A harvest
+    due within READY_GRACE_S, or within the request's harvest_wait, goes on (the button is looked at again until it
+    lights); so does one due within `allow` (a 'now' job's search runs first). A harvest let through that is not due yet
+    has its Harvest button looked at until it lights (o["harvest_wait"]). A save without the clocks or of unknown age is
+    let through as before (said in the log)."""
+    from . import autoharvest
+    if getattr(job, "ready_checked", False):   # a 'now' job checked it before it touched the game
+        return job.result.get("harvest_due_in")
+    job.ready_checked = True
+    try:
+        c = autoharvest.clocks(data)
+    except Exception as e:
+        job.log(f"harvest ready: the save's clocks not read ({type(e).__name__}: {e}); the Harvest button decides")
+        return None
+    if root is None:
+        try:
+            root = save_layout.parse(data)
+        except Exception:
+            root = None
+    age = save_age(game, root)
+    if age is None and c.get("harvested") is not False:
+        job.log(f"harvest ready: the save's age not known ({c}); the Harvest button decides")
+        return None
+    left = autoharvest.due_in(c, age or 0.0)
+    if left is None:
+        job.log(f"harvest ready: the save has no harvest clocks ({c}); the Harvest button decides")
+        return None
+    job.result["harvest_due_in"] = left
+    said = (f"DidHarvestToday {c.get('harvested')}, WorldTime {c.get('world')}, LastHarvestWorldTime "
+            f"{c.get('last_harvest')}, save written {age or 0:.0f} s ago: next harvest in about {left} s")
+    if left <= max(READY_GRACE_S, float(o.get("harvest_wait") or 0), float(allow or 0)):
+        if left > 0:   # the button looked at until it lights, at least that long
+            o["harvest_wait"] = max(float(o.get("harvest_wait") or 0), min(HARVEST_WAIT_MAX, left + 15.0))
+        job.ok("harvest ready", said + ("" if left <= 0 else
+                                        f" (soon enough: the Harvest button is looked at until it lights, up to "
+                                        f"{o['harvest_wait']:.0f} s)"))
+        return left
+    job.fail("harvest ready", said + "; nothing written, quit or started",
+             plain=f"The harvest is not ready yet: the next one is in {fmt_wait(left)}. Nothing was changed. Try again "
+                   "then.")
+
+
 def _run(game, job, plan, o):
     h = game.host
     fast = getattr(h, "agent", False)  # the job agent (helper/agent.py): waits on the game PC, records there
@@ -706,6 +784,7 @@ def _run(game, job, plan, o):
     differ = {k: (cur.get(k), v) for k, v in target.items() if k in cur and cur[k] != v}
     job.ok("read the save", f"launch in the save: x {s0['x']:.4f}, {s0['angle']:.3f} degrees; worker order "
                             f"{s0['order']}; {len(target)} plan positions, {len(differ)} differ from the town")
+    harvest_ready(game, job, data, o, root=s0["root"])   # before anything is written, quit or started
     try:  # the layout writer's strict resolution: every id in the save, the types as planned, the result valid
         save_layout.resolve(s0["root"], target, types)
     except save_layout.SaveError as e:
@@ -846,7 +925,11 @@ def _run(game, job, plan, o):
                 + ("lit" if st == "town" and det.get("harvest_available") else f"{st!r}, not lit"))
     if st == "town":
         if not det.get("harvest_available"):
-            job.fail("harvest mode", "the Harvest button is dimmed: no harvest is available now")
+            due = job.result.get("harvest_due_in")
+            job.fail("harvest mode", "the Harvest button is dimmed: no harvest is available now",
+                     plain="The harvest is not ready yet in the game (its Harvest button is dimmed)"
+                           + (f", though its save said it would be ready in about {fmt_wait(due)}" if due else "")
+                           + ". Nothing was launched. Wait until the Harvest button lights up, then try again.")
         _fixed_dt_early(game, job, o, plan, fast)   # Fast harvest only: harvest mode's opening at 1/25 s a frame too
         _mem_arm(game, job, memcheck.TOWN, town, "the town")   # the Harvest button only from the town itself
         png, st, det, _ = shot(game, job, "harvest-open", [["click", *ha.harvest_button(png), 500 if fast else 3500],
@@ -872,7 +955,9 @@ def _run(game, job, plan, o):
                     png, st, det, _ = shot(game, job, "harvest-open", [["wait", 250]], "jpg")
         if st not in ("harvest", "harvest-moved"):
             job.fail("harvest mode", f"clicked the Harvest button, but the screen reads {st!r} ({det}); "
-                                     f"frame {fr(job, 'harvest-open')} kept with the job")
+                                     f"frame {fr(job, 'harvest-open')} kept with the job",
+                     plain="The game showed the harvest as ready, but clicking its Harvest button did not open it. "
+                           "Nothing was launched. Try again; if it happens again, press Report a bug.")
         job.ok("harvest mode", "opened with the Harvest button")
         _mem_arm(game, job, memcheck.HARVEST, town, "harvest mode")
     elif st in ("harvest", "harvest-moved"):

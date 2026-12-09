@@ -99,6 +99,9 @@ pub struct ScoreOpts {
     pub ring_rule: Option<bool>,
     /// (JSON ringSpace) two harvesters of the same type share no ring cell (ScoreCtx.ring_space); None: reach::SPACE.
     pub ring_space: Option<bool>,
+    /// (JSON keepCurrent) the town as it stands may be the search's pick (keep::keep_current); false: always the
+    /// search's own best, for an A/B of the search on a town no short search beats (ScoreCtx.keep_current); None: on.
+    pub keep_current: Option<bool>,
     /// (JSON heldP) the share of trial moves that are held moves (search.rs HELD_P); None: HELD_P.
     pub held_p: Option<f64>,
     /// (JSON hutAim) each Gatherer's Hut's direction in degrees by building id (a search result's `hutAim`: the direction
@@ -154,6 +157,7 @@ impl ScoreOpts {
         o.reach_rule = g("reachRule").and_then(|x| x.as_bool());
         o.ring_rule = g("ringRule").and_then(|x| x.as_bool());
         o.ring_space = g("ringSpace").and_then(|x| x.as_bool());
+        o.keep_current = g("keepCurrent").and_then(|x| x.as_bool());
         o.held_p = g("heldP").and_then(|x| x.as_f64()).filter(|v| (0.0..=1.0).contains(v));
         o.strategy_table_ms = g("strategyTableMs").and_then(|x| x.as_f64());
         o.fps = g("fps").and_then(|x| x.as_f64()).filter(|v| v.is_finite() && *v > 0.0);
@@ -269,6 +273,9 @@ pub fn ctx_for(gd: Arc<GameData>, town: Arc<Town>, o: &ScoreOpts) -> ScoreCtx {
     }
     if let Some(e) = o.ring_space {
         ctx.ring_space = e;
+    }
+    if let Some(e) = o.keep_current {
+        ctx.keep_current = e;
     }
     if let Some(on) = o.one_run {
         if !on {
@@ -1591,6 +1598,10 @@ pub fn search(
         let mut h = ctx_for(gd.clone(), town.clone(), &ScoreOpts { aim, ..so.clone() });
         *h.staff.borrow_mut() = ctx.staff.borrow().clone();
         h.hut_aim = ctx.hut_aim.clone();
+        // the run's own price table (score::values: in helper aim the one exact run on the game's clock), not one of its
+        // own: what this seed finds is ranked on the run's table below
+        let _ = crate::score::values(&ctx);
+        *h.values_cache.borrow_mut() = ctx.values_cache.borrow().clone();
         if let Some(k) = scaled {
             h.clock_scale.set(k);
         }
@@ -1935,6 +1946,13 @@ pub fn search(
             } else {
                 cur_launch
             }
+        } else {
+            cur_launch
+        };
+        // keepCurrent off (an A/B's option): the search's own best, whatever the town as it stands scores
+        let cur_launch = if !ctx.keep_current && !opts.check_only && cur_launch.is_some() {
+            log("keepCurrent off: the current layout is not a candidate".to_string());
+            None
         } else {
             cur_launch
         };

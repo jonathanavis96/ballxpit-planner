@@ -122,6 +122,8 @@ pub struct ScoreCtx {
     /// share no ring cell; every seed's start moves them apart (reach::fix_start) and every search move that would share
     /// one more is undone (search.rs, reach::shared_delta).
     pub ring_space: bool,
+    /// The town as it stands may be the search's pick (ScoreOpts keepCurrent; default true).
+    pub keep_current: bool,
     /// layout.checking(): every score is the independent check's (this many simulated harvests, seed CHECK_SEED,
     /// launches not stratified); None: the score's own runs (score.ts checkRuns).
     pub check_runs: Cell<Option<usize>>,
@@ -268,6 +270,7 @@ pub fn make_ctx(gd: Arc<GameData>, town: Arc<Town>, o: &CtxOpts) -> ScoreCtx {
         reach: crate::reach::RULE,
         ring: crate::reach::RING,
         ring_space: crate::reach::SPACE,
+        keep_current: true,
         check_runs: Cell::new(None),
         runs_override: Cell::new(None),
         hut_aim: BTreeMap::new(),
@@ -474,11 +477,25 @@ pub fn values(ctx: &ScoreCtx) -> Arc<(Values, ValuesWhy)> {
     // town, asked first by the search from 12, and a scarce resource's price differed by half between the two (stone
     // 160 or 297 on an 8 Dec town with 0.5 or 1.0 stone an hour by hand): the same layout then scored 3,150 or 5,400
     // by the order of two calls. Always the search's own runs.
+    //
+    // Helper aim (ctx.deterministic: the context was made for the scripted aim; 9 Dec, the maintainer: "we have exact for the
+    // helper"): the income is the ONE EXACT RUN of the save's town at its own launch, the run every score of the search
+    // is (det(), draw 0), not 12 hand-aim harvests spread over a player's aim. Hand aim keeps its 12 runs. Whatever
+    // aim, draw, check or clock share the caller is in, the table is the same.
     let check = ctx.check_runs.replace(None);
-    let r = with_aim(ctx, AimMode::Human, Some(AimSpecOverride { deg: Some(None), x: Some(None), dist: Some(None) }), || {
-        relations(ctx, &base, &tiles, false, VArg::None, &sl, false)
-    });
+    let clock = ctx.clock_scale.replace(1.0); // on the game's clock, whatever share a round's context harvests on
+    let r = if ctx.deterministic {
+        let draw = ctx.draw.replace(0);
+        let r = with_aim(ctx, AimMode::Scripted, None, || relations(ctx, &base, &tiles, false, VArg::None, &sl, false));
+        ctx.draw.set(draw);
+        r
+    } else {
+        with_aim(ctx, AimMode::Human, Some(AimSpecOverride { deg: Some(None), x: Some(None), dist: Some(None) }), || {
+            relations(ctx, &base, &tiles, false, VArg::None, &sl, false)
+        })
+    };
     ctx.check_runs.set(check);
+    ctx.clock_scale.set(clock);
     let rates = rates_per_hour(&r.economy, r.model.opts.harvests_per_hour);
     let v = Arc::new(derive_values(&ctx.gd, &ctx.town, &rates, &r.model.opts, &ctx.values));
     *ctx.values_cache.borrow_mut() = Some(v.clone());

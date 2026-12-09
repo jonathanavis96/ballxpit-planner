@@ -68,6 +68,11 @@ def run(game, job, plan, o, search=None):
     if plan is not None:
         job.plan = steps.plan("now", skip=("search",))
     h = game.host
+    srch = dict(SEARCH_DEFAULTS, **(search or {}))
+    if not (plan is None and srch.get("early") and h.game_running()):
+        # before the game is quit or anything searched or written; a search first gives the harvest its time. Pressed
+        # early with the game running: _early waits for the harvest itself (and checks it as before when due soon)
+        harvest.harvest_ready(game, job, game.read_save(), o, allow=0 if plan is not None else srch["seconds"])
     early = None
     if o.get("fixed_dt"):   # the game's frame settings read beside the first steps, for the frame time chosen below
         harvest.prefetch_frame_settings(game, job)
@@ -80,7 +85,9 @@ def run(game, job, plan, o, search=None):
                                     "again")
         job.ok("game window", f"running, window {ws['window']} on the game monitor")
         if plan is None and (search or {}).get("early", SEARCH_DEFAULTS["early"]):
-            early = _early(game, job, o, dict(SEARCH_DEFAULTS, **(search or {})))
+            early = _early(game, job, o, srch)
+            if early is not None:   # it waited until the save's clocks said the harvest is due
+                job.ready_checked = True
         if o.get("fixed_dt") and getattr(job, "fixed_choice", None) is None:
             # the frame time the PC holds, measured while the game runs (the search scores at it)
             harvest.fixed_dt_choose(game, job, o, plan, measure_now=True)

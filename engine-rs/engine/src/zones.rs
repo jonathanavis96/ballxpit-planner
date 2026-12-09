@@ -2406,6 +2406,45 @@ mod tests {
         assert_eq!(ctx.check_runs.get(), None);
     }
 
+    /// HELPER AIM PRICES FROM THE ONE EXACT RUN (score::values, 9 Dec). In helper aim every score is the one exact run
+    /// at the planned aim, so the income each resource's price is worked out from is that run too: the save's town at
+    /// its own launch, one exact run (draw 0), not 12 hand-aim harvests spread over a player's aim. Asked first from a
+    /// hand-aim call, a later draw or the check, the table is the same. Hand aim keeps its own (sampled) table.
+    #[test]
+    fn helper_aim_prices_come_from_the_one_exact_run() {
+        use crate::score::{relations, VArg};
+        let Some((ctx, hand, _)) = one_run_at("data/fixtures/save-2dec-1531.json", 0.04) else { return };
+        let (base, tiles) = (crate::geometry::town_from_save(&ctx.town, &[]), crate::geometry::owned_tiles(&ctx.town, &[]));
+        let r = relations(&ctx, &base, &tiles, false, VArg::None, &ctx.save_launch, false);
+        let rates = crate::economy::rates_per_hour(&r.economy, r.model.opts.harvests_per_hour);
+        let exact = crate::economy::derive_values(&ctx.gd, &ctx.town, &rates, &r.model.opts, &ctx.values).0;
+        ctx.clear_caches();
+        assert_eq!(crate::score::values(&ctx).0, exact, "helper aim: the one exact run's prices");
+        for ask in 0..3 {
+            ctx.clear_caches();
+            let v = match ask {
+                0 => crate::sim::with_aim(&ctx, AimMode::Human, None, || crate::score::values(&ctx).0.clone()),
+                1 => {
+                    ctx.draw.set(3);
+                    let v = crate::score::values(&ctx).0.clone();
+                    assert_eq!(ctx.draw.get(), 3, "the caller's draw is put back");
+                    ctx.draw.set(0);
+                    v
+                }
+                _ => crate::sim::with_runs(&ctx, Some(crate::sim::CHECK_RUNS), None, || crate::score::values(&ctx).0.clone()),
+            };
+            assert_eq!(v, exact, "asked first by call {ask}");
+        }
+        assert!(!hand.deterministic && !hand.det(), "hand aim keeps its sampled table");
+        let hv = crate::score::values(&hand).0.clone();
+        eprintln!("exact {:?}\nhand  {:?}", exact, hv);
+        assert_ne!(hv, exact, "hand aim prices from its own (sampled) runs");
+        ctx.clear_caches();
+        ctx.clock_scale.set(0.5);
+        assert_eq!(crate::score::values(&ctx).0, exact, "on the game's clock whatever share the caller harvests on");
+        assert_eq!(ctx.clock_scale.get(), 0.5, "the caller's clock share is put back");
+    }
+
     /// THE GAP LOCK COUNTS FACED ROWS, AND CHECKS EVERY CANDIDATE (8 Dec). "The start's own stretch when it has 6 or
     /// more" was counted on the lock's fixed buildings, which hold the wedge's walls too: town-1448 (3 rows faced, 10
     /// walls) was taken as it stood, its crew was at top speed only by 15.6 s, and the town got no lock; town-0230 (2
