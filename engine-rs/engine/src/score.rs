@@ -114,6 +114,10 @@ pub struct ScoreCtx {
     /// harvesters beside their resource (reach::fix_start) and every search move that would strand one more is undone
     /// (search.rs AnnealOpts.reach). Every search, whatever the aim.
     pub reach: bool,
+    /// THE RING RULE (reach.rs RING; ScoreOpts ringRule), with the reach rule: no tile of wheat, wood or stone in the range
+    /// of a harvester of another of them; every seed's start trades them out (reach::fix_ring) and every search move that
+    /// would add one is undone (search.rs, reach::ring_delta).
+    pub ring: bool,
     /// layout.checking(): every score is the independent check's (this many simulated harvests, seed CHECK_SEED,
     /// launches not stratified); None: the score's own runs (score.ts checkRuns).
     pub check_runs: Cell<Option<usize>>,
@@ -258,6 +262,7 @@ pub fn make_ctx(gd: Arc<GameData>, town: Arc<Town>, o: &CtxOpts) -> ScoreCtx {
         edge_depth: crate::seeds::edge_depth_for(frame_dt_of(o)),
         enclosed: crate::enclosed::RULE,
         reach: crate::reach::RULE,
+        ring: crate::reach::RING,
         check_runs: Cell::new(None),
         runs_override: Cell::new(None),
         hut_aim: BTreeMap::new(),

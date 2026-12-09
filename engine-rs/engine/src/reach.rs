@@ -24,6 +24,20 @@
 //! - every trial move of the search, of the tidy pass and of the planned-building step that would raise the number is
 //!   undone before it is scored (search.rs AnnealOpts.reach);
 //! - the result says the pick's number and each harvester's tiles in range (layout::search "reachRule").
+//!
+//! THE RING RULE (ringrule; 9 Dec 01:5x): a harvester's ring holds its own resource. Harvesters collect while he
+//! is away (the game's idle harvest), so a tree in a Stone Mine's range, a slab in a Lumberyard's or stone and trees in a
+//! Farm's are lost away income every hour, which the one harvest's score barely sees ("even if it's a tiny bit worse, you
+//! still could get more in the long run"). A RING VIOLATION is a pair (ruled harvester h, built tile t of wheat, wood or
+//! stone in h's range, geometry::in_range) whose resources differ; a cell of the range that holds a building or nothing is
+//! fine. On with the reach rule (ScoreCtx.ring, ScoreOpts ringRule; Marks.ring), the rule keeps their number from rising:
+//! - the start (fix_start, after the harvesters' moves): each wrong tile trades places with a tile of the harvester's
+//!   resource elsewhere (best: one standing in a harvester's range of the wrong tile's resource, so both are harvested), or
+//!   with a one-cell building or an empty cell when no tile fits; a trade is taken only when it lowers the number and keeps
+//!   the edge rule, the enclosed rule, the reach rule, the wedge lock and a legal launch (fix_ring);
+//! - every trial move of the search, the tidy pass and the planned-building step that would raise it is undone
+//!   (search.rs, ring_delta);
+//! - the result says the pick's number and each pair (layout::search "ringRule").
 
 use crate::decode::TILE;
 use crate::gamedata::{GameData, HarvKind};
@@ -39,6 +53,13 @@ pub const RULE: bool = true;
 pub const RES: [i32; 3] = [1, 2, 3];
 /// fix_start: the best spots (by tiles in range) given the full check, per bad harvester.
 pub const FIX_TRIES: usize = 400;
+/// THE RING RULE (module doc) is on with the reach rule unless ScoreOpts ringRule says false (measurements).
+pub const RING: bool = true;
+/// fix_ring: the best trades (by violations removed, then tiles harvested) given the full check, per round.
+pub const RING_TRIES: usize = 60;
+/// fix_start's ring step: the harvester spots a harvester tries with the trades after them (look-ahead), when no spot
+/// lowers the ring violations by itself.
+pub const RING_AHEAD: usize = 40;
 
 /// What the rule watches on a layout (by index of l).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -48,6 +69,8 @@ pub struct Marks {
     /// per ruled harvester: the least seeds::wall_dist each of its cells must have (0: none; edge depth + 2 for a
     /// workstation of a resource the edge rule keeps off the wall rows).
     pub clear: Vec<i64>,
+    /// THE RING RULE is on (ScoreCtx.ring): no tile of another watched resource in a ruled harvester's range.
+    pub ring: bool,
 }
 
 impl Marks {
@@ -88,7 +111,7 @@ pub fn marks(ctx: &ScoreCtx, l: &[Bld], launch: &Launch, edge: bool) -> Marks {
             }
         }
     }
-    Marks { res, clear }
+    Marks { res, clear, ring: ctx.ring }
 }
 
 /// Whether the rule has anything to watch (a ruled harvester).
@@ -142,6 +165,308 @@ pub fn count(gd: &GameData, l: &[Bld], tiles: &Tiles, mk: &Marks) -> usize {
     (0..l.len()).filter(|&h| bad(gd, l, tiles, mk, h)).count()
 }
 
+// ---------------------------------------------------------------- the ring rule
+
+/// The ruled harvesters of l (indices; mk.res > 0).
+fn harvs(mk: &Marks) -> Vec<usize> {
+    (0..mk.res.len()).filter(|&h| mk.res[h] > 0).collect()
+}
+
+/// How many of the ruled harvesters `hs` of another resource than `tr` have the tile b (of resource tr) in range: its ring
+/// violations where it stands. `skip`: harvesters not counted (they are counted elsewhere).
+#[inline]
+fn wrongs_at(gd: &GameData, l: &[Bld], mk: &Marks, hs: &[usize], b: &Bld, tr: i32, skip: &[usize]) -> usize {
+    hs.iter()
+        .filter(|&&h| {
+            let r = mk.res[h];
+            r != tr && !skip.contains(&h) && near(centre(gd, &l[h]), range_world(gd, &l[h]), b) && in_range(gd, &l[h], b)
+        })
+        .count()
+}
+
+/// Whether one of the ruled harvesters `hs` of resource tr has the tile b in range (it is harvested where it stands).
+#[inline]
+fn harvested_at(gd: &GameData, l: &[Bld], mk: &Marks, hs: &[usize], b: &Bld, tr: i32) -> bool {
+    hs.iter().any(|&h| mk.res[h] == tr && near(centre(gd, &l[h]), range_world(gd, &l[h]), b) && in_range(gd, &l[h], b))
+}
+
+/// The ring violations of l: (harvester, wrong tile) pairs (none when the ring rule is off).
+pub fn ring_list(gd: &GameData, l: &[Bld], mk: &Marks) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    if !mk.ring || mk.res.len() != l.len() {
+        return out;
+    }
+    for h in 0..l.len() {
+        let r = mk.res[h];
+        if r <= 0 {
+            continue;
+        }
+        let (c, rr) = (centre(gd, &l[h]), range_world(gd, &l[h]));
+        for t in 0..l.len() {
+            let m = mk.res[t];
+            if m < 0 && -m != r && near(c, rr, &l[t]) && in_range(gd, &l[h], &l[t]) {
+                out.push((h, t));
+            }
+        }
+    }
+    out
+}
+
+/// How many ring violations l has (what the ring rule keeps from rising).
+pub fn ring_count(gd: &GameData, l: &[Bld], mk: &Marks) -> usize {
+    ring_list(gd, l, mk).len()
+}
+
+/// The change in the number of ring violations when the buildings `moved` went from `old` (x, y, rot each) to where they
+/// stand on l: only the pairs with a moved building in them can change, so only those are counted, before and after.
+pub fn ring_delta(gd: &GameData, l: &[Bld], mk: &Marks, moved: &[usize], old: &[(i64, i64, i64)]) -> i64 {
+    if !mk.ring || mk.res.len() != l.len() || !moved.iter().any(|&k| mk.res[k] != 0) {
+        return 0;
+    }
+    let olds: Vec<Bld> = moved
+        .iter()
+        .zip(old)
+        .map(|(&k, &(x, y, r))| {
+            let mut b = l[k].clone();
+            (b.x, b.y, b.rot) = (x, y, r);
+            b
+        })
+        .collect();
+    let hs = harvs(mk);
+    let after = ring_pairs(gd, l, mk, &hs, moved, &|i| &l[i]);
+    let before = ring_pairs(gd, l, mk, &hs, moved, &|i| moved.iter().position(|&k| k == i).map(|j| &olds[j]).unwrap_or(&l[i]));
+    after - before
+}
+
+/// ring_delta's count: the pairs with a moved harvester (all its tiles, moved or not), then those of a moved tile with a
+/// harvester that stayed, each building where `at` puts it.
+fn ring_pairs<'a>(gd: &GameData, l: &'a [Bld], mk: &Marks, hs: &[usize], moved: &[usize], at: &dyn Fn(usize) -> &'a Bld) -> i64 {
+    let mut n = 0i64;
+    for &h in moved {
+        let r = mk.res[h];
+        if r <= 0 {
+            continue;
+        }
+        let hb = at(h);
+        let (c, rr) = (centre(gd, hb), range_world(gd, hb));
+        for t in 0..l.len() {
+            let m = mk.res[t];
+            if m < 0 && -m != r {
+                let tb = at(t);
+                if near(c, rr, tb) && in_range(gd, hb, tb) {
+                    n += 1;
+                }
+            }
+        }
+    }
+    for &t in moved {
+        let m = mk.res[t];
+        if m < 0 {
+            n += wrongs_at(gd, l, mk, hs, at(t), -m, moved) as i64;
+        }
+    }
+    n
+}
+
+/// The pick's ring violations for the result: their number and each pair (harvester and tile: id, name, x, y).
+pub fn ring_report(gd: &GameData, l: &[Bld], mk: &Marks) -> serde_json::Value {
+    let mk_on = Marks { ring: true, ..mk.clone() };
+    let pairs = ring_list(gd, l, &mk_on);
+    let rows: Vec<serde_json::Value> = pairs
+        .iter()
+        .map(|&(h, t)| {
+            json!({"harvester": {"id": l[h].id, "name": gd.name_of(&l[h].ty), "res": res_name(mk.res[h]), "x": l[h].x, "y": l[h].y},
+                   "tile": {"id": l[t].id, "name": gd.name_of(&l[t].ty), "res": res_name(-mk.res[t]), "x": l[t].x, "y": l[t].y}})
+        })
+        .collect();
+    json!({"on": mk.ring, "violations": pairs.len(), "pairs": rows})
+}
+
+/// What fix_ring did.
+#[derive(Clone, Debug, Default)]
+pub struct RingFixed {
+    pub before: usize,
+    pub left: usize,
+    /// (wrong tile id, partner id or -1 for an empty cell, violations removed)
+    pub trades: Vec<(i64, i64, i64)>,
+    /// harvesters moved to a spot whose range holds fewer wrong tiles
+    pub moved: usize,
+}
+
+/// THE RING RULE'S START: while a ring holds a tile of another resource, the trade that removes the most violations (then
+/// harvests the most tiles, then is shortest) among: the wrong tile and another watched tile of the same shape changing
+/// places (a tree in a Stone Mine's ring with a slab in a Lumberyard's: both then harvested), a one-cell wrong tile and a
+/// one-cell building that is no harvester changing places, a one-cell wrong tile moving to an empty cell. A trade is taken
+/// only when the layout stays valid, the violations fall, no more harvesters are bad (the reach rule), no pierced slab or
+/// tree goes nearer a wall than the edge rule allows (`pierced`, `depth`), no more resource tiles are closed in (when
+/// ctx.enclosed) and `check` (the wedge lock, a legal launch) passes. `keep`: indices that never move.
+pub fn fix_ring(ctx: &ScoreCtx, l: &mut Vec<Bld>, tiles: &Tiles, mk: &Marks, pierced: &[bool], depth: i64, keep: &[usize], check: &mut dyn FnMut(&[Bld]) -> bool) -> RingFixed {
+    let gd = &*ctx.gd;
+    let mut out = RingFixed { before: ring_count(gd, l, mk), ..Default::default() };
+    out.left = out.before;
+    if out.before == 0 {
+        return out;
+    }
+    let depth = depth.max(1);
+    let bad0 = count(gd, l, tiles, mk);
+    let enc0 = if ctx.enclosed { crate::enclosed::count(gd, l, tiles) } else { 0 };
+    let pr = |o: usize| pierced.get(o).copied().unwrap_or(false);
+    // the edge rule: a pierced tile from (x0, y0) to (x, y) may not newly stand within the depth, nor newly on the wall
+    let edge_ok = |o: usize, x0: i64, y0: i64, x: i64, y: i64| -> bool {
+        if !pr(o) {
+            return true;
+        }
+        let (da, db) = (crate::seeds::wall_dist(tiles, x, y, depth), crate::seeds::wall_dist(tiles, x0, y0, depth));
+        !((da <= depth && db > depth) || (da == 1 && db > 1))
+    };
+    let shape = |b: &Bld| -> Vec<(i64, i64)> {
+        let mut c: Vec<(i64, i64)> = cells_of(gd, b).iter().map(|&(x, y)| (x - b.x, y - b.y)).collect();
+        c.sort_unstable();
+        c
+    };
+    let free_ok = |l: &[Bld], o: usize| !keep.contains(&o) && !l[o].planned;
+    let mut tl: Vec<i64> = tiles.iter().copied().collect();
+    tl.sort_unstable();
+    let dbg = std::env::var("BXP_REACH_DEBUG").is_ok();
+    let hs = harvs(mk);
+    let mut rounds = 0usize;
+    while out.left > 0 && rounds < 4 * out.before + 8 {
+        rounds += 1;
+        let pairs = ring_list(gd, l, mk);
+        let mut wrong: Vec<usize> = pairs.iter().map(|&(_, t)| t).filter(|&t| free_ok(l, t)).collect();
+        wrong.sort_unstable();
+        wrong.dedup();
+        if wrong.is_empty() {
+            break;
+        }
+        let mut occ: rustc_hash::FxHashSet<i64> = Default::default();
+        for b in l.iter() {
+            for (x, y) in cells_of(gd, b) {
+                occ.insert(tkey(x, y));
+            }
+        }
+        let empty: Vec<(i64, i64)> = tl.iter().copied().filter(|k| !occ.contains(k)).map(|k| (tx(k), ty(k))).collect();
+        // (violations removed, tiles harvested gained, distance, wrong tile, partner (usize::MAX: an empty cell), the cell)
+        let mut cands: Vec<(i64, i64, i64, usize, usize, (i64, i64, i64))> = Vec::new();
+        for &t in &wrong {
+            let tr = -mk.res[t];
+            let tb = l[t].clone();
+            let st = shape(&tb);
+            let one = st.len() == 1;
+            let (w_t, h_t) = (wrongs_at(gd, l, mk, &hs, &tb, tr, &[]) as i64, harvested_at(gd, l, mk, &hs, &tb, tr) as i64);
+            let at = |x: i64, y: i64, r: i64| {
+                let mut b = tb.clone();
+                (b.x, b.y, b.rot) = (x, y, r);
+                b
+            };
+            for p in 0..l.len() {
+                if p == t || !free_ok(l, p) || mk.res[p] > 0 {
+                    continue;
+                }
+                let pb = &l[p];
+                let sp = shape(pb);
+                let watched = mk.res[p] < 0;
+                // another resource tile of the same shape, or (a one-cell wrong tile) any one-cell building that is no harvester
+                if !(sp == st && (watched || gd.roles(&pb.ty).has_resource)) && !(one && sp.len() == 1) {
+                    continue;
+                }
+                if !edge_ok(t, tb.x, tb.y, pb.x, pb.y) || !edge_ok(p, pb.x, pb.y, tb.x, tb.y) {
+                    continue;
+                }
+                let tb2 = at(pb.x, pb.y, if one { tb.rot } else { pb.rot });
+                let mut pb2 = pb.clone();
+                (pb2.x, pb2.y, pb2.rot) = (tb.x, tb.y, if one { pb.rot } else { tb.rot });
+                let (mut w0, mut w1, mut h0, mut h1) = (w_t, wrongs_at(gd, l, mk, &hs, &tb2, tr, &[]) as i64, h_t, harvested_at(gd, l, mk, &hs, &tb2, tr) as i64);
+                if watched {
+                    let r = -mk.res[p];
+                    w0 += wrongs_at(gd, l, mk, &hs, pb, r, &[]) as i64;
+                    w1 += wrongs_at(gd, l, mk, &hs, &pb2, r, &[]) as i64;
+                    h0 += harvested_at(gd, l, mk, &hs, pb, r) as i64;
+                    h1 += harvested_at(gd, l, mk, &hs, &pb2, r) as i64;
+                }
+                if w1 < w0 {
+                    cands.push((w0 - w1, h1 - h0, (pb.x - tb.x).abs() + (pb.y - tb.y).abs(), t, p, (pb.x, pb.y, 0)));
+                }
+            }
+            // a free spot: every cell of it owned and empty (or its own), in any of its rotations
+            let own: Vec<i64> = cells_of(gd, &tb).iter().map(|&(x, y)| tkey(x, y)).collect();
+            let rots: Vec<i64> = if one { vec![tb.rot] } else {
+                let mut v = vec![tb.rot];
+                v.extend(gd.def(&tb.ty).distinct.iter().copied().filter(|&r| r != tb.rot));
+                v
+            };
+            let anchors: Vec<(i64, i64)> = if one { empty.clone() } else { empty.iter().copied().chain(cells_of(gd, &tb)).collect() };
+            for &(x, y) in &anchors {
+                for &rot in &rots {
+                    if (x, y, rot) == (tb.x, tb.y, tb.rot) || !edge_ok(t, tb.x, tb.y, x, y) {
+                        continue;
+                    }
+                    let tb2 = at(x, y, rot);
+                    if !one && !cells_of(gd, &tb2).iter().all(|&(cx, cy)| {
+                        let k = tkey(cx, cy);
+                        tiles.contains(&k) && (!occ.contains(&k) || own.contains(&k))
+                    }) {
+                        continue;
+                    }
+                    let w1 = wrongs_at(gd, l, mk, &hs, &tb2, tr, &[]) as i64;
+                    if w1 < w_t {
+                        let h1 = harvested_at(gd, l, mk, &hs, &tb2, tr) as i64;
+                        cands.push((w_t - w1, h1 - h_t, (x - tb.x).abs() + (y - tb.y).abs(), t, usize::MAX, (x, y, rot)));
+                    }
+                }
+            }
+        }
+        cands.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)).then((a.3, a.4, a.5).cmp(&(b.3, b.4, b.5))));
+        if dbg {
+            eprintln!("ring fix round {rounds}: {} violations, {} wrong tiles, {} empty cells, {} candidate trades", out.left, wrong.len(), empty.len(), cands.len());
+        }
+        let mut why = [0usize; 4];
+        let mut done = false;
+        for (gain, _, _, t, p, cell) in cands.into_iter().take(RING_TRIES) {
+            let mut l2 = l.clone();
+            let one = shape(&l[t]).len() == 1;
+            if p == usize::MAX {
+                (l2[t].x, l2[t].y, l2[t].rot) = cell;
+            } else {
+                (l2[t].x, l2[t].y) = (l[p].x, l[p].y);
+                (l2[p].x, l2[p].y) = (l[t].x, l[t].y);
+                if !one {
+                    (l2[t].rot, l2[p].rot) = (l[p].rot, l[t].rot);
+                }
+            }
+            let n2 = ring_count(gd, &l2, mk);
+            if n2 >= out.left || !is_valid(gd, &l2, tiles) || count(gd, &l2, tiles, mk) > bad0 {
+                why[0] += 1;
+                continue;
+            }
+            if ctx.enclosed && crate::enclosed::count(gd, &l2, tiles) > enc0 {
+                why[1] += 1;
+                continue;
+            }
+            if !check(&l2) {
+                why[2] += 1;
+                continue;
+            }
+            if dbg {
+                eprintln!("ring fix: {} #{} -> {} ({gain} removed): {} -> {n2}", gd.name_of(&l[t].ty), l[t].id,
+                          if p == usize::MAX { format!("empty ({},{})", cell.0, cell.1) } else { format!("{} #{}", gd.name_of(&l[p].ty), l[p].id) }, out.left);
+            }
+            out.trades.push((l[t].id, if p == usize::MAX { -1 } else { l[p].id }, (out.left - n2) as i64));
+            out.left = n2;
+            *l = l2;
+            done = true;
+            break;
+        }
+        if !done {
+            if dbg {
+                eprintln!("ring fix stops: no trade passes (count/valid/reach {}, enclosed {}, check {})", why[0], why[1], why[2]);
+            }
+            break;
+        }
+    }
+    out
+}
+
 fn res_name(r: i32) -> &'static str {
     match r {
         1 => "wheat",
@@ -188,11 +513,17 @@ pub struct Fixed {
     pub left: usize,
     /// (id, from (x, y, rot), to (x, y, rot), tiles of its resource in range after, one-cell buildings it traded with)
     pub moved: Vec<(i64, [i64; 3], [i64; 3], usize, usize)>,
+    /// THE RING RULE'S START (fix_ring), after the harvesters' moves.
+    pub ring: RingFixed,
 }
 
 impl Fixed {
     pub fn text(&self) -> String {
-        format!("harvesters next to their resource: {} bad at the start (nothing in range, or on the wall rows), {} moved, {} left", self.before, self.moved.len(), self.left)
+        let mut t = format!("harvesters next to their resource: {} bad at the start (nothing in range, or on the wall rows), {} moved, {} left", self.before, self.moved.len(), self.left);
+        if self.ring.before > 0 {
+            t += &format!("; ring rule: {} tiles of another resource in a harvester's range at the start, {} trades, {} harvesters moved, {} left", self.ring.before, self.ring.trades.len(), self.ring.moved, self.ring.left);
+        }
+        t
     }
 }
 
@@ -204,25 +535,63 @@ impl Fixed {
 /// pierced slab or tree (`pierced`, seeds::edge_pierced; empty: the edge rule is off) lands nearer a wall than the rule
 /// allows (`depth`), no more resource tiles are closed in (enclosed.rs, when ctx.enclosed), and `check` (the wedge lock,
 /// a legal launch) passes. `keep`: indices that never move. l is changed only by moves that pass.
+/// Then THE RING RULE'S START (fix_ring) when mk.ring: Fixed.ring.
 pub fn fix_start(ctx: &ScoreCtx, l: &mut Vec<Bld>, tiles: &Tiles, mk: &Marks, pierced: &[bool], depth: i64, keep: &[usize], check: &mut dyn FnMut(&[Bld]) -> bool) -> Fixed {
+    let mut out = fix_harvesters(ctx, l, tiles, mk, pierced, depth, keep, check, false);
+    if mk.ring {
+        // the tiles' trades; while some are left, the harvesters whose range still holds a wrong tile move (the same spot
+        // search, ranked by the wrong tiles in range), and the trades again
+        out.ring = fix_ring(ctx, l, tiles, mk, pierced, depth, keep, check);
+        for _ in 0..3 {
+            if out.ring.left == 0 {
+                break;
+            }
+            let mv = fix_harvesters(ctx, l, tiles, mk, pierced, depth, keep, check, true);
+            if mv.moved.is_empty() {
+                break;
+            }
+            out.ring.moved += mv.moved.len();
+            let again = fix_ring(ctx, l, tiles, mk, pierced, depth, keep, check);
+            out.ring.trades.extend(again.trades);
+            out.ring.left = ring_count(&ctx.gd, l, mk);
+        }
+    }
+    out
+}
+
+/// The harvesters' spot search: `ring` false, the bad ones (fix_start); true, those whose range holds a tile of another
+/// resource (fix_start's ring step: a spot is ranked by the wrong tiles it has in range, then its own, then the distance,
+/// and taken only when the ring violations fall and no more harvesters are bad).
+#[allow(clippy::too_many_arguments)]
+fn fix_harvesters(ctx: &ScoreCtx, l: &mut Vec<Bld>, tiles: &Tiles, mk: &Marks, pierced: &[bool], depth: i64, keep: &[usize], check: &mut dyn FnMut(&[Bld]) -> bool, ring: bool) -> Fixed {
     let gd = &*ctx.gd;
     let mut out = Fixed::default();
-    let mut st = bad_list(gd, l, tiles, mk);
+    let hs_all = harvs(mk);
+    let wrong_of = |l: &[Bld], h: usize| -> usize {
+        let (r, rr, c) = (mk.res[h], range_world(gd, &l[h]), centre(gd, &l[h]));
+        (0..l.len()).filter(|&t| mk.res[t] < 0 && -mk.res[t] != r && near(c, rr, &l[t]) && in_range(gd, &l[h], &l[t])).count()
+    };
+    let mut st = if ring { hs_all.iter().copied().filter(|&h| wrong_of(l, h) > 0).collect() } else { bad_list(gd, l, tiles, mk) };
     out.before = st.len();
     if st.is_empty() {
         return out;
     }
-    st.sort_by_key(|&h| l[h].id);
+    if ring {
+        st.sort_by_key(|&h| (std::cmp::Reverse(wrong_of(l, h)), l[h].id));
+    } else {
+        st.sort_by_key(|&h| l[h].id);
+    }
     let depth = depth.max(1);
     let enc0 = if ctx.enclosed { crate::enclosed::count(gd, l, tiles) } else { 0 };
     let mut tl: Vec<i64> = tiles.iter().copied().collect();
     tl.sort_unstable();
     let dbg = std::env::var("BXP_REACH_DEBUG").is_ok();
     for h in st {
-        if keep.contains(&h) || l[h].planned || !bad(gd, l, tiles, mk, h) {
+        if keep.contains(&h) || l[h].planned || if ring { wrong_of(l, h) == 0 } else { !bad(gd, l, tiles, mk, h) } {
             continue;
         }
         let n_now = count(gd, l, tiles, mk);
+        let ring_now = if ring { ring_count(gd, l, mk) } else { 0 };
         let mut occ: FxHashMap<i64, usize> = FxHashMap::default();
         for (i, b) in l.iter().enumerate() {
             for (x, y) in cells_of(gd, b) {
@@ -290,7 +659,7 @@ pub fn fix_start(ctx: &ScoreCtx, l: &mut Vec<Bld>, tiles: &Tiles, mk: &Marks, pi
             Some(out)
         };
         // (score: tiles in range not counting the ones it displaces, then nearest its old spot)
-        let mut cands: Vec<(usize, i64, [i64; 3], Vec<(usize, [i64; 3])>)> = Vec::new();
+        let mut cands: Vec<(usize, usize, i64, [i64; 3], Vec<(usize, [i64; 3])>)> = Vec::new();
         // a SAME-SHAPE SWAP: a building that is no harvester and no resource tile, covering exactly the spot's cells, takes
         // the cells h leaves (in a rotation that covers them exactly): a house may stand on the wall rows, a slab may not
         let mut old_sorted = old_cells.clone();
@@ -362,32 +731,42 @@ pub fn fix_start(ctx: &ScoreCtx, l: &mut Vec<Bld>, tiles: &Tiles, mk: &Marks, pi
                 let qc = centre(gd, &q);
                 // (the tiles it will have in range: where the trade leaves them)
                 let moved_to: FxHashMap<usize, [i64; 3]> = asg.iter().copied().collect();
-                let n = (0..l.len())
-                    .filter(|&t| {
-                        if mk.res[t] != -r {
-                            return false;
+                let (mut n, mut w) = (0usize, 0usize);
+                for t in 0..l.len() {
+                    if mk.res[t] >= 0 || (mk.res[t] != -r && !ring) {
+                        continue;
+                    }
+                    let mut b = l[t].clone();
+                    if let Some(&[x, y, _]) = moved_to.get(&t) {
+                        b.x = x;
+                        b.y = y;
+                    }
+                    if near(qc, rr, &b) && in_range(gd, &q, &b) {
+                        if mk.res[t] == -r {
+                            n += 1;
+                        } else {
+                            w += 1;
                         }
-                        let mut b = l[t].clone();
-                        if let Some(&[x, y, _]) = moved_to.get(&t) {
-                            b.x = x;
-                            b.y = y;
-                        }
-                        near(qc, rr, &b) && in_range(gd, &q, &b)
-                    })
-                    .count();
+                    }
+                }
                 if n == 0 {
                     why[2] += 1;
                     continue;
                 }
                 let d = (q.x - ox).abs() + (q.y - oy).abs();
-                cands.push((n, d, [q.x, q.y, q.rot], asg));
+                cands.push((n, w, d, [q.x, q.y, q.rot], asg));
             }
         }
-        cands.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+        if ring {
+            cands.sort_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0)).then(a.2.cmp(&b.2)).then(a.3.cmp(&b.3)));
+        } else {
+            cands.sort_by(|a, b| b.0.cmp(&a.0).then(a.2.cmp(&b.2)).then(a.3.cmp(&b.3)));
+        }
         if dbg {
             eprintln!("reach fix: {} #{} at ({},{}) rot {}: {} candidate spots (not: cells {}, edge trade {}, nothing in range {}; {} relays)", gd.name_of(&l[h].ty), l[h].id, ox, oy, l[h].rot, cands.len(), why[0], why[1], why[2], relays.len());
         }
-        for (n, _, p, asg) in cands.into_iter().take(FIX_TRIES) {
+        let mut ahead = 0usize;
+        for (n, _, _, p, asg) in cands.into_iter().take(FIX_TRIES) {
             let mut l2 = l.clone();
             l2[h].x = p[0];
             l2[h].y = p[1];
@@ -401,7 +780,13 @@ pub fn fix_start(ctx: &ScoreCtx, l: &mut Vec<Bld>, tiles: &Tiles, mk: &Marks, pi
                 eprintln!("  spot {p:?} ({n} in range, {} traded): valid {} bad {} count {} (now {n_now}) enclosed {} (start {enc0})",
                           asg.len(), is_valid(gd, &l2, tiles), bad(gd, &l2, tiles, mk, h), count(gd, &l2, tiles, mk), crate::enclosed::count(gd, &l2, tiles));
             }
-            if !is_valid(gd, &l2, tiles) || bad(gd, &l2, tiles, mk, h) || count(gd, &l2, tiles, mk) >= n_now {
+            if !is_valid(gd, &l2, tiles) || bad(gd, &l2, tiles, mk, h) {
+                continue;
+            }
+            // (ring: a spot that does not lower the count at once may still, with the trades it makes possible: LOOK-AHEAD,
+            // the tiles' trades on it, at most RING_AHEAD spots a harvester)
+            let r2 = if ring { ring_count(gd, &l2, mk) } else { 0 };
+            if if ring { count(gd, &l2, tiles, mk) > n_now || (r2 >= ring_now && ahead >= RING_AHEAD) } else { count(gd, &l2, tiles, mk) >= n_now } {
                 continue;
             }
             if ctx.enclosed && crate::enclosed::count(gd, &l2, tiles) > enc0 {
@@ -409,6 +794,16 @@ pub fn fix_start(ctx: &ScoreCtx, l: &mut Vec<Bld>, tiles: &Tiles, mk: &Marks, pi
             }
             if !check(&l2) {
                 continue;
+            }
+            if ring && r2 >= ring_now {
+                ahead += 1;
+                let f = fix_ring(ctx, &mut l2, tiles, mk, pierced, depth, keep, &mut *check);
+                if f.left >= ring_now {
+                    continue;
+                }
+                if dbg {
+                    eprintln!("  look-ahead: {} #{} to {p:?}, then {} trades: ring {ring_now} -> {}", gd.name_of(&l[h].ty), l[h].id, f.trades.len(), f.left);
+                }
             }
             out.moved.push((l[h].id, [ox, oy, l[h].rot], p, n, asg.len()));
             *l = l2;
@@ -468,6 +863,61 @@ mod tests {
         assert_eq!(f.before, before);
         assert!(before > 0, "his save had no bad harvester after the edge-safe start (the test proves little)");
         assert!(f.left < before, "the start fix moved nothing");
+        assert!(is_valid(&gd, &l, &tiles));
+        assert!(edge(&l) <= e0, "the start fix put a pierced tile nearer a wall");
+        assert!(crate::enclosed::count(&gd, &l, &tiles) <= enc0, "the start fix closed a resource tile in");
+    }
+
+    /// ring_delta (the search's check) equals the full recount's change over many random moves and swaps of one or two
+    /// buildings, harvesters and tiles included.
+    #[test]
+    fn ring_delta_is_the_recount() {
+        let Some((ctx, l, _tiles)) = his() else { return };
+        let gd = ctx.gd.clone();
+        let mk = marks(&ctx, &l, &ctx.launch, true);
+        assert!(mk.ring);
+        let idx: Vec<usize> = (0..l.len()).filter(|&i| mk.res[i] != 0).collect();
+        let mut rng = crate::rng::Rng::new(7);
+        let (mut l, mut nonzero) = (l, 0);
+        for _ in 0..3000 {
+            let a = idx[rng.index(idx.len())];
+            let b = rng.index(l.len());
+            let before = ring_count(&gd, &l, &mk) as i64;
+            let (moved, old) = if a != b && rng.random() < 0.5 {
+                let old = vec![(l[a].x, l[a].y, l[a].rot), (l[b].x, l[b].y, l[b].rot)];
+                (l[a].x, l[a].y, l[b].x, l[b].y) = (l[b].x, l[b].y, l[a].x, l[a].y);
+                (vec![a, b], old)
+            } else {
+                let old = vec![(l[a].x, l[a].y, l[a].rot)];
+                l[a].x += rng.randint(-3, 3);
+                l[a].y += rng.randint(-3, 3);
+                (vec![a], old)
+            };
+            let d = ring_delta(&gd, &l, &mk, &moved, &old);
+            assert_eq!(d, ring_count(&gd, &l, &mk) as i64 - before, "moved {moved:?}");
+            nonzero += (d != 0) as usize;
+        }
+        assert!(nonzero > 50, "only {nonzero} moves changed the count (the test proves little)");
+    }
+
+    /// The ring rule's start on his save (after the edge-safe start and the harvesters' fix): the violations fall (to 0 on
+    /// his save), the layout stays valid, and the edge, enclosed and reach rules are no worse.
+    #[test]
+    fn fix_ring_clears_his_save() {
+        let Some((ctx, mut l, tiles)) = his() else { return };
+        let gd = ctx.gd.clone();
+        let mk = marks(&ctx, &l, &ctx.launch, true);
+        crate::seeds::edge_safe(&ctx, &mut l, &tiles, &ctx.launch, &[]);
+        let pierced = crate::seeds::edge_pierced(&ctx, &l, &ctx.launch);
+        let depth = ctx.edge_depth;
+        let edge = |l: &[Bld]| crate::seeds::edge_count_within(&ctx, l, &tiles, &ctx.launch, depth);
+        let (e0, enc0) = (edge(&l), crate::enclosed::count(&gd, &l, &tiles));
+        let f = fix_start(&ctx, &mut l, &tiles, &mk, &pierced, depth, &[], &mut |_| true);
+        eprintln!("{}", f.text());
+        assert!(f.ring.before > 0, "his save had no ring violation (the test proves little)");
+        assert_eq!(f.ring.left, ring_count(&gd, &l, &mk));
+        assert_eq!(f.ring.left, 0, "the ring fix left {} of {}", f.ring.left, f.ring.before);
+        assert!(count(&gd, &l, &tiles, &mk) <= f.left, "the ring fix made a harvester bad");
         assert!(is_valid(&gd, &l, &tiles));
         assert!(edge(&l) <= e0, "the start fix put a pierced tile nearer a wall");
         assert!(crate::enclosed::count(&gd, &l, &tiles) <= enc0, "the start fix closed a resource tile in");

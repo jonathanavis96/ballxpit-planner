@@ -4,7 +4,7 @@
 //!                                       harvesting house: tiles of its resource in range, cells from a wall
 //!   bxp reach --fix [--out PLAN.json]    the search's start fix of it (reach::fix_start), and the same after
 //!   --edge-safe                          the search's edge-safe start first
-//!   --json for the numbers.
+//!   --json for the numbers. Also the ring rule's violations (a tile of another resource in a harvester's range).
 
 use super::{has, load_town, opt, plan_layout, score_opts};
 use bxp_engine::layout as lay;
@@ -27,14 +27,17 @@ pub fn cmd_reach(args: &[String]) -> i32 {
     }
     let mk = reach::marks(&ctx, &l, &ctx.launch, ctx.edge_hard && ctx.det());
     let rep = reach::report(&gd, &l, &b.tiles, &mk);
-    let mut out = json!({"before": rep, "edgeDepth": ctx.edge_depth, "det": ctx.det()});
+    let ring = reach::ring_report(&gd, &l, &mk);
+    let mut out = json!({"before": rep, "ringBefore": ring, "edgeDepth": ctx.edge_depth, "det": ctx.det()});
     if !has(args, "--json") {
         println!("{}", reach::text(&rep));
+        println!("ring rule: {} tiles of another resource in a harvester's range", ring["violations"]);
     }
     if has(args, "--fix") {
         let f = reach::fix_start_edge(&ctx, &mut l, &b.tiles, &ctx.launch, &[], &mut |_| true);
         let after = reach::report(&gd, &l, &b.tiles, &mk);
-        out["fix"] = json!({"before": f.before, "left": f.left, "moved": f.moved.iter().map(|m| json!({"id": m.0, "from": m.1, "to": m.2, "inRange": m.3, "traded": m.4})).collect::<Vec<_>>(),
+        out["ringAfter"] = reach::ring_report(&gd, &l, &mk);
+        out["fix"] = json!({"before": f.before, "left": f.left, "ring": {"before": f.ring.before, "left": f.ring.left, "trades": f.ring.trades}, "moved": f.moved.iter().map(|m| json!({"id": m.0, "from": m.1, "to": m.2, "inRange": m.3, "traded": m.4})).collect::<Vec<_>>(),
                             "after": after, "valid": bxp_engine::geometry::is_valid(&gd, &l, &b.tiles)});
         if !has(args, "--json") {
             println!("{}", f.text());

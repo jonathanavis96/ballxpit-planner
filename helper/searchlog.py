@@ -42,6 +42,14 @@ def _stranded(r):
     return e.get("stranded") if isinstance(e, dict) else None
 
 
+def _ring(r):
+    """A result's ring rule violations: tiles of wheat, wood or stone in the range of a harvester of another of them
+    (layout::search "ringRule": the rule of ringrule, 9 Dec, keeps it from rising; 0 after the start's trades), None from an
+    engine without the rule."""
+    e = r.get("ringRule")
+    return e.get("violations") if isinstance(e, dict) else None
+
+
 def _wedge(r):
     """A result's wedge report from the engine (layout::search "wedge"), short: the wedge lock on, the pick's launch one of
     its launches, the first worker and the whole crew at top speed (seconds; -1: not within the 20 s flown), and how many
@@ -121,14 +129,14 @@ def entry(town, runs, seeds, started, stopped=False, now=None):
         sc = r.get("score") if isinstance(r.get("score"), dict) else {}
         rows.append({"seed": (o or {}).get("seed"), "from": r.get("seedOrigin"), "rank": r.get("rank"),
                      "total": _num(sc.get("total")), "next": _num(r.get("nextMean")), "kept": r.get("keptCurrent"),
-                     "iters": r.get("iters"), "wedge": _wedge(r), "inside": _inside(r), "stranded": _stranded(r)})
+                     "iters": r.get("iters"), "wedge": _wedge(r), "inside": _inside(r), "stranded": _stranded(r), "ring": _ring(r)})
     e["seeds"] = rows
     if k is not None:
         r = results[k] or {}
         le = r.get("launchExact") or {}
         ln = r.get("launch") or {}
         e["pick"] = {"seed": rows[k].get("seed"), "from": r.get("seedOrigin"), "rank": r.get("rank"),
-                     "kept": r.get("keptCurrent"), "assess": r.get("assess"), "wedge": _wedge(r), "inside": _inside(r), "stranded": _stranded(r),
+                     "kept": r.get("keptCurrent"), "assess": r.get("assess"), "wedge": _wedge(r), "inside": _inside(r), "stranded": _stranded(r), "ring": _ring(r),
                      "launch": {"x": le.get("x_world", ln.get("x")), "aim": le.get("aim", ln.get("aim")),
                                 "order": ln.get("order")},
                      "moves": moves_of(town, r), "planned": r.get("planned") or [], "staffing": r.get("staffing")}

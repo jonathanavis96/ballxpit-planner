@@ -251,6 +251,10 @@ fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog
     if let Some(e) = o.get("reach").and_then(|x| x.as_bool()) {
         ctx.reach = e;
     }
+    // opts ring (reach.rs RING when not given): no tile of another resource in a harvester's range (with the reach rule)
+    if let Some(e) = o.get("ring").and_then(|x| x.as_bool()) {
+        ctx.ring = e;
+    }
     // opts edge_safe (seeds::edge_safe, one-run scoring; seeds::EDGE_SAFE when not given): the start's pierced tiles off the
     // town's edge
     let edge_moved = if ctx.det() && o.get("edge_safe").and_then(|x| x.as_bool()).unwrap_or(bxp_engine::seeds::EDGE_SAFE) {
@@ -447,6 +451,8 @@ fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog
                      "start": cleared.as_ref().map(|c| json!({"before": c.before, "left": c.left, "harvestersOut": c.out, "moved": c.moved, "turned": c.turned, "fillers": c.fillers, "nodes": c.nodes}))},
         "reach": {"on": ctx.reach, "bad": bxp_engine::reach::count(&ctx.gd, &r.layout, &tiles, &bxp_engine::reach::marks(&ctx, &r.layout, r.launch.as_ref().unwrap_or(&launch), edge_on)), "rejected": r.reach_rejected,
                    "start": reached.as_ref().map(|f| json!({"before": f.before, "left": f.left, "moved": f.moved.len()}))},
+        "ring": {"on": ctx.reach && ctx.ring, "violations": bxp_engine::reach::ring_count(&ctx.gd, &r.layout, &bxp_engine::reach::Marks { ring: true, ..bxp_engine::reach::marks(&ctx, &r.layout, r.launch.as_ref().unwrap_or(&launch), edge_on) }),
+                  "rejected": r.ring_rejected, "start": reached.as_ref().map(|f| json!({"before": f.ring.before, "left": f.ring.left, "trades": f.ring.trades.len()}))},
         "clock_at": r.clock_at,
         "bests": r.bests.iter().map(|(l, s, ln)| json!({"pos": pos_json(l), "score": s, "launch": launch_json(ln)})).collect::<Vec<_>>(),
         "staff": ctx.staff.borrow().iter().map(|(k, v)| (k.to_string(), Value::from(v.clone()))).collect::<Map<String, Value>>(),

@@ -39,6 +39,13 @@ class Moves(unittest.TestCase):
         self.assertEqual(searchlog.moves_of(town, r), {"2": [4, 3, 1]})
 
 
+class RuleCounts(unittest.TestCase):
+    def test_ring_rule_count(self):
+        self.assertEqual(searchlog._ring({"ringRule": {"on": True, "violations": 0, "pairs": []}}), 0)
+        self.assertEqual(searchlog._ring({"ringRule": {"violations": 3}}), 3)
+        self.assertIsNone(searchlog._ring({}))
+
+
 class OneCappedFile(unittest.TestCase):
     def test_last_lines_kept(self):
         d = tempfile.mkdtemp()
