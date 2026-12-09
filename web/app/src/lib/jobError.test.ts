@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Job } from '../helper/client';
-import { helperError, jobError } from './jobError';
+import { gameReaderNote, helperError, jobError } from './jobError';
 
 const ok = (name: string, detail = '') => ({ name, ok: true, detail, at: 1, secs: 1 });
 const fail = (name: string, detail: string) => ({ name, ok: false, detail, at: 2, secs: 1 });
@@ -59,6 +59,28 @@ describe('a screen the helper does not know', () => {
     expect(e.line).toBe('The game showed a screen the helper does not recognise. Nothing was changed: your save is as it was. '
       + 'If a game menu is open, close it (its X button), then try again with the game in front.');
   });
+  it('the guard\'s stops in the pause menu (a player\'s harvest, 8 December 21:11)', () => {
+    expect(failed('someone used the mouse, keyboard or a controller on the game PC while the helper was in the game\'s '
+      + 'pause menu, so it stopped before its next click (game PC: steps: UserActive: the cursor moved from 1280,830 to '
+      + '1290,640 before the click: not clicked)').what).toBe('The mouse or keyboard was used while the helper was working');
+    expect(failed('another window came in front of the game while the helper was in its pause menu, so it stopped before '
+      + 'its next click (game PC: steps: GameNotFront: the game is no longer the foreground window)').what)
+      .toBe('The game window was not in front');
+  });
+  it('the helper\'s own plain words are the line, its detail under More info (9 Dec)', () => {
+    const plain = 'The game did not react to the helper\'s click in its pause menu. Nothing was changed. Close the pause '
+      + 'menu in the game, then try again.';
+    const e = jobError({ id: 'j', kind: 'harvest', status: 'failed', log: [], result: {},
+      steps: [{ name: 'save through the pause menu', ok: false, plain, detail: 'the pause screen is still showing 4 s after its click' }] })!;
+    expect(e.line).toBe(plain);
+    expect(e.technical).toBe('save through the pause menu: the pause screen is still showing 4 s after its click');
+  });
+  it('after a launch the plain words still say the harvest ran', () => {
+    const plain = 'A harvest summary in the game did not close when the helper clicked its Cool button twice. Close it in the game.';
+    const e = jobError({ id: 'j', kind: 'harvest', status: 'failed', log: [], result: { written: true, save_changed: true },
+      steps: [{ name: 'launch', ok: true, detail: '' }, { name: 'summary', ok: false, plain, detail: 'the harvest summary did not close' }] })!;
+    expect(e.line).toBe(`${plain} The harvest already ran in the game. Check the game; nothing is tried again on its own.`);
+  });
   it('says main menu only when the step read it', () => {
     expect(failed('the main menu is showing: press Continue').what).toBe('The game was at its main menu');
     expect(failed('still not at the main menu after [None]; stopped').what).not.toBe('The game was at its main menu');
@@ -79,5 +101,22 @@ describe('helperError', () => {
   });
   it('an unknown one still says what to do', () => {
     expect(helperError('???').line).toMatch(/Try again; if it stops again, press Report a bug\./);
+  });
+});
+
+describe('the game reader line (a player\'s jobs, 8 December)', () => {
+  const said = 'Your antivirus blocked the helper\'s game reader: allow ballxpit-helper.exe in it and add the folders '
+    + 'C:\\Users\\p\\ballxpit-helper and C:\\Users\\p\\AppData\\Local\\ballxpit-helper to its exceptions, then restart the helper';
+  const job = (status: Job['status']): Job => ({ ...job1436, status, result: { game_reader: said } });
+  it('is a note, not an alert, under a job that worked', () => {
+    const n = gameReaderNote(job('done'))!;
+    expect(n.alert).toBe(false);
+    expect(n.line).toMatch(/^It worked without the helper's game reader/);
+    expect(n.line).toMatch(/ballxpit-helper\.exe.*AppData\\Local\\ballxpit-helper to its exceptions, then restart the helper\.$/);
+  });
+  it('is an alert beside a failed job, and nothing while it runs or without it', () => {
+    expect(gameReaderNote(job('failed'))).toEqual({ line: `${said}.`, alert: true });
+    expect(gameReaderNote(job('running'))).toBeNull();
+    expect(gameReaderNote({ ...job1436, status: 'done', result: {} })).toBeNull();
   });
 });

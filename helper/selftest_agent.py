@@ -73,6 +73,80 @@ class AgentPauseTests(AgentBase, st.PauseTests):
         self.assertEqual(len(clicks), 1, clicks)
         self.assertNotIn("quit", self.fake.events)
 
+    def _player_in_the_menu(self, flag):
+        """A job whose player uses the PC (flag "touched") or brings another window in front (flag "fg") once the pause
+        menu shows (job 20261208-211100: the menu up, the click lost, then GameNotFront). The job, and each op the agent
+        served with the guard's state and the pretend game's screen at that moment."""
+        ag, seen = self.game.host.server, []
+
+        def hook(op):
+            seen.append((op, ag.guard, self.fake.screen))
+            if op == "steps" and self.fake.screen == "pause":
+                if flag == "touched":
+                    ag.touched = True
+                else:
+                    ag.fg_is_game = False
+        ag.hook = hook
+        return self.apply(), seen
+
+    def assert_stopped_in_the_menu(self, j, seen, words):
+        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "save through the pause menu"),
+                         json.dumps(j["steps"], indent=1))
+        self.assertIn(words, j["steps"][-1]["detail"])
+        self.assertEqual([e for e in self.fake.events if isinstance(e, tuple) and e[:2] == ("step", "click")], [],
+                         "never clicked")
+        self.assertNotIn("quit", self.fake.events)
+        keys = [e for e in self.fake.events if isinstance(e, tuple) and e[:2] == ("step", "key")]
+        self.assertEqual(len(keys), 1, f"the one Esc that opened the menu, none at the job's end: {keys}")
+        self.assertFalse(self.game.host.server.guard, "the guard disarmed at the end of the step")
+        guards = [i for i, (op, _, _) in enumerate(seen) if op == "guard"]
+        self.assertEqual(len(guards), 2, "armed for the step, disarmed after it")
+        self.assertTrue(all(g for op, g, _ in seen[guards[0] + 1:guards[1]] if op == "steps"),
+                        "every steps call of the step under the guard")
+
+    def test_mouse_used_in_the_pause_menu_stops_before_its_click(self):
+        """Job 20261208-211100 (0.2.79): the pause menu up, the player's cursor on Settings, the agent's click lost and
+        the game out of the front. With the guard armed for the step, input that is not the agent's own stops it before
+        the click: said as such, nothing clicked, no Esc at the end, the game not closed."""
+        j, seen = self._player_in_the_menu("touched")
+        self.assert_stopped_in_the_menu(j, seen, "someone used the mouse, keyboard or a controller")
+        self.assertIn("UserActive", j["steps"][-1]["detail"])
+        self.assertTrue(j["steps"][-1]["plain"].startswith("The mouse or keyboard was used while the helper was saving"))
+
+    def test_another_window_in_front_in_the_pause_menu_stops_before_its_click(self):
+        """As above with another window taking the front (no input): stopped before the click, said as such."""
+        j, seen = self._player_in_the_menu("fg")
+        self.assert_stopped_in_the_menu(j, seen, "another window came in front of the game")
+        self.assertIn("GameNotFront", j["steps"][-1]["detail"])
+        self.assertTrue(j["steps"][-1]["plain"].startswith("Another window came in front of the game"))
+
+    def test_the_guard_is_armed_after_the_first_look_and_before_the_esc(self):
+        """The step's guard comes after its look (the agent's one bring-to-front, which the guard holds back, has had
+        its turn) and before its first key; a normal save is unchanged and leaves it disarmed."""
+        ag, seen = self.game.host.server, []
+        ag.hook = lambda op: seen.append((op, ag.guard, self.fake.screen))
+        j = self.apply()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertIn("pause -> confirm -> menu", j["steps"][0]["detail"])
+        ops = [op for op, _, _ in seen]
+        first = ops.index("guard")
+        second = ops.index("guard", first + 1)
+        self.assertIn("steps", ops[:first], "the look before the guard")
+        self.assertEqual(seen[first][2], "town", "armed before the Esc")
+        self.assertEqual(seen[second][2], "menu", "disarmed once the game is at its main menu")
+        self.assertTrue(all(g for op, g, _ in seen[first + 1:second] if op == "steps"), "the step's input under it")
+        self.assertEqual(ops.count("guard") % 2, 0, "every arming disarmed (the job's end arms its own)")
+        self.assertFalse(ag.guard)
+
+    def test_an_armed_auto_harvest_guard_is_left_alone(self):
+        """An auto-harvest arms the guard for its whole job (host.guard_armed): the step neither arms nor disarms it."""
+        self.game.host.guard_armed = True
+        ag = self.game.host.server
+        ag.guard = True
+        j = self.apply()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertNotIn("guard", ag.ops)
+        self.assertTrue(ag.guard)
 
     def test_every_picture_is_taken_with_the_panel_off(self):
         """helper/capturegate.py: each agent call that captures the screen holds the gate (the panel off the screen,

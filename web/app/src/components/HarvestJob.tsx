@@ -6,6 +6,7 @@ import type { Helper, Job } from '../helper/client';
 import { actualOf, fmtPct, fmtSecs, forecastVsActual, jobSeconds, laterOf, notFromHarvest, oneRun, recordingOf, replayOf } from '../lib/harvestJob';
 import { helperStatus } from '../state';
 import { HELPER_ANTIVIRUS_URL } from '../lib/links';
+import { gameReaderNote } from '../lib/jobError';
 import { currentWords, stepWords } from '../lib/jobWords';
 import { HandsOff } from './HandsOff';
 import { ErrorLine } from './ErrorLine';
@@ -21,6 +22,7 @@ export function JobSteps({ job }: { job: Job }) {
           <span class="step-state">{s.ok === true ? 'Done' : s.ok === false ? 'Failed' : 'Waiting'}</span>
           <span class="step-name">{stepWords(s.name)}</span>
           {s.secs != null ? <span class="step-time" title={s.at != null ? `${fmtSecs(s.at)} from the start` : undefined}>{fmtSecs(s.secs)}</span> : null}
+          {s.plain ? <span class="step-detail step-plain">{s.plain}</span> : null}
           {s.detail ? <span class="step-detail">{s.detail}</span> : null}
         </li>
       ))}
@@ -88,13 +90,14 @@ export function HarvestJob({ h, job, loaded, title }: { h: Helper | null; job: J
   const failed = job.status === 'failed' ? job.steps.find((s) => s.ok === false) : null;
   const rl = job.result?.recorded_launch;
   const total = jobSeconds(job);
+  const reader = gameReaderNote(job);
   return (
     <div class="job hn-job" aria-live="polite">
       <h3>{title}: {job.status === 'running' ? 'working' : job.status === 'done' ? 'done' : 'stopped'}
         {job.status !== 'running' && total != null ? <span class="muted"> in {fmtSecs(total)}</span> : null}</h3>
       <HandsOff job={job} mock={h?.mock} />
       {failed ? <ErrorLine h={h} job={job} /> : null}
-      {job.status !== 'running' && job.result?.game_reader ? <p class="error" role="alert">{job.result.game_reader}. <a href={HELPER_ANTIVIRUS_URL} target="_blank" rel="noreferrer">How to allow it</a></p> : null}
+      {reader ? <p class={reader.alert ? 'error' : 'hint'} role={reader.alert ? 'alert' : 'status'}>{reader.line} <a href={HELPER_ANTIVIRUS_URL} target="_blank" rel="noreferrer">How to allow it</a></p> : null}
       {rows.length ? (
         <>
           <h3>Forecast against what came in</h3>

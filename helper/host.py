@@ -94,6 +94,8 @@ public class BxpDesk {
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
@@ -135,10 +137,18 @@ public class BxpDesk {
 "@
 }
 [void][BxpDesk]::SetProcessDPIAware()
+# the game's client area in desktop pixels, as the job agent reads it (BxpAgent.GameWin): a windowed game's title bar
+# and borders are not the game (GetWindowRect counted them, so a windowed game's picture and clicks were off by them)
 function BxpWin {
   $p = Get-Process -Name Balls -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
   if (-not $p) { return $null }
   $r = New-Object BxpDesk+RECT
+  $o = New-Object BxpDesk+POINT
+  if ([BxpDesk]::GetClientRect($p.MainWindowHandle, [ref]$r) -and $r.R -gt 0 -and $r.B -gt 0 -and
+      [BxpDesk]::ClientToScreen($p.MainWindowHandle, [ref]$o)) {
+    return @{ h = $p.MainWindowHandle; x = $o.X; y = $o.Y; w = $r.R; ht = $r.B } }
+  # no client area (minimised): the window's own rectangle, at -32000 off the game monitor, as before; never $null,
+  # which BxpGrab takes for the whole primary screen
   if (-not [BxpDesk]::GetWindowRect($p.MainWindowHandle, [ref]$r)) { return $null }
   if ($r.R -le $r.L -or $r.B -le $r.T) { return $null }
   @{ h = $p.MainWindowHandle; x = $r.L; y = $r.T; w = $r.R - $r.L; ht = $r.B - $r.T }

@@ -80,7 +80,7 @@ def main():
     import numpy as np
     from PIL import Image
     from .agent import _gv, local_agent_host
-    from .host import HostError
+    from .host import HostError, LocalHost
     gv = _gv()
     d = tempfile.mkdtemp(prefix="bxp-window-")
     exe = build(d)
@@ -117,6 +117,10 @@ def main():
             ws = h.window_state()
             rep(ws["window"] == where and where[2:] == [w, ht] and ws["on_game_monitor"],
                 f"{name}: the client area {ws['window']} (the window says {where})")
+            # without the agent (PowerShell's BxpWin, a player whose agent did not start): the same client area, not
+            # the title bar and borders around it
+            ps = LocalHost().window_state()
+            rep(ps["window"] == where, f"{name}: without the agent too, the client area {ps['window']}")
             png = h.screenshot()
             im = Image.open(io.BytesIO(png))
             v = gv.view_of(im)

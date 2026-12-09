@@ -23,7 +23,7 @@ const RETRY = 'Try again; if it stops again, press Report a bug.';
 
 // [pattern on the helper's own words, what happened, what to do] — the first match wins
 const KNOWN: [RegExp, string, string][] = [
-  [/someone moved the mouse|moved the mouse|input that is not its own|AimStop|AimPressed|hover stopped/i,
+  [/someone moved the mouse|moved the mouse|someone used the (?:mouse|PC)|UserActive|input that is not its own|AimStop|AimPressed|hover stopped/i,
     'The mouse or keyboard was used while the helper was working', 'Leave the mouse and keyboard alone until it finishes, then try again.'],
   [/not in front|GameNotFront|another window/i, 'The game window was not in front', 'Bring the game to the front, then try again.'],
   [/Harvest button is dimmed|no harvest is available/i, 'No harvest is ready in the game yet', 'Wait until the Harvest button lights up, then try again.'],
@@ -74,14 +74,22 @@ export function jobError(job: Job): PlainError | null {
   if (job.status !== 'failed') return null;
   const step = job.steps.find((s) => s.ok === false);
   const detail = step?.detail ?? '';
+  const technical = step ? `${step.name}: ${detail}` : (job.log?.slice(-1)[0] ?? 'no step failed');
+  const launched = job.steps.some((s) => s.name === 'launch' && s.ok === true);
+  // the helper's own plain words (9 Dec) say what happened and what to do; what the job had already done to
+  // the game (a launch, a layout written) is still said after them, as for any other failure
+  if (step?.plain) {
+    const m = jobMeans(job);
+    const means = /^Nothing was changed/.test(m) ? '' : m;
+    const todo = launched ? 'Check the game; nothing is tried again on its own.' : '';
+    return { what: step.plain, means, todo, line: join(step.plain, means, todo), technical };
+  }
   const k = known(detail);
   const what = k?.what ?? `The helper stopped at “${stepWords(step?.name ?? 'a step')}”`;
-  const launched = job.steps.some((s) => s.name === 'launch' && s.ok === true);
   const todo = launched ? 'Check the game; nothing is tried again on its own.' : k?.todo ?? RETRY;
   const means = jobMeans(job);
   return {
-    what, means, todo, line: join(what, means, todo),
-    technical: step ? `${step.name}: ${detail}` : (job.log?.slice(-1)[0] ?? 'no step failed'),
+    what, means, todo, line: join(what, means, todo), technical,
   };
 }
 
@@ -97,4 +105,16 @@ export function helperError(message: string): PlainError {
   const what = k?.what ?? 'The helper could not do that';
   const todo = k?.todo ?? RETRY;
   return { what, means: '', todo, line: join(what, '', todo), technical: message };
+}
+
+/** The game reader's line (the screen agent did not start: an antivirus, usually), or null. On a job that failed it is an
+ *  alert beside the error; on one that worked it is only a note: the job did its work without the reader (no memory
+ *  reads, no exact aim), and nothing needs doing before the next one (a player's job, 8 December: an alert under a
+ *  harvest that had gone well). */
+export function gameReaderNote(job: Job): { line: string; alert: boolean } | null {
+  const said = job.result?.game_reader;
+  if (!said || job.status === 'running') return null;
+  const line = said.replace(/[.\s]+$/, '') + '.';
+  if (job.status === 'failed') return { line, alert: true };
+  return { line: `It worked without the helper's game reader, which reads the game for an exact aim. ${line}`, alert: false };
 }

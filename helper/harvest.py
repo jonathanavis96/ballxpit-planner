@@ -2213,7 +2213,9 @@ def close_notices(game, job, png, st, det, o, step, after_launch=False, most=6, 
         if kind is None:
             keep(job, "unknown-dialog", png)
             job.fail(step, "a dialog the job does not know is open (not While You Were Gone, a character unlock or "
-                           "the harvest summary): close it by hand and run this again; frame unknown-dialog.png kept")
+                           "the harvest summary): close it by hand and run this again; frame unknown-dialog.png kept",
+                     plain="A message the helper does not know was open in the game, so it stopped without clicking it. "
+                           "Close it in the game" + ("." if after_launch else ", then try again."))
         n = len(notices) + 1
         keep(job, f"notice{n}-{kind}", png)
         if kind == "summary" and "summary" not in getattr(job, "frame_files", {}):
@@ -2245,9 +2247,14 @@ def close_notices(game, job, png, st, det, o, step, after_launch=False, most=6, 
         stuck = stuck + 1 if st == "dialog" and _same_dialog(before, png) else 0
         if stuck >= 2:  # the same notice, unchanged, after two clicks (two unlocks in a row differ in name/face)
             job.fail(step, f"{NOTICE_NAMES.get(kind, kind)} did not close after two clicks on its Cool button; frame "
-                           f"{fr(job, f'after-notice{n}')} kept")
+                           f"{fr(job, f'after-notice{n}')} kept",
+                     plain=f"A {'harvest summary' if kind == 'summary' else 'message'} in the game did not close when "
+                           "the helper clicked its Cool button twice. Close it in the game"
+                           + ("." if after_launch else ", then try again."))
     if st == "dialog":
-        job.fail(step, f"still a dialog after closing {most} notices; frame kept")
+        job.fail(step, f"still a dialog after closing {most} notices; frame kept",
+                 plain=f"The game kept showing messages after the helper closed {most} of them. Close them in the game"
+                       + ("." if after_launch else ", then try again."))
     return png, st, det
 
 

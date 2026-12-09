@@ -714,6 +714,7 @@ span.guide-tag { font: 600 var(--t-xs) / 1 var(--f-label); color: var(--gold-2);
 .is-fail .step-state { color: var(--bad); }
 .is-wait .step-state, .is-wait .step-name { color: var(--bone-3); }
 .step-detail { grid-column: 2 / -1; color: var(--bone-3); overflow-wrap: anywhere; }
+.step-plain { color: var(--bone); }
 /* Harvest now (Apply, Fully automated): the page's one primary action, lit gold from the pit's mouth when it can run */
 .harvest-now { position: relative; background: linear-gradient(180deg, var(--pit-3), var(--pit-1)); border: 1px solid var(--seam-2); border-radius: var(--radius); padding: var(--s5); box-shadow: var(--shadow-1); overflow: hidden; }
 .harvest-now.is-ready { border-color: rgba(233, 184, 75, 0.55); background: radial-gradient(120% 90% at 85% -20%, rgba(233, 184, 75, 0.16), transparent 60%), linear-gradient(180deg, var(--pit-3), var(--pit-1)); }

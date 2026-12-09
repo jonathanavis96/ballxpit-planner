@@ -100,7 +100,8 @@ export interface FixedFrameStatus { available: boolean; on: boolean; fps: number
   held_fps?: number | null }
 export interface HelperFrameRate { fps: number | null; jitter: number | null; double?: number | null; triple?: number | null; source: 'memory' | 'settings' | 'unknown' | string }
 /** `at`: seconds from the job's start to the step's end; `secs`: how long the step took (helper/jobs.py Job._stamp). */
-export interface JobStep { name: string; ok: boolean | null; detail: string; at?: number; secs?: number }
+/** plain: what happened in words a player understands, shown first (the helper's own words, detail, under it) */
+export interface JobStep { name: string; ok: boolean | null; detail: string; plain?: string; at?: number; secs?: number }
 /** One resource in the harvest job's forecast (tools/harvest_sim.forecast: 64 seeded runs). */
 export interface ForecastRange { median: number; p10: number; p90: number }
 export interface Job {

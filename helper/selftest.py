@@ -2009,6 +2009,10 @@ class PauseTests(Base):
             raise PermissionError(13, "Permission denied", "BxpAgent.cs")
         self.game.local_agent = blocked
         self.game.host.mode = "local"  # a player's own PC
+        local = os.path.join(self.tmp, "AppData", "Local")
+        patch = unittest.mock.patch.dict(os.environ, {"LOCALAPPDATA": local})
+        patch.start()
+        self.addCleanup(patch.stop)
         job = self.game.start("harvest", lambda job: self.game.on_screen(job, lambda g: None, remote=True), {})
         for _ in range(500):
             j = self.game.job(job.id)
@@ -2016,8 +2020,11 @@ class PauseTests(Base):
                 break
             time.sleep(0.01)
         said = j["result"]["game_reader"]
-        self.assertIn("Your antivirus blocked the helper's game reader: add the folder", said)
-        self.assertIn(os.path.join(os.path.expanduser("~"), "ballxpit-helper"), said)
+        self.assertIn("Your antivirus blocked the helper's game reader: allow ballxpit-helper.exe in it and add the "
+                      "folders", said)
+        # every folder the reader's files may go in (helper/agent.py _agent_places), never all of %TEMP%
+        self.assertIn(os.path.join(os.path.expanduser("~"), "ballxpit-helper") + " and "
+                      + os.path.join(local, "ballxpit-helper") + " to its exceptions", said)
 
     def test_build_menu_is_closed_with_its_x_before_the_esc(self):
         """A player's Buy job (8 December), their frame: the Build menu was open and the step stopped. It is closed with
@@ -2031,6 +2038,52 @@ class PauseTests(Base):
         ev = [e if isinstance(e, str) else tuple(e[:3]) for e in self.fake.events]
         self.assertLess(next(i for i, e in enumerate(ev) if e[:2] == ("step", "click")),
                         ev.index(("step", "key", "ESCAPE")), "no key while the Build menu is open")
+
+    def test_while_you_were_gone_is_closed_and_the_save_goes_on(self):
+        """Job 20261209-132358 (the maintainer's 0.2.91): While You Were Gone was open and the step stopped ("a notice is open
+        ... close it and run this again"). It is closed with its Cool button, as harvest mode does, before any key; the
+        save goes on, and the step says so in plain words first."""
+        self.fake.screen = "away"
+        j = self.apply()
+        self.assertEqual(j["status"], "done", json.dumps(j["steps"], indent=1))
+        self.assertEqual([n["kind"] for n in j["result"]["notices"]], ["away"])
+        ev = [e if isinstance(e, str) else tuple(e[:4]) for e in self.fake.events]
+        clicks = [i for i, e in enumerate(ev) if e[:2] == ("step", "click")]
+        self.assertEqual(ev[clicks[0]][2:4], tuple(FakeHost.COOLS["away"]), "its Cool button first")
+        self.assertLess(clicks[0], next(i for i, e in enumerate(ev) if e[:3] == ("step", "key", "ESCAPE")),
+                        "no key while the notice is open")
+        step = j["steps"][0]
+        self.assertEqual(step["name"], "save through the pause menu")
+        self.assertEqual(step["plain"], "The game saved, after the helper closed a While You Were Gone message.")
+        self.assertIn("The game showed a While You Were Gone message; the helper closed it and carried on",
+                      "\n".join(j["log"]))
+
+    def test_a_dialog_it_does_not_know_stops_unclicked_in_plain_words(self):
+        self.fake.screen = "unknown"
+        j = self.apply()
+        self.assertEqual((j["status"], self.failed_at(j)), ("failed", "save through the pause menu"))
+        self.assertTrue(j["steps"][-1]["plain"].startswith("A message the helper does not know was open in the game"))
+        self.assertEqual(self.keys(), [])
+        self.assertEqual([e for e in self.fake.events if isinstance(e, tuple) and e[:2] == ("step", "click")], [])
+        self.assert_untouched()
+
+    def test_every_stop_of_the_step_has_plain_words_first(self):
+        """9 Dec: every failure's first line in words a player understands, the detail below it. Each
+        job.fail of the pause step (and of the notices it closes) carries plain words."""
+        import ast
+        import inspect
+        from . import harvest
+        for mod, funcs in ((self.pause, None), (harvest, ("close_notices",))):
+            tree = ast.parse(inspect.getsource(mod))
+            for fn in ast.walk(tree):
+                if not isinstance(fn, ast.FunctionDef) or (funcs and fn.name not in funcs):
+                    continue
+                for c in ast.walk(fn):
+                    if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) and c.func.attr == "fail" \
+                            and isinstance(c.func.value, ast.Name) and c.func.value.id == "job":
+                        plain = [k for k in c.keywords if k.arg == "plain"]
+                        starred = any(isinstance(a, ast.Starred) for a in c.args)   # (words, plain) from _player_stop
+                        self.assertTrue(plain or starred, f"{mod.__name__}.{fn.name} line {c.lineno}: no plain words")
 
     def test_build_menu_that_stays_open_stops(self):
         self.fake.screen, self.fake.build_stuck = "build", True

@@ -283,17 +283,23 @@ class Job:
         self._last_at = at
         return round(at, 2), round(secs, 2)
 
-    def ok(self, name, detail=""):
+    # plain: what happened in words a player understands (9 Dec: "every failure's first line in plain words, the
+    # technical detail below it"). The site shows it first, the detail under it; the log line starts with it.
+    def _step(self, name, ok, detail, plain):
         with self.lock:
             at, secs = self._stamp()
-            self.steps.append({"name": name, "ok": True, "detail": detail, "at": at, "secs": secs})
-        self.log(f"ok   {name} ({secs:.1f} s): {detail}")
+            st = {"name": name, "ok": ok, "detail": detail, "at": at, "secs": secs}
+            if plain:
+                st["plain"] = plain
+            self.steps.append(st)
+        said = f"{plain} [{detail}]" if plain else detail
+        self.log(f"{'ok  ' if ok else 'FAIL'} {name} ({secs:.1f} s): {said}")
 
-    def fail(self, name, detail):
-        with self.lock:
-            at, secs = self._stamp()
-            self.steps.append({"name": name, "ok": False, "detail": detail, "at": at, "secs": secs})
-        self.log(f"FAIL {name} ({secs:.1f} s): {detail}")
+    def ok(self, name, detail="", plain=None):
+        self._step(name, True, detail, plain)
+
+    def fail(self, name, detail, plain=None):
+        self._step(name, False, detail, plain)
         raise Refused(f"{name}: {detail}")
 
     def timings(self):
@@ -427,11 +433,19 @@ def buy_steps_json(steps):
 
 def reader_blocked(error):
     """What the player is told when the screen agent (the game reader, C# built by PowerShell) cannot start: seen with
-    an antivirus blocking its files (a player, 8 December). The folder is the player's own, in full."""
-    folder = os.path.join(os.path.expanduser("~"), "ballxpit-helper")
+    an antivirus blocking its files (a player, 8 December). The folders are the player's own, in full.
+    The helper writes the reader's files to the first folder that takes them (helper/agent.py _agent_places): its own
+    folder, then %LOCALAPPDATA%'s, then a fresh one under %TEMP% (never named: a player is not told to exclude all of
+    %TEMP%). Both named folders, and the program, so an exception for one of them is enough."""
+    folders = [os.path.join(os.path.expanduser("~"), "ballxpit-helper")]
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        folders.append(os.path.join(local, "ballxpit-helper"))
     what = ("Your antivirus blocked the helper's game reader" if isinstance(error, PermissionError)
             else "The helper's game reader did not start (your antivirus may have blocked it)")
-    return f"{what}: add the folder {folder} to its exceptions, restart the helper"
+    where = " and ".join(folders)
+    return (f"{what}: allow ballxpit-helper.exe in it and add the folder{'s' if len(folders) > 1 else ''} {where} to its "
+            "exceptions, then restart the helper")
 
 
 def _local_agent():

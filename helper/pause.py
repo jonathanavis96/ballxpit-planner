@@ -33,6 +33,7 @@ import sys
 import time
 
 from .config import ROOT
+from .host import HostError
 
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 import paths  # noqa: E402  (tools/paths.py)
@@ -324,7 +325,9 @@ def close_build_menu(game, job, step, png, keep=_keep):
         keep(job, "build-closed", now)
     if st != "town" or not _lit(now):
         job.fail(step, f"the Build menu did not close to the town (the screen reads {st!r}); no key pressed. Close it "
-                       "in the game (its X) and try again. Frame build-closed kept")
+                       "in the game (its X) and try again. Frame build-closed kept",
+                 plain="The game's Build menu was open and did not close when the helper clicked its X. Nothing was "
+                       "changed. Close it in the game, then try again.")
     return now
 
 
@@ -446,18 +449,24 @@ def to_main_menu(game, job, step, keep=_keep):
     if hconfig.FROZEN and (cfg is None or missing_extras()):
         job.fail(step, "the game is running, and this ballxpit-helper.exe cannot save it through its pause menu (it "
                        "was built without the screen reading): save it yourself (Esc -> Return to Main Menu -> Yes) "
-                       "and close the game, then try again. Nothing pressed, the game not closed")
+                       "and close the game, then try again. Nothing pressed, the game not closed",
+                 plain="This copy of the helper cannot save a game that is running. Nothing was changed. Save and close "
+                       "the game yourself (Esc, Return to Main Menu, Yes), then try again.")
         return None
     if cfg is None:
         job.fail(step, "the pause-menu templates are missing (data/ref/pause_menu.json and pause_*.png; python3 -m "
-                       "helper.pause cut): the game is not closed, since closing it without its own save loses changes")
+                       "helper.pause cut): the game is not closed, since closing it without its own save loses changes",
+                 plain="The helper is missing files it needs to save a game that is running. Nothing was changed. Save "
+                       "and close the game yourself (Esc, Return to Main Menu, Yes), then try again.")
         return None
     missing = missing_extras()
     if missing:
         job.fail(step, f"the game is running, and saving it through its pause menu reads the screen, which needs "
                        f"{', '.join(missing)} (not installed). Install them ({INSTALL}; start-helper.bat offers to), or "
                        "save it yourself (Esc -> Return to Main Menu -> Yes) and close the game, then try again. "
-                       "Nothing pressed, the game not closed")
+                       "Nothing pressed, the game not closed",
+                 plain="The helper is missing parts it needs to save a game that is running. Nothing was changed. Save "
+                       "and close the game yourself (Esc, Return to Main Menu, Yes), then try again.")
         return None
     if not cfg.get("verified_live", True):
         job.log("NOTE: the pause-menu templates come from a screenshot and are not yet checked on a live capture "
@@ -470,19 +479,117 @@ def to_main_menu(game, job, step, keep=_keep):
     # town; while a level is being entered (kEnteringLvl) it completes the entry and starts the battle (job
     # 20261203-195738: an Esc on a screen nobody looked at, then "Layer 7, The Heavenly Gates"). So a key is pressed only
     # on a screen this step knows: the town, harvest mode, or the pause screens themselves.
-    r = None
     try:
-        import harvest_aim as ha
+        import harvest_aim  # noqa: F401  (the screen reading below)
         look = h.desktop_steps([["move", *game_park(), 100],  # nothing under the cursor to take the Esc
                                 ["shot", "pause-before", "jpg"]])["shots"].get("pause-before")
     except Exception as e:  # no look: the step cannot tell where an Esc would land
-        job.fail(step, f"no look at the screen before the Esc ({type(e).__name__}: {e}); no key pressed")
+        job.fail(step, f"no look at the screen before the Esc ({type(e).__name__}: {e}); no key pressed",
+                 plain="The helper could not see the game's screen, so it pressed nothing. Nothing was changed. Make "
+                       "sure the game is open and in front, then try again.")
         return None
     if keep and look:
         keep(job, "pause-before", look)
     known = classify(look, cfg)[0] if look else None
     if known == "menu":  # idle on its main menu (3 Dec 18:18): it saved on the way there
         return _at_main_menu(game, job, step, None, None, "no key pressed")
+    guarded = _arm_guard(game, job)
+    try:
+        return _through_the_menu(game, job, step, keep, cfg, look, known, before, fast, esc, guarded)
+    except HostError as e:
+        stop = _player_stop(e) if guarded else None   # an auto-harvest's own guard: its stop goes up as ever (it says
+        if stop:                                       # it itself: harvests.log, "he is there")
+            job.fail(step, *stop)
+        raise
+    finally:
+        if guarded:
+            try:
+                h.call("guard", on=False)
+            except Exception as e:
+                job.log(f"input guard not disarmed: {e}")
+
+
+def _arm_guard(game, job):
+    """The agent's input guard for the clicks and keys of this step (helper/agent/BxpAgent.cs "guard"): from here on any
+    input that is not the agent's own (the mouse, the keyboard, a controller, Mouse Without Borders), or another window in
+    front of the game, stops the step before its next key or click. Without it a click on a player's own PC goes where
+    the cursor is when it presses: a player who moved the mouse while the pause menu showed (job 20261208-211100: Settings
+    lit by the cursor in the first look after the Esc, though the agent had parked it far off the menu; most likely the
+    player's mouse, a keyboard or controller selection would light it too) got a click somewhere else, the menu stayed,
+    and the game lost the front. The look before the Esc came first, so the agent's one bring-to-front for a job the player
+    started (BxpAgent.RaiseOnce, which the guard holds back) has had its turn. Returns whether this step armed it (an
+    auto-harvest keeps its own for the whole job, host.guard_armed). A host without the agent has no guard: False."""
+    h = game.host
+    if not getattr(h, "agent", False) or getattr(h, "guard_armed", False):
+        return False
+    try:
+        h.call("guard", on=True)
+    except Exception as e:  # never a reason to stop: the step goes on as before, unguarded
+        job.log(f"pause menu: input guard not armed ({type(e).__name__}: {e}); going on without it")
+        try:  # an answer lost after the agent armed it: never left on for the rest of the job (its Focus refuses then)
+            h.call("guard", on=False)
+        except Exception:
+            pass
+        return False
+    return True
+
+
+def _player_stop(e):
+    """(the step's words, its plain words) for a stop by the agent's input guard, or None for any other error. The agent's own words stay in
+    them (end_check's PLAYER_STOPS: a job stopped for the player gets no Esc at its end)."""
+    said = str(e)
+    if "UserActive" in said:
+        return (("someone used the mouse, keyboard or a controller on the game PC while the helper was saving the game "
+                f"through its pause menu, so it stopped before its next key or click ({said}). Nothing was changed; the "
+                "game may show its pause menu. Leave the mouse and keyboard alone until the job ends, then try again"),
+                "The mouse or keyboard was used while the helper was saving your game, so it stopped. Nothing was "
+                "changed. Leave the mouse and keyboard alone until it finishes, then try again.")
+    if "GameNotFront" in said:
+        return (("another window came in front of the game while the helper was saving the game through its pause menu, "
+                f"so it stopped before its next key or click ({said}). Nothing was changed; the game may show its pause "
+                "menu. Click on the game, then try again"),
+                "Another window came in front of the game while the helper was saving it, so it stopped. Nothing was "
+                "changed. Click on the game, then try again.")
+    return None
+
+
+def _close_notices(game, job, step, look):
+    """A notice in front of the town before the Esc (job 20261209-132358: While You Were Gone; 9 Dec: "close it
+    and carry on, never stop for it"): each closed with its Cool button, as harvest mode has done since 0.2.52
+    (harvest.close_notices: a dialog it does not know, or one that will not close, still stops the step, with nothing
+    clicked on the first). Returns the frame after and its screen."""
+    import harvest_aim as ha
+    from . import harvest
+    st, det = ha.screen_state(look)
+    seen = len(job.result.get("notices", []))
+    png, st, det = harvest.close_notices(game, job, look, st, det, harvest.options({}), step)
+    for n in job.result.get("notices", [])[seen:]:
+        name = NOTICE_WORDS.get(n["kind"], "game")
+        job.log(f"The game showed {_a(name)} message; the helper closed it and carried on")
+        job.pause_closed = getattr(job, "pause_closed", []) + [name]
+    return png, (st if png else "unknown")
+
+
+NOTICE_WORDS = {"away": "While You Were Gone", "unlock": "new character", "summary": "harvest summary"}  # a player's words
+
+
+def _a(name):
+    return f"an {name}" if name[:1].lower() in "aeiou" else f"a {name}"
+
+
+def _closed_words(job):
+    """", after the helper closed a While You Were Gone message" for the step's plain words, or ""."""
+    names = getattr(job, "pause_closed", [])
+    if not names:
+        return ""
+    return ", after the helper closed " + " and ".join(f"{_a(n)} message" for n in names)
+
+
+def _through_the_menu(game, job, step, keep, cfg, look, known, before, fast, esc, guarded):
+    """to_main_menu from its look on: Esc, the pause screens clicked through to the main menu, the save waited for."""
+    h = game.host
+    import harvest_aim as ha
+    r = None
     if known in ("pause", "confirm"):  # already paused: an Esc would close the menu; carry on from here
         job.log(f"pause menu: the {known} screen is already showing; no Esc")
         r = {"shots": {"pause0": look}}
@@ -505,16 +612,19 @@ def to_main_menu(game, job, step, keep=_keep):
                 keep(job, "pause-town", town)
             if st1 != "town":
                 job.fail(step, f"Esc in harvest mode did not lead back to the town (the screen reads {st1!r}); no "
-                               "further key pressed. Frames pause-before and pause-town kept")
+                               "further key pressed. Frames pause-before and pause-town kept",
+                         plain="The game did not leave harvest mode when the helper pressed Esc. Nothing was changed. "
+                               "Go back to your town in the game, then try again.")
                 return None
-        elif st0 == "dialog":
-            job.fail(step, "a notice is open in the game (a dialog with a Cool button, e.g. While You Were Gone): close "
-                           "it and run this again; no key pressed. Frame pause-before kept")
-            return None
-        elif st0 != "town":
+            st0 = st1
+        if st0 == "dialog":  # While You Were Gone, a character unlock: closed with its Cool button, as harvest mode does
+            look, st0 = _close_notices(game, job, step, look)
+        if st0 != "town":
             job.fail(step, f"the game shows a screen this step does not know (it reads {st0!r}: not the town, harvest "
                            "mode, the pause menu or the main menu); no key pressed, since an Esc there can start a "
-                           "level (it completes a level entry). Frame pause-before kept")
+                           "level (it completes a level entry). Frame pause-before kept",
+                     plain="The game showed a screen the helper does not know, so it pressed nothing. Nothing was "
+                           "changed. Go back to your town in the game, then try again.")
             return None
     # every look here is JPEG (helper/agent/BxpAgent.cs Jpg: 25 ms and 1 MB against 0.35 s and 8 MB for a PNG); the
     # templates score it within 0.005 NCC of the PNG (3 Dec, the pause, confirm and main-menu frames of three jobs)
@@ -541,8 +651,13 @@ def to_main_menu(game, job, step, keep=_keep):
         if keep:
             keep(job, f"pause{i}", png)
         if fast and st is not None and st == last:
+            why = ("the game was in front and nobody had used the PC when it clicked"
+                   if guarded or getattr(h, "guard_armed", False) else
+                   "was the mouse moved, or another window in front?")
             job.fail(step, f"the {st} screen is still showing {SETTLE_S:.0f} s after its click: the click did not take "
-                           f"(Mouse Without Borders?); not clicked again. Frame pause{i} kept")
+                           f"({why}); not clicked again. Frame pause{i} kept",
+                     plain="The game did not react to the helper's click in its pause menu. Nothing was changed. Close "
+                           "the pause menu in the game, then try again.")
         seen.append(st)
         if st == "menu" and last is None:  # the main menu before any click: the game was idle there (the look before the
             # Esc did not show it, e.g. mid-fade); the Esc on the main menu changes nothing
@@ -552,19 +667,27 @@ def to_main_menu(game, job, step, keep=_keep):
         if st is None and twice and _still_town(png, cfg):
             job.fail(step, "the game did not open its pause menu: it still shows the town after Esc, pressed twice. "
                            "Nothing was clicked. Click into the game, check that Esc opens its pause menu, close the "
-                           f"menu and try again. Frame pause{i} kept")
+                           f"menu and try again. Frame pause{i} kept",
+                     plain="The game did not open its pause menu when the helper pressed Esc. Nothing was changed. Click "
+                           "into the game and check that Esc opens its pause menu, then try again.")
         if st is None:
             job.fail(step, f"after {' -> '.join(['Esc'] + [s for s in seen[:-1] if s])} the screen is not one the "
-                           f"pause-menu step knows ({scores}); nothing clicked there. Frame pause{i} kept")
+                           f"pause-menu step knows ({scores}); nothing clicked there. Frame pause{i} kept",
+                     plain="After Esc the game showed a screen the helper does not know, so it clicked nothing. Nothing "
+                           "was changed. Close any menu open in the game, then try again.")
         if i == MAX_SCREENS:
-            job.fail(step, f"still not at the main menu after {seen}; stopped")
+            job.fail(step, f"still not at the main menu after {seen}; stopped",
+                     plain="The helper could not get the game to its main menu to save it. Nothing was changed. Close "
+                           "any menu open in the game, then try again.")
         sc = cfg["screens"][str(st)]
         x, y = ha.ui_point(png, sc["click"])
         if sc.get("buttons"):
             found, all_ok = find_buttons(png, cfg, str(st))
             if not all_ok:
                 job.fail(step, f"the {st} screen does not look as recorded: its buttons scored {found} (each needs "
-                               f"{MATCH_MIN}); nothing clicked. Frame pause{i} kept")
+                               f"{MATCH_MIN}); nothing clicked. Frame pause{i} kept",
+                         plain="The game's pause menu did not look as the helper expected, so it clicked nothing. "
+                               "Nothing was changed. Close the menu in the game, then try again.")
             x, y = found[sc["click_button"]]["centre"]
         r = h.desktop_steps([["click", x, y, CLICK_WAIT_MS if fast else 1500], ["move", *game_park(), 100],
                              ["shot", f"pause{i + 1}", "jpg"]])
@@ -580,9 +703,13 @@ def to_main_menu(game, job, step, keep=_keep):
         after = h.sha1(game.save_path())
     if after == before:
         job.fail(step, f"the main menu is showing but meta1.yankai did not change within {timeout} s: the game did "
-                       "not save on the way (nothing written over it)")
+                       "not save on the way (nothing written over it)",
+                 plain="The game went to its main menu but did not save, so the helper stopped without changing "
+                       "anything. Press Continue in the game, then try again.")
+    closed = _closed_words(job)
     job.ok(step, f"Esc -> {' -> '.join(s for s in seen)}; the game wrote meta1.yankai ({before[:10]} -> "
-                 f"{after[:10]}) after {int(time.monotonic() - t0)} s")
+                 f"{after[:10]}) after {int(time.monotonic() - t0)} s",
+           plain=f"The game saved{closed}." if closed else None)
     return game.read_save()
 
 
