@@ -41,7 +41,7 @@ declare module '@ballxpit/engine-wasm' {
     roundsPlan(town: '' | unknown, opts: Record<string, unknown>, jobs: number): import('./core').RoundsPlan;
     roundsNext(req: { relay: { k: number; seed: number; handover?: unknown }[]; opts: { iters?: number } }): { note: string; round2: { k: number; seed: number; start: Record<string, { x: number; y: number; rot: number }>; opts: Record<string, unknown> }[] };
     /** The final pick between the searches' bests (engine-rs keep::pick_json): indices best first, the pick, the near tie. */
-    pickRows(req: { rows: { rank?: [number, number, number]; total: number; nextMean?: number; red?: boolean }[]; byTotal: boolean }): { order: number[]; pick: number | null; tied: number[] };
+    pickRows(req: { rows: { rank?: [number, number, number]; total: number; nextMean?: number; red?: boolean; inside?: number }[]; byTotal: boolean }): { order: number[]; pick: number | null; tied: number[] };
     playOrder(town: unknown, opts: unknown, onProgress?: (done: number, total: number, what: string) => void): J;
     buyNextStart(town: unknown, opts: unknown): BuyNextStepJson;
     buyNextDone(id: number, i: number, done: string): BuyNextStepJson;

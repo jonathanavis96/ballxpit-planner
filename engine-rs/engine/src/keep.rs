@@ -143,18 +143,22 @@ pub struct PickRow {
     pub next_mean: Option<f64>,
     /// The game will not fire its launch (a red aim preview: rules::FirstBounce): no candidate at all.
     pub red: bool,
+    /// ENCLOSED RULE (enclosed.rs): its resource tiles inside the building cluster (the result's `enclosedRule.inside`; 0
+    /// when the row does not say). The pick ranks the fewest first, above everything else (the maintainer's hard rule, 8 Dec; a
+    /// seed that could not be cleared never wins on score over one that was: enclosed2, 9 Dec).
+    pub inside: usize,
 }
 
 /// The sort keys of pick_order (smaller first): build first, unlock first, the value ranked; with `by_total` (planned
 /// buildings) the total instead of the value and no near-tie break. In a near tie at the top (the acceptable rows within
 /// TIE_SHARE of the best value, at least two) the tied rows rank as the best one and then by their next harvests, a tied
 /// row without next harvests by its own value after them (layout.py _pick_rank / next_harvest_scores).
-pub fn pick_keys(rows: &[PickRow], by_total: bool) -> Vec<[f64; 4]> {
-    let mut keys: Vec<[f64; 4]> = rows
+pub fn pick_keys(rows: &[PickRow], by_total: bool) -> Vec<[f64; 5]> {
+    let mut keys: Vec<[f64; 5]> = rows
         .iter()
         .map(|r| match r.rank {
-            Some((u, o, v)) => [u as f64, o as f64, if by_total { -r.total } else { v }, 0.0],
-            None => [0.0, 0.0, -r.total, 0.0],
+            Some((u, o, v)) => [r.inside as f64, u as f64, o as f64, if by_total { -r.total } else { v }, 0.0],
+            None => [r.inside as f64, 0.0, 0.0, -r.total, 0.0],
         })
         .collect();
     if by_total {
@@ -164,23 +168,27 @@ pub fn pick_keys(rows: &[PickRow], by_total: bool) -> Vec<[f64; 4]> {
     if ok.len() < 2 {
         return keys;
     }
-    let top = ok.iter().map(|&i| -keys[i][2]).fold(f64::NEG_INFINITY, f64::max);
-    let tied: Vec<usize> = ok.into_iter().filter(|&i| -keys[i][2] >= top - TIE_SHARE * top.abs()).collect();
+    let top = ok.iter().map(|&i| -keys[i][3]).fold(f64::NEG_INFINITY, f64::max);
+    let tied: Vec<usize> = ok.into_iter().filter(|&i| -keys[i][3] >= top - TIE_SHARE * top.abs()).collect();
     if tied.len() < 2 {
         return keys;
     }
     for i in tied {
         keys[i] = match rows[i].next_mean {
-            Some(nm) if nm.is_finite() => [0.0, 0.0, -top, -nm],
-            _ => [keys[i][0], keys[i][1], keys[i][2], f64::INFINITY],
+            Some(nm) if nm.is_finite() => [rows[i].inside as f64, 0.0, 0.0, -top, -nm],
+            _ => [keys[i][0], keys[i][1], keys[i][2], keys[i][3], f64::INFINITY],
         };
     }
     keys
 }
 
-/// The rows a near tie can take in (acceptable: every build site reached and every unlock finished, assessed, not red).
+/// The rows a near tie can take in (acceptable: every build site reached and every unlock finished, assessed, not red),
+/// of those the ones with the fewest resource tiles inside the cluster (0 whenever a row has none: review of #418, a tie
+/// is still broken when every row keeps the same count).
 fn tied_candidates(rows: &[PickRow]) -> Vec<usize> {
-    (0..rows.len()).filter(|&i| !rows[i].red && matches!(rows[i].rank, Some((0, 0, _)))).collect()
+    let ok: Vec<usize> = (0..rows.len()).filter(|&i| !rows[i].red && matches!(rows[i].rank, Some((0, 0, _)))).collect();
+    let least = ok.iter().map(|&i| rows[i].inside).min().unwrap_or(0);
+    ok.into_iter().filter(|&i| rows[i].inside == least).collect()
 }
 
 /// The rows in the near tie at the top (they need next_mean for the break; fewer than two: no tie). by_total: none.
@@ -216,7 +224,7 @@ pub fn pick_index(rows: &[PickRow], by_total: bool) -> Option<usize> {
 }
 
 impl PickRow {
-    /// From JSON {"rank": [u, o, v] | null, "total": x, "nextMean": x | null, "red": bool} (the page's search reply, the
+    /// From JSON {"rank": [u, o, v] | null, "total": x, "nextMean": x | null, "red": bool, "inside": n} (the page's search reply, the
     /// helper's, `bxp pick`'s rows).
     pub fn from_json(v: &serde_json::Value) -> PickRow {
         let rank = v.get("rank").and_then(|r| r.as_array()).filter(|a| a.len() == 3).map(|a| {
@@ -227,6 +235,7 @@ impl PickRow {
             total: v.get("total").and_then(|x| x.as_f64()).unwrap_or(f64::NEG_INFINITY),
             next_mean: v.get("nextMean").and_then(|x| x.as_f64()),
             red: v.get("red").and_then(|x| x.as_bool()).unwrap_or(false),
+            inside: v.get("inside").and_then(|x| x.as_u64()).unwrap_or(0) as usize,
         }
     }
 }
@@ -245,7 +254,34 @@ mod tests {
     use super::*;
 
     fn r(one: f64, next: Option<f64>, rank0: usize) -> PickRow {
-        PickRow { rank: Some((rank0, 0, -one)), total: one, next_mean: next, red: false }
+        PickRow { rank: Some((rank0, 0, -one)), total: one, next_mean: next, red: false, inside: 0 }
+    }
+
+    /// ENCLOSED RULE (enclosed2, 9 Dec): a row with fewer resource tiles inside the cluster ranks first, above build first,
+    /// the score and the near tie; equal counts rank as before; a row without the count counts 0.
+    #[test]
+    fn fewer_inside_first() {
+        let ins = |one: f64, n: usize| PickRow { inside: n, ..r(one, None, 0) };
+        assert_eq!(pick_index(&[ins(2000.0, 3), ins(1000.0, 0)], false), Some(1));
+        assert_eq!(pick_index(&[ins(2000.0, 3), ins(1000.0, 1), ins(5000.0, 2)], false), Some(1));
+        assert_eq!(pick_index(&[ins(2000.0, 0), ins(1000.0, 0)], false), Some(0));
+        // above build first too, and with planned buildings (by the total)
+        assert_eq!(pick_index(&[PickRow { inside: 0, ..r(1000.0, None, 1) }, ins(9000.0, 1)], false), Some(0));
+        assert_eq!(pick_index(&[ins(9000.0, 1), ins(1000.0, 0)], true), Some(1));
+        // a row with tiles inside is no member of the near tie
+        let mut tied = ins(1000.0, 1);
+        tied.next_mean = Some(99999.0);
+        assert_eq!(pick_index(&[PickRow { next_mean: Some(10.0), ..ins(1001.0, 0) }, tied.clone()], false), Some(0));
+        assert!(near_tie(&[ins(1001.0, 0), tied.clone()], false).is_empty());
+        // every row with the same count: the near tie breaks by the next harvests as before
+        let a = PickRow { next_mean: Some(10.0), ..ins(1001.0, 1) };
+        assert_eq!(pick_index(&[a.clone(), tied.clone()], false), Some(1));
+        assert_eq!(near_tie(&[a.clone(), tied.clone()], false), vec![0, 1]);
+        // and a row with fewer inside still wins over the tie
+        assert_eq!(pick_index(&[a, tied, ins(500.0, 0)], false), Some(2));
+        // from JSON: the count read, a missing count 0
+        let v = serde_json::json!({"rows": [{"rank": [0, 0, -2000.0], "total": 2000.0, "inside": 4}, {"rank": [0, 0, -1000.0], "total": 1000.0}]});
+        assert_eq!(pick_json(&v)["pick"], serde_json::json!(1));
     }
 
     /// web/app/src/engine/nearTie.test.ts, case for case (the page's pick before onecopy).

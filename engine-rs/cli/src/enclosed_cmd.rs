@@ -69,7 +69,7 @@ pub fn cmd_enclosed(args: &[String]) -> i32 {
         let c = enclosed::clear_start(&ctx, &mut l, &b.tiles, &[], &mut |_| true);
         let secs = t.elapsed().as_secs_f64();
         let after = enclosed::inside(&gd, &l, &b.tiles);
-        out["clear"] = json!({"before": c.before, "left": c.left, "harvestersOut": c.out, "moved": c.moved, "turned": c.turned, "fillers": c.fillers,
+        out["clear"] = json!({"before": c.before, "left": c.left, "harvestersOut": c.out, "moved": c.moved, "turned": c.turned, "fillers": c.fillers, "evicted": c.evicted,
                               "nodes": c.nodes, "seconds": secs, "tiles": names(&l, &after), "valid": bxp_engine::geometry::is_valid(&gd, &l, &b.tiles)});
         if !has(args, "--json") {
             println!("{} ({} placements tried, {:.3} s)", c.text(), c.nodes, secs);

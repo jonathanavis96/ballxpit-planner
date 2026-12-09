@@ -55,8 +55,54 @@ use std::time::Instant;
 /// opts frame_dt, a fixed frame time (ScoreCtx.frame_dt). one_run: opts deterministic in the game's f32, and `bxp rescore`.
 pub(crate) fn cmd_caps() -> i32 {
     println!("{}", json!({"protocol": PROTOCOL, "rules": RULES, "multi_seed": true, "strategy_seeds": seed_hook::AVAILABLE, "named_seeds": seed_hook::AVAILABLE, "named_variant": seed_hook::AVAILABLE,
-        "frame_rate": true, "frame_dt": true, "one_run": true, "sim": 2, "zone_seeds": seed_hook::AVAILABLE, "funnel_seeds": seed_hook::AVAILABLE, "topfree_seeds": seed_hook::AVAILABLE, "launch_stock": true, "ruin": true, "path_moves": true, "compact_moves": true, "trade_moves": true, "exit_moves": true, "held_moves": true, "clock_scale": true, "clock_until": true, "bp_until": true,"rescore_red": true, "pocket": true, "lock_wedge": true, "ruin_kinds": bxp_engine::onesearch::ruin_kind_names(), "edge_safe": true, "tick_in_flight": true, "seed_temp": true, "tidy": 1, "preview": 1, "fort_move": true, "web_search": 1, "pick": 1, "one_search": 1, "rounds": 1,
+        "frame_rate": true, "frame_dt": true, "one_run": true, "sim": 2, "zone_seeds": seed_hook::AVAILABLE, "funnel_seeds": seed_hook::AVAILABLE, "topfree_seeds": seed_hook::AVAILABLE, "launch_stock": true, "ruin": true, "path_moves": true, "compact_moves": true, "trade_moves": true, "exit_moves": true, "held_moves": true, "clock_scale": true, "clock_until": true, "bp_until": true,"rescore_red": true, "pocket": true, "lock_wedge": true, "ruin_kinds": bxp_engine::onesearch::ruin_kind_names(), "edge_safe": true, "tick_in_flight": true, "seed_temp": true, "tidy": 1, "preview": 1, "fort_move": true, "web_search": 1, "pick": 1, "place": 1, "one_search": 1, "rounds": 1,
         "plan_tick_phase": bxp_engine::harvest::plan_tick_phase()}));
+    0
+}
+
+/// `bxp place [--request FILE]` (stdin without --request): layout.py's stage 2, the planned buildings that found no room
+/// at the start placed after its search (layout::place_planned: the first free spot that closes no resource tile inside
+/// the building cluster while the enclosed rule is on). {"layout": [buildings], "tiles": [[x, y]], "types": [type],
+/// "idFrom": 2100, "enclosed": bool (default the engine's rule)} -> {"placed": [building or null per type, each placed
+/// one standing when the next is placed], "notes": [lines], "inside": the count after}.
+pub(crate) fn cmd_place(args: &[String]) -> i32 {
+    let text = match super::opt(args, "--request") {
+        Some(p) => std::fs::read_to_string(p).unwrap_or_default(),
+        None => {
+            let mut s = String::new();
+            let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut s);
+            s
+        }
+    };
+    let rq: Value = match serde_json::from_str(&text) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("place: the request is not JSON: {e}");
+            return 2;
+        }
+    };
+    let gd = super::game_data();
+    let mut l = blds_of(&rq["layout"]);
+    let tiles: Tiles = rq["tiles"].as_array().map(|a| a.iter().map(|t| tkey(t[0].as_i64().unwrap(), t[1].as_i64().unwrap())).collect()).unwrap_or_default();
+    let enclosed = rq.get("enclosed").and_then(|v| v.as_bool()).unwrap_or(bxp_engine::enclosed::RULE);
+    let mut nid = rq.get("idFrom").and_then(|v| v.as_i64()).unwrap_or(2100);
+    let mut notes: Vec<String> = Vec::new();
+    let mut placed: Vec<Value> = Vec::new();
+    for t in rq["types"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>()).unwrap_or_default() {
+        if !gd.buildings.contains_key(t) {
+            eprintln!("place: unknown building type {t}");
+            return 2;
+        }
+        match bxp_engine::layout::place_planned(&gd, &l, &tiles, t, nid, enclosed, &mut |m| notes.push(m)) {
+            Some(b) => {
+                placed.push(json!({"id": b.id, "type": b.ty, "x": b.x, "y": b.y, "rot": b.rot, "lvl": b.lvl, "state": b.state, "planned": true}));
+                l.push(b);
+            }
+            None => placed.push(Value::Null),
+        }
+        nid += 1;
+    }
+    println!("{}", json!({"placed": placed, "notes": notes, "inside": bxp_engine::enclosed::count(&gd, &l, &tiles)}));
     0
 }
 
@@ -452,7 +498,7 @@ fn run_seed(gd: &Arc<GameData>, town: &Arc<Town>, rq: &Value, spec: &Value, prog
         "held": r.held,
         "edge_safe": edge_moved,
         "enclosed": {"on": ctx.enclosed, "inside": bxp_engine::enclosed::count(&ctx.gd, &r.layout, &tiles), "rejected": r.enclosed_rejected,
-                     "start": cleared.as_ref().map(|c| json!({"before": c.before, "left": c.left, "harvestersOut": c.out, "moved": c.moved, "turned": c.turned, "fillers": c.fillers, "nodes": c.nodes}))},
+                     "start": cleared.as_ref().map(|c| json!({"before": c.before, "left": c.left, "harvestersOut": c.out, "moved": c.moved, "turned": c.turned, "fillers": c.fillers, "evicted": c.evicted, "nodes": c.nodes}))},
         "reach": {"on": ctx.reach, "bad": bxp_engine::reach::count(&ctx.gd, &r.layout, &tiles, &bxp_engine::reach::marks(&ctx, &r.layout, r.launch.as_ref().unwrap_or(&launch), edge_on)), "rejected": r.reach_rejected,
                    "start": reached.as_ref().map(|f| json!({"before": f.before, "left": f.left, "moved": f.moved.len()}))},
         "ring": {"on": ctx.reach && ctx.ring, "violations": bxp_engine::reach::ring_count(&ctx.gd, &r.layout, &bxp_engine::reach::Marks { ring: true, ..bxp_engine::reach::marks(&ctx, &r.layout, r.launch.as_ref().unwrap_or(&launch), edge_on) }),

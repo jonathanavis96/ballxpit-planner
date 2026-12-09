@@ -23,7 +23,7 @@ import sys
 import tempfile
 import time
 
-from . import APP_ID
+from . import APP_ID, capturegate
 
 GAME_PROCESS = "Balls"
 SAVE_SUBDIR = r"AppData\LocalLow\Kenny Sun\BALL x PIT"
@@ -690,8 +690,9 @@ class LocalHost(NativeFiles, Host):
     def menu_continue(self, opts):
         shot = os.path.join(self.scratch(), "menu.png")
         cfg = dict(opts, shot=self.to_win(shot))
-        out = self.run_desktop_ps(_sub(PS_MENU, cfg=psq(json.dumps(cfg))),
-                                  timeout=opts["menu_timeout"] + opts["gone_timeout"] + 120)
+        with capturegate.copy():   # it watches this PC's screen: never while the panel's proof lets it in
+            out = self.run_desktop_ps(_sub(PS_MENU, cfg=psq(json.dumps(cfg))),
+                                      timeout=opts["menu_timeout"] + opts["gone_timeout"] + 120)
         res = json.loads(out.strip().splitlines()[-1])
         if os.path.exists(shot):
             res["screenshot"] = self.read_file(shot)
@@ -700,7 +701,8 @@ class LocalHost(NativeFiles, Host):
 
     def screenshot(self):
         shot = os.path.join(self.scratch(), "shot.png")
-        self.run_desktop_ps(_sub(PS_SHOT, out=psq(self.to_win(shot))), timeout=60)
+        with capturegate.copy():   # a screen copy on this PC: never while the panel's proof lets it in
+            self.run_desktop_ps(_sub(PS_SHOT, out=psq(self.to_win(shot))), timeout=60)
         data = self.read_file(shot)
         os.remove(shot)
         return data
@@ -715,7 +717,8 @@ class LocalHost(NativeFiles, Host):
         d = os.path.join(self.scratch(), "steps")
         check_steps(steps)
         cfg = {"steps": [[str(v) for v in st] for st in steps], "dir": self.to_win(d)}
-        out = self.run_desktop_ps(_sub(PS_STEPS, cfg=psq(json.dumps(cfg))), timeout=timeout)
+        with capturegate.copy():   # its shots copy this PC's screen: never while the panel's proof lets it in
+            out = self.run_desktop_ps(_sub(PS_STEPS, cfg=psq(json.dumps(cfg))), timeout=timeout)
         return self._steps_result(out, lambda n: self.read_file(os.path.join(d, n + ".png")),
                                   lambda: shutil.rmtree(d, ignore_errors=True))
 

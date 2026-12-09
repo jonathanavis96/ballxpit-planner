@@ -18,7 +18,15 @@
 //!    the block's cells are covered deepest first (farthest from the field), each by a building of the block in any of
 //!    its quarter turns, the building nearest that spot first and its own spot before any other; a cell that nothing
 //!    fits is filled by a one-cell building (a trophy) while there are any; what the buildings do not cover is the
-//!    block's border on the field. The search backtracks when a cell cannot be covered, within a node budget.
+//!    block's border on the field. The search backtracks when a cell cannot be covered, within a node budget. A resource
+//!    tile of more than one cell closed in by the block (the early game's Forest and Wheat Field, 2x2) is lifted out like
+//!    the buildings and put back after the packing at the nearest spot with a cell on the field (enclosed2, 9 Dec).
+//! 3. evict, the last resort: a tile still inside after the packing (a block no packing was found for) goes out to the
+//!    nearest empty spot with a cell on the field; it leaves an empty pocket behind, which the rule allows.
+//!
+//! THE PICK between a search's seeds ranks the fewest tiles inside first (keep::PickRow.inside), above build first and the
+//! score; and the planned buildings placed after the search take the first free spot that closes none in
+//! (layout::place_planned, also layout.py's stage 2 through `bxp place`).
 //!
 //! v075faults (8 Dec, notes/search-tidy.md): his 13:37 pick had 27 one-cell holes in its block of 54 big buildings (16
 //! slabs, 4 wheat, 1 tree, 6 trophies); a scratch CP-SAT packing closed them all, and with four harvesters out in the
@@ -689,6 +697,12 @@ fn pack_block(gd: &GameData, l: &mut Vec<Bld>, tiles: &Tiles, pin: &[bool], skip
         .collect();
     let trophies: Vec<usize> = (0..l.len()).filter(|&i| spare_one[i]).collect();
     let lifted = |i: usize| is_piece[i] || spare_one[i];
+    // MANY-CELLED RESOURCE TILES IN THE BLOCK (enclosed2, 9 Dec: the early game's Forest and Wheat Field, 2x2): lifted out
+    // like the pieces, their cells packed with the rest of the block, and put back after the packing at the nearest spot
+    // with a cell on the field (its own spot when that is left open on the field), one-cell tiles in the way taken in hand
+    let big_res: Vec<bool> = (0..l.len())
+        .map(|i| res[i] && ncell[i] > 1 && !pin[i] && region.iter().any(|&c| owner[c] == i as i32))
+        .collect();
     let mut wall = vec![false; n];
     let mut keep_open = vec![false; n];
     for c in 0..n {
@@ -698,18 +712,18 @@ fn pack_block(gd: &GameData, l: &mut Vec<Bld>, tiles: &Tiles, pin: &[bool], skip
         } else if o >= 0 {
             let i = o as usize;
             if res[i] {
-                keep_open[c] = pin[i] || ncell[i] > 1;
+                keep_open[c] = pin[i] || (ncell[i] > 1 && !big_res[i]);
             } else if !lifted(i) {
                 wall[c] = true;
             }
         }
     }
     let debug = std::env::var("BXP_ENC_DEBUG").is_ok();
-    // a closed-in resource tile that cannot be moved out (a pinned one, or one of more than one cell): no packing of
-    // this block opens it, so none is searched for
+    // a closed-in resource tile that cannot be moved out (a pinned one): no packing of this block opens it, so none is
+    // searched for
     if region.iter().any(|&c| keep_open[c]) {
         if debug {
-            eprintln!("pack: block of {} cells closing in {worst} resource cells: a pinned or many-celled resource tile is closed in, not packed", region.len());
+            eprintln!("pack: block of {} cells closing in {worst} resource cells: a pinned resource tile is closed in, not packed", region.len());
         }
         return None;
     }
@@ -883,7 +897,7 @@ fn pack_block(gd: &GameData, l: &mut Vec<Bld>, tiles: &Tiles, pin: &[bool], skip
     // one-cell building are in hand
     let mut occ = vec![-1i32; n];
     for (i, b) in out.iter().enumerate() {
-        if ncell[i] == 1 && (res[i] || lifted(i)) && !pin[i] {
+        if (ncell[i] == 1 && (res[i] || lifted(i)) && !pin[i]) || big_res[i] {
             continue;
         }
         for (a, c) in &gd.footprint(&b.ty, b.rot).cells {
@@ -983,10 +997,66 @@ fn pack_block(gd: &GameData, l: &mut Vec<Bld>, tiles: &Tiles, pin: &[bool], skip
     }
     // the tiles in hand: the nearest free cell each
     // (a free cell of the field: one another block closes in would close the tile in)
-    in_hand.sort_unstable();
     field.open = open_of(&occ);
     let fid = field.label();
     let on_field: Vec<bool> = (0..n).map(|c| field.comp[c] == fid && fid >= 0).collect();
+    // the lifted many-celled tiles first (the most cells first): the nearest spot of free cells or one-cell tiles (taken in
+    // hand) with a cell on the field, a turn and each tile in the way costing a little (a tile's cells are open whatever
+    // stands on them, so the field stays as it is)
+    let mut bigs: Vec<usize> = (0..out.len()).filter(|&i| big_res[i]).collect();
+    bigs.sort_by_key(|&i| (std::cmp::Reverse(ncell[i]), l[i].id));
+    for t in bigs {
+        let mut best: Option<(i64, i64, i64, i64)> = None; // (cost, x, y, rot)
+        for &rot in &gd.def(&out[t].ty).distinct {
+            let fp = gd.footprint(&out[t].ty, rot);
+            for y in land.y0..land.y0 + land.h {
+                'spot: for x in land.x0..land.x0 + land.w {
+                    let (mut displaced, mut on) = (0i64, false);
+                    for (a, b) in &fp.cells {
+                        let Some(k) = land.ix(x + a, y + b).filter(|&k| land.owned[k]) else { continue 'spot };
+                        if occ[k] >= 0 {
+                            let o = occ[k] as usize;
+                            if !(ncell[o] == 1 && res[o] && !pin[o]) {
+                                continue 'spot;
+                            }
+                            displaced += 1;
+                        }
+                        on |= on_field[k];
+                    }
+                    if !on {
+                        continue;
+                    }
+                    let cost = (x - l[t].x).abs() + (y - l[t].y).abs() + (gd.footprint(&out[t].ty, rot).cells != gd.footprint(&l[t].ty, l[t].rot).cells) as i64 + 3 * displaced;
+                    if best.is_none_or(|b| (cost, x, y, rot) < b) {
+                        best = Some((cost, x, y, rot));
+                    }
+                }
+            }
+        }
+        let (_, x, y, rot) = best?;
+        for (a, b) in &gd.footprint(&out[t].ty, rot).cells {
+            let k = land.ix(x + a, y + b).unwrap();
+            if occ[k] >= 0 {
+                in_hand.push(occ[k] as usize);
+            }
+            occ[k] = t as i32;
+        }
+        // (a turn that gives the same cells, as a square tile's, is no turn)
+        let cells_at = |r: i64| {
+            let mut c = gd.footprint(&out[t].ty, r).cells.clone();
+            c.sort_unstable();
+            c
+        };
+        let turn = cells_at(rot) != cells_at(out[t].rot);
+        if (out[t].x, out[t].y) != (x, y) || turn {
+            moved += 1;
+            turned += turn as usize;
+        }
+        out[t].x = x;
+        out[t].y = y;
+        out[t].rot = rot;
+    }
+    in_hand.sort_unstable();
     for t in in_hand {
         let c = (0..n).filter(|&c| land.owned[c] && occ[c] < 0).min_by_key(|&c| (!on_field[c], dist(t, c), c))?;
         put(&mut out, &mut occ, t, c);
@@ -1181,6 +1251,78 @@ pub fn harvesters_out(gd: &GameData, l: &mut [Bld], tiles: &Tiles, roles: &Roles
     moved
 }
 
+// ---------------------------------------------------------------- the last resort: tiles out into the field
+
+/// evict: how many spots (nearest first) one tile tries, each through the caller's check.
+pub const EVICT_TRIES: usize = 4;
+
+/// THE LAST RESORT (enclosed2, 9 Dec): every resource tile still inside the cluster after the packing (a block no packing
+/// was found for, a zoned start whose buildings cut the field in two and leave tiles in the smaller part) goes out to the
+/// nearest spot of empty cells with a cell on the field, the most cells first. A tile's cells are open whatever stands on
+/// them, so the field does not change: what it leaves behind is an empty pocket, which the rule allows (only resource
+/// tiles count) and the search may fill. `pin`: never moved. `ok`: the caller's check after each tile (a legal launch
+/// stays legal, the wedge lock holds); a tile whose EVICT_TRIES nearest spots all fail it stays. Returns how many moved.
+pub fn evict(gd: &GameData, l: &mut [Bld], tiles: &Tiles, pin: &[bool], ok: &mut dyn FnMut(&[Bld]) -> bool) -> usize {
+    let mut field = Field::new(tiles);
+    let land = field.land.clone();
+    let n = land.len();
+    let ins = field.inside(gd, l);
+    if ins.is_empty() {
+        return 0;
+    }
+    let res = res_of(gd, l);
+    let mut owner = field.owner_of(gd, l);
+    for c in 0..n {
+        let o = owner[c];
+        field.open[c] = land.owned[c] && (o < 0 || res[o as usize]);
+    }
+    let f = field.label();
+    let on_field: Vec<bool> = (0..n).map(|c| f >= 0 && field.comp[c] == f).collect();
+    let ncell = |b: &Bld| gd.footprint(&b.ty, b.rot).cells.len();
+    let mut todo: Vec<usize> = ins.into_iter().filter(|&i| !pin[i]).collect();
+    todo.sort_by_key(|&i| (std::cmp::Reverse(ncell(&l[i])), l[i].id));
+    let mut moved = 0usize;
+    for t in todo {
+        let mut spots: Vec<(i64, i64, i64, i64)> = Vec::new(); // (distance, x, y, rot)
+        for &rot in &gd.def(&l[t].ty).distinct {
+            let fp = gd.footprint(&l[t].ty, rot);
+            for y in land.y0..land.y0 + land.h {
+                'spot: for x in land.x0..land.x0 + land.w {
+                    let mut on = false;
+                    for (a, b) in &fp.cells {
+                        let Some(k) = land.ix(x + a, y + b).filter(|&k| land.owned[k] && owner[k] < 0) else { continue 'spot };
+                        on |= on_field[k];
+                    }
+                    if on {
+                        spots.push(((x - l[t].x).abs() + (y - l[t].y).abs() + (rot.rem_euclid(4) != l[t].rot.rem_euclid(4)) as i64, x, y, rot));
+                    }
+                }
+            }
+        }
+        spots.sort_unstable();
+        let was = l[t].clone();
+        for &(_, x, y, rot) in spots.iter().take(EVICT_TRIES) {
+            l[t].x = x;
+            l[t].y = y;
+            l[t].rot = rot;
+            if is_valid(gd, l, tiles) && ok(l) {
+                for (a, b) in &gd.footprint(&was.ty, was.rot).cells {
+                    if let Some(k) = land.ix(was.x + a, was.y + b) {
+                        owner[k] = -1;
+                    }
+                }
+                for (a, b) in &gd.footprint(&l[t].ty, rot).cells {
+                    owner[land.ix(x + a, y + b).unwrap()] = t as i32;
+                }
+                moved += 1;
+                break;
+            }
+            l[t] = was.clone();
+        }
+    }
+    moved
+}
+
 // ---------------------------------------------------------------- the start
 
 /// What clear_start did to a start.
@@ -1195,6 +1337,8 @@ pub struct Cleared {
     pub moved: usize,
     pub turned: usize,
     pub fillers: usize,
+    /// resource tiles the last resort (evict) put out into the field
+    pub evicted: usize,
     /// the packer's placements tried
     pub nodes: u64,
 }
@@ -1202,8 +1346,9 @@ pub struct Cleared {
 impl Cleared {
     pub fn text(&self) -> String {
         format!(
-            "no resource tile inside the cluster: {} at the start, {} left; {} harvester(s) moved out into the field, the block packed again ({} buildings moved, {} of them turned, {} one-cell building(s) into holes)",
-            self.before, self.left, self.out, self.moved, self.turned, self.fillers
+            "no resource tile inside the cluster: {} at the start, {} left; {} harvester(s) moved out into the field, the block packed again ({} buildings moved, {} of them turned, {} one-cell building(s) into holes){}",
+            self.before, self.left, self.out, self.moved, self.turned, self.fillers,
+            if self.evicted > 0 { format!("; {} resource tile(s) put out into the field", self.evicted) } else { String::new() }
         )
     }
 }
@@ -1286,6 +1431,20 @@ pub fn clear_start(ctx: &ScoreCtx, l: &mut Vec<Bld>, tiles: &Tiles, keep: &[usiz
             }
         }
     }
+    // THE LAST RESORT, once no attempt cleared the start (review of #418: inside the attempts it stopped the later ones,
+    // which might pack the block with no tile moved): what is still inside the best result (or the start as it is) goes
+    // out into the field, each tile through the caller's check; skipped when that result fails the check already
+    if best.as_ref().is_none_or(|b| b.1.left > 0) {
+        let (mut l2, mut c) = best.clone().unwrap_or_else(|| (l.clone(), Cleared { before, left: before, ..Default::default() }));
+        if is_valid(gd, &l2, tiles) && ok(&l2) {
+            let pin = pins(&l2, &roles, keep, 2, &none);
+            c.evicted = evict(gd, &mut l2, tiles, &pin, ok);
+            c.left = count(gd, &l2, tiles);
+            if c.evicted > 0 && c.left < best.as_ref().map_or(before, |b| b.1.left) && is_valid(gd, &l2, tiles) && ok(&l2) {
+                best = Some((l2, c));
+            }
+        }
+    }
     match best {
         Some((l2, c)) => {
             *l = l2;
@@ -1307,11 +1466,11 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
-    /// (the save, whether the start can be cleared: the two early towns have resource tiles of more than one cell closed
-    /// in, which the packer does not move)
+    /// (the save, whether the start can be cleared: every one since enclosed2, 9 Dec; the two early towns have Forests and
+    /// Wheat Fields (2x2) closed in, which the packer lifts out and puts back on the field)
     const SAVES: [(&str, bool); 5] = [
-        ("data/fixtures/save-3dec-0230.json", false),
-        ("data/fixtures/save-3dec-1448.json", false),
+        ("data/fixtures/save-3dec-0230.json", true),
+        ("data/fixtures/save-3dec-1448.json", true),
         ("data/fixtures/save-3dec-2129.json", true),
         ("data/fixtures/pro/apo-zarcos.json", true),
         ("data/fixtures/harvests/n-20261208-0457/before.json", true),
@@ -1450,5 +1609,60 @@ mod tests {
             assert_eq!((cn.left, cn.moved, cn.out), (before, 0, 0), "{save}");
         }
         assert!(cleared_any > 0, "no fixture had a resource tile inside its cluster (the test proves little)");
+    }
+
+    /// enclosed2 (9 Dec): the zoned starts of the early towns, whose Forests and Wheat Fields the zones close in (his 3 Dec
+    /// evening town's kept 28 to 69 before), all clear to 0, valid, with the same buildings.
+    #[test]
+    fn zoned_starts_of_early_towns_clear() {
+        for save in ["data/fixtures/save-3dec-0230.json", "data/fixtures/save-3dec-2129.json"] {
+            let Some((ctx, st)) = setup(save) else { return };
+            let gd = &*ctx.gd;
+            let mut tried = 0;
+            for v in 0..8 {
+                let Some((mut l, _, _)) = crate::zones::zone_start(&ctx, &st.start, &st.tiles, &ctx.launch, v) else { continue };
+                let before = count(gd, &l, &st.tiles);
+                let z = l.clone();
+                let c = clear_start(&ctx, &mut l, &st.tiles, &[], &mut |_| true);
+                eprintln!("{save} zone {v}: {}", c.text());
+                assert_eq!(c.left, 0, "{save} zone {v}: {} of {before} left inside", c.left);
+                assert!(is_valid(gd, &l, &st.tiles), "{save} zone {v}: an invalid layout");
+                assert!(l.iter().zip(z.iter()).all(|(a, b)| a.id == b.id && a.ty == b.ty), "{save} zone {v}: the buildings changed");
+                tried += (before > 0) as usize;
+            }
+            assert!(tried > 0, "{save}: no zoned start had a tile inside (the test proves little)");
+        }
+    }
+
+    /// The last resort (evict): a tile left inside goes to the nearest empty spot with a cell on the field; the field does
+    /// not change, a pinned tile stays, a check that refuses every spot leaves the tile where it was.
+    #[test]
+    fn evict_puts_tiles_out_on_the_field() {
+        let Some((ctx, st)) = setup("data/fixtures/save-3dec-1448.json") else { return };
+        let gd = &*ctx.gd;
+        let (l0, tiles) = (&st.start, &st.tiles);
+        let ins = inside(gd, l0, tiles);
+        assert!(!ins.is_empty());
+        let none = vec![false; l0.len()];
+        let mut l = l0.clone();
+        let n = evict(gd, &mut l, tiles, &none, &mut |_| true);
+        assert!(n > 0 && is_valid(gd, &l, tiles));
+        let left = count(gd, &l, tiles);
+        assert!(left < ins.len(), "{} -> {left}", ins.len());
+        // only the tiles that were inside moved
+        for i in 0..l.len() {
+            if l[i] != l0[i] {
+                assert!(ins.contains(&i), "#{} moved but was not inside", l0[i].id);
+            }
+        }
+        // pinned: none moves
+        let mut lp = l0.clone();
+        let pin: Vec<bool> = (0..l0.len()).map(|i| ins.contains(&i)).collect();
+        assert_eq!(evict(gd, &mut lp, tiles, &pin, &mut |_| true), 0);
+        assert_eq!(&lp, l0);
+        // refused: none moves
+        let mut lr = l0.clone();
+        assert_eq!(evict(gd, &mut lr, tiles, &none, &mut |_| false), 0);
+        assert_eq!(&lr, l0);
     }
 }

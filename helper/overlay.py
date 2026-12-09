@@ -8,7 +8,11 @@ goes off the screen while the helper takes a picture (helper/capturegate.py): wh
 screen while the workers run ("Harvesting"): a window on top of the game changes how its frames reach the screen, and
 the workers' path depends on the frame times.
 
-Panel decides what it shows and draws it (Pillow, our own art; tested on any system); Win32Overlay puts it on the screen.
+Panel decides what it shows and draws it (Pillow, our own art; tested on any system); Win32Overlay puts it on the screen,
+on the game's monitor (the game's window found by its process), in per-monitor DPI pixels: until 9 Dec its window was
+created DPI-unaware and the process turned system-aware at its first capture, a mix Windows scales and moves on a monitor at
+125 or 150 %. While a job runs, helper/overlaywatch.py checks where it stands and, every 30 s, reads its pixels back from
+the screen (Win32Overlay.proof) to prove the player can see it.
 """
 import ctypes
 import math
@@ -23,6 +27,7 @@ W, H = 590, 132          # at 100 % display scale
 POLL = 0.5               # s between looks for a job while none runs
 FRAME = 0.12             # s between pictures while one runs
 DONE_SECS, FAILED_SECS = 8, 20
+PROOF_FIRST, PROOF_EVERY = 1.0, 30.0   # s: the first proof that the panel is on the screen, then one every 30 s
 HIDDEN = ("harvest", "presearch", "wait")  # activities it stays off the screen for (the last two: he plays meanwhile)
 INK, PANEL, EDGE, BONE, DIM = (14, 20, 25), (30, 42, 51), (169, 134, 44), (233, 237, 232), (150, 164, 170)
 GOLD, RED, GREEN, WOOD = (217, 180, 74), (200, 55, 45), (94, 140, 74), (132, 92, 58)
@@ -418,7 +423,32 @@ class Overlay:
                 return FRAME
             self.gone.clear()
             self.backend.show(im)
+            self.prove(im, st)
         return FRAME
+
+    def prove(self, im, st):
+        """The watch's proof that the player can see the panel (Win32Overlay.proof): PROOF_FIRST s after a job's watch
+        began, then every PROOF_EVERY s, while the panel is up for a running job. Never in the workers' run, never while a
+        screen copy or a recording is under way (capturegate.Gate.quiet: they would catch the panel let in for its two
+        frames); called under the capture gate's lock, so none can begin meanwhile."""
+        w = self.watch
+        proof = getattr(self.backend, "proof", None)
+        if w is None or proof is None or st.get("kind") != "running" or st.get("step") == "harvest":
+            return
+        if not self.gate.quiet():   # a screen copy or a recording under way: it would catch the panel let in; later
+            return
+        now = time.monotonic()
+        if w.proof_t is None:
+            w.proof_t = now + PROOF_FIRST - PROOF_EVERY
+        if now - w.proof_t < PROOF_EVERY:
+            return
+        w.proof_t = now
+        try:
+            res = proof(im)
+        except Exception as e:   # a report, never in the way
+            res = {"error": f"{type(e).__name__}: {e}"}
+        res["step"] = st.get("step")
+        w.proof(res)
 
     def begins(self, step):
         """Job.listener: a job begins `step`. Before one the panel stays off for, the job waits until it is off."""
@@ -457,6 +487,22 @@ class Overlay:
                 print(f"overlay: not on this PC ({type(e).__name__}: {e})", file=sys.stderr)
         threading.Thread(target=go, name="overlay", daemon=True).start()
         return self
+
+
+def compare(im, got, tol=40):
+    """The panel's picture `im` (RGBA) against `got`, what the screen shows where it stands (RGB, the same size):
+    {"match": share of im's opaque pixels shown within `tol` levels in every channel, "dark": share of got's pixels
+    there that are near black}. Pillow only."""
+    from PIL import ImageChops
+    a = im.getchannel("A").point(lambda v: 255 if v == 255 else 0)
+    n = a.histogram()[255]
+    if not n:
+        return {"match": None, "dark": None}
+    d = ImageChops.difference(im.convert("RGB"), got).split()
+    worst = ImageChops.lighter(ImageChops.lighter(d[0], d[1]), d[2])
+    close = ImageChops.multiply(worst.point(lambda v: 255 if v <= tol else 0), a)
+    dark = ImageChops.multiply(got.convert("L").point(lambda v: 255 if v < 16 else 0), a)
+    return {"match": round(close.histogram()[255] / n, 3), "dark": round(dark.histogram()[255] / n, 3)}
 
 
 class Win32Overlay:
@@ -513,9 +559,22 @@ class Win32Overlay:
                 (g, "CreateCompatibleDC", w.HDC, [w.HDC]), (g, "DeleteDC", w.BOOL, [w.HDC]),
                 (g, "CreateDIBSection", w.HANDLE, [w.HDC, P(BITMAPINFOHEADER), w.UINT, P(ctypes.c_void_p), w.HANDLE,
                                                    w.DWORD]),
-                (g, "SelectObject", w.HANDLE, [w.HDC, w.HANDLE]), (g, "DeleteObject", w.BOOL, [w.HANDLE])):
+                (g, "SelectObject", w.HANDLE, [w.HDC, w.HANDLE]), (g, "DeleteObject", w.BOOL, [w.HANDLE]),
+                (g, "BitBlt", w.BOOL, [w.HDC] + [ctypes.c_int] * 4 + [w.HDC, ctypes.c_int, ctypes.c_int, w.DWORD]),
+                (u, "GetWindowRect", w.BOOL, [w.HWND, P(w.RECT)])):
             f = getattr(dll, name)
             f.restype, f.argtypes = res, args
+        try:
+            self.dwm_flush = ctypes.WinDLL("dwmapi").DwmFlush
+        except (OSError, AttributeError):
+            self.dwm_flush = None
+        # The panel's window and every rectangle it reads in the screen's own pixels (per-monitor DPI aware): created
+        # DPI-unaware (the helper's process is, until its first window capture calls SetProcessDPIAware), the window
+        # was one Windows scales and moves on a monitor at 125 or 150 %, in a process whose other threads count in
+        # physical pixels. This thread is the panel's alone.
+        self.desk = overlaywatch.Desk()
+        if self.desk.set_ctx is not None:
+            self.desk.set_ctx(ctypes.c_void_p(-4)) or self.desk.set_ctx(ctypes.c_void_p(-3))
         self.proc = self.WNDPROC(lambda h, m, a, b: u.DefWindowProcW(h, m, a, b))
         cls = WNDCLASSW()
         cls.lpfnWndProc, cls.hInstance, cls.lpszClassName = self.proc, k.GetModuleHandleW(None), cls_name
@@ -535,25 +594,123 @@ class Win32Overlay:
                 u.DestroyWindow(self.hwnd)
                 raise OSError("this Windows cannot keep the panel out of screen captures")
         self.shown, self.raised = False, 0.0
-        print("overlay: ready", file=sys.stderr, flush=True)
+        self.excluded = not os.environ.get("BXP_OVERLAY_CAPTURE")
+        self.leaky = False   # a proof could not leave it out of captures again
+        self._game, self._game_at = None, -1e9
+        print(f"overlay: ready (DPI awareness {self.desk.thread_dpi()})", file=sys.stderr, flush=True)
 
     def monitor(self):
-        """The game's monitor (the main one while the game is closed): (left, top, right, bottom)."""
-        game = self.u.FindWindowW(None, "BALL x PIT")
-        mi = self.MONITORINFO()
-        mi.cbSize = ctypes.sizeof(mi)
-        self.u.GetMonitorInfoW(self.u.MonitorFromWindow(game, 1), ctypes.byref(mi))  # 1: else the main monitor
-        r = mi.rcMonitor
-        return r.left, r.top, r.right, r.bottom
+        """The game's monitor (the main one while the game is closed): (left, top, right, bottom). The game's window is
+        found by its process (Balls.exe), as the job finds it, looked up again every 2 s."""
+        now = time.monotonic()
+        if now - self._game_at > 2.0:
+            self._game, self._game_at = self.desk.game(), now
+        info = (self.desk.monitor_of(self._game) if self._game else None) or self.desk.primary()
+        if info is None:   # no monitor answered: as before, the main one through MonitorFromWindow
+            mi = self.MONITORINFO()
+            mi.cbSize = ctypes.sizeof(mi)
+            self.u.GetMonitorInfoW(self.u.MonitorFromWindow(None, 1), ctypes.byref(mi))
+            r = mi.rcMonitor
+            return r.left, r.top, r.right, r.bottom
+        return info["rect"]
+
+    def proof(self, im):
+        """Is the panel really on the screen? Its own pixels read back from where it stands: for a moment (two DWM
+        frames) it is let into screen captures, the screen is copied (BitBlt with CAPTUREBLT, as any screenshot), and it
+        is left out again. Call it right after show(im), under the capture gate's lock (no picture of the helper's own
+        can be under way). {"match": the share of its opaque pixels the screen shows within 40 levels, "dark": the
+        share of near-black ones there, "rect", "excluded": the same match with it left out of captures, as every
+        screenshot gets it (near 0 where Windows keeps it out; the game PC's agent once saw a black box)}; {"error": ...}
+        when the screen could not be read."""
+        r = self.w.RECT()
+        if not self.u.GetWindowRect(self.hwnd, ctypes.byref(r)):
+            return {"error": "no window rectangle"}
+        rect = (r.left, r.top, r.right, r.bottom)
+        wd, ht = r.right - r.left, r.bottom - r.top
+        if (wd, ht) != im.size:
+            return {"error": f"window {wd} x {ht}, picture {im.size[0]} x {im.size[1]}", "rect": rect}
+        out = {"rect": rect}
+        try:
+            if self.excluded:
+                out["excluded"] = compare(im, self._grab(rect))["match"]
+                if not self.u.SetWindowDisplayAffinity(self.hwnd, 0):
+                    return dict(out, error=f"SetWindowDisplayAffinity {ctypes.get_last_error()}")
+                try:
+                    if self.dwm_flush is not None:   # the composed screen with the panel let in
+                        self.dwm_flush()
+                        self.dwm_flush()
+                    got = self._grab(rect)
+                finally:
+                    aff = self.w.DWORD(0)
+                    if not (self.u.SetWindowDisplayAffinity(self.hwnd, 0x11)
+                            and self.u.GetWindowDisplayAffinity(self.hwnd, ctypes.byref(aff)) and aff.value == 0x11):
+                        self.leaky = True   # a picture would show it from now on: off the screen for good
+                        self.hide()
+                        print("overlay: the panel could not be left out of captures again: not shown any more",
+                              file=sys.stderr)
+                    elif self.dwm_flush is not None:   # out of captures on the screen before the gate's lock is let go
+                        self.dwm_flush()
+                        self.dwm_flush()
+            else:
+                got = self._grab(rect)
+        except OSError as e:
+            return dict(out, error=str(e))
+        return dict(compare(im, got), **out)
+
+    def _grab(self, rect):
+        """What the screen shows in rect (l, t, r, b), as an RGB picture: BitBlt SRCCOPY | CAPTUREBLT."""
+        from PIL import Image
+        wd, ht = rect[2] - rect[0], rect[3] - rect[1]
+        sdc = self.u.GetDC(None)
+        mdc = self.g.CreateCompatibleDC(sdc)
+        bmi = self.BMI(ctypes.sizeof(self.BMI), wd, -ht, 1, 32, 0, wd * ht * 4, 0, 0, 0, 0)
+        bits = ctypes.c_void_p()
+        bmp = self.g.CreateDIBSection(sdc, ctypes.byref(bmi), 0, ctypes.byref(bits), None, 0)
+        try:
+            if not bmp:
+                raise OSError(f"CreateDIBSection {ctypes.get_last_error()}")
+            old = self.g.SelectObject(mdc, bmp)
+            ok = self.g.BitBlt(mdc, 0, 0, wd, ht, sdc, rect[0], rect[1], 0x40CC0020)
+            self.g.SelectObject(mdc, old)
+            if not ok:
+                raise OSError(f"BitBlt {ctypes.get_last_error()}")
+            raw = ctypes.string_at(bits, wd * ht * 4)
+        finally:
+            if bmp:
+                self.g.DeleteObject(bmp)
+            self.g.DeleteDC(mdc)
+            self.u.ReleaseDC(None, sdc)
+        return Image.frombuffer("RGBA", (wd, ht), raw, "raw", "BGRA", 0, 1).convert("RGB")
+
+    def area(self):
+        """Where the panel goes: the game window's client area when the game shows a window of at least 400 x 300 on a
+        monitor, else its monitor (the main one while the game is closed). Top centre of a windowed game, not of its
+        monitor: over the game, where the player looks."""
+        mon = self.monitor()
+        g = self._game
+        if g and not self.desk.u.IsIconic(g):
+            c = self.desk.client_rect(g)
+            if c and c[2] - c[0] >= 400 and c[3] - c[1] >= 300 and overlaywatch.share_inside(c, mon) > 0.5:
+                return c
+        return mon
 
     def scale(self):
-        left, top, right, bottom = self.monitor()
+        left, top, right, bottom = self.area()
         return min(2.0, max(1.0, (bottom - top) / 1080))
 
-    def show(self, im):
-        left, top, right, bottom = self.monitor()
-        wd, ht = im.size
+    def place(self, wd, ht):
+        """(x, y) of a wd x ht panel: top centre of area(), 2 % down, kept on its monitor."""
+        left, top, right, bottom = self.area()
+        ml, mt, mr, mb = self.monitor()
         x, y = (left + right - wd) // 2, top + int((bottom - top) * 0.02)
+        return max(ml, min(x, mr - wd)), max(mt, min(y, mb - ht))
+
+    def show(self, im):
+        if self.leaky:   # it could not be left out of captures again after a proof: never on the screen again
+            self.hide()
+            return
+        wd, ht = im.size
+        x, y = self.place(wd, ht)
         # premultiplied BGRA, as UpdateLayeredWindow wants it
         from PIL import Image, ImageChops
         r, g, b, a = im.split()
@@ -609,7 +766,8 @@ class Win32Overlay:
 def check(out=None, secs=1.5):
     """`ballxpit-helper.exe overlay-check [PICTURE.png]` (Windows; the release workflow runs it): the panel on the
     screen, once so that a screen capture sees it (kept in PICTURE.png) and once as players get it, when a capture must
-    not see it. Prints what it found; 0 when both hold and the panel took no focus."""
+    not see it. Both times the watch's proof (Win32Overlay.proof) must read the panel back from the screen. Prints what it
+    found; 0 when all of it holds and the panel took no focus."""
     import json
     import types
 
@@ -617,16 +775,17 @@ def check(out=None, secs=1.5):
     u = ctypes.WinDLL("user32")
     u.GetForegroundWindow.restype = ctypes.c_void_p
     job = types.SimpleNamespace(kind="harvest", status="running", plan=steps.plan("harvest"), steps=[], finished=None, result={},
-                                now_json=lambda: {"id": "aim", "text": steps.STEPS["aim"][0], "n": 9, "of": 12, "left": 36})
+                                now_json=lambda: {"id": "aim", "text": steps.STEPS["aim"][0], "n": 9, "of": 12, "left": 36},
+                                log=lambda m: print(m, file=sys.stderr), save=lambda: None)
     rep, keep = {}, []
     for name, visible in (("captured", "1"), ("as shipped", "")):
         os.environ["BXP_OVERLAY_CAPTURE"] = visible
         front = u.GetForegroundWindow()
         ov = Overlay(types.SimpleNamespace(current=None), {}, backend=Win32Overlay(f"BxpOverlayCheck{visible}"))
+        ov.look = overlaywatch.Win32Look(f"BxpOverlayCheck{visible}")
         keep.append(ov)
-        left, top, right, bottom = ov.backend.monitor()
         wd, ht = (int(round(v * ov.backend.scale())) for v in (W, H))
-        x, y = (left + right - wd) // 2, top + int((bottom - top) * 0.02)
+        x, y = ov.backend.place(wd, ht)
 
         def grab():
             return ImageGrab.grab(all_screens=True).convert("RGB")
@@ -641,12 +800,18 @@ def check(out=None, secs=1.5):
         changed = sum(max(abs(a - b) for a, b in zip(p, q)) > 8 for p, q in zip(before.getdata(), after.getdata()))
         rep[name] = {"changed": round(changed / (wd * ht), 3), "took_focus": u.GetForegroundWindow() != front,
                      "shown": ov.backend.shown}
+        if ov.watch is not None:
+            s = ov.watch.stop()
+            ov.watch = None
+            rep[name].update(where=s["where"], proofs=[p.get("match", p.get("error")) for p in s["proofs"]["list"]],
+                             proofs_seen=s["proofs"]["seen"], proofs_n=s["proofs"]["n"])
         if visible and out:
             im.save(out)
         ov.backend.hide()
         ov.backend.u.DestroyWindow(ov.backend.hwnd)
         time.sleep(0.3)
     rep["ok"] = bool(rep["captured"]["changed"] > 0.5 and rep["as shipped"]["changed"] < 0.05
-                     and all(v["shown"] and not v["took_focus"] for v in rep.values() if isinstance(v, dict)))
+                     and all(v["shown"] and not v["took_focus"] and v.get("proofs_n") and v["proofs_seen"] == v["proofs_n"]
+                             for v in rep.values() if isinstance(v, dict)))
     print(json.dumps(rep, indent=1))
     return 0 if rep["ok"] else 1

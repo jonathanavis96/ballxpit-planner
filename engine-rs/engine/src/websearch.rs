@@ -138,10 +138,20 @@ pub fn seed_opts(base: &Value, k: usize, jobs: usize) -> Value {
 }
 
 /// The final pick's row of one search's result (result_json): its rank (keep.rs Assess::rank), its total, its next
-/// harvests' mean (keep::PickRow).
+/// harvests' mean, its resource tiles inside the cluster (keep::PickRow).
 pub fn pick_row(r: &Value) -> Value {
     json!({"rank": r.get("rank").cloned().unwrap_or(Value::Null), "total": r.pointer("/score/total").cloned().unwrap_or(json!(0.0)),
-           "nextMean": r.get("nextMean").cloned().unwrap_or(Value::Null)})
+           "nextMean": r.get("nextMean").cloned().unwrap_or(Value::Null), "inside": inside_of(r)})
+}
+
+/// A result's resource tiles inside the cluster as the pick counts them: `enclosedRule.inside` while the rule was on, 0 when
+/// it was off (measurements) or the result does not say.
+pub fn inside_of(r: &Value) -> u64 {
+    if r.pointer("/enclosedRule/on").and_then(|v| v.as_bool()) == Some(true) {
+        r.pointer("/enclosedRule/inside").and_then(|v| v.as_u64()).unwrap_or(0)
+    } else {
+        0
+    }
 }
 
 /// The pick between the searches' results (None: a search that gave none), as the page makes it: keep::pick_json over
@@ -153,4 +163,21 @@ pub fn pick_results(results: &[Option<Value>], base: &Value) -> Option<usize> {
     let by_total = base.get("planned").and_then(|p| p.as_array()).is_some_and(|a| !a.is_empty());
     let got = crate::keep::pick_json(&json!({"rows": rows, "byTotal": by_total}));
     got.get("pick").and_then(|p| p.as_u64()).map(|k| idx[k as usize])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// ENCLOSED RULE in the pick between searches (enclosed2, 9 Dec): a search whose pick has fewer resource tiles inside
+    /// the cluster wins over a higher-scoring one; a count from a search with the rule off (measurements) is not ranked.
+    #[test]
+    fn pick_results_ranks_fewer_inside_first() {
+        let r = |total: f64, on: bool, inside: u64| Some(json!({"rank": [0, 0, -total], "score": {"total": total}, "enclosedRule": {"on": on, "inside": inside}}));
+        assert_eq!(pick_results(&[r(2000.0, true, 3), r(1000.0, true, 0)], &json!({})), Some(1));
+        assert_eq!(pick_results(&[r(2000.0, true, 0), r(1000.0, true, 0)], &json!({})), Some(0));
+        assert_eq!(pick_results(&[r(2000.0, false, 3), r(1000.0, false, 0)], &json!({})), Some(0));
+        assert_eq!(pick_results(&[None, r(900.0, true, 1), r(800.0, true, 0)], &json!({"planned": ["kFarm"]})), Some(2));
+        assert_eq!(inside_of(&json!({})), 0);
+    }
 }

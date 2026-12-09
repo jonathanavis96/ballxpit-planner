@@ -6,5 +6,5 @@ import { staffPlanOf } from './types';
 export function searchReplyOf(r: any) {
   return { layout: r.layout, planned: r.planned, total: r.score.total, iters: r.iters, movesPerSec: r.movesPerSec,
     launch: r.launch, launchExact: r.launchExact, aim: r.aim, staff: r.staff, ...staffPlanOf(r), rank: r.rank, origin: r.seedOrigin, leaves: r.leaves, faults: r.faults?.text, nextMean: r.nextMean ?? undefined,
-    handover: r.handover ?? undefined, aborted: false };
+    inside: r.enclosedRule?.on ? (r.enclosedRule.inside ?? 0) : 0, handover: r.handover ?? undefined, aborted: false };
 }

@@ -1609,6 +1609,39 @@ def search(start, tiles, base, launch, seconds=100, seed=1, log=print, movable=N
     return best, s
 
 
+def place_late(L, tiles, types, id_from):
+    """Stage 2's planned buildings (those that found no room at the start) placed after the search, by the engine (`bxp
+    place`, engine-rs layout::place_planned): each at the first free spot (top row first, then left) that closes no
+    resource tile inside the building cluster while the enclosed rule is on (CONF opts "enclosed", as `bxp anneal` takes
+    it; on unless set false), the first free spot when every spot closes one in. One Bld (planned) or None per type, in
+    order."""
+    import subprocess
+    if not types:
+        return []
+    on = CONF["opts"].get("enclosed")
+    on = True if on is None else bool(on)
+    if not rust_caps().get("place"):
+        if on:
+            raise SystemExit(f"NO PLAN: {RUST_BIN} has no `bxp place` (the enclosed rule's stage 2): build it again (tools/build_engine.sh)")
+        out, L2 = [], list(L)
+        for k, t in enumerate(types):
+            b = place_free(L2, tiles, t, id_from + k)
+            out.append(b)
+            if b is not None:
+                L2.append(b)
+        return out
+    req = {"layout": _blds_json(L), "tiles": sorted([list(t) for t in tiles]), "types": list(types), "idFrom": id_from,
+           "enclosed": on}
+    q = subprocess.run([RUST_BIN, "place"], input=json.dumps(req), cwd=ROOT, capture_output=True, text=True)
+    try:
+        got = json.loads(q.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        raise SystemExit(f"NO PLAN: bxp place failed ({q.returncode}): {q.stderr[-800:]}")
+    for line in got.get("notes") or []:
+        print(line, flush=True)
+    return [None if p is None else Bld(p["id"], p["type"], p["x"], p["y"], p["rot"], 0, "kNormal", True) for p in got["placed"]]
+
+
 def place_free(L, tiles, t, bid):
     """Add a planned building of type t at the first spot free of other buildings; None if no room."""
     occ = {c for b in L for c in b.cells()}
@@ -2011,7 +2044,53 @@ def _selftest():
     ok &= selftest_staff()
     ok &= selftest_pack()
     ok &= selftest_red_preview()
+    ok &= selftest_place_late()
     return ok
+
+
+def selftest_place_late(path=os.path.join(ROOT, "data/fixtures/save-3dec-0230.json"),
+                        plan=os.path.join(ROOT, "data/fixtures/enclosed/cleared-0230.json")):
+    """Stage 2's planned buildings keep the enclosed rule (place_late, `bxp place`; enclosed2, 9 Dec): on his 3 Dec 02:30
+    town as the engine's start clears it (0 resource tiles inside the cluster), the first free spot of a Veteran's Hut
+    (Python's place_free, the stage before) closes 9 in; the engine's spot closes none, is free and on owned tiles, and
+    with the rule off (CONF opts enclosed false) the engine gives the first free spot again."""
+    if not (os.path.exists(path) and os.path.exists(plan)):
+        print("note: the 3 Dec 02:30 fixtures missing; place_late checks skipped")
+        return True
+    if not rust_caps().get("place"):
+        print(f"FAIL place_late: {RUST_BIN} has no `bxp place` (build it again)")
+        return False
+    import subprocess
+    global SAVE
+    saved, conf = SAVE, dict(CONF["opts"])
+    try:
+        load_save(path)
+        Ls, tiles = town_from_save(), owned_tiles()
+        fin = {f["id"]: f["pos"] for f in json.load(open(plan))["final"]}
+        for b in Ls:
+            b.x, b.y, b.rot = fin[b.id]
+
+        def inside(lay):
+            req = {"layout": _blds_json(lay), "tiles": sorted([list(t) for t in tiles]), "types": []}
+            return json.loads(subprocess.run([RUST_BIN, "place"], input=json.dumps(req), capture_output=True, text=True,
+                                             cwd=ROOT).stdout)["inside"]
+        first = place_free(Ls, tiles, "kVeteranHut", 2100)
+        got = place_late(Ls, tiles, ["kVeteranHut"], 2100)[0]
+        occ = {c for b in Ls for c in b.cells()}
+        free = got is not None and all(c in tiles and c not in occ for c in got.cells()) and got.planned
+        g = (inside(Ls) == 0 and inside(Ls + [first]) == 9 and free and inside(Ls + [got]) == 0)
+        print(("OK   " if g else "FAIL ") + f"place_late: a planned Veteran's Hut closes no resource tile in (first free spot "
+              f"{first.pos()}: {inside(Ls + [first])} inside; the engine's {got.pos() if got else None}: "
+              f"{inside(Ls + [got]) if got else '-'})")
+        CONF["opts"]["enclosed"] = False
+        off = place_late(Ls, tiles, ["kVeteranHut"], 2100)[0]
+        g2 = off is not None and off.pos() == first.pos()
+        print(("OK   " if g2 else "FAIL ") + "place_late with the enclosed rule off: the first free spot")
+        return g and g2
+    finally:
+        SAVE = saved
+        CONF["opts"] = conf
+        _CACHE.clear()
 
 
 def selftest_red_preview(path=os.path.join(ROOT, harvest_sim.H5_FIXTURE)):
@@ -4046,10 +4125,9 @@ def main():
         plan = False  # the engine's search placed the planned buildings itself (its stage 2)
         stage_time("the one search")
     if plan:  # phase 2: place what did not fit at the start in the room left, then optimise only the planned ones
-        nid = 2100
-        for t in late:
-            b = place_free(best, tiles, t, nid)
-            nid += 1
+        # (the engine places them, `bxp place`: the first free spot that closes no resource tile inside the building
+        # cluster, the enclosed rule's; Python's place_free only when the rule is switched off and bxp has no `place`)
+        for t, b in zip(late, place_late(best, tiles, late, 2100)):
             if b is None:
                 print(f"note: no room left for planned {B[t]['name']}")
             else:

@@ -605,6 +605,31 @@ fn flight_stock(ctx: &ScoreCtx, l: &[Bld]) -> crate::harvest::Stock {
     s
 }
 
+/// A planned building that found no room at the start, placed after the search (the engine's stage 2 and layout.py's,
+/// `bxp place`): the first free spot (top row first, then left; geometry::place_free) that closes no more resource tiles
+/// inside the building cluster than there are (ENCLOSED RULE, `enclosed`); when every free spot closes one in, the first
+/// free spot as before (logged; the result says the count). None: no room.
+pub fn place_planned(gd: &GameData, l: &[Bld], tiles: &Tiles, t: &str, id: i64, enclosed: bool, log: &mut dyn FnMut(String)) -> Option<Bld> {
+    if !enclosed {
+        return place_free(gd, l, tiles, t, id);
+    }
+    let n0 = crate::enclosed::count(gd, l, tiles);
+    let mut l2 = l.to_vec();
+    crate::geometry::place_free_where(gd, l, tiles, t, id, &mut |b: &Bld| {
+        l2.push(b.clone());
+        let ok = crate::enclosed::count(gd, &l2, tiles) <= n0;
+        l2.pop();
+        ok
+    })
+    .or_else(|| {
+        let b = place_free(gd, l, tiles, t, id);
+        if b.is_some() {
+            log(format!("enclosed rule: every free spot for planned {} closes a resource tile in; it takes the first free spot", gd.def(t).name.clone().unwrap_or_default()));
+        }
+        b
+    })
+}
+
 /// How long the pick's launch is flown for the result's wedge report (layout::search "wedge").
 pub const WEDGE_REPORT_S: f64 = 20.0;
 
@@ -1508,7 +1533,7 @@ pub fn search(
         if c.before > 0 || c.out > 0 {
             log(c.text());
             if let Some(o) = seed_origin.as_mut() {
-                *o += &format!("; block packed gap-free ({} buildings moved, {} harvesters out in the field, {} resource tiles left inside)", c.moved, c.out, c.left);
+                *o += &format!("; block packed gap-free ({} buildings moved, {} harvesters out in the field, {} resource tiles put out into the field, {} left inside)", c.moved, c.out, c.evicted, c.left);
             }
         }
         cleared = Some(c);
@@ -2125,27 +2150,8 @@ pub fn search(
     if plan && !opts.check_only {
         let mut nid = 2100;
         for t in &late {
-            // (ENCLOSED RULE: the first free spot that closes no resource tile in; when every free spot closes one in, the
-            // first free spot as before, and the result says the count)
-            let n0 = if ctx.enclosed { crate::enclosed::count(&gd, &best, &tiles) } else { 0 };
-            let b = if ctx.enclosed {
-                let mut l2 = best.clone();
-                crate::geometry::place_free_where(&gd, &best, &tiles, t, nid, &mut |b: &Bld| {
-                    l2.push(b.clone());
-                    let ok = crate::enclosed::count(&gd, &l2, &tiles) <= n0;
-                    l2.pop();
-                    ok
-                })
-                .or_else(|| {
-                    let b = place_free(&gd, &best, &tiles, t, nid);
-                    if b.is_some() {
-                        log(format!("enclosed rule: every free spot for planned {} closes a resource tile in; it takes the first free spot", gd.def(t).name.clone().unwrap_or_default()));
-                    }
-                    b
-                })
-            } else {
-                place_free(&gd, &best, &tiles, t, nid)
-            };
+            // (ENCLOSED RULE: the first free spot that closes no resource tile in; place_planned)
+            let b = place_planned(&gd, &best, &tiles, t, nid, ctx.enclosed, log);
             nid += 1;
             match b {
                 Some(b) => best.push(b),
@@ -2385,7 +2391,7 @@ pub fn search(
         log(format!("enclosed rule: {}, {n} resource tiles inside the building cluster in the pick", if ctx.enclosed { "on" } else { "off" }));
         let mut e = json!({"on": ctx.enclosed, "inside": n});
         if let Some(c) = &cleared {
-            e["start"] = json!({"before": c.before, "left": c.left, "harvestersOut": c.out, "moved": c.moved, "turned": c.turned, "fillers": c.fillers, "nodes": c.nodes});
+            e["start"] = json!({"before": c.before, "left": c.left, "harvestersOut": c.out, "moved": c.moved, "turned": c.turned, "fillers": c.fillers, "evicted": c.evicted, "nodes": c.nodes});
         }
         out.insert("enclosedRule".into(), e);
     }

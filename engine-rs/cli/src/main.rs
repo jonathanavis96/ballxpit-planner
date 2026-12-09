@@ -1591,6 +1591,7 @@ fn main() {
         "anneal" => anneal::cmd_anneal(args),
         "rescore" => anneal::cmd_rescore(args),
         "pick" => cmd_pick(args),
+        "place" => anneal::cmd_place(args),
         "collect" => collect::cmd_collect(args),
         "caps" => anneal::cmd_caps(),
         "enclosed" => enclosed_cmd::cmd_enclosed(args),

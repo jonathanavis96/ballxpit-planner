@@ -21,6 +21,12 @@ out (the job's panel_check) no picture holds it, otherwise the agent's pictures 
 that could not be had that way (a single shot or match) is taken again under the gate, that picture alone.
 
 No overlay (Linux, an old Windows, the switch off): the gate costs a lock and a counter.
+
+The panel's proof (helper/overlay.py Win32Overlay.proof, every 30 s while a job runs) lets the panel into screen captures for
+two frames to read it back from the screen. It runs under the gate's lock and only while quiet(): no capture under hold(),
+no screen copy that keeps the panel up (copy(): the agent's calls where Windows leaves the panel out or the pictures are
+the window's own, panel_check, the no-agent PowerShell shots, the live view's screen fallback) and no recording
+(recording(): the agent's ffmpeg). A copy that begins meanwhile waits for the lock, a proof's ~40 ms at most.
 """
 import contextlib
 import sys
@@ -51,6 +57,8 @@ class Gate:
         self.until = 0.0
         self.clock, self.sleep = clock, sleep
         self.gone = None  # the overlay's threading.Event "the panel is off the screen" (None: no overlay)
+        self.copies = 0             # screen copies under way that keep the panel up (copy())
+        self.recording_until = 0.0  # a recording runs until then (recording())
 
     def held(self):
         """A capture is under way, or ended less than LINGER ago: the panel stays off. Call with the lock held."""
@@ -75,11 +83,42 @@ class Gate:
                 self.until = self.clock() + LINGER
 
 
+    @contextlib.contextmanager
+    def copy(self):
+        """A screen copy that keeps the panel up (Windows leaves it out, or the picture is the window's own): never
+        while a proof lets the panel in."""
+        with self.lock:
+            self.copies += 1
+        try:
+            yield
+        finally:
+            with self.lock:
+                self.copies -= 1
+
+    def recording(self, secs):
+        """A recording of the screen runs for up to `secs` from now (0: it ended)."""
+        with self.lock:
+            self.recording_until = self.clock() + secs if secs > 0 else 0.0
+
+    def quiet(self):
+        """No picture, screen copy or recording under way: a proof may let the panel into captures. Call with the lock
+        held."""
+        return self.n == 0 and self.copies == 0 and self.clock() >= self.until and self.clock() >= self.recording_until
+
+
 GATE = Gate()
 
 
 def hold():
     return GATE.hold()
+
+
+def copy():
+    return GATE.copy()
+
+
+def recording(secs):
+    GATE.recording(secs)
 
 
 def showing():

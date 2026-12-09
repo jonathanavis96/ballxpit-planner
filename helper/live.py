@@ -198,11 +198,13 @@ class WinCapture:
                 return None, {"window": list(wrect), "note": "the game window is off its monitor"}
             s = min(1.0, max_w / (x1 - x0))
             ow, oh = max(1, round((x1 - x0) * s)), max(1, round((y1 - y0) * s))
-            sdc = u.GetDC(0)
-            try:
-                rows = self._bits(sdc, x0, y0, x1 - x0, y1 - y0, ow, oh, False)
-            finally:
-                u.ReleaseDC(0, sdc)
+            from . import capturegate
+            with capturegate.copy():   # never while the panel's proof lets it into captures
+                sdc = u.GetDC(0)
+                try:
+                    rows = self._bits(sdc, x0, y0, x1 - x0, y1 - y0, ow, oh, False)
+                finally:
+                    u.ReleaseDC(0, sdc)
             # the copy came from the screen: if anything else came to the front meanwhile, drop the frame
             if u.GetForegroundWindow() != hwnd:
                 return None, {"window": list(wrect), "note": "another window came to the front during the capture"}

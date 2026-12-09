@@ -215,6 +215,8 @@ interface SearchReply extends StaffPlan {
   faults?: string;
   /** the mean of its next harvests' one exact runs (helper aim at the coming harvest's stock): the pick's near-tie break (engine keep::pick_json) */
   nextMean?: number;
+  /** its resource tiles inside the building cluster while the rule was on (engine enclosedRule.inside; the pick ranks the fewest first) */
+  inside?: number;
   /** a round-1 search's hand-over row (engine-rs rounds.rs handover_of) */
   handover?: unknown;
 }
@@ -555,9 +557,10 @@ export const engine: AppEngine = {
       // the searches start from very different layouts: the 64-harvest check every one made of its own best decides (build
       // first, unlock first, the check score), not the search's few harvests; with planned buildings their total does,
       // under build first and unlock first
-      // (helper aim at the coming harvest's stock: a near tie at the top goes to the best next harvests; the rule is the
-      // engine's, keep::pick_json, the same one layout.py's `bxp pick` takes)
-      const picked = await call<{ pick: number | null }>('pickRows', [{ rows: runs.map((x) => ({ rank: x.r.rank, total: x.r.total, nextMean: x.r.nextMean })), byTotal: plan }]);
+      // (helper aim at the coming harvest's stock: a near tie at the top goes to the best next harvests; above all, the
+      // fewest resource tiles inside the building cluster; the rule is the engine's, keep::pick_json, the same one
+      // layout.py's `bxp pick` takes)
+      const picked = await call<{ pick: number | null }>('pickRows', [{ rows: runs.map((x) => ({ rank: x.r.rank, total: x.r.total, nextMean: x.r.nextMean, inside: x.r.inside })), byTotal: plan }]);
       if (stale()) throw stopped();
       const best = runs[picked.pick ?? 0];
       const iters = runs.reduce((n, x) => n + x.r.iters, 0);

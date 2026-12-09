@@ -528,11 +528,14 @@ class AgentHost(RemoteHost):
             self.check_screen()
         if self.screen_ok:
             # this PC's screen copies leave the panel out (panel_check): plain screen copies, the panel stays up
-            return self.conn.call(op, payload, timeout=timeout, **args)
+            with capturegate.copy():   # never while the panel's proof lets it into captures
+                return self.conn.call(op, payload, timeout=timeout, **args)
         if self.wincap and not self.wincap_doubt:
             # the agent's pictures are the game window's own (BxpAgent.cs Grab: PrintWindow): the panel on top of the game
-            # is never in them, so it stays on the screen (job 20261205-120009: off for 55 of 58 s under the gate)
-            h, data = self.conn.call(op, payload, timeout=timeout, **args)
+            # is never in them, so it stays on the screen (job 20261205-120009: off for 55 of 58 s under the gate); a
+            # window picture that fails comes from the screen, so never while the panel's proof lets it in
+            with capturegate.copy():
+                h, data = self.conn.call(op, payload, timeout=timeout, **args)
             self.wincap_n += int(h.get("wincap_n") or 0)
             if not h.get("wincap_failed"):
                 return h, data
@@ -569,7 +572,8 @@ class AgentHost(RemoteHost):
         agent puts up in the panel's colours (agent-check --panel), not the panel."""
         self.screen_checks += 1
         try:
-            h, data = self.conn.call("panel_check", test=bool(test), timeout=20)
+            with capturegate.copy():   # its copy must not meet the panel's proof (it would see the panel let in)
+                h, data = self.conn.call("panel_check", test=bool(test), timeout=20)
         except Exception as e:  # an old agent, or a failed look: window pictures as before
             self.screen_check = {"note": f"{type(e).__name__}: {e}"[:200]}
             if "unknown op" in str(e):
@@ -926,12 +930,16 @@ class AgentHost(RemoteHost):
         game PC's on PATH); venc: its encoder arguments (else libx264)."""
         out = out or self.join(self.work_dir(), name + ".mp4")
         extra = {k: v for k, v in (("ffmpeg", ffmpeg), ("venc", venc)) if v}
+        capturegate.recording(int(secs) + 30)   # no proof of the panel while it records (helper/capturegate.py)
         h, _ = self.call("rec_start", out=out, secs=int(secs), wait_start_ms=int(wait_start_ms), timeout=30, **extra)
         return {"path": out, "spawn_unix_ms": h.get("spawn_unix_ms"), "start_unix_ms": h.get("start_unix_ms"),
                 "rect": h.get("rect")}
 
     def rec_stop(self):
-        h, _ = self.call("rec_stop", wait_ms=20000, timeout=60)
+        try:
+            h, _ = self.call("rec_stop", wait_ms=20000, timeout=60)
+        finally:
+            capturegate.recording(0)
         return {k: h.get(k) for k in ("exit", "start_unix_ms", "spawn_unix_ms", "stop_unix_ms", "out", "size", "log")}
 
     def fetch(self, p, local):

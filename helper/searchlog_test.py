@@ -27,6 +27,14 @@ class PickRule(unittest.TestCase):
         # 1000 and 996 are within 0.5 %: the better next harvests win
         self.assertEqual(searchlog.pick_index([res(1000, nxt=10), res(996, nxt=20), res(900, nxt=99)]), 1)
 
+    def test_fewer_inside_the_cluster_first(self):
+        # the enclosed rule (enclosed2): fewer resource tiles inside the cluster wins over any score; off: not ranked
+        a, b = res(500), res(100)
+        a["enclosedRule"], b["enclosedRule"] = {"on": True, "inside": 4}, {"on": True, "inside": 0}
+        self.assertEqual(searchlog.pick_index([a, b]), 1)
+        a["enclosedRule"]["on"] = b["enclosedRule"]["on"] = False
+        self.assertEqual(searchlog.pick_index([a, b]), 0)
+
     def test_none_answered(self):
         self.assertIsNone(searchlog.pick_index([None, None]))
         self.assertEqual(searchlog.pick_index([None, res(1)]), 1)
