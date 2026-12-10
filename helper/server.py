@@ -296,6 +296,7 @@ class Handler(BaseHTTPRequestHandler):
                 overlay = getattr(g, "overlay", None)
                 if overlay is not None and overlay.available:  # the panel on top of the game: a switch on the site
                     st["overlay"] = overlay.on
+                    st["panel_test"] = sys.platform == "win32"   # POST /api/paneltest answers (helper/paneltest.py)
                 if self.updater:
                     st["update"] = self.updater.status()
                 return self.send(200, st)
@@ -484,6 +485,20 @@ class Handler(BaseHTTPRequestHandler):
                     return self.error(400, "body needs \"on\": true or false")
                 overlay.set(body["on"])
                 return self.send(200, {"overlay": overlay.on})
+            if path == "/api/paneltest":  # {}: numbered panels over the game, one after another (helper/paneltest.py)
+                if sys.platform != "win32" or not hasattr(g, "start_paneltest"):
+                    return self.error(404, "this helper has no panel test")
+                job = g.start_paneltest()
+                return self.send(202, {"job": job.id})
+            if path == "/api/paneltest/answer":  # {"job": id, "saw": [1, 3], "none": bool}: the player's answer
+                j = (getattr(g, "jobs", None) or {}).get(str(body.get("job") or ""))
+                if j is None or j.kind != "paneltest":
+                    return self.error(404, "no such panel test")
+                saw = body.get("saw")
+                if not isinstance(saw, list):
+                    return self.error(400, "body needs \"saw\": a list of numbers")
+                from . import paneltest
+                return self.send(200, paneltest.answer(j, saw, none=body.get("none") is True))
             if path == "/api/fixedframe":  # {"on": bool, "fps": number | null}: the fixed frame time and the site's rate
                 return self.send(200, g.set_fixed_frame(body if isinstance(body, dict) else {}))
             if path == "/api/newlayout":

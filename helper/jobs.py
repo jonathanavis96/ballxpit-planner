@@ -838,6 +838,12 @@ class Game:
             pause.end_check(g, job, failed=e)
             raise
 
+    def start_paneltest(self):
+        """POST /api/paneltest: numbered panels over the game (helper/paneltest.py); neither the game nor the save is
+        touched. A job of its own, so the website follows it and Report a bug sends its record."""
+        from . import paneltest
+        return self.start("paneltest", lambda job: paneltest.run(job), {})
+
     def start_restore(self, backup_id, relaunch=True):
         if not ID_RE.match(backup_id or "") or not os.path.isfile(os.path.join(self.backup_dir, backup_id,
                                                                                  "meta1.yankai")):

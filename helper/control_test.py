@@ -189,7 +189,7 @@ class ControlServerTests(Base):
         self.addCleanup(os.remove, self.video)
         jobs = {"20261203-133051-now-abc123": {"id": "20261203-133051-now-abc123", "kind": "now", "status": "done",
                                                "result": {"recording_trimmed": os.path.relpath(self.video, control.ROOT)}}}
-        game = LocalGame(jobs)
+        game = self.game = LocalGame(jobs)
         game.auto = self.auto = StubAuto()
         self.srv = make_server(game, "tok", port=0, quiet=True)
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
@@ -228,6 +228,25 @@ class ControlServerTests(Base):
         self.assertEqual(self.req("/api/autoharvest", {"on": "no"})[0], 400)
         code, body, _ = self.req("/api/autoharvest")
         self.assertEqual((code, json.loads(body)["reason"]), (200, "on"))
+
+    def test_panel_test_answer_kept_in_its_job(self):
+        from . import jobs
+        j = jobs.Job("paneltest", {}, self.tmp)
+        other = jobs.Job("harvest", {}, self.tmp)
+        self.game.jobs = {j.id: j, other.id: other}
+        self.assertEqual(self.req("/api/paneltest/answer", {"job": j.id, "saw": [2]}, token=None)[0], 401)
+        self.assertEqual(self.req("/api/paneltest/answer", {"job": "nope", "saw": [2]})[0], 404)
+        self.assertEqual(self.req("/api/paneltest/answer", {"job": other.id, "saw": [2]})[0], 404)
+        self.assertEqual(self.req("/api/paneltest/answer", {"job": j.id, "saw": "2"})[0], 400)
+        code, body, _ = self.req("/api/paneltest/answer", {"job": j.id, "saw": [2, 5]})
+        self.assertEqual((code, json.loads(body)["saw"]), (200, [2, 5]))
+        with open(os.path.join(j.dir, "job.json")) as f:
+            self.assertEqual(json.load(f)["result"]["panel_test"]["answer"]["saw"], [2, 5])
+
+    @unittest.skipIf(sys.platform == "win32", "the panel test runs on Windows")
+    def test_no_panel_test_off_windows(self):
+        self.assertEqual(self.req("/api/paneltest", {})[0], 404)
+        self.assertNotIn("panel_test", json.loads(self.req("/api/status")[1]))
 
     def test_autoharvest_refused_where_it_cannot_run(self):
         self.auto.why = "needs NumPy"

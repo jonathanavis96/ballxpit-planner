@@ -43,6 +43,8 @@ export interface HelperStatus {
   fixed_frame?: FixedFrameStatus;
   /** the panel on top of the game is on or off (helper/overlay.py); absent: this helper has no switch for it */
   overlay?: boolean;
+  /** POST /api/paneltest answers: the panel test (helper/paneltest.py). Absent: an older helper. */
+  panel_test?: boolean;
   /** which game controls this helper offers (helper/control.py capabilities); absent: an older helper, Harvest now only */
   controls?: HelperControls;
   /** the helper .exe's self-update (helper/update.py Updater.status). Absent: a helper from before it. */
@@ -191,6 +193,11 @@ export interface Helper {
   buy?(req: BuyRequest): Promise<string>;
   /** Show the panel on top of the game or not (POST /api/overlay); offered only when the status carries `overlay`. */
   setOverlay?(on: boolean): Promise<{ overlay: boolean }>;
+  /** The panel test (POST /api/paneltest, helper/paneltest.py): numbered panels over the game; resolves to the job's
+   *  id (kind 'paneltest'). Offered only when the status carries `panel_test`. */
+  panelTest?(): Promise<string>;
+  /** The player's answer to the panel test (POST /api/paneltest/answer): the numbers seen, kept in the job's record. */
+  panelTestAnswer?(job: string, saw: number[]): Promise<unknown>;
   /** The fixed frame time's switch and the site's frame rate (POST /api/fixedframe, either); offered with `fixed_frame`. */
   setFixedFrame?(change: { on?: boolean; fps?: number | null; fast?: boolean }): Promise<FixedFrameStatus>;
   /** A harvest's recording as an object URL (GET /api/job/<id>/video, with the token); revoke it when done. */
@@ -385,6 +392,8 @@ export function realHelper(token: string, base = HELPER_URL): Helper {
     buyCheck: (req) => post('/api/buy/check', req),
     buy: async (req) => (await post<{ job: string }>('/api/buy', req)).job,
     setOverlay: (on) => post('/api/overlay', { on }),
+    panelTest: async () => (await post<{ job: string }>('/api/paneltest', {})).job,
+    panelTestAnswer: (job, saw) => post('/api/paneltest/answer', { job, saw, none: saw.length === 0 }),
     setFixedFrame: (change) => post('/api/fixedframe', change),
     video: async (id) => URL.createObjectURL(await (await req(`/api/job/${encodeURIComponent(id)}/video`)).blob()),
     report: async (id, save) => (await req(`/api/job/${encodeURIComponent(id)}/report${save ? '?save=1' : ''}`)).blob(),

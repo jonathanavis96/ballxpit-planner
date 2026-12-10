@@ -4,6 +4,7 @@ import { useState } from 'preact/hooks';
 import type { Helper } from '../helper/client';
 import { helperStatus } from '../state';
 import { ErrorLine } from './ErrorLine';
+import { PanelTest } from './PanelTest';
 
 export function OverlaySwitch({ h }: { h: Helper }) {
   const [saving, setSaving] = useState(false);
@@ -30,6 +31,7 @@ export function OverlaySwitch({ h }: { h: Helper }) {
         </button>
       </div>
       <ErrorLine message={error} />
+      {on ? <PanelTest h={h} /> : null}
     </section>
   );
 }

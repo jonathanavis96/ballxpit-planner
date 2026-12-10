@@ -506,9 +506,16 @@ def compare(im, got, tol=40):
 
 
 class Win32Overlay:
-    """A layered, click-through, never focused, always on top window that screen captures leave out."""
+    """A layered, click-through, never focused, always on top window that screen captures leave out.
 
-    def __init__(self, cls_name="BxpHelperOverlay"):
+    The panel test (helper/paneltest.py) changes one of these at a time: exclude=False lets screen captures see it,
+    layered=False makes it a plain window that paints itself, opaque=True draws it without see-through pixels,
+    dpi_aware=False creates it DPI-unaware as helpers before 0.2.93 did, where="main" puts it in the middle of the main
+    monitor instead of the top centre of the game."""
+    where, layered, opaque, dpi_aware, _im = "game", True, False, True, None   # as the helper's own panel (tests make one without __init__)
+
+    def __init__(self, cls_name="BxpHelperOverlay", exclude=None, layered=True, opaque=False, dpi_aware=True,
+                 where="game"):
         from ctypes import wintypes as w
         self.w = w
         u = self.u = ctypes.WinDLL("user32", use_last_error=True)
@@ -561,7 +568,11 @@ class Win32Overlay:
                                                    w.DWORD]),
                 (g, "SelectObject", w.HANDLE, [w.HDC, w.HANDLE]), (g, "DeleteObject", w.BOOL, [w.HANDLE]),
                 (g, "BitBlt", w.BOOL, [w.HDC] + [ctypes.c_int] * 4 + [w.HDC, ctypes.c_int, ctypes.c_int, w.DWORD]),
-                (u, "GetWindowRect", w.BOOL, [w.HWND, P(w.RECT)])):
+                (u, "GetWindowRect", w.BOOL, [w.HWND, P(w.RECT)]),
+                (u, "ValidateRect", w.BOOL, [w.HWND, w.LPVOID]),
+                (u, "UnregisterClassW", w.BOOL, [w.LPCWSTR, w.HINSTANCE]),
+                (g, "SetDIBitsToDevice", ctypes.c_int, [w.HDC] + [ctypes.c_int] * 4 + [ctypes.c_int] * 2
+                 + [w.UINT, w.UINT, ctypes.c_char_p, P(BITMAPINFOHEADER), w.UINT])):
             f = getattr(dll, name)
             f.restype, f.argtypes = res, args
         try:
@@ -573,20 +584,29 @@ class Win32Overlay:
         # was one Windows scales and moves on a monitor at 125 or 150 %, in a process whose other threads count in
         # physical pixels. This thread is the panel's alone.
         self.desk = overlaywatch.Desk()
+        self.layered, self.opaque, self.where, self.dpi_aware = layered, opaque, where, dpi_aware
+        self._im = None   # the picture a plain (not layered) window paints
         if self.desk.set_ctx is not None:
-            self.desk.set_ctx(ctypes.c_void_p(-4)) or self.desk.set_ctx(ctypes.c_void_p(-3))
-        self.proc = self.WNDPROC(lambda h, m, a, b: u.DefWindowProcW(h, m, a, b))
+            if not dpi_aware:   # the window as helpers before 0.2.93 made it; this thread counts in pixels again after
+                self.desk.set_ctx(ctypes.c_void_p(-1))
+            else:
+                self.desk.set_ctx(ctypes.c_void_p(-4)) or self.desk.set_ctx(ctypes.c_void_p(-3))
+        self.proc = self.WNDPROC(self._wndproc)
         cls = WNDCLASSW()
         cls.lpfnWndProc, cls.hInstance, cls.lpszClassName = self.proc, k.GetModuleHandleW(None), cls_name
+        self.cls_name, self.hinst = cls_name, cls.hInstance
         if not u.RegisterClassW(ctypes.byref(cls)):
             raise ctypes.WinError(ctypes.get_last_error())
         # layered, click-through, no taskbar button, on top, never activated; a popup without a frame
-        style = 0x80000 | 0x20 | 0x80 | 0x8 | 0x08000000
+        style = (0x80000 if layered else 0) | 0x20 | 0x80 | 0x8 | 0x08000000
         self.hwnd = u.CreateWindowExW(style, cls.lpszClassName, "BALL x PIT helper status", 0x80000000, 0, 0, 10, 10,
                                       None, None, cls.hInstance, None)
         if not self.hwnd:
             raise ctypes.WinError(ctypes.get_last_error())
-        if not os.environ.get("BXP_OVERLAY_CAPTURE"):
+        if not dpi_aware and self.desk.set_ctx is not None:
+            self.desk.set_ctx(ctypes.c_void_p(-4)) or self.desk.set_ctx(ctypes.c_void_p(-3))
+        exclude = not os.environ.get("BXP_OVERLAY_CAPTURE") if exclude is None else exclude
+        if exclude:
             # before Windows 10 version 2004 (build 19041) the flag paints the window black in captures instead
             got = w.DWORD(0)
             if not (sys.getwindowsversion().build >= 19041 and u.SetWindowDisplayAffinity(self.hwnd, 0x11)
@@ -594,10 +614,33 @@ class Win32Overlay:
                 u.DestroyWindow(self.hwnd)
                 raise OSError("this Windows cannot keep the panel out of screen captures")
         self.shown, self.raised = False, 0.0
-        self.excluded = not os.environ.get("BXP_OVERLAY_CAPTURE")
+        self.excluded = bool(exclude)
         self.leaky = False   # a proof could not leave it out of captures again
         self._game, self._game_at = None, -1e9
         print(f"overlay: ready (DPI awareness {self.desk.thread_dpi()})", file=sys.stderr, flush=True)
+
+    def _wndproc(self, h, m, a, b):
+        if not self.layered and m == 0x14:    # WM_ERASEBKGND: paint() covers it all
+            return 1
+        if not self.layered and m == 0x0F:    # WM_PAINT
+            self.paint()
+            self.u.ValidateRect(h, None)
+            return 0
+        return self.u.DefWindowProcW(h, m, a, b)
+
+    def paint(self):
+        """A plain window's picture, drawn into it (SetDIBitsToDevice); a layered one is drawn by UpdateLayeredWindow."""
+        im = self._im
+        if im is None:
+            return
+        wd, ht = im.size
+        raw = im.convert("RGB").tobytes("raw", "BGRX")
+        bmi = self.BMI(ctypes.sizeof(self.BMI), wd, -ht, 1, 32, 0, len(raw), 0, 0, 0, 0)
+        dc = self.u.GetDC(self.hwnd)
+        try:
+            self.g.SetDIBitsToDevice(dc, 0, 0, wd, ht, 0, 0, 0, ht, raw, ctypes.byref(bmi), 0)
+        finally:
+            self.u.ReleaseDC(self.hwnd, dc)
 
     def monitor(self):
         """The game's monitor (the main one while the game is closed): (left, top, right, bottom). The game's window is
@@ -627,9 +670,14 @@ class Win32Overlay:
             return {"error": "no window rectangle"}
         rect = (r.left, r.top, r.right, r.bottom)
         wd, ht = r.right - r.left, r.bottom - r.top
-        if (wd, ht) != im.size:
-            return {"error": f"window {wd} x {ht}, picture {im.size[0]} x {im.size[1]}", "rect": rect}
         out = {"rect": rect}
+        if (wd, ht) != im.size:
+            if not self.dpi_aware and wd > 0 and ht > 0:   # Windows stretches a DPI-unaware window: compared stretched
+                from PIL import Image
+                im = im.resize((wd, ht), Image.LANCZOS)
+                out["stretched"] = [wd, ht]
+            else:
+                return {"error": f"window {wd} x {ht}, picture {im.size[0]} x {im.size[1]}", "rect": rect}
         try:
             if self.excluded:
                 out["excluded"] = compare(im, self._grab(rect))["match"]
@@ -688,6 +736,9 @@ class Win32Overlay:
         monitor: over the game, where the player looks."""
         mon = self.monitor()
         g = self._game
+        if self.where == "main":   # the panel test's variant: the middle of the main monitor, whatever the game does
+            p = self.desk.primary()
+            return p["rect"] if p else mon
         if g and not self.desk.u.IsIconic(g):
             c = self.desk.client_rect(g)
             if c and c[2] - c[0] >= 400 and c[3] - c[1] >= 300 and overlaywatch.share_inside(c, mon) > 0.5:
@@ -701,6 +752,8 @@ class Win32Overlay:
     def place(self, wd, ht):
         """(x, y) of a wd x ht panel: top centre of area(), 2 % down, kept on its monitor."""
         left, top, right, bottom = self.area()
+        if self.where == "main":
+            return (left + right - wd) // 2, (top + bottom - ht) // 2
         ml, mt, mr, mb = self.monitor()
         x, y = (left + right - wd) // 2, top + int((bottom - top) * 0.02)
         return max(ml, min(x, mr - wd)), max(mt, min(y, mb - ht))
@@ -711,6 +764,17 @@ class Win32Overlay:
             return
         wd, ht = im.size
         x, y = self.place(wd, ht)
+        if self.opaque:   # no see-through pixels: the panel's corners on its own dark colour
+            from PIL import Image
+            bg = Image.new("RGBA", im.size, (20, 16, 14, 255))
+            bg.alpha_composite(im)
+            im = bg
+        if not self.layered:
+            self._im = im
+            self.u.SetWindowPos(self.hwnd, self.w.HWND(-1), x, y, wd, ht, 0x10 | 0x40)   # no focus, show
+            self.paint()
+            self.raised, self.shown = time.monotonic(), True
+            return
         # premultiplied BGRA, as UpdateLayeredWindow wants it
         from PIL import Image, ImageChops
         r, g, b, a = im.split()
@@ -728,7 +792,7 @@ class Win32Overlay:
             pt, size, zero = self.w.POINT(x, y), self.w.SIZE(wd, ht), self.w.POINT(0, 0)
             blend = self.BLEND(0, 0, 255, 1)  # AC_SRC_OVER, per-pixel alpha
             ok = self.u.UpdateLayeredWindow(self.hwnd, sdc, ctypes.byref(pt), ctypes.byref(size), mdc,
-                                            ctypes.byref(zero), 0, ctypes.byref(blend), 2)
+                                            ctypes.byref(zero), 0, ctypes.byref(blend), 4 if self.opaque else 2)
             self.g.SelectObject(mdc, old)
             if not ok:
                 raise ctypes.WinError(ctypes.get_last_error())
@@ -746,6 +810,12 @@ class Win32Overlay:
         if self.shown:
             self.u.ShowWindow(self.hwnd, 0)
             self.shown = False
+
+    def close(self):
+        """The window and its class gone (the panel test makes one per variant)."""
+        self.hide()
+        self.u.DestroyWindow(self.hwnd)
+        self.u.UnregisterClassW(self.cls_name, self.hinst)
 
     def chime(self, kind):
         self.u.MessageBeep(0x40 if kind == "done" else 0x30)
